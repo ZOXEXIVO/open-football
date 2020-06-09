@@ -1,39 +1,38 @@
-import { Component, OnInit, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy } from '@angular/core';
 import { FootballApi } from 'src/client/football.api.client';
 import { ActivatedRoute } from '@angular/router';
-import { HeaderService } from './services/header.service';
+import { HeaderService, HeaderModel } from './services/header.service';
+import { Subject } from 'rxjs';
+import { takeUntil } from 'rxjs/operators';
 
 @Component({
   templateUrl: './game.component.html'
 })
-export class GameComponent implements OnInit {
-  isProcessing: Boolean = false;
+export class GameComponent implements OnInit, OnDestroy {
+  destroy$ = new Subject<void>();
 
   headerTitle: String = "";
   headerSubTitle: String = "";
 
-  constructor(private api: FootballApi, 
-    private route: ActivatedRoute, 
+  constructor(private api: FootballApi,
+    private route: ActivatedRoute,
     public headerService: HeaderService) {
   }
 
-  processGame() {
-    let gameId = this.route.snapshot.params.gameId;
-
-    this.isProcessing = true;
-
-    this.api.processGame(gameId).subscribe(data => {
-      this.isProcessing = false;
-      this.ngOnInit();
-    });
-  }
 
   ngOnInit() {
-    this.headerService.get().subscribe(header => {
-      setTimeout(() => {
-        this.headerTitle = header.title;
-        this.headerSubTitle = header.subTitle;
+    this.headerService.get()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((header: HeaderModel) => {
+        setTimeout(() => {
+          this.headerTitle = header.title;
+          this.headerSubTitle = header.subTitle;
+        });
       });
-    });
+  }
+
+  ngOnDestroy(): void {
+    this.destroy$.next();
+    this.destroy$.complete();
   }
 }
