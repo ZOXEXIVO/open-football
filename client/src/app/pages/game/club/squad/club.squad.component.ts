@@ -21,7 +21,6 @@ export class ClubSquadComponent implements OnInit {
     this.route.parent.parent.params.subscribe(gameParams => {
       this.route.parent.params.subscribe(clubParams => {
         this.isLoading = true;
-        debugger;
         this.clubApi.getPlayers(gameParams["gameId"], clubParams["clubId"]).subscribe(data => {
             this.players = data.players;
 
