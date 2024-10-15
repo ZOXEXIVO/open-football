@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 use nalgebra::Vector3;
 use crate::common::loader::DefaultNeuralNetworkLoader;
 use crate::common::NeuralNetwork;
+use crate::IntegerUtils;
 use crate::r#match::{ConditionContext, MatchPlayer, StateChangeResult, StateProcessingContext, StateProcessingHandler, SteeringBehavior, VectorExtensions};
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::MidfielderState;
@@ -16,7 +17,7 @@ pub struct MidfielderRunningState {}
 impl StateProcessingHandler for MidfielderRunningState {
     fn try_fast(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
         if ctx.player.has_ball {
-            // If the player has the ball, consider shooting or passing
+            // If the player has the ball, consider shooting, passing, or dribbling
             if self.is_in_shooting_position(ctx) {
                 return Some(StateChangeResult::with_midfielder_state(MidfielderState::DistanceShooting));
             }
@@ -28,25 +29,23 @@ impl StateProcessingHandler for MidfielderRunningState {
                 ));
             }
 
-            // If no shooting or passing options, continue running with the ball
-            return None;
-        }
+            // If no shooting or passing options, consider dribbling
+            if self.should_dribble(ctx) {
+                return Some(StateChangeResult::with_midfielder_state(MidfielderState::Dribbling));
+            }
+        } else {
+            // If the player doesn't have the ball, check if they should press, support attack, or return
+            if self.should_press(ctx) {
+                return Some(StateChangeResult::with_midfielder_state(MidfielderState::Pressing));
+            }
 
-        // If the player doesn't have the ball, check if they can gain possession
-        if self.can_gain_possession(ctx) {
-            return Some(StateChangeResult::with_midfielder_state_and_event(
-                MidfielderState::Tackling,
-                Event::PlayerEvent(PlayerEvent::TacklingBall(ctx.player.id)),
-            ));
-        }
+            if self.should_support_attack(ctx) {
+                return Some(StateChangeResult::with_midfielder_state(MidfielderState::SupportingAttack));
+            }
 
-        // If the player can't gain possession, check if they should press or return
-        if self.should_press(ctx) {
-            return Some(StateChangeResult::with_midfielder_state(MidfielderState::Pressing));
-        }
-
-        if self.should_return_to_position(ctx) {
-            return Some(StateChangeResult::with_midfielder_state(MidfielderState::Returning));
+            if self.should_return_to_position(ctx) {
+                return Some(StateChangeResult::with_midfielder_state(MidfielderState::Returning));
+            }
         }
 
         None
@@ -69,9 +68,12 @@ impl StateProcessingHandler for MidfielderRunningState {
                 slowing_distance: 200.0
             }.calculate(ctx.player).velocity)
         } else {
-            Some(SteeringBehavior::Arrive {
-                target: ctx.ball().direction_to_own_goal(),
-                slowing_distance: 200.0
+            Some(SteeringBehavior::Wander {
+                target: ctx.player.start_position,
+                radius: IntegerUtils::random(5, 150) as f32,
+                jitter: IntegerUtils::random(0, 2) as f32,
+                distance: IntegerUtils::random(10, 150) as f32,
+                angle: IntegerUtils::random(0, 360) as f32
             }.calculate(ctx.player).velocity)
         }
     }
@@ -122,25 +124,9 @@ impl MidfielderRunningState {
     fn should_press(&self, ctx: &StateProcessingContext) -> bool {
         // Check if the player should press the opponent with the ball
         let ball_distance = ctx.ball().distance();
-        let pressing_distance = 20.0; // Adjust the threshold as needed
+        let pressing_distance = 150.0; // Adjust the threshold as needed
 
         !ctx.team().is_control_ball() && ball_distance < pressing_distance
-    }
-
-    fn should_return_to_position(&self, ctx: &StateProcessingContext) -> bool {
-        // Check if the player should return to their starting position
-        let distance_from_start = ctx.player().distance_from_start_position();
-        let return_distance = 30.0; // Adjust the threshold as needed
-
-        distance_from_start > return_distance
-    }
-
-    fn can_gain_possession(&self, ctx: &StateProcessingContext) -> bool {
-        // Check if the player is close enough to the ball to attempt to gain possession
-        let ball_distance = ctx.ball().distance();
-        let tackling_distance = 2.0; // Adjust the threshold as needed
-
-        !ctx.player.has_ball && ball_distance < tackling_distance
     }
 
     fn find_space_between_opponents(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
@@ -162,5 +148,54 @@ impl MidfielderRunningState {
         }
 
         None
+    }
+
+    fn should_dribble(&self, ctx: &StateProcessingContext) -> bool {
+        // Check if there is space to dribble and no immediate pressure from opponents
+        let space_ahead = self.space_ahead(ctx);
+        let under_pressure = self.is_under_pressure(ctx);
+
+        space_ahead && !under_pressure
+    }
+
+    fn should_support_attack(&self, ctx: &StateProcessingContext) -> bool {
+        // Check if the team is in possession and the player is in a good position to support the attack
+        let team_in_possession = ctx.team().is_control_ball();
+        let in_attacking_half = ctx.player.position.x > ctx.context.field_size.width as f32 / 2.0;
+
+        team_in_possession && in_attacking_half
+    }
+
+    fn should_return_to_position(&self, ctx: &StateProcessingContext) -> bool {
+        // Check if the player is far from their starting position and the team is not in possession
+        let distance_from_start = ctx.player().distance_from_start_position();
+        let team_in_possession = ctx.team().is_control_ball();
+
+        distance_from_start > 20.0 && !team_in_possession
+    }
+
+    fn space_ahead(&self, ctx: &StateProcessingContext) -> bool {
+        // Check if there is open space ahead of the player
+        let space_threshold = 10.0;
+        let player_direction = ctx.player.velocity.normalize();
+        let space_ahead = ctx.tick_context.space.cast_ray(
+            ctx.player.position,
+            player_direction,
+            space_threshold,
+            true,
+        );
+
+        space_ahead.is_none()
+    }
+
+    fn is_under_pressure(&self, ctx: &StateProcessingContext) -> bool {
+        // Check if there are opponents close to the player
+        let pressure_distance = 5.0;
+        let close_opponents = ctx.tick_context.object_positions.player_distances
+            .find_closest_opponents(ctx.player)
+            .map(|opponents| opponents.iter().filter(|(_, dist)| *dist < pressure_distance).count())
+            .unwrap_or(0);
+
+        close_opponents > 0
     }
 }
