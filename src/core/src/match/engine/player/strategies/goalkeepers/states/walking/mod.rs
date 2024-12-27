@@ -2,10 +2,13 @@ use crate::common::loader::DefaultNeuralNetworkLoader;
 use crate::common::NeuralNetwork;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::strategies::processor::StateChangeResult;
-use crate::r#match::{ConditionContext, StateProcessingContext, StateProcessingHandler, SteeringBehavior, VectorExtensions};
+use crate::r#match::{
+    ConditionContext, StateProcessingContext, StateProcessingHandler, SteeringBehavior,
+    VectorExtensions,
+};
+use crate::IntegerUtils;
 use nalgebra::Vector3;
 use std::sync::LazyLock;
-use crate::IntegerUtils;
 
 static GOALKEEPER_WALKING_STATE_NETWORK: LazyLock<NeuralNetwork> =
     LazyLock::new(|| DefaultNeuralNetworkLoader::load(include_str!("nn_walking_data.json")));
@@ -15,32 +18,32 @@ pub struct GoalkeeperWalkingState {}
 
 impl StateProcessingHandler for GoalkeeperWalkingState {
     fn try_fast(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
-        if ctx.ball().is_towards_player_with_angle(0.9) && ctx.ball().distance() < 200.0 {
-            return Some(StateChangeResult::with_goalkeeper_state(
-                GoalkeeperState::PreparingForSave,
-            ));
-        }
-
         if ctx.player.has_ball(ctx) {
             return Some(StateChangeResult::with_goalkeeper_state(
                 GoalkeeperState::Passing,
             ));
         }
 
-        if !ctx.team().is_control_ball() {
-            if ctx.ball().on_own_side() {
-                if ctx.ball().distance() < 100.0 {
-                    return Some(StateChangeResult::with_goalkeeper_state(
-                        GoalkeeperState::PreparingForSave,
-                    ));
-                }
+        if !ctx.team().is_control_ball() && ctx.ball().on_own_side() {
+            return Some(StateChangeResult::with_goalkeeper_state(
+                GoalkeeperState::Attentive,
+            ));
+        }
 
-                if self.should_come_out(ctx) && ctx.ball().distance() < 200.0 {
-                    return Some(StateChangeResult::with_goalkeeper_state(
-                        GoalkeeperState::ComingOut,
-                    ));
-                }
-            }
+        if ctx.ball().distance() < 150.0 {
+            return Some(StateChangeResult::with_goalkeeper_state(
+                GoalkeeperState::PreparingForSave,
+            ));
+        } else if ctx.ball().is_towards_player_with_angle(0.9) && ctx.ball().distance() < 250.0 {
+            return Some(StateChangeResult::with_goalkeeper_state(
+                GoalkeeperState::PreparingForSave,
+            ));
+        }
+
+        if self.should_come_out(ctx) && ctx.ball().distance() < 200.0 {
+            return Some(StateChangeResult::with_goalkeeper_state(
+                GoalkeeperState::ComingOut,
+            ));
         }
 
         // Check if the goalkeeper is out of position
@@ -68,13 +71,13 @@ impl StateProcessingHandler for GoalkeeperWalkingState {
         Some(
             SteeringBehavior::Wander {
                 target: ctx.player.start_position,
-                radius: IntegerUtils::random(5, 50) as f32,
+                radius: IntegerUtils::random(5, 100) as f32,
                 jitter: IntegerUtils::random(0, 2) as f32,
-                distance: IntegerUtils::random(10, 30) as f32,
+                distance: IntegerUtils::random(10, 100) as f32,
                 angle: IntegerUtils::random(0, 360) as f32,
             }
-                .calculate(ctx.player)
-                .velocity,
+            .calculate(ctx.player)
+            .velocity,
         )
     }
 
@@ -84,7 +87,7 @@ impl StateProcessingHandler for GoalkeeperWalkingState {
 impl GoalkeeperWalkingState {
     fn is_out_of_position(&self, ctx: &StateProcessingContext) -> bool {
         let optimal_position = self.calculate_optimal_position(ctx);
-        ctx.player.position.distance_to(&optimal_position) > 50.0 // Reduced threshold for more frequent adjustments
+        ctx.player.position.distance_to(&optimal_position) > 100.0 // Reduced threshold for more frequent adjustments
     }
 
     fn is_under_threat(&self, ctx: &StateProcessingContext) -> bool {
