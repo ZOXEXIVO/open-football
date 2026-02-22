@@ -1,6 +1,6 @@
 pub mod routes;
 
-use crate::views::MenuSection;
+use crate::views::{self, MenuSection};
 use crate::{ApiError, ApiResult, GameAppData};
 use askama::Template;
 use axum::extract::{Path, State};
@@ -29,6 +29,7 @@ pub struct CountryGetTemplate {
     pub menu_sections: Vec<MenuSection>,
     pub i18n: crate::I18n,
     pub lang: String,
+    pub country_slug: String,
     pub leagues: Vec<LeagueDto>,
 }
 
@@ -79,6 +80,9 @@ pub async fn country_get_action(
         })
         .collect();
 
+    let current_path = format!("/{}/countries/{}/leagues", route_params.lang, route_params.country_slug);
+    let cl: Vec<(&str, &str)> = country.leagues.leagues.iter().map(|l| (l.name.as_str(), l.slug.as_str())).collect();
+
     Ok(CountryGetTemplate {
         css_version: crate::common::default_handler::CSS_VERSION,
         title: country.name.clone(),
@@ -89,9 +93,10 @@ pub async fn country_get_action(
         sub_title_country_code: String::new(),
         header_color: country.background_color.clone(),
         foreground_color: country.foreground_color.clone(),
-        menu_sections: vec![],
+        menu_sections: views::country_menu(&i18n, &route_params.lang, &route_params.country_slug, &current_path, &cl),
         lang: route_params.lang,
         i18n,
+        country_slug: route_params.country_slug,
         leagues,
     })
 }
