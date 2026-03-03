@@ -1,0 +1,60 @@
+{% extends "layout.html" %}
+
+{% block submenu %}
+<div class="fm-tabbar">
+    <a class="fm-tab" href="/{{ lang }}/countries/{{ country_slug }}">{{ i18n.t("squad") }}</a>
+    <a class="fm-tab" href="/{{ lang }}/countries/{{ country_slug }}/schedule">{{ i18n.t("schedule") }}</a>
+    <a class="fm-tab" href="/{{ lang }}/countries/{{ country_slug }}/staff">{{ i18n.t("staff") }}</a>
+    <a class="fm-tab" href="/{{ lang }}/countries/{{ country_slug }}/leagues">{{ i18n.t("leagues") }}</a>
+    <a class="fm-tab active" href="/{{ lang }}/countries/{{ country_slug }}/free-agents">{{ i18n.t("free_agents") }}</a>
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="fm-page">
+    <section class="fm-panel">
+        <div class="fm-panel-head">
+            <h3>{{ i18n.t("free_agents") }}</h3>
+            <span class="fm-panel-count">{{ players.len() }}</span>
+        </div>
+        {% if players.is_empty() %}
+        <div class="fm-empty">{{ i18n.t("no_free_agents") }}</div>
+        {% else %}
+        <table class="fm-squad">
+            <thead>
+                <tr>
+                    <th>{{ i18n.t("position") }}</th>
+                    <th class="sq-name">{{ i18n.t("name") }}</th>
+                    <th class="sq-age">{{ i18n.t("age") }}</th>
+                    <th class="sq-ability">{{ i18n.t("ability") }}</th>
+                    <th class="sq-potential">{{ i18n.t("potential") }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for player in players %}
+                <tr>
+                    <td class="sq-pos">{{ player.position }}</td>
+                    <td class="sq-name">
+                        <a href="/{{ lang }}/players/{{ player.id }}">
+                            {% if !player.first_name.is_empty() %}{{ player.first_name }}&nbsp;{% endif %}{{ player.last_name }}
+                        </a>
+                    </td>
+                    <td class="sq-age">{{ player.age }}</td>
+                    <td>
+                        <div class="fm-stars">
+                            {% for _ in 0..player.current_ability %}<span class="star on"></span>{% endfor %}{% for _ in 0..(5 - player.current_ability) %}<span class="star"></span>{% endfor %}
+                        </div>
+                    </td>
+                    <td>
+                        <div class="fm-stars">
+                            {% for _ in 0..player.potential_ability %}<span class="star on"></span>{% endfor %}{% for _ in 0..(5 - player.potential_ability) %}<span class="star"></span>{% endfor %}
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}
