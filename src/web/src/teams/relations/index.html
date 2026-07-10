@@ -41,7 +41,7 @@
             <svg class="fm-rel-edges" id="relEdges" preserveAspectRatio="none"></svg>
             {% for n in nodes %}
             <div class="fm-rel-node{% if n.is_goalkeeper %} pos-gk{% endif %}" data-idx="{{ loop.index0 }}"
-                 title="{{ n.last_name }}">
+                 data-row="{{ n.row }}" title="{{ n.last_name }}">
                 <span class="fm-rel-photo">
                     {% if n.is_generated %}
                     <img src="/api/players/{{ n.player_id }}/face.svg" alt="{{ n.last_name }}" draggable="false" loading="lazy">
@@ -72,9 +72,25 @@
 
     var edges = {{ edges_json|safe }};
 
+    // Formation rows, top → bottom. Each node is pinned to its row band and
+    // only slides sideways, so the dressing-room web reads as the squad shape.
+    var ROW_TAGS = ['GK', 'DEF', 'MID', 'FWD'];
     var nodes = nodeEls.map(function (el, i) {
-        return { el: el, i: i, x: 0, y: 0, vx: 0, vy: 0, fx: null, fy: null };
+        return {
+            el: el, i: i,
+            row: parseInt(el.getAttribute('data-row'), 10) || 0,
+            x: 0, y: 0, vx: 0, vy: 0, fx: null, fy: null, rowY: 0
+        };
     });
+
+    // Only the rows that actually hold players become bands, kept contiguous
+    // top-to-bottom so there are never empty lanes in the middle.
+    var present = [];
+    nodes.forEach(function (n) { if (present.indexOf(n.row) < 0) present.push(n.row); });
+    present.sort(function (a, b) { return a - b; });
+    var rowIndex = {};
+    present.forEach(function (r, k) { rowIndex[r] = k; });
+    var R = present.length;
 
     // Adjacency for the hover spotlight.
     var adj = nodes.map(function () { return []; });
@@ -93,39 +109,112 @@
         return ln;
     });
 
-    var W, H, cx, cy;
+    // Formation geometry — the stage grows to fit every row plus its labels,
+    // so nothing is ever clipped at the bottom edge.
+    var TOP_PAD = 48;     // y of the first (top) row's centre
+    var BOTTOM_PAD = 62;  // photo lower-half + name label under the last row
+    var LEFT_PAD = 58;    // keep photos clear of the row tags on the left
+    var JIT = 14;         // vertical wobble each node may drift within its lane
+    var PAD = 46;
+    // Photos are 54px wide; CARD_SLOT is the horizontal footprint a card
+    // claims from its neighbours in the SAME lane, so two adjacent photos
+    // keep a comfortable ~34px gap instead of touching. COLLIDE is the
+    // softer "don't overlap" floor used between cards that are already
+    // separated vertically (different lane) or in different rows.
+    var CARD_SLOT = 88;
+    var COLLIDE = 56;
+    // When a single row can't give every card a full CARD_SLOT of width,
+    // it splits into two vertically-staggered lanes so neighbours sit in a
+    // zigzag rather than a cramped straight line. LANE_GAP is the vertical
+    // offset between the two lanes' centres.
+    var LANE_GAP = 58;
+    var MIN_H = 360;
+
+    // Faint pitch-line guide + tag per row, built once and repositioned on
+    // every measure so they track the bands through resizes.
+    var guides = present.map(function (r) {
+        var line = document.createElement('div');
+        line.className = 'fm-rel-rowline';
+        stage.insertBefore(line, svg);
+        var tag = document.createElement('span');
+        tag.className = 'fm-rel-rowtag';
+        tag.textContent = ROW_TAGS[r] || '';
+        stage.insertBefore(tag, svg);
+        return { r: r, line: line, tag: tag };
+    });
+
+    // Members of each formation row, in stable squad order — the unit the
+    // lane assignment spreads across the width.
+    var rowMembers = {};
+    nodes.forEach(function (n) { (rowMembers[n.row] = rowMembers[n.row] || []).push(n); });
+
+    // Decide, for the current width, how many lanes each row needs and where
+    // every card seeds. A row splits into two staggered lanes only when a
+    // single line can't give each card its full CARD_SLOT of horizontal room;
+    // the two lanes interleave in squad order so the result reads as a zigzag.
+    // Sets per-node `laneY` (vertical offset from the row centre) and `seedX`,
+    // and returns the max lane count so the caller can size the row bands.
+    function assignLanes() {
+        var usable = W - 2 * LEFT_PAD;
+        var maxLanes = 1;
+        present.forEach(function (r) {
+            var mem = rowMembers[r];
+            var m = mem.length;
+            var twoLane = m >= 4 && (usable / m) < CARD_SLOT;
+            var lanes = twoLane ? 2 : 1;
+            if (lanes > maxLanes) maxLanes = lanes;
+            var buckets = [[], []];
+            mem.forEach(function (n, k) { buckets[twoLane ? (k % 2) : 0].push(n); });
+            for (var L = 0; L < lanes; L++) {
+                var bucket = buckets[L];
+                var bm = bucket.length;
+                var laneY = twoLane ? (L === 0 ? -LANE_GAP / 2 : LANE_GAP / 2) : 0;
+                // Offset lane 1 by half a slot so the two lanes interleave
+                // horizontally instead of sitting directly above each other.
+                var shift = (twoLane && L === 1) ? 0.5 / bm : 0;
+                bucket.forEach(function (n, k) {
+                    n.laneY = laneY;
+                    n.seedX = LEFT_PAD + ((k + 0.5) / bm + shift) * usable;
+                    if (n.seedX > W - LEFT_PAD) n.seedX = W - LEFT_PAD;
+                });
+            }
+        });
+        return maxLanes;
+    }
+
+    var W, H, cx, rowGap, maxLanes;
     function measure() {
         W = stage.clientWidth;
-        H = stage.clientHeight;
+        maxLanes = assignLanes();
+        // Two-lane rows are taller, so widen the band spacing to keep the
+        // zigzag of one row clear of the next.
+        var minGap = maxLanes >= 2 ? 176 : 118;
+        rowGap = Math.max(minGap, Math.min(190, W * 0.15));
+        H = Math.max(MIN_H, TOP_PAD + (R - 1) * rowGap + BOTTOM_PAD
+            + (maxLanes >= 2 ? LANE_GAP : 0));
         cx = W / 2;
-        cy = H / 2;
+        stage.style.height = H + 'px';
         svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+        nodes.forEach(function (n) {
+            n.rowY = TOP_PAD + rowIndex[n.row] * rowGap;
+            n.targetY = n.rowY + n.laneY;
+        });
+        guides.forEach(function (g) {
+            var y = TOP_PAD + rowIndex[g.r] * rowGap;
+            g.line.style.top = y + 'px';
+            g.tag.style.top = y + 'px';
+        });
     }
     measure();
 
-    // Deterministic circular seed — no RNG, so the layout is identical on
-    // every load and only reacts to the physics below.
-    var R0 = Math.min(W, H) * 0.34;
-    nodes.forEach(function (n, i) {
-        var a = (i / N) * Math.PI * 2;
-        var r = R0 * (0.82 + 0.18 * ((i % 3) / 2));
-        n.x = cx + Math.cos(a) * r;
-        n.y = cy + Math.sin(a) * r;
-    });
+    // Deterministic seed: drop each node onto the row/lane column the layout
+    // assigned — identical every load.
+    nodes.forEach(function (n) { n.x = n.seedX; n.y = n.targetY; });
 
-    var PAD = 44;
-    var COLLIDE = 64;
     var alpha = 1;
     var dragging = null;
 
     function tick() {
-        // Gentle pull to the centre so the web stays framed.
-        for (var g = 0; g < N; g++) {
-            var ng = nodes[g];
-            if (ng.fx !== null) continue;
-            ng.vx += (cx - ng.x) * 0.008 * alpha;
-            ng.vy += (cy - ng.y) * 0.008 * alpha;
-        }
         // Pairwise repulsion + hard collision so photos never stack.
         for (var i = 0; i < N; i++) {
             for (var j = i + 1; j < N; j++) {
@@ -135,31 +224,46 @@
                 if (d2 < 1) { d2 = 1; dx = (i - j) || 1; dy = 1; }
                 var d = Math.sqrt(d2);
                 var ux = dx / d, uy = dy / d;
-                var rep = (5600 / d2) * alpha;
+                var rep = (5200 / d2) * alpha;
                 if (a.fx === null) { a.vx += ux * rep; a.vy += uy * rep; }
                 if (b.fx === null) { b.vx -= ux * rep; b.vy -= uy * rep; }
-                if (d < COLLIDE) {
-                    var push = (COLLIDE - d) * 0.5;
+                // Same-row, same-lane neighbours keep a full card slot apart
+                // so photos never crowd horizontally; cards already separated
+                // by lane or row only need the soft no-overlap floor.
+                var sameLane = a.row === b.row && Math.abs(a.targetY - b.targetY) < 1;
+                var minD = sameLane ? CARD_SLOT : COLLIDE;
+                if (d < minD) {
+                    var push = (minD - d) * 0.5;
                     if (a.fx === null) { a.x += ux * push; a.y += uy * push; }
                     if (b.fx === null) { b.x -= ux * push; b.y -= uy * push; }
                 }
             }
         }
-        // Edge forces: friends pull together, rivals push apart.
+        // Edge forces act mostly sideways now — friends slide into the same
+        // column, rivals shove apart — while the row spring owns the y axis.
         edges.forEach(function (e) {
             var a = nodes[e.s], b = nodes[e.t];
             var dx = b.x - a.x, dy = b.y - a.y;
             var d = Math.sqrt(dx * dx + dy * dy) || 1;
             var ux = dx / d, uy = dy / d;
             var rest, k;
-            if (e.p > 0) { rest = e.k === 'bond' ? 98 : 138; k = 0.045; }
-            else { rest = e.k === 'rivalry' ? 250 : 210; k = 0.028; }
+            if (e.p > 0) { rest = e.k === 'bond' ? 92 : 128; k = 0.040; }
+            else { rest = e.k === 'rivalry' ? 240 : 200; k = 0.026; }
             var f = (d - rest) * k * alpha;
             if (e.p < 0 && d >= rest) f = 0; // one-sided: only shove apart
             if (a.fx === null) { a.vx += ux * f; a.vy += uy * f; }
             if (b.fx === null) { b.vx -= ux * f; b.vy -= uy * f; }
         });
-        // Integrate with damping, velocity clamp and bounds.
+        // Row spring pins each node to its lane; a very weak horizontal
+        // centring keeps the shape from sliding off to one side without
+        // collapsing the row's even spread toward the middle.
+        for (var g = 0; g < N; g++) {
+            var ng = nodes[g];
+            if (ng.fx !== null) continue;
+            ng.vy += (ng.targetY - ng.y) * 0.18 * alpha;
+            ng.vx += (cx - ng.x) * 0.0015 * alpha;
+        }
+        // Integrate with damping, velocity clamp and per-lane bounds.
         for (var m = 0; m < N; m++) {
             var n = nodes[m];
             if (n.fx !== null) { n.x = n.fx; n.y = n.fy; n.vx = 0; n.vy = 0; continue; }
@@ -168,7 +272,7 @@
             if (sp > 26) { n.vx = n.vx / sp * 26; n.vy = n.vy / sp * 26; }
             n.x += n.vx; n.y += n.vy;
             n.x = Math.max(PAD, Math.min(W - PAD, n.x));
-            n.y = Math.max(PAD, Math.min(H - PAD, n.y));
+            n.y = Math.max(n.targetY - JIT, Math.min(n.targetY + JIT, n.y));
         }
         alpha *= 0.985;
     }
@@ -210,63 +314,74 @@
         rafId = requestAnimationFrame(loop);
     }
 
-    // Hover spotlight: fade everyone but the player and their direct links.
+    // Hover spotlight: fade everyone but the player and their direct links,
+    // and tint each linked teammate's photo with the tier of the thread that
+    // joins them — green for a bond / friendship, amber / red for tension /
+    // rivalry — so the relation reads straight off the border.
+    var REL_CLASSES = ['rel-bond', 'rel-friendly', 'rel-tension', 'rel-rivalry'];
     nodes.forEach(function (n) {
         n.el.addEventListener('mouseenter', function () {
             stage.classList.add('fm-rel-focus');
             n.el.classList.add('is-hot');
             adj[n.i].forEach(function (link) {
-                nodes[link.o].el.classList.add('is-linked');
+                nodes[link.o].el.classList.add('is-linked', 'rel-' + edges[link.ei].k);
                 lineEls[link.ei].classList.add('is-linked');
             });
         });
         n.el.addEventListener('mouseleave', function () {
             stage.classList.remove('fm-rel-focus');
             n.el.classList.remove('is-hot');
-            for (var m = 0; m < N; m++) nodes[m].el.classList.remove('is-linked');
+            for (var m = 0; m < N; m++) {
+                nodes[m].el.classList.remove('is-linked');
+                nodes[m].el.classList.remove.apply(nodes[m].el.classList, REL_CLASSES);
+            }
             for (var i = 0; i < lineEls.length; i++) lineEls[i].classList.remove('is-linked');
         });
     });
 
-    // Drag to rearrange. A real drag suppresses the click-through to the
-    // player page; a plain click still navigates.
-    var dragMoved = false, startX = 0, startY = 0;
+    // Press-and-drag to rearrange; a plain click falls through to the player
+    // link. Pressing down must NOT pin the node or reheat the sim — that used
+    // to yank the card under the cursor and restart the animation on every
+    // click, so the label jittered away and never navigated. Instead we only
+    // arm a candidate on press and promote it to a real drag once the pointer
+    // clearly moves.
+    var dragMoved = false, startX = 0, startY = 0, pending = null;
     function pointerPos(ev) {
         var rect = stage.getBoundingClientRect();
         var t = ev.touches && ev.touches[0] ? ev.touches[0] : ev;
         return { x: t.clientX - rect.left, y: t.clientY - rect.top };
     }
     nodes.forEach(function (n) {
-        function startDrag(ev) {
+        function pointerDown(ev) {
             var p = pointerPos(ev);
-            dragging = n; dragMoved = false; startX = p.x; startY = p.y;
-            n.fx = p.x; n.fy = p.y;
-            reheat(0.5);
+            pending = n; dragging = null; dragMoved = false; startX = p.x; startY = p.y;
             document.addEventListener('mousemove', onMove);
             document.addEventListener('touchmove', onMove, { passive: false });
             document.addEventListener('mouseup', endDrag);
             document.addEventListener('touchend', endDrag);
         }
-        n.el.addEventListener('mousedown', startDrag);
-        n.el.addEventListener('touchstart', startDrag, { passive: true });
+        n.el.addEventListener('mousedown', pointerDown);
+        n.el.addEventListener('touchstart', pointerDown, { passive: true });
         n.el.addEventListener('click', function (ev) {
             if (dragMoved) { ev.preventDefault(); }
         });
     });
     function onMove(ev) {
-        if (!dragging) return;
+        if (!pending) return;
         var p = pointerPos(ev);
-        if (Math.abs(p.x - startX) > 5 || Math.abs(p.y - startY) > 5) {
-            dragMoved = true;
-            if (ev.cancelable) ev.preventDefault();
+        if (!dragging) {
+            // Below the threshold this is still a click — don't touch the node.
+            if (Math.abs(p.x - startX) <= 5 && Math.abs(p.y - startY) <= 5) return;
+            dragging = pending; dragMoved = true;
         }
+        if (ev.cancelable) ev.preventDefault();
         dragging.fx = Math.max(PAD, Math.min(W - PAD, p.x));
-        dragging.fy = Math.max(PAD, Math.min(H - PAD, p.y));
+        dragging.fy = Math.max(dragging.targetY - JIT, Math.min(dragging.targetY + JIT, p.y));
         reheat(0.3);
     }
     function endDrag() {
         if (dragging) { dragging.fx = null; dragging.fy = null; }
-        dragging = null;
+        pending = null; dragging = null;
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('touchmove', onMove);
         document.removeEventListener('mouseup', endDrag);
