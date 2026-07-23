@@ -99,6 +99,15 @@ pub async fn cup_history_action(
 
     let country = simulator_data.country(league.country_id).unwrap();
 
+    // Grouped-competition playoffs keep their history on their own page.
+    if country.playoffs.iter().any(|p| p.league.id == league_id) {
+        return Ok(Redirect::to(&format!(
+            "/{}/playoffs/{}/history",
+            route_params.lang, league.slug
+        ))
+        .into_response());
+    }
+
     // Past champions live on the `DomesticCup` wrapper (outside the
     // standings collection), keyed off the same league id.
     let cup: Option<&DomesticCup> = country
@@ -159,6 +168,11 @@ pub async fn cup_history_action(
             &league.slug,
             &country_leagues,
             &league.name,
+            &country
+                .playoffs
+                .iter()
+                .map(|p| (p.league.name.as_str(), p.league.slug.as_str()))
+                .collect::<Vec<_>>(),
             country.continent_id,
         )
     };
