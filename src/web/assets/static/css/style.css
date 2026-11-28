@@ -1359,18 +1359,38 @@ a.fm-seasonstep-arrow:hover {
    TEAM TRANSFERS TAB
    ============================================ */
 
-.trf-sum {
-    font-size: 11px;
-    font-weight: 600;
-    color: #546a78;
+/* The transfers board: the season control sits above the two-column rows
+   the scouting page also uses. */
+.trf-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
 }
 
-.trf-sum b {
-    margin-left: 4px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #dfe7ee;
-    font-variant-numeric: tabular-nums;
+.trf-toolbar .fm-season-select {
+    margin-left: auto;
+}
+
+.trf-list-panel {
+    margin-top: 12px;
+}
+
+/* Legacy #trf-* bookmarks land below the header and mark the section they
+   open; every section stays visible, so there is no tab state to restore. */
+#trf-incoming,
+#trf-outgoing,
+#trf-loans,
+#trf-list {
+    scroll-margin-top: 88px;
+}
+
+#trf-incoming:target,
+#trf-outgoing:target,
+#trf-loans:target,
+#trf-list:target {
+    outline: 2px solid var(--header-border, #e0e3e6);
+    outline-offset: -2px;
 }
 
 .trf-table th {

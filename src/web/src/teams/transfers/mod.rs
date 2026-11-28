@@ -59,7 +59,6 @@ pub struct TeamTransfersTemplate {
     /// Printed items waiting on the newspaper tab, for the tabbar badge.
     pub newspaper_count: usize,
     pub items: Vec<TransferListRow>,
-    pub list_value: String,
     pub ledger: TransferLedger,
     pub seasons: Vec<SeasonOption>,
 }
@@ -192,13 +191,13 @@ pub struct TransferListRow {
 }
 
 impl TransferListRow {
-    /// Most valuable first, with the summed value of the whole list.
+    /// Most valuable first.
     fn collect(
         data: &SimulatorData,
         team: &Team,
         now: NaiveDate,
         i18n: &I18n,
-    ) -> (Vec<TransferListRow>, String) {
+    ) -> Vec<TransferListRow> {
         let league_rep = team
             .league_id
             .and_then(|id| data.league(id))
@@ -216,8 +215,7 @@ impl TransferListRow {
             .collect();
         valued.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-        let total = valued.iter().map(|(_, v)| v).sum();
-        let rows = valued
+        valued
             .into_iter()
             .map(|(p, value)| {
                 let contract = p.contract.as_ref();
@@ -242,8 +240,7 @@ impl TransferListRow {
                     value: FormattingUtils::format_money(value),
                 }
             })
-            .collect();
-        (rows, TransferLedger::money(total))
+            .collect()
     }
 }
 
@@ -415,7 +412,7 @@ impl TeamTransfersPage {
         let selected_season = query.season.unwrap_or(current_season_year);
         let seasons = SeasonOption::list(data, club_id, current_season_year, selected_season);
 
-        let (items, list_value) = TransferListRow::collect(data, team, now, &i18n);
+        let items = TransferListRow::collect(data, team, now, &i18n);
         let ledger = TransferLedger::collect(data, club_id, selected_season, now, &i18n);
 
         let current_path = format!("/{}/teams/{}/transfers", route_params.lang, team.slug);
@@ -462,7 +459,6 @@ impl TeamTransfersPage {
             show_academy_tab: team.team_type == TeamType::Main || team.team_type == TeamType::U18,
             newspaper_count: NewspaperCounter::count(data, team),
             items,
-            list_value,
             ledger,
             seasons,
         })
@@ -500,6 +496,7 @@ impl SeasonOption {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use askama::Template;
     use core::club::ClubAcademy;
     use core::competitions::global::GlobalCompetitions;
     use core::continent::Continent;
@@ -508,6 +505,7 @@ mod tests {
     use core::{
         Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, Country, TeamCollection,
     };
+    use std::collections::HashMap;
 
     #[test]
     fn counterpart_flags_distinguish_shared_country_codes_for_live_and_recorded_clubs() {
@@ -563,6 +561,177 @@ mod tests {
                 assert_eq!(flag.code, expected_code);
                 assert_eq!(flag.name, expected_name);
             }
+        }
+    }
+
+    /// The transfers page is one board: five sections in one order, one
+    /// season control, no tab machinery, and the counts the old sub-tabs
+    /// used to carry.
+    #[test]
+    fn the_board_shows_every_section_without_tabs() {
+        let html = page().render().expect("render");
+
+        let order = [
+            "Incoming Transfers",
+            "Outgoing Transfers",
+            "Incoming Loans",
+            "Outgoing Loans",
+            "Transfer List",
+        ];
+        let mut cursor = 0;
+        for heading in order {
+            let at = html[cursor..]
+                .find(heading)
+                .unwrap_or_else(|| panic!("{heading} is missing or out of order"))
+                + cursor;
+            cursor = at;
+        }
+
+        for role in ["role=\"tablist\"", "role=\"tab\"", "data-trf-target", "data-trf-panel"] {
+            assert!(!html.contains(role), "{role} reached the page");
+        }
+
+        assert_eq!(html.matches("fm-season-select").count(), 1);
+        assert_eq!(html.matches("id=\"trf-incoming\"").count(), 1);
+        assert_eq!(html.matches("id=\"trf-outgoing\"").count(), 1);
+        assert_eq!(html.matches("id=\"trf-loans\"").count(), 1);
+        assert_eq!(html.matches("id=\"trf-list\"").count(), 1);
+
+        assert_eq!(html.matches("fm-panel-count").count(), 5);
+        assert!(html.contains("fm-panel-count\">2<"), "transfer list count");
+        assert!(html.contains("fm-panel-count\">3<"), "incoming count");
+        assert!(html.contains("fm-panel-count\">1<"), "incoming loan count");
+        assert_eq!(
+            html.matches("fm-panel-count\">0<").count(),
+            2,
+            "outgoing transfers and loans are empty"
+        );
+
+        assert!(html.contains("No outgoing transfers."));
+        assert!(html.contains("No outgoing loans."));
+    }
+
+    fn page() -> TeamTransfersTemplate {
+        let i18n = I18n::for_test(HashMap::from([
+            ("transfers".to_string(), "Transfers".to_string()),
+            ("site_name".to_string(), "Open Football".to_string()),
+            (
+                "incoming_transfers".to_string(),
+                "Incoming Transfers".to_string(),
+            ),
+            (
+                "outgoing_transfers".to_string(),
+                "Outgoing Transfers".to_string(),
+            ),
+            ("incoming_loans".to_string(), "Incoming Loans".to_string()),
+            ("outgoing_loans".to_string(), "Outgoing Loans".to_string()),
+            ("transfer_list".to_string(), "Transfer List".to_string()),
+            ("season".to_string(), "Season".to_string()),
+            (
+                "no_outgoing_transfers".to_string(),
+                "No outgoing transfers.".to_string(),
+            ),
+            (
+                "no_outgoing_loans".to_string(),
+                "No outgoing loans.".to_string(),
+            ),
+        ]));
+
+        TeamTransfersTemplate {
+            css_version: "test",
+            computer_name: "test",
+            cpu_brand: "test",
+            cores_count: 1,
+            i18n,
+            lang: "en".to_string(),
+            title: "Test FC".to_string(),
+            sub_title_prefix: String::new(),
+            sub_title_suffix: String::new(),
+            sub_title: "Premier League".to_string(),
+            sub_title_link: "/en/leagues/test".to_string(),
+            sub_title_flag: None,
+            header_color: String::new(),
+            foreground_color: String::new(),
+            menu_sections: Vec::new(),
+            team_slug: "test-fc".to_string(),
+            active_tab: "transfers",
+            show_finances_tab: false,
+            show_academy_tab: false,
+            newspaper_count: 0,
+            items: vec![list_row("List One"), list_row("List Two")],
+            ledger: TransferLedger {
+                incoming_transfers: vec![
+                    transfer_row("In One"),
+                    transfer_row("In Two"),
+                    transfer_row("In Three"),
+                ],
+                outgoing_transfers: Vec::new(),
+                incoming_loans: vec![loan_row("Loan One")],
+                outgoing_loans: Vec::new(),
+                spent: "3.0M".to_string(),
+                received: "0".to_string(),
+            },
+            seasons: vec![SeasonOption {
+                year: 2026,
+                display: "2026/27".to_string(),
+                selected: true,
+            }],
+        }
+    }
+
+    fn player(name: &str) -> TransferPlayerView {
+        TransferPlayerView {
+            id: 1,
+            slug: "1-player".to_string(),
+            name: name.to_string(),
+            initials: "P".to_string(),
+            known: true,
+            generated: true,
+            country_code: "en".to_string(),
+            country_name: "England".to_string(),
+            age: 24,
+            position: "ST",
+            position_group: "fwd",
+        }
+    }
+
+    fn club() -> TransferClubView {
+        TransferClubView {
+            name: "Other Club".to_string(),
+            slug: "other-club".to_string(),
+            country_flag: None,
+            free_agent: false,
+        }
+    }
+
+    fn transfer_row(name: &str) -> TransferHistoryRow {
+        TransferHistoryRow {
+            player: player(name),
+            club: club(),
+            date: "1 September 2026".to_string(),
+            fee: "1.0M".to_string(),
+            free: false,
+        }
+    }
+
+    fn loan_row(name: &str) -> LoanHistoryRow {
+        LoanHistoryRow {
+            player: player(name),
+            club: club(),
+            start: "1 September 2026".to_string(),
+            end: "1 January 2027".to_string(),
+            progress: 50,
+        }
+    }
+
+    fn list_row(name: &str) -> TransferListRow {
+        TransferListRow {
+            player: player(name),
+            squad_status: "Regular".to_string(),
+            squad_tone: "regular",
+            contract_until: "June 2028".to_string(),
+            wage: "10K".to_string(),
+            value: "1.0M".to_string(),
         }
     }
 }
