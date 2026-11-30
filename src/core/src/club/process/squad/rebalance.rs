@@ -1183,8 +1183,8 @@ mod rebalance_patience_tests {
     }
 
     #[test]
-    fn an_overdepth_man_lent_three_times_is_not_sent_out_a_fourth() {
-        for (loans_used, staged) in [(0, true), (3, false)] {
+    fn an_overdepth_player_can_seek_a_later_placement_with_playing_time() {
+        for loans_used in [0, 3] {
             let mut lent = Fx::player(1, PlayerPositionType::MidfielderCenter, 100, 27);
             let mut plan = PlayerPlan::from_existing(
                 PlayerPlanRole::CompeteForStarting,
@@ -1199,12 +1199,11 @@ mod rebalance_patience_tests {
 
             club.rebalance_squads(Fx::date());
 
-            assert_eq!(
+            assert!(
                 club.transfer_plan
                     .loan_out_candidates
                     .iter()
                     .any(|c| c.player_id == 1),
-                staged,
                 "after {loans_used} spells"
             );
         }

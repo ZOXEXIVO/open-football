@@ -274,6 +274,7 @@ impl Player {
         // Senior-debut check runs before the counters bump so "first
         // official appearance" is still readable from the buckets.
         if !o.is_friendly {
+            self.observe_pledge_assignment(o.club_id, o.date, o.slot);
             SeniorDebut::observe(self, o.date);
         }
 
@@ -303,6 +304,21 @@ impl Player {
         // Read before the mutable bucket borrow opens.
         let is_starter = matches!(o.participation, MatchParticipation::Starter);
         let is_goalkeeper = self.position().is_goalkeeper();
+        if !o.is_friendly && self.is_on_loan() {
+            let spell = self
+                .happiness
+                .loan_performance
+                .get_or_insert_with(Default::default);
+            spell.standard_minutes += o.standard_of_football * o.stats.minutes_played as f32;
+            spell.statistics.record_match_line(
+                o.stats,
+                o.effective_rating,
+                is_starter,
+                o.is_motm,
+                is_goalkeeper,
+                o.team_goals_against,
+            );
+        }
 
         // The rating fed to the bucket is the *effective* (post-
         // settlement, post-personality) one so the season average,

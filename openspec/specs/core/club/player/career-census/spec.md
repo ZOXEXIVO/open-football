@@ -107,3 +107,43 @@ matches to achieve this, and SHALL print its resident memory at each report.
 
 - **WHEN** the census runs for twelve simulated seasons
 - **THEN** it finishes with resident memory below 50 GB
+
+### Requirement: The census follows the outcomes of recruiting and placing players
+
+The census SHALL distinguish academy graduates and bought prospects, including young players with modest assessed ceilings, established starters and fringe players, and late-career regulars and reserves. It SHALL follow already selected players through loans, return to the parent, first-team involvement, later permanent moves, time without a club and retirement. Imported spells SHALL be identifiable separately from deals generated during the run.
+
+It SHALL report counts and denominators for loans in and out per club-season, the share of eligible minutes promised and played, spells with too little evidence, repeated unproductive loans, time to a first-team role or permanent move, and outcomes for newly promoted clubs compared with continuing clubs in the same division. For purchased prospects it SHALL distinguish positive and negative realised returns from known proceeds and attributable costs, deals still open and cases with an unknown cost basis. A listing, unrealised valuation or return to the parent roster SHALL NOT count as a profitable sale or as first-team integration.
+
+#### Scenario: A club's loan activity can be reconstructed
+
+- **WHEN** the census follows a club through promotion and the following season
+- **THEN** it reports its incoming loans and purchases, the loanees' actual use, and the corresponding counts and denominators for continuing clubs with comparable finances and positional needs
+
+#### Scenario: A resale and an integration have different evidence
+
+- **WHEN** one bought prospect is sold after a loan, a second plays regular competitive minutes at home and a third remains on the books without playing
+- **THEN** the census reports the first player's realised result if his costs are known, the second player's measured home involvement and the third player's still-open outcome
+
+#### Scenario: A smaller move is part of the career
+
+- **WHEN** a modest-ceiling player or veteran finds regular football through a loan, a cheaper permanent transfer or a free signing and later retires
+- **THEN** his biography shows the offer or move purpose where known, playing time and sentiment during the spell, its resolution and the eventual retirement
+
+#### Scenario: Incomplete evidence is visible
+
+- **WHEN** an imported loan has no observed promise, a released player has an unknown acquisition cost, or a spell has no eligible matches
+- **THEN** the relevant comparison reports the missing evidence explicitly and excludes it from the rate that requires it
+
+### Requirement: The census shows how exceptional recruitment approaches affect careers
+
+The census SHALL report personal invitations per eligible negotiation and the shares declined, accepted and completed, grouped by the stated reason. For completed moves it SHALL follow role and sporting claims to a kept, missed or unresolved outcome. It SHALL also report ordinary negotiations, repeat loans and both sides of previously used age cutoffs with their denominators. Rare cases are possible and explainable. Routine moves SHALL remain the majority across representative seeded runs.
+
+#### Scenario: A player signs for his former coach
+
+- **WHEN** a sampled player receives an invitation from a former manager, chooses his club and later sees the promise reviewed
+- **THEN** his biography shows the coach, reason, offer, response and actual outcome, and retries count as one invitation
+
+#### Scenario: Distributions include players who said no
+
+- **WHEN** the census reports a season of coach approaches and recruitment outside preferred ages
+- **THEN** it shows how many players were considered, approached, declined and actually moved, alongside comparable ordinary moves

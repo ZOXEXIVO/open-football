@@ -442,7 +442,8 @@ impl Player {
             .days_since_transfer(now)
             .map(|d| d > 60)
             .unwrap_or(true);
-        let use_lifetime_fallback = settled && h.eligible_official_matches_since_join == 0;
+        let use_lifetime_fallback =
+            settled && self.contract_loan.is_none() && h.eligible_official_matches_since_join == 0;
 
         let (eligible, starts, subs, unused, left_out) = if use_lifetime_fallback {
             let starts = self.statistics.played;
@@ -744,7 +745,13 @@ impl Player {
     fn calculate_playing_time_factor(&self, now: NaiveDate) -> f32 {
         let cfg = PlayingTimeFrustrationConfig::default();
         let opp = self.playing_time_opportunity(now);
-        let status = self.contract.as_ref().map(|c| &c.squad_status);
+        let role = self
+            .contract_loan
+            .as_ref()
+            .and_then(|l| l.loan_playing_time.as_ref());
+        let status = role
+            .map(|r| &r.status)
+            .or_else(|| self.contract.as_ref().map(|c| &c.squad_status));
         let loan_min_appearances = self
             .contract_loan
             .as_ref()
@@ -771,8 +778,12 @@ impl Player {
 
         let expectation = CareerExpectation::of(self, status, now);
         let eligible = opp.eligible_official_matches_since_join as f32;
-        let expected_raw = eligible * expectation.expected_start_share;
-        let actual = opp.actual_involvement_score(&cfg);
+        let expected_raw = eligible * role.map_or(expectation.expected_start_share, |r| r.share);
+        let actual = if role.is_some() {
+            self.happiness.official_minutes_since_join as f32 / 90.0
+        } else {
+            opp.actual_involvement_score(&cfg)
+        };
 
         if actual >= expected_raw {
             // Meeting / exceeding expectations — positive contribution
@@ -1519,7 +1530,7 @@ impl Player {
         // Young loanee enjoying responsibility — under-23, in a
         // smaller club / lower league than parent, getting starts.
         // Trigger only if the player has ≥ 5 starts since arriving.
-        let starts = self.statistics.played;
+        let starts = self.happiness.starts_since_join;
         if age <= 22
             && world_rep < 5000
             && starts >= 5
@@ -1555,10 +1566,8 @@ impl Player {
         // value, the trigger threshold rises to 6.2 (matches the
         // neutral-minus-0.4 band) so a small-sample bad spell still
         // triggers but a single off-week doesn't fake a loan crisis.
-        let apps = self.statistics.played + self.statistics.played_subs;
-        let loan_pos = self.position().position_group();
-        let form = self.statistics.average_rating_realistic(loan_pos);
-        if apps >= 6 && form > 0.0 && form < 6.2 {
+        let spell = self.loan_spell_record(now);
+        if spell.appearances >= 6 && spell.average_rating.is_some_and(|rating| rating < 6.2) {
             use crate::{
                 HappinessEventCause, HappinessEventContext, HappinessEventScope,
                 HappinessEventSeverity, LoanEventContext, LoanEventKind,
@@ -1638,6 +1647,14 @@ mod loan_morale_tests {
         player.statistics.played = apps;
         player.statistics.played_subs = 0;
         player.statistics.average_rating = rating;
+        player.happiness.eligible_official_matches_since_join = apps;
+        player.happiness.starts_since_join = apps;
+        player.happiness.official_minutes_since_join = u32::from(apps) * 90;
+        player.happiness.loan_performance =
+            Some(Box::new(crate::club::player::happiness::LoanPerformance {
+                standard_minutes: 0.5 * player.happiness.official_minutes_since_join as f32,
+                statistics: player.statistics.clone(),
+            }));
         player
     }
 

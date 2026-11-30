@@ -6,20 +6,25 @@
 //! not fall below, and [`standing`] and [`minutes`] are how a player's
 //! place in the building is read.
 
+pub(crate) mod arrival;
 pub mod bands;
+pub(crate) mod development;
 pub mod ledger;
 mod loans;
 pub mod minutes;
 pub mod needs;
 pub mod outlook;
 pub mod plan;
+pub mod promotion;
 mod review;
 pub mod standing;
 
+use crate::club::CareerRunway;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::squad::bands::TierBands;
 use crate::transfers::squad::loans::LoanOutScan;
 use crate::transfers::squad::outlook::DepartureOutlook;
+use crate::transfers::value::PointValue;
 
 use review::{SquadReview, SquadReviewOpening};
 
@@ -348,7 +353,7 @@ pub(in crate::transfers) struct InvestmentTarget {
     /// How far the believed target sits ABOVE that bar — the size of the
     /// improvement, which is what decides which group a club spends its
     /// one discretionary signing on.
-    pub improvement: i16,
+    pub expected_contribution: f32,
 }
 
 /// The bridge from "our scouts are watching him" to "raise a request".
@@ -378,6 +383,16 @@ impl InvestmentWatch {
         date: NaiveDate,
     ) -> Self {
         let plan = &club.transfer_plan;
+        let per_point =
+            PointValue::of(club.finance.estimated_annual_income(date) as f64).per_season();
+        let fee_room = club
+            .finance
+            .transfer_budget
+            .as_ref()
+            .map_or(club.finance.balance.balance.max(0) as f64 * 0.3, |b| {
+                b.amount
+            })
+            - plan.vacancies.iter().map(|v| v.reserve).sum::<f64>();
 
         let mut targets: Vec<InvestmentTarget> = Vec::new();
         // Names the department is ACTIVELY watching. The known-player
@@ -390,13 +405,6 @@ impl InvestmentWatch {
                 continue;
             }
             if !monitored.contains(&memory.player_id) {
-                continue;
-            }
-            // The band the request itself will carry (see
-            // `TransferRequest::new` for `SquadInvestment`). Filtering here
-            // as well keeps the club from raising a request its own age
-            // band would then reject every candidate for.
-            if !(20..=27).contains(&memory.age) {
                 continue;
             }
             // Would he beat somebody who actually PLAYS in this group?
@@ -412,7 +420,7 @@ impl InvestmentWatch {
             let mut group_abilities: Vec<u8> = squad
                 .iter()
                 .filter(|p| p.primary_position.position_group() == memory.position_group)
-                .map(|p| p.current_ability)
+                .map(|p| p.observed_ability)
                 .collect();
             group_abilities.sort_unstable_by(|a, b| b.cmp(a));
             let kth = group_abilities.get(top_k.saturating_sub(1)).copied();
@@ -424,22 +432,34 @@ impl InvestmentWatch {
             if memory.assessed_ability <= bar {
                 continue;
             }
-            if targets.iter().any(|t| t.group == memory.position_group) {
+            let service = SuccessionAudit::service(memory.age, memory.position_group).min(5.0);
+            let gain = f32::from(memory.assessed_ability - bar);
+            let upside = f32::from(
+                memory
+                    .assessed_potential
+                    .saturating_sub(memory.assessed_ability),
+            );
+            let expected_contribution = (gain + upside * 0.25 * memory.confidence)
+                * service
+                * (0.5 + 0.5 * memory.confidence);
+            let expected_value = f64::from(expected_contribution) * per_point;
+            if memory.estimated_fee > fee_room
+                || (per_point > 0.0 && memory.estimated_fee > expected_value)
+            {
                 continue;
             }
             targets.push(InvestmentTarget {
                 group: memory.position_group,
                 representative_pos: memory.position,
                 min_ability: bar,
-                improvement: memory.assessed_ability as i16 - bar as i16,
+                expected_contribution,
                 estimated_fee: memory.estimated_fee,
             });
         }
 
-        // Best first: the biggest jump over what the club already has. A
-        // club with one discretionary signing in it should spend it where
-        // it gains most, not where its own squad happens to be strongest.
-        targets.sort_by_key(|r| Reverse(r.improvement));
+        targets.sort_by(|a, b| b.expected_contribution.total_cmp(&a.expected_contribution));
+        let mut groups = FxHashSet::default();
+        targets.retain(|t| groups.insert(t.group));
         targets.truncate(Self::MAX_TARGETS);
         InvestmentWatch { targets }
     }
@@ -543,41 +563,33 @@ impl SuccessionAudit {
         }
     }
 
-    /// True when the heir is already in the building.
-    ///
-    /// The bar is deliberately strict, because this test CANCELS the
-    /// search: anything it waves through is what the club will rely on
-    /// for the next decade. It used to accept any squad-mate four years
-    /// younger and within twelve ability points, so two 29-year-old
-    /// career deputies counted as the succession plan for a 40-year-old
-    /// incumbent — and the club, believing itself covered, never looked
-    /// again. A real heir is young enough to inherit a career rather than
-    /// a season, and is assessed as actually reaching the incumbent's
-    /// level. Reads the scouts' ASSESSED potential, never the hidden raw
-    /// PA.
+    /// An heir must reach the incumbent's observed playing level and provide
+    /// several healthy seasons after the incumbent is expected to give up the shirt.
     pub(in crate::transfers) fn heir_in_place(
         squad: &[SquadPlayerInfo],
         incumbent: &SquadPlayerInfo,
     ) -> bool {
-        /// Oldest a credible heir can be. Past this he is a peer who will
-        /// retire alongside the incumbent, not a successor.
-        const HEIR_MAX_AGE: u8 = 26;
-        /// Minimum age gap — the heir must have a career left when the
-        /// incumbent's ends.
-        const HEIR_MIN_AGE_GAP: u8 = 5;
-
         let group = incumbent.primary_position.position_group();
+        let handover = Self::service(incumbent.age, group).min(5.0);
         squad.iter().any(|p| {
+            let service = (Self::service(p.age, group) - handover).max(0.0);
+            let target = f32::from(incumbent.observed_ability);
+            let growth = f32::from(p.estimated_potential.saturating_sub(p.observed_ability));
+            let projected = f32::from(p.observed_ability)
+                + growth * (0.5 + 0.5 * p.potential_confidence) * ((handover + 2.0) / 3.0).min(1.0);
             p.player_id != incumbent.player_id
                 && p.primary_position.position_group() == group
-                && p.age <= HEIR_MAX_AGE
-                && p.age + HEIR_MIN_AGE_GAP <= incumbent.age
                 && !matches!(p.asset_class, SquadAssetClass::TrueSurplus)
-                // Already within touching distance of the level, or
-                // credibly assessed to grow into it.
-                && (p.current_ability + 12 >= incumbent.current_ability
-                    || p.estimated_potential + 4 >= incumbent.current_ability)
+                && service * (1.0 - f32::from(p.recovery_days) / 365.0).max(0.0) >= 2.5
+                && projected + 8.0 >= target
         })
+    }
+
+    /// The expected seasons before the shirt opens. Players continuing beyond
+    /// the positional career horizon can still give the side a season.
+    fn service(age: u8, group: PlayerFieldPositionGroup) -> f32 {
+        let remaining = f32::from(Self::career_end_age(group)) - f32::from(age);
+        (1.0 + (remaining * 0.8).exp()).ln() / 0.8 + 0.35
     }
 }
 
@@ -655,15 +667,10 @@ pub(in crate::transfers) struct ProspectSignals {
 pub(in crate::transfers) struct ProspectPathway;
 
 impl ProspectPathway {
-    /// Oldest age still treated as "develop via a senior loan". Past this
-    /// the stalled-asset case is sale-only (no endless loaning of a player
-    /// who never broke through).
-    pub const DEV_RELEVANT_MAX_AGE: u8 = 23;
     /// CA gap that marks a teammate as "clearly better" at the position.
     pub const CLEAR_GAP: u8 = 8;
     /// A returned loan with fewer official games than this counts as a
     /// failed pathway — the development minutes never materialised.
-    pub const FAILED_LOAN_GAMES: u16 = 5;
     /// Season official-appearance ceiling that still reads as "no real
     /// senior pathway" — the 0-3 band the design brief calls out.
     pub const STALLED_SEASON_APPS: u16 = 3;
@@ -703,50 +710,22 @@ impl ProspectPathway {
             return PathwayAction::Hold;
         }
 
-        // ── Escalate to SALE — the development bet has failed ─────────
-        // Two loans that didn't deliver minutes is enough on its own:
-        // endlessly loaning a player who never actually plays isn't
-        // realistic. (The `establishing` guard above already spared
-        // anyone who has since become a regular.)
-        if s.failed_loans >= 2 {
-            return PathwayAction::Sell;
-        }
-
-        // Out of development runway with a track record of going nowhere:
-        // two write-off seasons, or two completed loans and still nothing.
-        let runway_gone = s.age >= Self::DEV_RELEVANT_MAX_AGE;
-        if runway_gone && (s.consecutive_zero_seasons >= 2 || s.previous_loans >= 2) {
-            return PathwayAction::Sell;
-        }
-
-        // A third loan spell isn't realistic. What happens instead depends
-        // on whether the first two worked.
-        //
-        // Two spells that delivered minutes mean the pathway is doing its
-        // job: he comes back and competes, and holding him is right. But a
-        // player whose loans FAILED used to get the same Hold — he dropped
-        // out of the only pathway he had and simply stayed, with nothing
-        // else ever picking him up, because every other disposal route
-        // reads him as a prospect. That is the same player the asset
-        // classifier already calls surplus once his loan pathway is
-        // exhausted; this is the decision that acts on it.
-        if s.previous_loans >= 2 {
-            return if s.failed_loans >= 1 {
-                PathwayAction::Sell
-            } else {
-                PathwayAction::Hold
-            };
-        }
-
-        // ── LOAN path — blocked, unused, worth developing, has runway ─
-        // "Good enough for some football" = a believed high ceiling OR
-        // already within reach of his group (not a no-hoper to offload).
         let believed_high_ceiling = s.estimated_potential
             > s.current_ability.saturating_add(Self::CEILING_GAP)
             && s.potential_confidence >= Self::CONFIDENCE_FLOOR;
         let within_reach =
             (s.current_ability as i16) >= s.group_avg_ability as i16 - Self::WITHIN_REACH_GAP;
         let worth_developing = believed_high_ceiling || within_reach;
+        let runway = CareerRunway::at(s.age);
+        let measured_upside = f32::from(s.estimated_potential.saturating_sub(s.current_ability))
+            * s.potential_confidence.clamp(0.0, 1.0);
+        let runway_left = runway + (measured_upside / 40.0).min(0.45)
+            - f32::from(s.failed_loans.min(4)) * 0.17
+            - f32::from(s.consecutive_zero_seasons.min(4)) * 0.08;
+        let repeated = s.previous_loans >= 2 || s.consecutive_zero_seasons >= 2;
+        if repeated && (runway_left < 0.77 || (!believed_high_ceiling && s.failed_loans > 0)) {
+            return PathwayAction::Sell;
+        }
 
         // Blocked = genuinely behind in the pecking order. A player only
         // narrowly behind ONE teammate (rank 1) still has a credible
@@ -768,7 +747,7 @@ impl ProspectPathway {
             return PathwayAction::Hold;
         }
 
-        if s.age > Self::DEV_RELEVANT_MAX_AGE {
+        if runway_left < 0.68 {
             return PathwayAction::Hold;
         }
 
@@ -905,6 +884,7 @@ impl SquadReviewPass {
             // whatever day of the week or month that is.
             let needs_eval = should_evaluate
                 || !club.transfer_plan.initialized
+                || club.transfer_plan.last_evaluation_date.is_none()
                 || club.transfer_plan.has_unread_vacancy()
                 || Self::all_shortlists_exhausted(&club.transfer_plan);
 
@@ -913,6 +893,7 @@ impl SquadReviewPass {
             }
 
             let eval = Self::evaluate_single_club(
+                Some(country),
                 club,
                 date,
                 current_window,
@@ -1077,6 +1058,18 @@ impl SquadReviewPass {
         for replacement in replacements {
             plan.open_replacement_search(replacement);
         }
+        for active in &mut plan.transfer_requests {
+            let reassessed = ordinary.iter().find(|new| {
+                new.reason == active.reason
+                    && new.position.position_group() == active.position.position_group()
+            });
+            if let Some(new) = reassessed.filter(|new| new.division_shortfall > 0) {
+                active.min_ability = new.min_ability;
+                active.ideal_ability = new.ideal_ability;
+                active.budget_allocation = new.budget_allocation;
+            }
+            active.division_shortfall = reassessed.map_or(0, |new| new.division_shortfall);
+        }
         let new_requests: Vec<_> = ordinary
             .into_iter()
             .filter(|new_req| {
@@ -1119,6 +1112,7 @@ impl SquadReviewPass {
     /// Core squad evaluation: the head coach analyzes the squad based on their preferred
     /// formation and identifies tactical gaps.
     fn evaluate_single_club(
+        country: Option<&Country>,
         club: &Club,
         date: NaiveDate,
         current_window: Option<(NaiveDate, NaiveDate)>,
@@ -1134,7 +1128,20 @@ impl SquadReviewPass {
         home: &SquadHomeContext<'_>,
     ) -> SquadEvaluation {
         match SquadReview::open(club, date, current_window, mid_season_window, home) {
-            SquadReviewOpening::Review(review) => review.run(),
+            SquadReviewOpening::Review(review) => {
+                let fallback;
+                let market = if let Some(market) =
+                    country.and_then(|c| c.transfer_market.development.as_deref())
+                {
+                    market
+                } else {
+                    fallback = development::DevelopmentMarket::countries(country);
+                    &fallback
+                };
+                let capacity =
+                    development::DevelopmentCapacity::read(club, country, market, None, date);
+                review.run(&capacity)
+            }
             SquadReviewOpening::Bootstrap(evaluation) => evaluation,
         }
     }
@@ -1248,7 +1255,7 @@ impl SquadReviewPass {
                     unsellable: info.is_injured && info.recovery_days > 60,
                     stage: player.pathway_stage(),
                     verdict_multiple: player.plan.as_ref().and_then(|p| p.asking_multiple),
-                    loans_used: player.plan.as_ref().map(|p| p.loans_used).unwrap_or(0),
+                    last_loan: player.statistics_history.recent_loan_verdict(club.id),
                     book_value: player.book_value(date),
                     advised_to_move_on: club.keeper_plan().is_some_and(|plan| {
                         plan.recruitment_advice().any(|r| {
@@ -1388,21 +1395,14 @@ impl SquadReviewPass {
         }
     }
 
-    /// Loan-return re-evaluation, sell branch: players with two loan
-    /// spells behind them (the loan path refuses a third) who are 23+
-    /// and still clearly below their position-group average get
-    /// transfer-listed. Repeatedly loaned and not progressing means the
-    /// development bet failed — realistic clubs cash out. Under-23s
-    /// keep their runway; 30+ players are the glut sweep's job.
+    /// An owner with evidence of failed placements and no convincing development
+    /// upside can offer a blocked player a permanent way out.
     fn identify_repeated_loan_stagnation(
         squad: &[SquadPlayerInfo],
         players: &[Player],
         force_list: &mut Vec<u32>,
     ) {
         for info in squad {
-            if !(23..30).contains(&info.age) {
-                continue;
-            }
             let Some(player) = players.iter().find(|p| p.id == info.player_id) else {
                 continue;
             };
@@ -1417,13 +1417,12 @@ impl SquadReviewPass {
             if info.asset_class.is_first_team_protected() {
                 continue;
             }
-            let loan_spells = player
-                .statistics_history
-                .items
-                .iter()
-                .filter(|h| h.is_loan)
-                .count();
-            if loan_spells < 2 {
+            let loan_spells = Self::loan_spell_count(player);
+            if Self::failed_loan_count(player) == 0
+                || loan_spells < 2
+                || (info.estimated_potential > info.current_ability.saturating_add(10)
+                    && info.potential_confidence >= ProspectPathway::CONFIDENCE_FLOOR)
+            {
                 continue;
             }
             let group = info.primary_position.position_group();
@@ -1667,6 +1666,13 @@ impl SquadReviewPass {
 
     /// Completed loan spells in the player's frozen history.
     fn loan_spell_count(player: &Player) -> u8 {
+        if !player.statistics_history.completed_loans.is_empty() {
+            return player
+                .statistics_history
+                .completed_loans
+                .len()
+                .min(usize::from(u8::MAX)) as u8;
+        }
         player
             .statistics_history
             .items
@@ -1676,53 +1682,21 @@ impl SquadReviewPass {
             .min(u8::MAX as usize) as u8
     }
 
-    /// Loan spells that didn't deliver the development they were meant to.
-    ///
-    /// Read through [`LoanSpellVerdict`] — the same judgement the newsroom
-    /// and the player's own mood use, so "the loan didn't work" means one
-    /// thing across the game. A bare appearance count could not tell a
-    /// season spent in the team apart from one spent on its bench: a
-    /// player who came on twenty times as a substitute and never started,
-    /// or who started and played badly, scored as a *successful* spell and
-    /// so kept his place on the development pathway indefinitely. The
-    /// verdict divides the spell length out and reads the football.
-    ///
-    /// Only judgeable spells count either way; a half-season cut short by
-    /// injury is neither a success nor a failure.
+    /// Only a completed borrower observation establishes eligible omissions.
+    /// Historic season totals alone cannot distinguish omission from injury.
     fn failed_loan_count(player: &Player) -> u8 {
-        let ledger = &player.statistics_history.season_ledger;
-        if !ledger.is_empty() {
-            return ledger
-                .iter()
-                .filter(|e| e.is_loan && e.competition_kind.counts_toward_career_history())
-                .filter(|e| {
-                    let stats = &e.statistics;
-                    let apps = stats.total_games();
-                    let verdict = LoanSpellVerdict::classify(
-                        stats.played,
-                        apps,
-                        stats.average_rating_realistic(player.position().position_group()),
-                        // Unknown coverage means the row spans its season.
-                        e.coverage_days.unwrap_or(300) as i64,
-                    );
-                    matches!(
-                        verdict,
-                        LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
-                    )
-                })
-                .count()
-                .min(u8::MAX as usize) as u8;
-        }
-        // Pre-ledger saves keep the original minutes-only read.
         player
             .statistics_history
-            .items
+            .completed_loans
             .iter()
-            .filter(|h| {
-                h.is_loan && h.statistics.total_games() < ProspectPathway::FAILED_LOAN_GAMES
+            .filter(|loan| {
+                matches!(
+                    loan.spell.verdict,
+                    LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
+                )
             })
             .count()
-            .min(u8::MAX as usize) as u8
+            .min(usize::from(u8::MAX)) as u8
     }
 
     /// Total official games in the player's most-recent completed season
@@ -1905,6 +1879,7 @@ mod stalled_prospect_tests {
     use crate::Person;
     use crate::club::academy::ClubAcademy;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
+    use crate::club::player::happiness::CompletedLoanSpell;
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::team::squad::SquadAssetClass;
     use crate::context::HomeLeagueTable;
@@ -2041,6 +2016,7 @@ mod stalled_prospect_tests {
                 player_id: player.id,
                 primary_position: player.position(),
                 current_ability: player.player_attributes.current_ability,
+                observed_ability: player.player_attributes.current_ability,
                 estimated_potential: est_pot,
                 potential_confidence: conf,
                 age: player.age(date),
@@ -2188,6 +2164,7 @@ mod stalled_prospect_tests {
     fn two_failed_loans_force_a_sale_not_another_loan() {
         // Requirement: 2 failed loans → transfer-list, not loaned again.
         let mut s = Fx::blocked_prospect();
+        s.estimated_potential = s.current_ability;
         s.age = 24;
         s.failed_loans = 2;
         s.previous_loans = 2;
@@ -2195,18 +2172,22 @@ mod stalled_prospect_tests {
     }
 
     #[test]
-    fn two_failed_loans_sell_even_with_runway() {
+    fn a_blocked_high_ceiling_player_can_seek_a_better_third_placement() {
         // "2 failed loans" is a sale trigger on its own, regardless of age.
         let mut s = Fx::blocked_prospect();
         s.age = 21;
         s.failed_loans = 2;
         s.previous_loans = 2;
-        assert_eq!(ProspectPathway::decide(&s), PathwayAction::Sell);
+        assert!(matches!(
+            ProspectPathway::decide(&s),
+            PathwayAction::LoanOut(_)
+        ));
     }
 
     #[test]
     fn two_zero_seasons_over_runway_escalate_to_sale() {
         let mut s = Fx::blocked_prospect();
+        s.estimated_potential = s.current_ability;
         s.age = 24;
         s.consecutive_zero_seasons = 2;
         assert_eq!(ProspectPathway::decide(&s), PathwayAction::Sell);
@@ -2227,12 +2208,15 @@ mod stalled_prospect_tests {
     }
 
     #[test]
-    fn no_third_loan_for_young_player_without_failure_record() {
+    fn productive_prior_loans_allow_a_further_development_placement() {
         let mut s = Fx::blocked_prospect();
         s.age = 20;
         s.previous_loans = 2;
         s.failed_loans = 0; // both loans actually delivered minutes
-        assert_eq!(ProspectPathway::decide(&s), PathwayAction::Hold);
+        assert!(matches!(
+            ProspectPathway::decide(&s),
+            PathwayAction::LoanOut(_)
+        ));
     }
 
     #[test]
@@ -2351,7 +2335,25 @@ mod stalled_prospect_tests {
             .items
             .push(Fx::season_item(2025, true, 3)); // failed loan
 
-        let squad = vec![Fx::info(&prospect, date, 130, 0.6, 0)];
+        for year in [2024, 2025] {
+            let end = Fx::date(year, 6, 1);
+            let mut spell = prospect.loan_spell_record(end);
+            spell.verdict = LoanSpellVerdict::Peripheral;
+            spell.eligible_fixtures = 25;
+            prospect
+                .statistics_history
+                .completed_loans
+                .push(CompletedLoanSpell {
+                    parent_club_id: 1,
+                    borrower_club_id: 2,
+                    started: None,
+                    ended: end,
+                    promised_share: None,
+                    role_trust: None,
+                    spell,
+                });
+        }
+        let squad = vec![Fx::info(&prospect, date, 111, 0.6, 0)];
         let players = vec![prospect];
 
         let mut loan_outs = Vec::new();
@@ -2529,7 +2531,7 @@ mod stalled_prospect_tests {
     // ───────────────────────── history aggregation (task 8) ───────────
 
     #[test]
-    fn failed_loan_count_ignores_loans_with_real_minutes() {
+    fn imported_appearances_without_eligible_opportunities_do_not_establish_failure() {
         let mut player = Fx::player(1, PlayerPositionType::Striker, 110, 22, 0);
         player
             .statistics_history
@@ -2542,8 +2544,8 @@ mod stalled_prospect_tests {
         assert_eq!(SquadReviewPass::loan_spell_count(&player), 2);
         assert_eq!(
             SquadReviewPass::failed_loan_count(&player),
-            1,
-            "a loan with >= 5 official games is not a failed loan"
+            0,
+            "imported seasons have no recorded eligible omissions"
         );
     }
 
@@ -2808,6 +2810,7 @@ mod goalkeeper_prospect_tests {
     //! grooms one, and a club that already has a young keeper does not
     //! double up.
     use super::*;
+    use crate::PlayerPlan;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::process::{DepartedPlayer, DepartureKind};
@@ -3016,6 +3019,7 @@ mod goalkeeper_prospect_tests {
         assert!(number_one > 100, "the number one reads as {number_one}");
 
         let eval = SquadReviewPass::evaluate_single_club(
+            None,
             &club,
             GkFx::date(),
             None,
@@ -3096,6 +3100,7 @@ mod goalkeeper_prospect_tests {
 
         fn review(club: &Club, on: NaiveDate) -> SquadEvaluation {
             SquadReviewPass::evaluate_single_club(
+                None,
                 club,
                 on,
                 Self::window(),
@@ -3302,6 +3307,7 @@ mod goalkeeper_prospect_tests {
         }
 
         let eval = SquadReviewPass::evaluate_single_club(
+            None,
             &club,
             GkFx::date(),
             None,
@@ -3344,6 +3350,7 @@ mod goalkeeper_prospect_tests {
         }
 
         let eval = SquadReviewPass::evaluate_single_club(
+            None,
             &club,
             GkFx::date(),
             None,
@@ -3371,6 +3378,7 @@ mod goalkeeper_prospect_tests {
         );
 
         let eval = SquadReviewPass::evaluate_single_club(
+            None,
             &club,
             GkFx::date(),
             None,
@@ -3408,11 +3416,16 @@ mod goalkeeper_prospect_tests {
         {
             let team = &mut club.teams.teams[0];
             team.players.players.retain(|p| p.id != 2);
-            team.players
-                .add(GkFx::player(2, PlayerPositionType::Goalkeeper, 140, 19));
+            let mut graduate = GkFx::player(2, PlayerPositionType::Goalkeeper, 140, 19);
+            graduate.plan = Some(PlayerPlan::from_graduation(
+                PlayerFieldPositionGroup::Goalkeeper,
+                GkFx::date(),
+            ));
+            team.players.add(graduate);
         }
 
         let eval = SquadReviewPass::evaluate_single_club(
+            None,
             &club,
             GkFx::date(),
             None,
@@ -3509,6 +3522,74 @@ mod investment_appetite_tests {
                 .map(|t| t.reputation.overall_score())
                 .unwrap_or(0.0)
         }
+    }
+
+    #[test]
+    fn monitored_starter_at_twenty_eight_is_weighed_against_service_and_price() {
+        use crate::transfers::pipeline::KnownPlayerMemory;
+        use crate::transfers::scouting::{ScoutMonitoringSource, ScoutPlayerMonitoring};
+        let date = AppetiteFx::date();
+        let mut club = AppetiteFx::club(8500, 20_000_000, 30_000_000);
+        let pos = PlayerPositionType::Goalkeeper;
+        club.transfer_plan
+            .scout_monitoring
+            .push(ScoutPlayerMonitoring::new(
+                1,
+                1,
+                50,
+                ScoutMonitoringSource::TransferRequest,
+                date,
+            ));
+        let mut watched = KnownPlayerMemory {
+            player_id: 50,
+            last_known_club_id: 3,
+            last_known_country_id: 1,
+            position: pos,
+            position_group: pos.position_group(),
+            age: 27,
+            assessed_ability: 126,
+            assessed_potential: 133,
+            confidence: 0.9,
+            estimated_fee: 500_000.0,
+            last_seen: date,
+            official_appearances_seen: 12,
+            friendly_appearances_seen: 0,
+        };
+        let incumbent = SquadPlayerInfo {
+            player_id: 5,
+            primary_position: pos,
+            current_ability: 116,
+            observed_ability: 116,
+            estimated_potential: 120,
+            potential_confidence: 0.8,
+            age: 30,
+            position_levels: Default::default(),
+            appearances: 14,
+            official_appearances: 14,
+            is_injured: false,
+            recovery_days: 0,
+            injury_days: 0,
+            asset_class: SquadAssetClass::UnknownNeedsEvaluation,
+            contract_months_remaining: Some(26),
+        };
+        for age in [27, 28] {
+            watched.age = age;
+            club.transfer_plan.remember_known_player(watched.clone());
+            assert_eq!(
+                InvestmentWatch::build(&club, std::slice::from_ref(&incumbent), date)
+                    .targets()
+                    .len(),
+                1
+            );
+        }
+        watched.estimated_fee = 80_000_000.0;
+        club.transfer_plan.known_players.clear();
+        club.transfer_plan.remember_known_player(watched);
+        assert!(
+            InvestmentWatch::build(&club, &[incumbent], date)
+                .targets()
+                .is_empty()
+        );
     }
 
     #[test]

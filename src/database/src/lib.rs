@@ -4,6 +4,7 @@
 mod generators;
 mod loaders;
 
+use loaders::CompiledDatabase;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -118,6 +119,13 @@ impl DatabaseEntity {
 pub struct DatabaseLoader;
 
 impl DatabaseLoader {
+    /// Source rows before disabled competitions are filtered and duplicate player
+    /// records are merged. The opening census compares these with hydrated squads.
+    pub fn source_clubs_and_players() -> (&'static [ClubEntity], &'static [OdbPlayer]) {
+        let source = CompiledDatabase::get();
+        (&source.clubs, &source.players)
+    }
+
     pub fn load() -> DatabaseEntity {
         let continents = ContinentLoader::load();
         let countries = CountryLoader::load();
@@ -131,7 +139,7 @@ impl DatabaseLoader {
             clubs: tree.clubs,
             national_competitions: NationalCompetitionLoader::load(),
             names_by_country: tree.names_by_country,
-            history_club_names: loaders::CompiledDatabase::get().history_club_names(),
+            history_club_names: CompiledDatabase::get().history_club_names(),
             players_odb,
             index: OnceLock::new(),
             role_ages: OnceLock::new(),

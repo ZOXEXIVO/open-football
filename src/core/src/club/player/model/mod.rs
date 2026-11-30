@@ -2,6 +2,7 @@ pub mod builder;
 pub mod collection;
 pub mod growth;
 pub mod player;
+pub mod pledge;
 pub mod result;
 pub mod usage;
 

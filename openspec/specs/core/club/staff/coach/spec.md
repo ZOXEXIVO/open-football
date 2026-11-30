@@ -144,3 +144,46 @@ a club whose philosophy is to develop players. The share SHALL NOT step at a bir
 #### Scenario: A developing club
 - **WHEN** the same prospect is held by a club whose philosophy is to develop and sell
 - **THEN** his planned share is larger than at a club that buys to compete
+
+### Requirement: The borrower can project and honour the share it offers a loanee
+
+Before the borrower offers a loan the coach SHALL project the candidate into the shirts of the main team's formation using staff assessments, the incumbent order, the expected fixture load and football already committed. The projection SHALL count the player only once across the shirts he covers. The coach SHALL budget the signed borrower commitment in the minutes plan and use actual eligible involvement to update what is owed. A board mandate issued by the owning club SHALL reserve football only in the owner's team. Fixture eligibility, selection on merit, match stakes and the goalkeeper order SHALL continue to govern individual team sheets.
+
+#### Scenario: A regular loan enters the coach's plan
+
+- **WHEN** a borrower signs a regular for an open shirt, he stays eligible and other commitments do not change
+- **THEN** that share is present in the coach's plan and each eligible omission increases the football owed to him
+
+#### Scenario: The same shirt was offered twice
+
+- **WHEN** a second loanee would compete for minutes already promised to a signed or committed first choice
+- **THEN** the coach's projection for the second player uses the share still available for that shirt
+
+#### Scenario: A returning goalkeeper needs another destination
+
+- **WHEN** the declared number one at the prospective borrower would leave a goalkeeper seeking regular starts only a deputy's share
+- **THEN** the club cannot offer that player the number one's football
+
+#### Scenario: The parent bought a future starter
+
+- **WHEN** a player carries a succession mandate from his parent but agreed only a rotation role with his borrower
+- **THEN** the borrower budgets its rotation commitment and assigns no minutes for the parent's succession mandate
+
+### Requirement: A coach owns the playing-time promise he uses in recruitment
+
+For a personal starting-role commitment the coach SHALL identify the shirt, duration and share he intends to offer, including any temporary cover while an incumbent is unavailable. The signed commitment SHALL reserve a feasible share and remain visible through selection and review. If an early recovery, tactical change or new signing alters that plan, the coach can explain and propose revised terms. The player's agreement SHALL be required to replace an existing commitment. A manager change before signature SHALL trigger a fresh decision if the personal undertaking mattered. After signature the club SHALL honour its agreed terms and retain the identity of the person who gave his word.
+
+#### Scenario: Cover during an injury
+
+- **WHEN** a manager invites a player to start during an incumbent's recovery and to compete for rotation afterwards
+- **THEN** the offer records both parts, and using him as agreed after the incumbent returns fulfils the stated commitment
+
+#### Scenario: A different manager inherits the side
+
+- **WHEN** the coach who made a signed playing-time promise leaves
+- **THEN** the club retains the commitment, the successor can discuss the role with the player, and the original promise is attributed to the coach who made it
+
+#### Scenario: An injured starter returns early
+
+- **WHEN** a coach offered a loanee six weeks of starts and his incumbent returns to fitness after three
+- **THEN** he can uphold the promise or discuss the remaining weeks with the loanee, who can accept rotation or hold him to the original undertaking

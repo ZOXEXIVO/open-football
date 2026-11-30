@@ -9,23 +9,31 @@ use self::market::FreeAgentMarketPass;
 pub(in crate::country::result) use self::market::{FreeAgentLedger, FreeAgentWorld};
 use self::pricing::{BuyerRoleFit, FreeAgentMarketCalculator, FreeAgentOfferPricing};
 use super::config::TransferConfig;
-use super::execution::{ArrivalThreatProfile, SquadReactionPass, TransferExecution};
+use super::execution::{
+    ArrivalThreatProfile, DevelopmentLoanPathway, SquadReactionPass, TransferExecution,
+    TransferExecutor,
+};
 use super::types::DeferredTransfer;
 use crate::Club;
 use crate::Player;
+use crate::PlayerPlan;
+use crate::club::board::mandate::SigningMandate;
 use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
 use crate::club::player::mailbox::handlers::contract_proposal::ProcessContractHandler;
 use crate::club::player::transfer::{FreeAgentBlockReason, LevelFloor, MarketStage};
+use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
 use crate::club::team::squad::{ContractRenewalManager, WageStructureSnapshot};
 use crate::shared::{Currency, CurrencyValue};
-use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
+use crate::transfers::deal::offer::{ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus};
+use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{ForeignSlotCount, SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::market::region::ScoutingRegion;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::{TransferRequest, TransferRequestStatus};
+use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::needs::{
     EmergencyBuyerContext, EmergencyCandidateView, EmergencyGroupSlot, EmergencyProjectedSquad,
     EmergencySlotStrictness, EmergencySquadFillStrategy, EmergencyStrictness, FirstTeamSquadNeeds,
@@ -83,6 +91,7 @@ static UNKNOWN_NATIONALITY_WARNED: LazyLock<Mutex<FxHashSet<u32>>> =
 /// for Malta" forever, even after a year of unemployment.
 #[derive(Clone)]
 pub struct GlobalFreeAgentSummary {
+    pub(crate) arrival: ArrivalCandidate,
     /// The lowest division he will play in. Falls as he stays unsigned.
     pub level_floor: LevelFloor,
     /// The club that let him go, while that is still recent. 0 for nobody.
@@ -126,6 +135,7 @@ pub struct GlobalFreeAgentSummary {
     /// Professionalism normalised to [0,1] (raw attribute / 20). Feeds
     /// the soft-clearing opportunistic fit score — professional players
     /// settle for sensible squad-role deals.
+    pub ambition_drive: f32,
     pub professionalism_norm: f32,
     /// Anti-RNG pity streak carried from the player's market state, so
     /// the matcher can lift a structurally-signable player's daily
@@ -147,6 +157,7 @@ pub struct GlobalFreeAgentSummary {
 /// `sim.free_agents` requires `&mut SimulatorData` access, which the
 /// per-country handler doesn't have.
 pub struct GlobalFreeAgentSigning {
+    pub(crate) negotiation_id: Option<u32>,
     pub player_id: u32,
     pub player_name: String,
     pub buying_country_id: u32,
@@ -171,6 +182,8 @@ pub struct GlobalFreeAgentSigning {
 /// the contract policy from drifting between the two flows.
 #[derive(Debug, Clone, Copy)]
 pub struct EmergencySignedTerms {
+    pub pitch: Option<RecruitmentPitch>,
+    pub pitch_eligible: Option<bool>,
     pub annual_wage: u32,
     pub contract_years: u8,
     pub role: BuyerRoleFit,
@@ -194,12 +207,12 @@ impl EmergencySignedTerms {
             BuyerRoleFit::Backup | BuyerRoleFit::Emergency => None,
         };
         PersonalTermsOffer {
+            pitch: self.pitch,
+            pitch_eligible: self.pitch_eligible,
             annual_wage: Some(self.annual_wage),
-            signing_bonus: None,
-            agent_fee: None,
             contract_years: Some(self.contract_years),
             squad_status_promise,
-            release_clause_fee: None,
+            ..PersonalTermsOffer::default()
         }
     }
 }
@@ -211,6 +224,7 @@ impl EmergencySignedTerms {
 #[allow(dead_code)]
 #[derive(Clone)]
 pub(super) struct FreeAgentCandidate<'a> {
+    pub(super) arrival: ArrivalCandidate,
     pub player_id: u32,
     pub player_name: Cow<'a, str>,
     pub club_id: u32,
@@ -257,6 +271,7 @@ pub(super) struct FreeAgentCandidate<'a> {
     pub current_reputation: i16,
     /// Professionalism normalised to [0,1] (raw attribute / 20). Feeds
     /// the soft-clearing opportunistic fit score.
+    pub ambition_drive: f32,
     pub professionalism_norm: f32,
     /// Anti-RNG pity streak carried from the player's market state
     /// (0 for in-country expiring contracts — they aren't on the
@@ -775,6 +790,8 @@ impl FreeAgentPass {
                         to_club_id: agreement.to_club_id,
                         reason: TransferReason::key("pre_contract"),
                         terms: Some(EmergencySignedTerms {
+                            pitch: agreement.pitch,
+                            pitch_eligible: agreement.pitch_eligible,
                             annual_wage: agreement.annual_wage,
                             contract_years: agreement.contract_years,
                             role,
@@ -2550,11 +2567,8 @@ impl RequestCandidateGates {
         // it never lowers what the club asked for — a free "upgrade" who
         // does not improve on the incumbent is how a club ends up with
         // eight goalkeepers.
-        if candidate.ability < request.free_agent_floor(zero_fee_slack) {
+        if !request.admits(candidate.ability, zero_fee_slack) {
             return Err(FreeAgentBlockReason::BelowMinimumAbility);
-        }
-        if !request.fits_age(candidate.age) {
-            return Err(FreeAgentBlockReason::OutsideAgeBand);
         }
         let max_ca = FreeAgentMarketCalculator::max_acceptable_ca(
             buyer.club_score,
@@ -2576,9 +2590,12 @@ impl RequestCandidateGates {
         // then the role his arrival would give him. A side too thin to
         // field takes who it can get.
         if !buyer.fit.is_emergency()
-            && buyer
-                .fit
-                .would_be_surplus(candidate.ability, candidate.potential, candidate.age)
+            && buyer.fit.surplus_for(
+                request.horizon(),
+                candidate.ability,
+                candidate.potential,
+                0.5,
+            )
         {
             return Err(FreeAgentBlockReason::SurplusOnArrival);
         }
@@ -2646,6 +2663,7 @@ impl RequestCandidateOrdering {
     fn priority(
         candidate: &FreeAgentCandidate,
         buyer: &RequestBuyerContext<'_>,
+        request: &TransferRequest,
         group: PlayerFieldPositionGroup,
         role: BuyerRoleFit,
     ) -> f32 {
@@ -2690,7 +2708,9 @@ impl RequestCandidateOrdering {
         } else {
             0.0
         };
-        base + fresh_release + RequestCandidateOrdering::owner_money_nudge(buyer, candidate)
+        base * request.age_preference(candidate.age)
+            + fresh_release
+            + RequestCandidateOrdering::owner_money_nudge(buyer, candidate)
     }
 
     /// Ordering weight for the buying club's owner money, 0..
@@ -3083,6 +3103,7 @@ impl GlobalFreeAgentPool {
             .unwrap_or(0);
 
         GlobalFreeAgentSummary {
+            arrival: ArrivalCandidate::observed(player, date),
             level_floor: player.free_agent_floor(date, career_pressure),
             let_go_by,
             player_id: player.id,
@@ -3107,6 +3128,7 @@ impl GlobalFreeAgentPool {
             last_league_reputation,
             world_reputation: player.player_attributes.world_reputation,
             current_reputation: player.player_attributes.current_reputation,
+            ambition_drive: (player.attributes.ambition / 20.0).clamp(0.0, 1.0),
             professionalism_norm: (player.attributes.professionalism / 20.0).clamp(0.0, 1.0),
             failed_approach_streak,
             last_country_id,
@@ -3182,6 +3204,50 @@ impl GlobalFreeAgentPool {
         date: NaiveDate,
         _config: &TransferConfig,
     ) -> bool {
+        let buyer = signing.buying_club_id;
+        let country = signing.buying_country_id;
+        let id = signing.player_id;
+        if let Some(talk) = signing.negotiation_id
+            && !TransferExecutor::claim_registration(data, country, buyer, id, talk)
+        {
+            return false;
+        }
+        let reserved = data
+            .country_mut(country)
+            .and_then(|c| c.transfer_market.pool_arrivals.remove(&(buyer, id)));
+        let signed = Self::register(
+            data,
+            signing,
+            date,
+            reserved.is_some() || signing.negotiation_id.is_some(),
+        );
+        if let Some(destination) = data.country_mut(country) {
+            if signed && let Some(group) = reserved.and_then(|arrival| arrival.fills_group) {
+                TransferPlanSync::mark_group_fulfilled(destination, buyer, group);
+            }
+            if !signed && let Some(talk_id) = signing.negotiation_id {
+                if let Some(talk) = destination.transfer_market.negotiations.get_mut(&talk_id) {
+                    talk.reject();
+                }
+                ApproachPass::on_negotiation_resolved(destination, buyer, id, false);
+                if data.free_agents.slot_of(id).is_some()
+                    && let Some(destination) = data.country_mut(country)
+                {
+                    destination
+                        .transfer_market
+                        .reopen_after_failed_execution(id, 0);
+                }
+            }
+        }
+        signed
+    }
+
+    fn register(
+        data: &mut SimulatorData,
+        signing: &GlobalFreeAgentSigning,
+        date: NaiveDate,
+        reserved: bool,
+    ) -> bool {
         // Pre-check 1: is the player still in the global pool? Where he came
         // FROM is read now, before the signing clears his market state. A
         // pool signing writes `from_club_id: 0`, so this is the only record
@@ -3196,10 +3262,34 @@ impl GlobalFreeAgentPool {
             .unwrap_or(0);
 
         // Pre-check 2: the buying club can still accept a player.
+        let passport = data.free_agents[player_idx].country_id;
         let has_room = data
             .country(signing.buying_country_id)
-            .and_then(|c| c.clubs.iter().find(|c| c.id == signing.buying_club_id))
-            .is_some_and(ClubView::can_accept_player);
+            .is_some_and(|country| {
+                if !reserved {
+                    return ClubView::can_reserve_arrival_during(
+                        country,
+                        signing.buying_club_id,
+                        signing.player_id,
+                        Some(passport),
+                        0.0,
+                        ArrivalTerm {
+                            start: date,
+                            end: None,
+                        },
+                    );
+                }
+                country
+                    .clubs
+                    .iter()
+                    .find(|club| club.id == signing.buying_club_id)
+                    .is_some_and(|buyer| {
+                        ClubView::can_accept_player(buyer)
+                            && !SquadRegistrationLimits::new(country.id, &country.regulations)
+                                .count(buyer)
+                                .would_block(passport)
+                    })
+            });
         if !has_room {
             return false;
         }
@@ -3208,12 +3298,23 @@ impl GlobalFreeAgentPool {
         // the contract, so the role the club pitched him is the one his
         // plan is formed from.
         let terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
+        let candidate = ArrivalCandidate::observed(&data.free_agents[player_idx], date);
+        let mandate = data.country(signing.buying_country_id).and_then(|c| {
+            ArrivalProjection::free_mandate(
+                c,
+                signing.buying_club_id,
+                candidate,
+                &signing.reason.key,
+                date,
+            )
+        });
         if !Self::complete_signing(
             data,
             player_idx,
             signing.buying_country_id,
             signing.buying_club_id,
             terms.as_ref(),
+            mandate,
             date,
         ) {
             return false;
@@ -3266,6 +3367,7 @@ impl GlobalFreeAgentPool {
             transfer.buying_country_id,
             transfer.buying_club_id,
             transfer.personal_terms.as_ref(),
+            transfer.mandate,
             date,
         );
         if signed {
@@ -3288,6 +3390,7 @@ impl GlobalFreeAgentPool {
         buying_country_id: u32,
         buying_club_id: u32,
         terms: Option<&PersonalTermsOffer>,
+        mandate: Option<SigningMandate>,
         date: NaiveDate,
     ) -> bool {
         // Capture the destination snapshot while we hold the read borrow;
@@ -3312,6 +3415,17 @@ impl GlobalFreeAgentPool {
             snapshot.league_reputation,
             terms,
         );
+
+        if let Some(mandate) = mandate {
+            let wage = player
+                .contract
+                .as_ref()
+                .map_or(0.0, |c| f64::from(c.salary));
+            player.plan = Some(PlayerPlan::from_mandate(
+                mandate.with_money(0.0, wage),
+                date,
+            ));
+        }
 
         // Now place the player at the buying club. Re-borrow mutably; the
         // snapshot above guarantees the country/club lookup will succeed,
@@ -3386,6 +3500,13 @@ impl GlobalFreeAgentPool {
         );
 
         ApproachPass::clear_player_interest(buying_country, player_id);
+        DevelopmentLoanPathway::stage_after_purchase(
+            buying_country,
+            buying_club_id,
+            player_id,
+            terms,
+            date,
+        );
 
         // Stale interest in OTHER countries — monitoring or shortlist rows
         // that survived the local clear — is swept by the caller. That sweep

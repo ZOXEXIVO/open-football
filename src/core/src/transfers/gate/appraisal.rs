@@ -46,6 +46,7 @@ use crate::club::player::mind::{
 use crate::club::player::transfer::LevelFloor;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::deal::offer::PromisedSquadStatus;
+use crate::transfers::deal::pitch::{PitchClaim, RecruitmentPitch};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::minutes::PlayingTimeExpectation;
 
@@ -85,6 +86,9 @@ pub struct OfferView {
     /// The shirt the buyer says it is offering. `None` = nothing promised,
     /// which reads as "he will have to earn it".
     pub promised_status: Option<PromisedSquadStatus>,
+    pub projected_shares: Option<(f32, f32)>,
+    pub pitch: Option<RecruitmentPitch>,
+    pub alternative_share: Option<f32>,
     /// Sporting distance of the move, positive when the buyer is below the
     /// seller — [`crate::transfers::gate::TransferPlausibilityEvaluator::sporting_drop`].
     pub sporting_drop: f32,
@@ -143,6 +147,9 @@ impl OfferView {
             buyer_region: ScoutingRegion::WesternEurope,
             offered_wage: 0.0,
             promised_status: None,
+            projected_shares: None,
+            pitch: None,
+            alternative_share: None,
             sporting_drop: 0.0,
             league_level: 0,
             prestige_drop: 0.0,
@@ -265,6 +272,8 @@ pub struct PlayerStance {
     /// His memory of the buying club, −1..+1. Broke through here, won
     /// everything here, was sold against his will, was lied to.
     pub buyer_sentiment: f32,
+    /// The credibility of a sporting promise from this specific borrower.
+    pub borrower_role_trust: f32,
     /// Agent bias on this move, −1..+1. Positive argues for signing.
     pub agent_bias: f32,
     /// The buyer is one of the clubs he grew up wanting to play for.
@@ -329,6 +338,7 @@ impl PlayerStance {
             stay_pressure: 0.0,
             secure_future_pressure: 0.0,
             buyer_sentiment: 0.0,
+            borrower_role_trust: 0.0,
             agent_bias: 0.0,
             buyer_is_favourite: false,
             language_profile: LanguageProfile::default(),
@@ -561,6 +571,7 @@ impl TermsRefusalCause {
 pub struct Appraisal {
     /// `U` — the sum, before the private disposition.
     pub utility: f32,
+    pub pitch: f32,
     pub money: f32,
     pub sport: f32,
     pub role: f32,
@@ -635,7 +646,7 @@ impl Appraisal {
     pub fn explain(&self) -> String {
         format!(
             "U={:+.3} (M{:+.3} S{:+.3} R{:+.3} P{:+.3} H{:+.3} D{:+.3} A{:+.3} F{:+.3} \
-             N{:+.3} L{:+.3} C{:+.3}) eps={:+.3} w_m={:.2} reservation={}",
+             N{:+.3} L{:+.3} C{:+.3} pitch{:+.3}) eps={:+.3} w_m={:.2} reservation={}",
             self.utility,
             self.money,
             self.sport,
@@ -648,6 +659,7 @@ impl Appraisal {
             self.plan_fit,
             self.floor,
             self.career,
+            self.pitch,
             self.disposition,
             self.money_weight,
             self.reservation_wage,
@@ -942,8 +954,7 @@ impl PlayerOfferAppraisal {
         // term with a different weight.
         let anchor = Self::anchor(stance);
         let money_weight = Self::money_weight(stance, loan, cfg);
-        let offered = offer.offered_wage.max(Self::WAGE_FLOOR);
-        let money = money_weight * (offered / anchor).ln() as f32;
+        let money = money_weight * (offer.offered_wage.max(Self::WAGE_FLOOR) / anchor).ln() as f32;
 
         // ── S · sport ───────────────────────────────────────────
         let sport_weight = Self::sport_weight(stance, cfg, loan);
@@ -965,10 +976,7 @@ impl PlayerOfferAppraisal {
         // says what he currently is. Compensable — a bigger stage or a much
         // bigger wage can still buy a bench seat, because they are separate
         // positive terms on the same scale rather than a discount here.
-        let promised = PlayingTimeExpectation::promised_standing(offer.promised_status.as_ref());
-        let importance = stance.importance.clamp(0.0, 1.0);
-        let role = cfg.role_gain * (promised - stance.starter_ratio.clamp(0.0, 1.0))
-            - cfg.role_demotion * importance * (importance - promised).max(0.0);
+        let role = Self::role(stance, offer, cfg);
 
         // ── P · place ───────────────────────────────────────────
         //
@@ -1083,7 +1091,10 @@ impl PlayerOfferAppraisal {
             cfg.career_cost * pull * (1.0 - money_weight)
         };
 
-        let utility = money + sport + role + place + home + push - attachment
+        let pitch = offer.pitch.as_ref().map_or(0.0, |pitch| {
+            Self::pitch_effect(stance, pitch, offer.alternative_share)
+        });
+        let utility = pitch + money + sport + role + place + home + push - attachment
             + memory
             + plan_fit
             + floor
@@ -1097,6 +1108,7 @@ impl PlayerOfferAppraisal {
 
         Appraisal {
             utility,
+            pitch,
             money,
             sport,
             role,
@@ -1128,6 +1140,47 @@ impl PlayerOfferAppraisal {
         }
         let current = stance.current_wage.max(Self::WAGE_FLOOR);
         (current * fair).sqrt().max(Self::WAGE_FLOOR)
+    }
+
+    fn role(stance: &PlayerStance, offer: &OfferView, cfg: &AppraisalConfig) -> f32 {
+        let (promised, home) = offer.projected_shares.unwrap_or_else(|| {
+            (
+                PlayingTimeExpectation::promised_standing(offer.promised_status.as_ref()),
+                stance.starter_ratio,
+            )
+        });
+        let promised = if offer.promised_status.is_some() || offer.projected_shares.is_some() {
+            (promised * (1.0 + 0.30 * stance.borrower_role_trust)).clamp(0.0, 1.0)
+        } else {
+            promised
+        };
+        let importance = stance.importance.clamp(0.0, 1.0);
+        cfg.role_gain * (promised - home.clamp(0.0, 1.0))
+            - cfg.role_demotion * importance * (importance - promised).max(0.0)
+    }
+
+    /// What the named speaker adds once the promised football is priced.
+    pub fn pitch_effect(
+        stance: &PlayerStance,
+        pitch: &RecruitmentPitch,
+        alternative_share: Option<f32>,
+    ) -> f32 {
+        let credibility = pitch.credibility.clamp(0.0, 1.0);
+        let affinity = pitch.affinity.clamp(-1.0, 1.0);
+        let ambition = stance.ambition_drive.clamp(0.0, 1.0);
+        let weight = pitch.importance.clamp(0.0, 1.0);
+        let confidence = match pitch.claim {
+            PitchClaim::WinTitle { .. } => (1.6 * credibility - 0.85) * (0.5 + 0.5 * ambition),
+            PitchClaim::Challenge { .. } => (1.15 * credibility - 0.35) * (0.5 + 0.5 * ambition),
+            PitchClaim::Start { share, .. } => {
+                credibility
+                    - 0.45
+                    - alternative_share.map_or(0.0, |outside| (outside - share).max(0.0))
+            }
+            PitchClaim::PlayPosition(_) => credibility - 0.35,
+            PitchClaim::Compete(_) => 0.55 * credibility,
+        };
+        weight * (0.19 * confidence + 0.11 * affinity)
     }
 
     /// What pushes him toward any move at all.
@@ -1267,6 +1320,70 @@ mod tests {
 
     fn appraise(stance: &PlayerStance, offer: &OfferView) -> Appraisal {
         PlayerOfferAppraisal::appraise(stance, offer, 0.0, &AppraisalConfig::default())
+    }
+
+    #[test]
+    fn the_same_terms_can_be_tipped_by_a_trusted_challenge_or_hurt_by_an_unlikely_title() {
+        use crate::transfers::deal::pitch::PitchGround;
+        let date = chrono::NaiveDate::from_ymd_opt(2027, 7, 1).unwrap();
+        let pitch = RecruitmentPitch {
+            manager_id: 12,
+            player_id: 4,
+            club_id: 9,
+            opening_id: 2,
+            proposed_on: date,
+            until: date + chrono::Duration::days(300),
+            ground: PitchGround::SportingProject,
+            claim: PitchClaim::Challenge {
+                league_id: 5,
+                season: 2027,
+            },
+            importance: 1.0,
+            credibility: 0.85,
+            affinity: 0.8,
+        };
+        let stance = PlayerStance {
+            ambition_drive: 0.9,
+            ..PlayerStance::neutral()
+        };
+        let ordinary = OfferView {
+            offered_wage: PlayerOfferAppraisal::anchor(&stance),
+            ..OfferView::neutral()
+        };
+        let config = AppraisalConfig::default();
+        let disposition = -appraise(&stance, &ordinary).utility - 0.04;
+        let read = |pitch| {
+            PlayerOfferAppraisal::appraise(
+                &stance,
+                &OfferView { pitch, ..ordinary },
+                disposition,
+                &config,
+            )
+        };
+        assert!(!read(None).accepts());
+        assert!(read(Some(pitch)).accepts());
+        let implausible = RecruitmentPitch {
+            claim: PitchClaim::WinTitle {
+                league_id: 5,
+                season: 2027,
+            },
+            credibility: 0.05,
+            ..pitch
+        };
+        assert!(read(Some(implausible)).utility < read(None).utility);
+        let settled = PlayerStance {
+            loyalty_drive: 1.0,
+            stay_pressure: 1.0,
+            ..stance
+        };
+        let weak_offer = OfferView {
+            pitch: Some(pitch),
+            offered_wage: ordinary.offered_wage * 0.3,
+            ..ordinary
+        };
+        assert!(
+            !PlayerOfferAppraisal::appraise(&settled, &weak_offer, disposition, &config).accepts()
+        );
     }
 
     #[test]

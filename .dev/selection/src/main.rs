@@ -11,24 +11,18 @@
 //!   dev_selection --noise <c> <d>                     what two runs of one build differ by
 //!   dev_selection --bands                             the reference bands and their sources
 
-mod census;
-mod reference;
-mod report;
-mod world;
-
-use census::Census;
 use core::{FootballSimulator, SimulationResult, SimulatorData};
 use database::{DatabaseGenerator, DatabaseLoader};
+use dev_selection::SelectionObserver;
+use dev_selection::reference::RealFootball;
+use dev_selection::report::{Comparison, Report};
 use env_logger::Env;
 use mimalloc::MiMalloc;
-use reference::RealFootball;
-use report::{Comparison, Report};
 use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
-use world::{DayFacts, WorldIndex};
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -38,10 +32,6 @@ struct Harness {
 }
 
 impl Harness {
-    const DEFAULT_DAYS: u32 = 330;
-    /// Promotions and relegations move teams between tiers.
-    const REINDEX_DAYS: u32 = 30;
-
     fn generate() -> Self {
         let database = DatabaseLoader::load();
         Harness {
@@ -73,14 +63,13 @@ impl Harness {
         );
         println!("# args {days}");
         println!("start date {}", self.data.date.date());
-        let mut census = Census::new(&self.data);
+        let mut census = SelectionObserver::at_opening(&self.data);
         let started = Instant::now();
         for day in 1..=days {
-            let facts = DayFacts::read(&self.data, &census.index);
+            let facts = census.before_day(&self.data);
             let result = self.tick();
-            census.record_day(&self.data, &facts, &result);
-            if day % Self::REINDEX_DAYS == 0 {
-                census.index = WorldIndex::build(&self.data);
+            census.observe_day(&self.data, day, &facts, &result);
+            if day % SelectionObserver::REINDEX_DAYS == 0 {
                 eprintln!(
                     "day {day} ({}) {:.0} s",
                     self.data.date.date(),
@@ -135,7 +124,7 @@ impl Command {
             return Ok(Command::Noise(a, b));
         }
         match args.first() {
-            None => Ok(Command::Census(Harness::DEFAULT_DAYS)),
+            None => Ok(Command::Census(SelectionObserver::SEASON_DAYS)),
             Some(days) => days
                 .parse()
                 .map(Command::Census)

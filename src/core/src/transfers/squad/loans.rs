@@ -321,9 +321,7 @@ impl LoanOutScan {
         // ceiling read against the best man in his group, tightened by
         // how high up the chart he sits — the same shape as the
         // branches below.
-        if player_info.age <= UnsettledAbroadScan::MAX_AGE
-            && (player_info.current_ability as i16) < group_best as i16 - depth_cushion
-        {
+        if (player_info.current_ability as i16) < group_best as i16 - depth_cushion {
             let adaptation = Some(
                 player.adaptation_score(
                     date,

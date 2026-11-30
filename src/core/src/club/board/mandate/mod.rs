@@ -14,6 +14,7 @@
 pub mod doctrine;
 pub mod ledger;
 
+use crate::ClubPhilosophy;
 use chrono::{Duration, NaiveDate};
 
 use crate::club::CareerRunway;
@@ -349,10 +350,18 @@ impl MinutesCurve {
     }
 }
 
+/// The outcome the owner intends to review for a development purchase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProspectObjective {
+    FirstTeam,
+    Resale,
+}
+
 /// What the board signed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SigningMandate {
     pub purpose: MandatePurpose,
+    pub prospect_objective: Option<ProspectObjective>,
     /// Expected share of the club's matches per season over the deal.
     pub minutes: MinutesCurve,
     pub approved_fee: f64,
@@ -376,6 +385,8 @@ impl SigningMandate {
     ) -> Self {
         SigningMandate {
             purpose,
+            prospect_objective: (purpose == MandatePurpose::Prospect)
+                .then_some(ProspectObjective::FirstTeam),
             minutes: MinutesCurve::for_purpose(purpose, group, issued, player_age),
             approved_fee: 0.0,
             approved_wage: 0.0,
@@ -394,19 +405,31 @@ impl SigningMandate {
         let group = player.position().position_group();
         let age = player.age(date);
         let promise = player
-            .contract
+            .contract_loan
             .as_ref()
-            .map(|c| c.squad_status.clone())
-            .unwrap_or(PlayerSquadStatus::NotYetSet);
+            .and_then(|loan| loan.loan_playing_time.as_ref().map(|role| &role.status))
+            .or_else(|| player.contract.as_ref().map(|c| &c.squad_status))
+            .unwrap_or(&PlayerSquadStatus::NotYetSet);
         let below_first_team = ClubLevelAnchor::for_reputation(club_reputation as f32 / 10_000.0)
             .is_below_rotation_band(AbilityEstimator::observable_level(player), group);
         SigningMandate::new(
-            MandatePurpose::from_promise(&promise, CareerRunway::at(age), below_first_team),
+            MandatePurpose::from_promise(promise, CareerRunway::at(age), below_first_team),
             group,
             age,
             date,
             MandateAuthor::Board,
         )
+    }
+
+    /// A development purchase at a selling club is expected to recover its costs on exit.
+    pub fn for_owner(mut self, philosophy: &ClubPhilosophy) -> Self {
+        if self.purpose == MandatePurpose::Prospect {
+            self.prospect_objective = Some(match philosophy {
+                ClubPhilosophy::DevelopAndSell => ProspectObjective::Resale,
+                _ => ProspectObjective::FirstTeam,
+            });
+        }
+        self
     }
 
     pub fn with_money(mut self, fee: f64, wage: f64) -> Self {

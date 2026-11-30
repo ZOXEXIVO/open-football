@@ -50,21 +50,43 @@ pub struct MatchdayOutcome<'gc> {
 }
 
 impl MatchdayPhase {
+    fn world_player_pool(
+        data: &SimulatorData,
+        today: chrono::NaiveDate,
+        window_open: bool,
+    ) -> Vec<PlayerSummary> {
+        let summaries = |country: &crate::Country| {
+            ScoutingPass::collect_player_pool(country, today, window_open)
+        };
+        if let Some(workers) = crate::simulator::CountryWorkers::configured() {
+            let countries = data.continents.iter().flat_map(|c| &c.countries).collect();
+            return workers
+                .map(
+                    countries,
+                    today,
+                    crate::simulator::CountryPhase::Snapshot,
+                    |country| country.id,
+                    summaries,
+                )
+                .into_iter()
+                .flatten()
+                .collect();
+        }
+        data.continents
+            .par_iter()
+            .flat_map(|continent| continent.countries.par_iter())
+            .flat_map_iter(summaries)
+            .collect()
+    }
+
     pub fn run<'gc>(data: &mut SimulatorData, ctx: &GlobalContext<'gc>) -> MatchdayOutcome<'gc> {
         let panicks_before = ContinentPanicMetrics::total();
 
         let phase = PerformanceProfiler::phase_scope("A0_world_snapshots", 0);
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
-        let world_pool: Vec<PlayerSummary> = data
-            .continents
-            .par_iter()
-            .flat_map(|continent| continent.countries.par_iter())
-            .flat_map_iter(|country| {
-                ScoutingPass::collect_player_pool(country, today, window_open_somewhere)
-            })
-            .collect();
-        let world_index = WorldPoolIndex::build(&world_pool);
+        let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
+        let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);
         let placement_reach = if window_open_somewhere {
             data.collect_placement_reach()

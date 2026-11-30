@@ -37,7 +37,7 @@ use crate::club::player::statistics::MatchExperienceBackground;
 use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::agreement::{
-    LoanMoney, MoneyReading, ParentReading, ParentWillingness,
+    LoanMoney, MoneyReading, ParentReading, ParentWillingness, PreviousPlacement,
 };
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::transfers::squad::SquadReviewPass;
@@ -356,6 +356,14 @@ impl LoanAssetGuard {
             starter_share,
             runway: CareerRunway::at(self.age),
             loans_used: plan.map(|p| p.loans_used).unwrap_or(0),
+            previous_spell: player.statistics_history.recent_loan_verdict(club.id),
+            previous_underuse: player
+                .statistics_history
+                .completed_loans
+                .iter()
+                .rev()
+                .find(|spell| spell.parent_club_id == club.id)
+                .and_then(PreviousPlacement::underused),
             development: self.is_development(),
             group_count,
             group_min_needed: club
@@ -432,6 +440,10 @@ impl LoanAssetGuard {
     /// `OF_LOAN_AGREEMENT_OFF` arm rebuilds its peer band from.
     pub(crate) fn group(&self) -> PlayerFieldPositionGroup {
         self.group
+    }
+
+    pub(crate) fn market_value(&self) -> f64 {
+        self.value
     }
 
     pub(crate) fn parent_anchor(&self) -> ClubLevelAnchor {

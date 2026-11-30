@@ -30,6 +30,7 @@ impl GroupFx {
             player_id: id,
             primary_position: primary,
             current_ability: ca,
+            observed_ability: ca,
             estimated_potential: ca,
             potential_confidence: 0.5,
             age: 26,

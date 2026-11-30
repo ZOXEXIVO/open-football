@@ -117,3 +117,41 @@ the observation a new search needs. A vacancy with no names behind it SHALL go t
 #### Scenario: A sale nobody saw coming
 - **WHEN** a settled regular is sold to an offer the club could not refuse and the desk held no list
 - **THEN** the search runs as any new search does, at the vacancy's urgency
+
+### Requirement: The recruiting club ranks candidates for the job it is offering
+
+A search to play now SHALL rank candidates on observed positional fit, attainable playing standard, availability, cost and confidence. A modest assessed ceiling or small resale margin SHALL allow a player to compete for such a job on permanent, free or loan terms. A development search SHALL also value credible growth, the quality of evidence for it and a viable place to play. The search, shortlist and board hearing SHALL carry the same purpose. Staff assessments SHALL use observable evidence and scouting uncertainty. A birthday or an undisclosed ability ceiling SHALL NOT establish a prospect's case by itself.
+
+#### Scenario: A useful young professional moves down a level
+
+- **WHEN** a smaller club has a senior vacancy and an affordable 21-year-old with little assessed growth would improve that shirt more than a costlier, less ready prospect
+- **THEN** the club ranks the ready player first for the vacancy and can open the permanent negotiation through the usual gate
+
+#### Scenario: The same player can be borrowed
+
+- **WHEN** the same club cannot fund the transfer fee, the parent would lend him, and its share of his wage is affordable
+- **THEN** its loan search can advance him for that same senior job even with modest growth and ordinary match ratings
+
+#### Scenario: A scout has a different brief
+
+- **WHEN** two teenagers cost the same and would contribute equally today, but repeated observations support greater growth for one and both have viable places to develop
+- **THEN** a development shortlist ranks the better-evidenced upside higher
+
+#### Scenario: Depth has a use for experience
+
+- **WHEN** an experienced player can fill a short cover need better than a younger candidate of comparable cost, and the player's fitness and availability support the term
+- **THEN** the club can rank him first for that brief
+
+### Requirement: Preferred ages express a club's taste in a player
+
+Scouting assignments, shortlist fallbacks and the board SHALL treat preferred ages as gradual preferences for a typical career trajectory. Observed progress, position, current contribution, fitness, contract horizon and a viable role SHALL determine whether an unusual candidate merits pursuit. Football eligibility rules specific to the competition still apply. A coach's personal interest SHALL be attributable to a player the club could plausibly pursue.
+
+#### Scenario: A late-developing goalkeeper
+
+- **WHEN** a goalkeeper with a recent sustained improvement and a credible succession role passes the once-preferred upper age of a development search
+- **THEN** the club can still scout, shortlist and pursue him on that evidence
+
+#### Scenario: A birthday between observation and negotiation
+
+- **WHEN** an otherwise identical senior candidate crosses a preferred age during the week between observation and negotiation
+- **THEN** his age preference changes gradually and the club can carry the same evidence through both stages

@@ -16,7 +16,7 @@ use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::player::transfer::SettlementOutlook;
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
-use crate::{Club, PathwayStage, Person, Player};
+use crate::{Club, PathwayStage, Player};
 
 /// One of the club's listings, as the market saw it through the window.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +58,7 @@ impl StrandedCase {
     #[allow(clippy::too_many_arguments)]
     fn read(
         player: &Player,
+        parent_id: u32,
         team_slug: &str,
         listing: &StrandedListing,
         market: &StrandedMarket,
@@ -82,8 +83,7 @@ impl StrandedCase {
             book_value: player.book_value(date),
             has_loan_runway: ClubBoard::has_loan_runway(
                 Some((contract_days_left / 30) as i32),
-                player.age(date),
-                player.plan.as_ref().map_or(0, |p| p.loans_used),
+                player.statistics_history.recent_loan_verdict(parent_id),
             ),
             settlement: player.settlement_ask(date, outlook),
         })
@@ -165,6 +165,7 @@ impl Club {
         }
         let case = StrandedCase::read(
             player,
+            self.id,
             &team_slug,
             listing,
             market,

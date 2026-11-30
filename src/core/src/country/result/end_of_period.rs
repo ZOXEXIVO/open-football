@@ -16,8 +16,10 @@ use crate::club::team::reputation::{Achievement, AchievementType};
 use crate::club::team::squad::{ContractRenewalManager, WageStructureSnapshot};
 use crate::country::process::PromotionRelegationSwap;
 use crate::league::LeagueLadder;
+use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
 use crate::transfers::deal::offer::PromisedSquadStatus;
+use crate::transfers::deal::{CompletedTransfer, TransferReason, TransferType};
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{
     AppraisalConfig, MoveTerms, OfferKind, OfferViewBuilder, PlayerDisposition,
@@ -26,6 +28,7 @@ use crate::transfers::gate::{
 };
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::squad::LevelBand;
+use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::value::wage::BuyerLevelWage;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::utils::{DateUtils, FormattingUtils};
@@ -34,9 +37,9 @@ use crate::world::bootstrap::ClubIdentity;
 use crate::{
     Club, ClubResult, Country, HappinessEventCause, HappinessEventContext, HappinessEventScope,
     HappinessEventSeverity, HappinessEventType, LoanEventContext, LoanEventKind, LoanSpellRecord,
-    Person, Player, PlayerClubContract, PlayerFieldPositionGroup, PlayerHappiness, PlayerMessage,
-    PlayerMessageType, PlayerSquadStatus, RetirementReason, SeasonOutcomeContext,
-    SeasonOutcomeKind, StaffPosition, Team, TeamInfo, TeamType,
+    Person, Player, PlayerFieldPositionGroup, PlayerHappiness, PlayerMessage, PlayerMessageType,
+    PlayerSquadStatus, RetirementReason, SeasonOutcomeContext, SeasonOutcomeKind, StaffPosition,
+    Team, TeamInfo, TeamType,
 };
 use chrono::{Datelike, NaiveDate};
 use log::{debug, info};
@@ -97,13 +100,6 @@ struct WarehousedLoans {
 }
 
 impl WarehousedLoans {
-    /// A loaned-in player needs at least this many days settled before the
-    /// borrower's appearance record is judged enough to call him surplus.
-    const SETTLE_DAYS: i64 = 90;
-    /// At/under this appearance count over the settling window the loanee
-    /// is plainly not being used.
-    const UNUSED_APPS: u16 = 3;
-
     fn for_team(team: &Team) -> Self {
         let mut kept_ids: FxHashSet<u32> = FxHashSet::default();
         let groups = [
@@ -117,7 +113,8 @@ impl WarehousedLoans {
                 .players
                 .iter()
                 .filter(|p| p.position().position_group() == group)
-                .map(|p| (p.id, p.player_attributes.current_ability))
+                .filter(|p| !p.player_attributes.is_injured)
+                .map(|p| (p.id, AbilityEstimator::observable_level(p)))
                 .collect();
             ranked.sort_by_key(|r| Reverse(r.1));
             for (id, _) in ranked.into_iter().take(group.ideal_squad_depth()) {
@@ -127,24 +124,37 @@ impl WarehousedLoans {
         WarehousedLoans { kept_ids }
     }
 
-    /// True when `player` is a non-expiring loaned-in player the borrower is
-    /// warehousing — outside the kept set, settled past `SETTLE_DAYS` with
-    /// `UNUSED_APPS` or fewer appearances and no permanent option — so the
-    /// loan should be ended early. Owned players and kept (playing) loanees
-    /// return false.
     fn is_surplus(&self, player: &Player, date: NaiveDate) -> bool {
         let Some(loan) = player.contract_loan.as_ref() else {
             return false;
         };
-        loan.loan_from_club_id.is_some()
-            && loan.expiration > date
-            && !self.kept_ids.contains(&player.id)
-            && loan.loan_future_fee.is_none()
-            && loan
-                .started
-                .map(|s| (date - s).num_days() >= Self::SETTLE_DAYS)
-                .unwrap_or(false)
-            && (player.statistics.played + player.statistics.played_subs) < Self::UNUSED_APPS
+        if loan.loan_from_club_id.is_none()
+            || loan.has_loan_purchase_clause()
+            || self.kept_ids.contains(&player.id)
+            || player.player_attributes.is_injured
+        {
+            return false;
+        }
+        let Some(start) = loan.started else {
+            return false;
+        };
+        let settled_days = (date - start).num_days().max(0) as f32;
+        let remaining_days = (loan.expiration - date).num_days().max(0) as f32;
+        let eligible = f32::from(player.happiness.eligible_official_matches_since_join);
+        let delivered = player.happiness.official_minutes_since_join as f32 / 90.0;
+        let unused = if let Some(role) = &loan.loan_playing_time {
+            (role.share * eligible - delivered).max(0.0)
+        } else {
+            // With no signed target the only case is sustained near-total exclusion.
+            let omission_share = (1.0 - delivered / eligible.max(1.0)).clamp(0.0, 1.0);
+            0.40 * eligible * omission_share.powi(6)
+        };
+        // Sparse evidence, little time to settle, and only the closing fixtures
+        // left each weaken the case for disrupting the spell.
+        let confidence = settled_days / (settled_days + 35.0);
+        let time_to_redeploy = remaining_days / (remaining_days + 21.0);
+        let cfg = crate::club::player::happiness::PlayingTimeFrustrationConfig::default();
+        cfg.owed_severity(unused) * confidence * time_to_redeploy > 0.22
     }
 }
 
@@ -619,6 +629,7 @@ impl CountryResult {
                     data,
                     country,
                     club,
+                    team,
                     player,
                     &warehoused,
                     date,
@@ -663,6 +674,7 @@ impl CountryResult {
         data: &SimulatorData,
         country: &Country,
         club: &Club,
+        team: &Team,
         player: &Player,
         warehoused: &WarehousedLoans,
         date: NaiveDate,
@@ -685,7 +697,22 @@ impl CountryResult {
             declined_buyout: None,
         };
         let decision = if expiring {
-            Self::decide_loan_buyout(club, player, loan_contract, date)
+            let fee = loan_contract.loan_purchase_fee(|| {
+                let league_rep = team
+                    .league_id
+                    .and_then(|id| data.league(id))
+                    .map_or(0, |league| league.reputation);
+                player.value(date, league_rep, team.reputation.market_value_score())
+            });
+            fee.map(|fee| {
+                Self::decide_loan_buyout(
+                    club,
+                    player,
+                    fee,
+                    loan_contract.loan_future_fee_obligation,
+                    date,
+                )
+            })
         } else {
             None
         };
@@ -722,27 +749,27 @@ impl CountryResult {
     fn decide_loan_buyout(
         club: &Club,
         player: &Player,
-        loan: &PlayerClubContract,
+        fee: u32,
+        obligation: bool,
         date: NaiveDate,
-    ) -> Option<LoanBuyoutDecision> {
-        let fee = loan.loan_future_fee?;
-        if loan.loan_future_fee_obligation {
+    ) -> LoanBuyoutDecision {
+        if obligation {
             let club_reputation = club.teams.main().map(|t| t.reputation.world).unwrap_or(0);
-            return Some(LoanBuyoutDecision::Buy(LoanBuyout {
+            return LoanBuyoutDecision::Buy(LoanBuyout {
                 fee,
                 obligation: true,
                 mandate: SigningMandate::unnegotiated(player, club_reputation, date),
-            }));
+            });
         }
         let (proposal, decision) = club.hear_option_to_buy(player, fee as f64, date);
-        Some(match decision {
+        match decision {
             BoardTransferDecision::Vetoed(concern) => LoanBuyoutDecision::TurnedDown(concern),
             _ => LoanBuyoutDecision::Buy(LoanBuyout {
                 fee,
                 obligation: false,
                 mandate: proposal.mandate,
             }),
-        })
+        }
     }
 
     /// The player's side of an option to buy. The borrower's board has
@@ -765,10 +792,10 @@ impl CountryResult {
         let borrower_rep = borrower.teams.main()?.reputation.overall_score();
         let parent_rep = parent.teams.main()?.reputation.overall_score();
         let borrower_league_rep = LoanPipeline::club_league_reputation(country, borrower);
-        let promised = player
-            .contract_loan
-            .as_ref()
-            .and_then(|loan| PromisedSquadStatus::of_status(&loan.squad_status));
+        let loan = player.contract_loan.as_ref()?;
+        let role = loan.loan_playing_time.as_ref();
+        let promised =
+            PromisedSquadStatus::of_status(role.map_or(&loan.squad_status, |r| &r.status));
         // What he is where he has been playing all season, and how far
         // the club that owns him sits above it. Neither read prices a
         // market, so neither needs the world's geography.
@@ -819,7 +846,7 @@ impl CountryResult {
             borrower_league_rep,
             promised,
         );
-        let offer = OfferViewBuilder::build(
+        let mut offer = OfferViewBuilder::build(
             OfferKind::Permanent,
             country,
             borrower.id,
@@ -830,6 +857,12 @@ impl CountryResult {
             borrower_rep,
             &MarketMap::default(),
         );
+        offer.projected_shares = role.map(|r| {
+            (
+                r.share,
+                ArrivalProjection::home_share(parent_country, parent_club_id, player, date),
+            )
+        });
         let cfg = AppraisalConfig::default();
         let disposition = PlayerDisposition::for_negotiation(
             country.id,
@@ -894,7 +927,9 @@ impl CountryResult {
 
         let (parent_info, selling_reputation, buying_reputation) =
             Self::buyout_team_info(data, borrowing, parent);
-        Self::book_loan_buyout(data, borrowing, parent, &event, fee, date);
+        if !Self::book_loan_buyout(data, borrowing, parent, &event, fee, date) {
+            return;
+        }
         Self::complete_loan_buyout(
             data,
             event,
@@ -962,17 +997,44 @@ impl CountryResult {
         event: &LoanReturnEvent,
         fee: u32,
         date: NaiveDate,
-    ) {
+    ) -> bool {
         let (bci, bcoi, bcli, _) = borrowing;
-        let (pci, pcoi, pcli, _) = parent;
+        let (pci, pcoi, pcli, pti) = parent;
+        let Some((player, team)) = data.player_with_team(event.player_id) else {
+            return false;
+        };
+        if team.club_id != event.borrowing_club_id
+            || player.parent_club_id() != Some(event.parent_club_id)
+        {
+            return false;
+        }
+        let seller = &data.continents[pci].countries[pcoi];
+        let seller_team = &seller.clubs[pcli].teams.teams[pti];
+        let departed =
+            DepartedPlayer::away(player, DepartureKind::BoughtOut, date).for_fee(f64::from(fee));
+        let purchase = CompletedTransfer::new(
+            player.id,
+            player.full_name.to_string(),
+            event.parent_club_id,
+            seller_team.id,
+            seller_team.name.clone(),
+            event.borrowing_club_id,
+            event.borrowing_info.name.clone(),
+            date,
+            CurrencyValue::new(f64::from(fee), Currency::Usd),
+            TransferType::Permanent,
+        )
+        .with_origin_country(seller.id)
+        .with_reason(TransferReason::key("dec_loan_buyout"));
         data.continents[bci].countries[bcoi].clubs[bcli]
             .finance
             .register_obligated_purchase(fee as f64, 4);
-        if let Some(departed) = data.player(event.player_id).map(|player| {
-            DepartedPlayer::away(player, DepartureKind::BoughtOut, date).for_fee(fee as f64)
-        }) {
-            data.continents[pci].countries[pcoi].clubs[pcli].on_player_departed(&departed);
-        }
+        data.continents[pci].countries[pcoi].clubs[pcli].on_player_departed(&departed);
+        data.continents[bci].countries[bcoi]
+            .transfer_market
+            .transfer_history
+            .push(purchase);
+        true
     }
 
     fn complete_loan_buyout(
@@ -998,6 +1060,7 @@ impl CountryResult {
             else {
                 return;
             };
+            player.close_loan_evidence(event.borrowing_club_id, date);
             let obligations = player.drain_sell_on_obligations();
             player.complete_transfer(TransferCompletion {
                 from: parent_info,
@@ -1076,8 +1139,10 @@ impl CountryResult {
         else {
             return;
         };
+        let (pci, pcoi, pcli, pti) = parent_pos;
+        let parent_team = &data.continents[pci].countries[pcoi].clubs[pcli].teams.teams[pti];
         let (spell, loan_band, loan_apps, loan_rating) =
-            Self::record_loan_spell(&mut player, &event, &parent_info, date);
+            Self::record_loan_spell(&mut player, &event, &parent_info, parent_team, date);
         Self::place_returned_player(
             data,
             player,
@@ -1161,36 +1226,16 @@ impl CountryResult {
         player: &mut Player,
         event: &LoanReturnEvent,
         parent_info: &TeamInfo,
+        parent: &Team,
         date: NaiveDate,
     ) -> (LoanSpellRecord, f32, u16, f32) {
-        let loan_starts = player.statistics.played;
-        let loan_apps = player.statistics.played + player.statistics.played_subs;
-        let loan_rating = player
-            .statistics
-            .average_rating_realistic(player.position().position_group());
-        let loan_spell_days = player
-            .contract_loan
-            .as_ref()
-            .and_then(|loan| loan.started)
-            .map(|started| (date - started).num_days())
-            .unwrap_or(0);
-        let spell = LoanSpellRecord::new(
-            loan_starts,
-            loan_apps,
-            player.statistics.goals,
-            player.statistics.assists,
-            loan_rating,
-            loan_spell_days,
-        );
-        let spell = if matches!(
-            player.position().position_group(),
-            PlayerFieldPositionGroup::Goalkeeper
-        ) {
-            spell.in_goal(player.statistics.clean_sheets, player.statistics.conceded)
-        } else {
-            spell
-        };
+        let spell = player
+            .close_loan_evidence(event.borrowing_club_id, date)
+            .unwrap_or_else(|| player.loan_spell_record(date));
+        let loan_apps = spell.appearances;
+        let loan_rating = spell.average_rating.unwrap_or(0.0);
 
+        player.close_recruitment_pledges(date);
         player.on_loan_return(&event.borrowing_info, parent_info, date);
         player.on_spell_change(
             SpellChange::loan_return(
@@ -1204,20 +1249,23 @@ impl CountryResult {
         player.happiness = PlayerHappiness::new();
         player.reset_on_club_change();
 
-        Self::apply_loan_return_mood(
-            player,
-            loan_starts,
-            loan_apps,
-            loan_rating,
-            loan_spell_days,
-            date,
-        );
+        Self::apply_loan_return_mood(player, spell.verdict, date);
 
         let spell_verdict = spell.verdict;
-        let loan_band = LevelBand::at_reputation(
+        let parent_band = LevelBand::at_reputation(
             AbilityEstimator::observable_level(player),
             player.position().position_group(),
-            (event.borrowing_info.reputation as f32 / 10_000.0).clamp(0.0, 1.0),
+            parent.reputation.overall_score(),
+        );
+        let loan_band = spell.playing_standard.map_or_else(
+            || {
+                LevelBand::at_reputation(
+                    AbilityEstimator::observable_level(player),
+                    player.position().position_group(),
+                    (event.borrowing_info.reputation as f32 / 10_000.0).clamp(0.0, 1.0),
+                )
+            },
+            |standard| LevelBand::below_standard(parent_band, parent.playing_standard - standard),
         );
         player.on_loan_spell_reviewed(spell_verdict, loan_band, date);
         let review = LoanEventContext::new(LoanEventKind::LoanSpellReviewed)
@@ -1243,10 +1291,7 @@ impl CountryResult {
 
     fn apply_loan_return_mood(
         player: &mut Player,
-        loan_starts: u16,
-        loan_apps: u16,
-        loan_rating: f32,
-        loan_spell_days: i64,
+        verdict: crate::LoanSpellVerdict,
         date: NaiveDate,
     ) {
         let fringe_at_parent = player
@@ -1259,7 +1304,7 @@ impl CountryResult {
                 )
             })
             .unwrap_or(false);
-        let proved_himself = loan_starts >= 12 && loan_rating >= 6.5;
+        let proved_himself = verdict.is_positive();
         let runway = CareerRunway::at(DateUtils::age(player.birth_date, date));
         if fringe_at_parent && proved_himself {
             let magnitude = HappinessConfig::default()
@@ -1274,9 +1319,10 @@ impl CountryResult {
             player
                 .happiness
                 .add_event(HappinessEventType::ReturnedFromLoanProven, magnitude);
-        } else if (loan_apps >= 8 && loan_rating < 6.2)
-            || (loan_spell_days >= 120 && loan_apps <= 4)
-        {
+        } else if matches!(
+            verdict,
+            crate::LoanSpellVerdict::Peripheral | crate::LoanSpellVerdict::Struggled
+        ) {
             let pressure01 = (player.attributes.pressure / 20.0).clamp(0.0, 1.0);
             let magnitude = HappinessConfig::default()
                 .catalog
@@ -1343,6 +1389,12 @@ impl CountryResult {
             "Loan return: player {} from club {} back to club {}",
             event.player_id, event.borrowing_club_id, event.parent_club_id
         );
+        let home_share = crate::transfers::squad::arrival::ArrivalProjection::home_share(
+            &data.continents[pci].countries[pcoi],
+            event.parent_club_id,
+            &player,
+            date,
+        );
         data.continents[pci].countries[pcoi].clubs[pcli].teams.teams[pti]
             .players
             .add(player);
@@ -1350,6 +1402,7 @@ impl CountryResult {
             event.player_id,
             &spell,
             loan_band,
+            home_share,
             date,
         );
         if borrower_country_id != data.continents[pci].countries[pcoi].id {
@@ -2173,27 +2226,29 @@ impl CountryResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlayerClubContract;
     use crate::TrophyKind;
     use crate::academy::ClubAcademy;
     use crate::club::board::mandate::MandatePurpose;
     use crate::club::finance::ParachuteEntitlement;
     use crate::club::mind::organs::memory::EpisodeKind;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::happiness::LoanPerformance;
     use crate::club::player::mind::CareerArc;
+    use crate::club::staff::coach::projection::BorrowerPlayingTime;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
     use crate::league::{
         DayMonthPeriod, DomesticCup, League, LeagueCollection, LeagueSettings, LeagueTableRow,
         ScheduleItem, ScheduleTour,
     };
-    use crate::r#match::{Score, TeamScore};
+    use crate::r#match::{Score, SelectionContext, TeamScore};
     use crate::shared::Location;
-    use crate::shared::{Currency, CurrencyValue};
     use crate::{
         Club, ClubColors, ClubFinances, ClubFinancialBalance, ClubStatus, LoanSpellVerdict,
-        PersonAttributes, PlayerAttributes, PlayerCollection, PlayerPosition, PlayerPositionType,
-        PlayerPositions, PlayerSkills, StaffCollection, TeamBuilder, TeamCollection,
-        TeamReputation, TeamType, TrainingSchedule,
+        MatchTacticType, PersonAttributes, PlayerAttributes, PlayerCollection, PlayerPosition,
+        PlayerPositionType, PlayerPositions, PlayerSkills, StaffCollection, Tactics, TeamBuilder,
+        TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -2646,6 +2701,13 @@ mod tests {
         // Gold ↔ Silver: two each way.
         assert_eq!((league_of(24), league_of(25)), (Some(21), Some(21)));
         assert_eq!((league_of(40), league_of(41)), (Some(20), Some(20)));
+        assert!(
+            country
+                .clubs
+                .iter()
+                .filter(|club| [40, 41].contains(&club.id))
+                .all(|club| club.transfer_plan.promotion.is_none())
+        );
         // Silver's bottom four go one to each zone; every zone champion
         // goes up.
         for id in [44u32, 45, 46, 47] {
@@ -2748,6 +2810,7 @@ mod tests {
         p.statistics.played = apps;
         p.statistics.rating_points = rating * apps as f32;
         p.statistics.rating_weight = apps as f32;
+        observed_loan_matches(&mut p, apps);
         p
     }
 
@@ -2759,17 +2822,18 @@ mod tests {
         let decision = CountryResult::decide_loan_buyout(
             &make_club(200, vec![]),
             &p,
-            &loan_deal(Some(2_000_000), true),
+            2_000_000,
+            true,
             d(2026, 6, 30),
         );
         assert!(
             matches!(
                 decision,
-                Some(LoanBuyoutDecision::Buy(LoanBuyout {
+                LoanBuyoutDecision::Buy(LoanBuyout {
                     fee: 2_000_000,
                     obligation: true,
                     ..
-                }))
+                })
             ),
             "{decision:?}"
         );
@@ -2783,13 +2847,14 @@ mod tests {
         let decision = CountryResult::decide_loan_buyout(
             &hearing_borrower(),
             &hearing_loanee(140, PlayerSquadStatus::FirstTeamRegular, 22, 6.9),
-            &loan_deal(Some(2_000_000), false),
+            2_000_000,
+            false,
             d(2027, 5, 28),
         );
         assert!(
             matches!(
                 decision,
-                Some(LoanBuyoutDecision::Buy(buyout))
+                LoanBuyoutDecision::Buy(buyout)
                     if !buyout.obligation && buyout.mandate.purpose == MandatePurpose::Starter
             ),
             "a loan that worked is heard and bought as a starter: {decision:?}"
@@ -2803,15 +2868,14 @@ mod tests {
         let decision = CountryResult::decide_loan_buyout(
             &hearing_borrower(),
             &hearing_loanee(100, PlayerSquadStatus::MainBackupPlayer, 6, 6.2),
-            &loan_deal(Some(20_000_000), false),
+            20_000_000,
+            false,
             d(2027, 5, 28),
         );
         assert!(
             matches!(
                 decision,
-                Some(LoanBuyoutDecision::TurnedDown(
-                    BoardTransferConcern::FinancialDiscipline
-                ))
+                LoanBuyoutDecision::TurnedDown(BoardTransferConcern::FinancialDiscipline)
             ),
             "the board turns the option down on price: {decision:?}"
         );
@@ -2819,13 +2883,20 @@ mod tests {
 
     #[test]
     fn plain_loan_has_no_buyout() {
-        let decision = CountryResult::decide_loan_buyout(
-            &hearing_borrower(),
-            &make_player_with_position(1),
-            &loan_deal(None, false),
-            d(2026, 6, 30),
+        assert_eq!(
+            loan_deal(None, false).loan_purchase_fee(|| unreachable!()),
+            None
         );
-        assert!(decision.is_none());
+    }
+
+    #[test]
+    fn a_disclosed_fee_including_zero_takes_precedence_over_market_value() {
+        for fee in [0, 200_000] {
+            for binding in [false, true] {
+                let loan = loan_deal(Some(fee), binding);
+                assert_eq!(loan.loan_purchase_fee(|| unreachable!()), Some(fee));
+            }
+        }
     }
 
     /// A season of starts behind an option to buy, at a borrower in the
@@ -2890,6 +2961,15 @@ mod tests {
         )
     }
 
+    fn assert_completed_spell(player: &Player) {
+        let spells = &player.statistics_history.completed_loans;
+        assert_eq!(spells.len(), 1);
+        assert_eq!(
+            (spells[0].parent_club_id, spells[0].borrower_club_id),
+            (100, 200)
+        );
+    }
+
     fn holds_player(data: &SimulatorData, club_id: u32) -> Option<&Player> {
         data.country(1)
             .unwrap()
@@ -2908,6 +2988,7 @@ mod tests {
         CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 28));
 
         let returned = holds_player(&data, 100).expect("home with the parent");
+        assert_completed_spell(returned);
         assert!(returned.contract_loan.is_none());
         assert!(
             returned
@@ -2928,8 +3009,94 @@ mod tests {
         CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 28));
 
         let bought = holds_player(&data, 200).expect("stays where he played");
+        assert_completed_spell(bought);
         assert!(bought.contract_loan.is_none(), "the loan became a purchase");
         assert!(holds_player(&data, 100).is_none());
+    }
+
+    #[test]
+    fn a_modest_ceiling_regular_wins_the_shirt_where_he_signed() {
+        let mut data = option_world(2, 3_500);
+        let parent = &mut data.country_mut(1).unwrap().clubs[0].teams.teams[0];
+        parent.league_id = Some(2);
+        parent.reputation = TeamReputation::new(4_000, 4_000, 4_000);
+        parent.players.players = (120..125).map(|id| skilled_midfielder(id, 139)).collect();
+        let player = loanee_mut(&mut data);
+        player.birth_date = d(2006, 1, 1);
+        player.skills = PlayerSkills::flat_for_ability(119);
+        player.player_attributes.current_ability = 119;
+        player.player_attributes.potential_ability = 119;
+        player.player_attributes.current_reputation = 2_000;
+        player.player_attributes.world_reputation = 1_500;
+        player.player_attributes.home_reputation = 2_000;
+        player.player_attributes.international_apps = 0;
+        player.attributes.ambition = 6.0;
+        let contract = player.contract.as_mut().unwrap();
+        contract.salary = 80_000;
+        contract.squad_status = PlayerSquadStatus::MainBackupPlayer;
+        let loan = player.contract_loan.as_mut().unwrap();
+        loan.loan_to_club_id = Some(200);
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
+            position: PlayerPositionType::MidfielderCenter,
+            position_slot: 0,
+            share: 0.7,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        loan.loan_future_fee = Some(50_000);
+        let date = d(2027, 5, 28);
+        CountryResult::process_loan_returns(&mut data, 1, date);
+        let bought =
+            holds_player(&data, 200).expect("signs permanently for his third-tier borrower");
+        assert!(bought.contract_loan.is_none());
+        assert_completed_spell(bought);
+        assert_eq!(
+            bought.statistics_history.completed_loans[0].spell.starts,
+            22
+        );
+
+        let club = data
+            .country_mut(1)
+            .unwrap()
+            .clubs
+            .iter_mut()
+            .find(|c| c.id == 200)
+            .unwrap();
+        let team = &mut club.teams.teams[0];
+        let shape = Tactics::new(MatchTacticType::T442);
+        // Fill the other positions so selection genuinely chooses among four
+        // fit midfielders for the two regular central berths.
+        for (i, &position) in shape.positions().iter().enumerate() {
+            if !matches!(
+                position,
+                PlayerPositionType::MidfielderCenterLeft
+                    | PlayerPositionType::MidfielderCenterRight
+            ) {
+                let mut teammate = skilled_midfielder(1000 + i as u32, 101);
+                teammate.positions.positions[0].position = position;
+                team.players.players.push(teammate);
+            }
+        }
+        team.tactics = Some(shape);
+        for player in &mut team.players.players {
+            player.player_attributes.condition = 10_000;
+            player.player_attributes.fitness = 10_000;
+        }
+        let starts = (1..=6)
+            .filter(|week| {
+                let ctx = SelectionContext {
+                    date: date + chrono::Duration::weeks(*week),
+                    ..SelectionContext::default()
+                };
+                team.get_enhanced_match_squad(&[], &ctx)
+                    .main_squad
+                    .iter()
+                    .any(|p| p.id == 55)
+            })
+            .count();
+        assert!(
+            starts >= 4,
+            "the permanent signing started {starts} of six senior fixtures"
+        );
     }
 
     fn loanee_mut(data: &mut SimulatorData) -> &mut Player {
@@ -2946,6 +3113,237 @@ mod tests {
                     .find(|p| p.id == 55)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn an_unpriced_obligation_settles_once_at_current_player_value() {
+        let mut data = option_world(2, 3_500);
+        let expiry = d(2027, 5, 28);
+        let (player, team) = data.player_with_team(55).unwrap();
+        let league_rep = data.league(team.league_id.unwrap()).unwrap().reputation;
+        let club_rep = team.reputation.market_value_score();
+        let opening_value = player.value(d(2026, 9, 1), league_rep, club_rep);
+        let player = loanee_mut(&mut data);
+        player.skills = PlayerSkills::flat_for_ability(170);
+        player.player_attributes.current_ability = 170;
+        player.contract_loan.as_mut().unwrap().loan_future_fee = None;
+        player.statistics.played = 0;
+        observed_loan_matches(player, 30);
+        let outside_depth = WarehousedLoans {
+            kept_ids: Default::default(),
+        };
+        assert!(outside_depth.is_surplus(player, d(2027, 4, 28)));
+        player
+            .contract_loan
+            .as_mut()
+            .unwrap()
+            .loan_future_fee_obligation = true;
+        assert!(!outside_depth.is_surplus(player, d(2027, 4, 28)));
+        let value = player.value(expiry, league_rep, club_rep);
+        assert_ne!(value, opening_value);
+        assert!(value > 0.0);
+        let parent_cash = data.club(100).unwrap().finance.balance.balance;
+        let buyer = data.club_mut(200).unwrap();
+        let buyer_cash = buyer.finance.balance.balance;
+        buyer.finance.transfer_budget = Some(CurrencyValue::new(0.0, Currency::Usd));
+
+        for _ in 0..2 {
+            CountryResult::process_loan_returns(&mut data, 1, expiry);
+        }
+
+        let bought = holds_player(&data, 200).unwrap();
+        assert_completed_spell(bought);
+        assert!(bought.contract_loan.is_none());
+        assert!(holds_player(&data, 100).is_none());
+        assert_eq!(bought.sold_from, Some((100, value)));
+        assert_eq!(
+            bought
+                .decision_history
+                .items
+                .iter()
+                .filter(|r| r.decision == "dec_loan_buyout")
+                .count(),
+            1
+        );
+        let buyer = &data.club(200).unwrap().finance;
+        let parent = &data.club(100).unwrap().finance;
+        assert_eq!(buyer.balance.balance, buyer_cash - value as i64);
+        assert_eq!(parent.balance.balance, parent_cash + value as i64);
+        assert_eq!(buyer.season_fees.paid, value);
+        assert_eq!(parent.season_fees.received, value);
+        let history = &data.country(1).unwrap().transfer_market.transfer_history;
+        assert_eq!(history.len(), 1);
+        let row = &history[0];
+        assert_eq!(
+            (row.player_id, row.from_club_id, row.to_club_id),
+            (55, 100, 200)
+        );
+        assert_eq!(row.fee.amount, value);
+        assert!(matches!(row.transfer_type, TransferType::Permanent));
+    }
+
+    #[test]
+    fn a_later_permanent_sale_keeps_the_completed_borrower_spell() {
+        use crate::country::result::transfers::{DeferredTransfer, TransferExecutor};
+        let mut data = option_world(1, 7000);
+        let expiry = d(2027, 5, 28);
+        CountryResult::process_loan_returns(&mut data, 1, expiry);
+        let bought = holds_player(&data, 200).unwrap();
+        assert_completed_spell(bought);
+        let original = bought.statistics_history.completed_loans[0];
+        let buyer_cash = data.club(100).unwrap().finance.balance.balance;
+        let seller_cash = data.club(200).unwrap().finance.balance.balance;
+        let sale = DeferredTransfer::unnegotiated(55, 1, 200, 1, 100, 100_000.0, 8750, None);
+        let date = d(2028, 7, 15);
+        assert!(TransferExecutor::one(&mut data, &sale, date));
+        assert!(!TransferExecutor::one(&mut data, &sale, date));
+        let player = holds_player(&data, 100).unwrap();
+        assert_completed_spell(player);
+        let history = &player.statistics_history.completed_loans[0];
+        assert_eq!(history.ended, original.ended);
+        assert_eq!(history.role_trust, original.role_trust);
+        assert!(holds_player(&data, 200).is_none());
+        assert_eq!(
+            data.club(100).unwrap().finance.balance.balance,
+            buyer_cash - 100_000
+        );
+        assert_eq!(
+            data.club(200).unwrap().finance.balance.balance,
+            seller_cash + 100_000
+        );
+    }
+
+    #[test]
+    fn parent_contract_expiry_preserves_the_returned_spell_in_free_agency() {
+        use crate::country::result::transfers::config::TransferConfig;
+        use crate::country::result::transfers::free::{
+            FreeAgentLedger, FreeAgentPass, FreeAgentWorld,
+        };
+        use crate::country::result::transfers::types::TransferActivitySummary;
+        let mut data = option_world(1, 7_000);
+        let returned_on = d(2027, 5, 28);
+        let expiry = d(2027, 6, 30);
+        let loanee = loanee_mut(&mut data);
+        let loan = loanee.contract_loan.as_mut().unwrap();
+        loan.loan_future_fee = None;
+        loan.loan_to_club_id = Some(200);
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
+            position: PlayerPositionType::MidfielderCenter,
+            position_slot: 0,
+            share: 0.65,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        loanee.contract.as_mut().unwrap().expiration = expiry;
+        let cash = [100, 200].map(|id| data.club(id).unwrap().finance.balance.balance);
+        CountryResult::process_loan_returns(&mut data, 1, returned_on);
+        let returned = holds_player(&data, 100).expect("the parent got him back");
+        assert_completed_spell(returned);
+        let previous = returned.statistics_history.completed_loans[0];
+        assert_eq!(previous.spell.starts, 22);
+        assert!(previous.role_trust.is_some_and(|trust| trust > 0.0));
+        assert!(holds_player(&data, 200).is_none());
+
+        // The parent has decided to let him leave. Both clubs have complete
+        // matchday squads and no immediate vacancy for a free midfielder.
+        let shape = Tactics::new(MatchTacticType::T442);
+        for club in &mut data.country_mut(1).unwrap().clubs {
+            let team = &mut club.teams.teams[0];
+            if let Some(p) = team.players.players.iter_mut().find(|p| p.id == 55) {
+                p.contract.as_mut().unwrap().is_transfer_listed = true;
+            }
+            team.players.players.retain(|p| p.contract.is_some());
+            for i in 0..22 {
+                let mut teammate = skilled_midfielder(club.id * 100 + i, 112);
+                teammate.positions.positions[0].position = shape.positions()[i as usize % 11];
+                team.players.players.push(teammate);
+            }
+        }
+        data.date = expiry.and_hms_opt(12, 0, 0).unwrap();
+        for _ in 0..2 {
+            let country = data.country_mut(1).unwrap();
+            FreeAgentPass::handle_free_agents(
+                country,
+                expiry,
+                &FreeAgentWorld {
+                    global_pool: &[],
+                    market_map: &MarketMap::default(),
+                    config: &TransferConfig::default(),
+                },
+                &mut FreeAgentLedger {
+                    summary: &mut TransferActivitySummary::new(),
+                    domestic_signed_ids: &mut vec![],
+                    global_offered_ids: &mut vec![],
+                    global_rejected_ids: &mut vec![],
+                    global_blocked: &mut vec![],
+                },
+            );
+            data.sweep_released_to_free_agents();
+        }
+        assert!(
+            [100, 200]
+                .into_iter()
+                .all(|id| holds_player(&data, id).is_none())
+        );
+        assert_eq!(
+            [100, 200].map(|id| data.club(id).unwrap().finance.balance.balance),
+            cash
+        );
+        let pooled: Vec<_> = data.free_agents.iter().filter(|p| p.id == 55).collect();
+        assert_eq!(pooled.len(), 1);
+        let p = pooled[0];
+        assert!(p.contract.is_none() && p.contract_loan.is_none());
+        assert_eq!(p.free_agent_state().unwrap().last_club_id, Some(100));
+        assert_completed_spell(p);
+        let retained = p.statistics_history.completed_loans[0];
+        assert_eq!(retained.ended, previous.ended);
+        assert_eq!(retained.role_trust, previous.role_trust);
+        assert_eq!(retained.spell.minutes, previous.spell.minutes);
+        assert_eq!(
+            p.decision_history
+                .items
+                .iter()
+                .filter(|r| r.decision == "dec_contract_expired_free_agent")
+                .count(),
+            1
+        );
+        let releases: Vec<_> = data
+            .country(1)
+            .unwrap()
+            .transfer_market
+            .transfer_history
+            .iter()
+            .filter(|r| r.player_id == 55 && r.to_club_id == 0)
+            .collect();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(
+            (releases[0].from_club_id, releases[0].fee.amount),
+            (100, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_binding_zero_fee_transfers_ownership_without_a_cash_entry() {
+        let mut data = option_world(2, 3_500);
+        let loan = loanee_mut(&mut data).contract_loan.as_mut().unwrap();
+        loan.loan_future_fee = Some(0);
+        loan.loan_future_fee_obligation = true;
+        let before = [100, 200].map(|id| data.club(id).unwrap().finance.balance.balance);
+        for _ in 0..2 {
+            CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 28));
+        }
+        assert_completed_spell(holds_player(&data, 200).unwrap());
+        assert_eq!(
+            holds_player(&data, 200).unwrap().sold_from,
+            Some((100, 0.0))
+        );
+        assert!(holds_player(&data, 100).is_none());
+        assert_eq!(
+            [100, 200].map(|id| data.club(id).unwrap().finance.balance.balance),
+            before
+        );
+        let transfers = &data.country(1).unwrap().transfer_market.transfer_history;
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].fee.amount, 0.0);
     }
 
     /// A season on the bench and an option priced like a starter: the
@@ -3116,6 +3514,7 @@ mod tests {
         let mut data = recall_world(Some(d(2026, 4, 1)));
         CountryResult::process_loan_recalls(&mut data, 1, d(2026, 6, 1));
 
+        assert_completed_spell(holds_player(&data, 100).unwrap());
         let country = data.country(1).unwrap();
         let parent = country.clubs.iter().find(|c| c.id == 100).unwrap();
         let recalled = parent.teams.teams[0]
@@ -3519,6 +3918,18 @@ mod tests {
             .and_then(|c| c.teams.iter().next())
             .map(|t| t.league_id);
         assert_eq!(team_21_league, Some(Some(1)));
+        for club in &country.clubs {
+            let review = club.transfer_plan.promotion;
+            if [20, 21].contains(&club.id) {
+                let review = review.expect("the main side went up a tier");
+                assert_eq!(
+                    (review.on, review.league_id, review.season_start_year),
+                    (d(2032, 6, 1), 1, 2032)
+                );
+            } else {
+                assert!(review.is_none());
+            }
+        }
 
         // Mid-table teams stay put — stable team IDs verification.
         let team_10_league = country
@@ -3545,6 +3956,33 @@ mod tests {
                 .iter()
                 .all(|l| l.final_table.is_none())
         );
+    }
+
+    #[test]
+    fn a_reserve_promotion_leaves_first_team_recruitment_at_its_existing_level() {
+        let club = make_club(
+            10,
+            vec![
+                make_simple_team(10, 10, 1),
+                make_sub_team(100, 10, 3, TeamType::B, Vec::new()),
+            ],
+        );
+        let mut country = build_country(
+            vec![club],
+            (1..=3)
+                .map(|id| make_league_with_settings(id, id as u8, 1, 1, Vec::new()))
+                .collect(),
+        );
+        CountryResult::apply_promotion_relegation_swap(
+            &mut country,
+            d(2032, 6, 1),
+            2,
+            &[],
+            &[(100, 3)],
+            &mut Vec::new(),
+        );
+        assert_eq!(league_of_team(&country, 100), Some(2));
+        assert!(country.clubs[0].transfer_plan.promotion.is_none());
     }
 
     #[test]
@@ -4185,6 +4623,19 @@ mod tests {
     /// `on_loan_return` freezes and resets moments later — if the report
     /// were filed any later than it is, the numbers would already be
     /// gone and the feed would say "returned from loan" and nothing else.
+    fn observed_loan_matches(loanee: &mut Player, eligible: u16) {
+        let h = &mut loanee.happiness;
+        h.eligible_official_matches_since_join = eligible;
+        h.starts_since_join = loanee.statistics.played;
+        h.sub_apps_since_join = loanee.statistics.played_subs;
+        h.official_minutes_since_join =
+            u32::from(h.starts_since_join) * 90 + u32::from(h.sub_apps_since_join) * 15;
+        h.loan_performance = Some(Box::new(LoanPerformance {
+            statistics: loanee.statistics.clone(),
+            standard_minutes: 0.5 * h.official_minutes_since_join as f32,
+        }));
+    }
+
     #[test]
     fn a_returning_loanee_brings_the_record_of_his_spell_home() {
         let mut data = recall_world(None);
@@ -4206,6 +4657,7 @@ mod tests {
             // regression the record reads through lands it near 7.2.
             loanee.statistics.rating_points = 7.45 * 31.0;
             loanee.statistics.rating_weight = 31.0;
+            observed_loan_matches(loanee, 36);
             let loan = loanee.contract_loan.as_mut().unwrap();
             // A season of it, not the three months the recall fixture
             // defaults to: 28 starts inside 92 days is not a loan, it is
@@ -4274,6 +4726,7 @@ mod tests {
             loanee.statistics.played_subs = 3;
             loanee.statistics.rating_points = 7.45 * 31.0;
             loanee.statistics.rating_weight = 31.0;
+            observed_loan_matches(loanee, 36);
             let loan = loanee.contract_loan.as_mut().unwrap();
             loan.started = Some(d(2025, 8, 1));
             loan.expiration = d(2026, 6, 1);
@@ -4385,6 +4838,7 @@ mod tests {
             loanee.statistics.conceded = 27;
             loanee.statistics.rating_points = 7.20 * 30.0;
             loanee.statistics.rating_weight = 30.0;
+            observed_loan_matches(loanee, 36);
             let loan = loanee.contract_loan.as_mut().unwrap();
             loan.started = Some(d(2025, 8, 1));
             loan.expiration = d(2026, 6, 1);
@@ -4443,6 +4897,7 @@ mod tests {
             // appearances to show for the trip.
             loanee.statistics.played = 0;
             loanee.statistics.played_subs = 2;
+            observed_loan_matches(loanee, 12);
             loanee.contract_loan.as_mut().unwrap().expiration = d(2026, 6, 1);
         }
 
@@ -4476,6 +4931,47 @@ mod tests {
     }
 
     #[test]
+    fn a_surplus_loan_depends_on_the_role_evidence_and_football_left() {
+        let start = d(2026, 8, 1);
+        let date = d(2026, 11, 5);
+        let mut p = make_loanee(12, d(2030, 6, 1), 100, 200, d(2027, 5, 31));
+        let position = p.position();
+        let loan = p.contract_loan.as_mut().unwrap();
+        loan.started = Some(start);
+        loan.loan_playing_time = Some(crate::club::staff::coach::projection::BorrowerPlayingTime {
+            position,
+            position_slot: 0,
+            status: PlayerSquadStatus::FirstTeamRegular,
+            share: 0.6,
+        });
+        let outside = WarehousedLoans {
+            kept_ids: Default::default(),
+        };
+        assert!(!outside.is_surplus(&p, date));
+        p.happiness.eligible_official_matches_since_join = 2;
+        assert!(!outside.is_surplus(&p, date));
+        p.happiness.eligible_official_matches_since_join = 12;
+        p.happiness.starts_since_join = 2;
+        p.happiness.official_minutes_since_join = 150;
+        for days in [89, 90, 100] {
+            assert!(outside.is_surplus(&p, start + chrono::Duration::days(days)));
+        }
+        p.player_attributes.is_injured = true;
+        assert!(!outside.is_surplus(&p, date));
+        p.player_attributes.is_injured = false;
+        let end = p.contract_loan.as_ref().unwrap().expiration;
+        assert!(!outside.is_surplus(&p, end - chrono::Duration::days(1)));
+        p.contract_loan
+            .as_mut()
+            .unwrap()
+            .loan_playing_time
+            .as_mut()
+            .unwrap()
+            .share = 0.12;
+        assert!(!outside.is_surplus(&p, date));
+    }
+
+    #[test]
     fn warehoused_loaned_in_keeper_is_surplus_while_kept_and_owned_are_not() {
         // GK ideal depth is 3. Five keepers sit on the borrower's books:
         // three owned plus two loaned in. Only the loaned-in keeper ranked
@@ -4493,17 +4989,21 @@ mod tests {
         let mut owned_a = make_player(1);
         owned_a.positions = gk_pos.clone();
         owned_a.player_attributes.current_ability = 80;
+        owned_a.skills = PlayerSkills::flat_for_ability(80);
         let mut owned_b = make_player(2);
         owned_b.positions = gk_pos.clone();
         owned_b.player_attributes.current_ability = 78;
+        owned_b.skills = PlayerSkills::flat_for_ability(78);
         let mut owned_c = make_player(3);
         owned_c.positions = gk_pos.clone();
         owned_c.player_attributes.current_ability = 76;
+        owned_c.skills = PlayerSkills::flat_for_ability(76);
 
         // Loaned-in but the squad's best keeper: kept (he plays), not returned.
         let mut loaned_kept = make_loanee(11, d(2030, 6, 30), 100, 200, loan_end);
         loaned_kept.positions = gk_pos.clone();
         loaned_kept.player_attributes.current_ability = 95;
+        loaned_kept.skills = PlayerSkills::flat_for_ability(95);
         loaned_kept.statistics.played = 0;
         loaned_kept.contract_loan.as_mut().unwrap().started = Some(started);
 
@@ -4511,7 +5011,9 @@ mod tests {
         let mut loaned_surplus = make_loanee(10, d(2030, 6, 30), 100, 200, loan_end);
         loaned_surplus.positions = gk_pos.clone();
         loaned_surplus.player_attributes.current_ability = 60;
+        loaned_surplus.skills = PlayerSkills::flat_for_ability(60);
         loaned_surplus.statistics.played = 0;
+        observed_loan_matches(&mut loaned_surplus, 16);
         loaned_surplus.contract_loan.as_mut().unwrap().started = Some(started);
 
         let team = make_team(

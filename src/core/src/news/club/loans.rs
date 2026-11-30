@@ -93,7 +93,7 @@ impl WeeklyLoanWatch {
             recall_available: loan
                 .loan_recall_available_after
                 .is_some_and(|from| from <= today),
-            permanent_option: loan.loan_future_fee.is_some(),
+            permanent_option: loan.has_loan_purchase_clause(),
             is_prospect: player.age(today) <= Self::PROSPECT_AGE,
             wants_permanent: feed.happened(HappinessEventType::WantsLoanMadePermanent),
             wants_to_prove_himself: feed.happened(HappinessEventType::WantsToProveHimselfAtParent),

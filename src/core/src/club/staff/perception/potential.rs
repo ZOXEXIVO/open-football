@@ -1,3 +1,4 @@
+use crate::club::player::development::SkillKey;
 use chrono::NaiveDate;
 
 use crate::utils::DateUtils;
@@ -135,7 +136,8 @@ impl PotentialEstimator {
         let realisation = (attitude_factor * 0.55 + trend * 0.15).clamp(0.0, 1.0);
         let combined = (realisation * 0.55 + ceiling_factor * 0.45).clamp(0.0, 1.0);
 
-        let projected = visible_ca as f32 + age_room * combined;
+        let projected =
+            visible_ca as f32 + (age_room * combined).max(Self::recent_growth(player, date));
         (projected.round() as i16).clamp(visible_ca as i16, 200) as u8
     }
 
@@ -205,7 +207,8 @@ impl PotentialEstimator {
             (ceiling_factor * 0.65 + tech_indicator.max(0.0) * 0.35).clamp(0.0, 1.2);
         let combined_factor = (realisation * 0.55 + ceiling_quality * 0.45).clamp(0.0, 1.1);
 
-        let mut projected = visible_ca as f32 + age_room * combined_factor;
+        let mut projected =
+            visible_ca as f32 + (age_room * combined_factor).max(Self::recent_growth(player, date));
 
         // ── Physical-bias overrating. Coaches with high
         // physical_bias_youth see height + raw pace as a future ceiling
@@ -373,6 +376,16 @@ impl PotentialEstimator {
             0.0
         };
         base + late_dev_bonus
+    }
+
+    /// Translate the year's recorded attribute change into the scouting scale.
+    pub(crate) fn recent_growth(player: &Player, date: NaiveDate) -> f32 {
+        let year = player.development.ledger.read(date);
+        if year.known {
+            (year.gain * 10.0 / SkillKey::ALL.len() as f32).clamp(0.0, 20.0)
+        } else {
+            0.0
+        }
     }
 
     /// Net training direction signal in [-0.5, 0.5]. Positive when

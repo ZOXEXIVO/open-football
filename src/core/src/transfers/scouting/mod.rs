@@ -20,6 +20,7 @@ pub use desk::*;
 pub use recruitment::*;
 pub use watchlist::MarketKnowledge;
 
+use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::scouting::assignment::ClubScan;
 use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::view::club::ClubView;
@@ -49,8 +50,8 @@ use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::utils::IntegerUtils;
 use crate::utils::PerformanceProfiler;
 use crate::{
-    Club, ClubPhilosophy, Country, Person, PlayerFieldPositionGroup, PlayerStatusType, Staff,
-    StaffEventType, StaffPosition, TeamType, TransferInterestSource, TransferInterestStage,
+    Club, Country, Person, PlayerFieldPositionGroup, PlayerStatusType, Staff, StaffEventType,
+    StaffPosition, TeamType, TransferInterestSource, TransferInterestStage,
 };
 use crate::{Player, Team};
 use chrono::Weekday;
@@ -279,7 +280,7 @@ impl ScoutingPass {
                     None
                 };
 
-                let assignment = ScoutingAssignment::new(
+                let mut assignment = ScoutingAssignment::new(
                     next_assign_id + i as u32,
                     request.id,
                     scout_id,
@@ -289,6 +290,7 @@ impl ScoutingPass {
                     request.preferred_age_max,
                     request.budget_allocation,
                 );
+                assignment.horizon = request.horizon();
 
                 actions.push(ScoutAssignmentAction {
                     club_id: club.id,
@@ -579,11 +581,9 @@ impl ScoutingPass {
 
                     for assignment in active_assignments {
                         let target_group = assignment.target_position.position_group();
-                        if player_pos_group == target_group
-                            && player_age >= assignment.preferred_age_min
-                            && player_age <= assignment.preferred_age_max
-                        {
-                            score += 1;
+                        if player_pos_group == target_group {
+                            score +=
+                                (100.0 * assignment.age_preference(player_age)).round() as usize;
                             break;
                         }
                     }
@@ -777,8 +777,6 @@ impl ScoutingPass {
             !a.completed
                 && match_assignment.linked_assignment_ids.contains(&a.id)
                 && a.target_position.position_group() == player_pos_group
-                && player_age >= a.preferred_age_min
-                && player_age <= a.preferred_age_max
         });
 
         let assignment = match matching_assignment {
@@ -844,8 +842,13 @@ impl ScoutingPass {
         let assignment = seen.assignment;
         let match_rating = seen.match_rating;
 
-        let (obs_count, assessed_ability, assessed_potential) =
-            Self::assess_match_player(seen, &config, judging_ability, judging_potential);
+        let (obs_count, assessed_ability, assessed_potential) = Self::assess_match_player(
+            seen,
+            &config,
+            judging_ability,
+            judging_potential,
+            current_date,
+        );
 
         let is_new = !assignment.has_observation_for(player.id);
 
@@ -868,6 +871,7 @@ impl ScoutingPass {
                 match_rating,
                 assessed_ability,
                 assessed_potential,
+                confidence,
             );
             Self::file_match_finding(
                 country,
@@ -894,6 +898,7 @@ impl ScoutingPass {
         config: &ScoutingConfig,
         judging_ability: u8,
         judging_potential: u8,
+        date: NaiveDate,
     ) -> (u32, u8, u8) {
         let player = seen.player;
         let assignment = seen.assignment;
@@ -936,8 +941,9 @@ impl ScoutingPass {
             player.skills.mental.anticipation,
             skill_ability,
         );
+        let observed_growth = PotentialEstimator::recent_growth(player, date).round() as u8;
         let assessed_potential = (skill_ability as i32
-            + growth_potential as i32
+            + growth_potential.max(observed_growth) as i32
             + IntegerUtils::random(-potential_error, potential_error))
         .clamp(1, 200) as u8;
 
@@ -952,19 +958,24 @@ impl ScoutingPass {
         match_rating: f32,
         assessed_ability: u8,
         assessed_potential: u8,
+        confidence: f32,
     ) -> ScoutingRecommendation {
+        let expected = assignment
+            .horizon
+            .expected_level(assessed_ability, assessed_potential, confidence)
+            .round() as i16;
         let rec_cfg = &config.recommendation;
         let rating_boost = match_rating > rec_cfg.match_rating_good;
         let rating_penalty = match_rating < rec_cfg.match_rating_poor_max;
 
         if rating_penalty {
-            if assessed_ability >= assignment.min_ability {
+            if expected >= i16::from(assignment.min_ability) {
                 ScoutingRecommendation::Consider
             } else {
                 ScoutingRecommendation::Pass
             }
         } else if rating_boost
-            && assessed_ability as i16 >= assignment.min_ability as i16 + rec_cfg.stats_tier1_bonus
+            && expected >= assignment.min_ability as i16 + rec_cfg.stats_tier1_bonus
             && assessed_potential > assessed_ability
         {
             ScoutingRecommendation::StrongBuy
@@ -972,12 +983,7 @@ impl ScoutingPass {
             // Fall through to the standard recommendation tiers,
             // bypassing the youth/stats bonuses (they would
             // double-count the match-rating influence above).
-            config.recommendation_for(
-                assessed_ability as i16,
-                assessed_ability,
-                assessed_potential,
-                assignment.min_ability,
-            )
+            config.for_brief(assignment, expected, assessed_ability, assessed_potential)
         }
     }
 

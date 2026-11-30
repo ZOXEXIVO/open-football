@@ -21,13 +21,15 @@
 use chrono::NaiveDate;
 
 use crate::club::Club;
+use crate::club::player::happiness::{CompletedLoanSpell, LoanSpellVerdict};
 use crate::club::player::mind::{CareerPlanView, MindClock};
 use crate::club::player::player::Player;
 use crate::transfers::loan::guard::LoanAssetGuard;
 use crate::transfers::market::knowledge::ClubMarketKnowledge;
 use crate::transfers::pipeline::LoanOutReason;
-use crate::transfers::pipeline::trace::MarketSwitches;
-use crate::transfers::squad::{AssetRow, LevelBand};
+use crate::transfers::pipeline::TransferRequest;
+use crate::transfers::pipeline::trace::{MarketSwitches, TransferTrace};
+use crate::transfers::squad::LevelBand;
 use crate::{ClubPhilosophy, PathwayStage, PlayerFieldPositionGroup, ReputationLevel};
 
 /// What the parent club can see about lending one of its own out.
@@ -46,6 +48,8 @@ pub struct ParentReading {
     pub runway: f32,
     /// Spells he has already been sent on.
     pub loans_used: u8,
+    pub previous_spell: Option<LoanSpellVerdict>,
+    pub previous_underuse: Option<PreviousPlacement>,
     /// A season away is how this man gets better: young, and below the
     /// club's level — [`super::LoanAssetGuard::is_development`].
     pub development: bool,
@@ -100,6 +104,47 @@ pub struct ParentWillingness {
     /// priced, because willingness is staged once per player and a
     /// destination does not exist yet when it is.
     pub placement_trust: f32,
+    previous_underuse: Option<PreviousPlacement>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PreviousPlacement {
+    borrower: u32,
+    delivered: f32,
+    missed: f32,
+}
+
+impl PreviousPlacement {
+    pub(super) fn underused(record: &CompletedLoanSpell) -> Option<Self> {
+        let evidence = record.spell;
+        if evidence.eligible_fixtures == 0
+            || !matches!(
+                evidence.verdict,
+                LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
+            )
+        {
+            return None;
+        }
+        let delivered = (evidence.minutes as f32 / (90.0 * f32::from(evidence.eligible_fixtures)))
+            .clamp(0.0, 1.0);
+        Some(Self {
+            borrower: record.borrower_club_id,
+            delivered,
+            missed: record
+                .promised_share
+                .map_or(0.0, |share| (share - delivered).max(0.0)),
+        })
+    }
+
+    fn value(self, proposed: PlacementMinutes) -> f32 {
+        let discount = if self.borrower == proposed.borrower {
+            self.missed
+        } else {
+            0.0
+        };
+        let gain = proposed.away - discount - self.delivered;
+        (0.55 + gain).clamp(0.2, 1.2)
+    }
 }
 
 impl ParentWillingness {
@@ -122,7 +167,14 @@ impl ParentWillingness {
     /// ordinary football.
     const AGE_FIT_FLOOR: f32 = 0.25;
     /// Spells already used, as a damper.
-    const LOAN_FATIGUE: [f32; 4] = [1.0, 0.75, 0.45, 0.25];
+    fn repeat_placement(reading: &ParentReading) -> f32 {
+        let cost = match reading.previous_spell {
+            Some(LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled) => 1.6,
+            Some(LoanSpellVerdict::Standout | LoanSpellVerdict::Successful) => 0.08,
+            _ => 0.3,
+        };
+        1.0 / (1.0 + cost * f32::from(reading.loans_used))
+    }
     /// Bodies over the fielding minimum at which depth stops being a
     /// worry at all.
     const DEPTH_SPAN: f32 = 3.0;
@@ -133,6 +185,7 @@ impl ParentWillingness {
     /// side gets, and what the `OF_LOAN_GUARD_OFF` arm gets everywhere.
     pub fn open() -> Self {
         ParentWillingness {
+            previous_underuse: None,
             score: 1.0,
             starter_hold: 1.0,
             minutes: 1.0,
@@ -161,14 +214,14 @@ impl ParentWillingness {
             Self::AGE_FIT_FLOOR
                 + (1.0 - Self::AGE_FIT_FLOOR) * (reading.runway / Self::AGE_FIT_RUNWAY)
         };
-        // A club develops a boy over as many spells as he needs, more
-        // reluctantly each time. Anybody else it lends twice, and then his
-        // answer is the market.
-        let loan_fatigue = if !reading.development && reading.loans_used >= AssetRow::MAX_LOANS {
-            0.0
+        // A short senior cover job pays for this season's football. Runway matters
+        // more when the parent is investing in the player's future.
+        let age_fit = if reading.development {
+            age_fit
         } else {
-            Self::LOAN_FATIGUE[(reading.loans_used as usize).min(3)]
+            0.75 + 0.25 * age_fit
         };
+        let loan_fatigue = Self::repeat_placement(reading);
         // Zero is the caller saying it cannot see the club's roster at
         // all, which is no view rather than an empty position group.
         let depth_room = if reading.group_count == 0 {
@@ -198,6 +251,7 @@ impl ParentWillingness {
         let score = (starter_hold * purpose * age_fit * loan_fatigue * depth_room * philosophy)
             .clamp(0.0, 1.0);
         ParentWillingness {
+            previous_underuse: reading.previous_underuse,
             score,
             starter_hold,
             minutes,
@@ -348,6 +402,18 @@ pub struct BorrowerNeed {
 }
 
 impl BorrowerNeed {
+    /// A club facing a stronger division can fund a temporary starter even
+    /// when it cannot buy one. All the other agreement terms still apply.
+    pub(crate) fn for_budget(self, request: Option<&TransferRequest>, purchase_fee: f64) -> f32 {
+        let Some(brief) = request.filter(|r| r.division_shortfall > 0 && purchase_fee > 0.0) else {
+            return self.score();
+        };
+        let unfunded = (1.0 - brief.budget_allocation / purchase_fee).clamp(0.0, 1.0) as f32;
+        let closes = (f32::from(brief.division_shortfall) - f32::from(self.level_shortfall.max(0)))
+            .clamp(0.0, 25.0)
+            / 25.0;
+        self.score() * (1.0 + 0.5 * closes * unfunded)
+    }
     /// What a club with no request and a full group still gives a
     /// candidate. Not zero: somebody is always worth a look.
     const BASE: f32 = 0.35;
@@ -527,9 +593,31 @@ impl BorrowerAppetite {
     }
 }
 
+/// Football the two coaches project, and the borrowing coach's development support.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacementMinutes {
+    pub borrower: u32,
+    pub away: f32,
+    pub home: f32,
+    pub coaching: f32,
+}
+
+impl PlacementMinutes {
+    fn consent(self) -> f32 {
+        let regular = (self.home - 0.35).max(0.0);
+        (1.0 + (self.away - self.home) * (0.6 + regular * 1.6)).clamp(0.0, 1.4)
+    }
+
+    fn development_value(self, level_fit: f32) -> f32 {
+        (0.35 + self.away * (0.7 + 0.3 * self.coaching) * (0.65 + 0.35 * level_fit))
+            .clamp(0.0, 1.25)
+    }
+}
+
 /// What the player can see about going.
 #[derive(Debug, Clone, Copy)]
 pub struct ConsentReading {
+    pub minutes: Option<PlacementMinutes>,
     /// The arc he is living out — the term that tells a step down he
     /// meant to take from one he is being talked into.
     pub plan: CareerPlanView,
@@ -601,8 +689,9 @@ impl PlayerConsent {
             + Self::HOME * f32::from(reading.going_home)
             - familiarity_cost)
             .clamp(0.0, 1.0)
-            * floor_term)
-            .clamp(0.0, 1.0);
+            * floor_term
+            * reading.minutes.map_or(1.0, PlacementMinutes::consent))
+        .clamp(0.0, 1.0);
         PlayerConsent {
             score,
             plan_fit,
@@ -763,6 +852,7 @@ impl LoanAgreement {
 /// gate cluster in its own filter chain.
 #[derive(Debug, Clone, Copy)]
 pub struct AgreementInputs {
+    pub minutes: PlacementMinutes,
     // ── the parent ──────────────────────────────────────────────
     /// What the parent's own reading of him came to — carried whole so
     /// the trace describes the deal the score priced.
@@ -855,8 +945,13 @@ impl AgreementInputs {
 }
 
 impl LoanAgreement {
-    /// Price one pair: the four terms, multiplied, or `None` when
-    /// nobody would agree to anything.
+    /// A closed parent rules out every destination before the borrower estimates minutes.
+    /// The diagnostic and legacy paths still receive their full inputs.
+    pub(super) fn needs_projection(parent: &ParentWillingness, player_id: u32) -> bool {
+        parent.entertains() || TransferTrace::is(player_id) || Self::disarmed()
+    }
+
+    /// Combine parent willingness, borrower appetite, player consent and affordability.
     pub fn price(inputs: &AgreementInputs) -> Option<f32> {
         if Self::disarmed() {
             return Some(1.0);
@@ -879,7 +974,15 @@ impl LoanAgreement {
         PlayerConsent,
         LoanMoney,
     ) {
-        let parent = inputs.parent.placed_into(inputs.placement_trust);
+        let mut parent = inputs.parent.placed_into(inputs.placement_trust);
+        if let Some(previous) = parent.previous_underuse {
+            parent.score *= previous.value(inputs.minutes);
+        }
+        if inputs.is_development {
+            let level_fit =
+                (1.0 - (inputs.band_here() - inputs.band_target()).abs()).clamp(0.0, 1.0);
+            parent.score *= inputs.minutes.development_value(level_fit);
+        }
         let band_here = inputs.band_here();
         let readiness = LevelBand::readiness_of(inputs.candidate, inputs.parent_best_in_group);
         let appetite = BorrowerAppetite::of(&BorrowerReading {
@@ -905,6 +1008,7 @@ impl LoanAgreement {
             slot_room: inputs.slot_room,
         });
         let consent = PlayerConsent::of(&ConsentReading {
+            minutes: Some(inputs.minutes),
             plan: inputs.plan,
             band_here,
             below_floor: inputs.below_floor,
@@ -964,6 +1068,8 @@ mod tests {
                 starter_share: 0.1,
                 runway: 0.8,
                 loans_used: 0,
+                previous_spell: None,
+                previous_underuse: None,
                 development: true,
                 group_count: 7,
                 group_min_needed: 4,
@@ -998,6 +1104,7 @@ mod tests {
 
         fn consent() -> ConsentReading {
             ConsentReading {
+                minutes: None,
                 plan: CareerPlanView::none(),
                 band_here: 0.9,
                 below_floor: 0.0,
@@ -1144,10 +1251,11 @@ mod tests {
     }
 
     #[test]
-    fn a_club_that_has_sent_him_out_three_times_does_not_send_him_again() {
+    fn a_club_with_repeated_poor_placements_prefers_another_solution() {
         for stage in [PathwayStage::Prospect, PathwayStage::LoanOut] {
             let fourth = ParentWillingness::of(&ParentReading {
                 loans_used: 3,
+                previous_spell: Some(LoanSpellVerdict::Peripheral),
                 stage,
                 ..Fx::fringe()
             });
@@ -1172,17 +1280,24 @@ mod tests {
     }
 
     #[test]
-    fn a_man_the_club_is_not_developing_is_lent_twice_and_no_more() {
+    fn a_productive_established_player_can_discuss_a_third_placement() {
         let established = |loans_used| {
             ParentWillingness::of(&ParentReading {
                 loans_used,
+                previous_spell: Some(LoanSpellVerdict::Successful),
                 development: false,
                 runway: 0.6,
                 ..Fx::fringe()
             })
         };
         assert!(established(1).entertains(), "{:.3}", established(1).score);
-        assert!(!established(2).entertains(), "{:.3}", established(2).score);
+        assert!(established(2).entertains(), "{:.3}", established(2).score);
+        let senior_cover = ParentWillingness::of(&ParentReading {
+            development: false,
+            runway: 0.0,
+            ..Fx::fringe()
+        });
+        assert!(senior_cover.entertains());
         let boy = ParentWillingness::of(&ParentReading {
             loans_used: 2,
             ..Fx::fringe()
@@ -1256,6 +1371,53 @@ mod tests {
         });
         let unplanned = PlayerConsent::of(&Fx::consent());
         assert!(planned.score > unplanned.score);
+    }
+
+    #[test]
+    fn projected_football_and_coaching_distinguish_two_placements() {
+        let starting = PlacementMinutes {
+            borrower: 3,
+            away: 0.75,
+            home: 0.15,
+            coaching: 0.8,
+        };
+        let bench = PlacementMinutes {
+            away: 0.12,
+            coaching: 0.95,
+            ..starting
+        };
+        let weaker_staff = PlacementMinutes {
+            coaching: 0.3,
+            ..starting
+        };
+        let settled = PlacementMinutes {
+            home: 0.85,
+            ..bench
+        };
+        let consent = |minutes| {
+            PlayerConsent::of(&ConsentReading {
+                minutes: Some(minutes),
+                ..Fx::consent()
+            })
+            .score
+        };
+        assert!(consent(starting) > consent(bench));
+        assert!(consent(bench) > consent(settled));
+        assert!(starting.development_value(0.85) > weaker_staff.development_value(0.85));
+        assert!(starting.development_value(0.85) > bench.development_value(1.0));
+        let previous = PreviousPlacement {
+            borrower: 1,
+            delivered: 0.1,
+            missed: 0.5,
+        };
+        assert!(previous.value(starting) > previous.value(bench));
+        assert!(
+            previous.value(starting)
+                > previous.value(PlacementMinutes {
+                    borrower: 1,
+                    ..starting
+                })
+        );
     }
 
     #[test]

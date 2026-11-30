@@ -13,11 +13,15 @@ use super::brief::{KeeperFixture, KeeperSelectionBrief};
 use super::department::{GoalkeepingDepartment, KeeperCoachAuthority};
 use super::plan::KeeperRoomPlan;
 use super::room::{KeeperAgeCurve, KeeperRoom};
+use crate::PlayerSquadStatus;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::staff::StaffStub;
+use crate::club::staff::coach::ShareClimate;
+use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::club::staff::mind::organs::judgements::{CoachMatchObservation, CoachMemoryStore};
 use crate::club::staff::perception::CoachProfile;
 use crate::shared::fullname::FullName;
+use crate::transfers::tests::kit::TestTeam;
 use crate::{
     PersonAttributes, Player, PlayerAttributes, PlayerPosition, PlayerPositionType,
     PlayerPositions, PlayerSkills, TeamType,
@@ -201,6 +205,46 @@ fn the_number_one_keeps_his_shirt_through_a_marginal_challenger() {
         "a three-point edge is not a change of number one"
     );
     assert_eq!(plan.deputy(), Some(2));
+}
+
+#[test]
+fn a_new_keeper_can_only_be_offered_the_vacant_gloves() {
+    let fixture = RoomFixture::new().senior(1, 30, 140);
+    let mut coach = StaffStub::build();
+    coach.keeper_plan = review(&fixture.assemble(), &KeeperRoomPlan::new());
+    let available = coach
+        .keeper_plan
+        .arrival_share(20, coach.keeper_plan.available_order(|_| true))
+        .unwrap();
+    let mut team = TestTeam::new(1)
+        .players(vec![KeeperBuild::build(1, 30, 140)])
+        .build();
+    team.staffs.staffs.push(coach);
+    let arrival = ArrivalCandidate::observed(&KeeperBuild::build(20, 26, 180), today());
+    let offer = BorrowerPlayingTime::for_arrival(
+        &team,
+        arrival,
+        PlayerSquadStatus::FirstTeamRegular,
+        today(),
+        &ShareClimate::ONE_COMPETITION,
+        180,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(offer.position, PlayerPositionType::Goalkeeper);
+    assert!(offer.share > 0.0 && offer.share <= available);
+    assert_ne!(offer.status, PlayerSquadStatus::FirstTeamRegular);
+    let other = ArrivalCandidate::observed(&KeeperBuild::build(21, 25, 180), today());
+    let second = BorrowerPlayingTime::for_arrival(
+        &team,
+        other,
+        PlayerSquadStatus::FirstTeamRegular,
+        today(),
+        &ShareClimate::ONE_COMPETITION,
+        180,
+        &[&offer],
+    );
+    assert!(offer.share + second.map_or(0.0, |terms| terms.share) <= available);
 }
 
 #[test]

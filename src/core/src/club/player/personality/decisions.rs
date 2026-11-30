@@ -1,3 +1,4 @@
+use crate::club::player::model::pledge::RecruitmentPledge;
 use crate::shared::AppendLog;
 use crate::utils::FormattingUtils;
 use chrono::NaiveDate;
@@ -5,6 +6,7 @@ use chrono::NaiveDate;
 #[derive(Debug, Clone)]
 pub struct PlayerDecisionHistory {
     pub items: AppendLog<PlayerDecision>,
+    pub recruitment_pledges: Vec<RecruitmentPledge>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,7 @@ impl PlayerDecisionHistory {
     pub fn new() -> Self {
         PlayerDecisionHistory {
             items: AppendLog::new(),
+            recruitment_pledges: Vec::new(),
         }
     }
 

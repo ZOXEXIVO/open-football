@@ -10,9 +10,11 @@
 //! already negotiating for the man, whether he is on loan or protected, and
 //! which of the buyer's own shortlists is next in line.
 
+use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::PlayerView;
 use chrono::NaiveDate;
@@ -61,9 +63,6 @@ struct DomesticTarget<'a> {
 /// What reading the cursor produced.
 enum TargetOutcome<'a> {
     Pursue(DomesticTarget<'a>),
-    /// Outside the request's age band: stage a reject so the cursor advances
-    /// past him rather than stalling on him every tick.
-    Reject,
     /// Nothing to stage — he cannot be read, or his club no longer holds him.
     Skip,
 }
@@ -370,7 +369,6 @@ impl DomesticApproachPass {
             date,
         ) {
             TargetOutcome::Pursue(target) => target,
-            TargetOutcome::Reject => return PursuitOutcome::Rejected,
             TargetOutcome::Skip => return PursuitOutcome::Skip,
         };
         let DomesticTarget {
@@ -497,21 +495,6 @@ impl DomesticApproachPass {
         let target = PlayerView::find_player_in_country(country, player_id);
         let player_age = target.map(|p| p.age(date)).unwrap_or(25);
 
-        // Stale-row guard: a candidate outside the request's age
-        // band (inserted before the shortlist-side band gates
-        // existed, or aged across a window boundary) must not
-        // carry the request's motive into a deal — the
-        // "32-year-old signed as a young prospect" reason bug.
-        // Same relaxed band as every insertion path: min strict,
-        // max + 3. Staged as a reject so the cursor advances to
-        // the next candidate instead of stalling.
-        if let Some(req) = request
-            && (player_age < req.preferred_age_min
-                || player_age > req.preferred_age_max.saturating_add(3))
-        {
-            return TargetOutcome::Reject;
-        }
-
         // "Gettable" signals: a peer/bigger seller only parts with
         // a prospect who is listed, wants out, or barely plays.
         let target_available = Self::target_available(target);
@@ -527,10 +510,19 @@ impl DomesticApproachPass {
         let prospect_ctx = ProspectSigningContext {
             scout_assessed: scout.assessed,
             scout_confidence: scout.confidence,
-            prospect_slots_used: buyer
-                .plan
-                .prospect_buys_this_window
-                .saturating_add(buyer.plan.prospect_pursuits_active),
+            project_supported: request
+                .is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning)
+                && target.is_some_and(|p| {
+                    DevelopmentCapacity::in_country(club, country, Some(player_id), date).budget(
+                        p.position().position_group(),
+                        scout
+                            .assessed
+                            .map_or_else(|| AbilityEstimator::observable_level(p), |v| v.0),
+                        scout.confidence.unwrap_or(0.0),
+                        candidate.estimated_fee.max(1.0),
+                        f64::from(expected_wage),
+                    ) >= candidate.estimated_fee.max(1.0)
+                }),
             seller_rep_score: selling_rep_score,
             buyer_rep_score: buyer.buying_rep_score,
             target_available,
@@ -663,7 +655,28 @@ impl DomesticApproachPass {
     /// Pass 2 — write: open a negotiation for every offer the clubs decided on.
     fn commit(country: &mut Country, date: NaiveDate, actions: Vec<NegotiationAction>) {
         // Pass 2: Start negotiations
-        for action in actions {
+        for mut action in actions {
+            if let Some(mandate) = action.mandate.filter(|m| m.prospect_objective.is_some())
+                && !ArrivalProjection::supports_prospect(
+                    country,
+                    action.arrival,
+                    &action.offer,
+                    &mandate,
+                    date,
+                )
+            {
+                continue;
+            }
+            if !ArrivalProjection::prepare(
+                country,
+                action.arrival,
+                &mut action.offer,
+                action.is_loan,
+                false,
+                date,
+            ) {
+                continue;
+            }
             let selling_rep = ClubView::get_club_reputation(country, action.selling_club_id);
             let buying_rep = ClubView::get_club_reputation(country, action.club_id);
             let (p_age, p_ambition) =
@@ -742,35 +755,13 @@ impl DomesticApproachPass {
                     negotiation.reason.rival = action.is_rival;
                 }
 
-                if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
-                    let plan = &mut club.transfer_plan;
-
-                    if let Some(shortlist) = plan
-                        .shortlists
-                        .iter_mut()
-                        .find(|s| s.transfer_request_id == action.shortlist_request_id)
-                        && let Some(candidate) = shortlist.current_candidate_mut()
-                        && candidate.player_id == action.player_id
-                    {
-                        candidate.status = ShortlistCandidateStatus::CurrentlyPursuing;
-                    }
-
-                    if let Some(req) = plan
-                        .transfer_requests
-                        .iter_mut()
-                        .find(|r| r.id == action.shortlist_request_id)
-                    {
-                        req.status = TransferRequestStatus::Negotiating;
-                    }
-
-                    plan.active_negotiation_count += 1;
-                    if action.is_prospect_purchase {
-                        // Pursuit slot taken; converted into a completed
-                        // buy (or released) in on_negotiation_resolved.
-                        plan.prospect_pursuits_active =
-                            plan.prospect_pursuits_active.saturating_add(1);
-                    }
-                }
+                ApproachPass::record_pursuit(
+                    country,
+                    action.club_id,
+                    action.shortlist_request_id,
+                    action.player_id,
+                    action.is_prospect_purchase,
+                );
 
                 debug!(
                     "Pipeline: Club {} started negotiation for player {} ({})",

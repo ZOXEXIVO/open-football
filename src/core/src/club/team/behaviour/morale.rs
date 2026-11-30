@@ -185,50 +185,20 @@ impl TeamBehaviour {
         }
 
         for player in players.players.iter_mut() {
-            let (min_apps, loan_start, parent_club_id, loan_club_id, permanent_option) =
-                match player.contract_loan.as_ref() {
-                    Some(l) => match (l.loan_min_appearances, l.started) {
-                        (Some(m), Some(s)) => (
-                            m,
-                            s,
-                            l.loan_from_club_id,
-                            l.loan_to_club_id,
-                            l.loan_future_fee.is_some(),
-                        ),
-                        _ => continue,
-                    },
-                    None => continue,
-                };
-            // Too early to judge pace at all.
-            let loan_days_elapsed = (today - loan_start).num_days();
-            if loan_days_elapsed < 30 {
+            let Some(loan) = player.contract_loan.as_ref() else {
+                continue;
+            };
+            let Some(start) = loan.started else { continue };
+            let Some(read) = player.loan_involvement(today) else {
+                continue;
+            };
+            if read.severity < 0.18 || player.player_attributes.is_injured {
                 continue;
             }
-
-            // Match-opportunity model: judge the loan against the official
-            // fixtures the borrowing club has actually played since the
-            // player arrived — never elapsed calendar time. A loan window
-            // crossing an international break / winter gap with no matches
-            // leaves the audit silent (zero-match invariant), and the gate
-            // also enforces the grace window + status-specific sample.
-            let opp = player.playing_time_opportunity(today);
-            let cfg = PlayingTimeFrustrationConfig::default();
-            let status = player.contract.as_ref().map(|c| &c.squad_status);
-            if opp.can_judge(status, &cfg, Some(min_apps)).is_none() {
-                continue;
-            }
-
-            let eligible = opp.eligible_official_matches_since_join;
-            let actual = player.statistics.played + player.statistics.played_subs;
-            // Expected apps so far scale with matches actually played
-            // (capped at the contractual season minimum): a loanee sent
-            // out for minutes is expected to feature in the bulk of the
-            // games the club plays.
-            let expected_by_now = (((eligible as f32) * 0.6).floor() as u16).min(min_apps);
-            if expected_by_now == 0 || actual >= expected_by_now {
-                continue;
-            }
-
+            let loan_days_elapsed = (today - start).num_days();
+            let (parent_club_id, loan_club_id) = (loan.loan_from_club_id, loan.loan_to_club_id);
+            let permanent_option = loan.has_loan_purchase_clause();
+            let (expected_by_now, actual) = (read.expected_apps, read.actual_apps);
             let deficit = expected_by_now.saturating_sub(actual);
             // Open the recall window for any meaningful shortfall.
             if let Some(loan) = player.contract_loan.as_mut()
@@ -237,8 +207,12 @@ impl TeamBehaviour {
                 loan.loan_recall_available_after = Some(today);
             }
             // Morale hit scales with how badly we're trailing.
-            let magnitude = -((deficit as f32 * 0.8).min(6.0) + 1.0);
-            let lctx = LoanEventContext::new(LoanEventKind::LoanMinutesConcern);
+            let magnitude = -7.0 * read.severity;
+            let lctx = LoanEventContext::new(LoanEventKind::LoanMinutesConcern)
+                .with_minutes_share(read.minutes_share)
+                .with_actual_apps(actual)
+                .with_expected_apps(expected_by_now)
+                .with_deficit_apps(deficit);
             let happiness_ctx = HappinessEventContext::new(
                 HappinessEventCause::Other,
                 HappinessEventSeverity::from_magnitude(magnitude),
@@ -258,12 +232,11 @@ impl TeamBehaviour {
             // cooldown-gated so a still-open recall window doesn't refire
             // it monthly. The minutes-concern event above remains the
             // ambient signal; this is the escalation.
-            let meaningful = (expected_by_now >= 3 && deficit >= 2)
-                || (expected_by_now > 0 && (actual as f32 / expected_by_now as f32) < 0.5);
-            if meaningful {
-                let recall_mag = -((deficit as f32 * 0.6).min(4.0) + 1.5);
+            if read.severity >= 0.40 {
+                let recall_mag = -5.5 * read.severity;
                 let mut recall_ctx = LoanEventContext::new(LoanEventKind::LoanRecallRequested)
                     .with_recall_reason(LoanConcernReason::InsufficientMinutes)
+                    .with_minutes_share(read.minutes_share)
                     .with_expected_apps(expected_by_now)
                     .with_actual_apps(actual)
                     .with_deficit_apps(deficit)
@@ -359,12 +332,15 @@ impl Player {
 
         let eligible = opp.eligible_official_matches_since_join;
         let starts = opp.player_starts_since_join;
-        let minutes_share = if eligible > 0 {
-            starts as f32 / eligible as f32
-        } else {
-            0.0
-        };
-        let (score, reasons) = self.loan_development_signals(eligible, minutes_share);
+        let minutes_share =
+            self.happiness.official_minutes_since_join as f32 / (90.0 * f32::from(eligible));
+        let expected = self
+            .contract_loan
+            .as_ref()
+            .and_then(|l| l.loan_playing_time.as_ref())
+            .map_or(0.4, |r| r.share);
+        let (score, reasons) =
+            self.loan_development_signals(eligible, minutes_share, expected, today);
         if score < 3 {
             return None;
         }
@@ -383,12 +359,14 @@ impl Player {
         &self,
         eligible: u16,
         minutes_share: f32,
+        expected: f32,
+        today: NaiveDate,
     ) -> (i32, Vec<LoanDevelopmentConcernReason>) {
         let mut score = 0i32;
         let mut reasons = Vec::new();
 
         // Insufficient minutes — the loanee isn't starting often enough.
-        if eligible >= 4 && minutes_share < 0.4 {
+        if eligible >= 4 && minutes_share < expected * 0.75 {
             score += 2;
             reasons.push(LoanDevelopmentConcernReason::InsufficientMinutes);
         }
@@ -420,8 +398,10 @@ impl Player {
             reasons.push(LoanDevelopmentConcernReason::PoorTrainingEnvironment);
         }
         // Poor match performances despite featuring.
-        let apps = self.statistics.played + self.statistics.played_subs;
-        if apps >= 3 && self.statistics.average_rating > 0.0 && self.statistics.average_rating < 6.5
+        if self
+            .loan_spell_record(today)
+            .average_rating
+            .is_some_and(|r| r < 6.5)
         {
             score += 1;
             reasons.push(LoanDevelopmentConcernReason::PoorMatchPerformance);
@@ -458,7 +438,7 @@ impl Player {
                 (
                     l.loan_from_club_id,
                     l.loan_to_club_id,
-                    l.loan_future_fee.is_some(),
+                    l.has_loan_purchase_clause(),
                 )
             })
             .unwrap_or((None, None, false));
@@ -3524,6 +3504,13 @@ mod tests {
             200,
         );
         loan.started = Some(loan_start);
+        loan.loan_playing_time = Some(crate::club::staff::coach::projection::BorrowerPlayingTime {
+            position: p.position(),
+            position_slot: 0,
+            share: 0.60,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        p.happiness.official_minutes_since_join = 90;
         loan.loan_min_appearances = Some(8);
         p.contract_loan = Some(loan);
         // Plenty of matches available, almost none played.
@@ -3556,6 +3543,38 @@ mod tests {
         );
         // The existing minutes-concern signal still fires alongside it.
         assert!(count(p, HappinessEventType::LackOfPlayingTime) >= 1);
+    }
+
+    #[test]
+    fn twelve_cameos_fulfil_the_clause_but_break_the_role_once() {
+        let today = first_of_month(2026, 6);
+        let mut p = make_starved_loanee(today);
+        let loan = p.contract_loan.as_mut().unwrap();
+        loan.loan_min_appearances = Some(12);
+        loan.expiration = today;
+        p.happiness.starts_since_join = 0;
+        p.happiness.sub_apps_since_join = 12;
+        p.happiness.official_minutes_since_join = 60;
+        let mut players = PlayerCollection::new(vec![p]);
+        TeamBehaviour::process_loan_playing_time_audit(&mut players, &month_ctx(today));
+        let p = &mut players.players[0];
+        let read = p.loan_involvement(today).unwrap();
+        assert_eq!((read.expected_apps, read.actual_apps), (12, 12));
+        assert!(count(p, HappinessEventType::LoanRecallRequested) > 0);
+        let missed = p.borrower_role_trust(200, today);
+        assert!(missed < 0.0);
+        let mut delivered = p.clone();
+        delivered.happiness.starts_since_join = 10;
+        delivered.happiness.sub_apps_since_join = 2;
+        delivered.happiness.official_minutes_since_join = 930;
+        assert!(delivered.borrower_role_trust(200, today) > 0.0);
+        p.close_loan_evidence(200, today);
+        p.close_loan_evidence(200, today);
+        p.contract_loan = None;
+        p.reset_on_club_change();
+        assert_eq!(p.statistics_history.completed_loans.len(), 1);
+        assert_eq!(p.borrower_role_trust(200, today), missed);
+        assert_eq!(p.borrower_role_trust(300, today), 0.0);
     }
 
     #[test]
@@ -3596,7 +3615,14 @@ mod tests {
         let mut p = make_starved_loanee(today);
         // Featured a little, but poorly rated — adds the performance signal.
         p.statistics.played = 3;
-        p.statistics.average_rating = 6.0;
+        p.statistics.average_rating = 5.6;
+        p.happiness.starts_since_join = 3;
+        p.happiness.official_minutes_since_join = 270;
+        p.happiness.loan_performance =
+            Some(Box::new(crate::club::player::happiness::LoanPerformance {
+                statistics: p.statistics.clone(),
+                standard_minutes: 135.0,
+            }));
         let mut players = PlayerCollection::new(vec![p]);
         TeamBehaviour::process_loan_development_audit(&mut players, &month_ctx(today));
         assert_eq!(

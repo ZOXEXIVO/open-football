@@ -839,6 +839,7 @@ impl PersonalTermsPackager {
             contract_years: Some(contract_years),
             squad_status_promise: role_promise,
             release_clause_fee,
+            ..PersonalTermsOffer::default()
         }
     }
 

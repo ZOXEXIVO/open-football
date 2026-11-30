@@ -231,23 +231,30 @@ impl ListingPass {
     /// riding a live negotiation is a deal in flight, so those are left
     /// alone and the withdrawal simply lapses.
     fn withdraw_cancelled_loan_listings(country: &mut Country, date: NaiveDate) {
-        let withdrawn: Vec<u32> = country
+        let withdrawn: Vec<_> = country
             .clubs
             .iter_mut()
-            .flat_map(|club| club.transfer_plan.loan_withdrawals.drain(..))
+            .flat_map(|club| {
+                let seller = club.id;
+                club.transfer_plan
+                    .loan_withdrawals
+                    .drain(..)
+                    .map(move |id| (seller, id))
+            })
             .collect();
         if withdrawn.is_empty() {
             return;
         }
-        let before = country.transfer_market.listings.len();
-        country.transfer_market.listings.retain(|listing| {
-            !(listing.listing_type == TransferListingType::Loan
+        // A negotiation's listing ID is its permanent offset in this market.
+        for listing in &mut country.transfer_market.listings {
+            if listing.listing_type == TransferListingType::Loan
                 && listing.status == TransferListingStatus::Available
-                && withdrawn.contains(&listing.player_id))
-        });
-        let pulled = before - country.transfer_market.listings.len();
-        debug!("loan withdrawals: {} rows pulled on {date}", pulled);
-        for player_id in withdrawn {
+                && withdrawn.contains(&(listing.club_id, listing.player_id))
+            {
+                listing.withdraw();
+            }
+        }
+        for (_, player_id) in withdrawn {
             if TransferTrace::is(player_id) {
                 TransferTrace::line(
                     player_id,
@@ -306,7 +313,13 @@ impl ListingPass {
                 .is_some_and(|c| c.is_transfer_listed)
             {
                 for listing in country.transfer_market.listings.iter_mut().filter(|l| {
-                    l.player_id == player_id && l.origin == TransferListingOrigin::PlayerAsked
+                    l.player_id == player_id
+                        && l.club_id == club_id
+                        && l.origin == TransferListingOrigin::PlayerAsked
+                        && matches!(
+                            l.status,
+                            TransferListingStatus::Available | TransferListingStatus::InNegotiation
+                        )
                 }) {
                     listing.origin = TransferListingOrigin::SellerListed;
                 }
@@ -318,9 +331,15 @@ impl ListingPass {
             player.on_listing_withdrawn(date);
             team.transfer_list.remove(player_id);
             club.transfer_plan.transfer_broadcasts.remove(&player_id);
-            country.transfer_market.listings.retain(|l| {
-                !(l.player_id == player_id && l.origin == TransferListingOrigin::PlayerAsked)
-            });
+            for listing in &mut country.transfer_market.listings {
+                if listing.player_id == player_id
+                    && listing.club_id == club_id
+                    && listing.origin == TransferListingOrigin::PlayerAsked
+                    && listing.status == TransferListingStatus::Available
+                {
+                    listing.withdraw();
+                }
+            }
             if TransferTrace::is(player_id) {
                 TransferTrace::line(
                     player_id,
@@ -2280,6 +2299,96 @@ mod tests {
     };
     use chrono::{Duration, NaiveDate, NaiveTime};
 
+    #[test]
+    fn withdrawing_an_unrelated_listing_keeps_an_agreed_purchase_registerable() {
+        use crate::country::result::transfers::negotiations::NegotiationPass;
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+
+        let date = TestDate::today();
+        let seller = TestClub::new(1)
+            .players(vec![
+                TestPlayer::new(11).build(),
+                TestPlayer::new(12).build(),
+                TestPlayer::new(13).build(),
+            ])
+            .build();
+        let mut buyer = TestClub::new(2).build();
+        buyer.finance.transfer_budget = Some(CurrencyValue::new(1_000.0, Currency::Usd));
+        let mut country = TestCountry::new(1).clubs(vec![seller, buyer]).build();
+        let price = CurrencyValue::new(100.0, Currency::Usd);
+        for (id, kind) in [
+            (11, TransferListingType::Loan),
+            (12, TransferListingType::Transfer),
+        ] {
+            country.transfer_market.add_listing(TransferListing::new(
+                id,
+                1,
+                10,
+                price.clone(),
+                date,
+                kind,
+            ));
+        }
+        let offer = TransferOffer::new(price.clone(), 2, date);
+        let id = country
+            .transfer_market
+            .start_negotiation(12, 2, offer, date, 0.4, 0.4, 25, 0.5)
+            .unwrap();
+        let listing_id = country.transfer_market.negotiations[&id].listing_id;
+        country.clubs[0].transfer_plan.loan_withdrawals.push(11);
+        ListingPass::withdraw_cancelled_loan_listings(&mut country, date);
+        country.transfer_market.add_listing(TransferListing::new(
+            11,
+            1,
+            10,
+            price,
+            date,
+            TransferListingType::Loan,
+        ));
+        assert_eq!(country.transfer_market.listings.len(), 3);
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
+        assert_eq!(
+            country.transfer_market.listings[listing_id as usize].player_id,
+            12
+        );
+        country
+            .transfer_market
+            .negotiations
+            .get_mut(&id)
+            .unwrap()
+            .accept();
+        assert!(NegotiationPass::reserve_registration(
+            &mut country,
+            id,
+            date
+        ));
+        assert_eq!(
+            country.transfer_market.negotiations[&id].registration_fee,
+            Some(100.0)
+        );
+        country.transfer_market.complete_listings_for_player(11);
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
+        assert_eq!(
+            country.transfer_market.listings[2].status,
+            TransferListingStatus::Completed
+        );
+        country.transfer_market.reopen_after_failed_execution(11, 1);
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
+        assert_eq!(
+            country.transfer_market.listings[2].status,
+            TransferListingStatus::Available
+        );
+    }
+
     /// Fixtures for the listing pass: one club (id 100) in one league
     /// (id 1); teams and rosters vary per scenario.
     struct Fixture;
@@ -2463,7 +2572,10 @@ mod tests {
             .remove(PlayerStatusType::Req);
         ListingPass::withdraw_what_he_stopped_asking_for(&mut country, today);
 
-        assert!(country.transfer_market.listings.is_empty());
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
         assert!(country.transfer_market.get_listing_by_player(101).is_none());
         assert!(
             !country.clubs[0]
@@ -2787,7 +2899,10 @@ mod tests {
             .statuses
             .remove(PlayerStatusType::Unh);
         ListingPass::withdraw_what_he_stopped_asking_for(&mut country, today);
-        assert!(country.transfer_market.listings.is_empty());
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
     }
 
     #[test]
@@ -2810,7 +2925,10 @@ mod tests {
         // The bid failed, and no move happened.
         country.transfer_market.listings[0].status = TransferListingStatus::Available;
         ListingPass::withdraw_what_he_stopped_asking_for(&mut country, today);
-        assert!(country.transfer_market.listings.is_empty());
+        assert_eq!(
+            country.transfer_market.listings[0].status,
+            TransferListingStatus::Cancelled
+        );
     }
 
     #[test]

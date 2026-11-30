@@ -154,7 +154,7 @@ impl ShirtShares {
 /// has, the earlier one is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanFloorKind {
-    /// The appearances and the match fee a loan agreement names.
+    /// The borrower role, explicit appearances and match fee on a loan.
     LoanAgreement,
     /// The role the board bought him for.
     BoardMandate,
@@ -176,7 +176,7 @@ impl PlanFloor {
     /// count toward an agreed number.
     const FOOTBALL_PER_APPEARANCE: f32 = 0.75;
     /// No commitment asks for more than this of a shirt.
-    const MOST: f32 = 0.9;
+    pub(super) const MOST: f32 = 0.9;
     /// A match fee worth a match's wage is this much of a shirt.
     const FEE_SHARE: f32 = 0.3;
     const FEE_MOST: f32 = 0.45;
@@ -204,7 +204,9 @@ impl PlanFloor {
                 share,
             });
         }
-        if let Some(share) = Self::mandate_share(player, today) {
+        if player.contract_loan.is_none()
+            && let Some(share) = Self::mandate_share(player, today)
+        {
             floors.push(PlanFloor {
                 kind: PlanFloorKind::BoardMandate,
                 share,
@@ -225,12 +227,21 @@ impl PlanFloor {
         climate: &ShareClimate,
         today: NaiveDate,
     ) -> f32 {
+        let usage = PlayerUsage::of(player);
+        let weeks_left = (loan.expiration - today).num_days().max(7) as f32 / 7.0;
+        let fixtures_left = (weeks_left * climate.fixtures_per_week).max(1.0);
+        let role = loan.loan_playing_time.as_ref().map_or(0.0, |terms| {
+            let shortfall = if usage.tracked {
+                terms.share * f32::from(usage.eligible) - usage.minutes as f32 / 90.0
+            } else {
+                0.0
+            };
+            (terms.share + shortfall / fixtures_left).clamp(0.0, 1.0)
+        });
         let agreed = loan
             .loan_min_appearances
             .map(|target| {
-                let made = PlayerUsage::of(player).appearances;
-                let weeks_left = (loan.expiration - today).num_days().max(7) as f32 / 7.0;
-                let fixtures_left = (weeks_left * climate.fixtures_per_week).max(1.0);
+                let made = if usage.tracked { usage.appearances } else { 0 };
                 f32::from(target.saturating_sub(made)) / fixtures_left
                     * Self::FOOTBALL_PER_APPEARANCE
             })
@@ -238,7 +249,7 @@ impl PlanFloor {
         let fee = loan.loan_fee_for_appearance(true) as f32;
         let match_wage = (loan.salary.max(1) as f32 / Self::FEE_REFERENCE_MATCHES).max(1.0);
         let paid = (fee / match_wage * Self::FEE_SHARE).min(Self::FEE_MOST);
-        agreed.max(paid).min(Self::MOST)
+        role.max(agreed.max(paid).min(Self::MOST))
     }
 
     /// The share the board's mandate promises this season, while the
@@ -280,29 +291,32 @@ impl PlanFloor {
     pub fn apply(shares: &mut [f32], floors: &[Option<PlanFloor>]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..shares.len()).filter(|i| floors[*i].is_some()).collect();
         order.sort_by_key(|i| floors[*i].map(|f| f.kind));
-        let mut held = vec![false; shares.len()];
+        let mut held = vec![0.0; shares.len()];
+        let mut unassigned = (1.0 - shares.iter().sum::<f32>()).max(0.0);
         let mut unmet = Vec::new();
         for i in order {
             let Some(floor) = floors[i] else {
                 continue;
             };
-            let free: f32 = (0..shares.len())
-                .filter(|j| *j != i && !held[*j])
-                .map(|j| shares[j])
-                .sum();
             let wanted = (floor.share - shares[i]).max(0.0);
-            let taken = wanted.min(free);
+            let unused = unassigned.min(wanted);
+            unassigned -= unused;
+            shares[i] += unused;
+            let free: f32 = (0..shares.len())
+                .filter(|j| *j != i)
+                .map(|j| (shares[j] - held[j]).max(0.0))
+                .sum();
+            let taken = (wanted - unused).min(free);
             if taken > 0.0 {
-                let keep = (free - taken) / free;
-                for j in (0..shares.len()).filter(|j| *j != i && !held[*j]) {
-                    shares[j] *= keep;
+                for j in (0..shares.len()).filter(|j| *j != i) {
+                    shares[j] -= (shares[j] - held[j]).max(0.0) * (taken / free);
                 }
                 shares[i] += taken;
             }
-            if taken + 1e-4 < wanted {
+            if shares[i] + 1e-4 < floor.share {
                 unmet.push(i);
             }
-            held[i] = true;
+            held[i] = shares[i].min(floor.share);
         }
         unmet
     }
@@ -472,6 +486,21 @@ mod tests {
         assert!((shares[1] - 0.8).abs() < 1e-5, "{shares:?}");
         assert!((shares.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         assert!(shares[0] > shares[2], "the others keep their order");
+    }
+
+    #[test]
+    fn feasible_signed_shares_can_draw_from_an_incumbents_unpromised_minutes() {
+        let mut shares = [0.90, 0.10];
+        let unmet = PlanFloor::apply(
+            &mut shares,
+            &[
+                floor(PlanFloorKind::LoanAgreement, 0.65),
+                floor(PlanFloorKind::LoanAgreement, 0.35),
+            ],
+        );
+        assert!(unmet.is_empty());
+        assert!((shares[0] - 0.65).abs() < 1e-5);
+        assert!((shares[1] - 0.35).abs() < 1e-5);
     }
 
     #[test]

@@ -154,6 +154,8 @@ impl FreeAgentOfferPricing {
     /// of football).
     pub(super) fn signed_terms(&self, candidate: &FreeAgentCandidate) -> EmergencySignedTerms {
         EmergencySignedTerms {
+            pitch: None,
+            pitch_eligible: None,
             annual_wage: self.offer_wage,
             contract_years: FreeAgentMarketCalculator::stage_contract_years(
                 MarketStage::from_days_free(candidate.days_free),

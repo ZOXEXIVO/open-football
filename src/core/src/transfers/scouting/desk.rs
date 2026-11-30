@@ -27,7 +27,7 @@ use crate::club::staff::model::attributes::{
 };
 use crate::club::staff::model::contract::{StaffClubContract, StaffPosition, StaffStatus};
 use crate::country::Country;
-use crate::shared::FullName;
+use crate::shared::{FullName, PersonIdOrder};
 use crate::transfers::market::knowledge::ClubMarketKnowledge;
 use crate::transfers::market::map::MarketMap;
 use crate::transfers::market::window::TransferCalendar;
@@ -56,6 +56,7 @@ pub struct StaffIdSequence;
 impl StaffIdSequence {
     /// Next id for a staff member minted at runtime.
     pub fn next() -> u32 {
+        PersonIdOrder::before_allocation();
         STAFF_ID_SEQUENCE.fetch_add(1, Ordering::SeqCst)
     }
 

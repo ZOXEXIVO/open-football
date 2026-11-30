@@ -14,6 +14,7 @@ use crate::club::board::mandate::{FeeEnvelope, MandatePurpose, SigningMandate};
 use crate::club::player::contract::PlayerSquadStatus;
 use crate::club::player::contract::contract::ClubLevelAnchor;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutMonitoringStatus;
 use crate::transfers::TransferWindowManager;
@@ -54,7 +55,9 @@ use crate::transfers::pipeline::{
 use crate::transfers::pool::FreeAgentBumpBatch;
 use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
+use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::squad::plan::{BriefTier, MoneySlack, PlanningCadence};
+use crate::transfers::squad::promotion::ShirtQuote;
 use crate::transfers::value::upgrade::{TargetBelief, UpgradeMath};
 use crate::transfers::value::wage::BuyerLevelWage;
 use crate::transfers::view::club::ClubView;
@@ -556,7 +559,7 @@ impl ApproachBuilder {
             player.age(date),
             date,
             club.board.mandate_author(),
-        );
+        ).for_owner(&club.philosophy);
         let deadline = PlanningCadence::deadline_window(ctx.buy_country, date);
         let envelope = club.board.fee_envelope(
             &mandate,
@@ -690,6 +693,7 @@ impl ApproachBuilder {
         }
 
         ApproachOutcome::Approach(Box::new(NegotiationAction {
+            arrival: ArrivalCandidate::observed(player, ctx.date),
             club_id: club.id,
             player_id,
             selling_club_id,
@@ -748,6 +752,9 @@ impl ApproachBuilder {
             buyer.rep_score,
         );
         OfferClauses::attach_loan_duration(offer, ctx.is_loan);
+        if ctx.is_loan {
+            LoanPromise::attach_parent_terms(offer, buyer.team, target.selling_club, target.player);
+        }
         OfferClauses::attach_loan_option(offer, ctx.has_option_to_buy, asking_price);
         OfferClauses::attach_loan_appearance_fee(
             offer,
@@ -930,7 +937,7 @@ impl OfferClauses {
 }
 
 /// Buyer-side context for the prospect buy-vs-loan decision. Bundles the
-/// scouts' read on the target, the hoarding-cap usage, seller-vs-buyer
+/// scouts' read on the target, the available development resources, seller-vs-buyer
 /// standing, and wage room — everything observable; the hidden biological
 /// PA never feeds this.
 pub(in crate::transfers) struct ProspectSigningContext {
@@ -940,8 +947,8 @@ pub(in crate::transfers) struct ProspectSigningContext {
     /// Confidence of that read (0..1). A one-look dossier doesn't
     /// justify buying a teenager.
     pub scout_confidence: Option<f32>,
-    /// Window-cap usage: completed prospect buys + pursuits in flight.
-    pub prospect_slots_used: u8,
+    /// The owner has staff, money and football available for this project.
+    pub project_supported: bool,
     /// Seller / buyer reputation `overall_score`s (0..1).
     pub seller_rep_score: f32,
     pub buyer_rep_score: f32,
@@ -957,6 +964,7 @@ pub(in crate::transfers) struct ProspectSigningContext {
 }
 
 pub(in crate::transfers) struct NegotiationAction {
+    arrival: ArrivalCandidate,
     club_id: u32,
     player_id: u32,
     selling_club_id: u32,
@@ -1073,6 +1081,36 @@ impl ForeignRegistrationGuard {
 pub struct ApproachPass;
 
 impl ApproachPass {
+    /// Attach an opened negotiation to the exact shortlist and request that funded it.
+    fn record_pursuit(
+        country: &mut Country,
+        buyer: u32,
+        request: u32,
+        player: u32,
+        prospect: bool,
+    ) {
+        let Some(club) = country.clubs.iter_mut().find(|club| club.id == buyer) else {
+            return;
+        };
+        let plan = &mut club.transfer_plan;
+        if let Some(candidate) = plan
+            .shortlists
+            .iter_mut()
+            .find(|s| s.transfer_request_id == request)
+            .and_then(|s| s.current_candidate_mut())
+            .filter(|c| c.player_id == player)
+        {
+            candidate.status = ShortlistCandidateStatus::CurrentlyPursuing;
+        }
+        if let Some(req) = plan.transfer_requests.iter_mut().find(|r| r.id == request) {
+            req.status = TransferRequestStatus::Negotiating;
+        }
+        plan.active_negotiation_count += 1;
+        if prospect {
+            plan.prospect_pursuits_active = plan.prospect_pursuits_active.saturating_add(1);
+        }
+    }
+
     pub fn initiate_negotiations(country: &mut Country, market_map: &MarketMap, date: NaiveDate) {
         DomesticApproachPass::run(country, market_map, date);
     }
@@ -1117,6 +1155,11 @@ impl ApproachPass {
         philosophy: &ClubPhilosophy,
         prospect: &ProspectSigningContext,
     ) -> TransferApproach {
+        if let Some(brief) = request.filter(|r| r.division_shortfall > 0) {
+            return ShirtQuote::approach(brief, budget.min(brief.budget_allocation), prospect.wage_headroom,
+                estimated_fee, prospect.expected_wage, prospect.buyer_rep_score, player_age,
+                prospect.scout_assessed.map_or(brief.ideal_ability, |(level, _)| level));
+        }
         if let Some(approach) =
             Self::philosophy_approach(philosophy, player_age, budget, estimated_fee)
         {
@@ -1397,10 +1440,7 @@ impl ApproachPass {
             return false;
         }
 
-        // Hoarding control: per-window cap counts completed buys plus
-        // pursuits still in flight; a failed bid releases its slot on
-        // resolution (see on_negotiation_resolved).
-        if prospect.prospect_slots_used >= Self::prospect_buy_cap(rep_level) {
+        if !prospect.project_supported {
             return false;
         }
 
@@ -1416,11 +1456,6 @@ impl ApproachPass {
         if let Some(headroom) = prospect.wage_headroom
             && prospect.expected_wage as f64 > headroom
         {
-            return false;
-        }
-
-        // Development purchases target teenagers / early-twenties only.
-        if player_age > 21 {
             return false;
         }
 
@@ -1440,19 +1475,12 @@ impl ApproachPass {
             .map(|c| c >= 0.35)
             .unwrap_or(false);
         match prospect.scout_assessed {
-            Some((ability, potential)) if confident => potential as i16 - ability as i16 >= 12,
+            Some((ability, potential)) if confident => {
+                let service = CareerRunway::at(player_age);
+                let assessed_growth = f32::from(potential.saturating_sub(ability));
+                assessed_growth * (0.65 + 0.35 * service) >= 10.0
+            },
             _ => false,
-        }
-    }
-
-    /// Per-window cap on permanent prospect purchases by club tier.
-    /// Elite clubs run the widest development programmes but still can't
-    /// buy unlimited teenagers.
-    fn prospect_buy_cap(rep_level: &ReputationLevel) -> u8 {
-        match rep_level {
-            ReputationLevel::Elite => 3,
-            ReputationLevel::Continental => 2,
-            _ => 1,
         }
     }
 
@@ -2698,7 +2726,7 @@ mod prospect_approach_tests {
             ProspectSigningContext {
                 scout_assessed: scout,
                 scout_confidence: scout.map(|_| 0.6),
-                prospect_slots_used: slots_used,
+                project_supported: slots_used == 0,
                 seller_rep_score: 0.30,
                 buyer_rep_score,
                 target_available: false,
@@ -2862,7 +2890,7 @@ mod prospect_approach_tests {
     }
 
     #[test]
-    fn window_cap_forces_loan_after_enough_prospect_buys() {
+    fn inadequate_staff_or_football_keeps_a_purchase_off_the_table() {
         assert_eq!(
             ApproachFixtures::elite_buy_with(5_000_000, 2_000_000.0, 18, Some((60, 90)), 3),
             TransferApproach::Loan,
@@ -2898,11 +2926,11 @@ mod prospect_approach_tests {
     }
 
     #[test]
-    fn over_age_target_forces_loan() {
+    fn supported_later_growth_can_justify_a_purchase() {
         assert_eq!(
             ApproachFixtures::elite_buy_with(5_000_000, 2_000_000.0, 24, Some((90, 110)), 0),
-            TransferApproach::Loan,
-            "development purchases target ≤21 only"
+            TransferApproach::PermanentTransfer,
+            "the staff have a feasible plan for his assessed growth"
         );
     }
 

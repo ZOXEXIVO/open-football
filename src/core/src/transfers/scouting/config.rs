@@ -15,7 +15,7 @@
 //! call sites.
 
 use crate::transfers::ReportRiskFlag;
-use crate::transfers::pipeline::ScoutingRecommendation;
+use crate::transfers::pipeline::{RecruitmentHorizon, ScoutingAssignment, ScoutingRecommendation};
 
 // ============================================================
 // Sub-configs grouped by concern
@@ -429,6 +429,25 @@ impl ScoutingConfig {
     /// Final recommendation given an effective ability score. The caller
     /// is responsible for adding youth/stats bonuses to the raw assessed
     /// ability before passing it in (use `youth_bonus` + `stats_bonus`).
+    pub fn for_brief(
+        &self,
+        assignment: &ScoutingAssignment,
+        expected: i16,
+        ability: u8,
+        potential: u8,
+    ) -> ScoutingRecommendation {
+        if assignment.horizon == RecruitmentHorizon::Immediate {
+            let gain = expected - i16::from(assignment.min_ability);
+            if gain >= self.recommendation.strong_buy_gap {
+                return ScoutingRecommendation::StrongBuy;
+            }
+            if gain >= self.recommendation.buy_gap {
+                return ScoutingRecommendation::Buy;
+            }
+        }
+        self.recommendation_for(expected, ability, potential, assignment.min_ability)
+    }
+
     pub fn recommendation_for(
         &self,
         effective_ability: i16,

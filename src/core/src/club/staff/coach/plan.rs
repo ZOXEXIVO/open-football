@@ -491,7 +491,13 @@ impl CoachSquadPlan {
         // him, with the shop window as a floor under it, unless the
         // coach has frozen him out: then the window is all he is given.
         let sharing: Vec<usize> = (0..men.len())
-            .filter(|i| roles[*i].0 != PlannedRole::NotInPlans)
+            .filter(|&i| {
+                roles[i].0 != PlannedRole::NotInPlans
+                    || men[i]
+                        .contract_loan
+                        .as_ref()
+                        .is_some_and(|loan| loan.loan_playing_time.is_some())
+            })
             .collect();
         let for_sale = |i: usize| roles[i].0 == PlannedRole::ShopWindow;
         let frozen_out = |i: usize| {
@@ -500,7 +506,7 @@ impl CoachSquadPlan {
         let dividing: Vec<usize> = sharing
             .iter()
             .copied()
-            .filter(|i| !(for_sale(*i) && frozen_out(*i)))
+            .filter(|&i| roles[i].0 != PlannedRole::NotInPlans && !(for_sale(i) && frozen_out(i)))
             .collect();
         let candidates: Vec<ShirtCandidate> = dividing
             .iter()
@@ -672,7 +678,7 @@ impl CoachSquadPlan {
             let permanent_future = player
                 .contract_loan
                 .as_ref()
-                .is_none_or(|loan| loan.loan_future_fee.is_some());
+                .is_none_or(|loan| loan.has_loan_purchase_clause());
             let incumbent = chart
                 .first_choice_ahead_of(player.id)
                 .and_then(|(id, _)| squad.get(&id).copied());
@@ -735,6 +741,7 @@ mod tests {
     use crate::club::player::builder::PlayerBuilder;
     use crate::club::player::plan::PlayerPlan;
     use crate::club::staff::coach::memory::CoachMemory;
+    use crate::club::staff::coach::projection::BorrowerPlayingTime;
     use crate::club::staff::coach::standing::{CoachStanding, StandingRung};
     use crate::shared::fullname::FullName;
     use crate::{
@@ -1084,6 +1091,58 @@ mod tests {
             entry.share
         );
         assert_eq!(entry.unmet_floor, None);
+    }
+
+    #[test]
+    fn the_borrower_budgets_its_signed_role_and_eligible_omissions() {
+        let today = Fx::date();
+        let mut player = Fx::player(20, ForwardLeft, 120, 25);
+        player.plan = Some(PlayerPlan::from_mandate(
+            SigningMandate::new(
+                MandatePurpose::Starter,
+                PlayerFieldPositionGroup::Forward,
+                25,
+                today,
+                MandateAuthor::Board,
+            ),
+            today,
+        ));
+        let mut loan = PlayerClubContract::new_loan(50_000, today + Duration::days(140), 9, 90, 1);
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
+            position: ForwardLeft,
+            position_slot: 0,
+            share: 0.40,
+            status: PlayerSquadStatus::FirstTeamSquadRotation,
+        });
+        player.contract_loan = Some(loan);
+        // Imported league and cup totals lack borrower attribution.
+        player.statistics.played = 18;
+        player.cup_statistics.played = 3;
+        let floor = |player: &Player| {
+            let floors = PlanFloor::of(player, 1, &ShareClimate::ONE_COMPETITION, today);
+            assert_eq!(floors.len(), 1);
+            assert_eq!(floors[0].kind, PlanFloorKind::LoanAgreement);
+            floors[0].share
+        };
+        assert!((floor(&player) - 0.4).abs() < 1e-5);
+        player.on_match_overlooked(true);
+        player.player_attributes.is_injured = true;
+        player.on_match_overlooked(false);
+        assert!((floor(&player) - 0.4).abs() < 1e-5);
+        player.player_attributes.is_injured = false;
+        for _ in 0..3 {
+            player.on_match_overlooked(false);
+        }
+        assert!(floor(&player) > 0.4);
+        for _ in 0..2 {
+            player.happiness.note_official_appearance(true);
+        }
+        player.happiness.official_minutes_since_join = 180;
+        assert!((floor(&player) - 0.4).abs() < 1e-5);
+        let mut squad = Fx::eleven(MatchTacticType::T442, 140);
+        squad.push(player);
+        let (plan, _) = Fx::plan(squad, MatchTacticType::T442);
+        assert!((plan.entry(20).unwrap().share - 0.4).abs() < 1e-5);
     }
 
     #[test]
@@ -1455,6 +1514,32 @@ mod tests {
             ..PlanReading::of(&squad, &Tactics::new(MatchTacticType::T442), Fx::date())
         });
         assert_eq!(plan.role_of(20), Some(PlannedRole::NotInPlans));
+    }
+
+    #[test]
+    fn falling_out_with_the_borrower_keeps_the_signed_share_on_its_shirt() {
+        let date = Fx::date();
+        let mut loanee = Fx::player(20, MidfielderCenterLeft, 136, 27);
+        let mut loan = PlayerClubContract::new_loan(50_000, date + Duration::days(140), 9, 90, 1);
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
+            position: MidfielderCenterLeft,
+            position_slot: 0,
+            share: 0.4,
+            status: PlayerSquadStatus::FirstTeamSquadRotation,
+        });
+        loanee.contract_loan = Some(loan);
+        let squad = PlayerCollection::new(squad_with_a_second(loanee));
+        let memory = frozen_out(20);
+        let mut plan = CoachSquadPlan::new();
+        plan.revise(&PlanReading {
+            memory: Some(&memory),
+            ..PlanReading::of(&squad, &Tactics::new(MatchTacticType::T442), date)
+        });
+        let entry = plan.entry(20).unwrap();
+        assert_eq!(entry.role, PlannedRole::NotInPlans);
+        assert_eq!(entry.shirt, Some(MidfielderCenterLeft));
+        assert!((entry.share - 0.4).abs() < 1e-5);
+        assert_eq!(entry.unmet_floor, None);
     }
 
     #[test]

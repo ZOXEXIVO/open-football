@@ -173,6 +173,7 @@ impl Player {
             self.on_transfer(t.history_source, t.to, t.fee, t.date);
         }
         self.sold_from = Some((t.selling_club_id, t.fee));
+        self.close_recruitment_pledges(t.date);
         self.reset_on_club_change();
         // No more market-state to track once they're under contract.
         self.clear_free_agent_state();
@@ -256,6 +257,7 @@ impl Player {
         // league to compare with, which is exactly what a free signing
         // is.
         self.on_spell_change(SpellChange::transfer(0, false), buying_club_id, date);
+        self.close_recruitment_pledges(date);
         self.reset_on_club_change();
         self.clear_free_agent_state();
         self.install_permanent_contract_with_terms(
@@ -323,6 +325,7 @@ impl Player {
             borrowing_id,
             l.date,
         );
+        self.close_recruitment_pledges(l.date);
         self.reset_on_club_change();
         if let Some(parent) = self.contract.as_mut() {
             parent.loan_to_club_id = Some(borrowing_id);
@@ -564,6 +567,9 @@ impl Player {
         contract.install_transfer_package(self, age, buying_club_reputation, date);
 
         if let Some(terms) = personal_terms {
+            if let Some(pitch) = terms.pitch {
+                self.accept_recruitment_pitch(pitch, date, false);
+            }
             Self::apply_personal_terms(&mut contract, terms, date);
         }
 

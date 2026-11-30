@@ -280,30 +280,6 @@ impl WorldWalk {
     }
 }
 
-/// The men who retired since the last call, by a cursor per country.
-#[derive(Default)]
-pub struct RetirementWatch {
-    cursors: HashMap<u32, usize>,
-}
-
-impl RetirementWatch {
-    pub fn new_since<'a>(&mut self, data: &'a SimulatorData) -> Vec<&'a Player> {
-        let mut retired = Vec::new();
-        for continent in &data.continents {
-            for country in &continent.countries {
-                let players = &country.retired_players;
-                let cursor = self.cursors.entry(country.id).or_insert(0);
-                if *cursor > players.len() {
-                    *cursor = 0;
-                }
-                retired.extend(players.iter().skip(*cursor));
-                *cursor = players.len();
-            }
-        }
-        retired
-    }
-}
-
 /// Today's market rows by player, by a cursor per country.
 #[derive(Default)]
 pub struct MarketWatch {

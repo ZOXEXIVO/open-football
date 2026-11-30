@@ -123,3 +123,53 @@ reserved money, into the next window.
 #### Scenario: After the deadline
 - **WHEN** a first-choice player's sale completes on the last day of the window
 - **THEN** the club looks at unattached players at once, and the search and its money are still there when the next window opens
+
+### Requirement: Development purchases have an affordable route to football
+
+A club SHALL be able to recruit several young players in a window, including several who play in the same position group. For each purchase the club SHALL record whether it intends to develop a player for its own side or for sale. It SHALL weigh the staff's confidence in his progress, available coaching, opportunities at home or at reachable borrowers, and the acquisition fee and wages it can carry. It SHALL protect money reserved for first-team vacancies. The same capacity assessment SHALL govern recruitment and immediate loan staging. Investment and succession reviews SHALL weigh expected future service and observed trajectory against the cost and time before the shirt opens. A fixed birthday or age gap to the incumbent SHALL NOT eliminate an otherwise supported candidate.
+
+Players already owned in any squad, at domestic or foreign borrowers, and pending deals SHALL count once against the resources they use. A prospect who can play at home SHALL remain available for that role. A first-team promise at the parent SHALL take precedence over a plan to send him away.
+
+#### Scenario: Four young defenders have four routes
+
+- **WHEN** a well-resourced club already has three defenders placed for development and can fund and supervise a fourth scouted defender at a distinct, willing borrower with minutes available
+- **THEN** the fourth purchase and placement can proceed through the normal board, negotiation and loan decisions
+
+#### Scenario: The last opportunity is already taken
+
+- **WHEN** a youth graduate and a pending purchase would need the same remaining place, or paying for the purchase would consume money reserved for a first-team replacement
+- **THEN** the club declines or defers the discretionary purchase until it can support both commitments
+
+#### Scenario: A player turns 28 on the investment watch
+
+- **WHEN** a monitored, affordable player who can improve the starting side turns 28 and his fit, fitness and expected service still support the price
+- **THEN** the club can keep pursuing him and can still pass when the fee or contract term would make the investment poor
+
+#### Scenario: A future first-choice player is ready now
+
+- **WHEN** a newly acquired prospect projects into a usable first-team role at home and accepted a rotation or stronger promise there
+- **THEN** completion retains him for the parent coach and does not stage an immediate loan
+
+### Requirement: Promotion changes how a club fills its first-team vacancies
+
+When its first team rises a rung on the country's senior league ladder, the club SHALL reassess its shirts, wage burden and finances against the new division. The resulting recruitment pressure SHALL recede as the club closes those gaps or gains the means to fund them. For each gap it SHALL compare a loan's fee and wage share with a permanent transfer or free signing, the wages and term each requires, and the expected contribution to the team. A gap the club cannot afford to fill permanently SHALL raise demand for an affordable loan that addresses it. Filling one shirt SHALL consume its money, registration room and promised minutes before the club commits to another. Only a genuine first-team promotion SHALL initiate that reassessment. Crossing a season boundary alone SHALL add no new incentive and erase no continuing need.
+
+#### Scenario: Several top-club loans after going up
+
+- **WHEN** a promoted side has three distinct gaps, three available players from stronger clubs who would play regularly, enough room to register and pay them, and insufficient capital to buy comparable players
+- **THEN** it can recruit all three on loan in that window, with a separate credible role and consent for each
+
+#### Scenario: A promoted club buys a long-term starter
+
+- **WHEN** a promoted club can afford a suitable permanent starter and a loan would bring less football value for the commitment
+- **THEN** it prefers the permanent deal
+
+#### Scenario: The promotion has run its course
+
+- **WHEN** one promoted team fills and funds its vacancies before midseason while another still has an unfunded shirt in its second season
+- **THEN** the former's extra demand subsides and the latter can still borrow for that shirt through its ordinary recruitment brief
+
+#### Scenario: A reserve side goes up
+
+- **WHEN** only a reserve side changes rung or the main side moves between equivalent groups
+- **THEN** the first team receives no promotion-specific recruitment signal

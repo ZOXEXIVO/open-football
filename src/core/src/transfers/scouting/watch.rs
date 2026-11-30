@@ -1124,7 +1124,7 @@ mod breakout_watch_tests {
         Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, PersonAttributes, Player,
         PlayerAttributes, PlayerCollection, PlayerFieldPositionGroup, PlayerPosition,
         PlayerPositionType, PlayerPositions, PlayerSkills, PlayerSquadStatus, PositionCoverage,
-        StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub, Team,
+        RoleLevels, StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub, Team,
         TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
     use chrono::NaiveTime;
@@ -1262,6 +1262,7 @@ mod breakout_watch_tests {
         /// average — contented, unlisted, no market flag of any kind.
         fn massalyga(ability: u8) -> PlayerSummary {
             let mut s = PlayerSummary {
+            completed_loans: Vec::new(),
                 player_id: 9001,
                 club_id: 300,
                 preferred_foot: PlayerPreferredFoot::Right,
@@ -1291,11 +1292,14 @@ mod breakout_watch_tests {
                 position: PlayerPositionType::MidfielderRight,
                 position_group: PlayerFieldPositionGroup::Midfielder,
                 coverage: PositionCoverage::single(PlayerPositionType::MidfielderRight),
+                role_levels: RoleLevels::natural(PlayerPositionType::MidfielderRight),
                 age: 27,
                 estimated_value: 20_000_000.0,
                 is_listed: false,
                 is_loan_listed: false,
                 skill_ability: ability,
+                planned_share: None,
+                observed_ceiling: ability,
                 observable_level: ability,
                 pathway_stage: PathwayStage::Rotation,
                 average_rating: 8.4,

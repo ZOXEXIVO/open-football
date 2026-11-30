@@ -54,7 +54,7 @@ use crate::{
     Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, Country, PersonAttributes, Player,
     PlayerAttributes, PlayerClubContract, PlayerCollection, PlayerFieldPositionGroup,
     PlayerPosition, PlayerPositionType, PlayerPositions, PlayerSkills, PlayerSquadStatus,
-    PositionCoverage, StaffCollection, Team, TeamCollection, TeamReputation, TeamType,
+    PositionCoverage, RoleLevels, StaffCollection, Team, TeamCollection, TeamReputation, TeamType,
     TrainingSchedule,
 };
 use chrono::{Datelike, NaiveDate, NaiveTime};
@@ -728,6 +728,7 @@ impl TestSummary {
     pub fn build(self) -> PlayerSummary {
         let region = ScoutingRegion::from_country(1, &self.country_code);
         let mut summary = PlayerSummary {
+            completed_loans: Vec::new(),
             player_id: self.player_id,
             club_id: self.club_id,
             preferred_foot: PlayerPreferredFoot::Right,
@@ -757,11 +758,14 @@ impl TestSummary {
             position: PlayerPositionType::MidfielderCenter,
             position_group: PlayerFieldPositionGroup::Midfielder,
             coverage: PositionCoverage::single(PlayerPositionType::MidfielderCenter),
+            role_levels: RoleLevels::natural(PlayerPositionType::MidfielderCenter),
             age: self.age,
             estimated_value: self.estimated_value,
             is_listed: self.is_listed,
             is_loan_listed: self.is_loan_listed,
             skill_ability: self.ability,
+            planned_share: None,
+            observed_ceiling: self.ability,
             observable_level: self.ability,
             pathway_stage: PathwayStage::Rotation,
             average_rating: 6.8,

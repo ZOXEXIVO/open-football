@@ -71,6 +71,11 @@ impl Club {
 
         let room = self.keeper_room(date);
         if room.is_empty() {
+            if let Some(team) = self.teams.main_mut() {
+                for member in team.staffs.iter_mut().filter(|s| !s.keeper_plan.is_empty()) {
+                    member.keeper_plan.vacate_room();
+                }
+            }
             return Vec::new();
         }
 
@@ -87,14 +92,18 @@ impl Club {
         };
         let (authority, previous) = {
             let staffs = &self.teams.teams[main_idx].staffs;
-            if staffs.goalkeeping_lead().is_none() {
+            let Some(lead) = staffs.goalkeeping_lead() else {
                 return Vec::new();
-            }
+            };
             // The standing plan, wherever it is currently held — the holder
             // changes when the club hires a specialist or replaces a
             // manager, and the club's pecking order must not reset because
             // the paperwork moved desks.
-            let mut plan = staffs.keeper_plan().cloned().unwrap_or_default();
+            let mut plan = staffs
+                .keeper_plan()
+                .or_else(|| lead.keeper_plan.last_reviewed().map(|_| &lead.keeper_plan))
+                .cloned()
+                .unwrap_or_default();
 
             // How his last request turned out, applied before his standing
             // is read: the manager weighs the man he has been listening to,
@@ -358,6 +367,75 @@ mod tests {
             "a strong specialist under an open manager carries real weight: {}",
             plan.authority()
         );
+    }
+
+    #[test]
+    fn loan_cover_uses_the_gloves_available_during_the_term() {
+        use crate::transfers::squad::arrival::LoanPromise;
+        use crate::transfers::tests::kit::{TestClub, TestCountry};
+
+        let date = Gk::date();
+        let mut buyer = Gk::club(true);
+        buyer.review_goalkeeping_department(date);
+        let seller = TestClub::new(200)
+            .players(vec![Gk::keeper(999, 25, 140)])
+            .build();
+        let share = |club: &Club, start, days| {
+            let world = TestCountry::new(1)
+                .clubs(vec![club.clone(), seller.clone()])
+                .build();
+            let end = start + chrono::Duration::days(days);
+            LoanPromise::domestic(&world, 100, 200, 999, false, end, start)
+                .and_then(|terms| terms.playing_time)
+                .map_or(0.0, |role| role.share)
+        };
+        assert_eq!(share(&buyer, date, 30), 0.0);
+        let mut without_starter = buyer.clone();
+        without_starter
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .players
+            .retain(|p| p.id != 1);
+        assert!(
+            share(&without_starter, date, 30) > 0.04,
+            "the departed starter's shirt is open"
+        );
+        for keeper in &mut buyer.teams.main_mut().unwrap().players.players {
+            keeper.player_attributes.injury_days_remaining = 30;
+        }
+        let short = share(&buyer, date, 30);
+        let longer = share(&buyer, date, 150);
+        assert!(short > longer && longer > 0.0);
+        buyer
+            .teams
+            .main_mut()
+            .unwrap()
+            .staffs
+            .goalkeeping_lead_mut()
+            .unwrap()
+            .keeper_plan
+            .credit(0.20);
+        let credit = buyer.keeper_plan().unwrap().credibility();
+        for team in &mut buyer.teams.teams {
+            team.players.players.clear();
+        }
+        let vacant = share(&buyer, date, 150);
+        assert!(vacant >= short);
+        let next = date + chrono::Duration::days(60);
+        buyer.review_goalkeeping_department(next);
+        assert!(buyer.keeper_plan().is_none());
+        assert_eq!(share(&buyer, next, 150), vacant);
+        buyer
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .players
+            .push(Gk::keeper(8, 24, 135));
+        buyer.review_goalkeeping_department(next);
+        assert_eq!(buyer.keeper_plan().unwrap().credibility(), credit);
     }
 
     #[test]

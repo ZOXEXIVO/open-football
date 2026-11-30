@@ -8,7 +8,9 @@ use crate::club::team::squad::SquadSatisfaction;
 use crate::club::team::squad::{ContractRenewalManager, SquadManager};
 use crate::context::GlobalContext;
 use crate::utils::SlowStep;
-use crate::{HappinessEventType, PlayerStatusType, Team, TeamResult, TeamType};
+use crate::{
+    HappinessEventType, PlayerStatusType, Staff, StaffPosition, Team, TeamResult, TeamType,
+};
 use chrono::NaiveDate;
 use rayon::iter::IntoParallelRefMutIterator;
 use rayon::iter::ParallelIterator;
@@ -37,6 +39,7 @@ impl TeamCollection {
     }
 
     pub fn simulate(&mut self, ctx: GlobalContext<'_>) -> Vec<TeamResult> {
+        self.review_recruitment_roles(ctx.simulation.date.date());
         self.teams
             .par_iter_mut()
             .map(|team| {
@@ -89,6 +92,43 @@ impl TeamCollection {
     /// Borrow the main first team if one exists.
     pub fn main(&self) -> Option<&Team> {
         self.teams.iter().find(|t| t.team_type == TeamType::Main)
+    }
+
+    /// The named coach who can speak for the club when recruiting. A staffed
+    /// coaching role can cover a vacancy, but a stand-in without an id cannot.
+    pub fn recruitment_manager(&self) -> Option<&Staff> {
+        let staff = &self.main()?.staffs;
+        let head = staff.head_coach();
+        if head.id != 0 {
+            return Some(head);
+        }
+        [StaffPosition::FirstTeamCoach, StaffPosition::Coach]
+            .into_iter()
+            .find_map(|role| staff.find_by_position(role).filter(|coach| coach.id != 0))
+    }
+
+    pub(crate) fn review_recruitment_roles(&mut self, date: NaiveDate) {
+        if !self.teams.iter().flat_map(|t| t.players.iter()).any(|p| {
+            p.decision_history
+                .recruitment_pledges
+                .iter()
+                .any(|r| r.outcome.is_none())
+        }) {
+            return;
+        }
+        let manager = self.recruitment_manager().map_or(0, |s| s.id);
+        let available: Vec<_> = self
+            .teams
+            .iter()
+            .flat_map(|t| t.players.iter())
+            .filter(|p| !p.player_attributes.is_injured && !p.player_attributes.is_in_recovery())
+            .map(|p| p.id)
+            .collect();
+        for team in &mut self.teams {
+            for player in &mut team.players.players {
+                player.review_recruitment_role(team.club_id, manager, date, &available);
+            }
+        }
     }
 
     /// Mutable variant of `main`.

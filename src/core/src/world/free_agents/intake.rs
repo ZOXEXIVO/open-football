@@ -7,6 +7,7 @@ use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::{CompletedTransfer, TransferType};
+use crate::simulator::{CountryPhase, CountryWorkers};
 use crate::world::SimulatorData;
 use crate::world::bootstrap::ClubIdentity;
 use crate::{Person, Player, PlayerSquadStatus, PlayerStatusType};
@@ -25,12 +26,30 @@ struct FreeAgentSweepContext<'a> {
 impl SimulatorData {
     pub fn sweep_released_to_free_agents(&mut self) {
         let date = self.date.date();
-        let released: Vec<Player> = self
-            .continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .flat_map_iter(|country| Self::sweep_released_country(country, date))
-            .collect();
+        let released: Vec<Player> = if let Some(workers) = CountryWorkers::configured() {
+            let countries = self
+                .continents
+                .iter_mut()
+                .flat_map(|continent| &mut continent.countries)
+                .collect();
+            workers
+                .map(
+                    countries,
+                    date,
+                    CountryPhase::Release,
+                    |country| country.id,
+                    |country| Self::sweep_released_country(country, date),
+                )
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            self.continents
+                .par_iter_mut()
+                .flat_map(|continent| continent.countries.par_iter_mut())
+                .flat_map_iter(|country| Self::sweep_released_country(country, date))
+                .collect()
+        };
         if released.is_empty() {
             return;
         }
@@ -230,6 +249,7 @@ impl SimulatorData {
             // so a later same-season signing becomes a second "active" spell
             // the History projection hides as a phantom — and the un-drained
             // cup / friendly buckets trip `on_free_agent_signing`.
+            p.close_recruitment_pledges(ctx.date);
             p.on_release(&release_team_info, ctx.date);
             if p.free_agent_state().is_none() {
                 p.enter_free_agent_market(ReleaseContext {

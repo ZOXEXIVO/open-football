@@ -23,7 +23,7 @@
 //!
 //! Usage:
 //!   cargo build --release
-//!   ./target/release/dev_transfers [days] [--every N] [--help]
+//!   ./target/release/dev_transfers [days] [--every N] [--seed S] [--parallel] [--threads N] [--guard-observers] [--help]
 //!
 //! **A/B arms.** Every volume band in the design is written as "± 10 % of
 //! HEAD", and there was no HEAD to compare against: the pre-design commit
@@ -102,12 +102,19 @@
 //! pipe stdout through `grep`/`tee` into a file, which block-buffers the
 //! whole run into silence; redirect directly instead.
 
+mod guards;
 mod replacement;
+#[path = "../../census/opening.rs"]
+mod opening;
+#[path = "../../census/pathways.rs"]
+mod pathways;
+#[path = "../../census/run.rs"]
+mod run;
 
 use core::club::board::ChairmanAmbition;
 use core::club::board::mandate::{MandateExit, MandateOutcome, MandatePurpose};
 use core::club::board::ownership::{ClubBenefactor, OwnershipType};
-use core::club::player::core::player::TransferRequestReason;
+use core::club::player::player::TransferRequestReason;
 use core::club::player::mind::GoalKind;
 use core::club::player::statistics::StuckCareerScan;
 use core::club::player::transfer::MarketStage;
@@ -140,20 +147,17 @@ use core::{
     PathwayStage, Person, Player, PlayerFieldPositionGroup, PlayerSquadStatus, PlayerStatusType,
     ReputationLevel, SimulationResult, SimulatorData, TeamType,
 };
-use database::{DatabaseGenerator, DatabaseLoader};
-use mimalloc::MiMalloc;
+use database::{DatabaseEntity, DatabaseGenerator, DatabaseLoader};
+use opening::OpeningLoans;
+use pathways::PathwayCensus as CareerPathwayCensus;
 use replacement::ReplacementCensus;
-
-/// Windows' system heap serialises concurrent alloc/free behind a global
-/// lock; under the world sim's rayon fan-out that lock dominates. Same
-/// rationale as `.dev/simulate`.
-#[global_allocator]
-static GLOBAL: MiMalloc = MiMalloc;
+use run::CensusRun;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use env_logger::Env;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env::args;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::pin;
@@ -3636,7 +3640,7 @@ struct LoanAssetRow {
     parent_band: &'static str,
     /// Loanee CA minus his parent club's key-player floor in his group —
     /// positive means the parent reads him as a key man. `None` when the
-    /// parent lives in another country and this pass cannot reach him: a
+    /// parent is outside the simulated world: a
     /// zero there would read as "exactly at the key floor" and quietly
     /// inflate every count built on it.
     over_parent_key_floor: Option<i16>,
@@ -3693,7 +3697,7 @@ struct LoanAssetCensus {
     /// Every loan seen at least once, profiled on the first tick it is
     /// live. Keyed so a loan is never counted twice as it runs.
     rows: Vec<LoanAssetRow>,
-    seen: HashSet<(u32, u32)>,
+    seen: HashSet<(u32, u32, u32, Option<NaiveDate>)>,
     /// player_id → the day his level first cleared the promotion floor by
     /// the margin while registered below the first team.
     trap_since: HashMap<u32, u32>,
@@ -3730,12 +3734,6 @@ impl LoanAssetCensus {
 
         for continent in &data.continents {
             for country in &continent.countries {
-                // Club facts this pass needs, resolved once per country.
-                let mut club_index: HashMap<u32, &Club> = HashMap::new();
-                for club in &country.clubs {
-                    club_index.insert(club.id, club);
-                }
-
                 for club in &country.clubs {
                     // A club with NO first team has no promotion to be
                     // trapped out of — `rebalance_squads` returns on the
@@ -3832,7 +3830,7 @@ impl LoanAssetCensus {
                             let Some(parent_id) = loan.loan_from_club_id else {
                                 continue;
                             };
-                            if !self.seen.insert((player.id, club.id)) {
+                            if !self.seen.insert((player.id, parent_id, club.id, loan.started)) {
                                 continue;
                             }
                             // Day zero is the world as the source database
@@ -3854,9 +3852,10 @@ impl LoanAssetCensus {
                                 .map(|p| p.player_attributes.current_ability)
                                 .max()
                                 .unwrap_or(0);
-                            let parent = club_index.get(&parent_id).copied();
+                            let parent = data.club(parent_id);
                             let (parent_league_rep, parent_club_rep) = parent
-                                .map(|c| PlayerValuationCalculator::seller_context(country, c))
+                                .zip(data.country_by_club(parent_id))
+                                .map(|(c, nation)| PlayerValuationCalculator::seller_context(nation, c))
                                 .unwrap_or((0, 0));
                             let parent_main = parent
                                 .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()));
@@ -3868,7 +3867,7 @@ impl LoanAssetCensus {
                             self.rows.push(LoanAssetRow {
                                 season,
                                 player_name: player.full_name.to_string(),
-                                age: player.age(date),
+                                age: OpeningLoans::age(player.birth_date, date),
                                 ability,
                                 value,
                                 label: player
@@ -4093,8 +4092,7 @@ impl LoanAssetPrinter {
                 .collect(),
         );
         // Every reading below that needs the parent's own level is
-        // restricted to loans whose parent this pass could reach: a
-        // cross-border parent lives in another country's borrow, and
+        // restricted to loans whose parent is in the simulated world:
         // counting him as "exactly at the key floor" would invent
         // agreement out of missing data.
         let resolved: Vec<&LoanAssetRow> = census
@@ -4941,8 +4939,14 @@ impl SquadShapeCensus {
 // Harness
 // ---------------------------------------------------------------------
 
-struct SimHarness {
+pub struct SimHarness {
     data: SimulatorData,
+    pathways: CareerPathwayCensus,
+    transfers: TransferCensus,
+}
+
+/// Daily transfer diagnostics which can also follow the opening of a longer career.
+pub struct TransferCensus {
     /// The loan ASSET census — every live loan priced against the
     /// borrower it landed at, plus the youth-registration trap. Running,
     /// like the player-side census: a loan that has already returned
@@ -4976,9 +4980,8 @@ struct SimHarness {
     replacement: ReplacementCensus,
 }
 
-impl SimHarness {
-    fn generate() -> Self {
-        let database = DatabaseLoader::load();
+impl TransferCensus {
+    pub fn at_opening(data: &SimulatorData, database: &DatabaseEntity) -> Self {
         let odb_clubs: HashSet<u32> = database
             .clubs
             .iter()
@@ -4991,9 +4994,7 @@ impl SimHarness {
             })
             .map(|club| club.id)
             .collect();
-        let data = DatabaseGenerator::generate(&database);
-        let mut harness = SimHarness {
-            data,
+        let mut harness = Self {
             loan_assets: LoanAssetCensus::default(),
             odb_clubs,
             player_side: PlayerSideCensus::default(),
@@ -5005,13 +5006,58 @@ impl SimHarness {
         };
         // Day zero: every player's starting wage, so the very first
         // window's moves already have a "before" to compare against.
-        harness.player_side.observe(&harness.data, 0);
-        harness.loan_assets.observe(&harness.data, 0);
-        harness.mandates.observe(&harness.data, 0);
-        harness.stranded.observe(&harness.data, 0);
-        harness.arrivals.observe(&harness.data, 0);
-        harness.replacement.observe(&harness.data, 0);
+        harness.player_side.observe(data, 0);
+        harness.loan_assets.observe(data, 0);
+        harness.mandates.observe(data, 0);
+        harness.stranded.observe(data, 0);
+        harness.arrivals.observe(data, 0);
+        harness.replacement.observe(data, 0);
         harness
+    }
+
+    pub fn opening_report(&self, data: &SimulatorData) {
+        let mut report = MarketCensus::collect(data);
+        ReportPrinter::print(&mut report, data, 0);
+        CorridorCensus::report(data, 0);
+        LoanLadderCensus::report(data);
+        PlacementCensus::report(data, &self.odb_clubs);
+    }
+
+    pub fn observe(&mut self, data: &SimulatorData, day: u32) {
+        self.player_side.observe(data, day);
+        self.loan_assets.observe(data, day);
+        self.mandates.observe(data, day);
+        self.stranded.observe(data, day);
+        self.squad_shape.observe(data);
+        self.arrivals.observe(data, day);
+        self.replacement.observe(data, day);
+    }
+
+    pub fn report(&mut self, data: &SimulatorData, day: u32) {
+        let mut report = MarketCensus::collect(data);
+        ReportPrinter::print(&mut report, data, day);
+        CorridorCensus::report(data, day);
+        ScoutingFunnelCensus::report(data, day);
+        PursuitCensus::report(data, day);
+        self.player_side.sample_idle_trail();
+        PlayerSidePrinter::print(&self.player_side);
+        LoanAssetPrinter::print(&self.loan_assets);
+        MandatePrinter::print(&self.mandates);
+        ArrivalPrinter::print(&self.arrivals);
+        StrandedPrinter::print(&self.stranded, data);
+        self.squad_shape.print(data);
+        self.replacement.print();
+    }
+}
+
+impl SimHarness {
+    fn generate() -> Self {
+        let database = DatabaseLoader::load();
+        let data = DatabaseGenerator::generate(&database);
+        OpeningLoans::report(&data);
+        let pathways = CareerPathwayCensus::at_opening(&data);
+        let transfers = TransferCensus::at_opening(&data, &database);
+        Self { data, pathways, transfers }
     }
 
     fn tick(&mut self) -> SimulationResult {
@@ -5032,17 +5078,21 @@ impl SimHarness {
         }
     }
 
-    fn run(&mut self, days: u32, every: Option<u32>) {
+    fn run(&mut self, days: u32, every: Option<u32>, observe_football: bool) {
+        let mut guards = observe_football.then(|| guards::FootballGuards::at_opening(&self.data, days));
+        if days == 0 && let Some(guards) = &mut guards {
+            guards.report_if_finished(0);
+        }
         let start = Instant::now();
         for day in 1..=days {
-            self.tick();
-            self.player_side.observe(&self.data, day);
-            self.loan_assets.observe(&self.data, day);
-            self.mandates.observe(&self.data, day);
-            self.stranded.observe(&self.data, day);
-            self.squad_shape.observe(&self.data);
-            self.arrivals.observe(&self.data, day);
-            self.replacement.observe(&self.data, day);
+            let date = self.data.date.date();
+            let pre_match = guards.as_ref().and_then(|g| g.before_day(&self.data));
+            let result = self.tick();
+            if let Some(guards) = &mut guards {
+                guards.observe_day(&self.data, day, pre_match, &result);
+            }
+            self.pathways.observe(&self.data, date, &result);
+            self.transfers.observe(&self.data, day);
             if day % 25 == 0 {
                 eprintln!(
                     "  … day {day}/{days}  {}  ({:.0}s elapsed)",
@@ -5055,34 +5105,12 @@ impl SimHarness {
                 && day % n == 0
                 && day != days
             {
-                let mut report = MarketCensus::collect(&self.data);
-                ReportPrinter::print(&mut report, &self.data, day);
-                CorridorCensus::report(&self.data, day);
-                ScoutingFunnelCensus::report(&self.data, day);
-                PursuitCensus::report(&self.data, day);
-                self.player_side.sample_idle_trail();
-                PlayerSidePrinter::print(&self.player_side);
-                LoanAssetPrinter::print(&self.loan_assets);
-                MandatePrinter::print(&self.mandates);
-                ArrivalPrinter::print(&self.arrivals);
-                StrandedPrinter::print(&self.stranded, &self.data);
-                self.squad_shape.print(&self.data);
-                self.replacement.print();
+                self.transfers.report(&self.data, day);
+                self.pathways.report();
             }
         }
-        let mut report = MarketCensus::collect(&self.data);
-        ReportPrinter::print(&mut report, &self.data, days);
-        CorridorCensus::report(&self.data, days);
-        ScoutingFunnelCensus::report(&self.data, days);
-        PursuitCensus::report(&self.data, days);
-        self.player_side.sample_idle_trail();
-        PlayerSidePrinter::print(&self.player_side);
-        LoanAssetPrinter::print(&self.loan_assets);
-        MandatePrinter::print(&self.mandates);
-        ArrivalPrinter::print(&self.arrivals);
-        StrandedPrinter::print(&self.stranded, &self.data);
-        self.squad_shape.print(&self.data);
-        self.replacement.print();
+        self.pathways.report();
+        self.transfers.report(&self.data, days);
         eprintln!(
             "simulated {days} days in {:.1}s",
             start.elapsed().as_secs_f64()
@@ -5337,7 +5365,12 @@ impl MandatePrinter {
         println!("  (every signing the board signed a cheque for)");
 
         let mut live: Vec<&MandateRow> = census.rows.values().collect();
-        live.sort_by(|a, b| b.fee.partial_cmp(&a.fee).unwrap_or(Ordering::Equal));
+        live.sort_by(|a, b| {
+            b.fee
+                .partial_cmp(&a.fee)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.player_id.cmp(&b.player_id))
+        });
 
         let mut by_purpose: BTreeMap<&str, (usize, f64, f64, f64)> = BTreeMap::new();
         for row in live.iter().copied().chain(census.closed.iter()) {
@@ -5840,10 +5873,15 @@ impl HarnessUsage {
     ];
 
     fn print() {
-        println!("dev_transfers [days] [--every N] [--help]");
+        println!("dev_transfers [days] [--every N] [--seed S] [--parallel] [--threads N] [--guard-observers] [--help]");
+        println!("  --guard-observers   Observe the opening 330 days of team sheets and four years of development.");
         println!();
         println!("  days       world ticks to simulate (default {DEFAULT_DAYS})");
         println!("  --every N  print an interim report every N days");
+        println!("  --seed S   pin the simulation seed before generation");
+        println!("  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)");
+        println!("  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers");
+        println!("  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)");
         println!();
         println!("A/B arms — set to 1 to DISARM the named market arm:");
         for (name, what) in Self::ARMS {
@@ -5872,44 +5910,56 @@ impl HarnessUsage {
     }
 }
 
-fn main() {
-    // Quiet by default: the world generator and the national-callup pass
-    // emit a warn line per synthetic squad, which would bury the report.
-    env_logger::Builder::from_env(Env::default().default_filter_or("error")).init();
-
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        HarnessUsage::print();
-        return;
+impl SimHarness {
+    pub fn from_args() {
+        Self::from_arguments(args().skip(1).collect());
     }
-    let days = args
-        .iter()
-        .find_map(|a| a.parse::<u32>().ok())
-        .unwrap_or(DEFAULT_DAYS);
-    let every = args
-        .iter()
-        .position(|a| a == "--every")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|v| v.parse::<u32>().ok());
 
-    HarnessUsage::print_arms();
-    eprintln!("generating world…");
-    let gen_start = Instant::now();
-    let mut harness = SimHarness::generate();
-    eprintln!(
-        "world generated in {:.1}s — simulating {days} days",
-        gen_start.elapsed().as_secs_f64(),
-    );
+    pub fn from_arguments(args: Vec<String>) {
+        // Quiet by default: the world generator and the national-callup pass
+        // emit a warn line per synthetic squad, which would bury the report.
+        env_logger::Builder::from_env(Env::default().default_filter_or("error")).init();
 
-    // Report the world as generated, so every later number reads against
-    // its starting point rather than against zero.
-    let mut initial = MarketCensus::collect(&harness.data);
-    ReportPrinter::print(&mut initial, &harness.data, 0);
-    CorridorCensus::report(&harness.data, 0);
-    LoanLadderCensus::report(&harness.data);
-    PlacementCensus::report(&harness.data, &harness.odb_clubs);
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            HarnessUsage::print();
+            return;
+        }
+        let run = CensusRun::parse(args.iter().cloned()).unwrap_or_else(|e| panic!("{e}"));
+        let mut days = DEFAULT_DAYS;
+        let mut every = None;
+        let mut observe_football = false;
+        let mut options = run.arguments.iter();
+        while let Some(arg) = options.next() {
+            match arg.as_str() {
+                "--guard-observers" => observe_football = true,
+                "--every" => {
+                    let value = options.next().expect("--every requires days");
+                    every = Some(value.parse().expect("invalid interval"));
+                }
+                _ => days = arg.parse().expect("expected a day count or a census option"),
+            }
+        }
+        run.apply();
 
-    harness.run(days, every);
+        if observe_football {
+            guards::FootballGuards::provenance(&args).expect("guard observer executable provenance");
+        }
+        HarnessUsage::print_arms();
+        eprintln!("generating world…");
+        let gen_start = Instant::now();
+        let mut harness = SimHarness::generate();
+        run.report(harness.data.date.date());
+        eprintln!(
+            "world generated in {:.1}s — simulating {days} days",
+            gen_start.elapsed().as_secs_f64(),
+        );
+
+        // Report the world as generated, so every later number reads against
+        // its starting point rather than against zero.
+        harness.transfers.opening_report(&harness.data);
+
+        harness.run(days, every, observe_football);
+    }
 }
 
 /// Silences the unused-import warning for `NaiveDate` on builds where the

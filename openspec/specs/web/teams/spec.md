@@ -152,16 +152,45 @@ in-match shapes.
   minute the shape first changed
 
 ### Requirement: Team transfers page
-The system SHALL provide, for a team and an optional season, the current transfer-list, and completed incoming/
-outgoing permanent transfers and loans involving the team's club, with a selectable season range.
+The system SHALL provide, for a team and an optional season, a single page showing the current transfer list and
+the completed incoming/outgoing permanent transfers and loans involving the team's club. The page SHALL present
+the five sections without transfer sub-tabs, in a layout of at most two columns, in this order: Incoming
+Transfers, Outgoing Transfers, Incoming Loans, Outgoing Loans, Transfer List. One season control SHALL filter
+the four history sections, while the transfer list SHALL remain independent of the season filter and always be
+shown.
 
 #### Scenario: Requesting transfers for a season
 - **WHEN** a user requests the team transfers page with a `season` query parameter (or omits it, defaulting to
   the current season)
 - **THEN** the system SHALL return, for that season, every permanent transfer and loan in which the team's club
   was the buying or selling side (searched across all countries, since cross-border deals are recorded on the
-  buying country), split into incoming/outgoing transfers and incoming/outgoing loans, and offer every season
-  with recorded activity for the club as a selectable option
+  buying country), split into Incoming Transfers, Outgoing Transfers, Incoming Loans and Outgoing Loans, and
+  offer every season with recorded activity for the club as a selectable option
+
+#### Scenario: Single-page section order
+- **WHEN** the team transfers page renders
+- **THEN** all five sections SHALL be present at once in the order Incoming Transfers, Outgoing Transfers,
+  Incoming Loans, Outgoing Loans, Transfer List, and the page SHALL NOT render transfer sub-tab navigation or
+  hide sections behind tab panels
+
+#### Scenario: Shared season filter
+- **WHEN** the user changes the season control
+- **THEN** all four history sections SHALL show the selected season and the transfer list SHALL continue to show
+  the players currently on the team's transfer list, independent of the selected season
+
+#### Scenario: Empty history sections
+- **WHEN** one or more of the four history sections has no moves for the selected season
+- **THEN** that section SHALL remain visible in its place with its empty-state message rather than being removed
+  or hidden
+
+#### Scenario: Legacy section anchors
+- **WHEN** a user opens the page with one of the legacy anchors `#trf-incoming`, `#trf-outgoing`, `#trf-loans`
+  or `#trf-list`
+- **THEN** the page SHALL scroll to and highlight the corresponding section while leaving every section visible
+
+#### Scenario: Narrow viewport
+- **WHEN** the available width is too narrow for two columns
+- **THEN** the sections SHALL stack in a single column without changing their order or hiding content
 
 #### Scenario: Players currently transfer-listed
 - **WHEN** the team has players on its transfer list

@@ -405,7 +405,7 @@ impl ListingWatch {
         let from_parent = self.loans_from.entry((p.id, before.club_id)).or_insert(0);
         *from_parent = from_parent.saturating_add(1);
         let from_parent = *from_parent;
-        let career = p.statistics_history.loan_spells_at_current_club();
+        let career = p.statistics_history.completed_loans.len();
         let band = crate::reading::AgeBand::of(before.age);
         *self
             .serial

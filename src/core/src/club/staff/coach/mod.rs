@@ -24,6 +24,7 @@ pub mod dossier;
 pub mod engine;
 pub mod intent;
 pub mod plan;
+pub mod projection;
 pub mod reason;
 pub mod shares;
 pub mod snapshot;

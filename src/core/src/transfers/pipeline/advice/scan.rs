@@ -30,6 +30,7 @@ use super::{
     BuyerContext, BuyerNeedPicture, ListedTargetScreen, ListedTargetVerdict, ListedTargetView,
 };
 use crate::club::staff::Staff;
+use crate::club::staff::coach::dossier::tuning::DossierTuning;
 use crate::club::staff::recruitment::ResolvedStaff;
 use crate::transfers::MarketMap;
 use crate::transfers::TransferWindowManager;
@@ -550,6 +551,7 @@ impl<'a> ClubAdviceScan<'a> {
     /// load-bearing: each source reads what the earlier ones staged.
     fn run(&self) -> Vec<(RecommendationAction, FileReading)> {
         let mut actions: Vec<RecommendationAction> = Vec::new();
+        self.former_player(&mut actions);
         self.scout_memories(&mut actions);
         self.scout_network(&mut actions);
         self.listed_stars(&mut actions);
@@ -571,6 +573,63 @@ impl<'a> ClubAdviceScan<'a> {
                 Some((action, FileReading::of(&reading, self.date)))
             })
             .collect()
+    }
+
+    /// One name the manager already knows for an open shirt. The ordinary
+    /// recommendation intake decides whether the club ought to scout or bid.
+    fn former_player(&self, actions: &mut Vec<RecommendationAction>) {
+        let Some(manager) = self.team.staffs.social_head_coach() else {
+            return;
+        };
+        let candidate = manager
+            .dossiers
+            .iter()
+            .filter_map(|dossier| {
+                let id = dossier.player_id;
+                if self.already_recommended.contains(&id)
+                    || self
+                        .plan
+                        .shortlists
+                        .iter()
+                        .any(|s| s.candidates.iter().any(|c| c.player_id == id))
+                {
+                    return None;
+                }
+                let player = self
+                    .lookup
+                    .find_summary(self.country, id, self.date)
+                    .or_else(|| self.world.find(id))?;
+                if player.club_id == self.club.id
+                    || !self.plan.transfer_requests.iter().any(|r| {
+                        !matches!(
+                            r.status,
+                            TransferRequestStatus::Abandoned | TransferRequestStatus::Fulfilled
+                        ) && player.role_levels.can_play(r.position)
+                            && player.observable_level >= r.min_ability
+                    })
+                {
+                    return None;
+                }
+                let affinity = manager.affinity_for(id, self.date);
+                (affinity >= DossierTuning::AFFINITY_REQUEST_MIN).then_some((player, affinity))
+            })
+            .max_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| b.player_id.cmp(&a.player_id)));
+        if let Some((player, affinity)) = candidate {
+            actions.push(RecommendationAction {
+                club_id: self.club.id,
+                recommendation: StaffRecommendation {
+                    player_id: player.player_id,
+                    recommender_staff_id: manager.id,
+                    source: RecommendationSource::HeadCoach,
+                    recommendation_type: RecommendationType::WeakSpotFix,
+                    assessed_ability: player.observable_level,
+                    assessed_potential: player.observed_ceiling,
+                    confidence: (0.45 + affinity * 0.35).min(0.85),
+                    estimated_fee: player.estimated_value,
+                    date_recommended: self.date,
+                },
+            });
+        }
     }
 
     /// The scouts' standing memory: names already on the club's books from

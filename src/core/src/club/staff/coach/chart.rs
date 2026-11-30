@@ -174,13 +174,22 @@ impl SquadDepthChart {
             .copied()
             .filter(|p| !p.positions.is_goalkeeper())
             .collect();
+        let agreed: FxHashMap<_, _> = pool
+            .iter()
+            .filter_map(|player| {
+                let terms = player.contract_loan.as_ref()?.loan_playing_time.as_ref()?;
+                Some((player.id, terms.shirt_in(slots)?))
+            })
+            .collect();
         pool.sort_by_key(|p| p.id);
         while !pool.is_empty() && !outfield.is_empty() {
             let scores: Vec<f32> = pool
                 .iter()
                 .flat_map(|p| {
                     outfield.iter().map(|&shirt| {
-                        if RoleFamiliarity::credit_at(familiarity(p, slots[shirt])) > 0.0 {
+                        if agreed.get(&p.id).is_none_or(|promised| *promised == shirt)
+                            && RoleFamiliarity::credit_at(familiarity(p, slots[shirt])) > 0.0
+                        {
                             Self::standing(p, slots[shirt], memory, development, today)
                         } else {
                             Self::CANNOT_PLAY

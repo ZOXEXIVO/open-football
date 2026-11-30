@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn a_young_stranded_player_goes_out_on_loan() {
         let case = Fx::asking(Fx::case(80, 1_000_000.0, 3 * Fx::YEAR), 0.1);
-        assert!(ClubBoard::has_loan_runway(Some(36), 24, 0));
+        assert!(ClubBoard::has_loan_runway(Some(36), None));
         match Fx::review(&case).route {
             StrandedRoute::LoanOut { subsidy } => assert!(subsidy > 0.0),
             other => panic!("expected a loan, got {other:?}"),
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_near_expiry_veteran_has_no_loan_route() {
-        assert!(!ClubBoard::has_loan_runway(Some(8), 34, 0));
+        assert!(!ClubBoard::has_loan_runway(Some(8), None));
         let mut case = Fx::case(220, 2_000_000.0, 240);
         case.has_loan_runway = false;
         let route = Fx::review(&case).route;

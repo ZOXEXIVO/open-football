@@ -892,7 +892,16 @@ impl Player {
         // Big-money signings (or loans — the borrowing club took him to play)
         // arrive with an implicit playing-time promise.
         let promise_horizon = cfg.promise_horizon_days(pending.is_loan, pending.fee);
-        if promise_horizon > 0 {
+        let signed_role = self
+            .contract_loan
+            .as_ref()
+            .is_some_and(|l| l.loan_playing_time.is_some())
+            || self.decision_history.recruitment_pledges.iter().any(|p| {
+                p.pitch.club_id == pending.destination_club_id
+                    && p.outcome.is_none()
+                    && p.football_pitch()
+            });
+        if promise_horizon > 0 && !signed_role {
             self.record_promise(ManagerPromiseKind::PlayingTime, now, promise_horizon);
         }
 

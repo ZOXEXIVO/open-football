@@ -27,9 +27,11 @@ use super::EmergencySignedTerms;
 use crate::Country;
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::transfer::LevelFloor;
+use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::negotiation::FreeAgentArrival;
 use crate::transfers::deal::offer::TransferOffer;
+use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::appraisal::PlayerStance;
 use crate::transfers::market::{TransferListing, TransferListingType};
@@ -37,6 +39,7 @@ use crate::transfers::pipeline::{
     TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestSource,
     TransferRequestStatus,
 };
+use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::bands::TierBands;
 use crate::transfers::squad::needs::EmergencyGroupSlot;
 use chrono::NaiveDate;
@@ -127,6 +130,7 @@ impl EmergencyDepthRequestPlanner {
 /// matcher loop itself iterates `&country.clubs` and cannot touch the
 /// market.
 pub(super) struct DepthNegotiationAction {
+    pub observed: ArrivalCandidate,
     pub player_id: u32,
     pub player_name: String,
     /// 0 for global-pool free agents — doubles as the negotiation's
@@ -164,6 +168,60 @@ pub(super) struct DepthNegotiationAction {
 pub(super) struct FreeAgentNegotiationStager;
 
 impl FreeAgentNegotiationStager {
+    fn open(
+        country: &mut Country,
+        action: &DepthNegotiationAction,
+        mut offer: TransferOffer,
+        date: NaiveDate,
+    ) -> Option<u32> {
+        if country
+            .transfer_market
+            .get_listing_by_player(action.player_id)
+            .is_none()
+        {
+            country.transfer_market.add_listing(TransferListing::new(
+                action.player_id,
+                action.from_club_id,
+                0,
+                CurrencyValue::new(0.0, Currency::Usd),
+                date,
+                TransferListingType::EndOfContract,
+            ));
+        }
+        if let Some(terms) = offer.personal_terms.as_mut() {
+            let (eligible, pitch) = RecruitmentPitch::for_offer(
+                country,
+                action.to_club_id,
+                action.player_id,
+                Some(action.request_id),
+                terms,
+                date,
+            );
+            terms.pitch = pitch;
+            terms.pitch_eligible = Some(eligible);
+        }
+        let decision = offer.personal_terms.clone();
+        let id = country.transfer_market.start_negotiation(
+            action.player_id,
+            action.to_club_id,
+            offer,
+            date,
+            action.selling_rep,
+            action.buying_rep,
+            action.player_age,
+            action.player_ambition,
+        )?;
+        if let Some(terms) = decision.filter(|terms| terms.pitch_eligible == Some(true)) {
+            RecruitmentPitch::record_decision(
+                country,
+                action.to_club_id,
+                action.player_id,
+                Some(action.request_id),
+                &terms,
+            );
+        }
+        Some(id)
+    }
     pub(super) fn stage(
         country: &mut Country,
         actions: Vec<DepthNegotiationAction>,
@@ -171,45 +229,37 @@ impl FreeAgentNegotiationStager {
         global_offered_ids: &mut Vec<u32>,
     ) {
         for action in actions {
-            // A free agent is genuinely available — back the approach
-            // with an EndOfContract listing (not a synthetic one) so
-            // the resolver grants the availability bonus and the
-            // completed transfer records as a free move.
-            if country
-                .transfer_market
-                .get_listing_by_player(action.player_id)
-                .is_none()
-            {
-                country.transfer_market.add_listing(TransferListing::new(
-                    action.player_id,
-                    action.from_club_id,
-                    0,
-                    CurrencyValue::new(0.0, Currency::Usd),
-                    date,
-                    TransferListingType::EndOfContract,
-                ));
-            }
-
-            let offer = TransferOffer::new(
+            let mut offer = TransferOffer::new(
                 CurrencyValue::new(0.0, Currency::Usd),
                 action.to_club_id,
                 date,
             )
             .with_personal_terms(action.terms.to_personal_terms());
-
-            let Some(neg_id) = country.transfer_market.start_negotiation(
-                action.player_id,
+            let mandate = ArrivalProjection::free_mandate(
+                country,
                 action.to_club_id,
-                offer,
+                action.observed,
+                &action.reason.key,
                 date,
-                action.selling_rep,
-                action.buying_rep,
-                action.player_age,
-                action.player_ambition,
-            ) else {
+            );
+            if let Some(mandate) = mandate
+                && !ArrivalProjection::supports_prospect(
+                    country,
+                    action.observed,
+                    &offer,
+                    &mandate,
+                    date,
+                )
+            {
+                continue;
+            }
+            if !ArrivalProjection::prepare(country, action.observed, &mut offer, false, false, date)
+            {
+                continue;
+            }
+            let Some(neg_id) = Self::open(country, &action, offer, date) else {
                 continue;
             };
-
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 // No fee to negotiate — the player's decision is the
                 // only open question, so skip straight to his phase.
@@ -233,11 +283,13 @@ impl FreeAgentNegotiationStager {
                     });
                 }
                 negotiation.negotiator_staff_id = action.negotiator_staff_id;
+                negotiation.mandate = mandate;
                 negotiation.reason = action.reason.clone();
                 negotiation.player_name = action.player_name.clone();
                 negotiation.selling_club_name = action.from_club_name.clone();
                 negotiation.buying_league_reputation = action.buying_league_reputation;
                 negotiation.free_agent_arrival = Some(action.arrival);
+                negotiation.target_nationality = Some(action.observed.nationality);
             }
 
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.to_club_id) {

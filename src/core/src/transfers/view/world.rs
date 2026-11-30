@@ -1,5 +1,7 @@
 //! How a market pass reaches the world it is moving players around in.
 
+use std::sync::Arc;
+use crate::transfers::squad::development::DevelopmentMarket;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::world::SimulatorData;
 use crate::{Club, Country};
@@ -67,9 +69,17 @@ impl MarketWorld for SimulatorData {
 /// the pool, so a summary resolves by id from any country.
 pub struct WorldPoolIndex {
     by_id: Vec<(u32, u32)>,
+    development: Option<Arc<DevelopmentMarket>>,
 }
 
 impl WorldPoolIndex {
+    pub(crate) fn with_development(mut self, data: &SimulatorData) -> Self {
+        self.development = Some(Arc::new(
+            DevelopmentMarket::world(data),
+        ));
+        self
+    }
+
     pub fn build(summaries: &[PlayerSummary]) -> Self {
         let mut by_id: Vec<(u32, u32)> = summaries
             .iter()
@@ -77,7 +87,10 @@ impl WorldPoolIndex {
             .map(|(slot, s)| (s.player_id, slot as u32))
             .collect();
         by_id.sort_unstable_by_key(|(id, _)| *id);
-        WorldPoolIndex { by_id }
+        WorldPoolIndex {
+            by_id,
+            development: None,
+        }
     }
 }
 
@@ -87,6 +100,8 @@ impl WorldPoolIndex {
 pub struct WorldPool<'a> {
     summaries: &'a [PlayerSummary],
     by_id: &'a [(u32, u32)],
+    pub(crate) development:
+        Option<&'a Arc<DevelopmentMarket>>,
 }
 
 impl<'a> WorldPool<'a> {
@@ -94,6 +109,7 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries,
             by_id: &index.by_id,
+            development: index.development.as_ref(),
         }
     }
 
@@ -102,6 +118,7 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries: &[],
             by_id: &[],
+            development: None,
         }
     }
 

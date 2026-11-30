@@ -14,10 +14,12 @@
 //! reach back over the border to recompute them.
 
 use crate::club::process::SellerCover;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::TransferMoveAssessment;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanAssetGuard;
 use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::value::asking::AskingPrice;
 use crate::transfers::view::club::ClubView;
@@ -46,7 +48,9 @@ struct ForeignCandidate {
 /// shared builder produced, plus the seller-side facts only this side of the
 /// border can see.
 struct ResolvedNeg {
+    arrival: ArrivalCandidate,
     buying_club_id: u32,
+    player_nationality: u32,
     selling_country_id: u32,
     selling_continent_id: u32,
     selling_country_code: String,
@@ -555,10 +559,19 @@ impl ForeignApproachPass {
         let prospect_ctx = ProspectSigningContext {
             scout_assessed: scout.assessed,
             scout_confidence: scout.confidence,
-            prospect_slots_used: buy_club
-                .transfer_plan
-                .prospect_buys_this_window
-                .saturating_add(buy_club.transfer_plan.prospect_pursuits_active),
+            project_supported: request
+                .is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning)
+                && DevelopmentCapacity::in_country(buy_club, buy_country, Some(player.id), date)
+                    .budget(
+                        player.position().position_group(),
+                        scout
+                            .assessed
+                            .map_or_else(|| AbilityEstimator::observable_level(player), |v| v.0),
+                        scout.confidence.unwrap_or(0.0),
+                        asking_price.amount.max(1.0),
+                        f64::from(expected_wage),
+                    )
+                    >= asking_price.amount.max(1.0),
             seller_rep_score: selling_rep,
             buyer_rep_score: buying_rep,
             target_available,
@@ -671,6 +684,8 @@ impl ForeignApproachPass {
             && !seller.player.statuses.has(PlayerStatusType::Loa);
 
         let neg = ResolvedNeg {
+            arrival: action.arrival,
+            player_nationality: seller.player.country_id,
             buying_club_id: cand.buying_club_id,
             selling_country_id: seller.country_id,
             selling_continent_id: seller.continent_id,
@@ -900,11 +915,33 @@ impl ForeignApproachPass {
         resolved: Vec<ResolvedNeg>,
     ) {
         // Pass 3: Write — create listings and negotiations
-        for action in resolved {
+        for mut action in resolved {
             let country = match data.country_mut(country_id) {
                 Some(c) => c,
                 None => continue,
             };
+
+            if let Some(mandate) = action.mandate.filter(|m| m.prospect_objective.is_some())
+                && !ArrivalProjection::supports_prospect(
+                    country,
+                    action.arrival,
+                    &action.offer,
+                    &mandate,
+                    date,
+                )
+            {
+                continue;
+            }
+            if !ArrivalProjection::prepare(
+                country,
+                action.arrival,
+                &mut action.offer,
+                action.is_loan,
+                true,
+                date,
+            ) {
+                continue;
+            }
 
             let listing = TransferListing::new_with_origin(
                 action.player_id,
@@ -937,6 +974,7 @@ impl ForeignApproachPass {
                     negotiation.is_unsolicited = action.is_unsolicited;
                     negotiation.reason = action.reason;
                     negotiation.selling_country_id = Some(action.selling_country_id);
+                    negotiation.target_nationality = Some(action.player_nationality);
                     negotiation.selling_continent_id = Some(action.selling_continent_id);
                     negotiation.selling_country_code = action.selling_country_code;
                     negotiation.player_sold_from = action.player_sold_from;
@@ -966,36 +1004,13 @@ impl ForeignApproachPass {
                     negotiation.brief_tier = action.brief_tier;
                 }
 
-                if let Some(club) = country
-                    .clubs
-                    .iter_mut()
-                    .find(|c| c.id == action.buying_club_id)
-                {
-                    let plan = &mut club.transfer_plan;
-                    if let Some(shortlist) = plan
-                        .shortlists
-                        .iter_mut()
-                        .find(|s| s.transfer_request_id == action.shortlist_request_id)
-                        && let Some(candidate) = shortlist.current_candidate_mut()
-                        && candidate.player_id == action.player_id
-                    {
-                        candidate.status = ShortlistCandidateStatus::CurrentlyPursuing;
-                    }
-                    if let Some(req) = plan
-                        .transfer_requests
-                        .iter_mut()
-                        .find(|r| r.id == action.shortlist_request_id)
-                    {
-                        req.status = TransferRequestStatus::Negotiating;
-                    }
-                    plan.active_negotiation_count += 1;
-                    if action.is_prospect_purchase {
-                        // Pursuit slot taken; converted into a completed
-                        // buy (or released) in on_negotiation_resolved.
-                        plan.prospect_pursuits_active =
-                            plan.prospect_pursuits_active.saturating_add(1);
-                    }
-                }
+                ApproachPass::record_pursuit(
+                    country,
+                    action.buying_club_id,
+                    action.shortlist_request_id,
+                    action.player_id,
+                    action.is_prospect_purchase,
+                );
 
                 debug!(
                     "Foreign negotiation: Club {} started negotiation for player {} from country {}",

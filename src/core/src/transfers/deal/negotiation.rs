@@ -1,3 +1,4 @@
+use super::pitch::PitchReply;
 use crate::PlayerFieldPositionGroup;
 use crate::club::board::mandate::SigningMandate;
 use crate::club::process::SellerCover;
@@ -89,6 +90,7 @@ impl NegotiationStatus {
 
 #[derive(Debug, Clone)]
 pub struct TransferNegotiation {
+    pub pitch_replies: Vec<PitchReply>,
     pub id: u32,
     pub player_id: u32,
     pub listing_id: u32,
@@ -97,6 +99,8 @@ pub struct TransferNegotiation {
     pub current_offer: TransferOffer,
     pub counter_offers: Vec<TransferOffer>,
     pub status: NegotiationStatus,
+    /// Upfront money reserved from agreement until the destination registers the player.
+    pub(crate) registration_fee: Option<f64>,
     pub expiry_date: NaiveDate,
     pub created_date: NaiveDate,
     pub is_loan: bool,
@@ -243,11 +247,8 @@ pub struct TransferNegotiation {
     /// Sporting distance of the move, staged alongside the stance — it
     /// needs both clubs, and only creation has both.
     pub staged_sporting_drop: Option<f32>,
-    /// A cross-border loan target's passport, staged for the same reason
-    /// `loan_target_profile` is: the borrower's foreigner quota has to
-    /// count him while the approach is in flight, and the in-country walk
-    /// cannot find him.
-    pub loan_target_country: Option<u32>,
+    /// A cross-border recruit's nationality while his club holds his registration abroad.
+    pub target_nationality: Option<u32>,
     /// What the parent said about this destination, priced at the approach
     /// where both clubs were readable. The seller of a cross-border loan
     /// is in another country's borrow by the time the room opens, so
@@ -289,6 +290,7 @@ impl TransferNegotiation {
             .unwrap_or(created_date);
 
         TransferNegotiation {
+            pitch_replies: Vec::new(),
             id,
             player_id,
             listing_id,
@@ -297,6 +299,7 @@ impl TransferNegotiation {
             current_offer: initial_offer,
             counter_offers: Vec::new(),
             status: NegotiationStatus::Pending,
+            registration_fee: None,
             expiry_date,
             created_date,
             is_loan: false,
@@ -338,14 +341,35 @@ impl TransferNegotiation {
             brief_tier: None,
             staged_stance: None,
             staged_sporting_drop: None,
-            loan_target_country: None,
+            target_nationality: None,
             staged_loan_verdict: None,
             terms_refusal_cause: None,
             terms_reservation_wage: None,
         }
     }
 
-    pub fn counter_offer(&mut self, counter: TransferOffer) {
+    pub fn counter_offer(&mut self, mut counter: TransferOffer) {
+        if !matches!(
+            self.status,
+            NegotiationStatus::Pending | NegotiationStatus::Countered
+        ) {
+            return;
+        }
+        if counter.personal_terms.is_none() {
+            counter.personal_terms = self.current_offer.personal_terms.clone();
+        }
+        if let Some(terms) = self.current_offer.personal_terms.as_ref()
+            && (terms.pitch_eligible.is_some() || terms.pitch.is_some())
+        {
+            let revised = counter.personal_terms.get_or_insert_with(Default::default);
+            revised.pitch = terms.pitch;
+            revised.pitch_eligible = terms.pitch_eligible;
+        }
+        if matches!(self.phase, NegotiationPhase::MedicalAndFinalization { .. })
+            && self.current_offer.changes_player_terms(&counter)
+        {
+            self.advance_to_personal_terms(counter.offered_date);
+        }
         self.counter_offers.push(self.current_offer.clone());
         self.current_offer = counter;
         self.status = NegotiationStatus::Countered;
@@ -353,6 +377,13 @@ impl TransferNegotiation {
 
     pub fn accept(&mut self) {
         self.status = NegotiationStatus::Accepted;
+    }
+
+    pub(crate) fn reserves_arrival(&self) -> bool {
+        matches!(
+            self.status,
+            NegotiationStatus::Pending | NegotiationStatus::Countered
+        ) || self.status == NegotiationStatus::Accepted && self.registration_fee.is_some()
     }
 
     pub fn reject(&mut self) {
@@ -489,7 +520,7 @@ impl TransferNegotiation {
 
 #[cfg(test)]
 mod personal_terms_round_tests {
-    use super::{NegotiationPhase, TransferNegotiation};
+    use super::{NegotiationPhase, NegotiationStatus, TransferNegotiation};
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::offer::TransferOffer;
     use chrono::NaiveDate;
@@ -516,6 +547,43 @@ mod personal_terms_round_tests {
             NegotiationPhase::PersonalTerms { round, .. } => assert_eq!(round, 2),
             _ => panic!("expected PersonalTerms phase after two wage rounds"),
         }
+    }
+
+    #[test]
+    fn changing_an_unsigned_loan_role_requires_consent_and_a_signed_offer_is_final() {
+        use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
+        let date = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let mut talk = negotiation(date);
+        talk.is_loan = true;
+        let mut terms = PersonalTermsOffer {
+            loan_min_appearances: Some(6),
+            squad_status_promise: Some(PromisedSquadStatus::FirstTeamRegular),
+            ..Default::default()
+        };
+        talk.current_offer.personal_terms = Some(terms.clone());
+        talk.advance_to_medical(date);
+        let mut revised = talk.current_offer.clone();
+        terms.squad_status_promise = Some(PromisedSquadStatus::MainBackupPlayer);
+        revised.personal_terms = Some(terms);
+        talk.counter_offer(revised);
+        assert!(matches!(talk.phase, NegotiationPhase::PersonalTerms { .. }));
+        talk.advance_to_medical(date);
+        talk.accept();
+        let mut changed = talk.current_offer.clone();
+        changed
+            .personal_terms
+            .as_mut()
+            .unwrap()
+            .loan_min_appearances = None;
+        talk.counter_offer(changed);
+        assert_eq!(talk.status, NegotiationStatus::Accepted);
+        assert_eq!(
+            talk.current_offer
+                .personal_terms
+                .unwrap()
+                .loan_min_appearances,
+            Some(6)
+        );
     }
 
     #[test]

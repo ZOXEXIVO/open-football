@@ -146,20 +146,11 @@ impl IntakeScan<'_> {
                 continue;
             }
             let reading = FileReading::of(&assessment, date);
-            let player_age = Some(summary.age);
 
             // Check if an existing unfulfilled request covers the same position group.
             // Emergency free-agent depth requests don't count — attaching a paid
             // recommendation to their shortlist would route a zero-budget request
             // into the paid negotiation path.
-            // The request's age band must also fit (min strict, max + 3,
-            // matching the loan-market relaxation) — otherwise a
-            // recommended veteran lands on a DevelopmentSigning
-            // shortlist and the deal executes under a "young prospect"
-            // motive. A player who fits no open request falls through
-            // to the create-request branch below, whose
-            // StaffRecommendation band (18-32) is the honest label.
-            //
             // Matched on what he can PLAY, and the most urgent such brief
             // wins. Keying it on his primary label alone sent every
             // versatile attacker onto whichever request his record's first
@@ -175,10 +166,6 @@ impl IntakeScan<'_> {
                         && r.status != TransferRequestStatus::Fulfilled
                         && r.status != TransferRequestStatus::Abandoned
                         && !r.is_emergency_free_agent_depth()
-                        && player_age.is_none_or(|age| {
-                            age >= r.preferred_age_min
-                                && age <= r.preferred_age_max.saturating_add(3)
-                        })
                         // …and near the level the request asks for. A
                         // tip twenty points under the bar is not that
                         // request's answer; it opens its own, smaller
@@ -191,6 +178,7 @@ impl IntakeScan<'_> {
                 .min_by_key(|r| {
                     (
                         r.priority.dashboard_sort_bucket(),
+                        ((1.0 - r.age_preference(summary.age)) * 1000.0) as u16,
                         // Stable among equals: his own label first, so a
                         // single-group player is routed exactly as before.
                         u8::from(r.position.position_group() != player_pos_group),

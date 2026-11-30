@@ -21,7 +21,7 @@ use rustc_hash::FxHashMap;
 use crate::club::board::mandate::{MandateIncumbent, MandatePurpose, MinutesCurve};
 use crate::club::staff::Staff;
 use crate::club::staff::goalkeeping::{KeeperAdvice, KeeperUrgency};
-use crate::club::staff::perception::{EstimationContext, PotentialEstimator};
+use crate::club::staff::perception::{AbilityEstimator, EstimationContext, PotentialEstimator};
 use crate::club::team::squad::{MIN_FIRST_TEAM_SQUAD, SquadAssetContext};
 use crate::transfers::loan::home::SquadHomeContext;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
@@ -73,7 +73,6 @@ pub(in crate::transfers::squad) struct SquadReview<'a> {
     /// a team top-of-Continental.
     rep_score: f32,
     ability_tolerance: i16,
-    youth_age_max: u8,
     avg_ability: u8,
     asset_ctx: SquadAssetContext,
     squad: Vec<SquadPlayerInfo>,
@@ -196,15 +195,6 @@ impl<'a> SquadReview<'a> {
         // how much to spend on youth vs proven players, loan appetite.
         let philosophy = &club.philosophy;
 
-        // Age preferences: DevelopAndSell targets young players,
-        // SignToCompete targets prime-age proven performers
-        let (_preferred_age_min, _preferred_age_max, youth_age_max) = match philosophy {
-            ClubPhilosophy::DevelopAndSell => (17u8, 26, 21),
-            ClubPhilosophy::SignToCompete => (23, 32, 19),
-            ClubPhilosophy::LoanFocused => (19, 28, 22),
-            ClubPhilosophy::Balanced => (19, 30, 21),
-        };
-
         // Ability threshold adjustment: youth-focused clubs accept lower CA
         // because they invest in potential; compete-now clubs need immediate quality
         let ability_tolerance: i16 = match philosophy {
@@ -253,7 +243,6 @@ impl<'a> SquadReview<'a> {
             rep_level,
             rep_score,
             ability_tolerance,
-            youth_age_max,
             avg_ability,
             asset_ctx,
             squad,
@@ -337,6 +326,7 @@ impl<'a> SquadReview<'a> {
                     player_id: p.id,
                     primary_position: p.position(),
                     current_ability: p.player_attributes.current_ability,
+                    observed_ability: AbilityEstimator::observable_level(p),
                     estimated_potential: estimate.estimated_potential,
                     potential_confidence: estimate.confidence,
                     age: p.age(date),
@@ -440,13 +430,16 @@ impl<'a> SquadReview<'a> {
     }
 
     /// The steps, in the order the old body ran them.
-    pub(in crate::transfers::squad) fn run(self) -> SquadEvaluation {
+    pub(in crate::transfers::squad) fn run(
+        self,
+        capacity: &super::development::DevelopmentCapacity,
+    ) -> SquadEvaluation {
         let mut ledger = self.open_briefs();
         self.investment_requests(&mut ledger);
         self.succession_requests(&mut ledger);
         self.pre_departure_requests(&mut ledger);
         self.goalkeeping_requests(&mut ledger);
-        self.youth_requests(&mut ledger);
+        self.youth_requests(&mut ledger, capacity);
         self.padding_and_loan_requests(&mut ledger);
         self.finish(ledger)
     }
@@ -673,19 +666,21 @@ impl<'a> SquadReview<'a> {
             // and Bosman pre-contracts. The paid negotiation path refuses
             // zero-allocation requests downstream, as before.
             let alloc = slot.envelope.min((available_budget - budget_used).max(0.0));
-            requests.push(
-                TransferRequest::new(
-                    next_id,
-                    slot.position,
-                    priority,
-                    slot.reason.clone(),
-                    slot.min_ability(),
-                    slot.ideal_ability(),
-                    alloc.max(0.0),
-                )
-                .briefed(slot)
-                .escalated(escalation),
-            );
+            let mut request = TransferRequest::new(
+                next_id,
+                slot.position,
+                priority,
+                slot.reason.clone(),
+                slot.min_ability(),
+                slot.ideal_ability(),
+                alloc.max(0.0),
+            )
+            .briefed(slot)
+            .escalated(escalation);
+            if self.club.transfer_plan.promotion.is_some() && slot.gap > 0 {
+                request.division_shortfall = slot.target_level.saturating_sub(slot.incumbent_level);
+            }
+            requests.push(request);
             next_id += 1;
             budget_used += alloc.max(0.0);
         }
@@ -1081,12 +1076,58 @@ impl<'a> SquadReview<'a> {
 
     /// STEP 4b — youth development signings. Elite and Continental clubs farm
     /// prospects actively; smaller ones sign the ones they can reach.
-    fn youth_requests(&self, ledger: &mut ReviewLedger) {
+    fn youth_requests(
+        &self,
+        ledger: &mut ReviewLedger,
+        capacity: &super::development::DevelopmentCapacity,
+    ) {
         if !self.wants_youth_signings() {
             return;
         }
-        self.outfield_youth_requests(ledger);
-        self.goalkeeper_youth_request(ledger);
+        for group in PlayerFieldPositionGroup::ALL {
+            if ledger
+                .requests
+                .iter()
+                .any(|r| r.position.position_group() == group)
+            {
+                continue;
+            }
+            let scout = self
+                .club
+                .transfer_plan
+                .known_players
+                .iter()
+                .filter(|p| {
+                    p.position_group == group && (self.date - p.last_seen).num_days() <= 180
+                })
+                .max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+            let level = scout.map_or(self.avg_ability.saturating_sub(20), |p| p.assessed_ability);
+            let confidence = scout.map_or(0.35, |p| p.confidence);
+            let proposal =
+                (ledger.discretionary_unit * 0.3).min(ledger.available_budget - ledger.budget_used);
+            let alloc =
+                capacity.budget(group, level, confidence, proposal, proposal.max(0.0) * 0.08);
+            if alloc <= 0.0 {
+                continue;
+            }
+            let position = match group {
+                PlayerFieldPositionGroup::Defender => PlayerPositionType::DefenderCenter,
+                PlayerFieldPositionGroup::Midfielder => PlayerPositionType::MidfielderCenter,
+                PlayerFieldPositionGroup::Forward => PlayerPositionType::Striker,
+                PlayerFieldPositionGroup::Goalkeeper => PlayerPositionType::Goalkeeper,
+            };
+            ledger.requests.push(TransferRequest::new(
+                ledger.next_id,
+                position,
+                TransferNeedPriority::Optional,
+                TransferNeedReason::DevelopmentSigning,
+                self.avg_ability.saturating_sub(40),
+                self.avg_ability.saturating_sub(15),
+                alloc,
+            ));
+            ledger.next_id += 1;
+            ledger.budget_used += alloc;
+        }
     }
 
     /// Whether this club's philosophy and reputation put it in the youth
@@ -1118,200 +1159,6 @@ impl<'a> SquadReview<'a> {
                 ) && club.finance.balance.balance >= 0
             }
         }
-    }
-
-    /// The outfield prospect slots: a pipeline of young players in each
-    /// position group, capped per club.
-    fn outfield_youth_requests(&self, ledger: &mut ReviewLedger) {
-        let philosophy = &self.club.philosophy;
-        let rep_level = self.rep_level;
-        let squad = self.squad.as_slice();
-        let avg_ability = self.avg_ability;
-        let youth_age_max = self.youth_age_max;
-        let available_budget = ledger.available_budget;
-        let discretionary_unit = ledger.discretionary_unit;
-        let mut budget_used = ledger.budget_used;
-        let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
-
-        // ──────────────────────────────────────────────────────────
-        // STEP 4b: Youth development signings
-        // Elite/Continental clubs actively seek young prospects with
-        // high potential — even if current ability is well below squad level.
-        // Like Juventus loaning a 19yo from Serie B who could become world class.
-        // ──────────────────────────────────────────────────────────
-
-        let position_groups = [
-            PlayerFieldPositionGroup::Defender,
-            PlayerFieldPositionGroup::Midfielder,
-            PlayerFieldPositionGroup::Forward,
-        ];
-
-        let max_youth_requests = match philosophy {
-            ClubPhilosophy::DevelopAndSell => 4, // aggressive youth policy
-            _ => match rep_level {
-                ReputationLevel::Elite => 3,
-                ReputationLevel::Continental => 2,
-                _ => 1,
-            },
-        };
-        let mut youth_requests = 0u32;
-
-        for group in &position_groups {
-            if youth_requests >= max_youth_requests {
-                break;
-            }
-
-            // Count young players in this position group
-            let young_in_group = squad
-                .iter()
-                .filter(|p| p.primary_position.position_group() == *group && p.age <= youth_age_max)
-                .count();
-
-            // DevelopAndSell wants more youth pipeline depth
-            let min_young = if matches!(philosophy, ClubPhilosophy::DevelopAndSell) {
-                3
-            } else {
-                2
-            };
-            if young_in_group < min_young {
-                let alloc = (discretionary_unit * 0.3).min(available_budget - budget_used);
-                if alloc <= 0.0 {
-                    break;
-                }
-
-                let pos = match group {
-                    PlayerFieldPositionGroup::Defender => PlayerPositionType::DefenderCenter,
-                    PlayerFieldPositionGroup::Midfielder => PlayerPositionType::MidfielderCenter,
-                    PlayerFieldPositionGroup::Forward => PlayerPositionType::Striker,
-                    _ => continue,
-                };
-
-                // Don't duplicate if we already have a request for this position group
-                if !requests
-                    .iter()
-                    .any(|r| r.position.position_group() == *group)
-                {
-                    requests.push(TransferRequest::new(
-                        next_id,
-                        pos,
-                        TransferNeedPriority::Optional,
-                        TransferNeedReason::DevelopmentSigning,
-                        // Low current ability floor — we care about potential, not now
-                        avg_ability.saturating_sub(40),
-                        avg_ability.saturating_sub(15),
-                        alloc,
-                    ));
-                    next_id += 1;
-                    budget_used += alloc;
-                    youth_requests += 1;
-                }
-            }
-        }
-
-        Self::store_requests(ledger, requests, budget_used, next_id);
-    }
-
-    /// The goalkeeper succession project, handled apart from the outfield
-    /// prospect slots: a club carries far fewer keepers and treats keeper
-    /// succession as its own project.
-    fn goalkeeper_youth_request(&self, ledger: &mut ReviewLedger) {
-        let club = self.club;
-        let date = self.date;
-        let philosophy = &self.club.philosophy;
-        let avg_ability = self.avg_ability;
-        let available_budget = ledger.available_budget;
-        let discretionary_unit = ledger.discretionary_unit;
-        let mut budget_used = ledger.budget_used;
-        let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
-
-        // Goalkeeper development signing — handled separately from the
-        // outfield youth loop above. A club carries far fewer keepers and
-        // treats keeper succession as its own project, so GK is NOT part
-        // of the multi-slot outfield prospect budget (folding it in would
-        // crowd out outfield prospects and shift that calibration).
-        // Instead a youth-minded club with no young keeper in its
-        // first-team picture grooms a single high-upside prospect; the
-        // post-purchase pathway then typically farms him out on loan for
-        // senior minutes (see `DevelopmentLoanPathway::stage_after_purchase`)
-        // — the Chelsea / Man City model of buying a teenage keeper years
-        // before he's needed. Keepers were previously omitted from the
-        // prospect pipeline entirely, so big clubs never scouted young
-        // goalkeepers at all. The count spans EVERY club team, not just
-        // the first team: only one keeper plays, so a prospect keeper
-        // bought last window and rebalanced into the U20 the same month
-        // still IS the succession project. Counting the main roster only
-        // created a closed re-buy loop (buy → weekly rebalance demotes
-        // him → count back to zero → buy again next window) that
-        // warehoused dozens of keepers in league-less youth squads.
-        // Academy-stage keepers are naturally excluded — they live in
-        // `club.academy`, not on any team roster. The band tops out at
-        // the DevelopmentSigning request's own age ceiling so a groomed
-        // 20-year-old still suppresses the next purchase.
-        // Note this counter answers "do we run a keeper youth project
-        // at all", which is a different question from "do we have an
-        // heir for the man in possession of the shirt". The latter is
-        // STEP 4's, and is deliberately NOT gated on this count: a
-        // teenage keeper on the books satisfies the youth-project
-        // question while doing nothing about a 38-year-old number one.
-        const DEVELOPMENT_KEEPER_AGE_MAX: u8 = 21; // DevelopmentSigning band (16, 21)
-        let keeper_prospect_age_max = self.youth_age_max.max(DEVELOPMENT_KEEPER_AGE_MAX);
-        let young_keepers = club
-            .teams
-            .teams
-            .iter()
-            .flat_map(|t| t.players.players.iter())
-            .filter(|p| {
-                !p.is_on_loan()
-                    && p.position().position_group() == PlayerFieldPositionGroup::Goalkeeper
-                    && p.age(date) <= keeper_prospect_age_max
-            })
-            .count();
-        // Aggressive developers keep a small keeper pool on the books;
-        // everyone else grooms one future #1 at a time.
-        let want_young_keepers = if matches!(philosophy, ClubPhilosophy::DevelopAndSell) {
-            2
-        } else {
-            1
-        };
-        // Skip if a GK request already exists (a QualityUpgrade or
-        // SuccessionPlanning keeper need from the steps above) — one GK
-        // request per window is enough.
-        let already_requesting_gk = requests
-            .iter()
-            .any(|r| r.position.position_group() == PlayerFieldPositionGroup::Goalkeeper);
-        if young_keepers < want_young_keepers && !already_requesting_gk {
-            let alloc = (discretionary_unit * 0.3).min(available_budget - budget_used);
-            if alloc > 0.0 {
-                requests.push(TransferRequest::new(
-                    next_id,
-                    PlayerPositionType::Goalkeeper,
-                    TransferNeedPriority::Optional,
-                    TransferNeedReason::DevelopmentSigning,
-                    // Low current-ability floor — potential over now,
-                    // same profile as the outfield prospect requests.
-                    avg_ability.saturating_sub(40),
-                    avg_ability.saturating_sub(15),
-                    alloc,
-                ));
-                next_id += 1;
-                budget_used += alloc;
-            }
-        }
-
-        Self::store_requests(ledger, requests, budget_used, next_id);
-    }
-
-    fn store_requests(
-        ledger: &mut ReviewLedger,
-        requests: Vec<TransferRequest>,
-        budget_used: f64,
-        next_id: u32,
-    ) {
-        ledger.requests = requests;
-        ledger.budget_used = budget_used;
-        ledger.next_id = next_id;
     }
 
     /// STEP 5 — small-club squad padding and loan needs.

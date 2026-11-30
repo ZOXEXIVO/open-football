@@ -1,5 +1,6 @@
 use crate::PlayerFieldPositionGroup;
 use crate::TeamType;
+use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::transfers::squad::bands::TierBands;
 use chrono::Duration;
 use chrono::NaiveDateTime;
@@ -496,13 +497,14 @@ pub struct PlayerClubContract {
     /// Optional future fee agreed at loan signing (obligation or option).
     /// Triggered at loan end via a separate transfer record.
     pub loan_future_fee: Option<u32>,
-    /// Whether the `loan_future_fee` is an obligation (true) or an option (false).
+    /// A binding purchase. An undisclosed fee settles at the player's value at expiry.
     pub loan_future_fee_obligation: bool,
     /// Parent club may recall the loan at any time after this date.
     pub loan_recall_available_after: Option<NaiveDate>,
     /// Minimum number of official matches the borrowing club has to give
     /// the player; breaching it allows recall and/or waives the match fee.
     pub loan_min_appearances: Option<u16>,
+    pub loan_playing_time: Option<BorrowerPlayingTime>,
 
     pub bonuses: Vec<ContractBonus>,
     pub clauses: Vec<ContractClause>,
@@ -554,6 +556,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -582,6 +585,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -616,6 +620,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -648,6 +653,18 @@ impl PlayerClubContract {
         self.loan_future_fee = Some(fee);
         self.loan_future_fee_obligation = obligation;
         self
+    }
+
+    pub fn has_loan_purchase_clause(&self) -> bool {
+        self.loan_future_fee_obligation || self.loan_future_fee.is_some()
+    }
+
+    /// The deal fixes the amount when one was agreed, including an explicit zero.
+    pub fn loan_purchase_fee(&self, current_value: impl FnOnce() -> f64) -> Option<u32> {
+        self.loan_future_fee.or_else(|| {
+            self.loan_future_fee_obligation
+                .then(|| current_value().round() as u32)
+        })
     }
 
     pub fn with_loan_recall(mut self, after: NaiveDate) -> Self {

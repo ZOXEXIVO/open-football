@@ -13,7 +13,7 @@ use core::utils::IntegerUtils;
 use core::{
     ContractType, Goalkeeping, Mental, PeopleNameGeneratorData, PersonAttributes, Physical, Player,
     PlayerAttributes, PlayerClubContract, PlayerFieldPositionGroup, PlayerFoots, PlayerPosition,
-    PlayerPositionType, PlayerPositions, PlayerPreferredFoot, PlayerSkills, PlayerStatistics,
+    PlayerPositionType, PlayerPositions, PlayerPreferredFoot, PlayerSkills, PlayerSquadStatus, PlayerStatistics,
     PlayerStatisticsHistory, PlayerStatisticsHistoryItem, PositionWeights, ReputationStanding,
     TeamType, Technical, WageCalculator,
 };
@@ -2494,7 +2494,7 @@ impl<'a> ContractHydrator<'a> {
             shirt_number: src.shirt_number,
             salary,
             contract_type: Self::contract_type(src.contract_type.as_deref()),
-            squad_status: core::PlayerSquadStatus::NotYetSet,
+            squad_status: PlayerSquadStatus::NotYetSet,
             is_transfer_listed: false,
             transfer_status: None,
             started: src.started,
@@ -2508,6 +2508,7 @@ impl<'a> ContractHydrator<'a> {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -2619,7 +2620,7 @@ impl<'a> ContractHydrator<'a> {
             shirt_number: None,
             salary: loan_salary,
             contract_type: ContractType::Loan,
-            squad_status: core::PlayerSquadStatus::NotYetSet,
+            squad_status: PlayerSquadStatus::NotYetSet,
             is_transfer_listed: false,
             transfer_status: None,
             started: None,
@@ -2633,6 +2634,7 @@ impl<'a> ContractHydrator<'a> {
             loan_future_fee_obligation: loan.future_fee_obligation,
             loan_recall_available_after: None,
             loan_min_appearances: loan.min_appearances,
+            loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -4327,7 +4329,32 @@ mod ability_fitting_tests {
 #[cfg(test)]
 mod odb_hydration_tests {
     use super::*;
-    use crate::loaders::OdbContract;
+    use crate::loaders::{OdbContract, OdbLoan};
+
+    #[test]
+    fn an_imported_appearance_clause_does_not_imply_a_minutes_promise() {
+        let data = empty_data();
+        for minimum in [None, Some(0), Some(12)] {
+            let mut source = record(12, 120, 140, vec![("ST", 20)]);
+            source.loan = Some(OdbLoan {
+                to_club_id: 2,
+                to_team_id: None,
+                expiration: NaiveDate::from_ymd_opt(2027, 5, 31).unwrap(),
+                salary: Some(7500),
+                match_fee: None,
+                wage_contribution_pct: None,
+                future_fee: None,
+                future_fee_obligation: false,
+                min_appearances: minimum,
+            });
+            let loaded = ContractHydrator::new(&source, &data).loan().unwrap();
+            assert_eq!(loaded.loan_min_appearances, minimum);
+            assert_eq!(loaded.loan_playing_time, None);
+            let copied = loaded.clone();
+            assert_eq!(copied.loan_min_appearances, minimum);
+            assert_eq!(copied.loan_playing_time, None);
+        }
+    }
 
     fn empty_data() -> DatabaseEntity {
         DatabaseEntity {

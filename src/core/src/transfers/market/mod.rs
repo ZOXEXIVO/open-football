@@ -11,25 +11,65 @@ pub mod region;
 pub mod route;
 pub mod window;
 
+use crate::transfers::squad::development::DevelopmentMarket;
 pub use affinity::*;
 pub use knowledge::*;
 pub use map::*;
 pub use region::*;
 pub use route::*;
+use std::sync::Arc;
 pub use window::*;
 
+use crate::PlayerFieldPositionGroup;
+use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::shared::CurrencyValue;
 use crate::transfers::deal::negotiation::{
     NegotiationRejectionReason, NegotiationStatus, TransferNegotiation,
 };
-use crate::transfers::deal::offer::TransferOffer;
+use crate::transfers::deal::offer::{PromisedSquadStatus, TransferOffer};
+use crate::transfers::deal::pitch::{PitchResponse, RecruitmentPitch};
 use crate::transfers::{CompletedTransfer, TransferType};
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::OnceLock;
+
+/// Where to find players who have agreed to arrive on expiry, by destination.
+pub(crate) type PreContractSources = FxHashMap<u32, Vec<(u32, u32)>>;
+
+/// A Bosman offer put directly to an employed player. Its decision survives
+/// expiry of the original contract, a refusal, and a later change of clubs.
+#[derive(Debug, Clone)]
+pub struct PreContractContact {
+    pub proposed_on: NaiveDate,
+    pub player_id: u32,
+    pub player_age: u8,
+    pub from_club_id: u32,
+    pub to_club_id: u32,
+    pub opening_id: Option<u32>,
+    pub pitch_eligible: bool,
+    pub pitch: Option<RecruitmentPitch>,
+    pub response: Option<PitchResponse>,
+    pub agreed: bool,
+    pub annual_wage: u32,
+    pub promised_role: Option<PromisedSquadStatus>,
+}
+
+/// An accepted free signing awaiting registration from the global pool.
+#[derive(Debug, Clone)]
+pub(crate) struct PoolArrival {
+    pub nationality: u32,
+    pub annual_wage: u32,
+    pub playing_time: Option<BorrowerPlayingTime>,
+    pub fills_group: Option<PlayerFieldPositionGroup>,
+}
 
 #[derive(Debug, Clone)]
 pub struct TransferMarket {
+    pub(crate) development: Option<Arc<DevelopmentMarket>>,
+    pub(crate) pool_arrivals: FxHashMap<(u32, u32), PoolArrival>,
+    pub(crate) pre_contract_sources: OnceLock<PreContractSources>,
+    pub pre_contract_contacts: Vec<PreContractContact>,
     pub listings: Vec<TransferListing>,
     pub negotiations: FxHashMap<u32, TransferNegotiation>,
     pub transfer_window_open: bool,
@@ -160,6 +200,8 @@ pub struct TransferListing {
     pub board_floor: Option<f64>,
     pub listing_type: TransferListingType,
     pub status: TransferListingStatus,
+    /// A seller's explicit withdrawal survives a later settlement or rollback on this player.
+    withdrawn: bool,
     /// Why this listing exists. Synthetic listings created to back an
     /// unsolicited approach must NOT confer the "player is listed"
     /// acceptance bonus when the negotiation resolver evaluates the
@@ -264,6 +306,7 @@ impl TransferListing {
             board_floor: None,
             listing_type,
             status: TransferListingStatus::Available,
+            withdrawn: false,
             origin,
         }
     }
@@ -273,6 +316,11 @@ impl TransferListing {
     /// listings backing unsolicited approaches return false.
     pub fn is_seller_advertised(&self) -> bool {
         !matches!(self.origin, TransferListingOrigin::SyntheticUnsolicited)
+    }
+
+    pub(crate) fn withdraw(&mut self) {
+        self.status = TransferListingStatus::Cancelled;
+        self.withdrawn = true;
     }
 
     /// A permanent sale really on offer, still on the market.
@@ -293,8 +341,36 @@ impl Default for TransferMarket {
 }
 
 impl TransferMarket {
+    pub(crate) fn incoming_from_pool(
+        &self,
+        buyer: u32,
+        except: u32,
+    ) -> impl Iterator<Item = &PoolArrival> {
+        self.pool_arrivals
+            .iter()
+            .filter_map(move |(&(club, player), arrival)| {
+                (club == buyer && player != except).then_some(arrival)
+            })
+    }
+
+    pub(crate) fn incoming_for(
+        &self,
+        buyer: u32,
+        except_player: u32,
+    ) -> impl Iterator<Item = &TransferNegotiation> {
+        self.negotiations.values().filter(move |talk| {
+            talk.buying_club_id == buyer
+                && talk.player_id != except_player
+                && talk.reserves_arrival()
+        })
+    }
+
     pub fn new() -> Self {
         TransferMarket {
+            development: None,
+            pool_arrivals: FxHashMap::default(),
+            pre_contract_sources: OnceLock::new(),
+            pre_contract_contacts: Vec::new(),
             listings: Vec::new(),
             negotiations: FxHashMap::default(),
             transfer_window_open: false,
@@ -543,10 +619,15 @@ impl TransferMarket {
         })
     }
 
-    /// Mark all listings for a player as completed (after transfer/loan executes).
+    /// Close the player's live listings when he registers.
     pub fn complete_listings_for_player(&mut self, player_id: u32) {
         for listing in &mut self.listings {
-            if listing.player_id == player_id {
+            if listing.player_id == player_id
+                && matches!(
+                    listing.status,
+                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
+                )
+            {
                 listing.status = TransferListingStatus::Completed;
             }
         }
@@ -643,15 +724,17 @@ impl TransferMarket {
             }
 
             let listing_idx = negotiation.listing_id as usize;
-            if listing_idx >= self.listings.len() {
+            let listing = self.listings.get_mut(listing_idx)?;
+            if listing.player_id != negotiation.player_id
+                || listing.club_id != negotiation.selling_club_id
+                || !matches!(
+                    listing.status,
+                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
+                )
+            {
                 return None;
             }
-
-            if let Some(listing) = self.listings.get_mut(listing_idx) {
-                listing.status = TransferListingStatus::Completed;
-            }
-
-            let listing = self.listings.get(listing_idx).unwrap();
+            listing.status = TransferListingStatus::Completed;
             let from_team_id = listing.team_id;
             let player_id = negotiation.player_id;
 
@@ -810,13 +893,9 @@ impl TransferMarket {
     /// so removing settled rows changes no behaviour.
     fn prune_resolved_negotiations(&mut self, current_date: NaiveDate) {
         const RESOLVED_RETENTION_DAYS: i64 = 30;
-        self.negotiations.retain(|_, n| match n.status {
-            NegotiationStatus::Pending | NegotiationStatus::Countered => true,
-            NegotiationStatus::Rejected
-            | NegotiationStatus::Expired
-            | NegotiationStatus::Accepted => {
-                (current_date - n.expiry_date).num_days() < RESOLVED_RETENTION_DAYS
-            }
+        self.negotiations.retain(|_, n| {
+            n.reserves_arrival()
+                || (current_date - n.expiry_date).num_days() < RESOLVED_RETENTION_DAYS
         });
     }
 
@@ -832,6 +911,7 @@ impl TransferMarket {
             if listing.player_id == player_id
                 && listing.club_id == selling_club_id
                 && listing.is_seller_advertised()
+                && !listing.withdrawn
                 && matches!(
                     listing.status,
                     TransferListingStatus::Completed | TransferListingStatus::Cancelled
@@ -904,10 +984,7 @@ impl TransferMarket {
     /// Check if a specific player already has an active negotiation from a given buyer.
     pub fn has_active_negotiation_for(&self, player_id: u32, buying_club_id: u32) -> bool {
         self.negotiations.values().any(|n| {
-            n.player_id == player_id
-                && n.buying_club_id == buying_club_id
-                && (n.status == NegotiationStatus::Pending
-                    || n.status == NegotiationStatus::Countered)
+            n.player_id == player_id && n.buying_club_id == buying_club_id && n.reserves_arrival()
         })
     }
 

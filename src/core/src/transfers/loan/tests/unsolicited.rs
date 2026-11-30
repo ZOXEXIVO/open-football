@@ -49,21 +49,13 @@ impl Fx {
         }
         builder.build().unwrap()
     }
-
-    const MAX: u8 = MAX_LOAN_TARGET_AGE;
 }
 
 #[test]
 fn young_unlisted_prospect_is_a_development_target() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            18,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            false
-        ),
+        UnsolicitedLoanTarget::classify(&p, 18, SquadAssetClass::ProspectDevelopment, false),
         Some(true),
         "an unlisted young prospect is approachable as a development loan"
     );
@@ -77,7 +69,7 @@ fn first_team_contributors_are_never_cold_approached() {
         SquadAssetClass::FirstTeamUseful,
     ] {
         assert_eq!(
-            UnsolicitedLoanTarget::classify(&p, 18, Fx::MAX, class, false),
+            UnsolicitedLoanTarget::classify(&p, 18, class, false),
             None,
             "a first-team contributor must never be cold-approached"
         );
@@ -93,24 +85,12 @@ fn first_team_contributors_are_never_cold_approached() {
 fn the_parents_own_first_choice_is_never_cold_approached_either() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            19,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            true,
-        ),
+        UnsolicitedLoanTarget::classify(&p, 19, SquadAssetClass::ProspectDevelopment, true,),
         None,
         "a club does not entertain a cold call about the man who starts for it"
     );
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            19,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            false,
-        ),
+        UnsolicitedLoanTarget::classify(&p, 19, SquadAssetClass::ProspectDevelopment, false,),
         Some(true),
         "a genuine prospect is still a development target"
     );
@@ -120,13 +100,7 @@ fn the_parents_own_first_choice_is_never_cold_approached_either() {
 fn unevaluated_player_is_not_a_target() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            18,
-            Fx::MAX,
-            SquadAssetClass::UnknownNeedsEvaluation,
-            false
-        ),
+        UnsolicitedLoanTarget::classify(&p, 18, SquadAssetClass::UnknownNeedsEvaluation, false),
         None,
         "a player the club hasn't evaluated yet is left alone"
     );
@@ -136,40 +110,34 @@ fn unevaluated_player_is_not_a_target() {
 fn older_surplus_is_a_generic_cover_target() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(&p, 30, Fx::MAX, SquadAssetClass::TrueSurplus, false),
+        UnsolicitedLoanTarget::classify(&p, 30, SquadAssetClass::TrueSurplus, false),
         Some(false),
         "older genuine surplus is loanable, but as generic cover (not development)"
     );
 }
 
 #[test]
-fn young_rotation_develops_but_older_rotation_does_not() {
+fn rotation_players_can_be_approached_for_development_or_cover() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(&p, 20, Fx::MAX, SquadAssetClass::RotationUseful, false),
+        UnsolicitedLoanTarget::classify(&p, 20, SquadAssetClass::RotationUseful, false),
         Some(true),
         "a young rotation player can go on a development loan"
     );
     assert_eq!(
-        UnsolicitedLoanTarget::classify(&p, 30, Fx::MAX, SquadAssetClass::RotationUseful, false),
-        None,
-        "an older rotation player is squad depth, not a cold loan target"
+        UnsolicitedLoanTarget::classify(&p, 30, SquadAssetClass::RotationUseful, false),
+        Some(false),
+        "an established rotation player can discuss cover"
     );
 }
 
 #[test]
-fn over_age_cap_is_not_a_target() {
+fn a_surplus_player_can_be_approached_for_cover_at_35() {
     let p = Fx::player(true);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            Fx::MAX + 1,
-            Fx::MAX,
-            SquadAssetClass::TrueSurplus,
-            false
-        ),
-        None,
-        "past the loan age cap nobody is a target"
+        UnsolicitedLoanTarget::classify(&p, 35, SquadAssetClass::TrueSurplus, false),
+        Some(false),
+        "a veteran can discuss a vacant cover role"
     );
 }
 
@@ -178,13 +146,7 @@ fn already_listed_or_pinned_players_use_other_paths() {
     let mut listed = Fx::player(true);
     listed.statuses.add(Fx::date(), PlayerStatusType::Loa);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &listed,
-            18,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            false
-        ),
+        UnsolicitedLoanTarget::classify(&listed, 18, SquadAssetClass::ProspectDevelopment, false),
         None,
         "a loan-listed player flows through the normal listed path"
     );
@@ -192,13 +154,7 @@ fn already_listed_or_pinned_players_use_other_paths() {
     let mut pinned = Fx::player(true);
     pinned.is_force_match_selection = true;
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &pinned,
-            18,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            false
-        ),
+        UnsolicitedLoanTarget::classify(&pinned, 18, SquadAssetClass::ProspectDevelopment, false),
         None,
         "a manager-pinned player is never cold-approached"
     );
@@ -208,13 +164,7 @@ fn already_listed_or_pinned_players_use_other_paths() {
 fn contract_less_player_is_not_a_target() {
     let p = Fx::player(false);
     assert_eq!(
-        UnsolicitedLoanTarget::classify(
-            &p,
-            18,
-            Fx::MAX,
-            SquadAssetClass::ProspectDevelopment,
-            false
-        ),
+        UnsolicitedLoanTarget::classify(&p, 18, SquadAssetClass::ProspectDevelopment, false),
         None,
         "a contract-less player (free agent / returning loanee) is not loaned out"
     );
@@ -295,53 +245,10 @@ impl LevelFx {
     }
 }
 
-/// B4 — the compatriot sweep saw nobody over 23.
-///
-/// The proactive foreign pickup is the ONLY branch an Elite or
-/// Continental club runs on the compatriot slice, and it gated on the
-/// cold-approach development age. `UnsettledAbroadScan` posts men up
-/// to 25 and the manager-talk loan route reads the same 25, so a
-/// posted 24- or 25-year-old compatriot passed every pool filter and
-/// was then invisible to every big club in his own country —
-/// reachable only by a National side with an open request in his
-/// exact position.
-///
-/// Two bands, because they answer different questions: taking a
-/// stranger's prospect off him is a development decision; taking back
-/// one of your own league's exports, whose club has said he can go,
-/// is a homecoming.
 #[test]
-fn a_posted_compatriot_is_taken_at_the_age_his_posting_used() {
-    const BRAZIL: u32 = 55;
-    const ENGLAND: u32 = 1;
-
-    // A posted 24-year-old Brazilian, seen by a Brazilian club.
-    assert!(LoanPipeline::home_pickup_age_ok(24, true, BRAZIL, BRAZIL));
-    // …and 25, the oldest the posting model itself will name.
-    assert!(LoanPipeline::home_pickup_age_ok(
-        UnsettledAbroadScan::MAX_AGE,
-        true,
-        BRAZIL,
-        BRAZIL
-    ));
-    // Past that the parent's answer is the market, not a loan.
-    assert!(!LoanPipeline::home_pickup_age_ok(
-        UnsettledAbroadScan::MAX_AGE + 1,
-        true,
-        BRAZIL,
-        BRAZIL
-    ));
-
-    // The same 24-year-old at an ENGLISH club's door is an ordinary
-    // cold development pickup, and keeps the tighter band.
-    assert!(!LoanPipeline::home_pickup_age_ok(24, true, BRAZIL, ENGLAND));
-    // …as does a Brazilian nobody has posted.
-    assert!(!LoanPipeline::home_pickup_age_ok(24, false, BRAZIL, BRAZIL));
-    // Development-age men are reachable either way.
-    assert!(LoanPipeline::home_pickup_age_ok(
-        UnsettledAbroadScan::DEVELOPMENT_AGE,
-        false,
-        BRAZIL,
-        ENGLAND
-    ));
+fn a_listed_cover_player_and_a_posted_compatriot_can_enter_the_proactive_scan() {
+    assert!(LoanPipeline::advertised_to(true, false, 55, 1));
+    assert!(LoanPipeline::advertised_to(false, true, 55, 55));
+    assert!(!LoanPipeline::advertised_to(false, true, 55, 1));
+    assert!(!LoanPipeline::advertised_to(false, false, 55, 55));
 }

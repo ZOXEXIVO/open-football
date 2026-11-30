@@ -161,6 +161,9 @@ mod tests {
         fn loanee(role: PlayerSquadStatus, apps: u16) -> Player {
             let mut player = Self::midfielder(55, 140, role);
             player.statistics.played = apps;
+            player.happiness.eligible_official_matches_since_join = apps;
+            player.happiness.starts_since_join = apps;
+            player.happiness.official_minutes_since_join = u32::from(apps) * 90;
             player.statistics.rating_points = 6.9 * apps as f32;
             player.statistics.rating_weight = apps as f32;
             player.contract_loan = Some(PlayerClubContract::new_loan(

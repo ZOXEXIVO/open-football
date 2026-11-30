@@ -20,12 +20,15 @@
 //! The phases are crate-private on purpose: running one out of order, or
 //! on its own, is never correct.
 
+mod country_workers;
 mod matchday;
 mod observer;
 mod panic;
 pub(crate) mod phase;
 mod result;
 
+pub use country_workers::CountryWorkers;
+pub(crate) use country_workers::CountryPhase;
 pub use matchday::WorldMatchdayResult;
 pub use observer::PhaseObserver;
 pub use panic::ContinentPanicMetrics;

@@ -110,3 +110,51 @@ loss of its best player, and a great club does not feel the loss of a reserve, h
 #### Scenario: A famous reserve
 - **WHEN** a great club sells a well-known player who was planned as cover
 - **THEN** no team-mate reacts
+
+### Requirement: The player's experience of a loan informs his trust in the borrower
+
+A loanee SHALL assess the agreed role against his starts and competitive minutes over eligible fixtures at that borrower. Any explicit appearance clause SHALL also be assessed on its own appearance count. A series of short substitute appearances can fulfil an appearance clause while leaving a regular-role expectation unmet. The playing-time grace period, minimum sample and patience curve SHALL govern concerns. The player's reaction to the same shortfall SHALL reflect his career stake. Sustained delivery or shortfall SHALL inform his trust in a subsequent role offered by that borrower, including a subsequent loan or optional permanent offer. Trust learned from one spell SHALL survive the return and SHALL be applied once to that sporting promise.
+
+#### Scenario: A kept promise earns credibility
+
+- **WHEN** a borrower gives a loanee the regular football it promised across a sufficient eligible sample and later offers him comparable terms again
+- **THEN** he regards its playing-time promise more favourably than an otherwise identical promise from a borrower that persistently underused him
+
+#### Scenario: Five-minute cameos meet only the appearance clause
+
+- **WHEN** a player promised a regular role reaches his numerical appearance target through brief substitutions and has persistently fallen short of his promised involvement
+- **THEN** the appearances are credited, and the role shortfall can cause frustration and a request for a review or recall under the loan terms
+
+#### Scenario: A break in the schedule is neutral
+
+- **WHEN** an injured or ineligible loanee accrues no eligible fixtures during the assessment period, or a new arrival has yet to clear the ordinary grace and sample checks
+- **THEN** that period creates no minutes grievance, loss of trust or underuse-driven recall
+
+#### Scenario: One disagreement across a return
+
+- **WHEN** a spell with a recorded broken promise closes and its return is processed again
+- **THEN** the borrower-specific experience survives the change of club and the same episode causes no duplicate penalty
+
+### Requirement: A player remembers what persuaded him to join
+
+The player SHALL remember a signed personal pitch by speaker, club, content, competition or role, and review date. A starting role SHALL be judged on eligible starts and the agreed period. A positional promise SHALL be judged on actual assignments when the player could play. Being invited to compete for a place SHALL create no expectation of guaranteed starts. A title challenge SHALL be judged on meaningful contention as the agreed campaign develops. Sharing the lead on opening day alone SHALL provide insufficient evidence. An explicit title-winning claim SHALL be judged on the recorded winner. His response SHALL reflect the importance he attached to the claim, its credibility when he heard it and subsequent circumstances. The player's record SHALL explain a kept, missed, withdrawn, renegotiated or unobservable promise. One outcome SHALL update trust once.
+
+#### Scenario: The club finishes second on the last day
+
+- **WHEN** a club stays in contention until the final fixture and finishes second
+- **THEN** a player promised a title challenge can consider the pledge fulfilled, while a player explicitly promised the championship can be disappointed and trust the coach less
+
+#### Scenario: Minutes mattered more than a medal
+
+- **WHEN** the club wins the title but regularly omits a fit player whose reason for signing was the promised starting shirt
+- **THEN** the title is recorded and his unmet personal commitment can still cause a grievance
+
+#### Scenario: A coach leaves before or during the promise
+
+- **WHEN** a manager who approached the player departs
+- **THEN** an unsigned player can reconsider and a signed player remembers who spoke and what happened under each manager, without attributing the predecessor's words to the successor
+
+#### Scenario: Minutes outside the promised position
+
+- **WHEN** a player who signed to return to the wing regularly plays at full-back again and asks about the role
+- **THEN** a string of starts fulfils any agreed involvement but can leave a positional grievance, and the player can accept a revised role or remember the original pledge

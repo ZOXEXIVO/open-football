@@ -189,12 +189,14 @@ impl KeeperRoomPlan {
     const CUP_SHARE: f32 = 0.10;
     const THIRD_SHARE: f32 = 0.01;
 
+    fn deputy_share(&self) -> f32 {
+        Self::DEPUTY_SHARE + Self::CUP_SHARE * self.deputy_competition.map_or(0.0, |c| c.reach)
+    }
+
     /// The share of the gloves the declared order gives a keeper over a
     /// season. `None` for a keeper outside it.
     pub fn glove_share(&self, player_id: u32) -> Option<f32> {
-        let deputy = self.deputy.map_or(0.0, |_| {
-            Self::DEPUTY_SHARE + Self::CUP_SHARE * self.deputy_competition.map_or(0.0, |c| c.reach)
-        });
+        let deputy = self.deputy.map_or(0.0, |_| self.deputy_share());
         let third = self.third.map_or(0.0, |_| Self::THIRD_SHARE);
         if self.number_one == Some(player_id) {
             Some(1.0 - deputy - third)
@@ -205,6 +207,28 @@ impl KeeperRoomPlan {
         } else {
             None
         }
+    }
+
+    /// A deputy still owns his cup share while a missing starter's shirt is open.
+    pub(crate) fn available_order(&self, available: impl Fn(u32) -> bool) -> [Option<u32>; 3] {
+        [self.number_one, self.deputy, self.third].map(|slot| slot.filter(|id| available(*id)))
+    }
+
+    pub(crate) fn arrival_share(&self, id: u32, order: [Option<u32>; 3]) -> Option<f32> {
+        if order.iter().all(Option::is_none) {
+            return None;
+        }
+        let deputy = self.deputy_share();
+        let shares = [
+            1.0 - order[1].map_or(0.0, |_| deputy) - order[2].map_or(0.0, |_| Self::THIRD_SHARE),
+            deputy,
+            Self::THIRD_SHARE,
+        ];
+        let slot = order
+            .iter()
+            .position(|keeper| *keeper == Some(id))
+            .or_else(|| order.iter().position(Option::is_none));
+        Some(slot.map_or(0.0, |slot| shares[slot]))
     }
 
     pub fn succession(&self) -> KeeperSuccession {
@@ -271,6 +295,15 @@ impl KeeperRoomPlan {
     /// A new goalkeeping coach inherits a group, not a pecking order.
     pub fn clear(&mut self) {
         *self = Self::new();
+    }
+
+    /// Keep the coach's earned standing when everybody he assessed has left.
+    pub(crate) fn vacate_room(&mut self) {
+        *self = Self {
+            credibility: self.credibility,
+            last_reviewed: self.last_reviewed,
+            ..Self::new()
+        };
     }
 
     /// Write the outcome of a review. Returns the keepers whose standing

@@ -39,8 +39,8 @@ use crate::utils::DateUtils;
 use crate::{
     CompetitionStatistics, IndividualTrainingPlan, InternationalStatistics, NationalTeamLevel,
     Person, PersonAttributes, PlayerDecisionHistory, PlayerHappiness, PlayerPositionType,
-    PlayerPositions, PlayerStatCompetitionKind, PlayerStatistics, PlayerStatisticsHistory,
-    PlayerStatus, PlayerStatusType, PlayerTrainingHistory, PlayerValueCalculator, Relations,
+    PlayerPositions, PlayerStatistics, PlayerStatisticsHistory, PlayerStatus, PlayerStatusType,
+    PlayerTrainingHistory, PlayerValueCalculator, Relations,
 };
 use crate::{
     HappinessEventCause, HappinessEventContext, HappinessEventScope, HappinessEventSeverity,
@@ -553,6 +553,8 @@ pub enum ManagerPromiseKind {
     /// "You'll be on the leadership path" — kept by being given
     /// captain / vice-captain status before deadline.
     Captaincy,
+    /// The named campaign and the coach's exact claim live in the signed pledge.
+    SportingProject,
 }
 
 impl ManagerPromiseKind {
@@ -574,7 +576,8 @@ impl ManagerPromiseKind {
             ManagerPromiseKind::PreferredPosition
             | ManagerPromiseKind::TransferPermission
             | ManagerPromiseKind::ContractReview
-            | ManagerPromiseKind::Captaincy => 0,
+            | ManagerPromiseKind::Captaincy
+            | ManagerPromiseKind::SportingProject => 0,
         }
     }
 }
@@ -667,6 +670,7 @@ impl ManagerPromise {
                     ) && e.days_ago <= (now - self.made_on).num_days().max(0) as u16
                 })
             }
+            ManagerPromiseKind::SportingProject => false,
             ManagerPromiseKind::Captaincy => recent_events.iter().any(|e| {
                 e.event_type == HappinessEventType::CaptaincyAwarded
                     && e.days_ago as i64 <= (now - self.made_on).num_days().max(0)
@@ -1117,7 +1121,7 @@ impl Player {
         // structurally weaker — they require board / market events the
         // manager doesn't fully control.
         match kind {
-            ManagerPromiseKind::Captaincy => score -= 8,
+            ManagerPromiseKind::Captaincy | ManagerPromiseKind::SportingProject => score -= 8,
             ManagerPromiseKind::TransferPermission => score -= 6,
             ManagerPromiseKind::ContractReview => score -= 4,
             _ => {}
@@ -1140,7 +1144,7 @@ impl Player {
             | ManagerPromiseKind::StartingRole
             | ManagerPromiseKind::TacticalRole => score += 10,
             ManagerPromiseKind::LoanDevelopment => score += 15,
-            ManagerPromiseKind::Captaincy => score += 5,
+            ManagerPromiseKind::Captaincy | ManagerPromiseKind::SportingProject => score += 5,
             ManagerPromiseKind::TransferPermission => {
                 // High-rep players staying through a window only on this
                 // promise care intensely; bench fillers don't.
@@ -1168,7 +1172,7 @@ impl Player {
         }
         let (kept_weight, kept_by, broken_weight, broken_by) = self.evaluate_promises(now);
         self.remember_promise_episodes(now, club_id, &kept_by, &broken_by);
-        self.apply_promise_morale(kept_weight, broken_weight);
+        self.apply_promise_morale(kept_weight, broken_weight, PromiseKind::PlayingTime);
     }
 
     /// Evaluate and drain every promise whose deadline has passed, keeping
@@ -1211,6 +1215,20 @@ impl Player {
         let recent_events = &self.happiness.recent_events;
 
         self.promises.retain(|p| {
+            if self
+                .decision_history
+                .recruitment_pledges
+                .iter()
+                .any(|pledge| {
+                    pledge.outcome.is_none()
+                        && pledge.signed_on == p.made_on
+                        && p.made_by_staff_id == Some(pledge.pitch.manager_id)
+                        && super::pledge::RecruitmentPledge::manager_promise(pledge.pitch.claim)
+                            == Some(p.kind)
+                })
+            {
+                return true;
+            }
             if now < p.deadline {
                 return true;
             }
@@ -1272,7 +1290,7 @@ impl Player {
     /// he will still be able to tell you about a decade later. That is
     /// `relevance` doing its job — the same event against a promise he
     /// barely wanted barely registers.
-    fn remember_promise_episodes(
+    pub(super) fn remember_promise_episodes(
         &mut self,
         now: NaiveDate,
         club_id: Option<u32>,
@@ -1310,7 +1328,12 @@ impl Player {
         }
     }
 
-    fn apply_promise_morale(&mut self, kept_weight: f32, broken_weight: f32) {
+    pub(super) fn apply_promise_morale(
+        &mut self,
+        kept_weight: f32,
+        broken_weight: f32,
+        kind: PromiseKind,
+    ) {
         if kept_weight > 0.0 {
             let mag = (4.0 * kept_weight).clamp(1.0, 14.0);
             let mctx = ManagerInteractionEventContext::new(
@@ -1318,7 +1341,7 @@ impl Player {
                 ManagerInteractionTone::Honest,
                 PlayerAcceptance::Motivated,
             )
-            .with_promise(PromiseKind::PlayingTime, 0.9);
+            .with_promise(kind, 0.9);
             let happiness_ctx = HappinessEventContext::new(
                 HappinessEventCause::ManagerSupport,
                 HappinessEventSeverity::from_magnitude(mag),
@@ -1342,7 +1365,7 @@ impl Player {
                 ManagerInteractionTone::Honest,
                 PlayerAcceptance::Resented,
             )
-            .with_promise(PromiseKind::PlayingTime, 0.4);
+            .with_promise(kind, 0.4);
             let happiness_ctx = HappinessEventContext::new(
                 HappinessEventCause::Other,
                 HappinessEventSeverity::from_magnitude(mag),
@@ -1880,29 +1903,14 @@ impl Player {
         self.statuses.has(PlayerStatusType::Bid) || self.statuses.has(PlayerStatusType::Trn)
     }
 
-    /// Live appearances below which the season-end snapshot has already
-    /// frozen and reset the loan season, and the frozen row is the record.
-    const LIVE_LOAN_SEASON_APPS: u16 = 5;
     /// Days his own ask to make a loan permanent still counts as recent.
     const LOAN_PERMANENT_WISH_DAYS: u16 = 120;
 
-    /// Appearances in the loan season the borrower watched: the live season
-    /// while it runs, or the loan's league row once the season-end snapshot
-    /// has frozen it.
+    /// The competitive appearances observed at this borrower over this spell.
     pub fn loan_season_appearances(&self) -> u16 {
-        let live = self.statistics.played + self.statistics.played_subs;
-        if live >= Self::LIVE_LOAN_SEASON_APPS {
-            return live;
-        }
-        self.statistics_history
-            .season_ledger
-            .iter()
-            .filter(|e| {
-                e.is_loan && matches!(e.competition_kind, PlayerStatCompetitionKind::League)
-            })
-            .max_by_key(|e| (e.season_start_year, e.seq_id))
-            .map(|e| e.statistics.played + e.statistics.played_subs)
-            .unwrap_or(live)
+        self.happiness
+            .starts_since_join
+            .saturating_add(self.happiness.sub_apps_since_join)
     }
 
     /// He has asked, recently, to make his loan permanent.

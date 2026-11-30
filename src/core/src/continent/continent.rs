@@ -84,7 +84,35 @@ pub struct CountryWork<'a, 'gc> {
     results: Vec<MatchResult>,
 }
 
-impl CountryWork<'_, '_> {
+/// The post-match club results carried across the census's market barrier.
+pub(crate) struct CountryMarketWork<'a> {
+    country: &'a mut Country,
+    date: NaiveDate,
+    results: crate::country::process::CountryMatchdayResults,
+}
+
+impl CountryMarketWork<'_> {
+    pub(crate) fn run(self, world: WorldSnapshot<'_>) -> CountryResult {
+        self.country
+            .process_matchday_market(world, self.date, self.results)
+    }
+}
+
+impl<'a> CountryWork<'a, '_> {
+    pub(crate) fn process_clubs(self, world: WorldSnapshot<'_>) -> CountryMarketWork<'a> {
+        let date = self.ctx.simulation.date.date();
+        let results =
+            self.country.process_club_matchday(self.ctx, world, self.pending, self.results);
+        CountryMarketWork {
+            country: self.country,
+            date,
+            results,
+        }
+    }
+    pub(crate) fn country_id(&self) -> u32 {
+        self.country.id
+    }
+
     /// Players on the country's rosters, which is what its tick costs.
     pub fn weight(&self) -> usize {
         self.country

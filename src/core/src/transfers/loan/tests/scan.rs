@@ -11,6 +11,7 @@ use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::{TransferListing, TransferListingOrigin, TransferListingType};
 use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer, TestTeam};
 use crate::transfers::{LoanOutCandidate, LoanOutReason, LoanOutStatus};
+use crate::utils::random::engine::RandomEngine;
 use crate::{Club, Country, Player, PlayerPositionType, PlayerSquadStatus, Team, TeamType};
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
@@ -333,7 +334,7 @@ fn broadcast_places_listed_youth_at_a_same_tier_taker() {
 /// instead skip the cascade and are placed at the best taker immediately —
 /// see `broadcast_places_development_loanee_at_best_taker_immediately`.)
 #[test]
-fn broadcast_cascades_non_development_loan_high_to_low() {
+fn a_listed_35_year_old_can_reach_talks_through_the_seller_broadcast() {
     let d0 = Fx::monday(); // 2026-01-05, a Monday
 
     let parent_main = Fx::team(
@@ -347,14 +348,13 @@ fn broadcast_cascades_non_development_loan_high_to_low() {
             Fx::keeper(103, 115, 115, 30, false),
         ],
     );
-    // A 30-year-old surplus keeper (not a development loanee), so the staged
-    // high → low cascade applies rather than immediate best-taker placement.
+    // A 35-year-old reserve is available for senior cover.
     let parent_reserve = Fx::team(
         11,
         1,
         TeamType::Reserve,
         6000,
-        vec![Fx::keeper(200, 70, 150, 30, false)],
+        vec![Fx::keeper(200, 70, 70, 35, false)],
     );
     let parent = Fx::club(1, vec![parent_main, parent_reserve], 50_000_000);
 
@@ -390,6 +390,146 @@ fn broadcast_cascades_non_development_loan_high_to_low() {
         placed_at_once || country.transfer_market.has_active_negotiation_for(200, 2),
         "the cascade places him at the only club in the country that would play him"
     );
+}
+
+#[test]
+fn foreign_scan_opens_affordable_cover_talks_for_a_fit_35_year_old() {
+    use crate::club::player::CompletedLoanSpell;
+    use crate::transfers::market::knowledge::PlacementReachIndex;
+    use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason, TransferRequest};
+    use crate::transfers::scouting::ScoutingPass;
+    use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+    use crate::transfers::{MarketMap, ScoutingRegion};
+    use crate::{LoanSpellRecord, LoanSpellVerdict, PlayerStatusType, StaffCollection, StaffStub};
+
+    let date = Fx::monday();
+    let mut veteran = Fx::keeper(200, 88, 88, 35, false);
+    veteran.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotNeeded;
+    veteran.statuses.add(date, PlayerStatusType::Loa);
+    for (borrower, days_back) in [(30, 470), (40, 110)] {
+        let end = date - Duration::days(days_back);
+        veteran
+            .statistics_history
+            .completed_loans
+            .push(CompletedLoanSpell {
+                parent_club_id: 10,
+                borrower_club_id: borrower,
+                started: Some(end - Duration::days(160)),
+                ended: end,
+                promised_share: Some(0.6),
+                role_trust: Some(0.8),
+                spell: LoanSpellRecord {
+                    verdict: LoanSpellVerdict::Successful,
+                    eligible_fixtures: 20,
+                    starts: 15,
+                    appearances: 15,
+                    minutes: 1350,
+                    average_rating: Some(7.0),
+                    playing_standard: Some(90.0),
+                    days: 160,
+                    goals: 0,
+                    assists: 0,
+                    clean_sheets: 5,
+                    conceded: 18,
+                    is_goalkeeper: true,
+                },
+            });
+    }
+    assert_eq!(
+        veteran.statistics_history.loan_spells_at_current_club(10),
+        2
+    );
+    let parent = Fx::club(
+        10,
+        vec![
+            Fx::team(
+                110,
+                10,
+                TeamType::Main,
+                5200,
+                vec![
+                    Fx::keeper(101, 117, 117, 27, false),
+                    Fx::keeper(102, 109, 109, 26, false),
+                    Fx::keeper(103, 104, 104, 30, false),
+                ],
+            ),
+            Fx::team(111, 10, TeamType::Reserve, 4200, vec![veteran]),
+        ],
+        12_000_000,
+    );
+    let source = TestCountry::new(1)
+        .code("en")
+        .league_reputation(4100)
+        .clubs(vec![parent])
+        .build();
+    let world = ScoutingPass::collect_player_pool(&source, date, true);
+    let offered = world.iter().find(|p| p.player_id == 200).unwrap();
+    assert_eq!(offered.age, 35);
+    assert!(offered.parent_loan.is_some());
+    let mut buyer = Fx::club(
+        20,
+        vec![Fx::team(
+            210,
+            20,
+            TeamType::Main,
+            5400,
+            vec![Fx::keeper(301, 63, 63, 27, false)],
+        )],
+        10_000_000,
+    );
+    let mut scout = StaffStub::build();
+    scout
+        .staff_attributes
+        .knowledge
+        .known_regions
+        .push(ScoutingRegion::from_country(1, "en"));
+    buyer.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![scout]);
+    buyer.transfer_plan.initialized = true;
+    buyer.transfer_plan.max_concurrent_negotiations = 2;
+    buyer
+        .transfer_plan
+        .transfer_requests
+        .push(TransferRequest::new(
+            1,
+            PlayerPositionType::Goalkeeper,
+            TransferNeedPriority::Critical,
+            TransferNeedReason::DepthCover,
+            68,
+            90,
+            180_000.0,
+        ));
+    let mut destination = TestCountry::new(2)
+        .code("be")
+        .league_reputation(4500)
+        .clubs(vec![buyer])
+        .build();
+    let index = WorldPoolIndex::build(&world);
+    LoanPipeline::scan_foreign_loan_market(
+        &mut destination,
+        WorldPool::new(&world, &index).foreign(2),
+        date,
+        &MarketMap::default(),
+        &PlacementReachIndex::default(),
+    );
+    let talk = destination
+        .transfer_market
+        .negotiations
+        .values()
+        .find(|n| n.player_id == 200)
+        .expect("a fit, spare veteran fits the borrower's funded vacancy");
+    assert_eq!(
+        (
+            talk.selling_country_id,
+            talk.buying_club_id,
+            talk.player_age
+        ),
+        (Some(1), 20, 35)
+    );
+    assert!(talk.is_loan && !talk.is_unsolicited);
+    let terms = talk.current_offer.personal_terms.as_ref().unwrap();
+    assert!(terms.playing_time.as_ref().unwrap().share > 0.0);
+    assert!(terms.borrower_wage.is_some_and(|w| w > 0));
+    assert!(terms.loan_end.is_some_and(|end| end > date));
 }
 
 /// A DEVELOPMENT loanee is shopped to the whole market at once: the parent
@@ -567,4 +707,94 @@ fn a_home_first_hold_releases_although_the_tier_widened_on_the_same_day() {
         country.transfer_market.has_active_negotiation_for(200, 2),
         "a fortnight is a head start, not a veto: the domestic push must open"
     );
+}
+
+#[test]
+fn a_borrower_without_wage_room_cannot_claim_a_funded_clubs_target() {
+    let date = Fx::monday();
+    let forward = |id, ability, potential, age, salary| {
+        TestPlayer::new(id)
+            .position(PlayerPositionType::Striker)
+            .position_level(18)
+            .ability(ability)
+            .potential(potential)
+            .age(age)
+            .on(date)
+            .skills_match_ability()
+            .fit()
+            .squad_status(PlayerSquadStatus::NotYetSet)
+            .contract_until(salary, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap())
+            .build()
+    };
+    let borrower = |id, wage_room| {
+        let team = Fx::team(
+            id * 10,
+            id,
+            TeamType::Main,
+            4000,
+            vec![
+                forward(id * 100 + 1, 45, 45, 27, 20_000),
+                forward(id * 100 + 2, 45, 45, 29, 20_000),
+            ],
+        );
+        let payroll = f64::from(team.get_annual_salary());
+        let mut club = Fx::club(id, vec![team], 2_000_000);
+        club.transfer_plan.initialized = true;
+        club.finance.wage_budget = Some(CurrencyValue::new(payroll + wage_room, Currency::Usd));
+        club
+    };
+    let world = |rival_room| {
+        let first_team = Fx::team(
+            10,
+            1,
+            TeamType::Main,
+            9000,
+            vec![
+                forward(101, 120, 120, 28, 20_000),
+                forward(102, 118, 118, 26, 20_000),
+                forward(103, 115, 115, 30, 20_000),
+                forward(104, 114, 114, 25, 20_000),
+            ],
+        );
+        let reserves = Fx::team(
+            11,
+            1,
+            TeamType::Reserve,
+            6000,
+            vec![forward(200, 75, 150, 18, 10_000)],
+        );
+        let parent = Fx::club(1, vec![first_team, reserves], 50_000_000);
+        let mut country = Fx::country(vec![
+            parent,
+            borrower(2, 100_000.0),
+            borrower(3, rival_room),
+        ]);
+        Fx::loan_list(&mut country, 200, 1, 11);
+        country
+    };
+    let _seed = RandomEngine::hold_seed_for_test(1);
+    let mut funded_wins = [0, 0];
+    for seed in 1..=64 {
+        RandomEngine::set_seed(seed);
+        let mut country = world(2_400.0); // Covers the absolute minimum, but not this player's wage.
+        LoanPipeline::scan_loan_market(&mut country, date);
+        assert!(
+            country.transfer_market.has_active_negotiation_for(200, 2),
+            "seed {seed}"
+        );
+        assert!(!country.transfer_market.has_active_negotiation_for(200, 3));
+
+        RandomEngine::set_seed(seed);
+        let mut country = world(100_000.0);
+        LoanPipeline::scan_loan_market(&mut country, date);
+        for (index, wins) in funded_wins.iter_mut().enumerate() {
+            *wins += usize::from(
+                country
+                    .transfer_market
+                    .has_active_negotiation_for(200, 2 + index as u32),
+            );
+        }
+    }
+    assert_eq!(funded_wins.iter().sum::<usize>(), 64);
+    assert!(funded_wins.iter().all(|&wins| wins > 0));
 }

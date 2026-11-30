@@ -50,7 +50,6 @@ pub(crate) struct NegotiationData {
     pub(crate) buying_club_id: u32,
     pub(crate) offer_amount: f64,
     pub(crate) is_loan: bool,
-    pub(crate) has_option_to_buy: bool,
     pub(crate) is_unsolicited: bool,
     pub(crate) phase: NegotiationPhase,
     pub(crate) selling_rep: f32,
@@ -150,7 +149,9 @@ pub(crate) struct NegotiationData {
 
 /// A completed negotiation that needs execution at SimulatorData level.
 /// Used for ALL transfers — both domestic and cross-country.
+#[cfg_attr(test, derive(Clone))]
 pub struct DeferredTransfer {
+    pub(crate) negotiation_id: Option<u32>,
     pub(crate) player_id: u32,
     pub(crate) selling_country_id: u32,
     pub(crate) selling_club_id: u32,
@@ -158,9 +159,6 @@ pub struct DeferredTransfer {
     pub(crate) buying_club_id: u32,
     pub(crate) fee: f64,
     pub(crate) is_loan: bool,
-    /// If true, record a contractual option-to-buy clause on the loan so the
-    /// buyer can trigger a permanent purchase at window close / loan end.
-    pub(crate) has_option_to_buy: bool,
     /// Annual wage agreed in PersonalTerms — drives installed salary at execution.
     pub(crate) agreed_annual_wage: Option<u32>,
     /// Buying club's league reputation, for wage fallback at execution time.
@@ -205,6 +203,7 @@ impl DeferredTransfer {
         promise: Option<PromisedSquadStatus>,
     ) -> Self {
         DeferredTransfer {
+            negotiation_id: None,
             player_id,
             selling_country_id,
             selling_club_id,
@@ -212,7 +211,6 @@ impl DeferredTransfer {
             buying_club_id,
             fee,
             is_loan: false,
-            has_option_to_buy: false,
             agreed_annual_wage: None,
             buying_league_reputation,
             sell_on_percentage: None,

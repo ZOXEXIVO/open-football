@@ -172,11 +172,22 @@ SHALL NOT remember either as being sold against his will.
 
 ### Requirement: Warehoused loan surplus can be returned early, independent of loan expiry
 
-A loaned-in player who is settled (at least 90 days into the loan), not among the borrower's top-ranked players at his position group, unused (3 or fewer appearances over that window), and carries no pending permanent-purchase option SHALL be eligible for early return even though his loan has not expired.
+For a loanee outside the borrower's plans with no pending permanent purchase, the borrower SHALL weigh sustained unused eligible opportunities against the agreed role, evidence quality, the prospect of future minutes and the remaining term. Where the role is unknown, only observed opportunity and use SHALL support a review. Settlement time and match samples SHALL determine how confident the club is in that reading. Crossing a calendar date or fixture count alone SHALL NOT initiate an early return. A completed low-use cover assignment or an absence with no eligible opportunities SHALL NOT count as underuse. Natural expiry, the terms of an option or obligation and the parent's separate contractual emergency recall SHALL use their existing decisions.
 
 #### Scenario: A loaned-in player has played 2 games in 100 days and sits outside the club's positional depth chart
-- **WHEN** the monthly loan-return scan runs
-- **THEN** that player is flagged for early return as a warehoused surplus loan, separate from any naturally expiring loans that month
+
+- **WHEN** the monthly return scan finds a player with two appearances in twelve eligible fixtures over 100 days, behind his agreed involvement, outside the borrower's kept group and without a purchase option
+- **THEN** he is eligible for early return as surplus independently of the expiry date
+
+#### Scenario: A long absence contains too little opportunity
+
+- **WHEN** the same player has had only two eligible fixtures because of injury or a break in official competition
+- **THEN** that limited opportunity supplies insufficient evidence for an early return on this ground
+
+#### Scenario: A short cover commitment was met
+
+- **WHEN** a settled backup has played the small share agreed for his cover role and the other conditions for an early surplus return hold
+- **THEN** the borrower cannot use underuse to end that spell
 
 ### Requirement: Season-end promotion and relegation keep every division at constant size
 
@@ -306,3 +317,17 @@ the team moved into.
 #### Scenario: An unmoved club
 - **WHEN** a club stays in the same division across the season-end swap
 - **THEN** its players' closing-season rows and new-season spells SHALL both carry that division
+
+### Requirement: An unpriced binding purchase settles at current player value
+
+A binding loan purchase SHALL settle at its recorded fee, including a recorded zero. When the binding clause has no price, the borrower SHALL buy the player at expiry for his current player value in his loan team and league. The borrower payment, parent receipt, player history and completed transfer SHALL use the same amount. The binding clause SHALL protect the spell from a surplus return before expiry.
+
+#### Scenario: The imported contract omits the binding fee
+
+- **WHEN** a binding loan expires with an undisclosed price and the player's current value has changed during the spell
+- **THEN** the borrower takes ownership and both clubs settle once at the value on the expiry scan, even if the borrower's remaining transfer budget is lower
+
+#### Scenario: The loan has no purchase clause
+
+- **WHEN** a loan expires with neither a recorded fee nor a binding purchase
+- **THEN** the player follows the ordinary return process

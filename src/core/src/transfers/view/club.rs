@@ -1,7 +1,216 @@
 //! What the market can read off a club without deciding anything.
 
+use crate::club::player::transfer::PreContractAgreement;
+use crate::transfers::deal::negotiation::TransferNegotiation;
+use crate::transfers::deal::offer::{ArrivalTerm, TransferClause};
+use crate::transfers::market::PreContractSources;
 use crate::transfers::scouting::config::ScoutingConfig;
-use crate::{Club, Country, ReputationLevel, StaffPosition, TeamType};
+use crate::transfers::view::player::PlayerView;
+use crate::{Club, Country, Player, ReputationLevel, StaffPosition, TeamType};
+use chrono::NaiveDate;
+
+#[derive(Clone, Copy, Default)]
+struct RegistrationUse {
+    places: i32,
+    foreigners: i32,
+    payroll: i64,
+}
+
+impl RegistrationUse {
+    fn add(&mut self, load: Self, sign: i32) {
+        self.places += sign * load.places;
+        self.foreigners += sign * load.foreigners;
+        self.payroll += i64::from(sign) * load.payroll;
+    }
+}
+
+/// Registration and annual pay must fit on every day of the new commitment.
+struct RegistrationCalendar {
+    term: ArrivalTerm,
+    opening: RegistrationUse,
+    changes: Vec<(NaiveDate, RegistrationUse, i32)>,
+}
+
+impl RegistrationCalendar {
+    fn book(&mut self, term: ArrivalTerm, place: bool, foreign: bool, wage: u32) {
+        if !self.term.overlaps(term) {
+            return;
+        }
+        let usage = RegistrationUse {
+            places: i32::from(place),
+            foreigners: i32::from(foreign),
+            payroll: i64::from(wage),
+        };
+        if term.start <= self.term.start {
+            self.opening.add(usage, 1);
+        } else {
+            self.changes.push((term.start, usage, 1));
+        }
+        if let Some(end) = term.end
+            && self.term.end.is_none_or(|until| end < until)
+        {
+            self.changes.push((end, usage, -1));
+        }
+    }
+
+    fn peak(mut self) -> RegistrationUse {
+        // Release before addition on the same day: contracts ending today are no longer occupied.
+        self.changes
+            .sort_unstable_by_key(|(day, _, sign)| (*day, *sign));
+        let mut used = self.opening;
+        let mut peak = used;
+        for (_, change, sign) in self.changes {
+            used.add(change, sign);
+            peak.places = peak.places.max(used.places);
+            peak.foreigners = peak.foreigners.max(used.foreigners);
+            peak.payroll = peak.payroll.max(used.payroll);
+        }
+        peak
+    }
+}
+
+/// Remaining fee, wage and registration authority for one borrowing period.
+pub(crate) struct ArrivalRoom {
+    home: u32,
+    places: i32,
+    foreign_places: Option<i32>,
+    upfront: Option<f64>,
+    wage: Option<f64>,
+}
+
+impl ArrivalRoom {
+    pub(crate) fn read(country: &Country, club: &Club, except: u32, term: ArrivalTerm) -> Self {
+        let mut calendar = RegistrationCalendar {
+            term,
+            opening: RegistrationUse::default(),
+            changes: Vec::new(),
+        };
+        let immediate = ArrivalTerm {
+            start: NaiveDate::MIN,
+            end: None,
+        };
+        let main_team = club.teams.main().map(|team| team.id);
+        for team in club.teams.iter() {
+            let main = Some(team.id) == main_team;
+            for player in team.players.iter() {
+                let contract = player.contract_loan.as_ref().or(player.contract.as_ref());
+                let stay = ArrivalTerm {
+                    end: player.committed_departure(),
+                    ..immediate
+                };
+                calendar.book(
+                    stay,
+                    main,
+                    main && player.country_id != country.id,
+                    contract.map_or(0, |c| c.salary),
+                );
+            }
+        }
+        for pool in country.transfer_market.incoming_from_pool(club.id, except) {
+            calendar.book(
+                immediate,
+                true,
+                pool.nationality != 0 && pool.nationality != country.id,
+                pool.annual_wage,
+            );
+        }
+        for (player, agreement) in ClubView::incoming_pre_contracts(country, club.id, except) {
+            let joining = player
+                .contract
+                .as_ref()
+                .map_or(agreement.agreed_on, |c| c.expiration);
+            calendar.book(
+                ArrivalTerm::permanent(joining, agreement.contract_years),
+                true,
+                player.country_id != 0 && player.country_id != country.id,
+                agreement.annual_wage,
+            );
+        }
+        let mut fees = 0.0;
+        for talk in country.transfer_market.incoming_for(club.id, except) {
+            fees += Self::unreserved_fee(talk);
+            let stay = ArrivalTerm::offer(
+                &talk.current_offer,
+                talk.is_loan,
+                talk.current_offer.offered_date,
+            );
+            if !term.overlaps(stay) {
+                continue;
+            }
+            let passport = talk.target_nationality.or_else(|| {
+                PlayerView::find_player_in_country(country, talk.player_id).map(|p| p.country_id)
+            });
+            calendar.book(
+                stay,
+                true,
+                passport.is_some_and(|id| id != 0 && id != country.id),
+                Self::talk_wage(talk),
+            );
+        }
+        let peak = calendar.peak();
+        let cap = club
+            .board
+            .season_targets
+            .as_ref()
+            .map_or(ClubView::DEFAULT_MAX_SQUAD, |t| t.max_squad_size as usize);
+        let wages = club
+            .board
+            .season_targets
+            .as_ref()
+            .map(|t| t.adjusted_wage_budget() as f64)
+            .or_else(|| club.finance.wage_budget.as_ref().map(|b| b.amount));
+        Self {
+            home: country.id,
+            places: cap as i32 - peak.places,
+            foreign_places: country
+                .regulations
+                .foreign_player_limit
+                .map(|limit| i32::from(limit) - peak.foreigners),
+            upfront: club
+                .finance
+                .transfer_budget
+                .as_ref()
+                .map(|b| (b.amount - fees).max(0.0)),
+            wage: wages.map(|limit| limit - peak.payroll as f64),
+        }
+    }
+
+    fn unreserved_fee(talk: &TransferNegotiation) -> f64 {
+        if talk.registration_fee.is_some() {
+            return 0.0;
+        }
+        TransferClause::upfront_after_installments(
+            talk.current_offer.base_fee.amount,
+            talk.is_loan || talk.selling_country_id.is_some(),
+            &talk.current_offer.clauses,
+        )
+    }
+
+    fn talk_wage(talk: &TransferNegotiation) -> u32 {
+        if talk.is_loan {
+            talk.current_offer
+                .personal_terms
+                .as_ref()
+                .and_then(|terms| terms.borrower_wage)
+        } else {
+            talk.current_offer
+                .resolved_annual_wage()
+                .or(talk.offered_salary)
+        }
+        .unwrap_or(0)
+    }
+
+    pub(crate) fn admits(&self, passport: u32, fee: f64, wage: u32) -> bool {
+        self.places > 0
+            && (passport == 0 || passport == self.home || self.foreign_places.is_none_or(|n| n > 0))
+            && self.upfront.is_none_or(|room| fee <= room)
+            && self.funds_wage(wage)
+    }
+
+    fn funds_wage(&self, wage: u32) -> bool {
+        wage == 0 || self.wage.is_none_or(|room| f64::from(wage) <= room)
+    }
+}
 
 /// Read-only questions the market asks about a club.
 ///
@@ -37,6 +246,10 @@ impl ClubView {
     /// the transfer executor, so a club that is full stops fielding
     /// approaches rather than discovering the problem at execution.
     pub fn can_accept_player(club: &Club) -> bool {
+        Self::registration_places(club) > 0
+    }
+
+    pub(crate) fn registration_places(club: &Club) -> usize {
         let max_squad = club
             .board
             .season_targets
@@ -44,7 +257,156 @@ impl ClubView {
             .map(|t| t.max_squad_size as usize)
             .unwrap_or(Self::DEFAULT_MAX_SQUAD);
         let main_squad = club.teams.main().map(|t| t.players.len()).unwrap_or(0);
-        main_squad < max_squad
+        max_squad.saturating_sub(main_squad)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_reserve_arrival(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        passport: Option<u32>,
+        upfront: f64,
+    ) -> bool {
+        Self::can_reserve_arrival_during(
+            country,
+            buyer,
+            player,
+            passport,
+            upfront,
+            ArrivalTerm {
+                start: NaiveDate::MIN,
+                end: None,
+            },
+        )
+    }
+
+    pub(crate) fn can_reserve_arrival_during(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        passport: Option<u32>,
+        upfront: f64,
+        term: ArrivalTerm,
+    ) -> bool {
+        Self::can_reserve_offer_during(country, buyer, player, passport, upfront, 0, term)
+    }
+
+    pub(crate) fn can_reserve_offer_during(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        passport: Option<u32>,
+        upfront: f64,
+        wage: u32,
+        term: ArrivalTerm,
+    ) -> bool {
+        let Some(club) = country.clubs.iter().find(|c| c.id == buyer) else {
+            return false;
+        };
+        let passport = passport
+            .or_else(|| PlayerView::find_player_in_country(country, player).map(|p| p.country_id))
+            .unwrap_or(0);
+        ArrivalRoom::read(country, club, player, term).admits(passport, upfront, wage)
+    }
+
+    pub(crate) fn available_upfront(country: &Country, buyer: u32, except: u32) -> Option<f64> {
+        let budget = country
+            .clubs
+            .iter()
+            .find(|c| c.id == buyer)?
+            .finance
+            .transfer_budget
+            .as_ref()?
+            .amount;
+        let committed: f64 = country
+            .transfer_market
+            .incoming_for(buyer, except)
+            .map(ArrivalRoom::unreserved_fee)
+            .sum();
+        Some((budget - committed).max(0.0))
+    }
+
+    /// Annual wages already spoken for by arrivals still awaiting registration.
+    pub(crate) fn incoming_payroll(country: &Country, buyer: u32, except: u32) -> f64 {
+        let talks = country
+            .transfer_market
+            .incoming_for(buyer, except)
+            .map(ArrivalRoom::talk_wage);
+        let precontracts = Self::incoming_pre_contracts(country, buyer, except)
+            .map(|(_, terms)| terms.annual_wage);
+        let pool = country
+            .transfer_market
+            .incoming_from_pool(buyer, except)
+            .map(|row| row.annual_wage);
+        talks.chain(precontracts).chain(pool).map(f64::from).sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_reserve_wage(country: &Country, buyer: u32, player: u32, wage: u32) -> bool {
+        Self::can_reserve_wage_during(
+            country,
+            buyer,
+            player,
+            wage,
+            ArrivalTerm {
+                start: NaiveDate::MIN,
+                end: None,
+            },
+        )
+    }
+
+    pub(crate) fn can_reserve_wage_during(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        wage: u32,
+        term: ArrivalTerm,
+    ) -> bool {
+        wage == 0
+            || country
+                .clubs
+                .iter()
+                .find(|club| club.id == buyer)
+                .is_some_and(|club| ArrivalRoom::read(country, club, player, term).funds_wage(wage))
+    }
+
+    pub(crate) fn incoming_pre_contracts(
+        country: &Country,
+        buyer: u32,
+        except_player: u32,
+    ) -> impl Iterator<Item = (&Player, &PreContractAgreement)> {
+        let sources = country
+            .transfer_market
+            .pre_contract_sources
+            .get_or_init(|| {
+                let mut indexed = PreContractSources::default();
+                for club in &country.clubs {
+                    for player in club.teams.iter().flat_map(|team| team.players.iter()) {
+                        if let Some(agreement) = player.pending_pre_contract() {
+                            indexed
+                                .entry(agreement.to_club_id)
+                                .or_default()
+                                .push((club.id, player.id));
+                        }
+                    }
+                }
+                indexed
+            });
+        sources
+            .get(&buyer)
+            .into_iter()
+            .flatten()
+            .filter_map(move |&(seller, id)| {
+                if id == except_player {
+                    return None;
+                }
+                let source = country.clubs.iter().find(|club| club.id == seller)?;
+                let player = PlayerView::find_player_in_club(source, id)?;
+                let agreement = player.pending_pre_contract()?;
+                (agreement.to_country_id == country.id && agreement.to_club_id == buyer)
+                    .then_some((player, agreement))
+            })
     }
 
     pub(in crate::transfers) fn club_world_reputation(club: &Club) -> i16 {
@@ -117,5 +479,98 @@ impl ClubView {
             .and_then(|c| c.teams.teams.first())
             .map(|t| t.reputation.level())
             .unwrap_or(ReputationLevel::Amateur)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlayerClubContract;
+    use crate::club::board::SeasonTargets;
+    use crate::shared::{Currency, CurrencyValue};
+    use crate::transfers::deal::offer::PersonalTermsOffer;
+    use crate::transfers::deal::offer::TransferOffer;
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+    use chrono::Duration;
+
+    #[test]
+    fn loan_and_precontract_use_the_same_place_and_payroll_on_successive_days() {
+        let date = TestDate::today();
+        let arrival = date + Duration::days(30);
+        let end = date + Duration::days(90);
+        let mut future = TestPlayer::new(11).country_id(9).build();
+        future.contract = Some(PlayerClubContract::new(10_000, arrival));
+        future.stage_pre_contract(
+            PreContractAgreement {
+                pitch: None,
+                pitch_eligible: None,
+                playing_time: None,
+                to_club_id: 2,
+                to_country_id: 1,
+                annual_wage: 10_000,
+                contract_years: 2,
+                promised_status: None,
+                agreed_on: date,
+            },
+            date,
+        );
+        let origin = TestClub::new(1).players(vec![future]).build();
+        let mut buyer = TestClub::new(2).build();
+        buyer.board.season_targets = Some(SeasonTargets {
+            max_squad_size: 2,
+            wage_budget: 20_000,
+            ..Default::default()
+        });
+        let mut world = TestCountry::new(1).clubs(vec![origin, buyer]).build();
+        world.regulations.foreign_player_limit = Some(2);
+        // The other foreign player is on a temporary deal on the same payroll.
+        for (loan_end, can_fit) in [(arrival, true), (arrival + Duration::days(1), false)] {
+            let mut offer = TransferOffer::new(CurrencyValue::new(0.0, Currency::Usd), 2, date);
+            offer.personal_terms = Some(PersonalTermsOffer {
+                loan_end: Some(loan_end),
+                borrower_wage: Some(10_000),
+                ..Default::default()
+            });
+            let mut talk = TransferNegotiation::new(1, 12, 0, 3, 2, offer, date, 0.4, 0.4, 25, 0.5);
+            talk.is_loan = true;
+            talk.target_nationality = Some(9);
+            world.transfer_market.negotiations.insert(1, talk);
+            let term = ArrivalTerm {
+                start: date,
+                end: Some(end),
+            };
+            assert_eq!(
+                ClubView::can_reserve_arrival_during(&world, 2, 33, Some(9), 0.0, term),
+                can_fit
+            );
+            assert_eq!(
+                ClubView::can_reserve_wage_during(&world, 2, 33, 10_000, term),
+                can_fit
+            );
+        }
+    }
+
+    #[test]
+    fn an_overdrawn_fee_reservation_leaves_a_zero_fee_with_funded_wages_available() {
+        let date = TestDate::today();
+        let mut buyer = TestClub::new(2).build();
+        buyer.finance.transfer_budget = Some(CurrencyValue::new(100.0, Currency::Usd));
+        buyer.finance.wage_budget = Some(CurrencyValue::new(10_000.0, Currency::Usd));
+        let mut country = TestCountry::new(1).clubs(vec![buyer]).build();
+        let first = TransferOffer::new(CurrencyValue::new(101.0, Currency::Usd), 2, date);
+        let talk = TransferNegotiation::new(1, 11, 0, 3, 2, first, date, 0.4, 0.4, 25, 0.5);
+        country.transfer_market.negotiations.insert(1, talk);
+        assert_eq!(ClubView::available_upfront(&country, 2, 22), Some(0.0));
+        assert_eq!(ClubView::available_upfront(&country, 2, 11), Some(100.0));
+        assert!(ClubView::can_reserve_arrival(&country, 2, 22, Some(1), 0.0));
+        assert!(!ClubView::can_reserve_arrival(
+            &country,
+            2,
+            22,
+            Some(1),
+            1.0
+        ));
+        assert!(ClubView::can_reserve_wage(&country, 2, 22, 10_000));
+        assert!(!ClubView::can_reserve_wage(&country, 2, 22, 10_001));
     }
 }

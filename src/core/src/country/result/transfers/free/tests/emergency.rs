@@ -1,6 +1,7 @@
 //! Moved verbatim out of `free_agents.rs` — see that file's `mod emergency_fill_tests`.
 
 use super::super::*;
+use super::FreeArrivalFixture;
 use crate::club::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
 use crate::competitions::global::GlobalCompetitions;
@@ -166,6 +167,7 @@ impl EmergencyFillFixtures {
     ) -> FreeAgentCandidate<'static> {
         let code = if same_country { "en" } else { "ar" };
         FreeAgentCandidate {
+            arrival: FreeArrivalFixture::observed(player_id, position_group, ability, age, 0),
             player_id,
             player_name: format!("Cand{player_id}").into(),
             club_id: 0,
@@ -187,6 +189,7 @@ impl EmergencyFillFixtures {
             last_league_reputation: 4500,
             world_reputation: 1500,
             current_reputation: 1500,
+            ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
             is_global_pool: true,
@@ -1230,6 +1233,7 @@ impl CrossRegionFixtures {
         career_pressure: f32,
     ) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            arrival: FreeArrivalFixture::observed(player_id, group, ability, age, 0),
             player_id,
             player_name: format!("Cand{player_id}").into(),
             club_id: 0,
@@ -1251,6 +1255,7 @@ impl CrossRegionFixtures {
             last_league_reputation: ((nationality_country_reputation as f32) * 0.85) as u16,
             world_reputation: 1200,
             current_reputation: 1200,
+            ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
             is_global_pool: true,
@@ -1992,6 +1997,13 @@ impl DepthPipelineFixtures {
     ) -> GlobalFreeAgentSummary {
         let code = if same_country { "en" } else { "ar" };
         GlobalFreeAgentSummary {
+            arrival: FreeArrivalFixture::observed(
+                player_id,
+                group,
+                ability,
+                age,
+                if same_country { 1 } else { 2 },
+            ),
             player_id,
             player_name: format!("Pool{player_id}"),
             ability,
@@ -2014,6 +2026,7 @@ impl DepthPipelineFixtures {
             last_league_reputation: ((reference_reputation as f32) * 0.85) as u16,
             world_reputation: 1500,
             current_reputation: 1500,
+            ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
             last_country_id: if same_country { 1 } else { 2 },
@@ -2533,6 +2546,17 @@ fn unmarked_depth_cover_request_keeps_legacy_instant_signing() {
         "unmarked DepthCover must still instant-sign within 400 ticks"
     );
     assert_eq!(signings[0].player_id, 9300);
+    assert_eq!(
+        country.transfer_market.incoming_from_pool(100, 0).count(),
+        1
+    );
+    assert_eq!(
+        country
+            .transfer_market
+            .incoming_from_pool(100, 9300)
+            .count(),
+        0
+    );
     assert!(
         country.transfer_market.negotiations.is_empty(),
         "normal evaluated DepthCover requests must not enter the staged-negotiation flow"
@@ -2556,6 +2580,7 @@ fn pool_executor_writes_single_history_row_on_success() {
     data.free_agents.push(pool_player);
 
     let signing = GlobalFreeAgentSigning {
+        negotiation_id: None,
         player_id: 9400,
         player_name: "Pool P9400".to_string(),
         buying_country_id: 1,
@@ -2599,7 +2624,23 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
     let date = EmergencyFillFixtures::d(2026, 6, 10);
     let main = EmergencyFillFixtures::team(10, "FC", "fc", Vec::new());
     let club = EmergencyFillFixtures::club(100, "FC", main);
-    let country = EmergencyFillFixtures::country(vec![club]);
+    let mut country = EmergencyFillFixtures::country(vec![club]);
+    let mut talk = TransferNegotiation::new(
+        99,
+        9400,
+        0,
+        0,
+        100,
+        TransferOffer::new(CurrencyValue::new(0.0, Currency::Usd), 100, date),
+        date,
+        0.4,
+        0.3,
+        28,
+        0.5,
+    );
+    talk.status = NegotiationStatus::Accepted;
+    talk.registration_fee = Some(0.0);
+    country.transfer_market.negotiations.insert(99, talk);
     let continent = Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
     let mut data = SimulatorData::new(
         date.and_hms_opt(12, 0, 0).unwrap(),
@@ -2609,6 +2650,7 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
     // Pool is empty — another country claimed the player earlier in
     // the same tick. The executor must fail silently.
     let signing = GlobalFreeAgentSigning {
+        negotiation_id: Some(99),
         player_id: 9400,
         player_name: "Pool P9400".to_string(),
         buying_country_id: 1,
@@ -2620,6 +2662,15 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
         GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &TransferConfig::default());
 
     assert!(!executed, "claimed player cannot be signed twice");
+    let talk = &data.country(1).unwrap().transfer_market.negotiations[&99];
+    assert_eq!(talk.status, NegotiationStatus::Rejected);
+    assert_eq!(talk.registration_fee, None);
+    assert!(!GlobalFreeAgentPool::execute_signing(
+        &mut data,
+        &signing,
+        date,
+        &TransferConfig::default()
+    ));
     assert!(
         data.country(1)
             .unwrap()

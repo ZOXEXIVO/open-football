@@ -66,6 +66,7 @@ pub(in crate::club::process) struct PathwaySignals {
     /// The band the spell he has just finished actually put him at.
     /// `None` outside a return.
     pub spell_band: f32,
+    pub home_share: Option<f32>,
 }
 
 impl PathwaySignals {
@@ -87,7 +88,8 @@ impl PathwaySignals {
 
     /// Read him on the season he actually played rather than on the live
     /// share the drive home has just reset.
-    fn on_the_spell(mut self, spell: &LoanSpellRecord, spell_band: f32) -> Self {
+    fn on_the_spell(mut self, spell: &LoanSpellRecord, spell_band: f32, home_share: f32) -> Self {
+        self.home_share = Some(home_share);
         self.starter_share = spell.start_share();
         self.appearances_tracked = spell.matches_available();
         self.spell_band = spell_band;
@@ -130,8 +132,6 @@ impl PathwayReview {
     /// standout returnee is plainly behind better men for good.
     const BLOCKED_RANK: u8 = 3;
     const BLOCKED_GAP: i16 = 8;
-    /// Loans a club will arrange before a player's answer is the market.
-    const MAX_LOANS: u8 = 2;
     /// Career left at or above which a man the club is finished with is
     /// worth lending rather than writing off — a spell elsewhere has to
     /// be long enough for somebody to want it.
@@ -173,6 +173,7 @@ impl PathwayReview {
             rank_in_group,
             gap_to_best: best_in_group as i16 - level as i16,
             spell_band: LevelBand::MIN,
+            home_share: None,
         }
     }
 
@@ -276,7 +277,7 @@ impl PathwayReview {
         let behind_the_promise = plan.mandate.is_purchase()
             && signals.has_playing_view()
             && !plan.on_schedule(date, signals.starter_share, signals.appearances_tracked);
-        if plan.loans_used < Self::MAX_LOANS
+        if Self::development_runway(signals, plan)
             && (matches!(standing, PathwayStage::Prospect)
                 && signals.out_of_the_side_below(share_bar)
                 || behind_the_promise && !signals.in_the_side())
@@ -298,6 +299,18 @@ impl PathwayReview {
         standing
     }
 
+    fn development_runway(signals: &PathwaySignals, plan: &PlayerPlan) -> bool {
+        let disappointment = matches!(
+            plan.last_verdict,
+            Some(LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled)
+        );
+        let uncertainty = if disappointment { 0.07 } else { 0.025 };
+        let patience = signals.runway - uncertainty * f32::from(plan.loans_used.min(5));
+        signals.contract_days >= Self::SHORT_CONTRACT_DAYS
+            && patience >= Self::EXIT_LOAN_RUNWAY
+            && (plan.loans_used == 0 || signals.upside_gap >= Self::BLOCKED_GAP)
+    }
+
     /// The verdict table a finished spell resolves to — the club's read of
     /// what the loan was worth, and what it does next.
     ///
@@ -309,13 +322,34 @@ impl PathwayReview {
         plan: &PlayerPlan,
         philosophy: &ClubPhilosophy,
     ) -> LoanReturnVerdict {
-        let blocked =
-            signals.rank_in_group >= Self::BLOCKED_RANK && signals.gap_to_best >= Self::BLOCKED_GAP;
+        let blocked = signals.home_share.map_or_else(
+            || {
+                signals.rank_in_group >= Self::BLOCKED_RANK
+                    && signals.gap_to_best >= Self::BLOCKED_GAP
+            },
+            |share| share < Self::PLAYING_SHARE,
+        );
         match verdict {
-            LoanSpellVerdict::Standout => {
-                if blocked && Self::sells_at_peak(philosophy) {
-                    return LoanReturnVerdict::sell(PathwayStage::SellAtPeak, 1.4);
+            LoanSpellVerdict::Standout | LoanSpellVerdict::Successful if blocked => {
+                if Self::sells_at_peak(philosophy) || !Self::development_runway(signals, plan) {
+                    let stage = if Self::sells_at_peak(philosophy) {
+                        PathwayStage::SellAtPeak
+                    } else {
+                        PathwayStage::MoveOn
+                    };
+                    LoanReturnVerdict::sell(
+                        stage,
+                        if verdict == LoanSpellVerdict::Standout {
+                            1.2
+                        } else {
+                            1.0
+                        },
+                    )
+                } else {
+                    LoanReturnVerdict::loan_again(LoanOutReason::BlockedByDepth, signals.spell_band)
                 }
+            }
+            LoanSpellVerdict::Standout => {
                 let stage = if signals.clears_promotion_bar || signals.band >= Self::STARTER_BAND {
                     PathwayStage::Starter
                 } else {
@@ -333,7 +367,7 @@ impl PathwayReview {
                 Self::SUCCESSFUL_PROMISE_DAYS,
             ),
             LoanSpellVerdict::Steady => {
-                if signals.runway >= 0.6 {
+                if signals.runway >= 0.6 && Self::development_runway(signals, plan) {
                     LoanReturnVerdict::loan_again(
                         LoanOutReason::NeedsFirstTeamMinutes,
                         signals.spell_band,
@@ -344,7 +378,7 @@ impl PathwayReview {
             }
             LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled => {
                 if signals.runway >= 0.7
-                    && plan.loans_used < Self::MAX_LOANS
+                    && Self::development_runway(signals, plan)
                     && signals.upside_gap >= Self::BLOCKED_GAP
                 {
                     LoanReturnVerdict::loan_again(
@@ -571,7 +605,10 @@ impl Player {
             // ledger. The serial-loanee flag is a boolean about a career and
             // was standing in for a count, so every backfilled player read as
             // nought or two.
-            fresh.loans_used = self.statistics_history.loan_spells_at_current_club();
+            fresh.loans_used = self
+                .statistics_history
+                .loan_spells_at_current_club(ctx.club_id);
+            fresh.last_verdict = self.statistics_history.recent_loan_verdict(ctx.club_id);
             self.assign_pathway(ctx.club_id, fresh, date);
             return None;
         };
@@ -611,8 +648,7 @@ impl Player {
                     ctx.club_rep,
                 )
                 .amount,
-                plan.loans_used < PathwayReview::MAX_LOANS
-                    && signals.runway >= PathwayReview::EXIT_LOAN_RUNWAY,
+                PathwayReview::development_runway(&signals, plan),
                 ctx.pressure,
             ) {
                 ReservationVerdict::Sell => PathwayStage::MoveOn,
@@ -666,6 +702,7 @@ impl Club {
         player_id: u32,
         spell: &LoanSpellRecord,
         spell_band: f32,
+        home_share: f32,
         date: NaiveDate,
     ) {
         let verdict = spell.verdict;
@@ -704,7 +741,7 @@ impl Club {
                 })
                 .unwrap_or((0, 0));
             let signals = PathwayReview::signals(player, date, &anchor, &bar, rank, best)
-                .on_the_spell(spell, spell_band);
+                .on_the_spell(spell, spell_band, home_share);
             let owned;
             let plan = match player.plan.as_ref() {
                 Some(plan) => plan,
@@ -1091,6 +1128,7 @@ mod tests {
                 rank_in_group: 1,
                 gap_to_best: 4,
                 spell_band: band,
+                home_share: None,
             }
         }
 
@@ -1248,7 +1286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_spell_is_a_second_chance_once_and_the_market_after_that() {
+    fn a_failed_spell_needs_a_different_level_and_remaining_upside() {
         let first = PathwayReview::after_loan(
             LoanSpellVerdict::Struggled,
             &Fx::signals(0.3, 0.9),
@@ -1257,9 +1295,18 @@ mod tests {
         );
         assert_eq!(first.loan_purpose, Some(LoanOutReason::BlockedByDepth));
 
-        let exhausted = PathwayReview::after_loan(
+        let repeat = PathwayReview::after_loan(
             LoanSpellVerdict::Struggled,
             &Fx::signals(0.3, 0.9),
+            &Fx::plan(2),
+            &ClubPhilosophy::Balanced,
+        );
+        assert_eq!(repeat.loan_purpose, Some(LoanOutReason::BlockedByDepth));
+        let mut signals = Fx::signals(0.3, 0.9);
+        signals.upside_gap = 2;
+        let exhausted = PathwayReview::after_loan(
+            LoanSpellVerdict::Struggled,
+            &signals,
             &Fx::plan(2),
             &ClubPhilosophy::Balanced,
         );
@@ -1373,8 +1420,12 @@ mod tests {
     fn the_verdict_multiple_is_what_the_ledger_asks() {
         let mut club = Fx::club(vec![Fx::player(1, 40, 30)]);
         club.review_pathways(Fx::date());
-        let spell = LoanSpellRecord::new(2, 4, 0, 0, 5.9, 300);
-        club.on_loanee_returned(1, &spell, 0.5, Fx::date());
+        let player = club.teams.teams[0].players.find_mut(1).unwrap();
+        player.happiness.eligible_official_matches_since_join = 30;
+        player.happiness.starts_since_join = 2;
+        player.happiness.official_minutes_since_join = 200;
+        let spell = player.loan_spell_record(Fx::date());
+        club.on_loanee_returned(1, &spell, 0.5, 0.1, Fx::date());
 
         let player = club.teams.teams[0].players.find(1).unwrap();
         assert_eq!(
@@ -1628,8 +1679,8 @@ mod tests {
     }
 
     #[test]
-    fn a_club_that_has_lent_him_three_times_stages_no_fourth_loan() {
-        for (loans_used, staged) in [(0, true), (3, false)] {
+    fn a_prior_spell_count_alone_does_not_block_the_next_loan() {
+        for loans_used in [0, 3] {
             let mut club = Fx::club((1..=6).map(|id| Fx::player(id, 30, 20)).collect());
             if let Some(player) = club.teams.teams[0].players.find_mut(1) {
                 player.plan = Some(Fx::plan(loans_used));
@@ -1637,12 +1688,11 @@ mod tests {
 
             club.on_pathway_loan_staged(1, LoanOutReason::NeedsFirstTeamMinutes, Fx::date());
 
-            assert_eq!(
+            assert!(
                 club.transfer_plan
                     .loan_out_candidates
                     .iter()
                     .any(|c| c.player_id == 1),
-                staged,
                 "after {loans_used} spells"
             );
         }

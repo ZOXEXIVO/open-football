@@ -8,26 +8,28 @@ about his place.
 ## Requirements
 
 ### Requirement: A free-agent signing meets the terms of the request it fills
-A club SHALL sign a free agent against an open transfer request only when he meets that request's own terms. His
-ability SHALL be at or above the request's ability floor, and his age SHALL fall inside the request's age band. The
-market's zero-fee discount MAY lower a floor that measures a level of play. It SHALL NOT lower a floor that measures
-improvement over the player already in the shirt. A candidate's career pressure SHALL widen what he will accept and
-SHALL NOT lower what the club asked for.
+
+A club SHALL use the ability floor of its open request and rank eligible free agents using the request's preferred age range, expected service, price and suitability for the job. Crossing a preferred birthday SHALL change the ranking gradually. Competition eligibility rules SHALL still apply. A zero fee MAY lower a floor based on playing level. The required improvement over an incumbent SHALL still apply in full. A player's career pressure SHALL affect his own acceptance.
 
 #### Scenario: A desperate keeper below the incumbent cannot fill an upgrade request
-- **WHEN** a club's goalkeeper request demands an improvement over its current number one, and the only free agents
-  willing to sign sit below that number one's level but inside the club's pressure-widened quality band
-- **THEN** no free agent is signed against that request and the request stays open
+
+- **WHEN** the available keepers fall below the improvement required over the current number one
+- **THEN** the club leaves the request open
 
 #### Scenario: A cover request admits a zero-fee candidate just below its level floor
-- **WHEN** a cover request carries no improvement requirement and a free agent sits within the zero-fee discount
-  below its ability floor
-- **THEN** he may be signed against that request
+
+- **WHEN** a cover request has no improvement requirement and the candidate meets its discounted level floor
+- **THEN** the club may sign him
+
+#### Scenario: An available successor crosses the preferred age
+
+- **WHEN** an otherwise suitable free agent passes the preferred upper age between the search and the offer
+- **THEN** the club can still sign him for the succession request and weigh the service he would give after the handover
 
 #### Scenario: The request's age band binds
-- **WHEN** a succession request asks for a successor inside an age band, and a free agent older than the band
-  otherwise meets its ability floor
-- **THEN** he is not signed against that request
+
+- **WHEN** two free agents offer equal ability, suitability, expected service and costs, and only one is within the request's preferred range
+- **THEN** the club ranks the candidate within the range first and keeps the other eligible
 
 ### Requirement: No free-agent signing lands surplus on arrival
 Every free-agent route SHALL apply the squad-fit rule the paid recruitment paths apply. The routes are request

@@ -685,6 +685,18 @@ impl Country {
         match_results: Vec<MatchResult>,
     ) -> CountryResult {
         let current_date = ctx.simulation.date.date();
+        let results = self.process_club_matchday(ctx, world, pending, match_results);
+        self.process_matchday_market(world, current_date, results)
+    }
+
+    pub(crate) fn process_club_matchday(
+        &mut self,
+        ctx: GlobalContext<'_>,
+        world: WorldSnapshot<'_>,
+        pending: CountryPendingState,
+        match_results: Vec<MatchResult>,
+    ) -> CountryMatchdayResults {
+        let current_date = ctx.simulation.date.date();
         let results =
             CountryMatchdayResults::route(self, &ctx, current_date, pending, match_results);
 
@@ -711,7 +723,15 @@ impl Country {
         );
         let results = results.with_clubs(clubs_results);
         CountryClubFanout::restore(self, lookup);
+        results
+    }
 
+    pub(crate) fn process_matchday_market(
+        &mut self,
+        world: WorldSnapshot<'_>,
+        current_date: NaiveDate,
+        results: CountryMatchdayResults,
+    ) -> CountryResult {
         let transfer_ops = CountryTransferMarketTick::run(self, current_date, world);
         debug!("Country {} simulation complete", self.name);
 

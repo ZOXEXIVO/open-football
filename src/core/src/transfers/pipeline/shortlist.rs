@@ -177,6 +177,7 @@ struct MarketScreen<'a> {
 /// The fixed inputs of one assignment's report screen: everything that is
 /// resolved once for the assignment rather than once per report.
 struct ReportScreen<'a> {
+    assignment: &'a ScoutingAssignment,
     country: &'a Country,
     player_lookup: &'a CountryPlayerLookup,
     date: NaiveDate,
@@ -392,17 +393,7 @@ impl ShortlistPass {
     /// signings depreciate. Deliberately simple — the board only uses it to
     /// gauge whether a deal is sound for a resale-driven owner.
     fn project_resale(fee: f64, age: u8, ability: u8, potential: u8) -> f64 {
-        let age_factor = if age <= 23 {
-            1.15
-        } else if age <= 26 {
-            1.0
-        } else if age <= 29 {
-            0.8
-        } else if age <= 32 {
-            0.55
-        } else {
-            0.3
-        };
+        let age_factor = (1.15 - (f64::from(age) - 23.0).max(0.0) * 0.073).clamp(0.25, 1.15);
         // Unrealised potential adds upside; a maxed-out player has none.
         let growth = ((potential as f32 - ability as f32) / 50.0).clamp(0.0, 1.0) as f64;
         fee * age_factor * (0.85 + growth * 0.4)
@@ -708,6 +699,7 @@ impl ShortlistPass {
             .and_then(|request| request.preferred_foot);
 
         let screen = ReportScreen {
+            assignment,
             country,
             player_lookup,
             date,
@@ -1289,26 +1281,25 @@ impl MarketScreen<'_> {
             p.anticipation,
             p.skill_ability,
         );
-        let est_potential = p.skill_ability.saturating_add(growth);
+        let est_potential = p
+            .skill_ability
+            .saturating_add(growth)
+            .max(p.observed_ceiling);
+        let horizon = self.request.horizon();
+        let level = horizon.expected_level(p.skill_ability, est_potential, 0.4);
         if self
             .fit
-            .would_be_surplus(p.skill_ability, est_potential, p.age)
+            .surplus_for(horizon, p.skill_ability, est_potential, 0.4)
         {
             return None;
         }
         if self.fit.would_be_unregistrable(p.nationality_country_id) {
             return None;
         }
-        // The request's age band is part of the
-        // recruitment brief — a DevelopmentSigning
-        // request must not shortlist a veteran just
-        // because he tops the group on current
-        // ability. Same relaxed band as the loan
-        // market: min strict, max + 3.
-        if p.position_group != self.request.position.position_group()
-            || p.skill_ability < self.request.min_ability
-            || p.age < self.request.preferred_age_min
-            || p.age > self.request.preferred_age_max.saturating_add(3)
+        if !p
+            .coverage
+            .covers_group(self.request.position.position_group())
+            || level < f32::from(self.request.min_ability)
             || !ShortlistPass::affordable_for_request(self.request, p, self.fee_free_only)
         {
             return None;
@@ -1337,7 +1328,8 @@ impl MarketScreen<'_> {
         };
         Some(ShortlistCandidate {
             player_id: p.player_id,
-            score: (p.skill_ability as f32 / 200.0)
+            score: (level / 200.0)
+                * self.request.age_preference(p.age)
                 * budget_fit
                 * rival_penalty
                 * plausibility_mult,
@@ -1366,10 +1358,11 @@ impl ReportScreen<'_> {
         // say this player would classify as surplus the day
         // he arrived (below the squad-average gap, or ranked
         // outside the rebalance depth cap in a full group).
-        if self.fit.would_be_surplus(
+        if self.fit.surplus_for(
+            self.assignment.horizon,
             report.assessed_ability,
             report.assessed_potential,
-            summary.age,
+            report.confidence,
         ) {
             return None;
         }
@@ -1417,13 +1410,19 @@ impl ReportScreen<'_> {
             }
             _ => 1.0,
         };
-        Some((report, plausibility_mult * foot_mult))
+        Some((
+            report,
+            plausibility_mult * foot_mult * self.assignment.age_preference(summary.age),
+        ))
     }
 
     /// The weighted score for one report that passed the screen.
     fn score(&self, report: &DetailedScoutingReport, plausibility_mult: f32) -> ShortlistCandidate {
-        let ability_score = report.assessed_ability as f32 / 200.0;
-        let potential_score = report.assessed_potential as f32 / 200.0;
+        let level_score = self.assignment.horizon.expected_level(
+            report.assessed_ability,
+            report.assessed_potential,
+            report.confidence,
+        ) / 200.0;
         let value_fit = if self.budget_alloc > 0.0 {
             1.0 - (report.estimated_value / self.budget_alloc).min(1.0) as f32
         } else {
@@ -1431,8 +1430,7 @@ impl ReportScreen<'_> {
         };
         let confidence_score = report.confidence;
 
-        let base_score = ability_score * 0.3
-            + potential_score * 0.2
+        let base_score = level_score * 0.5
             + value_fit * 0.25
             + confidence_score * 0.1
             + match report.recommendation {
@@ -1452,7 +1450,7 @@ impl ReportScreen<'_> {
                 ReportRiskFlag::CurrentlyInjured => 0.85,
                 ReportRiskFlag::PoorAttitude => 0.8,
                 ReportRiskFlag::WageDemands => 0.75,
-                ReportRiskFlag::AgeRisk => 0.9,
+                ReportRiskFlag::AgeRisk => 1.0,
                 ReportRiskFlag::ContractExpiring => 1.05,
             };
         }
@@ -1533,6 +1531,8 @@ impl ReportScreen<'_> {
 mod market_fallback_age_tests {
     use crate::club::academy::ClubAcademy;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::development::{SessionWork, SkillKey};
+    use crate::club::staff::perception::PotentialEstimator;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};
@@ -1540,9 +1540,11 @@ mod market_fallback_age_tests {
     use crate::transfers::market::{TransferListing, TransferListingType};
     use crate::transfers::pipeline::shortlist::ShortlistPass;
     use crate::transfers::pipeline::{
-        TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestStatus,
+        DetailedScoutingReport, RecruitmentHorizon, ScoutingRecommendation, TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestStatus,
         WatchAvailability, WatchlistEntry,
     };
+    use crate::transfers::scouting::ScoutingPass;
+    use crate::transfers::squad::development::DevelopmentCapacity;
     use crate::transfers::squad::plan::BriefTier;
     use crate::transfers::view::world::WorldPool;
     use crate::{
@@ -1552,7 +1554,7 @@ mod market_fallback_age_tests {
         PlayerSkills, PlayerStatusType, StaffCollection, Team, TeamCollection, TeamReputation,
         TeamType, Technical, TrainingSchedule,
     };
-    use chrono::{NaiveDate, NaiveTime};
+    use chrono::{Duration, NaiveDate, NaiveTime};
 
     /// Fixtures for the market-fallback age-band gate. The scenario pins
     /// the Radunović bug: a Serie A club with an open GK
@@ -1782,7 +1784,82 @@ mod market_fallback_age_tests {
     }
 
     #[test]
-    fn development_signing_market_fallback_respects_age_band() {
+    fn an_affordable_ready_keeper_beats_an_expensive_high_ceiling_for_a_senior_vacancy() {
+        let date = MarketAgeFixtures::d(2026, 7, 1);
+        let mut country = MarketAgeFixtures::world(date);
+        country.transfer_market.listings.clear();
+        let buyer = &mut country.clubs[0].transfer_plan;
+        buyer.initialized = true;
+        buyer.transfer_requests[0] = TransferRequest::new(
+            1, PlayerPositionType::Goalkeeper, TransferNeedPriority::Important,
+            TransferNeedReason::FormationGap, 95, 110, 10_000_000.0,
+        );
+        let map = MarketMap::default();
+        ScoutingPass::assign_scouts(&mut country, WorldPool::empty(), &map, date);
+        let plan = &mut country.clubs[0].transfer_plan;
+        let assignment = &mut plan.scouting_assignments[0];
+        assert_eq!(assignment.horizon, RecruitmentHorizon::Immediate);
+        assignment.reports_produced = 2;
+        let report = |player_id, assessed_ability, assessed_potential, estimated_value| DetailedScoutingReport {
+            player_id, assignment_id: assignment.id, assessed_ability, assessed_potential,
+            confidence: 0.9, estimated_value, recommendation: ScoutingRecommendation::Buy,
+            role_fit: 1.0, risk_flags: Vec::new(),
+        };
+        plan.scouting_reports = vec![
+            report(MarketAgeFixtures::PROSPECT_ID, 102, 174, 9_500_000.0),
+            report(MarketAgeFixtures::VETERAN_ID, 110, 111, 900_000.0),
+        ];
+        ShortlistPass::build_shortlists(&mut country, WorldPool::empty(), &map, date);
+        let candidates = &country.clubs[0].transfer_plan.shortlists[0].candidates;
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].player_id, MarketAgeFixtures::VETERAN_ID);
+        assert_eq!(candidates[0].estimated_fee, 900_000.0);
+    }
+
+    #[test]
+    fn a_late_improver_with_a_reachable_borrower_meets_a_development_brief() {
+        let date = MarketAgeFixtures::d(2026, 7, 1);
+        let mut country = MarketAgeFixtures::world(date);
+        let id = MarketAgeFixtures::VETERAN_ID;
+        let players = &mut country.clubs[1].teams.teams[0].players;
+        let improver = players.find_mut(id).unwrap();
+        improver.birth_date = MarketAgeFixtures::d(2000, 1, 1);
+        improver.skills = MarketAgeFixtures::skills(9.0);
+        improver.player_attributes.potential_ability = 180;
+        let mut work = SessionWork::default();
+        for key in SkillKey::ALL {
+            work.practise(key, 0.4);
+        }
+        for day in 0..70 {
+            improver.on_training_session(&work, date - Duration::days(70 - day));
+        }
+        improver.on_training_session(&SessionWork::default(), date);
+        let ability = PotentialEstimator::visible_ability(improver);
+        let growth = PotentialEstimator::recent_growth(improver, date);
+        assert!(growth >= 5.0, "observed level gain {growth}");
+        let control = MarketAgeFixtures::PROSPECT_ID;
+        let mut unchanged = improver.clone();
+        unchanged.id = control;
+        unchanged.development = Default::default();
+        *players.find_mut(control).unwrap() = unchanged;
+        country.clubs.push(MarketAgeFixtures::club(3, "Borrower", vec![MarketAgeFixtures::team(31, 3, Vec::new())]));
+        let capacity = DevelopmentCapacity::in_country(&country.clubs[0], &country, None, date);
+        let group = PlayerFieldPositionGroup::Goalkeeper;
+        assert!(capacity.external_place(group, ability));
+        let budget = capacity.budget(group, ability, 0.8, 10_000_000.0, 100_000.0);
+        assert!(budget > 0.0);
+        let request = &mut country.clubs[0].transfer_plan.transfer_requests[0];
+        request.min_ability = ability + 1;
+        request.budget_allocation = budget;
+        let map = MarketMap::default();
+        ShortlistPass::build_shortlists(&mut country, WorldPool::empty(), &map, date);
+        let candidates = &country.clubs[0].transfer_plan.shortlists[0].candidates;
+        assert!(candidates.iter().any(|c| c.player_id == id));
+        assert!(!candidates.iter().any(|c| c.player_id == control));
+    }
+
+    #[test]
+    fn development_fallback_prefers_runway_and_keeps_suitable_veterans() {
         let date = MarketAgeFixtures::d(2026, 7, 1);
         let mut country = MarketAgeFixtures::world(date);
 
@@ -1807,14 +1884,15 @@ mod market_fallback_age_tests {
                 .any(|c| c.player_id == MarketAgeFixtures::PROSPECT_ID),
             "the 19-year-old listed keeper fits the DevelopmentSigning band and must be shortlisted"
         );
-        assert!(
-            !shortlist
+        let score = |id| {
+            shortlist
                 .candidates
                 .iter()
-                .any(|c| c.player_id == MarketAgeFixtures::VETERAN_ID),
-            "a 32-year-old must never be shortlisted against a DevelopmentSigning request \
-             (age band 16-21, relaxed max +3)"
-        );
+                .find(|c| c.player_id == id)
+                .unwrap()
+                .score
+        };
+        assert!(score(MarketAgeFixtures::PROSPECT_ID) > score(MarketAgeFixtures::VETERAN_ID));
         assert_eq!(
             plan.transfer_requests[0].status,
             TransferRequestStatus::Shortlisted

@@ -183,7 +183,7 @@ impl<'a> ClubScan<'a> {
         if matching.is_empty() {
             return;
         }
-        let matching = self.prefilter(matching);
+        let matching = self.prefilter(assignment, matching);
 
         let obs_per_day = config.observations_per_day(judging_ability);
 
@@ -219,30 +219,6 @@ impl<'a> ClubScan<'a> {
 
         // Find matching players from OTHER clubs (domestic + foreign known regions)
         let target_group = assignment.target_position.position_group();
-        let philosophy = &club.philosophy;
-
-        // DevelopAndSell clubs widen the net for young promising players
-        let (age_min, age_max, ability_floor) = match philosophy {
-            ClubPhilosophy::DevelopAndSell => {
-                let youth_floor = assignment.min_ability.saturating_sub(20);
-                (
-                    assignment.preferred_age_min.min(16),
-                    assignment.preferred_age_max,
-                    youth_floor,
-                )
-            }
-            ClubPhilosophy::SignToCompete => (
-                assignment.preferred_age_min,
-                assignment.preferred_age_max,
-                assignment.min_ability,
-            ),
-            _ => (
-                assignment.preferred_age_min,
-                assignment.preferred_age_max,
-                assignment.min_ability,
-            ),
-        };
-
         let player_filter = |p: &&PlayerSummary| -> bool {
             // Capability, not label: the assignment names a shirt, and
             // anyone who can wear it is a candidate for it. The pools
@@ -257,12 +233,6 @@ impl<'a> ClubScan<'a> {
             if club.transfer_plan.is_rejected(p.player_id, date) {
                 return false;
             }
-            let effective_min =
-                if p.age <= 21 && matches!(philosophy, ClubPhilosophy::DevelopAndSell) {
-                    ability_floor
-                } else {
-                    assignment.min_ability
-                };
             // Gate on ability blended with sustained MATCH OUTPUT —
             // the same `stats_bonus` (rating over a real appearance
             // sample) the scout applies downstream when grading the
@@ -273,12 +243,10 @@ impl<'a> ClubScan<'a> {
             // was invisible by construction. A thin sample yields a
             // ~0 bonus, so a two-game fluke still can't sneak in.
             let form_bonus = config.stats_bonus(p.appearances, p.average_rating);
-            let effective_ability = (p.skill_ability as i16 + form_bonus).clamp(1, 200) as u8;
-            // The gate is the dearest read here, so it runs last, on the
-            // few the shirt's age and level have not already ruled out.
-            p.age >= age_min
-                && p.age <= age_max
-                && effective_ability >= effective_min
+            let level = assignment
+                .horizon
+                .expected_level(p.skill_ability, p.observed_ceiling, 0.4);
+            level + f32::from(form_bonus) >= f32::from(assignment.min_ability)
                 && TransferMovePlausibility::read(suitor, p, MoveTerms::purchase(true), market_map)
                     .reaches(PursuitAction::FillNow.needs())
         };
@@ -313,7 +281,11 @@ impl<'a> ClubScan<'a> {
     /// The club's data department narrows the pool from "everyone who matches
     /// position/age/ability" to "people the numbers say deserve an eye-test."
     /// Higher data skill = tighter pool with less noise; low skill ≈ random.
-    fn prefilter<'p>(&self, mut matching: Vec<&'p PlayerSummary>) -> Vec<&'p PlayerSummary> {
+    fn prefilter<'p>(
+        &self,
+        assignment: &ScoutingAssignment,
+        mut matching: Vec<&'p PlayerSummary>,
+    ) -> Vec<&'p PlayerSummary> {
         let club = self.club;
         let config = self.config;
         let country_id = self.country_id;
@@ -362,7 +334,13 @@ impl<'a> ClubScan<'a> {
                     } else {
                         0.0
                     };
-                    (*p, score + jitter + language_bonus + market_bonus)
+                    (
+                        *p,
+                        score * assignment.age_preference(p.age)
+                            + jitter
+                            + language_bonus
+                            + market_bonus,
+                    )
                 })
                 .collect();
             scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
@@ -447,9 +425,12 @@ impl<'a> ClubScan<'a> {
             target.anticipation,
             target.skill_ability,
         );
-        let assessed_potential = (target.skill_ability as i32
-            + growth_potential as i32
-            + IntegerUtils::random(-potential_error, potential_error))
+        let assessed_potential = (i32::from(
+            target
+                .skill_ability
+                .saturating_add(growth_potential)
+                .max(target.observed_ceiling),
+        ) + IntegerUtils::random(-potential_error, potential_error))
         .clamp(1, 200) as u8;
 
         self.file_observation(
@@ -599,18 +580,18 @@ impl<'a> ClubScan<'a> {
         let config = self.config;
         let final_obs_count = assessed.obs_count + 1;
         let confidence = config.pool_report_confidence(final_obs_count as u8);
-        let youth_bonus = config.youth_bonus(
-            target.age,
+        let expected = assignment.horizon.expected_level(
             assessed.assessed_ability,
             assessed.assessed_potential,
+            confidence,
         );
         let stats_bonus = config.stats_bonus(target.appearances, target.average_rating);
-        let effective_ability = assessed.assessed_ability as i16 + youth_bonus + stats_bonus;
-        let recommendation = config.recommendation_for(
+        let effective_ability = expected.round() as i16 + stats_bonus;
+        let recommendation = config.for_brief(
+            assignment,
             effective_ability,
             assessed.assessed_ability,
             assessed.assessed_potential,
-            assignment.min_ability,
         );
 
         let role_fit = assignment.role_profile.fit(

@@ -2,6 +2,7 @@ use crate::ClubResult;
 use crate::Country;
 use crate::club::finance::ParachuteEntitlement;
 use crate::country::CountryResult;
+use crate::transfers::squad::promotion::PromotionReview;
 use crate::utils::DateUtils;
 use crate::{
     Club, ContractBonusType, HappinessEventType, SeasonOutcomeContext, SeasonOutcomeKind, Team,
@@ -12,7 +13,69 @@ use log::{debug, info};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 impl Country {
+    fn review_competition_pledges(&mut self, date: NaiveDate) {
+        for club in &mut self.clubs {
+            let Some(team) = club.teams.main_mut() else {
+                continue;
+            };
+            if !team.players.iter().any(|p| {
+                p.decision_history
+                    .recruitment_pledges
+                    .iter()
+                    .any(|r| r.outcome.is_none() && !r.football_pitch())
+            }) {
+                continue;
+            }
+            let Some(league) = self
+                .leagues
+                .leagues
+                .iter()
+                .find(|l| Some(l.id) == team.league_id && !l.friendly && !l.is_cup)
+            else {
+                continue;
+            };
+            let standings = league.final_table.as_ref().unwrap_or(&league.table.rows);
+            let Some(leader) = standings.first() else {
+                continue;
+            };
+            let Some(row) = standings.iter().find(|row| row.team_id == team.id) else {
+                continue;
+            };
+            let season = league
+                .settings
+                .season_calendar()
+                .season_of(date)
+                .opening_year;
+            let scheduled = league
+                .schedule
+                .tours
+                .iter()
+                .flat_map(|tour| &tour.items)
+                .filter(|fixture| {
+                    fixture.home_team_id == team.id || fixture.away_team_id == team.id
+                })
+                .count()
+                .min(usize::from(u16::MAX)) as u16;
+            let total = if scheduled == 0 && league.final_table.is_none() {
+                u16::try_from(standings.len().saturating_sub(1) * 2).unwrap_or(u16::MAX)
+            } else { scheduled.max(u16::from(row.played)) };
+            let won = league
+                .final_table
+                .is_some()
+                .then_some(leader.team_id == team.id);
+            let gap = leader
+                .effective_points()
+                .saturating_sub(row.effective_points());
+            for p in &mut team.players.players {
+                p.review_title_pledge(league.id, season as u16, row.played, total, gap, won, date);
+            }
+        }
+    }
+
     pub(crate) fn on_end_of_period(&mut self, date: NaiveDate, club_results: &[ClubResult]) {
+        if date.weekday() == chrono::Weekday::Mon || self.season_dates().is_season_end(date) {
+            self.review_competition_pledges(date);
+        }
         // Get season dates from league settings
         let season = self.season_dates();
 
@@ -101,6 +164,8 @@ pub(crate) struct PromotionRelegationSwap {
     vacated_tier: u8,
     crosses_tier: bool,
     senior_league_ids: FxHashSet<u32>,
+    promotion: Option<PromotionReview>,
+    lower_senior_leagues: FxHashSet<u32>,
 }
 
 impl PromotionRelegationSwap {
@@ -189,8 +254,18 @@ impl PromotionRelegationSwap {
             .filter(|league| !league.friendly)
             .map(|league| league.id)
             .collect();
+        let promotion = PromotionReview::entering(country, tier1_id, date);
+        let lower_senior_leagues = country
+            .leagues
+            .leagues
+            .iter()
+            .filter(|league| !league.friendly && league.settings.tier > vacated_tier)
+            .map(|league| league.id)
+            .collect();
 
         Self {
+            promotion,
+            lower_senior_leagues,
             date,
             tier1_id,
             relegated_to,
@@ -210,11 +285,22 @@ impl PromotionRelegationSwap {
         let mut bonus_total: i64 = 0;
         for team in &mut club.teams.teams {
             if let Some(&lower_id) = self.relegated_to.get(&team.id) {
+                if team.team_type == TeamType::Main {
+                    club.transfer_plan.promotion = None;
+                }
                 self.relegate_team(team, lower_id);
                 if team.team_type == TeamType::Main {
                     new_main_league_id = Some(lower_id);
                 }
             } else if self.promoted_team_ids.contains(&team.id) {
+                if team.team_type == TeamType::Main
+                    && team
+                        .league_id
+                        .is_some_and(|id| self.lower_senior_leagues.contains(&id))
+                {
+                    club.transfer_plan.promotion = self.promotion;
+                    club.transfer_plan.last_evaluation_date = None;
+                }
                 self.promote_team(team, &mut bonus_total);
                 if team.team_type == TeamType::Main {
                     new_main_league_id = Some(self.tier1_id);

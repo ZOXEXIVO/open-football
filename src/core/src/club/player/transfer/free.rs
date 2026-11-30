@@ -11,6 +11,8 @@
 
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::player::Player;
+use crate::club::staff::coach::projection::BorrowerPlayingTime;
+use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::{Person, PlayerSquadStatus, PlayerStatusType};
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
@@ -440,6 +442,10 @@ pub struct FreeAgentStatusExplanation {
 /// that prices and later executes it.
 #[derive(Debug, Clone)]
 pub struct PreContractAgreement {
+    pub pitch: Option<RecruitmentPitch>,
+    pub pitch_eligible: Option<bool>,
+    /// The projected share reserved at the destination when the agreement was signed.
+    pub playing_time: Option<BorrowerPlayingTime>,
     pub to_club_id: u32,
     pub to_country_id: u32,
     pub annual_wage: u32,
@@ -473,8 +479,17 @@ impl Player {
         self.free_agent_state.as_ref()
     }
 
-    /// Read-only access to a staged pre-contract, if the player has agreed
-    /// a free transfer effective at his current contract's expiry.
+    /// A dated commitment to leave this roster. An unsigned renewal decision stays open.
+    pub fn committed_departure(&self) -> Option<NaiveDate> {
+        if let Some(loan) = &self.contract_loan {
+            return (!loan.loan_future_fee_obligation).then_some(loan.expiration);
+        }
+        self.pending_pre_contract()
+            .and(self.contract.as_ref())
+            .map(|contract| contract.expiration)
+    }
+
+    /// The free transfer the player agreed to make when his current contract expires.
     pub fn pending_pre_contract(&self) -> Option<&PreContractAgreement> {
         self.pending_pre_contract.as_ref()
     }

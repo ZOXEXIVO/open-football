@@ -405,15 +405,8 @@ impl UpgradeMath {
     /// Years the buyer expects to get out of him: the contract it would
     /// write, bounded by how long he stays worth picking.
     fn years_of_use(age: u8) -> f64 {
-        let contract = if age <= 24 {
-            Self::MAX_CONTRACT_YEARS
-        } else if age <= 28 {
-            4.0
-        } else if age <= 31 {
-            3.0
-        } else {
-            Self::MIN_CONTRACT_YEARS
-        };
+        let contract = (Self::MAX_CONTRACT_YEARS - (f64::from(age) - 24.0).max(0.0) / 3.0)
+            .clamp(Self::MIN_CONTRACT_YEARS, Self::MAX_CONTRACT_YEARS);
         // Years before he is no longer a first-team footballer at all.
         let playing_years = (36.0 - age as f64).max(1.0);
         contract.min(playing_years)

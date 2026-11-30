@@ -43,7 +43,7 @@ impl ThreadRng {
         }
     }
 
-    fn ensure_fresh(&mut self, thread_id: u64) {
+    fn ensure_fresh(&mut self) {
         let generation = SEED_GENERATION.load(Ordering::Relaxed);
         if generation == self.known_generation {
             return;
@@ -56,7 +56,7 @@ impl ThreadRng {
         } else {
             SIM_SEED.load(Ordering::Relaxed)
         };
-        let mixed = base.wrapping_mul(GOLDEN_RATIO_ODD).wrapping_add(thread_id);
+        let mixed = TL_ID.with(|id| base.wrapping_mul(GOLDEN_RATIO_ODD).wrapping_add(*id));
         self.rng = SmallRng::seed_from_u64(mixed);
         self.known_generation = generation;
     }
@@ -99,6 +99,16 @@ impl RandomEngine {
         z ^ (z >> 31)
     }
 
+    /// Carry a country's stream across a scheduler barrier. Both sides run in
+    /// a country stream scope, so a later job restores its worker's parent.
+    pub(crate) fn pause_country_stream() -> SmallRng {
+        TL_RNG.with_borrow(|stream| stream.rng.clone())
+    }
+
+    pub(crate) fn resume_country_stream(rng: SmallRng) {
+        TL_RNG.with_borrow_mut(|stream| stream.rng = rng);
+    }
+
     pub fn gen_f32() -> f32 {
         Self::with_rng(|rng| rng.random::<f32>())
     }
@@ -107,11 +117,28 @@ impl RandomEngine {
         Self::with_rng(|rng| rng.random::<f64>())
     }
 
+    /// Give a country tick its own stream on a single-threaded Rayon pool.
+    /// Restoring the parent on unwind also keeps subsequent jobs independent.
+    pub(crate) fn with_country_stream<R>(key: u64, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<ThreadRng>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TL_RNG.set(self.0.take().expect("a country stream restores once"));
+            }
+        }
+        let seed = Self::pinned_stream(key).expect("country simulation requires a pinned seed");
+        let previous = TL_RNG.replace(ThreadRng {
+            rng: SmallRng::seed_from_u64(seed),
+            known_generation: SEED_GENERATION.load(Ordering::Relaxed),
+        });
+        let _restore = Restore(Some(previous));
+        f()
+    }
+
     fn with_rng<R>(f: impl FnOnce(&mut SmallRng) -> R) -> R {
-        let id = TL_ID.with(|id| *id);
         TL_RNG.with(|cell| {
             let mut guard = cell.borrow_mut();
-            guard.ensure_fresh(id);
+            guard.ensure_fresh();
             f(&mut guard.rng)
         })
     }

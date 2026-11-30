@@ -37,6 +37,8 @@ pub struct PlayerStatisticsHistory {
     /// `Player::statistics` as before, so this never double-counts. Empty
     /// for the overwhelming common case (one team).
     pub current_secondary: Vec<SecondaryTeamStatistics>,
+    /// One observation per completed loan, independent of season and competition rows.
+    pub completed_loans: Vec<crate::club::player::happiness::CompletedLoanSpell>,
     next_seq: u32,
 }
 
@@ -194,6 +196,7 @@ impl PlayerStatisticsHistory {
             continental: AppendLog::new(),
             season_ledger: AppendLog::new(),
             current_secondary: Vec::new(),
+            completed_loans: Vec::new(),
             next_seq: 0,
         }
     }
@@ -235,6 +238,7 @@ impl PlayerStatisticsHistory {
             continental: AppendLog::new(),
             season_ledger,
             current_secondary: Vec::new(),
+            completed_loans: Vec::new(),
             next_seq,
         }
     }
@@ -2275,7 +2279,26 @@ impl PlayerStatisticsHistory {
     /// boolean about a whole career and was standing in for this, so a
     /// backfilled pathway read every player as having had nought spells
     /// or two.
-    pub fn loan_spells_at_current_club(&self) -> u8 {
+    pub fn recent_loan_verdict(
+        &self,
+        parent_id: u32,
+    ) -> Option<crate::club::player::happiness::LoanSpellVerdict> {
+        self.completed_loans
+            .iter()
+            .rev()
+            .find(|spell| spell.parent_club_id == parent_id)
+            .map(|spell| spell.spell.verdict)
+    }
+
+    pub fn loan_spells_at_current_club(&self, owner: u32) -> u8 {
+        if !self.completed_loans.is_empty() {
+            return self
+                .completed_loans
+                .iter()
+                .filter(|loan| loan.parent_club_id == owner)
+                .count()
+                .min(usize::from(u8::MAX)) as u8;
+        }
         let Some(active) = self.active_team_slug() else {
             return 0;
         };

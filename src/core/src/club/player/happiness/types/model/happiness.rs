@@ -57,6 +57,8 @@ pub struct PlayerHappiness {
     pub starts_since_join: u16,
     /// Actual official minutes, across league and cup, reset on club change.
     pub official_minutes_since_join: u32,
+    /// Competitive performances at the borrower, retained across season rollovers.
+    pub loan_performance: Option<Box<crate::club::player::happiness::LoanPerformance>>,
     /// …the ones the player came on as a substitute.
     pub sub_apps_since_join: u16,
     /// …the ones the player was named to the bench but never used.
@@ -207,6 +209,7 @@ impl PlayerHappiness {
             eligible_official_matches_since_join: 0,
             starts_since_join: 0,
             official_minutes_since_join: 0,
+            loan_performance: None,
             sub_apps_since_join: 0,
             unused_bench_since_join: 0,
             left_out_since_join: 0,
@@ -690,6 +693,7 @@ impl PlayerHappiness {
         self.eligible_official_matches_since_join = 0;
         self.starts_since_join = 0;
         self.official_minutes_since_join = 0;
+        self.loan_performance = None;
         self.sub_apps_since_join = 0;
         self.unused_bench_since_join = 0;
         self.left_out_since_join = 0;

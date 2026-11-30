@@ -354,13 +354,20 @@ impl SquadPlan {
     pub(in crate::transfers) fn build(inputs: &PlanInputs<'_>) -> Self {
         let ambition = Ambition::of(inputs.club, inputs.rep_score);
         let shift = ambition.objective_shift();
+        let standard = inputs
+            .club
+            .transfer_plan
+            .promotion
+            .map_or(inputs.rep_score, |promotion| {
+                promotion.standard.max(inputs.rep_score)
+            });
 
         let slot_targets = inputs
             .formation_positions
             .iter()
             .map(|pos| {
                 let group = pos.position_group();
-                let baseline = TierBands::tier_starter_ca_score(inputs.rep_score, group);
+                let baseline = TierBands::tier_starter_ca_score(standard, group);
                 let target = (baseline as i16 + shift).clamp(20, 200) as u8;
                 SlotLevel {
                     position: *pos,
@@ -1119,6 +1126,7 @@ struct SlotDemand {
 #[cfg(test)]
 mod planning_tests {
     use super::*;
+    use crate::transfers::squad::promotion::PromotionReview;
     use crate::club::academy::ClubAcademy;
     use crate::club::board::SeasonTargets;
     use crate::club::team::builder::TeamBuilder;
@@ -1518,6 +1526,51 @@ mod planning_tests {
             let coverage = Self::coverage(100, None);
             let squad: Vec<SquadPlayerInfo> = Vec::new();
             SquadPlan::build(&Self::inputs(club, &coverage, &squad, 0.0)).target_for(position)
+        }
+    }
+
+    #[test]
+    fn three_new_divisional_gaps_shrink_as_the_shirts_are_filled_across_seasons() {
+        let mut club = Fx::club(3_000, 0, 3_000_000);
+        let mut coverage = BriefFx::coverage(200, None);
+        for group in [
+            PlayerFieldPositionGroup::Defender,
+            PlayerFieldPositionGroup::Midfielder,
+            PlayerFieldPositionGroup::Forward,
+        ] {
+            coverage
+                .iter_mut()
+                .find(|(pos, _, _)| pos.position_group() == group)
+                .unwrap()
+                .2 = 112;
+        }
+        let gaps =
+            |club: &Club, coverage: &[(PlayerPositionType, Option<MandateIncumbent>, u8)], year| {
+                let mut inputs = BriefFx::inputs(club, coverage, &[], 0.0);
+                inputs.rep_score = 0.40;
+                inputs.date = NaiveDate::from_ymd_opt(year, 8, 1).unwrap();
+                SquadPlanner::plan(&inputs)
+                    .slots
+                    .iter()
+                    .filter(|s| s.gap > 0)
+                    .count()
+            };
+        assert_eq!(gaps(&club, &coverage, 2026), 0);
+        club.transfer_plan.promotion = Some(PromotionReview {
+            on: Fx::date(),
+            league_id: 1,
+            season_start_year: 2026,
+            standard: 0.85,
+        });
+        assert_eq!(gaps(&club, &coverage, 2026), 3);
+        for count in (0..3).rev() {
+            coverage
+                .iter_mut()
+                .find(|(_, _, quality)| *quality == 112)
+                .unwrap()
+                .2 = 200;
+            club.transfer_plan.reset_for_window();
+            assert_eq!(gaps(&club, &coverage, 2027), count);
         }
     }
 

@@ -34,6 +34,7 @@ use crate::transfers::scouting::recruitment::{
 };
 use crate::transfers::squad::ledger::SellListEntry;
 use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
+use crate::transfers::squad::promotion::PromotionReview;
 use crate::transfers::view::world::WorldPool;
 use crate::transfers::{MarketMap, ScoutingRegion};
 use crate::{
@@ -51,6 +52,7 @@ use chrono::Duration;
 use std::cmp::Ordering;
 
 pub(in crate::transfers) mod processor {
+    use crate::club::player::happiness::CompletedLoanSpell;
     use crate::PathwayStage;
     use crate::PlayerPreferredFoot;
     use crate::club::player::language::LanguageProfile;
@@ -61,7 +63,7 @@ pub(in crate::transfers) mod processor {
     use crate::transfers::loan::guard::ParentLoanView;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::{
-        PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus, PositionCoverage,
+        PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus, PositionCoverage, RoleLevels,
     };
     use rustc_hash::FxHashMap;
 
@@ -76,6 +78,7 @@ pub(in crate::transfers) mod processor {
         pub player_id: u32,
         pub primary_position: PlayerPositionType,
         pub current_ability: u8,
+        pub observed_ability: u8,
         pub estimated_potential: u8,
         pub potential_confidence: f32,
         pub age: u8,
@@ -175,6 +178,7 @@ pub(in crate::transfers) mod processor {
     #[allow(dead_code)]
     #[derive(Clone)]
     pub struct PlayerSummary {
+        pub completed_loans: Vec<CompletedLoanSpell>,
         pub player_id: u32,
         pub club_id: u32,
         pub country_id: u32,
@@ -191,11 +195,15 @@ pub(in crate::transfers) mod processor {
         /// competent roles, so asking the label alone who could lead a line
         /// hid every wide forward who plays centre-forward from the market.
         pub coverage: PositionCoverage,
+        pub role_levels: RoleLevels,
         pub age: u8,
         pub estimated_value: f64,
         pub is_listed: bool,
         pub is_loan_listed: bool,
         pub skill_ability: u8,
+        /// Level suggested by visible skills and the player's recorded development.
+        pub observed_ceiling: u8,
+        pub planned_share: Option<f32>,
         pub average_rating: f32,
         pub goals: u16,
         pub assists: u16,
@@ -636,8 +644,13 @@ pub enum TransferRequestSource {
     EmergencyFreeAgentDepth,
 }
 
+use crate::transfers::deal::pitch::ManagerContact;
+
 #[derive(Debug, Clone)]
 pub struct TransferRequest {
+    pub(crate) contact_decisions: Vec<ManagerContact>,
+    /// Shortfall to the new division's starting standard on a promoted team's brief.
+    pub division_shortfall: u8,
     pub id: u32,
     pub position: PlayerPositionType,
     pub priority: TransferNeedPriority,
@@ -702,6 +715,37 @@ pub struct TransferRequest {
     pub urgency: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RecruitmentHorizon {
+    #[default]
+    Immediate,
+    Development,
+}
+
+impl RecruitmentHorizon {
+    pub fn for_reason(reason: &TransferNeedReason) -> Self {
+        match reason {
+            TransferNeedReason::DevelopmentSigning | TransferNeedReason::SuccessionPlanning => Self::Development,
+            _ => Self::Immediate,
+        }
+    }
+
+    pub fn age_preference(self, age: u8, min: u8, max: u8) -> f32 {
+        let distance = min.saturating_sub(age).max(age.saturating_sub(max));
+        let cost = match self { Self::Development => 0.07, Self::Immediate => 0.035 };
+        1.0 / (1.0 + cost * f32::from(distance))
+    }
+
+    /// Part of the observed headroom the staff expect to use during this brief.
+    pub fn expected_level(self, ability: u8, ceiling: u8, confidence: f32) -> f32 {
+        let growth = match self {
+            Self::Immediate => 0.0,
+            Self::Development => 0.6 * confidence.clamp(0.0, 1.0) * f32::from(ceiling.saturating_sub(ability)),
+        };
+        f32::from(ability) + growth
+    }
+}
+
 impl TransferRequest {
     pub fn new(
         id: u32,
@@ -753,6 +797,8 @@ impl TransferRequest {
         };
 
         TransferRequest {
+            contact_decisions: Vec::new(),
+            division_shortfall: 0,
             id,
             position,
             priority,
@@ -861,16 +907,20 @@ impl TransferRequest {
         }
     }
 
-    /// Whether an age falls inside the band the club briefed for.
-    pub fn fits_age(&self, age: u8) -> bool {
-        (self.preferred_age_min..=self.preferred_age_max).contains(&age)
+    /// Staff favour the brief's age range, with a stronger preference for a long-term project.
+    pub fn age_preference(&self, age: u8) -> f32 {
+        self.horizon().age_preference(age, self.preferred_age_min, self.preferred_age_max)
+    }
+
+    pub fn horizon(&self) -> RecruitmentHorizon {
+        RecruitmentHorizon::for_reason(&self.reason)
     }
 
     /// Whether a free agent meets this request's own terms. His career
     /// pressure widens what he will accept; it never lowers what the club
     /// asked for.
-    pub fn admits(&self, age: u8, ability: u8, zero_fee_slack: u8) -> bool {
-        ability >= self.free_agent_floor(zero_fee_slack) && self.fits_age(age)
+    pub fn admits(&self, ability: u8, zero_fee_slack: u8) -> bool {
+        ability >= self.free_agent_floor(zero_fee_slack)
     }
 
     /// True for emergency-planner depth requests that are serviced from
@@ -965,6 +1015,7 @@ impl PlayerObservation {
 
 #[derive(Debug, Clone)]
 pub struct ScoutingAssignment {
+    pub horizon: RecruitmentHorizon,
     pub id: u32,
     pub transfer_request_id: u32,
     pub scout_staff_id: Option<u32>,
@@ -1022,6 +1073,10 @@ impl RoleProfile {
 }
 
 impl ScoutingAssignment {
+    pub fn age_preference(&self, age: u8) -> f32 {
+        self.horizon.age_preference(age, self.preferred_age_min, self.preferred_age_max)
+    }
+
     pub fn new(
         id: u32,
         transfer_request_id: u32,
@@ -1034,6 +1089,7 @@ impl ScoutingAssignment {
     ) -> Self {
         let role_profile = RoleProfile::for_position(target_position, min_ability);
         ScoutingAssignment {
+            horizon: RecruitmentHorizon::Immediate,
             id,
             transfer_request_id,
             scout_staff_id,
@@ -1506,6 +1562,7 @@ pub struct ScoutMatchAssignment {
 
 #[derive(Debug, Clone)]
 pub struct ClubTransferPlan {
+    pub promotion: Option<PromotionReview>,
     pub total_budget: f64,
     pub spent: f64,
     pub reserved: f64,
@@ -1565,10 +1622,7 @@ pub struct ClubTransferPlan {
     /// `Club::simulate` when the head-coach id changes.
     pub manager_review_until: Option<NaiveDate>,
 
-    /// COMPLETED permanent prospect purchases (DevelopmentSigning buys)
-    /// this window. Together with [`Self::prospect_pursuits_active`] this
-    /// is the hoarding control — capped per window by club tier so elite
-    /// clubs can't stockpile teenagers.
+    /// Permanent development signings completed during this window.
     pub prospect_buys_this_window: u8,
 
     /// Compatriot loan sweeps this club has run this window.
@@ -1579,10 +1633,7 @@ pub struct ClubTransferPlan {
     /// ordinary foreign scan for as long as somebody stays posted.
     pub compatriot_sweeps_this_window: u8,
 
-    /// Prospect-purchase negotiations currently in flight. Incremented
-    /// when the negotiation opens, released on resolution — so a failed
-    /// bid frees the slot instead of permanently consuming the window
-    /// cap. Cap checks gate on `buys + active`.
+    /// Development purchases still in negotiation. Released on resolution.
     pub prospect_pursuits_active: u8,
 
     pub staff_recommendations: Vec<StaffRecommendation>,
@@ -2242,6 +2293,7 @@ impl ClubTransferPlan {
             next_request_id: 1,
             next_assignment_id: 1,
             last_evaluation_date: None,
+            promotion: None,
             initialized: false,
             rejected_players: Vec::new(),
             loan_approach_standoffs: Vec::new(),
@@ -2833,7 +2885,8 @@ impl ClubTransferPlan {
             existing.last_known_country_id = memory.last_known_country_id;
             existing.position = memory.position;
             existing.position_group = memory.position_group;
-            existing.last_seen = memory.last_seen;
+            if memory.last_seen >= existing.last_seen { existing.age = memory.age; }
+            existing.last_seen = existing.last_seen.max(memory.last_seen);
             existing.official_appearances_seen = existing
                 .official_appearances_seen
                 .saturating_add(memory.official_appearances_seen);
@@ -3497,28 +3550,26 @@ mod free_agent_terms_tests {
         let upgrade = request(TransferNeedReason::QualityUpgrade, 120, 4);
         assert_eq!(upgrade.free_agent_floor(5), 120);
         assert!(
-            !upgrade.admits(26, 117, 5),
+            !upgrade.admits(117, 5),
             "below the incumbent is not an upgrade"
         );
-        assert!(upgrade.admits(26, 120, 5));
+        assert!(upgrade.admits(120, 5));
     }
 
     #[test]
     fn a_cover_floor_takes_the_zero_fee_discount() {
         let cover = request(TransferNeedReason::DepthCover, 120, 0);
         assert_eq!(cover.free_agent_floor(5), 115);
-        assert!(cover.admits(26, 116, 5));
+        assert!(cover.admits(116, 5));
     }
 
     #[test]
-    fn the_age_band_binds() {
+    fn a_birthday_changes_the_preference_gradually() {
         let heir = request(TransferNeedReason::SuccessionPlanning, 100, 0);
         let (lo, hi) = (heir.preferred_age_min, heir.preferred_age_max);
-        assert!(heir.admits(lo, 130, 5));
-        assert!(
-            !heir.admits(hi + 1, 130, 5),
-            "older than the band is not a successor"
-        );
-        assert!(!heir.admits(lo.saturating_sub(1), 130, 5));
+        assert_eq!(heir.age_preference(lo), heir.age_preference(hi));
+        assert!((0.9..1.0).contains(&heir.age_preference(hi + 1)));
+        assert_eq!(heir.age_preference(lo - 1), heir.age_preference(hi + 1));
+        assert!(heir.admits(130, 5));
     }
 }

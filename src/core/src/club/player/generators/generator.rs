@@ -6,7 +6,7 @@ use crate::club::player::load::PlayerLoad;
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
 use crate::club::player::mind::PlayerMind;
 use crate::club::player::rapport::PlayerRapport;
-use crate::shared::FullName;
+use crate::shared::{FullName, PersonIdOrder};
 use crate::transfers::HomePull;
 use crate::utils::IntegerUtils;
 use crate::utils::random::engine::RandomEngine;
@@ -58,6 +58,7 @@ impl PlayerIdSequence {
 /// Called by every generator path that mints a new `Player`.
 impl PlayerIdSequence {
     pub fn next() -> u32 {
+        PersonIdOrder::before_allocation();
         PLAYER_ID_SEQUENCE.fetch_add(1, Ordering::SeqCst)
     }
 }

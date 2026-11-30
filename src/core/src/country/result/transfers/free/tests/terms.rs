@@ -2,6 +2,7 @@
 //! and is offered the role he would actually hold.
 
 use super::super::*;
+use super::FreeArrivalFixture;
 use crate::club::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
 use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
@@ -119,6 +120,7 @@ impl TermsFixtures {
     /// pressure-widened band would have admitted him almost anywhere.
     fn candidate(player_id: u32, ability: u8, age: u8) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            arrival: FreeArrivalFixture::observed(player_id, Self::GK, ability, age, 0),
             player_id,
             player_name: format!("Free{player_id}").into(),
             club_id: 0,
@@ -140,6 +142,7 @@ impl TermsFixtures {
             last_league_reputation: 4500,
             world_reputation: 1500,
             current_reputation: 1500,
+            ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
             is_global_pool: true,
@@ -216,15 +219,17 @@ fn a_desperate_keeper_below_the_incumbent_cannot_fill_an_upgrade_request() {
 }
 
 #[test]
-fn a_request_age_band_binds() {
+fn a_birthday_does_not_disqualify_a_free_agent_for_succession() {
     let club = TermsFixtures::club(1, &[120, 100]);
     let heir = TermsFixtures::request(TransferNeedReason::SuccessionPlanning, 95, 0);
-    let too_old = TermsFixtures::candidate(9, 115, heir.preferred_age_max + 3);
-
+    let inside = TermsFixtures::candidate(9, 115, heir.preferred_age_max);
+    let outside = TermsFixtures::candidate(9, 115, heir.preferred_age_max + 1);
+    assert!(TermsFixtures::evaluate(&club, &heir, &inside).is_ok());
     assert_eq!(
-        TermsFixtures::evaluate(&club, &heir, &too_old),
-        Err(FreeAgentBlockReason::OutsideAgeBand)
+        TermsFixtures::evaluate(&club, &heir, &inside),
+        TermsFixtures::evaluate(&club, &heir, &outside),
     );
+    assert!(heir.age_preference(outside.age) < heir.age_preference(inside.age));
 }
 
 #[test]

@@ -11,10 +11,10 @@
 //! has already closed. There are no club archetypes here and no per-reason
 //! branches: the purpose enters only through the minutes it promised.
 
-use crate::club::CareerRunway;
+use crate::club::player::happiness::LoanSpellVerdict;
 use crate::club::board::ClubBoard;
 use crate::club::board::chairman::ChairmanAmbition;
-use crate::club::board::mandate::{MandateAuthor, MandateOutcome, SigningMandate};
+use crate::club::board::mandate::{MandateAuthor, MandateOutcome, MandatePurpose, SigningMandate};
 use crate::club::board::vision::FinancialStance;
 use crate::transfers::pipeline::TransferNeedPriority;
 use crate::transfers::squad::ledger::{AssetRow, LedgerPressure};
@@ -204,13 +204,24 @@ impl ClubBoard {
         allocation: f64,
         days_left_frac: f32,
     ) -> FeeEnvelope {
+        let development = matches!(
+            mandate.purpose,
+            MandatePurpose::Heir { .. } | MandatePurpose::Prospect | MandatePurpose::Asset
+        );
+        let ceiling = if development {
+            belief.believed_level
+                + (belief.believed_ceiling - belief.believed_level).max(0.0)
+                    * belief.confidence.clamp(0.0, 1.0)
+        } else {
+            belief.believed_level
+        };
         let deal = UpgradeMath::evaluate(&DealInputs {
             group: belief.group,
             tier: belief.tier,
             believed_level: self.believed_level_eff(belief),
             incumbent_level: belief.incumbent_level,
             replacement_level: belief.replacement_level,
-            believed_ceiling: belief.believed_ceiling,
+            believed_ceiling: ceiling,
             league_gap: belief.league_gap,
             minutes: mandate.minutes,
             age: belief.age,
@@ -301,7 +312,7 @@ impl ClubBoard {
             verdict: self.exit_route(
                 book,
                 market_ask,
-                Self::has_loan_runway(row.contract_months_remaining, row.age, row.loans_used),
+                Self::has_loan_runway(row.contract_months_remaining, row.last_loan),
                 pressure,
             ),
         }
@@ -336,17 +347,16 @@ impl ClubBoard {
         (self.pressure.regulatory_pressure as f64 / 70.0).clamp(0.0, 1.0)
     }
 
-    /// Is there a season elsewhere left in him? A man with contract, career
-    /// and spells still in hand is lent out rather than written off.
+    /// Can the club keep his registration long enough to benefit from another placement?
     pub fn has_loan_runway(
-        contract_months_remaining: Option<i32>,
-        age: u8,
-        loans_used: u8,
+        months: Option<i32>,
+        previous: Option<LoanSpellVerdict>,
     ) -> bool {
-        const MIN_CONTRACT_MONTHS: i32 = 12;
-        contract_months_remaining.is_some_and(|m| m >= MIN_CONTRACT_MONTHS)
-            && CareerRunway::at(age) >= 0.25
-            && loans_used < AssetRow::MAX_LOANS
+        months.is_some_and(|m| m >= 12)
+            && !matches!(
+                previous,
+                Some(LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled)
+            )
     }
 }
 
@@ -431,7 +441,7 @@ mod doctrine_tests {
                 verdict_multiple: None,
                 unsellable: false,
                 advised_to_move_on: false,
-                loans_used: 0,
+                last_loan: None,
                 book_value: 31_000_000.0,
             }
         }

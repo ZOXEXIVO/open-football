@@ -4,12 +4,16 @@
 //!
 //! Usage:
 //!   cargo build --release
-//!   ./target/release/dev_careers [days] [--every N] [--bios N] [--seed S]
+//!   ./target/release/dev_careers [days] [--every N] [--bios N] [--seed S] [--parallel] [--threads N]
 //!
 //!   days        simulated days after cohorts are chosen (default 730)
 //!   --every N   report every N days as well as at the end
 //!   --bios N    biographies printed per cohort (default 6)
 //!   --seed S    pin the simulation seed before the world is generated
+//!   --parallel  simulate countries concurrently using a separate stream per country (default seed 7)
+//!   --threads N country worker count with --parallel (defaults to available CPUs), otherwise size both world and match pools
+//!   --transfers-through N collect the full transfer census through opening day N;
+//!                        --every also reports transfers on opening-day multiples
 //!
 //! Set `OF_CAREER_ANCHORS_OFF=1` to read the same rows from a world whose
 //! decisions ignore the career anchors.
@@ -21,21 +25,32 @@ mod judgement;
 mod listing_watch;
 mod memory;
 mod reading;
+#[path = "../../census/opening.rs"]
+mod opening;
+#[path = "../../census/pathways.rs"]
+mod pathways;
+#[path = "../../census/run.rs"]
+mod run;
 
 use biography::Biographies;
 use census::Census;
 use chrono::Duration;
 use cohort::Cohort;
-use core::utils::random::engine::RandomEngine;
 use core::{FootballSimulator, SimulationResult, SimulatorData};
 use database::{DatabaseGenerator, DatabaseLoader};
+use dev_transfers::TransferCensus;
 use judgement::ClubJudgement;
 use listing_watch::ListingWatch;
 use memory::ResidentMemory;
 use mimalloc::MiMalloc;
-use reading::{ClubRanks, MarketWatch, MoveKind, RetirementWatch, Snap, WorldWalk};
+use opening::OpeningLoans;
+use pathways::{PathwayCensus, RetirementWatch};
+use reading::{ClubRanks, MarketWatch, MoveKind, Snap, WorldWalk};
+use run::CensusRun;
 use std::collections::HashSet;
+use std::env::args;
 use std::future::Future;
+use std::mem::take;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
@@ -74,24 +89,27 @@ struct Options {
     days: u32,
     every: u32,
     bios: usize,
-    seed: Option<u64>,
+    transfers_through: Option<u32>,
 }
 
 impl Options {
-    fn parse(args: Vec<String>) -> Self {
+    fn parse(args: &[String]) -> Self {
         let mut options = Options {
             days: 730,
             every: 0,
             bios: 6,
-            seed: None,
+            transfers_through: None,
         };
-        let mut args = args.into_iter();
+        let mut args = args.iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().and_then(|v| v.parse::<u64>().ok());
             match arg.as_str() {
                 "--every" => options.every = value().unwrap_or(0) as u32,
                 "--bios" => options.bios = value().unwrap_or(6) as usize,
-                "--seed" => options.seed = value(),
+                "--transfers-through" => {
+                    let day = value().and_then(|n| u32::try_from(n).ok()).expect("--transfers-through requires a day count");
+                    options.transfers_through = Some(day);
+                }
                 other => {
                     if let Ok(days) = other.parse() {
                         options.days = days;
@@ -99,7 +117,35 @@ impl Options {
                 }
             }
         }
+        assert!(options.transfers_through.is_none_or(|day| day > 0 && day <= SELECT_AFTER_DAYS + options.days),
+            "--transfers-through must fall inside the simulated days");
         options
+    }
+}
+
+struct TransferPeriod {
+    through: u32,
+    every: u32,
+    reader: Option<TransferCensus>,
+}
+
+impl TransferPeriod {
+    fn observe(&mut self, data: &mut SimulatorData, pathways: &PathwayCensus, day: u32) {
+        let Some(reader) = &mut self.reader else { return };
+        reader.observe(data, day);
+        if day == self.through {
+            println!("paired transfer report day={day} begin");
+            pathways.report();
+            reader.report(data, day);
+            println!("paired transfer report day={day} end");
+            self.reader = None;
+            data.match_store = take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
+        } else if self.every > 0 && day.is_multiple_of(self.every) {
+            println!("paired transfer report day={day} begin");
+            reader.report(data, day);
+            pathways.report();
+            println!("paired transfer report day={day} end");
+        }
     }
 }
 
@@ -189,19 +235,41 @@ impl CareerCensus {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
-    let options = Options::parse(std::env::args().skip(1).collect());
-    if let Some(seed) = options.seed {
-        RandomEngine::set_seed(seed);
+    let run = CensusRun::parse(args().skip(1)).unwrap_or_else(|e| panic!("{e}"));
+    if run.arguments.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
+        println!("dev_careers [days] [--every N] [--bios N] [--transfers-through N] [--seed S] [--parallel] [--threads N]");
+        println!("  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)");
+        println!("  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers");
+        println!("  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)");
+        return;
     }
+    run.apply();
+    let options = Options::parse(&run.arguments);
 
     eprintln!("generating world...");
     let database = DatabaseLoader::load();
     let mut data = DatabaseGenerator::generate(&database);
-    data.match_store = std::mem::take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
+    run.report(data.date.date());
+    OpeningLoans::report(&data);
+    let mut transfers = TransferPeriod {
+        through: options.transfers_through.unwrap_or(0),
+        every: options.every,
+        reader: options.transfers_through.map(|_| TransferCensus::at_opening(&data, &database)),
+    };
+    if let Some(reader) = &transfers.reader {
+        reader.opening_report(&data);
+    } else {
+        data.match_store = take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
+    }
+    drop(database);
 
     let started = Instant::now();
-    for _ in 0..SELECT_AFTER_DAYS {
-        Sim::tick(&mut data);
+    let mut pathways = PathwayCensus::at_opening(&data);
+    for day in 1..=SELECT_AFTER_DAYS {
+        let date = data.date.date();
+        let result = Sim::tick(&mut data);
+        pathways.observe(&data, date, &result);
+        transfers.observe(&mut data, &pathways, day);
     }
 
     let mut lab = CareerCensus {
@@ -220,7 +288,10 @@ fn main() {
     lab.observe(&data, 0);
 
     for day in 1..=options.days {
+        let date = data.date.date();
         let result = Sim::tick(&mut data);
+        pathways.observe(&data, date, &result);
+        transfers.observe(&mut data, &pathways, SELECT_AFTER_DAYS + day);
         lab.census.on_results(&result);
         lab.observe(&data, day);
         if day % 30 == 0 {
@@ -232,7 +303,9 @@ fn main() {
         }
         if options.every > 0 && day % options.every == 0 && day != options.days {
             lab.report(&data, day, options.bios, &started);
+            pathways.report();
         }
     }
     lab.report(&data, options.days, options.bios, &started);
+    pathways.report();
 }

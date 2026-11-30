@@ -1,3 +1,7 @@
+use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
+use crate::{Player, PlayerStatistics};
+use chrono::NaiveDate;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoanEventKind {
     LoanListingAccepted,
@@ -103,69 +107,28 @@ impl LoanSpellVerdict {
         )
     }
 
-    /// A spell of at least this many days is long enough to be judged on
-    /// its football rather than dismissed as too short to read. Below it,
-    /// only a genuinely heavy match load earns a verdict — a month's
-    /// emergency cover with six starts in it did tell the club something.
-    const JUDGEABLE_DAYS: i64 = 90;
-    /// Appearances that make even a short spell readable.
-    const JUDGEABLE_APPS: u16 = 6;
-    /// Starts per month of the spell that count as "in the team". A
-    /// league season is roughly 38 games over ten months, so a side
-    /// plays a shade under four a month: 2.6 of them is a player who
-    /// starts most weeks, and under 1.0 is a player who does not get in.
-    const REGULAR_STARTS_PER_MONTH: f32 = 2.6;
-    const FRINGE_STARTS_PER_MONTH: f32 = 1.0;
-    /// Matches a side plays in a month — 38 league games over ten
-    /// months, plus cups. Turns a spell into the same start share the
-    /// live rolling one is on.
-    pub const MATCHES_PER_MONTH: f32 = 3.8;
-
-    /// Read a finished spell.
-    ///
-    /// `rating` is the realistic per-position average the statistics
-    /// layer already computes, so a 6.9 keeper and a 6.9 striker mean the
-    /// same thing here. `days` is the length of the spell, which is what
-    /// turns an appearance count into a rate.
-    pub fn classify(starts: u16, apps: u16, rating: f32, days: i64) -> Self {
-        // Nothing to read: he was barely there, or he was there and never
-        // played enough for anyone to form a view.
-        if apps < Self::JUDGEABLE_APPS && days < Self::JUDGEABLE_DAYS {
-            return LoanSpellVerdict::Inconclusive;
-        }
-
-        // Starts per month, which is what "did he play" actually means
-        // once the spell length is divided out. A one-month spell is
-        // floored at a month so a fortnight's cover cannot look like a
-        // season's worth of football off two starts.
-        let months = (days as f32 / 30.4).max(1.0);
-        let starts_rate = starts as f32 / months;
-
-        if starts_rate < Self::FRINGE_STARTS_PER_MONTH {
-            // He did not get in the team. A long spell of that is a
-            // wasted year; a short one is simply unreadable.
-            return if days >= Self::JUDGEABLE_DAYS {
-                LoanSpellVerdict::Peripheral
-            } else {
-                LoanSpellVerdict::Inconclusive
-            };
-        }
-
-        // A rating is only worth reading off a real sample. Below that,
-        // the minutes are the whole story.
-        if apps < Self::JUDGEABLE_APPS {
-            return LoanSpellVerdict::Steady;
-        }
-
-        let regular = starts_rate >= Self::REGULAR_STARTS_PER_MONTH;
-        if rating >= 7.05 && regular {
-            LoanSpellVerdict::Standout
-        } else if rating >= 6.75 {
-            LoanSpellVerdict::Successful
-        } else if rating < 6.30 {
-            LoanSpellVerdict::Struggled
+    /// Judge actual official use against the opportunities the player could take.
+    pub fn classify(eligible: u16, starts: u16, minutes: u32, rating: Option<f32>) -> Self {
+        let share = minutes as f32 / (90.0 * f32::from(eligible.max(1)));
+        if eligible < 6 {
+            LoanSpellVerdict::Inconclusive
+        } else if share < 0.20 && f32::from(eligible) * (1.0 - share) >= 7.0 {
+            LoanSpellVerdict::Peripheral
+        } else if minutes < 270 {
+            LoanSpellVerdict::Inconclusive
         } else {
-            LoanSpellVerdict::Steady
+            match rating {
+                Some(r)
+                    if r >= 7.05
+                        && share >= 0.62
+                        && f32::from(starts) >= 0.5 * f32::from(eligible) =>
+                {
+                    LoanSpellVerdict::Standout
+                }
+                Some(r) if r >= 6.75 && share >= 0.40 => LoanSpellVerdict::Successful,
+                Some(r) if r < 6.30 => LoanSpellVerdict::Struggled,
+                _ => LoanSpellVerdict::Steady,
+            }
         }
     }
 }
@@ -263,6 +226,10 @@ pub struct LoanEventContext {
 #[derive(Debug, Clone, Copy)]
 pub struct LoanSpellRecord {
     pub verdict: LoanSpellVerdict,
+    pub eligible_fixtures: u16,
+    pub minutes: u32,
+    /// Mean standard of the matches in which he played, weighted by minutes.
+    pub playing_standard: Option<f32>,
     pub starts: u16,
     pub appearances: u16,
     pub goals: u16,
@@ -287,64 +254,195 @@ pub struct LoanSpellRecord {
 }
 
 impl LoanSpellRecord {
-    pub fn new(
-        starts: u16,
-        appearances: u16,
-        goals: u16,
-        assists: u16,
-        rating: f32,
-        days: i64,
-    ) -> Self {
-        let days = days.clamp(0, u16::MAX as i64) as u16;
-        LoanSpellRecord {
-            verdict: LoanSpellVerdict::classify(starts, appearances, rating, days as i64),
-            starts,
-            appearances,
-            goals,
-            assists,
-            // A rating attached to nobody having played is a 0.0 that
-            // renders as a damning "0.00 average" — there is no rating
-            // to report, so report none.
-            average_rating: (appearances > 0 && rating > 0.0).then_some(rating),
-            days,
-            clean_sheets: 0,
-            conceded: 0,
-            is_goalkeeper: false,
-        }
-    }
-
-    /// Mark the spell as a goalkeeper's, and attach the two columns it
-    /// is actually read on.
-    ///
-    /// A keeper comes home from the best season of his life with no
-    /// goals and no assists, which is what every reader of this record
-    /// used to be told about him. Nothing about the verdict changes —
-    /// it is rated on minutes and marks, both of which mean the same
-    /// thing in either job — only what the club gets to print.
-    pub fn in_goal(mut self, clean_sheets: u16, conceded: u16) -> Self {
-        self.is_goalkeeper = true;
-        self.clean_sheets = clean_sheets;
-        self.conceded = conceded;
-        self
-    }
-
     /// Share of the borrower's matches he started over the spell, 0..1 —
     /// on the same scale as the live rolling share, which the return
     /// itself resets.
     pub fn start_share(&self) -> f32 {
-        let months = self.days as f32 / 30.4;
-        if months <= 0.0 {
-            return 0.0;
-        }
-        (self.starts as f32 / months / LoanSpellVerdict::MATCHES_PER_MONTH).clamp(0.0, 1.0)
+        f32::from(self.starts) / f32::from(self.eligible_fixtures.max(1))
     }
 
     /// Matches of that season he was there for — the sample behind
     /// [`Self::start_share`]. A fortnight's cover says nothing; a
     /// half-season of not being picked says a great deal.
     pub fn matches_available(&self) -> u8 {
-        let months = self.days as f32 / 30.4;
-        (months * LoanSpellVerdict::MATCHES_PER_MONTH).clamp(0.0, u8::MAX as f32) as u8
+        self.eligible_fixtures.min(u16::from(u8::MAX)) as u8
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LoanPerformance {
+    pub statistics: PlayerStatistics,
+    pub standard_minutes: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompletedLoanSpell {
+    pub parent_club_id: u32,
+    pub borrower_club_id: u32,
+    pub started: Option<NaiveDate>,
+    pub ended: NaiveDate,
+    pub promised_share: Option<f32>,
+    pub role_trust: Option<f32>,
+    pub spell: LoanSpellRecord,
+}
+
+/// Shortfall relative to the two independently signed football commitments.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoanInvolvement {
+    pub expected_apps: u16,
+    pub actual_apps: u16,
+    pub minutes_share: f32,
+    pub severity: f32,
+    pub role_trust: Option<f32>,
+}
+
+impl Player {
+    pub(crate) fn loan_involvement(&self, date: NaiveDate) -> Option<LoanInvolvement> {
+        let loan = self.contract_loan.as_ref()?;
+        let h = &self.happiness;
+        let eligible = h.eligible_official_matches_since_join;
+        if eligible == 0 {
+            return None;
+        }
+        let days = (date - loan.started?).num_days().max(0);
+        let cfg = PlayingTimeFrustrationConfig::default();
+        let role = loan.loan_playing_time.as_ref();
+        let status = role.map(|r| &r.status);
+        let mut opportunity = self.playing_time_opportunity(date);
+        opportunity.days_since_join = days;
+        let grace = opportunity.can_judge(status, &cfg, loan.loan_min_appearances)?;
+        let eligible = f32::from(eligible);
+        let actual_apps = h.starts_since_join.saturating_add(h.sub_apps_since_join);
+        let delivered = h.official_minutes_since_join as f32 / 90.0;
+        let remaining = (loan.expiration - date).num_days().max(0) as f32;
+        let fixtures_left = remaining * eligible / days.max(1) as f32;
+        let expected_apps = loan
+            .loan_min_appearances
+            .map_or(0, |target| {
+                (f32::from(target) * eligible / (eligible + fixtures_left)).floor() as u16
+            })
+            .min(eligible as u16);
+        let share = delivered / eligible;
+        let shared_debt = self
+            .decision_history
+            .recruitment_pledges
+            .iter()
+            .rev()
+            .find(|p| {
+                p.shared_loan_role
+                    && Some(p.pitch.club_id) == loan.loan_to_club_id
+                    && Some(p.signed_on) == loan.started
+            })
+            .and_then(|p| {
+                p.shared_start_debt(h.eligible_official_matches_since_join, h.starts_since_join)
+            });
+        let expected_football = role.map_or(0.0, |r| eligible * r.share);
+        let mut role_debt = expected_football - delivered;
+        if let Some(start_debt) = shared_debt {
+            role_debt = role_debt.max(start_debt);
+        }
+        let owed = role_debt.max(f32::from(expected_apps.saturating_sub(actual_apps)));
+        let career_stake = CareerExpectation::of(self, status, date).stake;
+        let severity = cfg.owed_severity(owed) * grace * career_stake;
+        let role_trust = role.map(|r| {
+            let assurance = cfg.owed_severity(eligible * r.share) * grace;
+            let role_football = expected_football - role_debt;
+            assurance
+                * ((role_football / eligible / r.share.max(0.01) - 0.9) / 0.3).clamp(-1.0, 1.0)
+        });
+        Some(LoanInvolvement {
+            expected_apps,
+            actual_apps,
+            minutes_share: share,
+            severity,
+            role_trust,
+        })
+    }
+
+    pub fn loan_spell_record(&self, date: NaiveDate) -> LoanSpellRecord {
+        let h = &self.happiness;
+        let played = h.loan_performance.as_deref();
+        let minutes = h.official_minutes_since_join;
+        let eligible = h.eligible_official_matches_since_join;
+        let starts = h.starts_since_join;
+        let appearances = starts.saturating_add(h.sub_apps_since_join);
+        let days = self
+            .contract_loan
+            .as_ref()
+            .and_then(|loan| loan.started)
+            .map_or(0, |start| (date - start).num_days())
+            .clamp(0, i64::from(u16::MAX)) as u16;
+        let position = self.position();
+        let rating = played.and_then(|p| {
+            let rating = p
+                .statistics
+                .average_rating_realistic(position.position_group());
+            (minutes >= 270 && rating > 0.0).then_some(rating)
+        });
+        let verdict = LoanSpellVerdict::classify(eligible, starts, minutes, rating);
+        LoanSpellRecord {
+            verdict,
+            eligible_fixtures: eligible,
+            starts,
+            appearances,
+            minutes,
+            playing_standard: played
+                .filter(|_| minutes > 0)
+                .map(|p| p.standard_minutes / minutes as f32),
+            average_rating: rating,
+            days,
+            goals: played.map_or(0, |p| p.statistics.goals),
+            assists: played.map_or(0, |p| p.statistics.assists),
+            clean_sheets: played.map_or(0, |p| p.statistics.clean_sheets),
+            conceded: played.map_or(0, |p| p.statistics.conceded),
+            is_goalkeeper: position.is_goalkeeper(),
+        }
+    }
+
+    pub(crate) fn close_loan_evidence(
+        &mut self,
+        borrower_club_id: u32,
+        date: NaiveDate,
+    ) -> Option<LoanSpellRecord> {
+        let loan = self.contract_loan.as_ref()?;
+        let parent_club_id = loan.loan_from_club_id?;
+        if let Some(last) = self.statistics_history.completed_loans.last()
+            && last.borrower_club_id == borrower_club_id
+            && last.parent_club_id == parent_club_id
+            && last.started == loan.started
+            && last.ended == date
+        {
+            return Some(last.spell);
+        }
+        let record = CompletedLoanSpell {
+            parent_club_id,
+            borrower_club_id,
+            started: loan.started,
+            ended: date,
+            promised_share: loan.loan_playing_time.as_ref().map(|r| r.share),
+            role_trust: self.loan_involvement(date).and_then(|read| read.role_trust),
+            spell: self.loan_spell_record(date),
+        };
+        self.statistics_history.completed_loans.push(record);
+        Some(record.spell)
+    }
+
+    pub(crate) fn borrower_role_trust(&self, borrower: u32, date: NaiveDate) -> f32 {
+        if self
+            .contract_loan
+            .as_ref()
+            .is_some_and(|l| l.loan_to_club_id == Some(borrower))
+            && let Some(trust) = self.loan_involvement(date).and_then(|r| r.role_trust)
+        {
+            return trust;
+        }
+        self.statistics_history
+            .completed_loans
+            .iter()
+            .rev()
+            .filter(|record| record.borrower_club_id == borrower)
+            .find_map(|record| record.role_trust)
+            .unwrap_or(0.0)
     }
 }
 
@@ -423,7 +521,7 @@ mod tests {
     #[test]
     fn a_full_season_played_well_reads_as_a_standout_spell() {
         assert_eq!(
-            LoanSpellVerdict::classify(32, 36, 7.21, 320),
+            LoanSpellVerdict::classify(38, 32, 2950, Some(7.21)),
             LoanSpellVerdict::Standout
         );
     }
@@ -433,7 +531,7 @@ mod tests {
     #[test]
     fn a_good_rating_off_three_starts_is_not_a_successful_loan() {
         assert_eq!(
-            LoanSpellVerdict::classify(3, 11, 7.30, 320),
+            LoanSpellVerdict::classify(38, 3, 340, Some(7.30)),
             LoanSpellVerdict::Peripheral
         );
     }
@@ -442,7 +540,7 @@ mod tests {
     #[test]
     fn a_regular_who_played_badly_reads_as_a_struggle() {
         assert_eq!(
-            LoanSpellVerdict::classify(24, 28, 6.05, 300),
+            LoanSpellVerdict::classify(32, 24, 2170, Some(6.05)),
             LoanSpellVerdict::Struggled
         );
     }
@@ -452,11 +550,11 @@ mod tests {
     #[test]
     fn a_spell_too_short_to_read_says_so() {
         assert_eq!(
-            LoanSpellVerdict::classify(4, 4, 7.40, 40),
+            LoanSpellVerdict::classify(4, 4, 360, Some(7.40)),
             LoanSpellVerdict::Inconclusive
         );
         assert_eq!(
-            LoanSpellVerdict::classify(1, 2, 5.90, 45),
+            LoanSpellVerdict::classify(2, 1, 100, None),
             LoanSpellVerdict::Inconclusive
         );
     }
@@ -466,17 +564,17 @@ mod tests {
     #[test]
     fn a_short_spell_he_played_every_game_of_is_still_readable() {
         assert_eq!(
-            LoanSpellVerdict::classify(8, 8, 7.10, 60),
+            LoanSpellVerdict::classify(8, 8, 720, Some(7.10)),
             LoanSpellVerdict::Standout
         );
     }
 
-    /// The rate is per month, so a half-season regular and a full-season
+    /// The rate is per eligible fixture, so a half-season regular and a full-season
     /// regular reach the same verdict off very different raw counts.
     #[test]
     fn the_minutes_axis_is_a_rate_not_a_count() {
-        let half = LoanSpellVerdict::classify(15, 17, 6.85, 150);
-        let full = LoanSpellVerdict::classify(30, 34, 6.85, 300);
+        let half = LoanSpellVerdict::classify(18, 15, 1440, Some(6.85));
+        let full = LoanSpellVerdict::classify(36, 30, 2880, Some(6.85));
 
         assert_eq!(half, LoanSpellVerdict::Successful);
         assert_eq!(half, full);

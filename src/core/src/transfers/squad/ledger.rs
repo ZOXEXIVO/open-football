@@ -26,6 +26,7 @@
 //! Soft availability signal to buyers in the right band and nothing else: no
 //! `Lst` status, no public event, no asset-protection override.
 
+use crate::club::player::happiness::LoanSpellVerdict;
 use chrono::NaiveDate;
 
 use crate::club::board::ClubBoard;
@@ -97,20 +98,13 @@ pub struct AssetRow {
     /// True while the player is unavailable for reasons that make a sale
     /// impossible right now (long-term injury).
     pub unsellable: bool,
-    /// Spells the club has already arranged for him. A man out of loans is
-    /// out of ways to be somebody else's problem.
-    pub loans_used: u8,
+    /// Football the latest placement delivered for this owner.
+    pub last_loan: Option<LoanSpellVerdict>,
     /// What is left of the fee the club paid for him on its own books —
     /// [`crate::Player::book_value`]. Zero for everyone it did not buy.
     pub book_value: f64,
     /// The staff who work with him have advised moving him on.
     pub advised_to_move_on: bool,
-}
-
-impl AssetRow {
-    /// Spells a club arranges before a player's answer has to be the
-    /// market. Same number the pathway plans against.
-    pub const MAX_LOANS: u8 = 2;
 }
 
 /// What the club's own books are doing to every price on its ledger.
@@ -714,7 +708,7 @@ mod asking_price_tests {
                 renewal_blocked: false,
                 signing_protected: false,
                 unsellable: false,
-                loans_used: 0,
+                last_loan: None,
                 book_value: 0.0,
                 advised_to_move_on: false,
                 stage: PathwayStage::Starter,
@@ -859,7 +853,7 @@ mod sell_list_tests {
                 renewal_blocked: false,
                 signing_protected: false,
                 unsellable: false,
-                loans_used: 0,
+                last_loan: None,
                 book_value: 0.0,
                 advised_to_move_on: false,
                 stage: PathwayStage::Starter,
@@ -1037,7 +1031,7 @@ mod sell_at_peak_tests {
                 renewal_blocked: false,
                 signing_protected: false,
                 unsellable: false,
-                loans_used: 0,
+                last_loan: None,
                 book_value: 0.0,
                 advised_to_move_on: false,
                 stage,

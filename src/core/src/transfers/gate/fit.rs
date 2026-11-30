@@ -1,4 +1,5 @@
 use crate::country::CountryRegulations;
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::{Club, Person, PlayerFieldPositionGroup, TeamType};
 
 /// The registration rules a buying club is bound by, in the shape the buy
@@ -115,12 +116,16 @@ impl ForeignSlotCount {
     /// The same read with in-flight approaches already spending slots —
     /// a club three deep in loan talks has not got four slots free.
     pub fn room_after(&self, candidate_country_id: u32, pending_foreign: u32) -> f32 {
-        ForeignSlotCount {
+        self.after_pending(pending_foreign)
+            .room_for(candidate_country_id)
+    }
+
+    pub(crate) fn after_pending(&self, pending_foreign: u32) -> Self {
+        Self {
             free: self.free.map(|free| free - pending_foreign as i32),
             limit: self.limit,
             club_country_id: self.club_country_id,
         }
-        .room_for(candidate_country_id)
     }
 }
 
@@ -218,7 +223,10 @@ impl SquadFitSnapshot {
             .map(|team| {
                 team.players
                     .iter()
-                    .filter(|p| p.position().position_group() == group)
+                    .filter(|p| {
+                        p.position().position_group() == group
+                            && p.committed_departure().is_none_or(|end| end > date)
+                    })
                     .map(|p| p.player_attributes.current_ability)
                     .collect()
             })
@@ -245,6 +253,7 @@ impl SquadFitSnapshot {
             .flat_map(|t| t.players.players.iter())
             .filter(|p| {
                 !p.is_on_loan()
+                    && p.committed_departure().is_none_or(|end| end > date)
                     && p.position().position_group() == group
                     && p.age(date) <= Self::PROSPECT_BAND_AGE_MAX
             })
@@ -303,24 +312,28 @@ impl SquadFitSnapshot {
         self.group_size + 1 < self.group_cap
     }
 
-    pub fn would_be_surplus(&self, assessed_ability: u8, assessed_potential: u8, age: u8) -> bool {
-        // A high-ceiling youngster is exempt from both surplus rules —
-        // but only while the club still has room on its prospect desk at
-        // his position. Once the desk is stocked, one more teenager is
-        // warehouse inventory: he arrives, the rebalance parks him in a
-        // youth squad, and the club is straight back in the market.
-        let promising_youth = age <= 23 && assessed_potential > assessed_ability.saturating_add(10);
-        if promising_youth && !self.prospect_desk_full {
-            return false;
-        }
+    pub fn would_be_surplus(&self, ability: u8, ceiling: u8, _age: u8) -> bool {
+        self.surplus_for(RecruitmentHorizon::Development, ability, ceiling, 0.5)
+    }
 
-        let well_below_avg = self.squad_avg_ability > 15
-            && (assessed_ability as i16) < self.squad_avg_ability as i16 - self.quality_gap;
-
-        let outside_depth_cap =
-            self.group_size >= self.group_cap && assessed_ability < self.group_cap_bar;
-
-        well_below_avg || outside_depth_cap
+    /// A development brief can use observed headroom only while a placement is available.
+    pub fn surplus_for(
+        &self,
+        horizon: RecruitmentHorizon,
+        ability: u8,
+        ceiling: u8,
+        confidence: f32,
+    ) -> bool {
+        let level = if self.prospect_desk_full {
+            f32::from(ability)
+        } else {
+            horizon.expected_level(ability, ceiling, confidence)
+        };
+        let below_average = self.squad_avg_ability > 15
+            && level < f32::from(i16::from(self.squad_avg_ability) - self.quality_gap);
+        let outside_depth =
+            self.group_size >= self.group_cap && level < f32::from(self.group_cap_bar);
+        below_average || outside_depth
     }
 
     /// Would signing this player leave the squad unregistrable?
@@ -369,11 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn promising_youth_is_exempt_from_the_average_rule() {
+    fn observed_growth_can_justify_a_development_placement_across_birthdays() {
         let fit = snapshot(120, 15, 5, 9, 0);
         assert!(!fit.would_be_surplus(100, 130, 20));
-        // Same numbers past the youth cutoff → surplus.
-        assert!(fit.would_be_surplus(100, 130, 24));
+        assert!(!fit.would_be_surplus(100, 130, 24));
+        assert!(!fit.would_be_surplus(100, 130, 28));
+        assert!(fit.surplus_for(RecruitmentHorizon::Immediate, 100, 130, 1.0));
     }
 
     #[test]

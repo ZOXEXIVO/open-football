@@ -1,7 +1,56 @@
 use crate::PlayerSquadStatus;
+use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
-use chrono::NaiveDate;
+use chrono::{Months, NaiveDate};
+
+/// Occupancy starts on registration and ends on the day a player returns or is released.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArrivalTerm {
+    pub start: NaiveDate,
+    pub end: Option<NaiveDate>,
+}
+
+impl ArrivalTerm {
+    pub fn offer(offer: &TransferOffer, is_loan: bool, start: NaiveDate) -> Self {
+        let end = if is_loan {
+            // A binding purchase keeps the registration after the loan agreement expires.
+            offer
+                .loan_end()
+                .filter(|_| !offer.loan_future_fee().is_some_and(|(_, binding)| binding))
+        } else {
+            Self::contract_end(start, offer.resolved_contract_years())
+        };
+        Self { start, end }
+    }
+
+    pub fn playing_time(offer: &TransferOffer, is_loan: bool) -> Self {
+        if is_loan {
+            Self {
+                start: offer.offered_date,
+                end: offer.loan_end(),
+            }
+        } else {
+            Self::offer(offer, false, offer.offered_date)
+        }
+    }
+
+    pub fn permanent(start: NaiveDate, years: u8) -> Self {
+        Self {
+            start,
+            end: Self::contract_end(start, Some(years)),
+        }
+    }
+
+    fn contract_end(start: NaiveDate, years: Option<u8>) -> Option<NaiveDate> {
+        start.checked_add_months(Months::new(u32::from(years.filter(|y| *y > 0)?) * 12))
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        let start = self.start.max(other.start);
+        self.end.is_none_or(|end| start < end) && other.end.is_none_or(|end| start < end)
+    }
+}
 
 /// An offer placed in the transfer market. The base fee + optional
 /// clauses model the *club-to-club* side of the deal. The optional
@@ -45,6 +94,20 @@ pub struct TransferOffer {
 /// default if absent" — the execution layer fills only what is staged.
 #[derive(Debug, Clone, Default)]
 pub struct PersonalTermsOffer {
+    pub pitch: Option<super::pitch::RecruitmentPitch>,
+    pub pitch_eligible: Option<bool>,
+    /// Last day of the loan when the parties agreed an end date.
+    pub loan_end: Option<NaiveDate>,
+    /// Football reserved for this arrival. On a loan these are the terms the borrower offers.
+    pub playing_time: Option<BorrowerPlayingTime>,
+    /// Sporting assessment used to check the offer while it is still unsigned.
+    pub arrival_assessment: Option<ArrivalCandidate>,
+    /// The alternative football the parent coach plans for him.
+    pub home_share: Option<f32>,
+    /// Borrower's annual contribution to the existing loan player's wage.
+    pub borrower_wage: Option<u32>,
+    /// An expressly agreed appearance minimum over the remaining loan term.
+    pub loan_min_appearances: Option<u16>,
     /// Annual salary the buyer commits to.
     pub annual_wage: Option<u32>,
     /// One-off signing bonus paid on contract installation. Captured as
@@ -134,6 +197,34 @@ pub enum TransferClause {
     LoanObligationToBuy(CurrencyValue), // Mandatory future permanent fee
 }
 
+impl TransferClause {
+    /// Upfront cash a permanent fee commits now, once installment tranches
+    /// are carved out. Shared by the executor and the agreement-time budget
+    /// reservation so both agree on what a structured deal actually costs the
+    /// buyer up front. `settles_upfront` is true for loans / cross-country
+    /// deals, which pay the whole fee now.
+    pub(crate) fn upfront_after_installments(
+        fee: f64,
+        settles_upfront: bool,
+        clauses: &[TransferClause],
+    ) -> f64 {
+        let fee = fee.max(0.0);
+        if settles_upfront {
+            return fee;
+        }
+        let deferred: f64 = clauses
+            .iter()
+            .filter_map(|clause| match clause {
+                TransferClause::Installments(amount, years) if *years > 0 => {
+                    Some(amount.amount.max(0.0))
+                }
+                _ => None,
+            })
+            .sum();
+        (fee - deferred.min(fee)).max(0.0)
+    }
+}
+
 impl Default for TransferOffer {
     fn default() -> Self {
         TransferOffer {
@@ -152,6 +243,46 @@ impl Default for TransferOffer {
 }
 
 impl TransferOffer {
+    pub(super) fn changes_player_terms(&self, counter: &Self) -> bool {
+        let old = self.personal_terms.as_ref();
+        let new = counter.personal_terms.as_ref();
+        self.loan_duration_months != counter.loan_duration_months
+            || self.resolved_contract_years() != counter.resolved_contract_years()
+            || self.resolved_annual_wage() != counter.resolved_annual_wage()
+            || old.and_then(|t| t.loan_end) != new.and_then(|t| t.loan_end)
+            || old.and_then(|t| t.playing_time.as_ref())
+                != new.and_then(|t| t.playing_time.as_ref())
+            || old.and_then(|t| t.loan_min_appearances) != new.and_then(|t| t.loan_min_appearances)
+            || old.and_then(|t| t.squad_status_promise) != new.and_then(|t| t.squad_status_promise)
+            || old.and_then(|t| t.signing_bonus) != new.and_then(|t| t.signing_bonus)
+            || old.and_then(|t| t.release_clause_fee) != new.and_then(|t| t.release_clause_fee)
+    }
+
+    pub(crate) fn loan_end(&self) -> Option<NaiveDate> {
+        self.personal_terms
+            .as_ref()
+            .and_then(|terms| terms.loan_end)
+            .or_else(|| {
+                self.offered_date
+                    .checked_add_months(chrono::Months::new(u32::from(self.loan_duration_months?)))
+            })
+    }
+
+    pub(crate) fn remaining_loan_months(date: NaiveDate, end: NaiveDate) -> u8 {
+        ((end - date).num_days() / 30).clamp(1, 12) as u8
+    }
+
+    /// Older loan offers may only record the duration on the club-to-club offer.
+    pub(crate) fn agreed_personal_terms(&self, is_loan: bool) -> Option<PersonalTermsOffer> {
+        let mut terms = self.personal_terms.clone();
+        if is_loan && let Some(end) = self.loan_end() {
+            terms
+                .get_or_insert_with(PersonalTermsOffer::default)
+                .loan_end = Some(end);
+        }
+        terms
+    }
+
     pub fn new(base_fee: CurrencyValue, offering_club_id: u32, offered_date: NaiveDate) -> Self {
         TransferOffer {
             base_fee,

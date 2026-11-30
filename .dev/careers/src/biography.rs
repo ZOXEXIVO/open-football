@@ -507,9 +507,10 @@ impl Bio {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "\n  -- {} (b.{}) CA{} PA{} amb {:.0} loy {:.0}, from {}, final CA{}, best as a regular: rank {} lg {}",
+            "\n  -- {} (b.{}) player={} CA{} PA{} amb {:.0} loy {:.0}, from {}, final CA{}, best as a regular: rank {} lg {}",
             self.name,
             self.birth,
+            self.id,
             self.ca0,
             self.pa0,
             self.ambition,

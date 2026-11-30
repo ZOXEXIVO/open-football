@@ -38,6 +38,7 @@ use std::thread;
 use log::info;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 
+use super::country_workers::{CountryPhase, CountryWorkers};
 use crate::MatchRuntime;
 use crate::continent::{
     Continent, ContinentBuildOutput, ContinentBuildState, ContinentResult, CountryWork,
@@ -48,6 +49,7 @@ use crate::league::result::WorldSnapshot;
 use crate::r#match::{Match, MatchResult};
 use crate::transfers::pool::FreeAgentBumpBatch;
 use crate::utils::PerformanceProfiler;
+use crate::utils::random::engine::RandomEngine;
 use crate::world::SimulatorData;
 
 use super::{ContinentPanicMetrics, SimulationResult};
@@ -204,14 +206,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
             }
         }
         queue.sort_by_key(|(_, _, work)| Reverse(work.weight()));
-        let mut done: Vec<(usize, usize, thread::Result<CountryResult>)> = queue
-            .into_iter()
-            .par_bridge()
-            .map(|(continent_idx, country_idx, work)| {
-                let outcome = panic::catch_unwind(AssertUnwindSafe(|| work.run(world)));
-                (continent_idx, country_idx, outcome)
-            })
-            .collect();
+        let mut done = Self::run_countries(queue, world);
         done.sort_unstable_by_key(|(continent_idx, country_idx, _)| (*continent_idx, *country_idx));
 
         let mut countries: Vec<Vec<CountryResult>> =
@@ -240,6 +235,53 @@ impl<'gc> WorldMatchdayResult<'gc> {
             })
             .collect();
         drop(phase);
+    }
+
+    fn run_countries(
+        queue: Vec<(usize, usize, CountryWork<'_, '_>)>,
+        world: WorldSnapshot<'_>,
+    ) -> Vec<(usize, usize, thread::Result<CountryResult>)> {
+        let Some(workers) = CountryWorkers::configured() else {
+            return queue
+                .into_iter()
+                .par_bridge()
+                .map(|(continent_idx, country_idx, work)| {
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| work.run(world)));
+                    (continent_idx, country_idx, outcome)
+                })
+                .collect();
+        };
+        // Each phase can allocate from the real ordered person ID sequences.
+        // Complete the club phase world-wide before asking clubs to scout:
+        // one country's academy then never queues behind another's loan scan.
+        let date = world.date.date();
+        let clubs = workers.map(
+            queue,
+            date,
+            CountryPhase::Matchday,
+            |(_, _, work)| work.country_id(),
+            |(continent_idx, country_idx, work)| {
+                let id = work.country_id();
+                let prepared = panic::catch_unwind(AssertUnwindSafe(|| work.process_clubs(world)))
+                    .map(|market| (market, RandomEngine::pause_country_stream()));
+                (continent_idx, country_idx, id, prepared)
+            },
+        );
+        workers.map(
+            clubs,
+            date,
+            CountryPhase::Matchday,
+            |(_, _, id, _)| *id,
+            |(continent_idx, country_idx, _, prepared)| {
+                let outcome = prepared.and_then(|(market, stream)| {
+                    panic::catch_unwind(AssertUnwindSafe(|| {
+                        RandomEngine::resume_country_stream(stream);
+                        market.run(world)
+                    }))
+                });
+                (continent_idx, country_idx, outcome)
+            },
+        )
     }
 
     /// Collect every domestically-signed player id staged on each

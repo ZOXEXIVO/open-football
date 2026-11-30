@@ -21,6 +21,7 @@ use crate::{
 };
 use chrono::NaiveDate;
 use std::borrow::Cow;
+use std::mem::take;
 
 #[derive(Debug, Clone)]
 pub struct Team {
@@ -379,12 +380,7 @@ impl Team {
             return;
         }
         let tactics = self.tactics().into_owned();
-        let climate = ShareClimate {
-            fixtures_per_week: Self::expected_fixtures_per_week(&self.fixture_window, date),
-            rotation: CoachProfile::from_staff(self.staffs.head_coach()).rotation_tendency(),
-            development: development_lean.unwrap_or(ShareClimate::ONE_COMPETITION.development),
-            side: self.team_type.development_weight(),
-        };
+        let climate = self.share_climate(date, development_lean);
         // The goalkeeping department's order, read before the coach's plan
         // is taken so the two borrows of the staff list don't overlap. Only
         // the squad that holds the plan sees it; a keeper elsewhere in the
@@ -396,8 +392,8 @@ impl Team {
         // leave a man it wants sold out of the window; one who does not
         // cannot.
         let board_hold = (1.0 - coach.mind.authority.board_faith()) / 2.0;
-        let mut plan = std::mem::take(&mut coach.squad_plan);
-        let memory = std::mem::take(&mut coach.coach_memory);
+        let mut plan = take(&mut coach.squad_plan);
+        let memory = take(&mut coach.coach_memory);
         let changes = plan.revise(&PlanReading {
             players: &self.players,
             tactics: &tactics,
@@ -473,6 +469,19 @@ impl Team {
     fn expected_fixtures_per_week(window: &TeamFixtureWindow, today: NaiveDate) -> f32 {
         const WEEKS: f32 = 4.0;
         (f32::from(window.fixtures_within(today, 14)) / WEEKS).max(1.0)
+    }
+
+    pub(crate) fn share_climate(
+        &self,
+        date: NaiveDate,
+        development_lean: Option<f32>,
+    ) -> ShareClimate {
+        ShareClimate {
+            fixtures_per_week: Self::expected_fixtures_per_week(&self.fixture_window, date),
+            rotation: CoachProfile::from_staff(self.staffs.head_coach()).rotation_tendency(),
+            development: development_lean.unwrap_or(ShareClimate::ONE_COMPETITION.development),
+            side: self.team_type.development_weight(),
+        }
     }
 
     /// What each role actually commits him to.

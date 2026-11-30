@@ -210,6 +210,7 @@ fn a_full_quota_narrows_the_appetite_without_closing_the_league() {
 #[test]
 fn a_strange_country_costs_him_and_a_familiar_one_does_not() {
     let reading = |familiarity: f32, resignation: f32| ConsentReading {
+        minutes: None,
         plan: CareerPlanView::none(),
         band_here: 0.9,
         below_floor: 0.0,
@@ -272,6 +273,7 @@ fn the_trace_line_carries_every_new_term() {
         slot_room: 0.25,
     });
     let player = PlayerConsent::of(&ConsentReading {
+        minutes: None,
         plan: CareerPlanView::none(),
         band_here: 0.9,
         below_floor: 0.0,

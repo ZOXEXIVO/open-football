@@ -29,13 +29,17 @@ use crate::transfers::MarketMap;
 use crate::transfers::deal::negotiation::{
     FreeAgentArrival, NegotiationPhase, NegotiationStatus, TransferNegotiation,
 };
-use crate::transfers::deal::offer::TransferOffer;
+use crate::transfers::deal::offer::{ArrivalTerm, PersonalTermsOffer, TransferOffer};
+use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::loan::LoanPipeline;
+use crate::transfers::market::PoolArrival;
 use crate::transfers::market::region::ScoutingRegion;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::{TransferNeedReason, TransferRequest, TransferRequestStatus};
+use crate::transfers::squad::arrival::ArrivalProjection;
+use crate::transfers::squad::promotion::ShirtQuote;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::{CompletedTransfer, TransferType};
 use crate::utils::IntegerUtils;
@@ -338,7 +342,7 @@ impl FreeAgentMarketPass {
         // Split signings: in-country (player still has a from-club row)
         // versus global pool (player lives in `sim.free_agents`, signaled
 
-        Self::commit(country, date, signings, ledger)
+        Self::commit(country, date, signings, &candidates, ledger)
     }
 
     /// Passes 1 and 1b — who is actually free today.
@@ -416,6 +420,7 @@ impl FreeAgentMarketPass {
 
                         let last_salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
                         candidates.push(FreeAgentCandidate {
+                            arrival: ArrivalCandidate::observed(player, date),
                             player_id: player.id,
                             player_name: Cow::Owned(player.full_name.to_string()),
                             club_id: club.id,
@@ -466,6 +471,7 @@ impl FreeAgentMarketPass {
                             last_league_reputation: country.reputation,
                             world_reputation: player.player_attributes.world_reputation,
                             current_reputation: player.player_attributes.current_reputation,
+                            ambition_drive: (player.attributes.ambition / 20.0).clamp(0.0, 1.0),
                             professionalism_norm: (player.attributes.professionalism / 20.0)
                                 .clamp(0.0, 1.0),
                             // Expiring-contract candidates aren't on the
@@ -520,6 +526,7 @@ impl FreeAgentMarketPass {
         candidates.reserve(global_pool.len());
         for fa in global_pool {
             candidates.push(FreeAgentCandidate {
+                arrival: fa.arrival,
                 player_id: fa.player_id,
                 player_name: Cow::Borrowed(&fa.player_name),
                 club_id: 0,
@@ -542,6 +549,7 @@ impl FreeAgentMarketPass {
                 last_league_reputation: fa.last_league_reputation,
                 world_reputation: fa.world_reputation,
                 current_reputation: fa.current_reputation,
+                ambition_drive: fa.ambition_drive,
                 professionalism_norm: fa.professionalism_norm,
                 failed_approach_streak: fa.failed_approach_streak,
                 is_global_pool: true,
@@ -799,8 +807,9 @@ impl FreeAgentMarketPass {
                 market.ability_slack,
             ) {
                 Ok(role) => {
-                    let priority =
-                        RequestCandidateOrdering::priority(candidate, buyer_ctx, group, role);
+                    let priority = RequestCandidateOrdering::priority(
+                        candidate, buyer_ctx, request, group, role,
+                    );
                     ranked.push((candidate, priority, role));
                 }
                 Err(reason) => {
@@ -895,8 +904,39 @@ impl FreeAgentMarketPass {
         if !Self::approach_roll(best, daily_chance, &mut state.recorder) {
             return CandidateOutcome::Next;
         }
+        if brief.request.division_shortfall > 0 {
+            let terms = FreeAgentOfferPricing::compute(
+                best,
+                brief.group,
+                role,
+                buyer.club_score,
+                buyer.league_reputation,
+                buyer.negotiator_skill,
+                market.buyer_country_reputation,
+            )
+            .signed_terms(best);
+            let quote = ShirtQuote::new(
+                0.0,
+                terms.annual_wage,
+                f64::from(terms.contract_years),
+                best.age,
+                best.arrival.level,
+                false,
+            );
+            if !quote.competitive_free(market.country, buyer.club, brief.request, market.date) {
+                return CandidateOutcome::Next;
+            }
+        }
 
-        if brief.is_depth_request {
+        let (personal_opening, _) = RecruitmentPitch::for_offer(
+            market.country,
+            buyer.club.id,
+            best.player_id,
+            Some(brief.request.id),
+            &PersonalTermsOffer::default(),
+            market.date,
+        );
+        if brief.is_depth_request || personal_opening {
             Self::stage_depth_offer(market.country, buyer, brief, best, role, market, state);
             return CandidateOutcome::Filled;
         }
@@ -981,18 +1021,13 @@ impl FreeAgentMarketPass {
                 .map(|team| team.reputation.overall_score().clamp(0.0, 1.0))
                 .unwrap_or(0.3)
         };
-        let player_ambition = if best.is_global_pool {
-            0.5
-        } else {
-            CountryRoster::find(country, best.player_id)
-                .map(|player| player.attributes.ambition)
-                .unwrap_or(0.5)
-        };
+        let player_ambition = best.ambition_drive;
         let negotiator_staff_id = buyer
             .main_team
             .and_then(|team| team.staffs.find_negotiator().map(|staff| staff.id));
 
         state.depth_offers.push(DepthNegotiationAction {
+            observed: best.arrival,
             player_id: best.player_id,
             player_name: best.player_name.to_string(),
             from_club_id: best.club_id,
@@ -1136,102 +1171,114 @@ impl FreeAgentMarketPass {
         country: &mut Country,
         date: NaiveDate,
         signings: Vec<FreeAgentSigning>,
+        candidates: &[FreeAgentCandidate<'_>],
         ledger: &mut FreeAgentLedger<'_>,
     ) -> Vec<GlobalFreeAgentSigning> {
-        Self::record_negotiations(country, date, &signings);
-        Self::execute(country, date, signings, ledger)
+        let mut global_signings = Vec::new();
+        for signing in signings {
+            if signing.from_club_id == 0 {
+                let observed = candidates
+                    .iter()
+                    .find(|candidate| candidate.player_id == signing.player_id);
+                if let Some(candidate) = observed
+                    && let Some(global) =
+                        Self::stage_global_signing(country, signing, candidate.arrival, date)
+                {
+                    global_signings.push(global);
+                }
+            } else {
+                Self::execute_domestic_signing(country, date, signing, ledger);
+            }
+        }
+        global_signings
     }
 
     /// Every free signing gets a negotiation record, so a move that never went
     /// through the paid pipeline still reads like one in history.
-    fn record_negotiations(country: &mut Country, date: NaiveDate, signings: &[FreeAgentSigning]) {
-        for signing in signings {
-            if signing.from_club_id == 0 {
-                continue;
-            }
-            let negotiator_staff_id = country
-                .clubs
-                .iter()
-                .find(|c| c.id == signing.to_club_id)
-                .and_then(|c| c.teams.teams.first())
-                .and_then(|t| t.staffs.find_negotiator().map(|s| s.id));
+    fn record_negotiation(country: &mut Country, date: NaiveDate, signing: &FreeAgentSigning) {
+        let negotiator_staff_id = country
+            .clubs
+            .iter()
+            .find(|c| c.id == signing.to_club_id)
+            .and_then(|c| c.teams.teams.first())
+            .and_then(|t| t.staffs.find_negotiator().map(|s| s.id));
 
-            let neg_id = country.transfer_market.next_negotiation_id;
-            country.transfer_market.next_negotiation_id += 1;
+        let neg_id = country.transfer_market.next_negotiation_id;
+        country.transfer_market.next_negotiation_id += 1;
 
-            let offer = TransferOffer::new(
-                CurrencyValue::new(0.0, Currency::Usd),
-                signing.to_club_id,
-                date,
-            );
+        let mut offer = TransferOffer::new(
+            CurrencyValue::new(0.0, Currency::Usd),
+            signing.to_club_id,
+            date,
+        );
+        offer.personal_terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
 
-            let mut negotiation = TransferNegotiation::new(
-                neg_id,
-                signing.player_id,
-                0,
-                signing.from_club_id,
-                signing.to_club_id,
-                offer,
-                date,
-                0.0,
-                0.0,
-                0,
-                0.0,
-            );
-            negotiation.negotiator_staff_id = negotiator_staff_id;
-            negotiation.reason = signing.reason.clone();
-            negotiation.status = NegotiationStatus::Accepted;
-            negotiation.phase = NegotiationPhase::MedicalAndFinalization { started: date };
-            country
-                .transfer_market
-                .negotiations
-                .insert(neg_id, negotiation);
-        }
-    }
-
-    /// The moves themselves. A signing whose seller is club 0 came from the
-    /// global pool and cannot be executed here — the country pass has no reach
-    /// into `sim.free_agents` — so it surfaces as an intent and the world tick
-    /// adjudicates first-come.
-    fn execute(
-        country: &mut Country,
-        date: NaiveDate,
-        signings: Vec<FreeAgentSigning>,
-        ledger: &mut FreeAgentLedger<'_>,
-    ) -> Vec<GlobalFreeAgentSigning> {
-        let country_id = country.id;
-        let mut global_signings = Vec::new();
-
-        for signing in signings {
-            if signing.from_club_id == 0 {
-                global_signings.push(Self::stage_global_signing(country, country_id, signing));
-                continue;
-            }
-            Self::execute_domestic_signing(country, date, signing, ledger);
-        }
-
-        global_signings
+        let mut negotiation = TransferNegotiation::new(
+            neg_id,
+            signing.player_id,
+            0,
+            signing.from_club_id,
+            signing.to_club_id,
+            offer,
+            date,
+            0.0,
+            0.0,
+            0,
+            0.0,
+        );
+        negotiation.negotiator_staff_id = negotiator_staff_id;
+        negotiation.reason = signing.reason.clone();
+        negotiation.status = NegotiationStatus::Accepted;
+        negotiation.phase = NegotiationPhase::MedicalAndFinalization { started: date };
+        country
+            .transfer_market
+            .negotiations
+            .insert(neg_id, negotiation);
     }
 
     fn stage_global_signing(
         country: &mut Country,
-        country_id: u32,
         signing: FreeAgentSigning,
-    ) -> GlobalFreeAgentSigning {
-        let to_club_id = signing.to_club_id;
-        let fills_group = signing.fills_group;
-        let global = GlobalFreeAgentSigning {
+        candidate: ArrivalCandidate,
+        date: NaiveDate,
+    ) -> Option<GlobalFreeAgentSigning> {
+        let mut offer = TransferOffer::new(
+            CurrencyValue::new(0.0, Currency::Usd),
+            signing.to_club_id,
+            date,
+        );
+        offer.personal_terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
+        if let Some(mandate) = ArrivalProjection::free_mandate(
+            country,
+            signing.to_club_id,
+            candidate,
+            &signing.reason.key,
+            date,
+        ) && !ArrivalProjection::supports_prospect(country, candidate, &offer, &mandate, date)
+        {
+            return None;
+        }
+        if !ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date) {
+            return None;
+        }
+        country.transfer_market.pool_arrivals.insert(
+            (signing.to_club_id, signing.player_id),
+            PoolArrival {
+                nationality: candidate.nationality,
+                annual_wage: signing.terms.map_or(0, |terms| terms.annual_wage),
+                playing_time: offer.personal_terms.and_then(|terms| terms.playing_time),
+                fills_group: signing.fills_group,
+            },
+        );
+        Some(GlobalFreeAgentSigning {
+            negotiation_id: None,
             player_id: signing.player_id,
             player_name: signing.player_name,
-            buying_country_id: country_id,
-            buying_club_id: to_club_id,
+            buying_country_id: country.id,
+            buying_club_id: signing.to_club_id,
             reason: signing.reason,
             terms: signing.terms,
-        };
-        if let Some(group) = fills_group {
-            TransferPlanSync::mark_group_fulfilled(country, to_club_id, group);
-        }
-        global
+        })
     }
 
     fn execute_domestic_signing(
@@ -1247,8 +1294,46 @@ impl FreeAgentMarketPass {
             .map(|club| club.name.clone())
             .unwrap_or_default();
         let is_pre_contract = signing.reason.key == "pre_contract";
+        if !is_pre_contract
+            && !ClubView::can_reserve_arrival_during(
+                country,
+                signing.to_club_id,
+                signing.player_id,
+                None,
+                0.0,
+                ArrivalTerm {
+                    start: date,
+                    end: None,
+                },
+            )
+        {
+            return;
+        }
         let buying_league_reputation = Self::buying_league_reputation(country, signing.to_club_id);
-        let deferred = Self::free_agent_transfer(&signing, country.id, buying_league_reputation);
+        let mut deferred =
+            Self::free_agent_transfer(&signing, country.id, buying_league_reputation);
+        if let Some(player) = CountryRoster::find(country, signing.player_id) {
+            let candidate = ArrivalCandidate::observed(player, date);
+            deferred.mandate = ArrivalProjection::free_mandate(
+                country,
+                signing.to_club_id,
+                candidate,
+                &signing.reason.key,
+                date,
+            );
+            if let Some(mandate) = deferred.mandate {
+                let mut offer = TransferOffer::new(
+                    CurrencyValue::new(0.0, Currency::Usd),
+                    signing.to_club_id,
+                    date,
+                );
+                offer.personal_terms = deferred.personal_terms.clone();
+                if !ArrivalProjection::supports_prospect(country, candidate, &offer, &mandate, date)
+                {
+                    return;
+                }
+            }
+        }
 
         if !TransferExecutor::permanent(country, &deferred, date) {
             debug!(
@@ -1262,10 +1347,10 @@ impl FreeAgentMarketPass {
             country,
             signing.to_club_id,
             signing.player_id,
-            None,
+            deferred.personal_terms.as_ref(),
             date,
-            0,
         );
+        Self::record_negotiation(country, date, &signing);
         Self::record_domestic_signing(country, date, &signing, to_club_name);
         ApproachPass::clear_player_interest(country, signing.player_id);
         if let Some(group) = signing.fills_group {
@@ -1308,6 +1393,7 @@ impl FreeAgentMarketPass {
         buying_league_reputation: u16,
     ) -> DeferredTransfer {
         DeferredTransfer {
+            negotiation_id: None,
             player_id: signing.player_id,
             selling_country_id: country_id,
             selling_club_id: signing.from_club_id,
@@ -1315,7 +1401,6 @@ impl FreeAgentMarketPass {
             buying_club_id: signing.to_club_id,
             fee: 0.0,
             is_loan: false,
-            has_option_to_buy: false,
             agreed_annual_wage: signing.terms.map(|terms| terms.annual_wage),
             buying_league_reputation,
             sell_on_percentage: None,

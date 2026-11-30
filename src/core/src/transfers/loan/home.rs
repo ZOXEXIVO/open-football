@@ -177,11 +177,6 @@ pub struct UnsettledAbroadScan {
 }
 
 impl UnsettledAbroadScan {
-    /// Oldest a player can be and still be *sent somewhere to settle*
-    /// rather than sold. Past this the club's answer to a man who has not
-    /// worked out is the market, not a loan.
-    pub const MAX_AGE: u8 = 25;
-
     /// Below this share of starts he is not playing, whatever the reason.
     /// Part I.3's population is "foreign U23 signings with start share
     /// < 20 % after ≥ 180 days"; the shortfall ramps from a quarter so

@@ -21,26 +21,19 @@
 mod check;
 mod compare;
 mod memory;
-mod report;
-mod snapshot;
-mod stats;
-mod tracker;
-mod world;
 
 use check::ShapeCheck;
 use compare::ReportComparison;
 use core::utils::random::engine::RandomEngine;
 use core::{FootballSimulator, SimulationResult, SimulatorData};
 use database::{DatabaseGenerator, DatabaseLoader};
+use dev_growth::GrowthObserver;
 use memory::MemoryFloor;
 use mimalloc::MiMalloc;
-use report::Report;
-use snapshot::YearlySnapshots;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
-use tracker::WeeklyTracker;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -48,7 +41,6 @@ static GLOBAL: MiMalloc = MiMalloc;
 /// A match result is kept this long. The census reads no match, and four
 /// seasons of results cost tens of GB.
 const MATCH_RETENTION_DAYS: i64 = 40;
-const YEAR: u32 = 365;
 
 struct Sim;
 
@@ -85,7 +77,7 @@ impl Options {
                 report: args[1].clone(),
             };
         }
-        let (mut days, mut seed) = (4 * YEAR, 7);
+        let (mut days, mut seed) = (4 * GrowthObserver::YEAR, 7);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().and_then(|v| v.parse::<u64>().ok());
@@ -94,7 +86,7 @@ impl Options {
                 "--seed" => seed = value().unwrap_or(7),
                 other => {
                     if let Ok(seasons) = other.parse::<u32>() {
-                        days = seasons * YEAR;
+                        days = seasons * GrowthObserver::YEAR;
                     }
                 }
             }
@@ -103,11 +95,7 @@ impl Options {
     }
 }
 
-#[derive(Default)]
-struct GrowthCensus {
-    tracker: WeeklyTracker,
-    snapshots: YearlySnapshots,
-}
+struct GrowthCensus;
 
 impl GrowthCensus {
     fn run(days: u32, seed: u64) {
@@ -118,13 +106,11 @@ impl GrowthCensus {
         data.match_store =
             std::mem::take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
 
-        let mut census = GrowthCensus::default();
-        census.tracker.observe(&data);
-        census.snapshots.take(&data, &mut census.tracker);
+        let mut census = GrowthObserver::at_opening(&data);
         eprintln!(
             "world starts {} with {} players",
             data.date.date(),
-            census.snapshots.years[0].len()
+            census.opening_players()
         );
 
         let started = Instant::now();
@@ -132,12 +118,7 @@ impl GrowthCensus {
         for day in 1..=days {
             Sim::tick(&mut data);
             simulated = day;
-            if day % 7 == 0 {
-                census.tracker.observe(&data);
-            }
-            if day % YEAR == 0 {
-                census.snapshots.take(&data, &mut census.tracker);
-            }
+            census.observe_day(&data, day);
             if day % 30 == 0 {
                 eprintln!(
                     "day {day} ({}) {:.0}s resident {:.1} GB free {:.1} GB",
@@ -159,7 +140,7 @@ impl GrowthCensus {
             elapsed * 1000.0 / simulated.max(1) as f64,
             MemoryFloor::resident_gigabytes()
         );
-        Report::new(&census.snapshots).print();
+        census.report();
     }
 }
 

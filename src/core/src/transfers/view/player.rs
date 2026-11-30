@@ -9,6 +9,7 @@
 //! [`CountryPlayerLookup`] travels with them because it is the same
 //! question asked many times with an index in front of it.
 
+use crate::club::staff::perception::PotentialEstimator;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::{TransferInterestSource, TransferInterestStage};
@@ -37,7 +38,7 @@ use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::view::club::ClubView;
 use crate::{
     Club, Country, Person, Player, PlayerFieldPositionGroup, PlayerSquadStatus, PlayerStatusType,
-    PositionCoverage, Team, TeamType,
+    PositionCoverage, RoleLevels, Team, TeamType,
 };
 
 /// Everything a summary reads that is NOT the player: the country's constants
@@ -303,6 +304,7 @@ impl<'a> SummaryInputs<'a> {
             ctx.seller_club_rep,
         );
         let mut summary = PlayerSummary {
+            completed_loans: player.statistics_history.completed_loans.clone(),
             player_id: player.id,
             club_id: club.id,
             preferred_foot: player.preferred_foot,
@@ -345,11 +347,14 @@ impl<'a> SummaryInputs<'a> {
             position: player.position(),
             position_group: group,
             coverage: PositionCoverage::of(&player.positions),
+            role_levels: RoleLevels::of(&player.positions),
             age: player.age(date),
             estimated_value: value.amount,
             is_listed: player.statuses.has(PlayerStatusType::Lst),
             is_loan_listed: player.statuses.has(PlayerStatusType::Loa),
             skill_ability: PlayerView::position_evaluation_ability(player),
+            planned_share: club.teams.main().and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id)).map(|entry| entry.share),
+            observed_ceiling: PotentialEstimator::observable_ceiling(player, date),
             observable_level: AbilityEstimator::observable_level(player),
             pathway_stage: player.pathway_stage(),
             // Regressed, so a small-sample season does not fool the

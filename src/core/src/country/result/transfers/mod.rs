@@ -144,6 +144,7 @@ impl TransferTick {
         market_map: &MarketMap,
         placement_reach: &PlacementReachIndex,
     ) -> DeferredTransferOps {
+        country.transfer_market.development = world_pool.development.cloned();
         let country_id = country.id;
         let mut summary = TransferActivitySummary::new();
         let window_manager =
@@ -343,10 +344,8 @@ impl TransferTick {
         let loanees = OnceCell::new();
         for tail in tails {
             TransferExecutor::stage_pathways(data, &loanees, &tail.transfers, &tail.moves, date);
-            for (transfer, &success) in tail.transfers.iter().zip(&tail.moves.results) {
-                if success {
-                    continue;
-                }
+            for index in &tail.moves.failed {
+                let transfer = &tail.transfers[*index];
                 if let Some(country) = data.country_mut(transfer.buying_country_id) {
                     country.transfer_market.transfer_history.retain(|t| {
                         !(t.player_id == transfer.player_id

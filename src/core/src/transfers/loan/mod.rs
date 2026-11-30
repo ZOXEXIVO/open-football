@@ -32,7 +32,6 @@ use scan::LoanMarketScan;
 use crate::club::team::squad::SquadAssetClass;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
-use crate::transfers::deal::negotiation::NegotiationStatus;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, TransferMovePlausibility};
 use crate::transfers::loan::legacy::LegacyLoanGuard;
@@ -55,10 +54,6 @@ use crate::HappinessEventType;
 #[cfg(test)]
 use crate::transfers::market::TransferListingOrigin;
 
-// Loans fund short-term development or rotation minutes. Players older
-// than this are signed cheap permanent (or as free agents) rather than
-// loaned, so loan targeting above it is noise regardless of whether the
-// move is request-driven or opportunistic.
 /// [`crate::transfers::MarketAffinity::loan_affinity`] a foreign loan target
 /// must clear for a club to even consider him. Low, and deliberately below
 /// the permanent-move floor: a loan is a cheaper, more speculative piece of
@@ -71,8 +66,6 @@ use crate::transfers::market::TransferListingOrigin;
 /// two is the draw, which weights every surviving candidate by this same
 /// number — so a thin route is rare rather than forbidden.
 const FOREIGN_LOAN_VISIBILITY_FLOOR: f32 = 0.04;
-
-const MAX_LOAN_TARGET_AGE: u8 = 34;
 
 /// The three fields [`LoanPipeline::loan_option_fee`] needs, so the
 /// separate per-path action structs (domestic scan, seller broadcast,
@@ -105,10 +98,7 @@ impl LoanPipeline {
             if !negotiation.is_loan {
                 continue;
             }
-            if !matches!(
-                negotiation.status,
-                NegotiationStatus::Pending | NegotiationStatus::Countered
-            ) {
+            if !negotiation.reserves_arrival() {
                 continue;
             }
             // Stamped profile first — a FOREIGN loan target can't be
@@ -143,18 +133,12 @@ impl LoanPipeline {
     fn pending_foreign_registrations_by_club(country: &Country) -> FxHashMap<u32, u32> {
         let mut map: FxHashMap<u32, u32> = FxHashMap::default();
         for negotiation in country.transfer_market.negotiations.values() {
-            if !negotiation.is_loan {
-                continue;
-            }
-            if !matches!(
-                negotiation.status,
-                NegotiationStatus::Pending | NegotiationStatus::Countered
-            ) {
+            if !negotiation.reserves_arrival() {
                 continue;
             }
             // Stamped first for the same reason the depth count stamps: a
             // cross-border target cannot be resolved by the in-country walk.
-            let passport = negotiation.loan_target_country.or_else(|| {
+            let passport = negotiation.target_nationality.or_else(|| {
                 PlayerView::find_player_in_country(country, negotiation.player_id)
                     .map(|player| player.country_id)
             });
@@ -165,17 +149,9 @@ impl LoanPipeline {
         map
     }
 
-    /// Months from `date` to the borrower's league season end — the real
-    /// duration of a rest-of-season loan. The flat 10-month stamp put a
-    /// 10-month duration on every market-history row, including ~5-month
-    /// January loans. Mirrors the executor's `compute_loan_end` season
-    /// math (which owns the authoritative contract-side end date).
-    fn loan_duration_to_season_end(
-        country: &Country,
-        borrower_club_id: u32,
-        date: NaiveDate,
-    ) -> u8 {
-        let end = country
+    /// The date the borrower offers for a rest-of-season loan.
+    fn season_end(country: &Country, borrower_club_id: u32, date: NaiveDate) -> NaiveDate {
+        country
             .clubs
             .iter()
             .find(|c| c.id == borrower_club_id)
@@ -202,8 +178,7 @@ impl LoanPipeline {
                     date.year()
                 };
                 NaiveDate::from_ymd_opt(year, 5, 31).unwrap_or(date)
-            });
-        ((end - date).num_days().max(30) / 30).clamp(1, 12) as u8
+            })
     }
 
     // ============================================================
@@ -325,33 +300,9 @@ impl LoanPipeline {
     // Step 7b: Loan Market Scanning (other countries)
     // ============================================================
 
-    /// Age band the proactive foreign pickup will take a man in.
-    ///
-    /// A COMPATRIOT his parent has posted is judged by the band the
-    /// posting itself uses ([`UnsettledAbroadScan::MAX_AGE`], the same 25
-    /// the manager-talk loan route reads); anybody else is a cold
-    /// development pickup and keeps the 23.
-    ///
-    /// Two bands because they answer different questions. "Would a
-    /// smaller club take a stranger's prospect off him?" is a development
-    /// question. "Would his own league take back one of its own, whose
-    /// club has said he can go?" is not — it is a homecoming, and the two
-    /// years between them are exactly the population the posting model
-    /// exists for.
-    fn home_pickup_age_ok(
-        age: u8,
-        home_return_wanted: bool,
-        nationality_country_id: u32,
-        borrower_country_id: u32,
-    ) -> bool {
-        let coming_home = home_return_wanted
-            && nationality_country_id != 0
-            && nationality_country_id == borrower_country_id;
-        if coming_home {
-            age <= UnsettledAbroadScan::MAX_AGE
-        } else {
-            ForeignUnsolicitedLoanTarget::is_development(age)
-        }
+    /// A loan listing is visible abroad. A request to return home is visible to his own federation.
+    fn advertised_to(listed: bool, wants_home: bool, nationality: u32, borrower: u32) -> bool {
+        listed || (wants_home && nationality != 0 && nationality == borrower)
     }
 
     pub fn scan_foreign_loan_market(
@@ -641,11 +592,10 @@ impl UnsolicitedLoanTarget {
     /// Never a first-team contributor (`CorePlayer` / `FirstTeamUseful`),
     /// and never a player the club hasn't even evaluated yet
     /// (`UnknownNeedsEvaluation`). Prospects and young rotation players go
-    /// as development loans; genuine surplus goes at any age up to `max_age`.
+    /// as development loans; genuine surplus goes at any age.
     fn classify(
         player: &Player,
         age: u8,
-        max_age: u8,
         asset_class: SquadAssetClass,
         parent_holds: bool,
     ) -> Option<bool> {
@@ -659,9 +609,6 @@ impl UnsolicitedLoanTarget {
         // `ProspectDevelopment` off a birth year and walks straight
         // through it.
         if parent_holds {
-            return None;
-        }
-        if age > max_age {
             return None;
         }
         // Manager-pinned players are off the table entirely.
@@ -681,8 +628,9 @@ impl UnsolicitedLoanTarget {
             | SquadAssetClass::FirstTeamUseful
             | SquadAssetClass::UnknownNeedsEvaluation => None,
             SquadAssetClass::ProspectDevelopment => Some(true),
-            SquadAssetClass::RotationUseful => (age <= Self::DEVELOPMENT_AGE).then_some(true),
-            SquadAssetClass::TrueSurplus => Some(age <= Self::DEVELOPMENT_AGE),
+            SquadAssetClass::RotationUseful | SquadAssetClass::TrueSurplus => {
+                Some(age <= Self::DEVELOPMENT_AGE)
+            }
         }
     }
 }
@@ -740,15 +688,26 @@ impl ForeignUnsolicitedLoanTarget {
     /// Does this foreign player look like one his club would entertain a
     /// loan out for — i.e. clearly not their first-choice at the position?
     fn looks_loanable(age: u8, skill_ability: u8, club_best_in_group: u8) -> bool {
-        let gap = if age <= Self::DEVELOPMENT_AGE {
-            Self::PROSPECT_GAP
-        } else {
-            Self::FRINGE_GAP
-        };
+        let gap = Self::PROSPECT_GAP
+            + age
+                .saturating_sub(Self::DEVELOPMENT_AGE)
+                .min(Self::FRINGE_GAP - Self::PROSPECT_GAP);
         club_best_in_group >= skill_ability.saturating_add(gap)
     }
 
-    /// Whether a development-grade (stricter) minutes gate should apply.
+    fn development_for(player: &PlayerSummary) -> bool {
+        player.parent_loan.map_or_else(
+            || {
+                player
+                    .observed_ceiling
+                    .saturating_sub(player.observable_level)
+                    >= 8
+            },
+            |parent| parent.development,
+        )
+    }
+
+    /// A fallback for a domestic player without a recorded pathway.
     fn is_development(age: u8) -> bool {
         age <= Self::DEVELOPMENT_AGE
     }

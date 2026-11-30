@@ -25,7 +25,7 @@
 //! balance sheet (memory `feedback_balance_system_not_cases`).
 
 use crate::club::player::calculators::{ContractValuation, ValuationContext};
-use crate::transfers::deal::negotiation::NegotiationStatus;
+use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::squad::plan::BriefTier;
 use crate::{Club, Country, Player, PlayerSquadStatus};
@@ -174,6 +174,16 @@ impl WagePower {
     /// under the mandate AND a share of the subsidy counted the same money
     /// twice — the doc's $33M shirt was $55M in the tree.
     pub fn for_player(club: &Club, level_wage: f64, tier: BriefTier, reserved: f64) -> Self {
+        Self::with_commitments(club, level_wage, tier, reserved, 0.0)
+    }
+
+    pub(crate) fn with_commitments(
+        club: &Club,
+        level_wage: f64,
+        tier: BriefTier,
+        reserved: f64,
+        pending_payroll: f64,
+    ) -> Self {
         let committed: f64 = club
             .teams
             .iter()
@@ -192,7 +202,7 @@ impl WagePower {
             .max()
             .unwrap_or(0) as f64;
         let wage_headroom = Self::room_for_one_shirt(
-            (mandate - subsidy_in_mandate - committed).max(0.0),
+            (mandate - subsidy_in_mandate - committed - pending_payroll).max(0.0),
             top_earner,
         );
 
@@ -257,6 +267,39 @@ impl WagePower {
 pub struct OwnerEnvelopeReservations;
 
 impl OwnerEnvelopeReservations {
+    fn draw(talk: &TransferNegotiation) -> f64 {
+        let level = talk.opening_salary.or(talk.offered_salary).unwrap_or(0);
+        let agreed = talk
+            .current_offer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.annual_wage)
+            .or(talk.offered_salary)
+            .unwrap_or(0);
+        WagePower::envelope_draw(f64::from(level), f64::from(agreed))
+    }
+
+    /// Move this deal's wage premium from the live bids into the owner's
+    /// season spending once the buying club has actually registered him.
+    pub(crate) fn settle(country: &mut Country, id: u32) {
+        let Some(talk) = country.transfer_market.negotiations.get(&id) else {
+            return;
+        };
+        let draw = Self::draw(talk);
+        if !talk.is_loan
+            && draw > 0.0
+            && let Some(targets) = country
+                .clubs
+                .iter_mut()
+                .find(|c| c.id == talk.buying_club_id)
+                .and_then(|buyer| buyer.board.season_targets.as_mut())
+        {
+            targets
+                .owner_envelopes
+                .consume(talk.brief_tier.unwrap_or(BriefTier::C), draw);
+        }
+    }
+
     /// The sum of what this club's OTHER live negotiations in this tier
     /// would draw if they all completed.
     pub fn open(
@@ -273,17 +316,10 @@ impl OwnerEnvelopeReservations {
                 n.buying_club_id == buyer_club_id
                     && n.id != exclude_negotiation_id
                     && !n.is_loan
-                    && matches!(
-                        n.status,
-                        NegotiationStatus::Pending | NegotiationStatus::Countered
-                    )
+                    && n.reserves_arrival()
                     && n.brief_tier.unwrap_or(BriefTier::C) == tier
             })
-            .map(|n| {
-                let level = n.opening_salary.or(n.offered_salary).unwrap_or(0) as f64;
-                let asked = n.offered_salary.unwrap_or(0) as f64;
-                WagePower::envelope_draw(level, asked)
-            })
+            .map(Self::draw)
             .sum()
     }
 }

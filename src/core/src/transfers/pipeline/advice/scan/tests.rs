@@ -267,3 +267,71 @@ fn a_remembered_foreign_player_is_read_before_he_is_recommended() {
     let recommended: Vec<u32> = actions.iter().map(|a| a.recommendation.player_id).collect();
     assert_eq!(recommended, vec![61]);
 }
+
+#[test]
+fn manager_can_propose_a_familiar_player_outside_the_shortlist_for_an_open_shirt() {
+    use crate::club::mind::organs::memory::MindClock;
+    use crate::club::staff::coach::dossier::record::{PlayerDossier, SeparationCause};
+    use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason, TransferRequest};
+    use crate::{StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub};
+    let date = TestDate::today();
+    let day = MindClock::day(date);
+    let mut club = Fx::scannable_club(1);
+    let mut manager = StaffStub::build();
+    manager.id = 61;
+    manager.contract = Some(StaffClubContract::new(
+        80000,
+        date + chrono::Duration::days(400),
+        StaffPosition::Manager,
+        StaffStatus::Active,
+    ));
+    let mut previous = PlayerDossier::opened(300, 8, day - 360);
+    previous.add_matches(64);
+    previous.set_reads(0.95, 1.0, 7.8, 0.9, 0.8, 0.9, 0.8);
+    previous.set_warmth(0.93);
+    previous.close(SeparationCause::IMovedOn, 8, 25, day - 7);
+    manager.dossiers.insert(previous, day);
+    club.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![manager]);
+    club.transfer_plan
+        .transfer_requests
+        .push(TransferRequest::new(
+            4,
+            PlayerPositionType::Striker,
+            TransferNeedPriority::Important,
+            TransferNeedReason::FormationGap,
+            40,
+            80,
+            500000.0,
+        ));
+    let seller = TestClub::new(8)
+        .players(vec![
+            TestPlayer::new(300)
+                .ability(100)
+                .skills_match_ability()
+                .build(),
+        ])
+        .build();
+    let country = TestCountry::new(1).clubs(vec![club, seller]).build();
+    let lookup = CountryPlayerLookup::build(&country);
+    let map = MarketMap::default();
+    let scan = ClubAdviceScan::open(
+        &country,
+        &country.clubs[0],
+        &[],
+        &lookup,
+        WorldPool::empty(),
+        &map,
+        Fx::tick(date),
+    )
+    .unwrap();
+    let mut actions = Vec::new();
+    scan.former_player(&mut actions);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].recommendation.player_id, 300);
+    assert_eq!(actions[0].recommendation.recommender_staff_id, 61);
+    assert_eq!(
+        actions[0].recommendation.source,
+        RecommendationSource::HeadCoach
+    );
+    assert!(country.clubs[0].transfer_plan.shortlists.is_empty());
+}

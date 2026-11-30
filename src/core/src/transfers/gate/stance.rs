@@ -212,6 +212,7 @@ impl PlayerStanceBuilder {
             asks_for_a_bigger_stage: player.asks_only_for_a_bigger_stage(),
             listed_by_club: inputs.listed_by_club,
             at_favourite_club: player.favorite_clubs.contains(&inputs.seller_club.id),
+            borrower_role_trust: player.borrower_role_trust(inputs.buyer_club_id, date),
             buyer_sentiment: player
                 .mind
                 .club_sentiment(inputs.buyer_club_id, &mind_ctx)
@@ -420,6 +421,9 @@ impl OfferViewBuilder {
             buyer_region,
             offered_wage,
             promised_status,
+            projected_shares: None,
+            pitch: None,
+            alternative_share: None,
             sporting_drop,
             league_level,
             prestige_drop: stance.seller_region.league_prestige() - buyer_region.league_prestige(),
@@ -464,7 +468,7 @@ mod tests {
     use crate::transfers::pipeline::SellerPlausibilityContext;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::transfers::view::player::PlayerSummaryBuilder;
-    use crate::{PlayerFieldPositionGroup, PlayerPositionType, PlayerPreferredFoot};
+    use crate::{PlayerFieldPositionGroup, PlayerPositionType, PlayerPreferredFoot, RoleLevels};
 
     /// A market summary of a homesick loyal Brazilian at an English club:
     /// three starts in a season, a formed want, and the personality the
@@ -524,6 +528,7 @@ mod tests {
 
     fn brazilian_at_arsenal() -> PlayerSummary {
         let mut s = PlayerSummary {
+            completed_loans: Vec::new(),
             player_id: 1,
             club_id: 100,
             preferred_foot: PlayerPreferredFoot::Right,
@@ -553,11 +558,14 @@ mod tests {
             position: PlayerPositionType::Striker,
             position_group: PlayerFieldPositionGroup::Forward,
             coverage: PositionCoverage::single(PlayerPositionType::Striker),
+            role_levels: RoleLevels::natural(PlayerPositionType::Striker),
             age: 21,
             estimated_value: 8_000_000.0,
             is_listed: false,
             is_loan_listed: true,
             skill_ability: 120,
+            planned_share: None,
+            observed_ceiling: 120,
             observable_level: 120,
             pathway_stage: PathwayStage::Rotation,
             average_rating: 6.6,

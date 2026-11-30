@@ -937,7 +937,18 @@ impl CareerPlanner {
             // reading `Acting` could never take back.
             return plan.stepped_back_to(PlanStage::Committed);
         }
-        if plan.attempts + 1 >= CareerPlan::MAX_PROVE_ATTEMPTS || runway < Self::LOAN_RUNWAY {
+        // A steady role can still have value on a later placement. Repeated
+        // omissions or poor performances spend his remaining career patience faster.
+        let penalty = if matches!(
+            verdict,
+            LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
+        ) {
+            0.19
+        } else {
+            0.07
+        };
+        let remaining = runway - penalty * f32::from(plan.attempts.saturating_add(1));
+        if remaining < Self::LOAN_RUNWAY {
             return plan.succeed_with(
                 CareerArc::StepDownToPlay,
                 today,

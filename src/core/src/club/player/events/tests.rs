@@ -151,6 +151,300 @@ fn outcome<'a>(
     }
 }
 
+#[test]
+fn a_january_loan_retains_only_borrower_evidence_across_the_season_rollover() {
+    let mut p = build_player(PlayerPositionType::Striker, PersonAttributes::default());
+    seed_home(&mut p, "parent", "first");
+    let parent = Career::team("parent", "first");
+    let borrower = Career::team("borrower", "second");
+    let group = PlayerFieldPositionGroup::Forward;
+    let line = stats(7.8, 1, 0, 0, group);
+    let starter = outcome(
+        &line,
+        7.8,
+        false,
+        false,
+        false,
+        false,
+        1,
+        0,
+        MatchParticipation::Starter,
+    );
+    p.on_match_played(&starter);
+    let arrival = d(2027, 1, 12);
+    let end = d(2027, 12, 31);
+    let mut loan_contract = crate::PlayerClubContract::new_loan(40_000, end, 1, 1, 7);
+    loan_contract.started = Some(arrival);
+    p.complete_loan(super::LoanCompletion {
+        from: &parent,
+        history_source: &parent,
+        to: &borrower,
+        loan_fee: 0.0,
+        date: arrival,
+        loan_contract,
+        borrowing_club_id: 7,
+        parent_league_reputation: 3_000,
+    });
+    let mut league = starter;
+    league.date = d(2027, 2, 12);
+    league.standard_of_football = 0.45;
+    p.on_match_played(&league);
+    let mut friendly = outcome(
+        &line,
+        8.8,
+        true,
+        false,
+        false,
+        false,
+        1,
+        0,
+        MatchParticipation::Starter,
+    );
+    friendly.date = d(2027, 4, 1);
+    p.on_match_played(&friendly);
+    p.on_season_end(Season::new(2026), &borrower, d(2027, 6, 30));
+    let mut sub = stats(6.9, 0, 1, 0, group);
+    sub.minutes_played = 30;
+    let mut cup = outcome(
+        &sub,
+        6.9,
+        false,
+        true,
+        false,
+        false,
+        2,
+        1,
+        MatchParticipation::Substitute,
+    );
+    cup.date = d(2027, 8, 10);
+    cup.standard_of_football = 0.65;
+    p.on_match_played(&cup);
+    p.on_match_overlooked(false);
+    p.player_attributes.is_injured = true;
+    p.on_match_overlooked(false);
+    let record = p.close_loan_evidence(7, end).unwrap();
+    assert_eq!(
+        (record.eligible_fixtures, record.starts, record.appearances),
+        (3, 1, 2)
+    );
+    assert_eq!((record.minutes, record.goals, record.assists), (120, 1, 1));
+    assert!((record.playing_standard.unwrap() - 0.5).abs() < 0.001);
+    assert_eq!(record.average_rating, None);
+}
+
+mod recruitment_pledge {
+    use super::*;
+    use crate::club::player::model::pledge::PledgeOutcome;
+    use crate::transfers::deal::offer::PersonalTermsOffer;
+    use crate::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
+
+    fn invite(p: &Player, claim: PitchClaim) -> RecruitmentPitch {
+        RecruitmentPitch {
+            manager_id: 19,
+            club_id: 7,
+            player_id: p.id,
+            opening_id: 4,
+            proposed_on: d(2026, 8, 1),
+            until: d(2027, 5, 30),
+            ground: PitchGround::TacticalNeed,
+            claim,
+            importance: 0.9,
+            credibility: 0.8,
+            affinity: 0.7,
+        }
+    }
+
+    fn forward() -> Player {
+        build_player(PlayerPositionType::Striker, PersonAttributes::default())
+    }
+
+    #[test]
+    fn a_last_day_runner_up_keeps_a_challenge_but_misses_a_championship() {
+        for (claim, outcome) in [
+            (
+                PitchClaim::Challenge {
+                    league_id: 5,
+                    season: 2026,
+                },
+                PledgeOutcome::Kept,
+            ),
+            (
+                PitchClaim::WinTitle {
+                    league_id: 5,
+                    season: 2026,
+                },
+                PledgeOutcome::Missed,
+            ),
+        ] {
+            let mut p = forward();
+            let pitch = invite(&p, claim);
+            let terms = PersonalTermsOffer {
+                pitch: Some(pitch),
+                ..Default::default()
+            };
+            p.complete_free_agent_signing(
+                &Career::team("buyer", "first"),
+                pitch.proposed_on,
+                7,
+                6_000,
+                Some(&terms),
+            );
+            p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
+            assert_eq!(p.decision_history.recruitment_pledges.len(), 1);
+            assert_eq!(p.promises().len(), 1);
+            p.review_title_pledge(5, 2026, 1, 38, 0, None, d(2026, 8, 10));
+            assert!(!p.decision_history.recruitment_pledges[0].late_contention);
+            p.review_title_pledge(5, 2026, 37, 38, 1, None, d(2027, 5, 21));
+            p.review_title_pledge(5, 2026, 38, 38, 2, Some(false), pitch.until);
+            assert_eq!(
+                p.decision_history.recruitment_pledges[0].outcome,
+                Some(outcome)
+            );
+            let trust = p.rapport.score(19);
+            assert_eq!(trust > 0, outcome == PledgeOutcome::Kept);
+            p.review_title_pledge(5, 2026, 38, 38, 2, Some(false), pitch.until);
+            assert_eq!(p.rapport.score(19), trust);
+            assert!(p.promises().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_fixed_cover_term_survives_an_early_recovery_and_only_eligible_starts_count() {
+        let mut p = forward();
+        let claim = PitchClaim::Start {
+            position: p.position(),
+            share: 0.6,
+            injured_player: Some(4),
+        };
+        let pitch = invite(&p, claim);
+        p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
+        p.review_recruitment_role(7, 19, d(2026, 10, 3), &[4]);
+        let pledge = p.decision_history.recruitment_pledges[0];
+        assert!(matches!(
+            pledge.revision,
+            Some((_, PitchClaim::Compete(_), false))
+        ));
+        assert!(pledge.outcome.is_none());
+        for _ in 0..8 {
+            p.on_match_overlooked(false);
+        }
+        p.review_title_pledge(5, 2026, 38, 38, 0, Some(true), pitch.until);
+        p.review_recruitment_role(7, 19, d(2027, 5, 31), &[4]);
+        assert_eq!(
+            p.decision_history.recruitment_pledges[0].outcome,
+            Some(PledgeOutcome::Missed)
+        );
+        assert_eq!(p.decision_history.recruitment_pledges[0].eligible, 8);
+        assert!(p.rapport.score(19) < 0);
+    }
+
+    #[test]
+    fn actual_positions_support_an_accepted_revision_or_the_original_pledge() {
+        for accepts in [false, true] {
+            let mut p = forward();
+            let position = p.position();
+            let promise = invite(
+                &p,
+                PitchClaim::PlayPosition(PlayerPositionType::MidfielderRight),
+            );
+            p.attributes.adaptability = if accepts { 19.0 } else { 1.0 };
+            p.attributes.ambition = 10.0;
+            p.accept_recruitment_pitch(promise, promise.proposed_on, false);
+            for _ in 0..4 {
+                let line = stats(6.9, 0, 0, 0, PlayerFieldPositionGroup::Forward);
+                let mut game = outcome(
+                    &line,
+                    6.9,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    MatchParticipation::Starter,
+                );
+                game.slot = Some(position);
+                p.on_match_played(&game);
+            }
+            p.review_recruitment_role(7, 19, d(2026, 10, 3), &[]);
+            let original = p.decision_history.recruitment_pledges[0];
+            assert_eq!((original.known_assignments, original.in_position), (4, 0));
+            assert_eq!(original.revision.unwrap().2, accepts);
+            p.review_recruitment_role(7, 19, d(2027, 5, 31), &[]);
+            assert_eq!(
+                p.decision_history.recruitment_pledges[0].outcome,
+                Some(if accepts {
+                    PledgeOutcome::Renegotiated
+                } else {
+                    PledgeOutcome::Missed
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn the_original_speaker_and_missing_observations_never_charge_the_successor() {
+        let mut p = forward();
+        let claim = PitchClaim::Start {
+            position: p.position(),
+            share: 0.6,
+            injured_player: None,
+        };
+        let pitch = invite(&p, claim);
+        p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
+        p.on_match_overlooked(false);
+        p.review_recruitment_role(7, 20, d(2026, 9, 3), &[]);
+        let row = p.decision_history.recruitment_pledges[0];
+        assert_eq!(
+            (row.pitch.manager_id, row.eligible, row.outcome),
+            (19, 1, Some(PledgeOutcome::Withdrawn))
+        );
+        assert_eq!(p.rapport.score(20), 0);
+        let mut p = forward();
+        p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
+        p.player_attributes.is_injured = true;
+        p.on_match_overlooked(false);
+        p.review_recruitment_role(7, 19, d(2027, 5, 31), &[]);
+        assert_eq!(
+            p.decision_history.recruitment_pledges[0].outcome,
+            Some(PledgeOutcome::Unobservable)
+        );
+        assert_eq!(p.rapport.score(19), 0);
+    }
+
+    #[test]
+    fn the_same_starting_word_in_a_loan_has_one_role_credibility_outcome() {
+        let mut p = forward();
+        let pitch = invite(
+            &p,
+            PitchClaim::Start {
+                position: p.position(),
+                share: 0.6,
+                injured_player: None,
+            },
+        );
+        p.accept_recruitment_pitch(pitch, pitch.proposed_on, true);
+        for _ in 0..12 {
+            p.on_match_overlooked(false);
+        }
+        p.verify_promises(pitch.until, Some(7));
+        assert_eq!(p.promises().len(), 1);
+        p.review_recruitment_role(7, 19, d(2027, 5, 31), &[]);
+        assert_eq!(
+            p.decision_history.recruitment_pledges[0].outcome,
+            Some(PledgeOutcome::Missed)
+        );
+        assert_eq!(p.rapport.score(19), 0);
+        assert!(p.promises().is_empty());
+        let final_pledge = p.decision_history.recruitment_pledges[0];
+        assert_eq!(
+            final_pledge.shared_start_debt(40, 18),
+            Some(12.0 * 0.6),
+            "fixtures outside the agreed term cannot erase or increase its shortfall"
+        );
+    }
+}
+
 fn count_events(p: &Player, kind: &HappinessEventType) -> usize {
     p.happiness
         .recent_events

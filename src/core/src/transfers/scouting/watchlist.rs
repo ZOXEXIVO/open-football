@@ -27,6 +27,7 @@
 use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::scouting::watch::FormWatch;
 use crate::transfers::view::world::WorldPool;
@@ -213,7 +214,6 @@ struct WatchDemand {
 #[derive(Clone, Copy)]
 struct ShirtDemand {
     weakest: u8,
-    ages: (u8, u8),
     /// The dearest valuation a shirt with a fee envelope watches.
     dearest: f64,
     /// A shirt with no envelope watches who could come without a fee.
@@ -254,7 +254,6 @@ impl WatchDemand {
                 let buys = ceiling > 0.0;
                 let shirt = ShirtDemand {
                     weakest,
-                    ages: slot.age_band,
                     dearest: if buys { ceiling } else { f64::NEG_INFINITY },
                     borrows: !buys,
                 };
@@ -273,8 +272,6 @@ impl WatchDemand {
     ) -> bool {
         self.groups[group.index()].is_some_and(|shirt| {
             summary.skill_ability >= shirt.weakest
-                && summary.age >= shirt.ages.0
-                && summary.age <= shirt.ages.1
                 && (summary.estimated_value <= shirt.dearest
                     || shirt.borrows
                         && MarketKnowledge::comes_without_a_fee(
@@ -289,7 +286,6 @@ impl ShirtDemand {
     fn widen(self, other: ShirtDemand) -> Self {
         ShirtDemand {
             weakest: self.weakest.min(other.weakest),
-            ages: (self.ages.0.min(other.ages.0), self.ages.1.max(other.ages.1)),
             dearest: self.dearest.max(other.dearest),
             borrows: self.borrows || other.borrows,
         }
@@ -470,9 +466,6 @@ impl<'a> SlotBoard<'a> {
         board: &mut TopBoard<'a>,
     ) {
         let envelope_ceiling = MarketKnowledge::envelope_ceiling(slot);
-        if candidate.age < slot.age_band.0 || candidate.age > slot.age_band.1 {
-            return;
-        }
         if candidate.club_id == self.club.id || self.club.is_rival(candidate.club_id) {
             return;
         }
@@ -531,7 +524,13 @@ impl<'a> SlotBoard<'a> {
         } else {
             0.25
         };
-        let score = MarketKnowledge::board_score(gain, candidate, role_fit, language);
+        let preference = RecruitmentHorizon::for_reason(&slot.reason).age_preference(
+            candidate.age,
+            slot.age_band.0,
+            slot.age_band.1,
+        );
+        let score = MarketKnowledge::board_score(gain, candidate, role_fit, language)
+            - (1.0 - preference) * 12.0;
         // The full read — market reach included — only for a name
         // about to take a place.
         if !board.admits(score, candidate.player_id) {
