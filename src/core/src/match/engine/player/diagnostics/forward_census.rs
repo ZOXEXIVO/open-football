@@ -1407,7 +1407,7 @@ impl ForwardCensus {
 
             if !dead {
                 live_ticks += 1;
-                if speed <= DefenderCensus::BAND_EDGES[1] {
+                if speed <= super::CensusIndex::BAND_EDGES[1] {
                     slow_live_ticks += 1;
                 }
             }
@@ -1470,22 +1470,15 @@ impl ForwardCensus {
             (step * Self::METRES_PER_UNIT * 1000.0) as u64,
             Ordering::Relaxed,
         );
-        Self::bump(&MOTION_BANDS[place][held][live][Self::band(speed)]);
-        if speed > DefenderCensus::BAND_EDGES[3] {
+        Self::bump(&MOTION_BANDS[place][held][live][super::CensusIndex::band(speed)]);
+        if speed > super::CensusIndex::BAND_EDGES[3] {
             watch.sprint_ticks += 1;
             if watch.sprint_ticks == Self::SPRINT_TICKS {
                 Self::bump(&SPRINTS[place][held][live]);
             }
-        } else if speed < DefenderCensus::BAND_EDGES[2] {
+        } else if speed < super::CensusIndex::BAND_EDGES[2] {
             watch.sprint_ticks = 0;
         }
-    }
-
-    fn band(speed_mps: f32) -> usize {
-        DefenderCensus::BAND_EDGES
-            .iter()
-            .position(|edge| speed_mps <= *edge)
-            .unwrap_or(DefenderCensus::BAND_EDGES.len())
     }
 
     /// The state he was in as the ball reached him, `Running`'s age if that

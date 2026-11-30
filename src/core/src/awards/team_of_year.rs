@@ -1,4 +1,3 @@
-use super::weekly::WeeklyAwardsTick;
 use crate::league::awards::{
     AwardAggregator, TeamOfTheWeekSelector, TeamOfTheWeekSlot, TeamOfTheYearAward,
 };
@@ -85,38 +84,11 @@ impl TeamOfTheYearTick {
 
                 let mut slots: Vec<TeamOfTheWeekSlot> = Vec::with_capacity(team.len());
                 for (pid, pos, score, agg) in team {
-                    let Some(player) = data.player(pid) else {
-                        continue;
-                    };
-                    let player_name = format!(
-                        "{} {}",
-                        player.full_name.display_first_name(),
-                        player.full_name.display_last_name()
-                    );
-                    let player_slug = player.slug();
-                    let (club_id, club_name, club_slug) =
-                        WeeklyAwardsTick::resolve_club_card(data, pid);
-                    slots.push(TeamOfTheWeekSlot {
-                        player_id: pid,
-                        player_name,
-                        player_slug,
-                        club_id,
-                        club_name,
-                        club_slug,
-                        position_group: pos,
-                        score,
-                        matches_played: agg.matches_played,
-                        goals: agg.goals,
-                        assists: agg.assists,
-                        // Printed value is the plain mean, matching the
-                        // weekly / monthly award tables and the player
-                        // pages. Protection against the small-sample
-                        // late-season callup who tops the raw board is
-                        // already applied where it belongs: the
-                        // `min_apps` gate above, and the regressed
-                        // `score` that picked this XI.
-                        average_rating: agg.average_rating(),
-                    });
+                    if let Some(slot) =
+                        TeamOfTheWeekSlot::from_candidate(data, pid, pos, score, &agg)
+                    {
+                        slots.push(slot);
+                    }
                 }
                 Some(PendingTeamOfYear {
                     league_id: league.id,

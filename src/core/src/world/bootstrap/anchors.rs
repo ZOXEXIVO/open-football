@@ -90,7 +90,7 @@ impl Player {
             .statistics_history
             .items
             .iter()
-            .any(|item| item.statistics.played + item.statistics.played_subs > 0);
+            .any(|item| item.statistics.total_games() > 0);
         let mut situation = self.mind_situation(date, place.country_id, place.country_code);
         situation.club_reputation = place.club_standing;
         situation.division_reputation = place.division_reputation;

@@ -198,6 +198,64 @@ impl Recall {
     /// forty things is not a memory.
     pub const MAX_EPISODES: usize = 8;
 
+    /// The memory's live strength for this rememberer, or `None` once it
+    /// has faded below the recall floor. Both the mutating and read-only
+    /// paths ask this same question, so neither can disagree about what
+    /// is still reachable.
+    fn retention(episode: &MindEpisode, ctx: &RecallContext) -> Option<f32> {
+        let beta = ForgettingCurve::beta(
+            ctx.professionalism,
+            ctx.consistency,
+            ctx.temperament,
+            episode.valence(),
+        );
+        let retention = ForgettingCurve::retention_protected(
+            episode.encoding(),
+            episode.last_touched,
+            ctx.today,
+            beta,
+            episode.is_flashbulb(),
+        );
+        (retention >= ForgettingCurve::FAINT).then_some(retention)
+    }
+
+    /// Mood-congruent retrieval: a memory that agrees with how he feels
+    /// surfaces more readily than one that does not.
+    fn vividness(episode: &MindEpisode, retention: f32, mood: f32) -> f32 {
+        (retention * (1.0 + mood * episode.valence() * Self::MOOD_CONGRUENCE)).clamp(0.0, 1.0)
+    }
+
+    /// The beliefs and standing accounts a cue reaches. Both recall
+    /// paths return the same payload, so the filter runs once.
+    fn convictions(
+        semantic: &SemanticStore,
+        ledger: &AttributionLedger,
+        cue: RecallCue,
+        today: EpochDay,
+    ) -> (Vec<SemanticFact>, Vec<ActorAccount>) {
+        let mut facts: Vec<SemanticFact> = semantic
+            .iter()
+            .filter(|f| cue.matches_subject(f.subject))
+            .copied()
+            .collect();
+        facts.sort_by(|a, b| {
+            b.strength()
+                .partial_cmp(&a.strength())
+                .unwrap_or(Ordering::Equal)
+        });
+
+        let accounts: Vec<ActorAccount> = ledger
+            .iter()
+            .filter(|a| cue.matches_subject(a.actor))
+            .filter_map(|a| {
+                let floor = Ledger::floor_from_sentiment(Semantic::sentiment(semantic, a.actor));
+                Ledger::account(ledger, a.actor, today, floor)
+            })
+            .collect();
+
+        (facts, accounts)
+    }
+
     /// Remember. Mutates: what comes back is rehearsed (strengthened,
     /// clock reset) and drifts a little toward how he feels about things
     /// now.
@@ -218,31 +276,12 @@ impl Recall {
                 continue;
             }
 
-            let beta = ForgettingCurve::beta(
-                ctx.professionalism,
-                ctx.consistency,
-                ctx.temperament,
-                episode.valence(),
-            );
-            let retention = ForgettingCurve::retention_protected(
-                episode.encoding(),
-                episode.last_touched,
-                ctx.today,
-                beta,
-                episode.is_flashbulb(),
-            );
-            if retention < ForgettingCurve::FAINT {
+            let Some(retention) = Self::retention(episode, ctx) else {
                 continue;
-            }
-
-            // Mood-congruent retrieval: a memory that agrees with how he
-            // feels surfaces more readily than one that does not.
-            let congruence = 1.0 + mood * episode.valence() * Self::MOOD_CONGRUENCE;
-            let vividness = (retention * congruence).clamp(0.0, 1.0);
-
+            };
             recalled.push(RecalledEpisode {
                 episode: *episode,
-                vividness,
+                vividness: Self::vividness(episode, retention, mood),
             });
         }
 
@@ -273,27 +312,7 @@ impl Recall {
             stored.set_valence(valence + (disposition - valence) * Self::RECONSOLIDATION_DRIFT);
         }
 
-        // ── Convictions ─────────────────────────────────────────
-        let mut facts: Vec<SemanticFact> = semantic
-            .iter()
-            .filter(|f| cue.matches_subject(f.subject))
-            .copied()
-            .collect();
-        facts.sort_by(|a, b| {
-            b.strength()
-                .partial_cmp(&a.strength())
-                .unwrap_or(Ordering::Equal)
-        });
-
-        // ── Standing accounts ───────────────────────────────────
-        let accounts: Vec<ActorAccount> = ledger
-            .iter()
-            .filter(|a| cue.matches_subject(a.actor))
-            .filter_map(|a| {
-                let floor = Ledger::floor_from_sentiment(Semantic::sentiment(semantic, a.actor));
-                Ledger::account(ledger, a.actor, ctx.today, floor)
-            })
-            .collect();
+        let (facts, accounts) = Self::convictions(semantic, ledger, cue, ctx.today);
 
         RecallResult {
             episodes: recalled,
@@ -325,26 +344,12 @@ impl Recall {
             if !cue.matches_episode(episode) {
                 continue;
             }
-            let beta = ForgettingCurve::beta(
-                ctx.professionalism,
-                ctx.consistency,
-                ctx.temperament,
-                episode.valence(),
-            );
-            let retention = ForgettingCurve::retention_protected(
-                episode.encoding(),
-                episode.last_touched,
-                ctx.today,
-                beta,
-                episode.is_flashbulb(),
-            );
-            if retention < ForgettingCurve::FAINT {
+            let Some(retention) = Self::retention(episode, ctx) else {
                 continue;
-            }
-            let congruence = 1.0 + mood * episode.valence() * Self::MOOD_CONGRUENCE;
+            };
             recalled.push(RecalledEpisode {
                 episode: *episode,
-                vividness: (retention * congruence).clamp(0.0, 1.0),
+                vividness: Self::vividness(episode, retention, mood),
             });
         }
         recalled.sort_by(|a, b| {
@@ -354,25 +359,7 @@ impl Recall {
         });
         recalled.truncate(Self::MAX_EPISODES);
 
-        let mut facts: Vec<SemanticFact> = semantic
-            .iter()
-            .filter(|f| cue.matches_subject(f.subject))
-            .copied()
-            .collect();
-        facts.sort_by(|a, b| {
-            b.strength()
-                .partial_cmp(&a.strength())
-                .unwrap_or(Ordering::Equal)
-        });
-
-        let accounts: Vec<ActorAccount> = ledger
-            .iter()
-            .filter(|a| cue.matches_subject(a.actor))
-            .filter_map(|a| {
-                let floor = Ledger::floor_from_sentiment(Semantic::sentiment(semantic, a.actor));
-                Ledger::account(ledger, a.actor, ctx.today, floor)
-            })
-            .collect();
+        let (facts, accounts) = Self::convictions(semantic, ledger, cue, ctx.today);
 
         RecallResult {
             episodes: recalled,
@@ -402,22 +389,9 @@ impl Recall {
             if !cue.matches_episode(episode) {
                 continue;
             }
-            let beta = ForgettingCurve::beta(
-                ctx.professionalism,
-                ctx.consistency,
-                ctx.temperament,
-                episode.valence(),
-            );
-            let retention = ForgettingCurve::retention_protected(
-                episode.encoding(),
-                episode.last_touched,
-                ctx.today,
-                beta,
-                episode.is_flashbulb(),
-            );
-            if retention < ForgettingCurve::FAINT {
+            let Some(retention) = Self::retention(episode, ctx) else {
                 continue;
-            }
+            };
             episodic_sum += episode.valence() * retention;
             episodic_count += 1;
         }

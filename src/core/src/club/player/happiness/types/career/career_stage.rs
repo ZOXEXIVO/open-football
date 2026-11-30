@@ -9,6 +9,7 @@
 //! [`RetirementAnnounced`]: crate::HappinessEventType::RetirementAnnounced
 //! [`CoachingCareerInterest`]: crate::HappinessEventType::CoachingCareerInterest
 
+use super::super::PushUnique;
 /// Which career-stage moment this payload describes. The renderer keys off
 /// this first, then folds in the reason / evidence atoms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,9 +198,7 @@ impl CareerStageEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: CareerStageEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 }

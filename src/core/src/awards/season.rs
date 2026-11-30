@@ -131,7 +131,7 @@ impl SeasonAwardsTick {
         // late-season-burst winner.
         let pos = player.position().position_group();
         let avg_rating = player.statistics.average_rating_realistic(pos);
-        let matches_played = player.statistics.played + player.statistics.played_subs;
+        let matches_played = player.statistics.total_games();
         let goals = player.statistics.goals;
         let assists = player.statistics.assists;
         let mut ctx = RecognitionEventContext::new(recognition_kind).with_league(league_id);

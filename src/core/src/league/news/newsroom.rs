@@ -1,4 +1,5 @@
 use crate::club::news::NewspaperIssue;
+use crate::club::news::types::NewspaperShelf;
 use chrono::NaiveDate;
 use std::collections::VecDeque;
 
@@ -59,11 +60,12 @@ impl LeagueNewsroom {
     /// File a finished edition, dropping the oldest once the shelf is
     /// full.
     pub fn publish(&mut self, issue: NewspaperIssue) {
-        self.issues.push_front(issue);
-        while self.issues.len() > Self::MAX_ISSUES {
-            self.issues.pop_back();
-        }
-        self.next_number = self.next_number.saturating_add(1);
+        NewspaperShelf::publish(
+            &mut self.issues,
+            &mut self.next_number,
+            issue,
+            Self::MAX_ISSUES,
+        );
     }
 
     /// Whether this month has already been put to bed — printed or

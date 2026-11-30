@@ -215,7 +215,7 @@ impl TeamBehaviour {
         // single stinker doesn't summon a meeting after three games.
         let pos = player.position().position_group();
         let form = player.statistics.average_rating_realistic(pos);
-        let apps = player.statistics.played + player.statistics.played_subs;
+        let apps = player.statistics.total_games();
         if apps >= 3
             && mgr_discipline >= 14
             && form > 0.0

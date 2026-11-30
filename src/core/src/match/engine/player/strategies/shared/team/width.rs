@@ -31,7 +31,7 @@
 //! stays put.
 
 use crate::r#match::engine::ball::ball::OffsideLine;
-use crate::r#match::{Flank, MatchContext, StateProcessingContext, WidePlan};
+use crate::r#match::{Flank, MatchContext, StateProcessingContext, SteeringBehavior, WidePlan};
 use nalgebra::Vector3;
 
 /// What the wide channel wants from this player right now.
@@ -181,6 +181,20 @@ impl WideChannel {
     #[cfg(not(feature = "match-logs"))]
     #[inline(always)]
     pub fn note_tick(_ctx: &StateProcessingContext) {}
+
+    /// The arrive steering every wide state uses: head for the channel
+    /// target and slow at the same distance, so a full-back, a wide
+    /// midfielder and a forward hold the touchline the same way.
+    pub fn arrive(ctx: &StateProcessingContext, slowing_distance: f32) -> Vector3<f32> {
+        Self::note_tick(ctx);
+        let target = Self::target(ctx, Self::intent(ctx));
+        SteeringBehavior::Arrive {
+            target,
+            slowing_distance,
+        }
+        .calculate(ctx.player)
+        .velocity
+    }
 
     /// Where he is going, for the intent he has been given.
     ///

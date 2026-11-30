@@ -281,7 +281,7 @@ impl CoachDecisionState {
         // by enough margin to register with the coach even after the
         // sample-size discount. The 4-app floor remains as a basic
         // observability gate.
-        if regressed_avg > 7.5 && player.statistics.played + player.statistics.played_subs > 3 {
+        if regressed_avg > 7.5 && player.statistics.total_games() > 3 {
             impression.bias.quality_offset =
                 (impression.bias.quality_offset + 0.3).clamp(-3.0, 3.0);
         }

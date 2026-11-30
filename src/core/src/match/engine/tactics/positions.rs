@@ -111,10 +111,10 @@ impl TacticalPositions {
             PlayerPositionType::ForwardLeft
             | PlayerPositionType::ForwardCenter
             | PlayerPositionType::ForwardRight => {
-                Self::forward_waypoints(base_x, base_y, direction, goal_x, goal_y)
+                Self::direct_waypoints(base_x, base_y, direction, goal_x, goal_y)
             }
             PlayerPositionType::Striker => {
-                Self::striker_waypoints(base_x, base_y, direction, goal_x, goal_y)
+                Self::direct_waypoints(base_x, base_y, direction, goal_x, goal_y)
             }
         }
     }
@@ -196,25 +196,10 @@ impl TacticalPositions {
         ]
     }
 
-    /// Forwards — extended path to opponent's goal with intermediate waypoints.
-    fn forward_waypoints(
-        base_x: f32,
-        base_y: f32,
-        direction: f32,
-        goal_x: f32,
-        goal_y: f32,
-    ) -> Vec<(f32, f32)> {
-        let distance_to_goal = (goal_x - base_x).abs();
-        let step = distance_to_goal / 3.0;
-        vec![
-            (base_x + step * direction, base_y),
-            (base_x + step * 2.0 * direction, base_y),
-            (goal_x, goal_y),
-        ]
-    }
-
-    /// Striker — direct path to opponent's goal with intermediate waypoints.
-    fn striker_waypoints(
+    /// Forwards and strikers - direct path to the opponent's goal with
+    /// intermediate waypoints. Both roles run the same line; only the
+    /// attacking midfielder's four-step path differs.
+    fn direct_waypoints(
         base_x: f32,
         base_y: f32,
         direction: f32,

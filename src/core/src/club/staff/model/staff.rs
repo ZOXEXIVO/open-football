@@ -679,6 +679,12 @@ pub enum CoachingStyle {
 }
 
 impl Staff {
+    /// His name as the UI lists it, one string so every lookup formats
+    /// the same pair of fields.
+    pub fn display_name(&self) -> String {
+        format!("{} {}", self.full_name.first_name, self.full_name.last_name)
+    }
+
     /// He has no place for the player himself: not in his plans, or put
     /// in the shop window by the club after he had frozen him out. A man
     /// the club is selling whom he still picks is not his call.

@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 use crate::club::player::contract::PlayerSquadStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,9 +192,7 @@ impl ContractEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: ContractEventEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 }

@@ -16,7 +16,6 @@ use crate::r#match::forwarders::states::shared::{
 use crate::r#match::player::strategies::shared::team::WideChannel;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
-    SteeringBehavior,
 };
 use nalgebra::Vector3;
 
@@ -33,16 +32,7 @@ impl StateProcessingHandler for ForwardHoldingWidthState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        WideChannel::note_tick(ctx);
-        let target = WideChannel::target(ctx, WideChannel::intent(ctx));
-        Some(
-            SteeringBehavior::Arrive {
-                target,
-                slowing_distance: SETTLE,
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
+        Some(WideChannel::arrive(ctx, SETTLE))
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

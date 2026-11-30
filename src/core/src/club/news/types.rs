@@ -4196,6 +4196,25 @@ impl NewspaperIssue {
     }
 }
 
+/// The rolling shelf both newsrooms keep: newest edition first, bounded
+/// to the publication's own limit, with a monotonic issue number.
+pub struct NewspaperShelf;
+
+impl NewspaperShelf {
+    pub fn publish(
+        issues: &mut VecDeque<NewspaperIssue>,
+        next_number: &mut u32,
+        issue: NewspaperIssue,
+        max_issues: usize,
+    ) {
+        issues.push_front(issue);
+        while issues.len() > max_issues {
+            issues.pop_back();
+        }
+        *next_number = next_number.saturating_add(1);
+    }
+}
+
 /// A side's local paper: its masthead and its back numbers. Bounded to
 /// [`Self::MAX_ISSUES`] editions, so the world's full team list keeps a
 /// fixed and predictable memory cost however long a save runs.
@@ -4252,11 +4271,12 @@ impl TeamNewsroom {
     /// File a finished edition, dropping the oldest once the shelf is
     /// full.
     pub fn publish(&mut self, issue: NewspaperIssue) {
-        self.issues.push_front(issue);
-        while self.issues.len() > Self::MAX_ISSUES {
-            self.issues.pop_back();
-        }
-        self.next_number = self.next_number.saturating_add(1);
+        NewspaperShelf::publish(
+            &mut self.issues,
+            &mut self.next_number,
+            issue,
+            Self::MAX_ISSUES,
+        );
     }
 
     pub fn latest(&self) -> Option<&NewspaperIssue> {

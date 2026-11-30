@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 use super::CareerDesireEvidence;
 
 /// Specific flavour of life-simulation request / mood. Kept closed so
@@ -182,9 +183,7 @@ impl LifeSimulationDesireContext {
     }
 
     pub fn with_evidence(mut self, evidence: CareerDesireEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 }

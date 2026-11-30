@@ -459,7 +459,7 @@ impl Club {
                     }
                     candidates.push((
                         team.league_id.is_some(),
-                        p.statistics.played + p.statistics.played_subs,
+                        p.statistics.total_games(),
                         AbilityEstimator::observable_level(p),
                         ti,
                         p.id,

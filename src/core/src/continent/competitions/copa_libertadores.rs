@@ -578,17 +578,7 @@ impl CopaLibertadores {
     /// with a winner recorded), and `None` until `maybe_advance_knockout`
     /// has scheduled the final and its result has been applied.
     pub fn final_result(&self) -> Option<(u32, u32)> {
-        if !matches!(self.current_stage, CompetitionStage::Final) {
-            return None;
-        }
-        let tie = self.knockout_round.first()?;
-        let winner = tie.winner?;
-        let loser = if winner == tie.home_team {
-            tie.away_team
-        } else {
-            tie.home_team
-        };
-        Some((winner, loser))
+        KnockoutTie::final_result(&self.current_stage, &self.knockout_round)
     }
 }
 

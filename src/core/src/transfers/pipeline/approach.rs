@@ -13,8 +13,8 @@ use crate::club::CareerRunway;
 use crate::club::board::mandate::{FeeEnvelope, MandatePurpose, SigningMandate};
 use crate::club::player::contract::PlayerSquadStatus;
 use crate::club::player::contract::contract::ClubLevelAnchor;
-use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::coach::projection::ArrivalCandidate;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutMonitoringStatus;
 use crate::transfers::TransferWindowManager;
@@ -29,6 +29,9 @@ use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility}
 use crate::transfers::view::player::PlayerSummaryBuilder;
 mod domestic;
 mod foreign;
+mod scouting;
+
+pub(super) use scouting::ScoutView;
 
 /// What the board decided one deal is, and what it is worth to it.
 ///
@@ -54,8 +57,8 @@ use crate::transfers::pipeline::{
 };
 use crate::transfers::pool::FreeAgentBumpBatch;
 use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
-use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
+use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::squad::plan::{BriefTier, MoneySlack, PlanningCadence};
 use crate::transfers::squad::promotion::ShirtQuote;
 use crate::transfers::value::upgrade::{TargetBelief, UpgradeMath};
@@ -559,7 +562,8 @@ impl ApproachBuilder {
             player.age(date),
             date,
             club.board.mandate_author(),
-        ).for_owner(&club.philosophy);
+        )
+        .for_owner(&club.philosophy);
         let deadline = PlanningCadence::deadline_window(ctx.buy_country, date);
         let envelope = club.board.fee_envelope(
             &mandate,
@@ -1225,9 +1229,18 @@ impl ApproachPass {
         prospect: &ProspectSigningContext,
     ) -> TransferApproach {
         if let Some(brief) = request.filter(|r| r.division_shortfall > 0) {
-            return ShirtQuote::approach(brief, budget.min(brief.budget_allocation), prospect.wage_headroom,
-                estimated_fee, prospect.expected_wage, prospect.buyer_rep_score, player_age,
-                prospect.scout_assessed.map_or(brief.ideal_ability, |(level, _)| level));
+            return ShirtQuote::approach(
+                brief,
+                budget.min(brief.budget_allocation),
+                prospect.wage_headroom,
+                estimated_fee,
+                prospect.expected_wage,
+                prospect.buyer_rep_score,
+                player_age,
+                prospect
+                    .scout_assessed
+                    .map_or(brief.ideal_ability, |(level, _)| level),
+            );
         }
         if let Some(approach) =
             Self::philosophy_approach(philosophy, player_age, budget, estimated_fee)
@@ -1548,7 +1561,7 @@ impl ApproachPass {
                 let service = CareerRunway::at(player_age);
                 let assessed_growth = f32::from(potential.saturating_sub(ability));
                 assessed_growth * (0.65 + 0.35 * service) >= 10.0
-            },
+            }
             _ => false,
         }
     }

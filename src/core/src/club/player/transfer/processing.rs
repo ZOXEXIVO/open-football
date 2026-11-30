@@ -567,7 +567,7 @@ impl Player {
             // inside its last 365 days and the player has crossed the
             // appearance threshold this season. Helper handles both
             // gates internally.
-            let season_apps = self.statistics.played + self.statistics.played_subs;
+            let season_apps = self.statistics.total_games();
             let _ = contract.try_apply_appearance_extension(season_apps, now.date());
         } else if !self.is_on_loan() {
             result.contract.no_contract = true;

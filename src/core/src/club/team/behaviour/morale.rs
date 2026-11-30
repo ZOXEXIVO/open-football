@@ -1012,6 +1012,44 @@ impl Player {
 }
 
 impl TeamBehaviour {
+    /// Shared evidence every first-team-football dream carries: time at
+    /// the club and the ambition hot-band. Each audit adds its own
+    /// situation evidence on top.
+    fn career_desire_with_tenure(
+        mut desire: CareerDesireEventContext,
+        player: &Player,
+        today: NaiveDate,
+    ) -> CareerDesireEventContext {
+        if let Some(days) = player.days_since_transfer(today) {
+            desire = desire.with_days_at_club(days.clamp(0, u32::MAX as i64) as u32);
+        }
+        if player.attributes.ambition >= 14.0 {
+            desire = desire.with_evidence(CareerDesireEvidence::HighAmbition);
+        }
+        desire
+    }
+
+    /// Magnitude, cause, scope, follow-up and cooldown are fixed for the
+    /// first-team-football beat; audits only vary the career evidence
+    /// that explains why the player is dreaming it.
+    fn emit_wants_first_team_football(player: &mut Player, desire: CareerDesireEventContext) {
+        let magnitude = HappinessConfig::default().catalog.wants_first_team_football;
+        let happiness_ctx = HappinessEventContext::new(
+            HappinessEventCause::ReputationAdmiration,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::Personal,
+        )
+        .with_career_desire_context(desire)
+        .with_follow_up(HappinessEventFollowUp::ContractRequestRisk);
+        player.happiness.add_event_with_context_and_cooldown(
+            HappinessEventType::WantsFirstTeamFootball,
+            magnitude,
+            None,
+            happiness_ctx,
+            60,
+        );
+    }
+
     /// Monthly contract-stalemate audit. Where the deterministic country
     /// pipeline reasons about *listing*, this surfaces the player-facing
     /// [`ContractTalksStalled`] signal once a renewal has genuinely broken
@@ -1249,40 +1287,15 @@ impl TeamBehaviour {
                 continue;
             }
 
-            let days_at_club = player
-                .days_since_transfer(today)
-                .map(|d| d.clamp(0, u32::MAX as i64) as u32)
-                .unwrap_or(0);
-
             let mut desire =
                 CareerDesireEventContext::new(CareerDesireKind::FirstTeamBreakthroughAmbition)
                     .with_player_ability(player.player_attributes.current_ability)
                     .with_evidence(CareerDesireEvidence::StuckInReserveSquad);
-            if days_at_club > 0 {
-                desire = desire.with_days_at_club(days_at_club);
-            }
-            if ambition >= 14.0 {
-                desire = desire.with_evidence(CareerDesireEvidence::HighAmbition);
-            }
             if (24..=31).contains(&age) {
                 desire = desire.with_evidence(CareerDesireEvidence::PrimeCareerWindow);
             }
-
-            let magnitude = HappinessConfig::default().catalog.wants_first_team_football;
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::ReputationAdmiration,
-                HappinessEventSeverity::from_magnitude(magnitude),
-                HappinessEventScope::Personal,
-            )
-            .with_career_desire_context(desire)
-            .with_follow_up(HappinessEventFollowUp::ContractRequestRisk);
-            player.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::WantsFirstTeamFootball,
-                magnitude,
-                None,
-                happiness_ctx,
-                60,
-            );
+            let desire = Self::career_desire_with_tenure(desire, player, today);
+            Self::emit_wants_first_team_football(player, desire);
         }
     }
 
@@ -1341,11 +1354,6 @@ impl TeamBehaviour {
                 continue;
             };
 
-            let days_at_club = player
-                .days_since_transfer(today)
-                .map(|d| d.clamp(0, u32::MAX as i64) as u32)
-                .unwrap_or(0);
-
             let mut desire =
                 CareerDesireEventContext::new(CareerDesireKind::FirstTeamBreakthroughAmbition)
                     .with_player_ability(player.player_attributes.current_ability)
@@ -1353,31 +1361,11 @@ impl TeamBehaviour {
             if anxiety.serial_loanee {
                 desire = desire.with_evidence(CareerDesireEvidence::SerialLoanSpells);
             }
-            if days_at_club > 0 {
-                desire = desire.with_days_at_club(days_at_club);
-            }
-            if player.attributes.ambition >= 14.0 {
-                desire = desire.with_evidence(CareerDesireEvidence::HighAmbition);
-            }
             if anxiety.in_prime_window {
                 desire = desire.with_evidence(CareerDesireEvidence::PrimeCareerWindow);
             }
-
-            let magnitude = HappinessConfig::default().catalog.wants_first_team_football;
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::ReputationAdmiration,
-                HappinessEventSeverity::from_magnitude(magnitude),
-                HappinessEventScope::Personal,
-            )
-            .with_career_desire_context(desire)
-            .with_follow_up(HappinessEventFollowUp::ContractRequestRisk);
-            player.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::WantsFirstTeamFootball,
-                magnitude,
-                None,
-                happiness_ctx,
-                60,
-            );
+            let desire = Self::career_desire_with_tenure(desire, player, today);
+            Self::emit_wants_first_team_football(player, desire);
         }
     }
 
@@ -1633,36 +1621,12 @@ impl TeamBehaviour {
                 continue;
             }
 
-            let days_at_club = player
-                .days_since_transfer(today)
-                .map(|d| d.clamp(0, u32::MAX as i64) as u32)
-                .unwrap_or(0);
-            let mut desire =
+            let desire =
                 CareerDesireEventContext::new(CareerDesireKind::FirstTeamBreakthroughAmbition)
                     .with_player_ability(player.player_attributes.current_ability)
                     .with_evidence(CareerDesireEvidence::ProvenOnLoan);
-            if days_at_club > 0 {
-                desire = desire.with_days_at_club(days_at_club);
-            }
-            if player.attributes.ambition >= 14.0 {
-                desire = desire.with_evidence(CareerDesireEvidence::HighAmbition);
-            }
-
-            let magnitude = HappinessConfig::default().catalog.wants_first_team_football;
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::ReputationAdmiration,
-                HappinessEventSeverity::from_magnitude(magnitude),
-                HappinessEventScope::Personal,
-            )
-            .with_career_desire_context(desire)
-            .with_follow_up(HappinessEventFollowUp::ContractRequestRisk);
-            player.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::WantsFirstTeamFootball,
-                magnitude,
-                None,
-                happiness_ctx,
-                60,
-            );
+            let desire = Self::career_desire_with_tenure(desire, player, today);
+            Self::emit_wants_first_team_football(player, desire);
         }
     }
 
@@ -1731,7 +1695,7 @@ impl TeamBehaviour {
             {
                 continue;
             }
-            let apps = player.statistics.played + player.statistics.played_subs;
+            let apps = player.statistics.total_games();
             let rating = player
                 .statistics
                 .average_rating_realistic(player.position().position_group());
@@ -2129,7 +2093,7 @@ impl TeamBehaviour {
             })
             .filter(|p| Self::arrived_with_weight(p))
             .filter(|p| {
-                let apps = p.statistics.played + p.statistics.played_subs;
+                let apps = p.statistics.total_games();
                 let rating = p
                     .statistics
                     .average_rating_realistic(p.position().position_group());
@@ -2528,7 +2492,7 @@ impl TeamBehaviour {
             .filter(|p| Self::arrived_with_weight(p))
             .filter_map(|p| {
                 let share = p.statistics.played as f32 / matches;
-                let apps = p.statistics.played + p.statistics.played_subs;
+                let apps = p.statistics.total_games();
                 let rating = p
                     .statistics
                     .average_rating_realistic(p.position().position_group());
@@ -2574,7 +2538,7 @@ impl Player {
             return;
         }
         let own_group = self.position().position_group();
-        let apps = self.statistics.played + self.statistics.played_subs;
+        let apps = self.statistics.total_games();
         let share = self.statistics.played as f32 / matches;
         if apps < OVERLOOKED_MIN_APPS || share > OVERLOOKED_MAX_SHARE {
             return;
@@ -2742,7 +2706,7 @@ impl TeamBehaviour {
             }
 
             // In-form seniors flip the anxiety into shop-window drive.
-            let apps = player.statistics.played + player.statistics.played_subs;
+            let apps = player.statistics.total_games();
             let rating = player
                 .statistics
                 .average_rating_realistic(player.position().position_group());

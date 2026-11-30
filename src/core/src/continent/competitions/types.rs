@@ -217,6 +217,23 @@ impl KnockoutTie {
         }
     }
 
+    /// `(winner, loser)` once the bracket has reached a resolved Final:
+    /// one tie at `Final` with a winner recorded. Both continental
+    /// formats expose the same accessor off this rule.
+    pub fn final_result(stage: &CompetitionStage, ties: &[KnockoutTie]) -> Option<(u32, u32)> {
+        if !matches!(stage, CompetitionStage::Final) {
+            return None;
+        }
+        let tie = ties.first()?;
+        let winner = tie.winner?;
+        let loser = if winner == tie.home_team {
+            tie.away_team
+        } else {
+            tie.home_team
+        };
+        Some((winner, loser))
+    }
+
     pub fn record_leg1(&mut self, home_goals: u8, away_goals: u8) {
         self.leg1_score = Some((home_goals, away_goals));
     }

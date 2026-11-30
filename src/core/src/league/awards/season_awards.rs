@@ -298,13 +298,23 @@ pub struct CandidateAggregate {
     pub primary_position: Option<PlayerFieldPositionGroup>,
 }
 
-impl CandidateAggregate {
-    pub fn average_rating(&self) -> f32 {
-        if self.matches_played > 0 {
-            self.rating_sum / self.matches_played as f32
+/// The plain mean both aggregate shapes display: a rating sum over the
+/// number of rated appearances, with the empty case reading zero.
+pub(crate) struct AggregateRating;
+
+impl AggregateRating {
+    pub fn mean(matches_played: u8, rating_sum: f32) -> f32 {
+        if matches_played > 0 {
+            rating_sum / matches_played as f32
         } else {
             0.0
         }
+    }
+}
+
+impl CandidateAggregate {
+    pub fn average_rating(&self) -> f32 {
+        AggregateRating::mean(self.matches_played, self.rating_sum)
     }
 
     /// Reliability-adjusted average for season / monthly award

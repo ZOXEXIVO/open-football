@@ -97,7 +97,7 @@ impl ContinentResult {
                             continue;
                         }
                         for player in &team.players.players {
-                            let apps = player.statistics.played + player.statistics.played_subs;
+                            let apps = player.statistics.total_games();
                             if apps < 8 {
                                 continue;
                             }

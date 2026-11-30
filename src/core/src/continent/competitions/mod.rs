@@ -1,16 +1,12 @@
-mod champions_league;
-mod conference_league;
 mod copa_libertadores;
-mod europa_league;
+mod european_league;
 mod fixture;
 mod qualification;
 mod super_cup;
 mod types;
 
-pub use champions_league::*;
-pub use conference_league::*;
 pub use copa_libertadores::*;
-pub use europa_league::*;
+pub use european_league::*;
 pub(crate) use fixture::ContinentalFixture;
 pub use qualification::*;
 pub use super_cup::*;

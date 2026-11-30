@@ -18,7 +18,7 @@ use crate::r#match::player::strategies::shared::states::{
 };
 use crate::r#match::{
     ConditionContext, MatchContext, MatchPlayerLite, PlayerSide, StateChangeResult,
-    StateProcessingContext, StateProcessingHandler, SteeringBehavior,
+    StateProcessingContext, StateProcessingHandler,
 };
 #[cfg(feature = "match-logs")]
 use crate::tackle_stats::{MID_ATTEMPTS, MID_SUCCESSES, MID_TICKS_IN_STATE};
@@ -82,15 +82,7 @@ impl StateProcessingHandler for MidfielderTacklingState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let carrier = ctx.players().opponents().with_ball().next()?;
-        Some(
-            SteeringBehavior::Pursuit {
-                target: ClosingPoint::for_carrier(ctx, &carrier),
-                target_velocity: Vector3::zeros(),
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
+        ClosingPoint::pursuit(ctx)
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {
@@ -142,26 +134,7 @@ impl MidfielderTacklingState {
         ctx: &StateProcessingContext,
         opponent: &MatchPlayerLite,
     ) -> TackleOutcome {
-        let minute = sc::minute_from_ms(ctx.context.total_match_time);
-        let profile = MidfielderSkillProfile::from_ctx(ctx);
-        BlockChallenge {
-            tackle: sc::defensive_duel(ctx.player, minute),
-            carry: TackleDecision::carrier_threat(ctx, opponent),
-            aggression: ctx.player.skills.mental.aggression,
-            discipline: profile.discipline,
-            condition: profile.mid_condition_mult,
-            in_own_box: ctx
-                .context
-                .penalty_area(ctx.player.side == Some(PlayerSide::Left))
-                .contains(&ctx.tick_context.positions.ball.position),
-            booked: ctx.player.yellow_cards > 0,
-            rush: BlockChallenge::rush_of(
-                ctx.player,
-                opponent.position,
-                ctx.tick_context.positions.players.velocity(opponent.id),
-            ),
-        }
-        .resolve(&ctx.context.rng, ctx.context.psychology.get(ctx.player.id))
+        BlockChallenge::from_ctx(ctx, opponent)
     }
 
     fn attempt_tackle(

@@ -13,7 +13,7 @@ use crate::r#match::player::strategies::shared::states::{
 };
 use crate::r#match::{
     ConditionContext, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
-    StateProcessingHandler, SteeringBehavior,
+    StateProcessingHandler,
 };
 #[cfg(feature = "match-logs")]
 use crate::tackle_stats::DEF_TICKS_IN_STATE;
@@ -71,15 +71,7 @@ impl StateProcessingHandler for DefenderTacklingState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let carrier = ctx.players().opponents().with_ball().next()?;
-        Some(
-            SteeringBehavior::Pursuit {
-                target: ClosingPoint::for_carrier(ctx, &carrier),
-                target_velocity: Vector3::zeros(),
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
+        ClosingPoint::pursuit(ctx)
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

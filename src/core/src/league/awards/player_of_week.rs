@@ -109,6 +109,12 @@ pub struct WeeklyAggregate {
     pub score: f32,
 }
 
+impl WeeklyAggregate {
+    pub fn average_rating(&self) -> f32 {
+        super::season_awards::AggregateRating::mean(self.matches_played, self.rating_sum)
+    }
+}
+
 /// Stateless scoring helpers for the weekly award. Grouped on a struct
 /// rather than left as free functions so the caller pulls a single
 /// namespace (`PlayerOfTheWeekSelector::aggregate(...)` /

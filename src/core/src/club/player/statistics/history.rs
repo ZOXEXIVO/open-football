@@ -67,6 +67,29 @@ pub struct PlayerStatisticsHistoryItem {
     pub seq_id: u32,
 }
 
+impl PlayerStatisticsHistoryItem {
+    /// Freeze one live season spell into the history archive. Subs are
+    /// folded into `played` so the frozen row keeps the old contract that
+    /// every appearance is one game, wherever the row is written.
+    fn from_current(entry: CurrentSeasonEntry, season: Season) -> Self {
+        let mut statistics = entry.statistics;
+        statistics.played += statistics.played_subs;
+        statistics.played_subs = 0;
+        Self {
+            season,
+            team_name: entry.team_name,
+            team_slug: entry.team_slug,
+            team_reputation: entry.team_reputation,
+            league_name: entry.league_name,
+            league_slug: entry.league_slug,
+            is_loan: entry.is_loan,
+            transfer_fee: entry.transfer_fee,
+            statistics,
+            seq_id: entry.seq_id,
+        }
+    }
+}
+
 /// One current spell that is really a next-season move and must not be
 /// frozen into the season being closed.
 struct CarriedSpell {
@@ -865,22 +888,10 @@ impl PlayerStatisticsHistory {
             !entry.is_loan && games == 0 && !has_fee && !has_any_content_for_season;
 
         if is_initial_record || sole_season_record || (!stale_loan_seed && !trivial_stint) {
-            let mut stats = entry.statistics;
-            stats.played += stats.played_subs;
-            stats.played_subs = 0;
-
-            self.items.push(PlayerStatisticsHistoryItem {
-                season: entry_season,
-                team_name: entry.team_name,
-                team_slug: entry.team_slug,
-                team_reputation: entry.team_reputation,
-                league_name: entry.league_name,
-                league_slug: entry.league_slug,
-                is_loan: entry.is_loan,
-                transfer_fee: entry.transfer_fee,
-                statistics: stats,
-                seq_id: entry.seq_id,
-            });
+            self.items.push(PlayerStatisticsHistoryItem::from_current(
+                entry,
+                entry_season,
+            ));
         }
     }
 
@@ -1458,21 +1469,8 @@ impl PlayerStatisticsHistory {
     }
 
     fn push_seed_item(&mut self, entry: CurrentSeasonEntry, season: Season) {
-        let mut stats = entry.statistics;
-        stats.played += stats.played_subs;
-        stats.played_subs = 0;
-        self.items.push(PlayerStatisticsHistoryItem {
-            season,
-            team_name: entry.team_name,
-            team_slug: entry.team_slug,
-            team_reputation: entry.team_reputation,
-            league_name: entry.league_name,
-            league_slug: entry.league_slug,
-            is_loan: entry.is_loan,
-            transfer_fee: entry.transfer_fee,
-            statistics: stats,
-            seq_id: entry.seq_id,
-        });
+        self.items
+            .push(PlayerStatisticsHistoryItem::from_current(entry, season));
     }
 
     /// Insert an empty placeholder row for every missing year between the
@@ -1731,21 +1729,10 @@ impl PlayerStatisticsHistory {
                 continue;
             }
             if entry.statistics.total_games() > 0 || entry.transfer_fee.is_some() {
-                let mut stats = entry.statistics;
-                stats.played += stats.played_subs;
-                stats.played_subs = 0;
-                self.items.push(PlayerStatisticsHistoryItem {
-                    season: season.clone(),
-                    team_name: entry.team_name,
-                    team_slug: entry.team_slug,
-                    team_reputation: entry.team_reputation,
-                    league_name: entry.league_name,
-                    league_slug: entry.league_slug,
-                    is_loan: entry.is_loan,
-                    transfer_fee: entry.transfer_fee,
-                    statistics: stats,
-                    seq_id: entry.seq_id,
-                });
+                self.items.push(PlayerStatisticsHistoryItem::from_current(
+                    entry,
+                    season.clone(),
+                ));
             }
         }
         Self::merge_same_season_team_items(&mut self.items, season.start_year);
@@ -1842,21 +1829,10 @@ impl PlayerStatisticsHistory {
                 first_seq,
                 has_any_content,
             ) {
-                let mut stats = entry.statistics;
-                stats.played += stats.played_subs;
-                stats.played_subs = 0;
-                self.items.push(PlayerStatisticsHistoryItem {
-                    season: season.clone(),
-                    team_name: entry.team_name,
-                    team_slug: entry.team_slug,
-                    team_reputation: entry.team_reputation,
-                    league_name: entry.league_name,
-                    league_slug: entry.league_slug,
-                    is_loan: entry.is_loan,
-                    transfer_fee: entry.transfer_fee,
-                    statistics: stats,
-                    seq_id: entry.seq_id,
-                });
+                self.items.push(PlayerStatisticsHistoryItem::from_current(
+                    entry,
+                    season.clone(),
+                ));
             }
         }
 

@@ -1,9 +1,39 @@
 use super::cache::MondayAwardCache;
+use crate::league::awards::WeeklyAggregate;
 use crate::league::player_of_week::{PlayerOfTheWeekAward, PlayerOfTheWeekSelector};
 use crate::world::SimulatorData;
-use crate::{AwardReputationInput, AwardReputationKind};
+use crate::{AwardReputationInput, AwardReputationKind, Player};
 use chrono::NaiveDate;
 use rayon::prelude::*;
+
+/// Which weekly player honour is being applied. The senior and young
+/// ticks differ only in the celebration event and the reputation kind;
+/// the award row and its reputation maths are shared.
+#[derive(Clone, Copy)]
+pub(super) enum WeeklyPlayerHonour {
+    Senior,
+    Young,
+}
+
+impl WeeklyPlayerHonour {
+    fn celebrate(self, player: &mut Player) {
+        match self {
+            Self::Senior => {
+                player.on_player_of_the_week();
+            }
+            Self::Young => {
+                player.on_young_player_of_the_week();
+            }
+        }
+    }
+
+    fn reputation_kind(self) -> AwardReputationKind {
+        match self {
+            Self::Senior => AwardReputationKind::PlayerOfTheWeek,
+            Self::Young => AwardReputationKind::YoungPlayerOfTheWeek,
+        }
+    }
+}
 
 /// Monday-only orchestration that walks every non-friendly league, picks
 /// its Player of the Week from last calendar week's matches, and applies
@@ -37,64 +67,83 @@ impl WeeklyAwardsTick {
 
                 let scores = cache.weekly_for(league.id)?;
                 let (winner_id, agg) = PlayerOfTheWeekSelector::pick_winner(scores)?;
-
-                let player = data.player(winner_id)?;
-                let player_name = format!(
-                    "{} {}",
-                    player.full_name.display_first_name(),
-                    player.full_name.display_last_name()
-                );
-                let player_slug = player.slug();
-                let (club_id, club_name, club_slug) = Self::resolve_club_card(data, winner_id);
-                let average_rating = if agg.matches_played > 0 {
-                    agg.rating_sum / agg.matches_played as f32
-                } else {
-                    0.0
-                };
+                let award = Self::build_award(data, week_end, winner_id, &agg)?;
 
                 Some(PendingWeeklyAward {
                     league_id: league.id,
                     winner_id,
-                    award: PlayerOfTheWeekAward {
-                        week_end_date: week_end,
-                        player_id: winner_id,
-                        player_name,
-                        player_slug,
-                        club_id,
-                        club_name,
-                        club_slug,
-                        score: agg.score,
-                        goals: agg.goals,
-                        assists: agg.assists,
-                        matches_played: agg.matches_played,
-                        average_rating,
-                    },
+                    award,
                 })
             })
             .collect()
     }
 
-    fn apply_pending(data: &mut SimulatorData, pending: Vec<PendingWeeklyAward>) {
+    /// The denormalised award row both weekly ticks archive. Keeping it
+    /// here means the senior and young awards can never disagree about
+    /// which fields are copied or how the average is rounded.
+    pub(super) fn build_award(
+        data: &SimulatorData,
+        week_end: NaiveDate,
+        winner_id: u32,
+        agg: &WeeklyAggregate,
+    ) -> Option<PlayerOfTheWeekAward> {
+        let player = data.player(winner_id)?;
+        let (club_id, club_name, club_slug) = Self::resolve_club_card(data, winner_id);
+        Some(PlayerOfTheWeekAward {
+            week_end_date: week_end,
+            player_id: winner_id,
+            player_name: format!(
+                "{} {}",
+                player.full_name.display_first_name(),
+                player.full_name.display_last_name()
+            ),
+            player_slug: player.slug(),
+            club_id,
+            club_name,
+            club_slug,
+            score: agg.score,
+            goals: agg.goals,
+            assists: agg.assists,
+            matches_played: agg.matches_played,
+            average_rating: agg.average_rating(),
+        })
+    }
+
+    /// Happiness event plus reputation impact for a weekly winner. The
+    /// caller records the award on the right archive afterwards, which is
+    /// the only thing the two ticks do differently.
+    pub(super) fn apply_honour(
+        data: &mut SimulatorData,
+        league_id: u32,
+        winner_id: u32,
+        award: &PlayerOfTheWeekAward,
+        honour: WeeklyPlayerHonour,
+    ) {
         let now = data.date.date();
+        let league_rep = data.league(league_id).map(|l| l.reputation);
+        let Some(player) = data.player_mut(winner_id) else {
+            return;
+        };
+        honour.celebrate(player);
+        let mut input = AwardReputationInput::new()
+            .with_avg_rating(award.average_rating)
+            .with_matches_played(award.matches_played as u16)
+            .with_league_id(league_id);
+        if let Some(rep) = league_rep {
+            input = input.with_league_reputation(rep);
+        }
+        player.apply_award_reputation_impact(honour.reputation_kind(), input, now);
+    }
+
+    fn apply_pending(data: &mut SimulatorData, pending: Vec<PendingWeeklyAward>) {
         for entry in pending {
-            let league_rep = data.league(entry.league_id).map(|l| l.reputation);
-            let avg_rating = entry.award.average_rating;
-            let matches_played = entry.award.matches_played;
-            if let Some(player) = data.player_mut(entry.winner_id) {
-                player.on_player_of_the_week();
-                let mut input = AwardReputationInput::new()
-                    .with_avg_rating(avg_rating)
-                    .with_matches_played(matches_played as u16)
-                    .with_league_id(entry.league_id);
-                if let Some(rep) = league_rep {
-                    input = input.with_league_reputation(rep);
-                }
-                player.apply_award_reputation_impact(
-                    AwardReputationKind::PlayerOfTheWeek,
-                    input,
-                    now,
-                );
-            }
+            Self::apply_honour(
+                data,
+                entry.league_id,
+                entry.winner_id,
+                &entry.award,
+                WeeklyPlayerHonour::Senior,
+            );
             if let Some(league) = data.league_mut(entry.league_id) {
                 league.player_of_week.record(entry.award);
             }

@@ -1,6 +1,7 @@
 // Shared event-context envelope (cause / severity / scope / evidence /
 // follow-up + the HappinessEventContext that carries every payload).
 mod context;
+mod evidence;
 // Core happiness state + the event-type taxonomy.
 mod model;
 // Specialized context payloads, grouped by the domain they describe.
@@ -11,6 +12,7 @@ mod squad;
 mod transfer;
 
 pub use context::*;
+pub(crate) use evidence::PushUnique;
 pub use model::*;
 
 pub use career::*;

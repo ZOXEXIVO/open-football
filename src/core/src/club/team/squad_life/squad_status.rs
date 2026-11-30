@@ -77,10 +77,7 @@ impl RecentInvolvementSample {
 
     /// Official (league + cup) appearances this season.
     fn official_appearances(player: &Player) -> u16 {
-        player.statistics.played
-            + player.statistics.played_subs
-            + player.cup_statistics.played
-            + player.cup_statistics.played_subs
+        player.official_appearances()
     }
 
     /// Weighted games in one completed season, parent and loan spells
@@ -394,7 +391,7 @@ impl Player {
             // off.
             let pos_group = self.position().position_group();
             let form = self.statistics.average_rating_realistic(pos_group);
-            let apps = self.statistics.played + self.statistics.played_subs;
+            let apps = self.statistics.total_games();
             if apps >= 3 && form >= 7.0 {
                 magnitude *= 1.5;
             }

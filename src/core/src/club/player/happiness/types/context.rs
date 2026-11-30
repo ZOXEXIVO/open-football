@@ -1,3 +1,4 @@
+use super::PushUnique;
 use super::{
     BigMatchSelectionContext, CareerDesireEventContext, CareerStageEventContext,
     ClubDirectionContext, ContractEventContext, InjuryRecoveryEventContext, LeadershipEventContext,
@@ -726,9 +727,7 @@ impl HappinessEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: HappinessEventEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 
@@ -736,11 +735,7 @@ impl HappinessEventContext {
     where
         I: IntoIterator<Item = HappinessEventEvidence>,
     {
-        for ev in iter {
-            if !self.evidence.contains(&ev) {
-                self.evidence.push(ev);
-            }
-        }
+        self.evidence.extend_unique(iter);
         self
     }
 

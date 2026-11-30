@@ -190,7 +190,7 @@ fn through_his_feet_is_often_taken_and_a_stretch_rarely_is() {
 fn a_driven_ball_is_harder_to_take() {
     let taken = |speed: f32| {
         let mut count = 0;
-        for _ in 0..400 {
+        for _ in 0..2000 {
             let (mut field, context) = flight(speed, 100, |p| {
                 if p.id == DEFENDER {
                     p.position = Vector3::new(340.0, 272.0, 0.0);
@@ -206,7 +206,7 @@ fn a_driven_ball_is_harder_to_take() {
     let driven = taken(3.0);
     assert!(
         rolled as f32 > driven as f32 * 1.3,
-        "rolled {rolled} vs driven {driven} of 400"
+        "rolled {rolled} vs driven {driven} of 2000"
     );
 }
 

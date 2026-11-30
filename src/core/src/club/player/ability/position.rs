@@ -62,6 +62,22 @@ impl PlayerPositionType {
         PlayerPositionType::ForwardRight,
     ];
 
+    /// The ten wide roles: full-backs, wing-backs, wide midfielders,
+    /// wide attackers and wide forwards. Training blocks, bench
+    /// scenarios and selection bonuses all ask the same question.
+    pub const WIDE: [PlayerPositionType; 10] = [
+        PlayerPositionType::DefenderLeft,
+        PlayerPositionType::DefenderRight,
+        PlayerPositionType::WingbackLeft,
+        PlayerPositionType::WingbackRight,
+        PlayerPositionType::MidfielderLeft,
+        PlayerPositionType::MidfielderRight,
+        PlayerPositionType::AttackingMidfielderLeft,
+        PlayerPositionType::AttackingMidfielderRight,
+        PlayerPositionType::ForwardLeft,
+        PlayerPositionType::ForwardRight,
+    ];
+
     pub fn as_i18n_key(&self) -> &'static str {
         match *self {
             PlayerPositionType::Goalkeeper => "pos_goalkeeper",

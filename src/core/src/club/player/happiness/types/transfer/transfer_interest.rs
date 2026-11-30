@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 use crate::HappinessEventCause;
 use crate::club::player::contract::PlayerSquadStatus;
 
@@ -515,9 +516,7 @@ impl TransferInterestContext {
     }
 
     pub fn with_evidence(mut self, evidence: TransferInterestEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 
@@ -525,11 +524,7 @@ impl TransferInterestContext {
     where
         I: IntoIterator<Item = TransferInterestEvidence>,
     {
-        for ev in iter {
-            if !self.evidence.contains(&ev) {
-                self.evidence.push(ev);
-            }
-        }
+        self.evidence.extend_unique(iter);
         self
     }
 }

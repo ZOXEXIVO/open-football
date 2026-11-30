@@ -283,7 +283,7 @@ impl NationalTeam {
         // stays clean of the hidden biological PA.
         let potential = PotentialEstimator::observable_ceiling(player, date);
         let age = date.year() - player.birth_date.year();
-        let total_games = player.statistics.played + player.statistics.played_subs;
+        let total_games = player.statistics.total_games();
 
         let (last_season_apps, last_season_rating, last_season_goals) =
             Self::summarise_last_season(player);

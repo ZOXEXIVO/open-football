@@ -331,7 +331,7 @@ impl<'a> SquadReview<'a> {
                     potential_confidence: estimate.confidence,
                     age: p.age(date),
                     position_levels: levels,
-                    appearances: p.statistics.played + p.statistics.played_subs,
+                    appearances: p.statistics.total_games(),
                     // Official = league + all cups (domestic + continental);
                     // friendly_statistics is intentionally excluded.
                     official_appearances: p.statistics.played

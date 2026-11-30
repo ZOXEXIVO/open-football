@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 /// Football-realistic reason a training session swung positively or
 /// negatively. Closed enum so renderer copy stays bounded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,9 +140,7 @@ impl TrainingEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: TrainingEventEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 
@@ -149,11 +148,7 @@ impl TrainingEventContext {
     where
         I: IntoIterator<Item = TrainingEventEvidence>,
     {
-        for ev in iter {
-            if !self.evidence.contains(&ev) {
-                self.evidence.push(ev);
-            }
-        }
+        self.evidence.extend_unique(iter);
         self
     }
 }

@@ -1,7 +1,7 @@
 use super::{ContinentResult, ContinentalCompetitionResults};
 use crate::continent::{
     CompetitionTier, ContinentalCompetitions, ContinentalMatchResult, ContinentalMatchday,
-    ContinentalQualification,
+    ContinentalQualification, EuropeanLeague, EuropeanLeagueProfile,
 };
 use crate::league::League;
 use crate::league::LeagueResult;
@@ -296,14 +296,29 @@ impl ContinentResult {
         .into_iter();
 
         let [champions, europa, conference, libertadores] = days;
-        Self::record_champions_day(competitions, champions, sizes[0], &mut played, &mut results);
-        Self::record_europa_day(competitions, europa, sizes[1], &mut played, &mut results);
-        Self::record_conference_day(
-            competitions,
+        Self::record_european_day(
+            &mut competitions.champions_league,
+            champions,
+            sizes[0],
+            &mut played,
+            &mut results,
+            |r| &mut r.champions_league_results,
+        );
+        Self::record_european_day(
+            &mut competitions.europa_league,
+            europa,
+            sizes[1],
+            &mut played,
+            &mut results,
+            |r| &mut r.europa_league_results,
+        );
+        Self::record_european_day(
+            &mut competitions.conference_league,
             conference,
             sizes[2],
             &mut played,
             &mut results,
+            |r| &mut r.conference_league_results,
         );
         Self::record_libertadores_day(
             competitions,
@@ -378,70 +393,26 @@ impl ContinentResult {
         (batch, sizes)
     }
 
-    fn record_champions_day(
-        competitions: &mut ContinentalCompetitions,
+    /// Record one European competition's day and file its per-tier
+    /// results. All three share a format and a result slot, so the walk
+    /// is written once; only the archive field differs.
+    fn record_european_day<P: EuropeanLeagueProfile>(
+        competition: &mut EuropeanLeague<P>,
         day: Option<ContinentalMatchday>,
         size: usize,
         played: &mut impl Iterator<Item = MatchResult>,
         results: &mut ContinentalCompetitionResults,
+        slot: fn(&mut ContinentalCompetitionResults) -> &mut Option<Vec<ContinentalMatchResult>>,
     ) {
-        if let Some(day) = day {
-            let real_results = match size {
-                0 => Vec::new(),
-                n => competitions
-                    .champions_league
-                    .record_matchday(day.todays, played.by_ref().take(n).collect()),
-            };
-            results.champions_league_results = Some(Self::tier_results(
-                &real_results,
-                CompetitionTier::ChampionsLeague,
-            ));
-            results.match_results.extend(real_results);
-        }
-    }
-
-    fn record_europa_day(
-        competitions: &mut ContinentalCompetitions,
-        day: Option<ContinentalMatchday>,
-        size: usize,
-        played: &mut impl Iterator<Item = MatchResult>,
-        results: &mut ContinentalCompetitionResults,
-    ) {
-        if let Some(day) = day {
-            let real_results = match size {
-                0 => Vec::new(),
-                n => competitions
-                    .europa_league
-                    .record_matchday(day.todays, played.by_ref().take(n).collect()),
-            };
-            results.europa_league_results = Some(Self::tier_results(
-                &real_results,
-                CompetitionTier::EuropaLeague,
-            ));
-            results.match_results.extend(real_results);
-        }
-    }
-
-    fn record_conference_day(
-        competitions: &mut ContinentalCompetitions,
-        day: Option<ContinentalMatchday>,
-        size: usize,
-        played: &mut impl Iterator<Item = MatchResult>,
-        results: &mut ContinentalCompetitionResults,
-    ) {
-        if let Some(day) = day {
-            let real_results = match size {
-                0 => Vec::new(),
-                n => competitions
-                    .conference_league
-                    .record_matchday(day.todays, played.by_ref().take(n).collect()),
-            };
-            results.conference_league_results = Some(Self::tier_results(
-                &real_results,
-                CompetitionTier::ConferenceLeague,
-            ));
-            results.match_results.extend(real_results);
-        }
+        let Some(day) = day else {
+            return;
+        };
+        let real_results = match size {
+            0 => Vec::new(),
+            n => competition.record_matchday(day.todays, played.by_ref().take(n).collect()),
+        };
+        *slot(results) = Some(Self::tier_results(&real_results, P::TIER));
+        results.match_results.extend(real_results);
     }
 
     fn record_libertadores_day(

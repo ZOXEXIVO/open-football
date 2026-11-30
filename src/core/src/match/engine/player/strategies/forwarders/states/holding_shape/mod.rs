@@ -2,10 +2,10 @@ use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::forwarders::states::shared::{
     ActivityIntensity, ForwardCondition, ForwardRead,
 };
+use crate::r#match::player::strategies::shared::team::ShapeStation;
 use crate::r#match::shared_states::ShapeTempo;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
-    SteeringBehavior,
 };
 use nalgebra::Vector3;
 
@@ -21,19 +21,7 @@ impl StateProcessingHandler for ForwardHoldingShapeState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let place = ctx.team().my_anchor();
-        if (place - ctx.player.position).magnitude() < 5.0 {
-            return Some(Vector3::zeros());
-        }
-        Some(
-            SteeringBehavior::Arrive {
-                target: place,
-                slowing_distance: 25.0,
-            }
-            .calculate(ctx.player)
-            .velocity
-                + ctx.player().separation_velocity() * 0.4,
-        )
+        ShapeStation::arrive(ctx)
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

@@ -6,6 +6,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchPlayer, MatchPlayerLite, StateProcessingContext};
+use crate::utils::NumericUtils;
 
 // ---------------------------------------------------------------------------
 // DefenderSkillProfile — unified skill model for defenders.
@@ -619,8 +620,8 @@ impl DefenderSkillProfile {
         // anticipation — the four attributes that separate good CBs from
         // weak ones.
         let core01 = reads.core01();
-        let poor_penalty = Self::smoothstep(0.45, 0.18, core01);
-        let elite_lift = Self::smoothstep(0.72, 0.95, core01);
+        let poor_penalty = NumericUtils::smoothstep(0.45, 0.18, core01);
+        let elite_lift = NumericUtils::smoothstep(0.72, 0.95, core01);
 
         // ── Conditioning model ───────────────────────────────────────
         let conditioning = DefenderConditioning::of(player, inputs, &reads, poor_penalty);
@@ -696,15 +697,6 @@ impl DefenderSkillProfile {
             overlap_profile,
             pressure_penalty,
         }
-    }
-
-    #[inline]
-    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-        if (edge0 - edge1).abs() < f32::EPSILON {
-            return if x < edge0 { 0.0 } else { 1.0 };
-        }
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
     }
 
     #[inline]

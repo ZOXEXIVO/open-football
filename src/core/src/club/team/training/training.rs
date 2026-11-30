@@ -960,18 +960,6 @@ impl UnitWork {
         PlayerPositionType::ForwardRight,
         PlayerPositionType::Striker,
     ];
-    const WIDE: [PlayerPositionType; 10] = [
-        PlayerPositionType::DefenderLeft,
-        PlayerPositionType::DefenderRight,
-        PlayerPositionType::WingbackLeft,
-        PlayerPositionType::WingbackRight,
-        PlayerPositionType::MidfielderLeft,
-        PlayerPositionType::MidfielderRight,
-        PlayerPositionType::AttackingMidfielderLeft,
-        PlayerPositionType::AttackingMidfielderRight,
-        PlayerPositionType::ForwardLeft,
-        PlayerPositionType::ForwardRight,
-    ];
 
     fn sessions(day: Weekday, eve_of_match: bool) -> Vec<TrainingSession> {
         let intensity = if eve_of_match {
@@ -998,7 +986,7 @@ impl UnitWork {
             block(TrainingType::Shooting, &Self::ATTACKERS),
         ];
         if eve_of_match {
-            sessions.push(block(TrainingType::Crossing, &Self::WIDE));
+            sessions.push(block(TrainingType::Crossing, &PlayerPositionType::WIDE));
         }
         sessions
     }

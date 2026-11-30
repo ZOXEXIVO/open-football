@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchPerformanceKind {
     AnsweredCriticsWithPerformance,
@@ -152,9 +153,7 @@ impl MatchPerformanceEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: MatchPerformanceEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 }

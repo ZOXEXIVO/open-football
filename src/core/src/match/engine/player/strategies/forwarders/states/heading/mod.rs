@@ -14,7 +14,6 @@ use crate::r#match::player::strategies::players::{ShotType, WonHeader};
 use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::CROSS_HEADER_ON_GOAL;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
-    SteeringBehavior,
 };
 use nalgebra::Vector3;
 #[cfg(feature = "match-logs")]
@@ -72,14 +71,7 @@ impl StateProcessingHandler for ForwardHeadingState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        Some(
-            SteeringBehavior::Arrive {
-                target: WonHeader::meeting_point(ctx),
-                slowing_distance: 3.0,
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
+        WonHeader::arrive(ctx)
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

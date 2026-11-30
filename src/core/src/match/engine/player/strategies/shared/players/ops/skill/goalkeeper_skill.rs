@@ -5,6 +5,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
     SkillBands, SkillCategory,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
+use crate::utils::NumericUtils;
 
 // ---------------------------------------------------------------------------
 // GoalkeeperSkillProfile — unified skill model for goalkeepers.
@@ -226,8 +227,8 @@ impl GoalkeeperSkillReads {
             + GoalkeeperSkillProfile::keeper_curve(self.concentration01) * 0.08
             + GoalkeeperSkillProfile::keeper_curve(self.command_of_area01) * 0.05)
             .clamp(0.0, 1.0);
-        let poor_skill_penalty = GoalkeeperSkillProfile::smoothstep(0.45, 0.18, primary);
-        let elite_lift = GoalkeeperSkillProfile::smoothstep(0.72, 0.95, primary) * 0.08;
+        let poor_skill_penalty = NumericUtils::smoothstep(0.45, 0.18, primary);
+        let elite_lift = NumericUtils::smoothstep(0.72, 0.95, primary) * 0.08;
         (poor_skill_penalty, elite_lift)
     }
 }
@@ -576,15 +577,6 @@ impl GoalkeeperSkillProfile {
             effective_catch_distance,
             effective_punch_distance,
         }
-    }
-
-    #[inline]
-    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-        if (edge0 - edge1).abs() < f32::EPSILON {
-            return if x < edge0 { 0.0 } else { 1.0 };
-        }
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
     }
 
     /// Map a raw 1..20 skill to 0..1 with a small dead zone at 1 so weak

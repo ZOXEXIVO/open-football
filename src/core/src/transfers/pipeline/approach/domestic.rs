@@ -13,7 +13,7 @@
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanPipeline;
-use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::pipeline::approach::{ApproachPass, ScoutView};
 use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::PlayerView;
@@ -84,15 +84,6 @@ enum PursuitOutcome {
     Rejected,
     /// Nothing to stage — the target or his club could not be read.
     Skip,
-}
-
-/// The recruitment department's read on one player: the monitoring row, the
-/// latest report, and the believed numbers they carry.
-struct ScoutView<'a> {
-    monitoring: Option<&'a ScoutPlayerMonitoring>,
-    scouting_report: Option<&'a DetailedScoutingReport>,
-    assessed: Option<(u8, u8)>,
-    confidence: Option<f32>,
 }
 
 /// The pass itself: decide, write, then clear the duds.
@@ -492,7 +483,7 @@ impl DomesticApproachPass {
         // ability/potential from monitoring rows or reports.
         // Drives both the buy/loan decision and (further down)
         // the offer strategy. Hidden PA is never consulted.
-        let scout = Self::scout_view(buyer.plan, player_id);
+        let scout = ScoutView::for_player(buyer.plan, player_id);
 
         let target = PlayerView::find_player_in_country(country, player_id);
         let player_age = target.map(|p| p.age(date)).unwrap_or(25);
@@ -576,31 +567,6 @@ impl DomesticApproachPass {
         })
     }
 
-    /// The monitoring row and latest report behind one name, with the
-    /// believed numbers the buy/loan decision reads.
-    fn scout_view(plan: &ClubTransferPlan, player_id: u32) -> ScoutView<'_> {
-        let monitoring = plan
-            .scout_monitoring
-            .iter()
-            .find(|m| m.player_id == player_id);
-        let scouting_report = plan
-            .scouting_reports
-            .iter()
-            .find(|r| r.player_id == player_id);
-        let assessed = monitoring
-            .map(|m| (m.current_assessed_ability, m.current_assessed_potential))
-            .or_else(|| scouting_report.map(|r| (r.assessed_ability, r.assessed_potential)));
-        let confidence = monitoring
-            .map(|m| m.confidence)
-            .or_else(|| scouting_report.map(|r| r.confidence));
-        ScoutView {
-            monitoring,
-            scouting_report,
-            assessed,
-            confidence,
-        }
-    }
-
     /// A peer/bigger seller only parts with a prospect who is listed, wants
     /// out, or barely plays.
     fn target_available(target: Option<&Player>) -> bool {
@@ -610,7 +576,7 @@ impl DomesticApproachPass {
                     || p.statuses.has(PlayerStatusType::Loa)
                     || p.statuses.has(PlayerStatusType::Req)
                     || p.statuses.has(PlayerStatusType::Unh)
-                    || (p.statistics.played + p.statistics.played_subs) < 10
+                    || p.statistics.total_games() < 10
             })
             .unwrap_or(false)
     }

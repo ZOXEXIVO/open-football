@@ -730,7 +730,7 @@ impl ContractRenewalManager {
     fn effective_squad_status(player: &Player, base: &PlayerSquadStatus) -> PlayerSquadStatus {
         const MIN_GAMES_FOR_FORM_BOOST: u16 = 8;
         let form = player.load.form_rating;
-        let games = player.statistics.played + player.statistics.played_subs;
+        let games = player.statistics.total_games();
         if form < 7.5 || games < MIN_GAMES_FOR_FORM_BOOST {
             return base.clone();
         }

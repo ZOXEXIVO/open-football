@@ -1233,21 +1233,7 @@ impl SelectionScoringContext<'_> {
     }
 
     fn wide_option(player: &Player) -> f32 {
-        if Self::has_any(
-            player,
-            &[
-                PlayerPositionType::DefenderLeft,
-                PlayerPositionType::DefenderRight,
-                PlayerPositionType::WingbackLeft,
-                PlayerPositionType::WingbackRight,
-                PlayerPositionType::MidfielderLeft,
-                PlayerPositionType::MidfielderRight,
-                PlayerPositionType::AttackingMidfielderLeft,
-                PlayerPositionType::AttackingMidfielderRight,
-                PlayerPositionType::ForwardLeft,
-                PlayerPositionType::ForwardRight,
-            ],
-        ) {
+        if Self::has_any(player, &PlayerPositionType::WIDE) {
             1.0
         } else {
             0.0

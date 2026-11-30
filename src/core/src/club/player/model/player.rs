@@ -1906,6 +1906,11 @@ impl Player {
     /// Days his own ask to make a loan permanent still counts as recent.
     const LOAN_PERMANENT_WISH_DAYS: u16 = 120;
 
+    /// League and cup appearances this season, substitutes included.
+    pub fn official_appearances(&self) -> u16 {
+        self.statistics.total_games() + self.cup_statistics.total_games()
+    }
+
     /// The competitive appearances observed at this borrower over this spell.
     pub fn loan_season_appearances(&self) -> u16 {
         self.happiness

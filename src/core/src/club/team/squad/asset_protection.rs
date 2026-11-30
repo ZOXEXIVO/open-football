@@ -191,10 +191,7 @@ impl SquadEvidenceContext {
 
     /// Official (league + cup) appearances for one player this season.
     fn official_appearances(player: &Player) -> u16 {
-        player.statistics.played
-            + player.statistics.played_subs
-            + player.cup_statistics.played
-            + player.cup_statistics.played_subs
+        player.official_appearances()
     }
 
     /// The match-count proxy underlying the early-season judgement.

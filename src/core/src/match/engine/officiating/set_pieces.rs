@@ -6,6 +6,7 @@
 //! attributes are the 0–20 scale exposed by `PlayerSkills` / `PersonAttributes`.
 
 use crate::r#match::engine::environment::{MatchEnvironment, Pitch, Weather};
+use crate::utils::NumericUtils;
 use std::cmp::Ordering;
 use std::env::var;
 use std::sync::OnceLock;
@@ -612,14 +613,14 @@ impl ThrowAppetite {
     /// cliff, it does not fill the league with Rory Delaps.
     #[inline]
     pub fn weapon(long_throws_0_20: f32) -> f32 {
-        Self::smoothstep(0.55, 0.95, long_throws_0_20 / 20.0)
+        NumericUtils::smoothstep(0.55, 0.95, long_throws_0_20 / 20.0)
     }
 
     /// …and it is worth aiming at a man in proportion to how much of an
     /// aerial threat he is.
     #[inline]
     pub fn target(aerial_advantage_0_1: f32) -> f32 {
-        Self::smoothstep(0.30, 0.70, aerial_advantage_0_1)
+        NumericUtils::smoothstep(0.30, 0.70, aerial_advantage_0_1)
     }
 
     /// Chasing a game late is the classic reason to throw one into the
@@ -629,16 +630,6 @@ impl ThrowAppetite {
     #[inline]
     pub fn bar(chasing_late: bool) -> f32 {
         if chasing_late { 0.18 } else { 0.35 }
-    }
-
-    /// Hermite smoothstep between two edges; `edge0 > edge1` inverts it.
-    #[inline]
-    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-        if (edge0 - edge1).abs() < f32::EPSILON {
-            return if x < edge0 { 0.0 } else { 1.0 };
-        }
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
     }
 }
 

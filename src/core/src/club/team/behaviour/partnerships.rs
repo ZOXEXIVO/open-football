@@ -476,11 +476,11 @@ impl Player {
         if starter.position() != blocked.position() {
             return false;
         }
-        let starter_apps = starter.statistics.played + starter.statistics.played_subs;
+        let starter_apps = starter.statistics.total_games();
         if starter_apps < 5 {
             return false;
         }
-        let blocked_apps = blocked.statistics.played + blocked.statistics.played_subs;
+        let blocked_apps = blocked.statistics.total_games();
         let starter_starts = starter.statistics.played as i32;
         let blocked_starts = blocked.statistics.played as i32;
         starter_starts - blocked_starts >= 5

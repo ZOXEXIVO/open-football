@@ -388,13 +388,6 @@ impl KeeperCensus {
             .map_or_else(|| "not a keeper state".to_string(), |s| s.to_string())
     }
 
-    fn side_index(side: PlayerSide) -> usize {
-        match side {
-            PlayerSide::Left => 0,
-            PlayerSide::Right => 1,
-        }
-    }
-
     fn bump(counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -451,7 +444,7 @@ impl KeeperCensus {
             .unwrap_or(Self::PACE_EDGES.len());
         Self::bump(&STRIKE_PACE[slot][band]);
 
-        let side = Self::side_index(defending);
+        let side = super::CensusIndex::side(defending);
         if self.loose_touch[side].is_some_and(|at| tick.saturating_sub(at) <= Self::REBOUND_TICKS) {
             self.rebound_live = true;
             Self::bump(&REBOUNDS);
@@ -605,7 +598,7 @@ impl KeeperCensus {
                 })
                 && let Some(side) = keeper.side
             {
-                self.loose_touch[Self::side_index(side)] = Some(ball.last_touch_tick);
+                self.loose_touch[super::CensusIndex::side(side)] = Some(ball.last_touch_tick);
             }
         }
 

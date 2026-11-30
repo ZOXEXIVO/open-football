@@ -6,7 +6,7 @@ use crate::r#match::player::strategies::players::ops::shot_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
-use crate::r#match::{MatchContext, StateProcessingContext};
+use crate::r#match::{MatchContext, StateProcessingContext, SteeringBehavior};
 use nalgebra::Vector3;
 
 /// Operations for shooting decision-making
@@ -431,6 +431,19 @@ impl WonHeader {
             })
             .unwrap_or(ctx.tick_context.positions.ball.landing_position);
         Vector3::new(at.x, at.y, 0.0)
+    }
+
+    /// The approach every heading state uses: arrive at the meeting point
+    /// with a short settling distance, so the jump starts on balance.
+    pub fn arrive(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        Some(
+            SteeringBehavior::Arrive {
+                target: Self::meeting_point(ctx),
+                slowing_distance: 3.0,
+            }
+            .calculate(ctx.player)
+            .velocity,
+        )
     }
 
     /// A header that is not an attempt at goal: a clearance in his own

@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InjuryRecoveryStage {
     ReturnedToFullTraining,
@@ -71,9 +72,7 @@ impl InjuryRecoveryEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: InjuryRecoveryEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 }

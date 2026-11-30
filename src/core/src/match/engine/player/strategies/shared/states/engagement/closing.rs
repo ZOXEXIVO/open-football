@@ -1,6 +1,6 @@
 use super::distances::TackleEngagement;
 use crate::r#match::player::strategies::shared::passing::FlankPlay;
-use crate::r#match::{MatchPlayerLite, StateProcessingContext};
+use crate::r#match::{MatchPlayerLite, StateProcessingContext, SteeringBehavior};
 use nalgebra::Vector3;
 
 /// Where a man closing the ball carrier stands: a stride off him,
@@ -93,6 +93,20 @@ impl ClosingPoint {
             field_width,
             field_height,
         }
+    }
+
+    /// The pursuit every tackling state uses: close the opponent on the
+    /// ball, aiming where he will be rather than where he is now.
+    pub fn pursuit(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let carrier = ctx.players().opponents().with_ball().next()?;
+        Some(
+            SteeringBehavior::Pursuit {
+                target: Self::for_carrier(ctx, &carrier),
+                target_velocity: Vector3::zeros(),
+            }
+            .calculate(ctx.player)
+            .velocity,
+        )
     }
 
     /// The point `ctx.player` steers for while closing `carrier`.

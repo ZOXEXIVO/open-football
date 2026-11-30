@@ -252,7 +252,7 @@ impl MatchExperienceBackground {
                 team_slug: &e.team_slug,
                 team_reputation: e.team_reputation,
                 starts: e.statistics.played,
-                apps: e.statistics.played + e.statistics.played_subs,
+                apps: e.statistics.total_games(),
                 is_loan: e.is_loan,
             });
         }
@@ -270,7 +270,7 @@ impl MatchExperienceBackground {
                 team_slug: &e.team_slug,
                 team_reputation: e.team_reputation,
                 starts: e.statistics.played,
-                apps: e.statistics.played + e.statistics.played_subs,
+                apps: e.statistics.total_games(),
                 is_loan: e.is_loan,
             });
         }

@@ -2,7 +2,7 @@ use crate::transfers::ScoutingRegion;
 use crate::transfers::gate::PursuitAction;
 use crate::transfers::pipeline::ClubTransferPlan;
 use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
-use crate::{Club, SimulatorData, Staff};
+use crate::{Club, SimulatorData};
 use chrono::NaiveDate;
 use std::cmp::Reverse;
 
@@ -470,7 +470,7 @@ impl SimulatorData {
             // if there's no recommender).
             let recommender_id = presence.recommended_by_staff.first().copied();
             let scout_name = recommender_id
-                .and_then(|id| self.staff_with_team(id).map(|(s, _)| Self::full_name(s)));
+                .and_then(|id| self.staff_with_team(id).map(|(s, _)| s.display_name()));
             let status = if presence.in_negotiation {
                 "negotiating".to_string()
             } else if presence.on_shortlist {
@@ -502,7 +502,7 @@ impl SimulatorData {
             .map(|m| {
                 let scout_name = self
                     .staff_with_team(m.scout_staff_id)
-                    .map(|(s, _)| Self::full_name(s));
+                    .map(|(s, _)| s.display_name());
                 let status = match m.status {
                     ScoutMonitoringStatus::Active => "active",
                     ScoutMonitoringStatus::Paused => "paused",
@@ -618,13 +618,6 @@ impl SimulatorData {
         }
 
         out
-    }
-
-    fn full_name(staff: &Staff) -> String {
-        format!(
-            "{} {}",
-            staff.full_name.first_name, staff.full_name.last_name
-        )
     }
 
     /// Resolve the (country, club, player) the player currently sits at —
@@ -855,13 +848,6 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
         &self.club.transfer_plan
     }
 
-    fn full_staff_name(staff: &Staff) -> String {
-        format!(
-            "{} {}",
-            staff.full_name.first_name, staff.full_name.last_name
-        )
-    }
-
     /// Resolve `(name, slug)` for a player whose record may have moved
     /// to a retired pool. Returns `("","")` when the player can't be
     /// found at all — callers fall back to a non-linked label.
@@ -905,7 +891,7 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
     fn staff_name(&self, staff_id: u32) -> String {
         self.data
             .staff_with_team(staff_id)
-            .map(|(s, _)| Self::full_staff_name(s))
+            .map(|(s, _)| s.display_name())
             .unwrap_or_default()
     }
 
@@ -1000,7 +986,7 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
                     .entry(staff.id)
                     .or_insert_with(|| ScoutWorkAccumulator {
                         staff_id: staff.id,
-                        staff_name: Self::full_staff_name(staff),
+                        staff_name: staff.display_name(),
                         role_key: position.as_i18n_key().to_string(),
                         active: 0,
                         report_ready: 0,

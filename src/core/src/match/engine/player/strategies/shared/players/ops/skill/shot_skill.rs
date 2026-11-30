@@ -5,6 +5,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
+use crate::utils::NumericUtils;
 use std::env::var;
 use std::sync::OnceLock;
 
@@ -381,8 +382,8 @@ impl ShotSkillProfile {
         // Headline penalties / lifts. The "headline" skill for a shooter is
         // finishing — the smoothstep around it controls the heavy-handed
         // poor-finisher penalty applied by every downstream consumer.
-        let poor_penalty = Self::smoothstep(0.45, 0.15, reads.finishing01);
-        let elite_lift = Self::smoothstep(0.70, 0.95, reads.finishing01);
+        let poor_penalty = NumericUtils::smoothstep(0.45, 0.15, reads.finishing01);
+        let elite_lift = NumericUtils::smoothstep(0.70, 0.95, reads.finishing01);
         let technique_curve = Self::pow_curve(reads.technique01, 1.65);
 
         let conditioning = ShotConditioning::of(inputs, &reads, poor_penalty);
@@ -430,15 +431,6 @@ impl ShotSkillProfile {
             },
             shot_type: inputs.shot_type,
         }
-    }
-
-    #[inline]
-    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-        if (edge0 - edge1).abs() < f32::EPSILON {
-            return if x < edge0 { 0.0 } else { 1.0 };
-        }
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
     }
 
     #[inline]

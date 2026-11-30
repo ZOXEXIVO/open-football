@@ -55,6 +55,27 @@ impl ReadLevel {
 pub struct DefenderRead;
 
 impl DefenderRead {
+    /// Check if nearby teammates are tired (average condition below 40).
+    /// Both the passing and running states ask this before choosing a
+    /// safe short option.
+    pub fn teammates_tired(ctx: &StateProcessingContext) -> bool {
+        let mut total_condition = 0u32;
+        let mut count = 0u32;
+
+        for teammate in ctx.players().teammates().nearby(150.0) {
+            if let Some(player) = ctx.context.players.by_id(teammate.id) {
+                total_condition += player.player_attributes.condition_percentage();
+                count += 1;
+            }
+        }
+
+        if count == 0 {
+            return false;
+        }
+
+        total_condition / count < 40
+    }
+
     /// How far either side of his slot a man belongs to him when the plan
     /// gives him nobody (~6 m), the zone `HoldingLine` used; a man he is
     /// already marking stays his for this much further, as his distance

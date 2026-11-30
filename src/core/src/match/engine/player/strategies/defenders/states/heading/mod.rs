@@ -12,7 +12,7 @@ use crate::r#match::player::events::{PlayerEvent, ShootingEventContext};
 use crate::r#match::player::strategies::players::{ShotType, WonHeader};
 use crate::r#match::{
     ConditionContext, MatchContext, StateChangeResult, StateProcessingContext,
-    StateProcessingHandler, SteeringBehavior,
+    StateProcessingHandler,
 };
 use nalgebra::Vector3;
 
@@ -90,14 +90,7 @@ impl StateProcessingHandler for DefenderHeadingState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        Some(
-            SteeringBehavior::Arrive {
-                target: WonHeader::meeting_point(ctx),
-                slowing_distance: 3.0,
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
+        WonHeader::arrive(ctx)
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

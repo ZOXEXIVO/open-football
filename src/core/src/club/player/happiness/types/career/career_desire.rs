@@ -1,3 +1,4 @@
+use super::super::PushUnique;
 use crate::PlayerFieldPositionGroup;
 
 /// What flavour of career-desire mood the player is signalling.
@@ -246,9 +247,7 @@ impl CareerDesireEventContext {
     }
 
     pub fn with_evidence(mut self, evidence: CareerDesireEvidence) -> Self {
-        if !self.evidence.contains(&evidence) {
-            self.evidence.push(evidence);
-        }
+        self.evidence.push_unique(evidence);
         self
     }
 

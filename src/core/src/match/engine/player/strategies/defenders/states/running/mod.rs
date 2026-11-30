@@ -805,7 +805,7 @@ impl DefenderRunningState {
         }
 
         // If teammates are tired and under moderate pressure — delegate to Passing
-        if opp_within_15 && self.are_teammates_tired(ctx) {
+        if opp_within_15 && DefenderRead::teammates_tired(ctx) {
             return Some(StateChangeResult::with_defender_state(
                 DefenderState::Passing,
             ));
@@ -865,26 +865,6 @@ impl DefenderRunningState {
         }
 
         None
-    }
-
-    /// Check if nearby teammates are tired (average condition below threshold)
-    fn are_teammates_tired(&self, ctx: &StateProcessingContext) -> bool {
-        let mut total_condition = 0u32;
-        let mut count = 0u32;
-
-        for teammate in ctx.players().teammates().nearby(150.0) {
-            if let Some(player) = ctx.context.players.by_id(teammate.id) {
-                total_condition += player.player_attributes.condition_percentage();
-                count += 1;
-            }
-        }
-
-        if count == 0 {
-            return false;
-        }
-
-        let avg_condition = total_condition / count;
-        avg_condition < 40
     }
 
     /// Find the best progressive pass target: teammate ahead in space with clear pass lane.

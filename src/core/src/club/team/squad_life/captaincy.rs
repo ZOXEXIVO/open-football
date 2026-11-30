@@ -382,7 +382,7 @@ impl<'a> CaptaincyModel<'a> {
 
         for p in team.players.iter() {
             let starts = p.statistics.played;
-            let apps = p.statistics.played + p.statistics.played_subs;
+            let apps = p.statistics.total_games();
             max_starts = max_starts.max(starts);
             max_apps = max_apps.max(apps);
 
@@ -649,8 +649,7 @@ impl<'a> CaptaincyModel<'a> {
         let tenure = (self.tenure_years(p) / 6.0).min(1.0);
         let status = Self::squad_status_factor(p);
         let starts = p.statistics.played as f32 / self.max_starts.max(1) as f32;
-        let apps =
-            (p.statistics.played + p.statistics.played_subs) as f32 / self.max_apps.max(1) as f32;
+        let apps = p.statistics.total_games() as f32 / self.max_apps.max(1) as f32;
         let reputation = (p.player_attributes.current_reputation.max(0) as f32 / 10_000.0)
             .sqrt()
             .clamp(0.0, 1.0);
@@ -707,7 +706,7 @@ impl<'a> CaptaincyModel<'a> {
         let temperament = CaptaincyModel::norm(p.attributes.temperament);
         let sportsmanship = CaptaincyModel::norm(p.attributes.sportsmanship);
         let low_dirtiness = 1.0 - CaptaincyModel::norm(p.attributes.dirtiness);
-        let apps = (p.statistics.played + p.statistics.played_subs).max(5) as f32;
+        let apps = p.statistics.total_games().max(5) as f32;
         let card_load =
             (p.statistics.yellow_cards as f32 + p.statistics.red_cards as f32 * 3.0) / apps;
         let card_clean = (1.0 - card_load).clamp(0.0, 1.0);

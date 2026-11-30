@@ -147,7 +147,7 @@ impl Player {
                     PlayerStatCompetitionKind::DomesticCup
                         | PlayerStatCompetitionKind::ContinentalCup
                 )
-                && entry.statistics.played + entry.statistics.played_subs > 0
+                && entry.statistics.total_games() > 0
         })
     }
 
@@ -486,7 +486,7 @@ impl Player {
             if item.team_slug != team_slug {
                 continue;
             }
-            let games = item.statistics.played + item.statistics.played_subs;
+            let games = item.statistics.total_games();
             total_apps += games;
             total_goals += item.statistics.goals;
             total_pom += item.statistics.player_of_the_match as u16;
@@ -502,7 +502,7 @@ impl Player {
             if entry.team_slug != team_slug {
                 continue;
             }
-            let games = entry.statistics.played + entry.statistics.played_subs;
+            let games = entry.statistics.total_games();
             total_apps += games;
             total_goals += entry.statistics.goals;
             total_pom += entry.statistics.player_of_the_match as u16;
@@ -1421,7 +1421,7 @@ mod tests {
                     r.season.start_year,
                     r.team_slug.clone(),
                     r.is_loan,
-                    r.statistics.played + r.statistics.played_subs,
+                    r.statistics.total_games(),
                 )
             })
             .collect()

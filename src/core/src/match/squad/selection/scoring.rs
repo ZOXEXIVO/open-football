@@ -289,7 +289,7 @@ impl ScoringEngine {
         // selected ahead of a 30-app 7.4 starter.
         let raw_form_bonus = if player.load.form_rating > 0.0 {
             (player.load.form_rating - 6.5).clamp(-1.5, 1.5)
-        } else if player.statistics.played + player.statistics.played_subs > 3 {
+        } else if player.statistics.total_games() > 3 {
             let pos = player.position().position_group();
             (player.statistics.average_rating_realistic(pos) - 6.5).clamp(-1.5, 1.5)
         } else {
@@ -457,7 +457,7 @@ impl ScoringEngine {
         };
 
         let days_at_club = (date - transfer_date).num_days().max(0) as f32;
-        let appearances = (player.statistics.played + player.statistics.played_subs) as f32;
+        let appearances = player.statistics.total_games() as f32;
 
         let rep_factor =
             (player.player_attributes.world_reputation as f32 / 1200.0).clamp(0.0, 1.0);

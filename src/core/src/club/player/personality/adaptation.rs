@@ -789,8 +789,7 @@ impl Player {
         // Recent appearances bonus — first 5 appearances and starts after a
         // transfer count for a small lift each. Without per-window tracking,
         // approximate with total post-transfer matches.
-        let appearances_after_transfer =
-            (self.statistics.played + self.statistics.played_subs) as i32;
+        let appearances_after_transfer = self.statistics.total_games() as i32;
         let starts_after_transfer = self.statistics.played as i32;
         let app_bonus = appearances_after_transfer.min(5) as f32 * 2.0;
         let start_bonus = starts_after_transfer.min(5) as f32 * 2.0;
@@ -1164,6 +1163,34 @@ impl Player {
         );
     }
 
+    /// The `HomeReturnOpportunity` beat shared by the interest, signing
+    /// and favourite-club paths. They differ only in the cause, the
+    /// desire kind, the magnitude and how long the event is muted for.
+    pub(crate) fn emit_home_return_opportunity(
+        &mut self,
+        cause: HappinessEventCause,
+        desire_kind: CareerDesireKind,
+        magnitude: f32,
+        cooldown_days: u16,
+    ) {
+        let desire_ctx = CareerDesireEventContext::new(desire_kind)
+            .with_evidence(CareerDesireEvidence::HomeOrFavouriteLink);
+        let happiness_ctx = HappinessEventContext::new(
+            cause,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::Personal,
+        )
+        .with_career_desire_context(desire_ctx)
+        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
+        self.happiness.add_event_with_context_and_cooldown(
+            HappinessEventType::HomeReturnOpportunity,
+            magnitude,
+            None,
+            happiness_ctx,
+            cooldown_days,
+        );
+    }
+
     /// Stage `HomeReturnOpportunity` when a player who carried a recent
     /// `WantsReturnHome` mood signs for a club in their home country
     /// (or a favourite club). The earlier "approach landed" emission
@@ -1187,23 +1214,11 @@ impl Player {
         if !(is_favourite || speaks_native) {
             return;
         }
-        let cfg = HappinessConfig::default();
-        let mag = cfg.catalog.home_return_opportunity;
-        let mut desire_ctx =
-            CareerDesireEventContext::new(CareerDesireKind::ReturnHomeAfterPoorAdaptation);
-        desire_ctx = desire_ctx.with_evidence(CareerDesireEvidence::HomeOrFavouriteLink);
-        let happiness_ctx = HappinessEventContext::new(
+        let mag = HappinessConfig::default().catalog.home_return_opportunity;
+        self.emit_home_return_opportunity(
             HappinessEventCause::AdaptationIsolation,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Personal,
-        )
-        .with_career_desire_context(desire_ctx)
-        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
-        self.happiness.add_event_with_context_and_cooldown(
-            HappinessEventType::HomeReturnOpportunity,
+            CareerDesireKind::ReturnHomeAfterPoorAdaptation,
             mag,
-            None,
-            happiness_ctx,
             120,
         );
     }
@@ -1437,20 +1452,10 @@ impl Player {
         } else {
             base
         };
-        let desire_ctx = CareerDesireEventContext::new(CareerDesireKind::FavoriteClubHomecoming)
-            .with_evidence(CareerDesireEvidence::HomeOrFavouriteLink);
-        let happiness_ctx = HappinessEventContext::new(
+        self.emit_home_return_opportunity(
             HappinessEventCause::SupporterIdentification,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Personal,
-        )
-        .with_career_desire_context(desire_ctx)
-        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
-        self.happiness.add_event_with_context_and_cooldown(
-            HappinessEventType::HomeReturnOpportunity,
+            CareerDesireKind::FavoriteClubHomecoming,
             mag,
-            None,
-            happiness_ctx,
             120,
         );
     }

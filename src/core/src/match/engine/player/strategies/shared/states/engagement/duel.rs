@@ -10,6 +10,7 @@ use crate::r#match::player::events::FoulSeverity;
 use crate::r#match::player::strategies::players::ops::defender_skill::{
     DefenderSkillInputs, DefenderSkillProfile,
 };
+use crate::r#match::player::strategies::players::ops::midfielder_skill::MidfielderSkillProfile;
 use crate::r#match::player::strategies::players::ops::skill::traits_bias::{
     defending_bias, personality_bias,
 };
@@ -761,6 +762,33 @@ pub struct BlockChallenge {
 }
 
 impl BlockChallenge {
+    /// The block tackle on the duel's one model, priced with how he
+    /// arrived. Both tackling roles call this: a forward has no skill
+    /// profile of its own, and the midfielder's reads the same
+    /// attributes for discipline and condition.
+    pub fn from_ctx(ctx: &StateProcessingContext, opponent: &MatchPlayerLite) -> TackleOutcome {
+        let minute = sc::minute_from_ms(ctx.context.total_match_time);
+        let profile = MidfielderSkillProfile::from_ctx(ctx);
+        Self {
+            tackle: sc::defensive_duel(ctx.player, minute),
+            carry: TackleDecision::carrier_threat(ctx, opponent),
+            aggression: ctx.player.skills.mental.aggression,
+            discipline: profile.discipline,
+            condition: profile.mid_condition_mult,
+            in_own_box: ctx
+                .context
+                .penalty_area(ctx.player.side == Some(PlayerSide::Left))
+                .contains(&ctx.tick_context.positions.ball.position),
+            booked: ctx.player.yellow_cards > 0,
+            rush: Self::rush_of(
+                ctx.player,
+                opponent.position,
+                ctx.tick_context.positions.players.velocity(opponent.id),
+            ),
+        }
+        .resolve(&ctx.context.rng, ctx.context.psychology.get(ctx.player.id))
+    }
+
     /// What a man diving in costs: at a full rush his odds fall by this share
     /// and his foul rises by this much again.
     const RUSH_ODDS: f32 = 0.40;

@@ -1,7 +1,8 @@
-use crate::r#match::StateProcessingContext;
 use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::player::state::PlayerState;
+use crate::r#match::{StateProcessingContext, SteeringBehavior};
+use nalgebra::Vector3;
 
 /// Where a player's shape position is, and whether he is far enough
 /// off it to be worth a recovery run.
@@ -20,6 +21,25 @@ impl ShapeStation {
     /// Distance from the player's shape position.
     pub fn drift(ctx: &StateProcessingContext) -> f32 {
         (ctx.player.position - ctx.team().my_anchor()).magnitude()
+    }
+
+    /// The arrival every holding-shape state uses: walk to the shape
+    /// anchor unless already inside a stride, with a little separation so
+    /// two men sent to the same place do not stand in each other.
+    pub fn arrive(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let place = ctx.team().my_anchor();
+        if (place - ctx.player.position).magnitude() < 5.0 {
+            return Some(Vector3::zeros());
+        }
+        Some(
+            SteeringBehavior::Arrive {
+                target: place,
+                slowing_distance: 25.0,
+            }
+            .calculate(ctx.player)
+            .velocity
+                + ctx.player().separation_velocity() * 0.4,
+        )
     }
 
     /// Is there a recovery run left to make?

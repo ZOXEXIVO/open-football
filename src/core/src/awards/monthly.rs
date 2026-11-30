@@ -216,30 +216,9 @@ impl MonthlyAwardsTick {
         let team = TeamOfTheWeekSelector::pick_with_min_apps(&filtered, 2);
         let mut slots: Vec<TeamOfTheWeekSlot> = Vec::with_capacity(team.len());
         for (pid, pos, score, agg) in team {
-            let Some(player) = data.player(pid) else {
-                continue;
-            };
-            let player_name = format!(
-                "{} {}",
-                player.full_name.display_first_name(),
-                player.full_name.display_last_name()
-            );
-            let player_slug = player.slug();
-            let (club_id, club_name, club_slug) = WeeklyAwardsTick::resolve_club_card(data, pid);
-            slots.push(TeamOfTheWeekSlot {
-                player_id: pid,
-                player_name,
-                player_slug,
-                club_id,
-                club_name,
-                club_slug,
-                position_group: pos,
-                score,
-                matches_played: agg.matches_played,
-                goals: agg.goals,
-                assists: agg.assists,
-                average_rating: agg.average_rating(),
-            });
+            if let Some(slot) = TeamOfTheWeekSlot::from_candidate(data, pid, pos, score, &agg) {
+                slots.push(slot);
+            }
         }
         slots
     }

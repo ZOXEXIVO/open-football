@@ -10,11 +10,55 @@ use crate::r#match::{Match, MatchResult};
 use chrono::{Datelike, NaiveDate, Weekday};
 use log::{debug, info};
 use rustc_hash::FxHashMap;
+use std::marker::PhantomData;
 
+pub const CHAMPIONS_LEAGUE_SLUG: &str = "champions-league";
+pub const EUROPA_LEAGUE_SLUG: &str = "europa-league";
 pub const CONFERENCE_LEAGUE_SLUG: &str = "conference-league";
 
+/// The three European club competitions share one format: 32 clubs in
+/// eight groups of four, six group matchdays, then a two-leg round of
+/// 16. They differ only in their match night, prize pool, tier and
+/// labels, so those live in a profile and the format is implemented once.
+pub trait EuropeanLeagueProfile {
+    const MATCH_WEEKDAYS: &'static [Weekday];
+    const PRIZE_POOL: f64;
+    const TIER: CompetitionTier;
+    const LABEL: &'static str;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChampionsProfile;
+
+impl EuropeanLeagueProfile for ChampionsProfile {
+    const MATCH_WEEKDAYS: &'static [Weekday] = &[Weekday::Tue, Weekday::Wed];
+    const PRIZE_POOL: f64 = 2_000_000_000.0;
+    const TIER: CompetitionTier = CompetitionTier::ChampionsLeague;
+    const LABEL: &'static str = "Champions League";
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EuropaProfile;
+
+impl EuropeanLeagueProfile for EuropaProfile {
+    const MATCH_WEEKDAYS: &'static [Weekday] = &[Weekday::Thu];
+    const PRIZE_POOL: f64 = 500_000_000.0;
+    const TIER: CompetitionTier = CompetitionTier::EuropaLeague;
+    const LABEL: &'static str = "Europa League";
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConferenceProfile;
+
+impl EuropeanLeagueProfile for ConferenceProfile {
+    const MATCH_WEEKDAYS: &'static [Weekday] = &[Weekday::Thu];
+    const PRIZE_POOL: f64 = 250_000_000.0;
+    const TIER: CompetitionTier = CompetitionTier::ConferenceLeague;
+    const LABEL: &'static str = "Conference League";
+}
+
 #[derive(Debug, Clone)]
-pub struct ConferenceLeague {
+pub struct EuropeanLeague<P: EuropeanLeagueProfile> {
     pub participating_clubs: Vec<u32>,
     pub current_stage: CompetitionStage,
     pub groups: Vec<GroupTable>,
@@ -22,27 +66,30 @@ pub struct ConferenceLeague {
     pub matches: Vec<ContinentalMatch>,
     pub prize_pool: f64,
     pub season_year: u16,
+    profile: PhantomData<P>,
 }
 
-impl Default for ConferenceLeague {
+pub type ChampionsLeague = EuropeanLeague<ChampionsProfile>;
+pub type EuropaLeague = EuropeanLeague<EuropaProfile>;
+pub type ConferenceLeague = EuropeanLeague<ConferenceProfile>;
+
+impl<P: EuropeanLeagueProfile> Default for EuropeanLeague<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ConferenceLeague {
-    /// Thursday nights.
-    const MATCH_WEEKDAYS: [Weekday; 1] = [Weekday::Thu];
-
+impl<P: EuropeanLeagueProfile> EuropeanLeague<P> {
     pub fn new() -> Self {
-        ConferenceLeague {
+        EuropeanLeague {
             participating_clubs: Vec::new(),
             current_stage: CompetitionStage::NotStarted,
             groups: Vec::new(),
             knockout_round: Vec::new(),
             matches: Vec::new(),
-            prize_pool: 250_000_000.0,
+            prize_pool: P::PRIZE_POOL,
             season_year: 0,
+            profile: PhantomData,
         }
     }
 
@@ -54,10 +101,7 @@ impl ConferenceLeague {
         date: NaiveDate,
     ) {
         if clubs.len() < 8 {
-            debug!(
-                "Conference League: not enough clubs ({}) for draw",
-                clubs.len()
-            );
+            debug!("{}: not enough clubs ({}) for draw", P::LABEL, clubs.len());
             return;
         }
 
@@ -78,7 +122,6 @@ impl ConferenceLeague {
             })
             .collect();
 
-        // Generate group stage fixtures (6 matchdays, Thursdays — same weeks as EL)
         self.matches.clear();
         let season = Season::new(self.season_year);
 
@@ -88,13 +131,14 @@ impl ConferenceLeague {
                 continue;
             }
 
+            // Round-robin: 6 matches per group (each pair plays home & away)
             let fixtures = [
-                (0, 1, 2, 3, 0),
-                (2, 0, 3, 1, 1),
-                (0, 3, 1, 2, 2),
-                (3, 0, 2, 1, 3),
-                (1, 0, 3, 2, 4),
-                (0, 2, 1, 3, 5),
+                (0, 1, 2, 3, 0), // MD1: 0v1, 2v3
+                (2, 0, 3, 1, 1), // MD2: 2v0, 3v1
+                (0, 3, 1, 2, 2), // MD3: 0v3, 1v2
+                (3, 0, 2, 1, 3), // MD4: 3v0, 2v1 (reverse)
+                (1, 0, 3, 2, 4), // MD5: 1v0, 3v2
+                (0, 2, 1, 3, 5), // MD6: 0v2, 1v3
             ];
 
             for (h1, a1, h2, a2, md) in fixtures {
@@ -104,7 +148,7 @@ impl ConferenceLeague {
                     date: ContinentalMatchweek::day(
                         &season,
                         ContinentalMatchweek::LEAGUE_PHASE[md],
-                        &Self::MATCH_WEEKDAYS,
+                        P::MATCH_WEEKDAYS,
                         group_idx,
                     ),
                     stage: CompetitionStage::GroupStage,
@@ -117,7 +161,7 @@ impl ConferenceLeague {
                     date: ContinentalMatchweek::day(
                         &season,
                         ContinentalMatchweek::LEAGUE_PHASE[md],
-                        &Self::MATCH_WEEKDAYS,
+                        P::MATCH_WEEKDAYS,
                         group_idx,
                     ),
                     stage: CompetitionStage::GroupStage,
@@ -128,15 +172,9 @@ impl ConferenceLeague {
         }
 
         self.current_stage = CompetitionStage::GroupStage;
-
-        info!(
-            "Conference League draw: {} clubs in {} groups, {} fixtures",
-            count,
-            num_groups,
-            self.matches.len()
-        );
     }
 
+    /// Generate knockout round fixtures after group stage completes.
     pub fn generate_knockout_fixtures(&mut self) {
         let mut winners = Vec::new();
         let mut runners_up = Vec::new();
@@ -149,6 +187,7 @@ impl ConferenceLeague {
             }
         }
 
+        // Draw: winner i vs runner-up (i+1) % n.
         self.knockout_round.clear();
         let num_ties = winners.len().min(runners_up.len());
         for (i, &winner) in winners.iter().enumerate().take(num_ties) {
@@ -157,20 +196,19 @@ impl ConferenceLeague {
                 .push(KnockoutTie::new(winner, runners_up[r_idx]));
         }
 
-        // Schedule R16 matches (Thursdays)
         let season = Season::new(self.season_year);
 
         for (i, tie) in self.knockout_round.iter().enumerate() {
             let leg1_date = ContinentalMatchweek::leg(
                 &season,
                 &ContinentalMatchweek::ROUND_OF_16_FIRST_LEGS,
-                &Self::MATCH_WEEKDAYS,
+                P::MATCH_WEEKDAYS,
                 i,
             );
             let leg2_date = ContinentalMatchweek::leg(
                 &season,
                 &ContinentalMatchweek::ROUND_OF_16_SECOND_LEGS,
-                &Self::MATCH_WEEKDAYS,
+                P::MATCH_WEEKDAYS,
                 i,
             );
 
@@ -195,7 +233,8 @@ impl ConferenceLeague {
         self.current_stage = CompetitionStage::RoundOf16;
 
         info!(
-            "Conference League R16: {} ties, {} matches scheduled",
+            "{} R16: {} ties, {} matches scheduled",
+            P::LABEL,
             self.knockout_round.len(),
             self.knockout_round.len() * 2
         );
@@ -224,7 +263,7 @@ impl ConferenceLeague {
             .iter()
             .filter_map(|tie| {
                 ContinentalFixture {
-                    tier: CompetitionTier::ConferenceLeague,
+                    tier: P::TIER,
                     tie,
                     groups: &self.groups,
                     knockout: &self.knockout_round,
@@ -246,7 +285,6 @@ impl ConferenceLeague {
         todays_matches: Vec<ContinentalMatch>,
         results: Vec<MatchResult>,
     ) -> Vec<MatchResult> {
-        // Store results back on the matches
         for (cm, result) in todays_matches.iter().zip(results.iter()) {
             let home_goals = result.score.home_team.get();
             let away_goals = result.score.away_team.get();
@@ -298,8 +336,13 @@ impl ConferenceLeague {
             }
 
             debug!(
-                "CONF: {} {} - {} {} ({:?})",
-                cm.home_team, home_goals, away_goals, cm.away_team, cm.stage
+                "{}: {} {} - {} {} ({:?})",
+                P::LABEL,
+                cm.home_team,
+                home_goals,
+                away_goals,
+                cm.away_team,
+                cm.stage
             );
         }
 
@@ -310,7 +353,7 @@ impl ConferenceLeague {
                 .all(|g| g.rows.iter().all(|r| r.played >= 6));
 
         if group_stage_complete {
-            info!("Conference League group stage complete -- generating R16 draw");
+            info!("{} group stage complete -- generating R16 draw", P::LABEL);
             self.generate_knockout_fixtures();
         }
 
@@ -324,26 +367,22 @@ impl ConferenceLeague {
 
         for group in &self.groups {
             if let Some(row) = group.rows.iter().find(|r| r.team_id == club_id) {
-                return 3.0 + row.points as f32;
+                return 10.0 + row.points as f32 * 2.0;
             }
         }
 
-        3.0
+        10.0
     }
 
-    /// See [`crate::continent::ChampionsLeague::final_result`] — same shape.
+    /// Final-result accessor used by the season-end happiness pipeline to
+    /// fire `TrophyWon` / `CupFinalDefeat`. Returns `(winner, loser)` once
+    /// the Final has been resolved (single knockout tie at `Final` stage
+    /// with a winner recorded). Returns `None` until the bracket actually
+    /// reaches a resolved Final — today the engine doesn't schedule
+    /// continental finals, so this is forward-compat plumbing for when
+    /// the QF/SF/Final advancement is wired.
     pub fn final_result(&self) -> Option<(u32, u32)> {
-        if !matches!(self.current_stage, CompetitionStage::Final) {
-            return None;
-        }
-        let tie = self.knockout_round.first()?;
-        let winner = tie.winner?;
-        let loser = if winner == tie.home_team {
-            tie.away_team
-        } else {
-            tie.home_team
-        };
-        Some((winner, loser))
+        KnockoutTie::final_result(&self.current_stage, &self.knockout_round)
     }
 }
 
@@ -351,10 +390,9 @@ impl ConferenceLeague {
 mod weekday_tests {
     use super::*;
 
-    #[test]
-    fn every_fixture_is_played_on_the_competitions_night_in_any_year() {
+    fn every_fixture_is_played_on_the_competitions_nights<P: EuropeanLeagueProfile>() {
         for year in [2026, 2027, 2028] {
-            let mut comp = ConferenceLeague::new();
+            let mut comp = EuropeanLeague::<P>::new();
             comp.conduct_draw(
                 &(1..=32).collect::<Vec<u32>>(),
                 &ContinentalRankings::new(),
@@ -365,12 +403,32 @@ mod weekday_tests {
             assert!(!comp.matches.is_empty());
             for m in &comp.matches {
                 assert!(
-                    ConferenceLeague::MATCH_WEEKDAYS.contains(&m.date.weekday()),
+                    P::MATCH_WEEKDAYS.contains(&m.date.weekday()),
                     "{year}: {:?} fixture on a {}",
                     m.stage,
                     m.date.weekday()
                 );
             }
+
+            // Each group keeps its night all autumn, and every night the
+            // competition uses across the season is actually used.
+            for group in &comp.groups {
+                let nights: rustc_hash::FxHashSet<Weekday> = comp
+                    .matches
+                    .iter()
+                    .filter(|m| matches!(m.stage, CompetitionStage::GroupStage))
+                    .filter(|m| group.rows.iter().any(|r| r.team_id == m.home_team))
+                    .map(|m| m.date.weekday())
+                    .collect();
+                assert_eq!(nights.len(), 1, "{year}: a group moved nights");
+            }
+            let all_nights: rustc_hash::FxHashSet<Weekday> =
+                comp.matches.iter().map(|m| m.date.weekday()).collect();
+            assert_eq!(
+                all_nights.len(),
+                P::MATCH_WEEKDAYS.len(),
+                "{year}: the competition uses all of its nights"
+            );
 
             // Both legs of every tie on the competition's nights, the return
             // leg after the first.
@@ -392,5 +450,12 @@ mod weekday_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn european_fixtures_are_played_on_their_competitions_nights() {
+        every_fixture_is_played_on_the_competitions_nights::<ChampionsProfile>();
+        every_fixture_is_played_on_the_competitions_nights::<EuropaProfile>();
+        every_fixture_is_played_on_the_competitions_nights::<ConferenceProfile>();
     }
 }

@@ -18,7 +18,7 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::TransferMoveAssessment;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanAssetGuard;
-use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::pipeline::approach::{ApproachPass, ScoutView};
 use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::value::asking::AskingPrice;
@@ -546,7 +546,7 @@ impl ForeignApproachPass {
         // live with the buying club's plan; believed ability/potential
         // feeds the buy/loan decision and the offer strategy — hidden
         // PA is never consulted.
-        let scout = Self::scout_view(&buy_club.transfer_plan, cand.player_id);
+        let scout = ScoutView::for_player(&buy_club.transfer_plan, cand.player_id);
 
         let buying_league_reputation = suitor.division;
 
@@ -621,31 +621,6 @@ impl ForeignApproachPass {
         })
     }
 
-    /// The monitoring row and latest report behind one name, with the
-    /// believed numbers the buy/loan decision reads.
-    fn scout_view(plan: &ClubTransferPlan, player_id: u32) -> ScoutView<'_> {
-        let monitoring = plan
-            .scout_monitoring
-            .iter()
-            .find(|m| m.player_id == player_id);
-        let scouting_report = plan
-            .scouting_reports
-            .iter()
-            .find(|r| r.player_id == player_id);
-        let assessed = monitoring
-            .map(|m| (m.current_assessed_ability, m.current_assessed_potential))
-            .or_else(|| scouting_report.map(|r| (r.assessed_ability, r.assessed_potential)));
-        let confidence = monitoring
-            .map(|m| m.confidence)
-            .or_else(|| scouting_report.map(|r| r.confidence));
-        ScoutView {
-            monitoring,
-            scouting_report,
-            assessed,
-            confidence,
-        }
-    }
-
     /// A peer/bigger seller only parts with a prospect who is listed, wants
     /// out, or barely plays.
     fn target_available(player: &Player) -> bool {
@@ -653,7 +628,7 @@ impl ForeignApproachPass {
             || player.statuses.has(PlayerStatusType::Loa)
             || player.statuses.has(PlayerStatusType::Req)
             || player.statuses.has(PlayerStatusType::Unh)
-            || (player.statistics.played + player.statistics.played_subs) < 10
+            || player.statistics.total_games() < 10
     }
 
     /// The board's annual wage mandate minus what the club already pays.
@@ -1040,15 +1015,6 @@ struct ForeignBuyer<'a> {
     is_loan: bool,
     has_option_to_buy: bool,
     is_prospect_purchase: bool,
-}
-
-/// The recruitment department's read on one foreign target: the monitoring
-/// row, the latest report, and the believed numbers they carry.
-struct ScoutView<'a> {
-    monitoring: Option<&'a ScoutPlayerMonitoring>,
-    scouting_report: Option<&'a DetailedScoutingReport>,
-    assessed: Option<(u8, u8)>,
-    confidence: Option<f32>,
 }
 
 /// What only the seller's side of the border can see, captured while his

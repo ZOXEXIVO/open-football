@@ -200,18 +200,7 @@ impl BenchScenarioScorer {
 
     fn tactical_switch(player: &Player, scenario: BenchScenario) -> f32 {
         let targets: &[PlayerPositionType] = match scenario {
-            BenchScenario::TacticalSwitchWide => &[
-                PlayerPositionType::DefenderLeft,
-                PlayerPositionType::DefenderRight,
-                PlayerPositionType::WingbackLeft,
-                PlayerPositionType::WingbackRight,
-                PlayerPositionType::MidfielderLeft,
-                PlayerPositionType::MidfielderRight,
-                PlayerPositionType::AttackingMidfielderLeft,
-                PlayerPositionType::AttackingMidfielderRight,
-                PlayerPositionType::ForwardLeft,
-                PlayerPositionType::ForwardRight,
-            ],
+            BenchScenario::TacticalSwitchWide => &PlayerPositionType::WIDE,
             BenchScenario::TacticalSwitchCentral => &[
                 PlayerPositionType::DefensiveMidfielder,
                 PlayerPositionType::MidfielderCenter,

@@ -171,7 +171,7 @@ impl DefenderPassingState {
     /// If teammates are tired, prefer a safe short pass.
     fn tired_short_pass(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
         // If teammates are tired, prefer a safe short pass
-        if self.are_teammates_tired(ctx)
+        if DefenderRead::teammates_tired(ctx)
             && let Some(safe_target) = ctx
                 .player()
                 .passing()
@@ -413,25 +413,5 @@ impl DefenderPassingState {
 
         // Adjust position if not under immediate pressure and no clear options
         !under_immediate_pressure && !has_clear_option
-    }
-
-    /// Check if nearby teammates are tired (average condition below threshold)
-    fn are_teammates_tired(&self, ctx: &StateProcessingContext) -> bool {
-        let mut total_condition = 0u32;
-        let mut count = 0u32;
-
-        for teammate in ctx.players().teammates().nearby(150.0) {
-            if let Some(player) = ctx.context.players.by_id(teammate.id) {
-                total_condition += player.player_attributes.condition_percentage();
-                count += 1;
-            }
-        }
-
-        if count == 0 {
-            return false;
-        }
-
-        let avg_condition = total_condition / count;
-        avg_condition < 40
     }
 }

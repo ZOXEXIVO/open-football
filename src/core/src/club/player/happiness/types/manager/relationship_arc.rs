@@ -6,6 +6,7 @@
 //! describe the cause, evidence, and follow-up of the event without
 //! guessing from the headline alone.
 
+use super::super::PushUnique;
 use super::ManagerInteractionTopic;
 use crate::HappinessEventCause;
 use crate::club::player::contract::PlayerSquadStatus;
@@ -230,9 +231,7 @@ impl ClubDirectionContext {
     }
 
     pub fn with_evidence(mut self, ev: ClubDirectionEvidence) -> Self {
-        if !self.evidence.contains(&ev) {
-            self.evidence.push(ev);
-        }
+        self.evidence.push_unique(ev);
         self
     }
 }

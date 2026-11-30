@@ -12,10 +12,12 @@
 pub(crate) mod cache;
 mod monthly;
 mod season;
+mod slots;
 mod team_of_week;
 mod team_of_week_young;
 mod team_of_year;
 mod weekly;
+mod weekly_team;
 mod weekly_young;
 mod world_poy;
 

@@ -561,41 +561,14 @@ impl PlayerClubContract {
     /// at signing or won in a renewal.
     pub const PROMISE_BINDING_DAYS: i64 = 365;
 
-    pub fn new(salary: u32, expired: NaiveDate) -> Self {
+    /// Every field except salary, type and expiry starts empty. The three
+    /// public constructors differ only in those three values, so the
+    /// default row lives here and they stamp what makes them distinct.
+    fn empty(salary: u32, expiration: NaiveDate, contract_type: ContractType) -> Self {
         PlayerClubContract {
             shirt_number: None,
             salary,
-            contract_type: ContractType::FullTime,
-            squad_status: PlayerSquadStatus::NotYetSet,
-            transfer_status: None,
-            is_transfer_listed: false,
-            started: Option::None,
-            expiration: expired,
-            loan_from_club_id: None,
-            loan_from_team_id: None,
-            loan_to_club_id: None,
-            loan_match_fee: None,
-            loan_wage_contribution_pct: None,
-            loan_future_fee: None,
-            loan_future_fee_obligation: false,
-            loan_recall_available_after: None,
-            loan_min_appearances: None,
-            loan_expected_fixtures: None,
-            loan_playing_time: None,
-            bonuses: vec![],
-            clauses: vec![],
-            last_yearly_rise_year: None,
-            last_loyalty_paid_year: None,
-            signing_bonus_paid: false,
-            promised_squad_status: None,
-        }
-    }
-
-    pub fn new_youth(salary: u32, expiration: NaiveDate) -> Self {
-        PlayerClubContract {
-            shirt_number: None,
-            salary,
-            contract_type: ContractType::Youth,
+            contract_type,
             squad_status: PlayerSquadStatus::NotYetSet,
             transfer_status: None,
             is_transfer_listed: false,
@@ -619,6 +592,14 @@ impl PlayerClubContract {
             signing_bonus_paid: false,
             promised_squad_status: None,
         }
+    }
+
+    pub fn new(salary: u32, expired: NaiveDate) -> Self {
+        Self::empty(salary, expired, ContractType::FullTime)
+    }
+
+    pub fn new_youth(salary: u32, expiration: NaiveDate) -> Self {
+        Self::empty(salary, expiration, ContractType::Youth)
     }
 
     pub fn new_loan(
@@ -628,32 +609,11 @@ impl PlayerClubContract {
         from_team_id: u32,
         to_club_id: u32,
     ) -> Self {
-        PlayerClubContract {
-            shirt_number: None,
-            salary,
-            contract_type: ContractType::Loan,
-            squad_status: PlayerSquadStatus::NotYetSet,
-            transfer_status: None,
-            is_transfer_listed: false,
-            started: Option::None,
-            expiration,
+        Self {
             loan_from_club_id: Some(from_club_id),
             loan_from_team_id: Some(from_team_id),
             loan_to_club_id: Some(to_club_id),
-            loan_match_fee: None,
-            loan_wage_contribution_pct: None,
-            loan_future_fee: None,
-            loan_future_fee_obligation: false,
-            loan_recall_available_after: None,
-            loan_min_appearances: None,
-            loan_expected_fixtures: None,
-            loan_playing_time: None,
-            bonuses: vec![],
-            clauses: vec![],
-            last_yearly_rise_year: None,
-            last_loyalty_paid_year: None,
-            signing_bonus_paid: false,
-            promised_squad_status: None,
+            ..Self::empty(salary, expiration, ContractType::Loan)
         }
     }
 

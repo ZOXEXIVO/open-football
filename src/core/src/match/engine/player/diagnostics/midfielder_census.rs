@@ -23,8 +23,7 @@ use crate::r#match::player::diagnostics::defender_census::{
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::shared_states::{ChallengeKind, TackleEngagement};
 use crate::r#match::{
-    MatchField, MatchPlayer, MatchTally, PenaltyArea, PlayerSide, StateProcessingContext,
-    StateProcessingResult,
+    MatchField, MatchPlayer, MatchTally, PenaltyArea, StateProcessingContext, StateProcessingResult,
 };
 use nalgebra::Vector3;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -642,13 +641,6 @@ impl MidfielderCensus {
             == PlayerFieldPositionGroup::Midfielder
     }
 
-    fn side_index(side: PlayerSide) -> usize {
-        match side {
-            PlayerSide::Left => 0,
-            PlayerSide::Right => 1,
-        }
-    }
-
     fn state_slot(state: PlayerState) -> usize {
         match state {
             PlayerState::Midfielder(s) => s as usize,
@@ -991,7 +983,7 @@ impl MidfielderCensus {
 
             if !dead {
                 live_ticks += 1;
-                if speed <= DefenderCensus::BAND_EDGES[1] {
+                if speed <= super::CensusIndex::BAND_EDGES[1] {
                     slow_live_ticks += 1;
                 }
             }
@@ -1002,13 +994,13 @@ impl MidfielderCensus {
                     (step * Self::METRES_PER_UNIT * 1000.0) as u64,
                     Ordering::Relaxed,
                 );
-                Self::bump(&MOTION_BANDS[place][held][live][Self::band(speed)]);
-                if speed > DefenderCensus::BAND_EDGES[3] {
+                Self::bump(&MOTION_BANDS[place][held][live][super::CensusIndex::band(speed)]);
+                if speed > super::CensusIndex::BAND_EDGES[3] {
                     watch.sprint_ticks += 1;
                     if watch.sprint_ticks == Self::SPRINT_TICKS {
                         Self::bump(&SPRINTS[place][held][live]);
                     }
-                } else if speed < DefenderCensus::BAND_EDGES[2] {
+                } else if speed < super::CensusIndex::BAND_EDGES[2] {
                     watch.sprint_ticks = 0;
                 }
             }
@@ -1041,13 +1033,6 @@ impl MidfielderCensus {
         }
         self.live_ticks += live_ticks;
         self.slow_live_ticks += slow_live_ticks;
-    }
-
-    fn band(speed_mps: f32) -> usize {
-        DefenderCensus::BAND_EDGES
-            .iter()
-            .position(|edge| speed_mps <= *edge)
-            .unwrap_or(DefenderCensus::BAND_EDGES.len())
     }
 
     /// The state he was in as the ball reached him, `Running`'s age if that
@@ -1186,8 +1171,9 @@ impl MidfielderCensus {
         else {
             return;
         };
-        let in_area =
-            usize::from(areas[Self::side_index(defending_side)].contains(&carrier.position));
+        let in_area = usize::from(
+            areas[super::CensusIndex::side(defending_side)].contains(&carrier.position),
+        );
         let engaged = field
             .players
             .iter()
@@ -1223,7 +1209,7 @@ impl MidfielderCensus {
             else {
                 continue;
             };
-            let their_area = &areas[1 - Self::side_index(side)];
+            let their_area = &areas[1 - super::CensusIndex::side(side)];
             let mut central = 0;
             let mut central_in_area = 0;
             for p in field.players.iter().filter(|p| {

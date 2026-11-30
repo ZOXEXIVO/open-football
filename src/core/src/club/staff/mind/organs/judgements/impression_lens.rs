@@ -107,7 +107,7 @@ impl CoachDecisionState {
             .unwrap_or(0);
         let familiarity_bonus = (weeks_in as f32 / 52.0).min(0.15);
 
-        let appearances = player.statistics.played + player.statistics.played_subs;
+        let appearances = player.statistics.total_games();
         let performance_bonus = if appearances >= 3 {
             // Visibility multiplier is small (≤ 0.12) and feeds the
             // coach's perception of how easily a player can be judged.
@@ -172,7 +172,7 @@ impl CoachDecisionState {
         let base = skill_composite * 0.75 + position_contribution * 0.25;
         let biased_base = base + quality_offset;
 
-        let raw_form_bonus = if player.statistics.played + player.statistics.played_subs > 3 {
+        let raw_form_bonus = if player.statistics.total_games() > 3 {
             // Coach perception form-bonus reads the regressed season
             // average — the recency_bias amplifier below already
             // rewards fast-moving signals, so the underlying base

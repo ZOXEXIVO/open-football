@@ -669,7 +669,6 @@ impl DefenderCensus {
     const LUNGE: f32 = 16.0;
     /// Speed band upper edges in m/s: standing, a walk, a jog, a run, and
     /// above that a sprint.
-    pub const BAND_EDGES: [f32; 4] = [0.2, 2.0, 4.0, 5.5];
     pub const BANDS: usize = 5;
     pub const BAND_LABELS: [&'static str; Self::BANDS] =
         ["standing", "to 2 m/s", "to 4 m/s", "to 5.5 m/s", "above"];
@@ -707,13 +706,6 @@ impl DefenderCensus {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn side_index(side: PlayerSide) -> usize {
-        match side {
-            PlayerSide::Left => 0,
-            PlayerSide::Right => 1,
-        }
-    }
-
     fn role_index(player: &MatchPlayer) -> usize {
         match player.tactical_position.current_position.position_group() {
             PlayerFieldPositionGroup::Goalkeeper => 0,
@@ -746,13 +738,6 @@ impl DefenderCensus {
             s => DefenderState::from_slot(s)
                 .map_or_else(|| "not a defender state".to_string(), |s| s.to_string()),
         }
-    }
-
-    fn band(speed_mps: f32) -> usize {
-        Self::BAND_EDGES
-            .iter()
-            .position(|edge| speed_mps <= *edge)
-            .unwrap_or(Self::BAND_EDGES.len())
     }
 
     // ── Hooks ────────────────────────────────────────────────────────
@@ -1150,7 +1135,7 @@ impl DefenderCensus {
 
             if !dead {
                 live_ticks += 1;
-                if speed <= Self::BAND_EDGES[1] {
+                if speed <= super::CensusIndex::BAND_EDGES[1] {
                     slow_live_ticks += 1;
                 }
             }
@@ -1161,13 +1146,13 @@ impl DefenderCensus {
                     (step * Self::METRES_PER_UNIT * 1000.0) as u64,
                     Ordering::Relaxed,
                 );
-                Self::bump(&MOTION_BANDS[line][live][Self::band(speed)]);
-                if speed > Self::BAND_EDGES[3] {
+                Self::bump(&MOTION_BANDS[line][live][super::CensusIndex::band(speed)]);
+                if speed > super::CensusIndex::BAND_EDGES[3] {
                     watch.sprint_ticks += 1;
                     if watch.sprint_ticks == Self::SPRINT_TICKS {
                         Self::bump(&SPRINTS[line][live]);
                     }
-                } else if speed < Self::BAND_EDGES[2] {
+                } else if speed < super::CensusIndex::BAND_EDGES[2] {
                     watch.sprint_ticks = 0;
                 }
             }
@@ -1431,8 +1416,9 @@ impl DefenderCensus {
         else {
             return;
         };
-        let in_area =
-            usize::from(areas[Self::side_index(defending_side)].contains(&carrier.position));
+        let in_area = usize::from(
+            areas[super::CensusIndex::side(defending_side)].contains(&carrier.position),
+        );
         let engaged = field
             .players
             .iter()

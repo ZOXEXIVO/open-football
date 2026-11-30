@@ -2,7 +2,7 @@ use crate::club::staff::{
     CoachMatchSnapshot, CoachPlayerBond, CoachProfile, CoachStrategy, PlayerMatchIntent,
 };
 use crate::club::team::MatchdayLeadership;
-use crate::r#match::squad::{CoachStrategyForSelection, PlayerSelectionResult};
+use crate::r#match::squad::{CoachStrategyForSelection, PlayerSelectionResult, SelectionReading};
 use crate::r#match::{CoachCard, MatchPlayer, MatchSquad, SelectionContext, SquadSelector};
 use crate::{FormationFamiliarity, MatchTacticType, Player, Staff, Tactics, TacticsSelector, Team};
 use chrono::NaiveDate;
@@ -17,7 +17,7 @@ impl Team {
     pub fn get_rotation_match_squad_at(&self, date: NaiveDate) -> MatchSquad {
         let head_coach = self.staffs.head_coach();
 
-        let mut squad_result = SquadSelector::select_for_rotation(self, head_coach);
+        let squad_result = SquadSelector::select_for_rotation(self, head_coach);
 
         let final_tactics = self
             .tactics
@@ -25,39 +25,16 @@ impl Team {
             .cloned()
             .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
 
-        self.validate_squad_selection(&squad_result, &final_tactics);
-
-        let (captain_id, vice_captain_id) = MatchdayLeadership::from_match_squad_at(
-            self.captain_id,
-            self.vice_captain_id,
-            &squad_result.main_squad,
-            date,
-        );
-
         let coach_snapshot = MatchCoachSnapshot::for_rotation(head_coach, date);
-        self.stamp_buy_in(&mut squad_result, &[], head_coach, date);
-        self.stamp_partnerships(&mut squad_result);
-        let familiarity = self.familiarity(final_tactics.tactic_type, &squad_result);
-        let penalty_taker_id = self.select_penalty_taker(&squad_result.main_squad);
-        let free_kick_taker_id = self.select_free_kick_taker(&squad_result.main_squad);
-
-        MatchSquad {
-            team_id: self.id,
-            team_name: self.name.clone(),
-            tactics: final_tactics,
-            main_squad: squad_result.main_squad,
-            substitutes: squad_result.substitutes,
-            captain_id,
-            vice_captain_id,
-            penalty_taker_id,
-            free_kick_taker_id,
-            selection_omissions: squad_result.omissions,
-            overlooked: squad_result.overlooked,
-            selection: Default::default(),
+        self.assemble_match_squad(
+            squad_result,
+            final_tactics,
+            head_coach,
+            date,
+            &[],
             coach_snapshot,
-            coach_card: CoachCard::of_head_coach(head_coach),
-            familiarity: Some(familiarity),
-        }
+            SelectionReading::default(),
+        )
     }
 
     /// Get match squad using rotation with supplementary players from other club teams.
@@ -69,7 +46,7 @@ impl Team {
     ) -> MatchSquad {
         let head_coach = self.staffs.head_coach();
 
-        let mut squad_result =
+        let squad_result =
             SquadSelector::select_for_rotation_with_context(self, head_coach, reserve_players, ctx);
 
         let final_tactics = self
@@ -78,43 +55,20 @@ impl Team {
             .cloned()
             .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
 
-        self.validate_squad_selection(&squad_result, &final_tactics);
-
-        let (captain_id, vice_captain_id) = MatchdayLeadership::from_match_squad_at(
-            self.captain_id,
-            self.vice_captain_id,
-            &squad_result.main_squad,
-            ctx.date,
-        );
-
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
             self.players.iter().chain(reserve_players.iter().copied()),
         );
-        self.stamp_buy_in(&mut squad_result, reserve_players, head_coach, ctx.date);
-        self.stamp_partnerships(&mut squad_result);
-        let familiarity = self.familiarity(final_tactics.tactic_type, &squad_result);
-        let penalty_taker_id = self.select_penalty_taker(&squad_result.main_squad);
-        let free_kick_taker_id = self.select_free_kick_taker(&squad_result.main_squad);
-
-        MatchSquad {
-            team_id: self.id,
-            team_name: self.name.clone(),
-            tactics: final_tactics,
-            main_squad: squad_result.main_squad,
-            substitutes: squad_result.substitutes,
-            captain_id,
-            vice_captain_id,
-            penalty_taker_id,
-            free_kick_taker_id,
-            selection_omissions: squad_result.omissions,
-            overlooked: squad_result.overlooked,
-            selection: ctx.reading(),
+        self.assemble_match_squad(
+            squad_result,
+            final_tactics,
+            head_coach,
+            ctx.date,
+            reserve_players,
             coach_snapshot,
-            coach_card: CoachCard::of_head_coach(head_coach),
-            familiarity: Some(familiarity),
-        }
+            ctx.reading(),
+        )
     }
 
     /// Enhanced get_match_squad that uses improved tactical analysis
@@ -135,7 +89,7 @@ impl Team {
             .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
 
         // Use squad selection with reserve pool for the final match tactic.
-        let mut squad_result = SquadSelector::select_with_tactics_context(
+        let squad_result = SquadSelector::select_with_tactics_context(
             self,
             head_coach,
             reserve_players,
@@ -143,22 +97,43 @@ impl Team {
             ctx,
         );
 
-        // Step 5: Validate squad selection
-        self.validate_squad_selection(&squad_result, &final_tactics);
-
-        let (captain_id, vice_captain_id) = MatchdayLeadership::from_match_squad_at(
-            self.captain_id,
-            self.vice_captain_id,
-            &squad_result.main_squad,
-            ctx.date,
-        );
-
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
             self.players.iter().chain(reserve_players.iter().copied()),
         );
-        self.stamp_buy_in(&mut squad_result, reserve_players, head_coach, ctx.date);
+        self.assemble_match_squad(
+            squad_result,
+            final_tactics,
+            head_coach,
+            ctx.date,
+            reserve_players,
+            coach_snapshot,
+            ctx.reading(),
+        )
+    }
+
+    /// The common tail of all three match-squad builders: validate the
+    /// selector's XI, stamp its buy-in and partnerships, resolve the
+    /// armband and set-piece takers, then package the result.
+    fn assemble_match_squad(
+        &self,
+        mut squad_result: PlayerSelectionResult,
+        final_tactics: Tactics,
+        head_coach: &Staff,
+        date: NaiveDate,
+        reserves: &[&Player],
+        coach_snapshot: Option<CoachMatchSnapshot>,
+        selection: SelectionReading,
+    ) -> MatchSquad {
+        self.validate_squad_selection(&squad_result, &final_tactics);
+        let (captain_id, vice_captain_id) = MatchdayLeadership::from_match_squad_at(
+            self.captain_id,
+            self.vice_captain_id,
+            &squad_result.main_squad,
+            date,
+        );
+        self.stamp_buy_in(&mut squad_result, reserves, head_coach, date);
         self.stamp_partnerships(&mut squad_result);
         let familiarity = self.familiarity(final_tactics.tactic_type, &squad_result);
         let penalty_taker_id = self.select_penalty_taker(&squad_result.main_squad);
@@ -176,7 +151,7 @@ impl Team {
             free_kick_taker_id,
             selection_omissions: squad_result.omissions,
             overlooked: squad_result.overlooked,
-            selection: ctx.reading(),
+            selection,
             coach_snapshot,
             coach_card: CoachCard::of_head_coach(head_coach),
             familiarity: Some(familiarity),

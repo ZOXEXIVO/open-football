@@ -33,7 +33,7 @@ impl SquadSatisfaction {
     fn performance(players: &[Player]) -> f32 {
         let (sum, count) = players
             .iter()
-            .filter(|p| p.statistics.played + p.statistics.played_subs > 3)
+            .filter(|p| p.statistics.total_games() > 3)
             .map(|p| {
                 let pos = p.position().position_group();
                 p.statistics.average_rating_realistic(pos)

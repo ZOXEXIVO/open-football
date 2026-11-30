@@ -1288,7 +1288,7 @@ impl SeniorDebut {
     const MAX_DEBUT_AGE: u8 = 21;
 
     fn observe(player: &mut Player, date: NaiveDate) {
-        let official = player.statistics.played + player.statistics.played_subs;
+        let official = player.statistics.total_games();
         let cup = player.cup_statistics.played + player.cup_statistics.played_subs;
         if official + cup > 0 {
             return;
