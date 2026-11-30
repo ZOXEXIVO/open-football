@@ -104,6 +104,8 @@ pub struct MatchOutcome<'a> {
     /// walking into that club a decade later, and the club cue is most
     /// of what the memory organ is for.
     pub club_id: u32,
+    /// Team that fielded him in this fixture, including competitive reserve sides.
+    pub team_id: u32,
     /// The standard of football the match was played at — see
     /// `MatchResultRaw::standard_of_football`.
     pub standard_of_football: f32,

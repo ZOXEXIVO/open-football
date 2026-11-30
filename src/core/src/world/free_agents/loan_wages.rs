@@ -32,9 +32,7 @@ impl LoanWageSettlement {
                         team.players.players.iter().filter_map(|player| {
                             let loan = player.contract_loan.as_ref()?;
                             let parent_id = loan.loan_from_club_id?;
-                            let parent_annual = player.contract.as_ref()?.salary;
-                            let residual_annual = parent_annual.saturating_sub(loan.salary);
-                            let monthly = (residual_annual / 12) as i64;
+                            let monthly = i64::from(player.owner_wage() / 12);
                             (monthly > 0).then_some((parent_id, monthly))
                         })
                     })

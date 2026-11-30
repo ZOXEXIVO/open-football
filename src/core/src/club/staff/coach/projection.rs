@@ -187,7 +187,8 @@ impl<'a> BorrowerShirts<'a> {
             candidate.position.position_group(),
         );
         let job = if share >= 0.60 {
-            PlayerSquadStatus::FirstTeamRegular
+            // With a starting shirt available, the squad ladder distinguishes a key player from a regular.
+            PlayerSquadStatus::KeyPlayer
         } else if share
             >= ShirtShares::rotation(&self.climate, position == PlayerPositionType::Goalkeeper)
         {
@@ -267,9 +268,7 @@ impl ProjectedShirt {
                 continue;
             };
             let attributes = &player.player_attributes;
-            let back = attributes
-                .injury_days_remaining
-                .saturating_add(attributes.recovery_days_remaining);
+            let back = attributes.days_until_available();
             if back > 0 {
                 recoveries.push(back);
             }
@@ -309,10 +308,7 @@ impl ProjectedShirt {
                     plan.available_order(|id| {
                         team.players.find(id).is_some_and(|keeper| {
                             let health = &keeper.player_attributes;
-                            health
-                                .injury_days_remaining
-                                .saturating_add(health.recovery_days_remaining)
-                                <= from_day
+                            health.days_until_available() <= from_day
                                 && keeper
                                     .committed_departure()
                                     .is_none_or(|end| (end - date).num_days() > i64::from(from_day))

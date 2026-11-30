@@ -16,7 +16,7 @@ impl<'a> LeagueLadder<'a> {
     }
 
     /// `league`'s rung: its tier and its group's level inside the tier.
-    fn step(league: &League) -> (u8, u8) {
+    pub(crate) fn step(league: &League) -> (u8, u8) {
         let level = league.settings.league_group.as_ref().map_or(0, |g| g.level);
         (league.settings.tier, level)
     }

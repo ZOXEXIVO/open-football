@@ -579,6 +579,7 @@ mod tests {
                 pitch: Some(RecruitmentPitch {
                     manager_id: 9,
                     club_id: 34,
+                    team_id: 34,
                     player_id: 99,
                     opening_id: 4,
                     proposed_on: date,

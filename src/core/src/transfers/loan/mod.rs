@@ -150,27 +150,28 @@ impl LoanPipeline {
     }
 
     /// The date the borrower offers for a rest-of-season loan.
-    fn season_end(country: &Country, borrower_club_id: u32, date: NaiveDate) -> NaiveDate {
-        country
+    pub(crate) fn season_end(
+        country: &Country,
+        borrower_club_id: u32,
+        date: NaiveDate,
+    ) -> NaiveDate {
+        let league_id = country
             .clubs
             .iter()
             .find(|c| c.id == borrower_club_id)
             .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()))
-            .and_then(|t| t.league_id)
+            .and_then(|t| t.league_id);
+        Self::league_season_end(league_id, country, date)
+    }
+
+    pub(crate) fn league_season_end(
+        league_id: Option<u32>,
+        country: &Country,
+        date: NaiveDate,
+    ) -> NaiveDate {
+        league_id
             .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|league| {
-                let end = &league.settings.season_ending_half;
-                let end_month = end.to_month as u32;
-                let end_day = end.to_day as u32;
-                let year = if date.month() > end_month
-                    || (date.month() == end_month && date.day() > end_day)
-                {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                NaiveDate::from_ymd_opt(year, end_month, end_day).unwrap_or(date)
-            })
+            .map(|league| league.settings.next_season_end(date).unwrap_or(date))
             .unwrap_or_else(|| {
                 let year = if date.month() >= 6 {
                     date.year() + 1
@@ -478,6 +479,26 @@ impl LoanPipeline {
         }
     }
 
+    pub(crate) fn development_loan_fee(value: f64) -> f64 {
+        FormattingUtils::round_fee(value * 0.10)
+    }
+
+    pub(crate) fn listing_value(
+        country: &Country,
+        club: &Club,
+        player: &Player,
+        date: NaiveDate,
+    ) -> CurrencyValue {
+        let (league_rep, club_rep) = PlayerValuationCalculator::seller_context(country, club);
+        PlayerValuationCalculator::calculate_value_with_price_level(
+            player,
+            date,
+            country.settings.pricing.price_level,
+            league_rep,
+            club_rep,
+        )
+    }
+
     /// List ONE identified loan-out candidate on the market. Returns
     /// true when a new listing was created. Deduped against existing
     /// listings, so the daily pipeline pass and the Phase-C development-
@@ -496,7 +517,6 @@ impl LoanPipeline {
             return false;
         }
 
-        let price_level = country.settings.pricing.price_level;
         let listing = {
             let Some(club) = country.clubs.iter().find(|c| c.id == club_id) else {
                 return false;
@@ -524,18 +544,9 @@ impl LoanPipeline {
                     currency: Currency::Usd,
                 }
             } else {
-                // Loan fee is ~10% of player value, not full value
-                let (seller_league_rep, seller_club_rep) =
-                    PlayerValuationCalculator::seller_context(country, club);
-                let full_value = PlayerValuationCalculator::calculate_value_with_price_level(
-                    player,
-                    date,
-                    price_level,
-                    seller_league_rep,
-                    seller_club_rep,
-                );
+                let full_value = Self::listing_value(country, club, player, date);
                 CurrencyValue {
-                    amount: FormattingUtils::round_fee(full_value.amount * 0.10),
+                    amount: Self::development_loan_fee(full_value.amount),
                     currency: full_value.currency,
                 }
             };

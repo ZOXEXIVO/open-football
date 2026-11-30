@@ -13,14 +13,16 @@ use super::execution::{
     ArrivalThreatProfile, DevelopmentLoanPathway, SquadReactionPass, TransferExecution,
     TransferExecutor,
 };
-use super::types::DeferredTransfer;
+use super::types::{CountryRoster, DeferredTransfer};
 use crate::Club;
 use crate::Player;
 use crate::PlayerPlan;
 use crate::club::board::mandate::SigningMandate;
 use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
 use crate::club::player::mailbox::handlers::contract_proposal::ProcessContractHandler;
-use crate::club::player::transfer::{FreeAgentBlockReason, LevelFloor, MarketStage};
+use crate::club::player::transfer::{
+    FreeAgentBlockReason, LevelFloor, MarketStage, PreContractAgreement,
+};
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
@@ -507,11 +509,8 @@ pub(super) struct FreeAgentSigning {
     pub from_club_name: String,
     pub to_club_id: u32,
     pub reason: TransferReason,
-    /// Optional pre-computed contract terms. Emergency pass populates
-    /// this so execution installs the agreed short-deal wage / role;
-    /// the legacy request-driven pass leaves it `None` and the
-    /// installer falls back to the calculator default.
-    pub terms: Option<EmergencySignedTerms>,
+    /// The wage, contract length and role accepted through this signing route.
+    pub terms: EmergencySignedTerms,
     /// Position group the signing fills — used to mark matching
     /// transfer requests as fulfilled after the signing executes so
     /// the weekly re-evaluation doesn't re-emit them.
@@ -666,7 +665,7 @@ impl EmergencyFillContext<'_> {
                 from_club_name: best.club_name.to_string(),
                 to_club_id: club.id,
                 reason: TransferReason::key(slot.reason),
-                terms: Some(pricing.signed_terms(best)),
+                terms: pricing.signed_terms(best),
                 fills_group: Some(slot.group),
             });
             projected.apply_signing(slot.group);
@@ -710,97 +709,98 @@ impl FreeAgentPass {
         FreeAgentMarketPass::run(country, date, world, ledger)
     }
 
-    /// Turn staged pre-contracts into priority free-agent signings. A
-    /// player whose contract has just lapsed (cleared by the release sweep
-    /// — so `contract.is_none()` and he's still on his old roster) and who
-    /// agreed a pre-contract with a domestic club moves there directly,
-    /// instead of entering the open free-agent market.
-    ///
-    /// Read-only on `country`; pushes a [`FreeAgentSigning`] per honoured
-    /// agreement so the existing Pass 3 executor performs the in-country
-    /// move and `reset_on_club_change` clears the consumed agreement. A
-    /// pre-contract whose buyer no longer exists / has no room is silently
-    /// dropped — the player falls through to the pool and the sweep clears
-    /// the stale agreement.
+    /// Collect due domestic agreements before other clubs can approach these players.
     fn collect_pre_contract_signings(
-        country: &Country,
+        country: &mut Country,
         date: NaiveDate,
         signings: &mut Vec<FreeAgentSigning>,
     ) {
-        let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
+        let mut lapsed = Vec::new();
         for club in &country.clubs {
-            for team in &club.teams.teams {
-                for player in &team.players.players {
-                    // Only just-expired players (contract cleared this
-                    // tick, still on the roster) are eligible. A live
-                    // contract or a loanee's parent contract is not.
-                    if player.contract.is_some() || player.is_on_loan() {
-                        continue;
-                    }
-                    let Some(agreement) = player.pending_pre_contract() else {
-                        continue;
-                    };
-                    // Domestic only, and never a no-op self-move.
-                    if agreement.to_country_id != country.id || agreement.to_club_id == club.id {
-                        continue;
-                    }
-                    // Claimed already this tick (defensive — the pre pass
-                    // runs first, so this is normally empty).
-                    if signings.iter().any(|s| s.player_id == player.id) {
-                        continue;
-                    }
-                    // Buyer must still exist with roster room.
-                    let Some(buyer) = country.clubs.iter().find(|c| c.id == agreement.to_club_id)
-                    else {
-                        continue;
-                    };
-                    if buyer.teams.teams.is_empty() || !ClubView::can_accept_player(buyer) {
-                        continue;
-                    }
-                    // …and a role for him on the day he arrives. The squad
-                    // the agreement was priced against has had months to
-                    // change; a buyer that has since filled the position
-                    // lets the agreement lapse, as one out of room does.
-                    let group = player.position().position_group();
-                    if signings.iter().any(|s| s.lands_in(buyer.id, group)) {
-                        continue;
-                    }
-                    let fit = SquadFitSnapshot::build(buyer, group, date, registration);
-                    if !fit.is_emergency()
-                        && fit.would_be_surplus(
-                            player.player_attributes.current_ability,
-                            PotentialEstimator::observable_ceiling(player, date),
-                            player.age(date),
-                        )
-                    {
-                        continue;
-                    }
-
-                    let role = match agreement.promised_status {
-                        Some(PlayerSquadStatus::KeyPlayer) => BuyerRoleFit::KeyPlayer,
-                        Some(PlayerSquadStatus::FirstTeamRegular) => BuyerRoleFit::Starter,
-                        Some(PlayerSquadStatus::FirstTeamSquadRotation) => BuyerRoleFit::Rotation,
-                        _ => BuyerRoleFit::Backup,
-                    };
-                    signings.push(FreeAgentSigning {
-                        player_id: player.id,
-                        player_name: player.full_name.to_string(),
-                        from_club_id: club.id,
-                        from_club_name: club.name.clone(),
-                        to_club_id: agreement.to_club_id,
-                        reason: TransferReason::key("pre_contract"),
-                        terms: Some(EmergencySignedTerms {
-                            pitch: agreement.pitch,
-                            pitch_eligible: agreement.pitch_eligible,
-                            annual_wage: agreement.annual_wage,
-                            contract_years: agreement.contract_years,
-                            role,
-                        }),
-                        fills_group: Some(group),
-                    });
+            for player in club.teams.iter().flat_map(|t| t.players.iter()) {
+                let Some(agreement) = player.pending_pre_contract() else {
+                    continue;
+                };
+                if player.contract.is_some()
+                    || player.is_on_loan()
+                    || ClubView::awaits_loan_departure(country, agreement, player, date)
+                {
+                    continue;
+                }
+                if let Some(signing) =
+                    Self::agreed_signing(country, club, player, agreement, date, signings)
+                {
+                    signings.push(signing);
+                } else {
+                    lapsed.push(player.id);
                 }
             }
         }
+        for id in lapsed {
+            if let Some(player) = CountryRoster::find_mut(country, id) {
+                player.clear_pre_contract();
+            }
+        }
+    }
+
+    fn agreed_signing(
+        country: &Country,
+        seller: &Club,
+        player: &Player,
+        agreement: &PreContractAgreement,
+        date: NaiveDate,
+        signings: &[FreeAgentSigning],
+    ) -> Option<FreeAgentSigning> {
+        if agreement.to_country_id != country.id || agreement.to_club_id == seller.id {
+            return None;
+        }
+        let buyer = country
+            .clubs
+            .iter()
+            .find(|c| c.id == agreement.to_club_id)?;
+        let group = player.position().position_group();
+        let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
+        if buyer.teams.is_empty()
+            || !ClubView::can_accept_player(buyer)
+            || registration.count(buyer).would_block(player.country_id)
+            || signings
+                .iter()
+                .any(|s| s.player_id == player.id || s.lands_in(buyer.id, group))
+        {
+            return None;
+        }
+        let fit = SquadFitSnapshot::build(buyer, group, date, registration);
+        if !fit.is_emergency()
+            && fit.would_be_surplus(
+                player.player_attributes.current_ability,
+                PotentialEstimator::observable_ceiling(player, date),
+                player.age(date),
+            )
+        {
+            return None;
+        }
+        let role = match agreement.promised_status {
+            Some(PlayerSquadStatus::KeyPlayer) => BuyerRoleFit::KeyPlayer,
+            Some(PlayerSquadStatus::FirstTeamRegular) => BuyerRoleFit::Starter,
+            Some(PlayerSquadStatus::FirstTeamSquadRotation) => BuyerRoleFit::Rotation,
+            _ => BuyerRoleFit::Backup,
+        };
+        Some(FreeAgentSigning {
+            player_id: player.id,
+            player_name: player.full_name.to_string(),
+            from_club_id: seller.id,
+            from_club_name: seller.name.clone(),
+            to_club_id: buyer.id,
+            reason: TransferReason::key("pre_contract"),
+            terms: EmergencySignedTerms {
+                pitch: agreement.pitch,
+                pitch_eligible: agreement.pitch_eligible,
+                annual_wage: agreement.annual_wage,
+                contract_years: agreement.contract_years,
+                role,
+            },
+            fills_group: Some(group),
+        })
     }
 
     /// One synchronous last-chance renewal attempt for every player whose
@@ -1384,7 +1384,7 @@ impl FreeAgentPass {
             from_club_name: candidate.club_name.to_string(),
             to_club_id: offer.buyer_club_id,
             reason: TransferReason::key("free_agent_market_clearing"),
-            terms: Some(offer.pricing.signed_terms(candidate)),
+            terms: offer.pricing.signed_terms(candidate),
             fills_group: None,
         });
         debug!(

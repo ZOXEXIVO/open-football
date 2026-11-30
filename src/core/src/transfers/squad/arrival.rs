@@ -152,6 +152,8 @@ impl LoanPromise {
             squad_status_promise: PromisedSquadStatus::of_status(&projection.role.status),
             playing_time: Some(projection.role),
             loan_min_appearances: (development && appearances > 0).then_some(appearances),
+            loan_expected_fixtures: (development && appearances > 0)
+                .then_some(projection.fixtures.round().max(1.0) as u16),
             ..PersonalTermsOffer::default()
         })
     }
@@ -264,16 +266,9 @@ impl<'a> LoanFootballBoard<'a> {
         let observed = ArrivalProjection::assessed_candidate(self.club, candidate);
         let role = self
             .shirts()
-            .project(observed, brief.clone(), 0..self.days, &self.reserved)?;
-        let share = if observed.level == candidate.level {
-            role.share
-        } else {
-            self.shirts()
-                .project(candidate, brief, 0..self.days, &self.reserved)
-                .map_or(0.0, |role| role.share)
-        };
+            .project(observed, brief, 0..self.days, &self.reserved)?;
         Some(PlacementMinutes {
-            away: share,
+            away: role.share,
             borrower: self.club.id,
             home,
             coaching: self.coaching,
@@ -298,7 +293,7 @@ impl ArrivalProjection {
             country,
             buyer,
             ArrivalCandidate::observed(player, date),
-            PlayerSquadStatus::FirstTeamSquadRotation,
+            PlayerSquadStatus::FirstTeamRegular,
             365,
             date,
         )
@@ -393,7 +388,14 @@ impl ArrivalProjection {
             }
         }
         capacity
-            .acquisition_room(candidate.position.position_group(), level, confidence, wage)
+            .acquisition_room(
+                candidate.position.position_group(),
+                level,
+                candidate.nationality,
+                confidence,
+                wage,
+                market_value.max(fee),
+            )
             .is_some_and(|room| acquisition <= room)
     }
 
@@ -481,13 +483,7 @@ impl ArrivalProjection {
             terms.loan_end = until;
         }
         if is_loan || promised.is_some() {
-            let can_lead = promised == Some(PromisedSquadStatus::KeyPlayer)
-                && projection.role.status == PlayerSquadStatus::FirstTeamRegular;
-            terms.squad_status_promise = if can_lead {
-                promised
-            } else {
-                PromisedSquadStatus::of_status(&projection.role.status)
-            };
+            terms.squad_status_promise = PromisedSquadStatus::of_status(&projection.role.status);
         }
         terms.playing_time = Some(projection.role);
         true
@@ -526,15 +522,9 @@ impl ArrivalProjection {
                 ))
             },
         );
-        let pool = market.incoming_from_pool(buyer, except).filter_map(|row| {
-            Some((
-                row.playing_time.as_ref()?,
-                ArrivalTerm {
-                    start: date,
-                    end: None,
-                },
-            ))
-        });
+        let pool = market
+            .incoming_from_pool(buyer, except)
+            .filter_map(|row| Some((row.playing_time.as_ref()?, row.term)));
         bids.chain(future)
             .chain(pool)
             .filter(|(_, reserved)| term.overlaps(*reserved))
@@ -646,6 +636,56 @@ mod tests {
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::TransferNegotiation;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+
+    #[test]
+    fn loan_pricing_uses_the_assessed_minutes_and_the_parent_can_offer_a_starting_shirt() {
+        use crate::transfers::pipeline::{DetailedScoutingReport, ScoutingRecommendation};
+        let date = TestDate::today();
+        let end = date + chrono::Duration::days(180);
+        let keeper = |id, level| {
+            TestPlayer::new(id)
+                .position(PlayerPositionType::Goalkeeper)
+                .position_level(20)
+                .ability(level)
+                .age(26)
+                .skills_match_ability()
+                .build()
+        };
+        let candidate = keeper(11, 145);
+        let observed = ArrivalCandidate::observed(&candidate, date);
+        let mut country = TestCountry::new(1)
+            .clubs(vec![
+                TestClub::new(1).build(),
+                TestClub::new(2).players(vec![keeper(22, 95)]).build(),
+            ])
+            .build();
+        assert!(ArrivalProjection::home_share(&country, 1, &candidate, date) > 0.60);
+        let quote = |world: &Country| {
+            let borrower = &world.clubs[1];
+            let board =
+                LoanFootballBoard::new(world, borrower, borrower.teams.main().unwrap(), date, end);
+            let price = board.opportunity(observed, true, 0.0).unwrap();
+            let terms = LoanPromise::terms(world, borrower.id, observed, true, end, date).unwrap();
+            assert_eq!(price.away, terms.playing_time.unwrap().share);
+            price.away
+        };
+        let unscouted = quote(&country);
+        country.clubs[1]
+            .transfer_plan
+            .scouting_reports
+            .push(DetailedScoutingReport {
+                player_id: 11,
+                assignment_id: 1,
+                assessed_ability: 40,
+                assessed_potential: 65,
+                confidence: 0.9,
+                estimated_value: 5_000.0,
+                recommendation: ScoutingRecommendation::Pass,
+                role_fit: 1.0,
+                risk_flags: Vec::new(),
+            });
+        assert!(quote(&country) < unscouted);
+    }
 
     #[test]
     fn a_future_keeper_and_an_incoming_cover_loan_only_reserve_their_common_days() {

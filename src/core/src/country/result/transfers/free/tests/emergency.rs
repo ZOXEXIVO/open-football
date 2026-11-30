@@ -606,7 +606,13 @@ fn emergency_pass_skips_player_already_signed_in_same_tick() {
         from_club_name: "Free Agent".into(),
         to_club_id: 200,
         reason: TransferReason::key("emergency_squad_fill_def"),
-        terms: None,
+        terms: EmergencySignedTerms {
+            annual_wage: 10_000,
+            contract_years: 1,
+            role: BuyerRoleFit::Emergency,
+            pitch: None,
+            pitch_eligible: None,
+        },
         fills_group: Some(PlayerFieldPositionGroup::Defender),
     }];
 
@@ -928,7 +934,7 @@ fn accepted_emergency_signing_stages_wage_and_terms() {
         .iter()
         .find(|s| s.player_id == 5100)
         .expect("acceptance should land the signing");
-    let terms = staged.terms.expect("emergency pass must stage terms");
+    let terms = staged.terms;
     assert!(terms.annual_wage > 0, "annual wage must be staged");
     assert!(
         terms.contract_years <= EmergencyContractTermsPolicy::YOUNG_USEFUL_YEARS,
@@ -2901,9 +2907,7 @@ fn market_clearing_signs_long_term_domestic_free_agent_without_request() {
         signing.fills_group.is_none(),
         "clearing services no request — request bookkeeping must stay untouched"
     );
-    let terms = signing
-        .terms
-        .expect("clearing must stage explicit short-deal terms");
+    let terms = signing.terms;
     assert!(terms.annual_wage > 0);
     assert!(
         matches!(terms.role, BuyerRoleFit::Backup | BuyerRoleFit::Emergency),
@@ -3013,9 +3017,7 @@ fn soft_market_clearing_signs_100_day_domestic_backup() {
         signed.expect("soft clearing must sign a 100-day domestic backup within 400 ticks");
     assert_eq!(signing.player_id, 8500);
     assert_eq!(signing.reason.key, "free_agent_market_clearing");
-    let terms = signing
-        .terms
-        .expect("soft clearing stages short-deal terms");
+    let terms = signing.terms;
     // Stage-aware contract: a Flexible-stage player gets a short
     // 1-2 year deal, never a long commitment.
     assert!(
@@ -3115,7 +3117,7 @@ fn useful_domestic_expired_player_cleared_opportunistically_under_lowered_floor(
     // No request was serviced — the opportunistic path leaves request
     // bookkeeping untouched.
     assert!(signing.fills_group.is_none());
-    let terms = signing.terms.expect("clearing stages short-deal terms");
+    let terms = signing.terms;
     assert!(matches!(
         terms.role,
         BuyerRoleFit::Backup | BuyerRoleFit::Emergency

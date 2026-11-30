@@ -495,7 +495,12 @@ impl LeaguePlayoff {
             PlayoffFormat::SingleElimination => self.draw_single_elimination(members, current_date),
         }
         if self.season_start_year == 0 {
-            self.season_start_year = current_date.year();
+            self.season_start_year = self
+                .league
+                .settings
+                .season_calendar()
+                .season_of(current_date)
+                .opening_year;
         }
     }
 

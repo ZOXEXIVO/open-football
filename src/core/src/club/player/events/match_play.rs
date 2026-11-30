@@ -142,7 +142,7 @@ impl Player {
     /// `MatchDropped` event carries structured selection metadata; the
     /// payload-invariant guard in `add_event_full` keeps that contract
     /// honest under tests.
-    pub fn on_match_dropped(&mut self) {
+    pub fn on_match_dropped(&mut self) -> bool {
         let ctx = MatchSelectionContext {
             scope: SelectionDecisionScope::UnusedSubstitute,
             reason: SelectionOmissionReason::BenchBalance,
@@ -153,16 +153,16 @@ impl Player {
             is_friendly: false,
             explained_by_coach: false,
         };
-        self.on_match_dropped_with_context(ctx);
+        self.on_match_dropped_with_context(ctx)
     }
 
     /// The club played and he was fit and named nowhere, with nothing
     /// about it worth a line in his diary. The books still move: a zero
     /// start-share sample, and one more official match he was available
     /// for and overlooked.
-    pub fn on_match_overlooked(&mut self, is_friendly: bool) {
+    pub fn on_match_overlooked(&mut self, is_friendly: bool) -> bool {
         if is_friendly {
-            return;
+            return false;
         }
         const ALPHA: f32 = 0.25;
         self.happiness.starter_ratio *= 1.0 - ALPHA;
@@ -171,6 +171,7 @@ impl Player {
             self.happiness.note_official_non_appearance(true);
         }
         self.evaluate_role_transition(None);
+        !self.player_attributes.is_injured
     }
 
     /// Same as [`Self::on_match_dropped`] but carries the structured
@@ -185,7 +186,7 @@ impl Player {
     /// represent a missed chance to start. `LeftOutOfMatchdaySquad`
     /// also feeds the same EMA: the player wasn't in the matchday squad
     /// at all, so it's a 0-share appearance just like an unused sub.
-    pub fn on_match_dropped_with_context(&mut self, ctx: MatchSelectionContext) {
+    pub fn on_match_dropped_with_context(&mut self, ctx: MatchSelectionContext) -> bool {
         // Post-transfer match-opportunity tracking — a match the club
         // actually played that this player was available for but didn't
         // feature in. Friendlies never count. Neither do matches the
@@ -252,6 +253,7 @@ impl Player {
         //   returning from injury are not "benched", they're protected).
         self.maybe_emit_tactical_role_mismatch(&snapshot);
         self.maybe_emit_big_match_bench(&snapshot);
+        counts_as_opportunity
     }
 
     /// Player-level bookkeeping that has to happen *before* the stat
@@ -274,7 +276,12 @@ impl Player {
         // Senior-debut check runs before the counters bump so "first
         // official appearance" is still readable from the buckets.
         if !o.is_friendly {
-            self.observe_pledge_assignment(o.club_id, o.date, o.slot);
+            self.observe_pledge_fixture(
+                o.team_id,
+                o.date,
+                matches!(o.participation, MatchParticipation::Starter),
+                o.slot,
+            );
             SeniorDebut::observe(self, o.date);
         }
 

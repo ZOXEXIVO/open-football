@@ -1,7 +1,7 @@
-use crate::PlayerFieldPositionGroup;
 use crate::TeamType;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::transfers::squad::bands::TierBands;
+use crate::{Player, PlayerFieldPositionGroup};
 use chrono::Duration;
 use chrono::NaiveDateTime;
 pub use chrono::prelude::{DateTime, Datelike, NaiveDate, Utc};
@@ -504,6 +504,8 @@ pub struct PlayerClubContract {
     /// Minimum number of official matches the borrowing club has to give
     /// the player; breaching it allows recall and/or waives the match fee.
     pub loan_min_appearances: Option<u16>,
+    /// Expected opportunities over the whole term when the appearance clause was offered.
+    pub loan_expected_fixtures: Option<u16>,
     pub loan_playing_time: Option<BorrowerPlayingTime>,
 
     pub bonuses: Vec<ContractBonus>,
@@ -532,7 +534,29 @@ pub struct PlayerClubContract {
     pub promised_squad_status: Option<(PlayerSquadStatus, NaiveDate)>,
 }
 
+impl Player {
+    /// Annual salary billed on the club roster where the player is registered.
+    pub fn roster_wage(&self) -> u32 {
+        self.contract_loan
+            .as_ref()
+            .or(self.contract.as_ref())
+            .map_or(0, |c| c.salary)
+    }
+
+    /// Annual salary the owner pays, including its retained share during a loan.
+    pub fn owner_wage(&self) -> u32 {
+        self.contract
+            .as_ref()
+            .map_or(0, |c| c.salary)
+            .saturating_sub(self.contract_loan.as_ref().map_or(0, |loan| loan.salary))
+    }
+}
+
 impl PlayerClubContract {
+    pub(crate) fn transfer_expiry(start: NaiveDate, years: u8) -> Option<NaiveDate> {
+        start.checked_add_signed(Duration::days(i64::from(years) * 365))
+    }
+
     /// How long a negotiated role binds — a season, whether it was agreed
     /// at signing or won in a renewal.
     pub const PROMISE_BINDING_DAYS: i64 = 365;
@@ -556,6 +580,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_expected_fixtures: None,
             loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
@@ -585,6 +610,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_expected_fixtures: None,
             loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],
@@ -620,6 +646,7 @@ impl PlayerClubContract {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_expected_fixtures: None,
             loan_playing_time: None,
             bonuses: vec![],
             clauses: vec![],

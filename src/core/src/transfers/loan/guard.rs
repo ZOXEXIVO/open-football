@@ -355,8 +355,15 @@ impl LoanAssetGuard {
             key_man: self.key_man() || (at_key_level && in_the_side),
             starter_share,
             runway: CareerRunway::at(self.age),
-            loans_used: plan.map(|p| p.loans_used).unwrap_or(0),
-            previous_spell: player.statistics_history.recent_loan_verdict(club.id),
+            placement_cost: ParentReading::placement_cost(
+                plan.map_or(0, |p| p.loans_used),
+                player
+                    .statistics_history
+                    .completed_loans
+                    .iter()
+                    .filter(|s| s.parent_club_id == club.id)
+                    .map(|s| s.spell.verdict),
+            ),
             previous_underuse: player
                 .statistics_history
                 .completed_loans

@@ -1042,6 +1042,48 @@ struct PlausibilityReject {
     shortlist_request_id: u32,
 }
 
+impl PlausibilityReject {
+    /// No bid was opened. Advance only the cursor that still points at this player.
+    fn apply(self, country: &mut Country) {
+        let Some(club) = country.clubs.iter_mut().find(|c| c.id == self.club_id) else {
+            return;
+        };
+        let plan = &mut club.transfer_plan;
+        let Some(shortlist) = plan
+            .shortlists
+            .iter_mut()
+            .find(|s| s.transfer_request_id == self.shortlist_request_id)
+        else {
+            return;
+        };
+        let Some(candidate) = shortlist.current_candidate_mut().filter(|c| {
+            c.player_id == self.player_id && c.status == ShortlistCandidateStatus::Available
+        }) else {
+            return;
+        };
+        candidate.status = ShortlistCandidateStatus::Unavailable;
+        let has_next = shortlist.advance_to_next();
+        plan.set_monitoring_status_for_player(self.player_id, ScoutMonitoringStatus::Lost);
+        if let Some(req) = plan
+            .transfer_requests
+            .iter_mut()
+            .find(|r| r.id == self.shortlist_request_id)
+            && !matches!(
+                req.status,
+                TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
+            )
+        {
+            req.status = if has_next {
+                TransferRequestStatus::Shortlisted
+            } else if req.priority == TransferNeedPriority::Critical {
+                TransferRequestStatus::Pending
+            } else {
+                TransferRequestStatus::Abandoned
+            };
+        }
+    }
+}
+
 /// Foreigner-quota room for the buying clubs of ONE country, counted at
 /// most once per club per pass.
 ///
@@ -1081,6 +1123,33 @@ impl ForeignRegistrationGuard {
 pub struct ApproachPass;
 
 impl ApproachPass {
+    fn prepare_offer(
+        country: &mut Country,
+        candidate: ArrivalCandidate,
+        offer: &mut TransferOffer,
+        mandate: Option<SigningMandate>,
+        request: u32,
+        loan: bool,
+        foreign: bool,
+        date: NaiveDate,
+    ) -> bool {
+        let supported = mandate
+            .filter(|m| m.prospect_objective.is_some())
+            .is_none_or(|m| {
+                ArrivalProjection::supports_prospect(country, candidate, offer, &m, date)
+            });
+        if supported && ArrivalProjection::prepare(country, candidate, offer, loan, foreign, date) {
+            return true;
+        }
+        PlausibilityReject {
+            club_id: offer.offering_club_id,
+            shortlist_request_id: request,
+            player_id: candidate.id,
+        }
+        .apply(country);
+        false
+    }
+
     /// Attach an opened negotiation to the exact shortlist and request that funded it.
     fn record_pursuit(
         country: &mut Country,
@@ -2334,6 +2403,56 @@ mod cleanup_tests {
                 CurrencyValue::new(2_000_000.0, Currency::Usd),
                 TransferType::Permanent,
             ));
+    }
+
+    #[test]
+    fn a_failed_offer_check_advances_once_and_frees_the_next_candidate_for_a_bid() {
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+        let date = TestDate::today();
+        for foreign in [false, true] {
+            let mut buyer = TestClub::new(2).build();
+            buyer.finance.transfer_budget = Some(CurrencyValue::new(5_000.0, Currency::Usd));
+            put_shortlist_candidate(&mut buyer, 3, 11);
+            let shortlist = &mut buyer.transfer_plan.shortlists[0];
+            let mut second = shortlist.candidates[0].clone();
+            second.player_id = 12;
+            shortlist.candidates.push(second);
+            let mut country = TestCountry::new(1).clubs(vec![buyer]).build();
+            let candidate = |id| ArrivalCandidate::observed(&TestPlayer::new(id).build(), date);
+            let mut costly =
+                TransferOffer::new(CurrencyValue::new(5_001.0, Currency::Usd), 2, date);
+            for _ in 0..2 {
+                assert!(!ApproachPass::prepare_offer(
+                    &mut country,
+                    candidate(11),
+                    &mut costly,
+                    None,
+                    3,
+                    false,
+                    foreign,
+                    date
+                ));
+                let list = &country.clubs[0].transfer_plan.shortlists[0];
+                assert_eq!(list.current_candidate().unwrap().player_id, 12);
+                assert_eq!(
+                    list.candidates[0].status,
+                    ShortlistCandidateStatus::Unavailable
+                );
+            }
+            let mut affordable =
+                TransferOffer::new(CurrencyValue::new(1_000.0, Currency::Usd), 2, date);
+            assert!(ApproachPass::prepare_offer(
+                &mut country,
+                candidate(12),
+                &mut affordable,
+                None,
+                3,
+                false,
+                foreign,
+                date
+            ));
+            assert_eq!(country.clubs[0].transfer_plan.active_negotiation_count, 0);
+        }
     }
 
     #[test]

@@ -206,11 +206,7 @@ impl CountryResult {
                 let mut trophies: Vec<(u32, AchievementType)> = Vec::new();
                 let mut events: Vec<(u32, HappinessEventType, f32)> = Vec::new();
                 let sends_sides_up = ladder.promoted_from_table(league) > 0;
-                let playoff_crowned = league
-                    .settings
-                    .league_group
-                    .as_ref()
-                    .is_some_and(|group| group.playoff.is_some());
+                let playoff_crowned = league.playoff_crowned(&country.playoffs);
                 if let Some(champion) = table.first().filter(|_| !playoff_crowned) {
                     trophies.push((champion.team_id, AchievementType::LeagueTitle));
                     let prestige = if sends_sides_up { 0.6 } else { 1.0 };
@@ -1096,6 +1092,9 @@ impl CountryResult {
         };
 
         let (pci, pcoi, pcli, _) = parent;
+        data.continents[pci].countries[pcoi]
+            .transfer_market
+            .record_loan_registration(event.parent_club_id, event.player_id, None);
         for obligation in &obligations {
             let payout = fee as f64 * obligation.percentage as f64;
             if payout <= 0.0 {
@@ -1140,6 +1139,9 @@ impl CountryResult {
             return;
         };
         let (pci, pcoi, pcli, pti) = parent_pos;
+        data.continents[pci].countries[pcoi]
+            .transfer_market
+            .record_loan_registration(event.parent_club_id, event.player_id, None);
         let parent_team = &data.continents[pci].countries[pcoi].clubs[pcli].teams.teams[pti];
         let (spell, loan_band, loan_apps, loan_rating) =
             Self::record_loan_spell(&mut player, &event, &parent_info, parent_team, date);
@@ -2706,7 +2708,10 @@ mod tests {
                 .clubs
                 .iter()
                 .filter(|club| [40, 41].contains(&club.id))
-                .all(|club| club.transfer_plan.promotion.is_none())
+                .all(|club| club
+                    .transfer_plan
+                    .promotion
+                    .is_some_and(|review| review.league_id == 20))
         );
         // Silver's bottom four go one to each zone; every zone champion
         // goes up.

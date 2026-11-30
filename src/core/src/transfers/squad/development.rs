@@ -4,21 +4,28 @@ use crate::TeamType;
 use crate::club::board::mandate::MandatePurpose;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::transfers::deal::offer::ArrivalTerm;
+use crate::transfers::loan::{LoanMoney, LoanPipeline};
 use crate::transfers::market::ClauseTrigger;
+use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::{LoanOutStatus, TransferNeedReason};
 use crate::transfers::value::UpgradeMath;
-use crate::transfers::view::{club::ClubView, player::PlayerView};
+use crate::transfers::view::{
+    club::{ArrivalRoom, ClubView, LoanRegistration},
+    player::PlayerView,
+};
+use crate::utils::FormattingUtils;
 use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
+use crate::{PathwayStage, WageCalculator};
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug)]
 struct Placement {
-    player: u32,
     group: Group,
     borrower: u32,
-    retained_wage: f64,
+    registration: LoanRegistration,
 }
 
 #[derive(Default)]
@@ -39,18 +46,36 @@ impl BorrowerBookings {
 
 /// A borrower's weakest first-choice level in each group. A thin group has
 /// an empty shirt; a full one needs a player who can challenge the incumbent.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Borrower {
+    room: ArrivalRoom,
+    term: ArrivalTerm,
+    country_id: u32,
+    reputation: f32,
     id: u32,
     floor: [u8; Group::COUNT],
 }
 
 impl Borrower {
-    fn read(club: &Club, bookings: Option<&BorrowerBookings>) -> Option<Self> {
+    fn read(
+        country: &Country,
+        club: &Club,
+        bookings: Option<&BorrowerBookings>,
+        market: &DevelopmentMarket,
+        date: NaiveDate,
+    ) -> Option<Self> {
         let team = club.teams.main()?;
-        if team.league_id.is_none()
-            || ClubView::registration_places(club) <= bookings.map_or(0, |b| b.players.len())
-        {
+        let league = team.league_id?;
+        let end = LoanPipeline::league_season_end(Some(league), country, date);
+        if end <= date {
+            return None;
+        }
+        let term = ArrivalTerm {
+            start: date,
+            end: Some(end),
+        };
+        let room = ArrivalRoom::with_loans(country, club, 0, term, market.loans_at(club.id));
+        if !room.admits(0, 0.0, 0) {
             return None;
         }
         let mut levels: [Vec<u8>; Group::COUNT] = Default::default();
@@ -73,7 +98,14 @@ impl Borrower {
                 .copied()
                 .unwrap_or(0);
         }
-        Some(Self { id: club.id, floor })
+        Some(Self {
+            id: club.id,
+            floor,
+            term,
+            country_id: country.id,
+            room,
+            reputation: f32::from(team.reputation.world) / 10_000.0,
+        })
     }
 }
 
@@ -86,15 +118,27 @@ pub(crate) struct DevelopmentMarket {
 }
 
 impl DevelopmentMarket {
+    pub(crate) fn loans_at(&self, owner: u32) -> impl Iterator<Item = LoanRegistration> + '_ {
+        self.placements
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|p| p.registration)
+    }
+
     pub(crate) fn world(data: &SimulatorData) -> Self {
         Self::countries(
             data.continents
                 .iter()
                 .flat_map(|continent| continent.countries.iter()),
+            data.date.date(),
         )
     }
 
-    pub(crate) fn countries<'a>(countries: impl IntoIterator<Item = &'a Country>) -> Self {
+    pub(crate) fn countries<'a>(
+        countries: impl IntoIterator<Item = &'a Country>,
+        date: NaiveDate,
+    ) -> Self {
         let mut market = Self::default();
         let countries: Vec<_> = countries.into_iter().collect();
         let mut bookings = FxHashMap::<u32, BorrowerBookings>::default();
@@ -135,31 +179,27 @@ impl DevelopmentMarket {
                     let Some(parent) = loan.loan_from_club_id else {
                         continue;
                     };
-                    let annual = player.contract.as_ref().map_or(loan.salary, |c| c.salary);
                     market
                         .placements
                         .entry(parent)
                         .or_default()
                         .push(Placement {
-                            player: player.id,
                             group: player.position().position_group(),
                             borrower: club.id,
-                            retained_wage: f64::from(annual)
-                                * f64::from(loan.parent_wage_share_pct())
-                                / 100.0,
+                            registration: LoanRegistration::new(player, loan),
                         });
                 }
             }
         }
         for country in countries {
-            market.borrowers.insert(
-                country.id,
-                country
-                    .clubs
-                    .iter()
-                    .filter_map(|club| Borrower::read(club, bookings.get(&club.id)))
-                    .collect(),
-            );
+            let borrowers = country
+                .clubs
+                .iter()
+                .filter_map(|club| {
+                    Borrower::read(country, club, bookings.get(&club.id), &market, date)
+                })
+                .collect();
+            market.borrowers.insert(country.id, borrowers);
         }
         market
     }
@@ -169,14 +209,15 @@ impl DevelopmentMarket {
 struct ProjectGroup {
     waiting: usize,
     occupied: FxHashSet<u32>,
-    routes: Vec<u8>,
     home_floor: u8,
 }
 
 /// One club's comparison of a prospective project with its own pipeline.
 /// A player may occur in several sources (academy, monitor, staged loan,
 /// accepted offer) but earns one staff workload and one claim on football.
-pub(crate) struct DevelopmentCapacity {
+pub(crate) struct DevelopmentCapacity<'a> {
+    country: Option<&'a Country>,
+    borrowers: Vec<Borrower>,
     groups: [ProjectGroup; Group::COUNT],
     staff_places: f32,
     workload: f32,
@@ -185,10 +226,10 @@ pub(crate) struct DevelopmentCapacity {
     seen: FxHashSet<u32>,
 }
 
-impl DevelopmentCapacity {
+impl<'a> DevelopmentCapacity<'a> {
     pub(crate) fn in_country(
         club: &Club,
-        country: &Country,
+        country: &'a Country,
         except: Option<u32>,
         date: NaiveDate,
     ) -> Self {
@@ -196,7 +237,7 @@ impl DevelopmentCapacity {
         let market = if let Some(market) = country.transfer_market.development.as_deref() {
             market
         } else {
-            local = DevelopmentMarket::countries([country]);
+            local = DevelopmentMarket::countries([country], date);
             &local
         };
         Self::read(club, Some(country), market, except, date)
@@ -204,21 +245,24 @@ impl DevelopmentCapacity {
 
     pub(crate) fn read(
         club: &Club,
-        country: Option<&Country>,
+        country: Option<&'a Country>,
         market: &DevelopmentMarket,
         except: Option<u32>,
         date: NaiveDate,
     ) -> Self {
         let mut capacity = Self::at_club(club, except, date);
+        capacity.country = country;
         let home = country.map_or(0, |c| c.id);
         for loan in market.placements.get(&club.id).into_iter().flatten() {
-            if except == Some(loan.player) || !capacity.seen.insert(loan.player) {
+            if except == Some(loan.registration.player)
+                || !capacity.seen.insert(loan.registration.player)
+            {
                 continue;
             }
             let group = &mut capacity.groups[loan.group.index()];
             group.occupied.insert(loan.borrower);
             capacity.workload += 0.6;
-            capacity.wage_room -= loan.retained_wage;
+            capacity.wage_room -= f64::from(loan.registration.retained_wage);
         }
         for (country_id, borrowers) in &market.borrowers {
             let known =
@@ -226,17 +270,9 @@ impl DevelopmentCapacity {
             if !known {
                 continue;
             }
-            for borrower in borrowers {
-                if borrower.id == club.id {
-                    continue;
-                }
-                for group in Group::ALL {
-                    let project = &mut capacity.groups[group.index()];
-                    if !project.occupied.contains(&borrower.id) {
-                        project.routes.push(borrower.floor[group.index()]);
-                    }
-                }
-            }
+            capacity
+                .borrowers
+                .extend(borrowers.iter().filter(|b| b.id != club.id));
         }
         if let Some(country) = country {
             capacity.pending(club, country, except.unwrap_or(0));
@@ -286,6 +322,8 @@ impl DevelopmentCapacity {
                 });
         let reserved: f64 = club.transfer_plan.vacancies.iter().map(|v| v.reserve).sum();
         let mut cap = Self {
+            country: None,
+            borrowers: Vec::new(),
             groups: Default::default(),
             staff_places,
             workload: 0.0,
@@ -306,11 +344,7 @@ impl DevelopmentCapacity {
                 if except == Some(p.id) || !cap.seen.insert(p.id) {
                     continue;
                 }
-                let salary = p.contract.as_ref().map_or(0.0, |c| f64::from(c.salary));
-                cap.wage_room -= salary
-                    * p.contract_loan
-                        .as_ref()
-                        .map_or(1.0, |c| 1.0 - f64::from(c.parent_wage_share_pct()) / 100.0);
+                cap.wage_room -= f64::from(p.roster_wage());
                 let group = p.position().position_group();
                 if team.team_type == TeamType::Main {
                     seniors[group.index()].push(AbilityEstimator::observable_level(p));
@@ -426,25 +460,61 @@ impl DevelopmentCapacity {
         }
     }
 
-    pub(crate) fn external_place(&self, group: Group, level: u8) -> bool {
+    pub(crate) fn external_place(
+        &self,
+        group: Group,
+        level: u8,
+        passport: u32,
+        salary: u32,
+        value: f64,
+    ) -> bool {
+        if self.workload + 1.0 > self.staff_places {
+            return false;
+        }
         let project = &self.groups[group.index()];
-        let available = project
-            .routes
+        let subsidy = LoanMoney::parent_desire(
+            PathwayStage::LoanOut,
+            Some(LoanOutReason::DevelopmentPathway),
+        );
+        let fee = FormattingUtils::round_fee(
+            LoanPipeline::development_loan_fee(value) * LoanMoney::OFFER_SHARE,
+        );
+        self.borrowers
             .iter()
-            .filter(|floor| level.saturating_add(5) >= **floor)
-            .count();
-        self.workload + 1.0 <= self.staff_places && available > project.waiting
+            .filter(|b| {
+                if project.occupied.contains(&b.id)
+                    || level.saturating_add(5) < b.floor[group.index()]
+                {
+                    return false;
+                }
+                let wage = WageCalculator::loan_wage_split_v2(salary, b.reputation, subsidy).0;
+                // Domestic offers can consume room after the world snapshot was taken.
+                let room = self
+                    .country
+                    .filter(|c| c.id == b.country_id)
+                    .and_then(|c| {
+                        c.clubs
+                            .iter()
+                            .find(|club| club.id == b.id)
+                            .map(|club| ArrivalRoom::read(c, club, 0, b.term))
+                    })
+                    .unwrap_or(b.room);
+                room.admits(passport, fee, wage)
+            })
+            .nth(project.waiting)
+            .is_some()
     }
 
     pub(crate) fn budget(
         &self,
         group: Group,
         level: u8,
+        passport: u32,
         confidence: f32,
         proposal: f64,
         wage: f64,
     ) -> f64 {
-        self.acquisition_room(group, level, confidence, wage)
+        self.acquisition_room(group, level, passport, confidence, wage, proposal)
             .map_or(0.0, |room| {
                 proposal.min(room / (1.0 + UpgradeMath::agent_fee(1.0)))
             })
@@ -455,14 +525,16 @@ impl DevelopmentCapacity {
         &self,
         group: Group,
         level: u8,
+        passport: u32,
         confidence: f32,
         wage: f64,
+        value: f64,
     ) -> Option<f64> {
         let project = &self.groups[group.index()];
         let home = level.saturating_add(5) >= project.home_floor && project.waiting == 0;
         if self.workload + 1.0 > self.staff_places
-            || (!home && !self.external_place(group, level))
             || self.wage_room < wage
+            || (!home && !self.external_place(group, level, passport, wage.ceil() as u32, value))
         {
             return None;
         }
@@ -478,6 +550,27 @@ mod tests {
     use crate::transfers::deal::{TransferNegotiation, TransferOffer};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
     use crate::{PlayerClubContract, PlayerPlan, PlayerPositionType};
+
+    #[test]
+    fn a_development_place_requires_room_for_this_players_passport_and_loan_wage() {
+        use crate::shared::{Currency, CurrencyValue};
+        let date = TestDate::today();
+        let incumbent = TestPlayer::new(9).country_id(7).build();
+        let mut borrower = TestClub::new(2).players(vec![incumbent]).build();
+        let payroll = f64::from(borrower.teams.main().unwrap().get_annual_salary());
+        borrower.finance.wage_budget = Some(CurrencyValue::new(payroll + 20_000.0, Currency::Usd));
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(1).build(), borrower])
+            .build();
+        country.regulations.foreign_player_limit = Some(1);
+        let can_place = |country: &Country, passport, wage| {
+            let capacity = DevelopmentCapacity::in_country(&country.clubs[0], country, None, date);
+            capacity.external_place(Group::Goalkeeper, 100, passport, wage, 0.0)
+        };
+        assert!(can_place(&country, 1, 10_000));
+        assert!(!can_place(&country, 7, 10_000));
+        assert!(!can_place(&country, 1, 2_000_000));
+    }
 
     #[test]
     fn graduate_pending_purchase_and_foreign_placement_each_use_one_place() {
@@ -498,9 +591,7 @@ mod tests {
         owner.academy.players.add(graduate);
         let mut away = make(11);
         away.contract = Some(PlayerClubContract::new(20_000, date));
-        away.contract_loan = Some(
-            PlayerClubContract::new_loan(20_000, date, 1, 10, 7).with_loan_wage_contribution(40),
-        );
+        away.contract_loan = Some(PlayerClubContract::new_loan(8_000, date, 1, 10, 7));
         let foreign = TestCountry::new(2)
             .clubs(vec![TestClub::new(7).players(vec![away]).build()])
             .build();
@@ -511,13 +602,13 @@ mod tests {
                 TestClub::new(3).build(),
             ])
             .build();
-        let market = DevelopmentMarket::countries([&country, &foreign]);
+        let market = DevelopmentMarket::countries([&country, &foreign], date);
         let before =
             DevelopmentCapacity::read(&country.clubs[0], Some(&country), &market, None, date);
         assert_eq!(before.groups[group.index()].waiting, 1);
         assert_eq!(before.groups[group.index()].occupied.len(), 1);
         assert_eq!(before.seen.len(), 2);
-        let without_foreign = DevelopmentMarket::countries([&country]);
+        let without_foreign = DevelopmentMarket::countries([&country], date);
         let domestic = DevelopmentCapacity::read(
             &country.clubs[0],
             Some(&country),
@@ -526,7 +617,7 @@ mod tests {
             date,
         );
         assert_eq!(domestic.wage_room - before.wage_room, 12_000.0);
-        assert!(before.external_place(group, 100));
+        assert!(before.external_place(group, 100, 1, 20_000, 10_000.0));
         let mut talk = TransferNegotiation::new(
             20,
             12,
@@ -546,7 +637,7 @@ mod tests {
             DevelopmentCapacity::read(&country.clubs[0], Some(&country), &market, None, date);
         assert_eq!(after.seen.len(), 3);
         assert_eq!(after.groups[group.index()].waiting, 2);
-        assert!(!after.external_place(group, 100));
-        assert_eq!(after.budget(group, 100, 1.0, 10_000.0, 0.0), 0.0);
+        assert!(!after.external_place(group, 100, 1, 20_000, 10_000.0));
+        assert_eq!(after.budget(group, 100, 1, 1.0, 10_000.0, 0.0), 0.0);
     }
 }

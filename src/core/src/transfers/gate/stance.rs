@@ -22,7 +22,7 @@ use crate::club::player::language::Language;
 use crate::club::player::mind::{MindClock, MindSituation};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::ScoutingRegion;
-use crate::transfers::deal::offer::PromisedSquadStatus;
+use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
 use crate::transfers::gate::appraisal::{OfferKind, OfferView, PlayerStance};
 use crate::transfers::market::TransferListingOrigin;
 use crate::transfers::pipeline::PlayerSummary;
@@ -377,6 +377,46 @@ impl PlayerStanceBuilder {
 pub struct OfferViewBuilder;
 
 impl OfferViewBuilder {
+    /// Terms the player can compare with other live offers for the same registration.
+    pub(crate) fn apply_terms(
+        offer: &mut OfferView,
+        country: &Country,
+        player: u32,
+        terms: Option<&PersonalTermsOffer>,
+        stance: &PlayerStance,
+    ) {
+        if offer.kind.is_loan()
+            && let Some(t) = terms
+            && let Some(role) = &t.playing_time
+        {
+            offer.projected_shares =
+                Some((role.share, t.home_share.unwrap_or(stance.starter_ratio)));
+        }
+        offer.pitch = terms.and_then(|t| t.pitch);
+        if offer.pitch.is_some() {
+            offer.alternative_share = country
+                .transfer_market
+                .negotiations
+                .values()
+                .filter(|n| {
+                    n.player_id == player
+                        && n.buying_club_id != offer.buyer_club_id
+                        && n.reserves_arrival()
+                })
+                .filter_map(|n| {
+                    Some(
+                        n.current_offer
+                            .personal_terms
+                            .as_ref()?
+                            .playing_time
+                            .as_ref()?
+                            .share,
+                    )
+                })
+                .max_by(f32::total_cmp);
+        }
+    }
+
     /// The move as the buying club is putting it.
     ///
     /// Everything about the player comes off the STANCE, never off a

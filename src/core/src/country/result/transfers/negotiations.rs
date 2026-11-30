@@ -1155,25 +1155,15 @@ impl NegotiationPass {
             neg_data.buying_club_id,
             cfg.disposition_sigma,
         );
-        let mut appraisal = PlayerOfferAppraisal::appraise(&stance, &offer, disposition, &cfg);
-        if !appraisal.accepts()
-            && offer.pitch.is_some()
+        let (appraisal, reply) =
+            PlayerOfferAppraisal::consider_pitch(&stance, &offer, disposition, &cfg);
+        if offer.pitch.is_some()
             && let Some(talk) = country.transfer_market.negotiations.get_mut(&neg_id)
         {
-            let ordinary = PlayerOfferAppraisal::appraise(
-                &stance,
-                &OfferView {
-                    pitch: None,
-                    ..offer
-                },
-                disposition,
-                &cfg,
-            );
-            if ordinary.accepts() {
-                RecruitmentPitch::remove_pledge(talk, date);
-                appraisal = ordinary;
-            } else if RecruitmentPitch::clarify(talk, date) {
-                return;
+            match reply {
+                PitchResponse::OrdinaryTerms => RecruitmentPitch::remove_pledge(talk, date),
+                PitchResponse::Declined if RecruitmentPitch::clarify(talk, date) => return,
+                _ => {}
             }
         }
 
@@ -1368,40 +1358,13 @@ impl NegotiationPass {
             market_map,
         );
 
-        if neg_data.is_loan
-            && let Some(terms) = &neg_data.personal_terms
-            && let Some(role) = &terms.playing_time
-        {
-            offer.projected_shares =
-                Some((role.share, terms.home_share.unwrap_or(stance.starter_ratio)));
-        }
-        offer.pitch = neg_data
-            .personal_terms
-            .as_ref()
-            .and_then(|terms| terms.pitch);
-        if offer.pitch.is_some() {
-            offer.alternative_share = country
-                .transfer_market
-                .negotiations
-                .values()
-                .filter(|other| {
-                    other.player_id == neg_data.player_id
-                        && other.buying_club_id != neg_data.buying_club_id
-                        && other.reserves_arrival()
-                })
-                .filter_map(|other| {
-                    Some(
-                        other
-                            .current_offer
-                            .personal_terms
-                            .as_ref()?
-                            .playing_time
-                            .as_ref()?
-                            .share,
-                    )
-                })
-                .max_by(f32::total_cmp);
-        }
+        OfferViewBuilder::apply_terms(
+            &mut offer,
+            country,
+            neg_data.player_id,
+            neg_data.personal_terms.as_ref(),
+            stance,
+        );
         // End-of-window pressure: players prefer a signed deal over an
         // expired negotiation that drops them back into limbo.
         offer.deadline_urgency = Self::deadline_urgency_for(country, date);
@@ -5538,8 +5501,7 @@ mod tests {
                 key_man: true,
                 starter_share: 0.1,
                 runway: 0.8,
-                loans_used: 0,
-                previous_spell: None,
+                placement_cost: 0.0,
                 previous_underuse: None,
                 development: false,
                 group_count: 8,

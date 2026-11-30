@@ -16,6 +16,31 @@ pub enum PledgeOutcome {
     Unobservable,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TitleEvidence {
+    Standings {
+        late_contention: bool,
+        playoff: bool,
+    },
+    Champion {
+        won: bool,
+    },
+}
+
+impl TitleEvidence {
+    pub(crate) fn standings(played: u8, fixtures: u16, gap: u8, playoff: bool) -> Self {
+        let played = u16::from(played);
+        let remaining = fixtures.saturating_sub(played);
+        let late_contention = played >= 4
+            && 3 * u32::from(played) >= 2 * u32::from(fixtures)
+            && u16::from(gap) <= remaining.saturating_mul(3).clamp(3, 6);
+        Self::Standings {
+            late_contention,
+            playoff,
+        }
+    }
+}
+
 /// The words he signed for, the evidence available to the speaker and the
 /// player's own response if asked to change those terms.
 #[derive(Debug, Clone, Copy)]
@@ -32,8 +57,6 @@ pub struct RecruitmentPledge {
     pub revision: Option<(NaiveDate, PitchClaim, bool)>,
     pub shared_loan_role: bool,
     pub late_contention: bool,
-    baseline_eligible: u16,
-    baseline_starts: u16,
 }
 
 impl RecruitmentPledge {
@@ -57,19 +80,17 @@ impl RecruitmentPledge {
 
     /// A shared loan term can promise starts only until a named incumbent
     /// recovers. Keep that part of the evidence inside its own calendar.
-    pub(crate) fn shared_start_debt(&self, eligible: u16, starts: u16) -> Option<f32> {
+    pub(crate) fn shared_start_debt(&self) -> Option<f32> {
         let PitchClaim::Start { share, .. } = self.pitch.claim else {
             return None;
         };
-        let (eligible, starts) = match self.outcome {
-            None => (
-                eligible.saturating_sub(self.baseline_eligible),
-                starts.saturating_sub(self.baseline_starts),
-            ),
-            Some(PledgeOutcome::Kept | PledgeOutcome::Missed) => (self.eligible, self.starts),
-            _ => return None,
-        };
-        (eligible >= 3).then_some(f32::from(eligible) * share - f32::from(starts))
+        if self
+            .outcome
+            .is_some_and(|result| !matches!(result, PledgeOutcome::Kept | PledgeOutcome::Missed))
+        {
+            return None;
+        }
+        (self.eligible >= 3).then_some(f32::from(self.eligible) * share - f32::from(self.starts))
     }
 
     fn review(&self) -> Option<PledgeOutcome> {
@@ -129,8 +150,6 @@ impl Player {
                 revision: None,
                 shared_loan_role: shared && matches!(pitch.claim, PitchClaim::Start { .. }),
                 late_contention: false,
-                baseline_eligible: self.happiness.eligible_official_matches_since_join,
-                baseline_starts: self.happiness.starts_since_join,
             });
         self.record_pledge_interaction(
             pitch.manager_id,
@@ -178,22 +197,25 @@ impl Player {
         });
     }
 
-    pub(crate) fn observe_pledge_assignment(
+    pub(crate) fn observe_pledge_fixture(
         &mut self,
-        club: u32,
+        team: u32,
         date: NaiveDate,
+        started: bool,
         slot: Option<PlayerPositionType>,
     ) {
-        let Some(slot) = slot else { return };
         for pledge in &mut self.decision_history.recruitment_pledges {
             if pledge.outcome.is_some()
-                || pledge.pitch.club_id != club
+                || pledge.pitch.team_id != team
+                || !pledge.football_pitch()
                 || date < pledge.signed_on
                 || date > pledge.pitch.until
             {
                 continue;
             }
-            if let PitchClaim::PlayPosition(position) = pledge.pitch.claim {
+            pledge.eligible = pledge.eligible.saturating_add(1);
+            pledge.starts = pledge.starts.saturating_add(u16::from(started));
+            if let (PitchClaim::PlayPosition(position), Some(slot)) = (pledge.pitch.claim, slot) {
                 pledge.known_assignments = pledge.known_assignments.saturating_add(1);
                 pledge.in_position = pledge
                     .in_position
@@ -242,8 +264,6 @@ impl Player {
             let mut revised = pledge;
             revised.pitch.claim = alternative;
             revised.signed_on = date;
-            revised.baseline_eligible = self.happiness.eligible_official_matches_since_join;
-            revised.baseline_starts = self.happiness.starts_since_join;
             revised.eligible = 0;
             revised.starts = 0;
             revised.known_assignments = 0;
@@ -273,14 +293,6 @@ impl Player {
             if pledge.outcome.is_some() {
                 continue;
             }
-            pledge.eligible = self
-                .happiness
-                .eligible_official_matches_since_join
-                .saturating_sub(pledge.baseline_eligible);
-            pledge.starts = self
-                .happiness
-                .starts_since_join
-                .saturating_sub(pledge.baseline_starts);
             if pledge.pitch.club_id != club || pledge.pitch.manager_id != manager {
                 self.finish_recruitment_pledge(index, PledgeOutcome::Withdrawn, date);
             } else if date > pledge.pitch.until {
@@ -314,14 +326,6 @@ impl Player {
             if pledge.outcome.is_some() {
                 continue;
             }
-            pledge.eligible = self
-                .happiness
-                .eligible_official_matches_since_join
-                .saturating_sub(pledge.baseline_eligible);
-            pledge.starts = self
-                .happiness
-                .starts_since_join
-                .saturating_sub(pledge.baseline_starts);
             let result = if date >= pledge.pitch.until {
                 pledge.review().unwrap_or(PledgeOutcome::Unobservable)
             } else {
@@ -386,48 +390,43 @@ impl Player {
 
     pub(crate) fn review_title_pledge(
         &mut self,
-        league: u32,
+        team: u32,
+        leagues: &[u32],
         season: u16,
-        played: u8,
-        fixtures: u16,
-        gap: u8,
-        finished: Option<bool>,
+        evidence: TitleEvidence,
         date: NaiveDate,
     ) {
         for index in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[index];
-            if pledge.outcome.is_some() || pledge.signed_on > date {
+            if pledge.outcome.is_some() || pledge.pitch.team_id != team || pledge.signed_on > date {
                 continue;
             }
-            if matches!(pledge.pitch.claim, PitchClaim::Challenge { league_id, season: year } | PitchClaim::WinTitle { league_id, season: year }
-                if league_id == league && year < season)
-            {
-                self.finish_recruitment_pledge(index, PledgeOutcome::Unobservable, date);
-                continue;
-            }
-            let win = match pledge.pitch.claim {
-                PitchClaim::Challenge {
-                    league_id,
-                    season: year,
-                } if league_id == league && year == season => false,
-                PitchClaim::WinTitle {
-                    league_id,
-                    season: year,
-                } if league_id == league && year == season => true,
+            let (year, needs_win) = match pledge.pitch.claim {
+                PitchClaim::Challenge { league_id, season } if leagues.contains(&league_id) => {
+                    (season, false)
+                }
+                PitchClaim::WinTitle { league_id, season } if leagues.contains(&league_id) => {
+                    (season, true)
+                }
                 _ => continue,
             };
-            let left = fixtures.saturating_sub(u16::from(played));
-            if played >= 4
-                && 3 * u16::from(played) >= 2 * fixtures
-                && u16::from(gap) <= (left * 3).clamp(3, 6)
+            if year < season && !matches!(evidence, TitleEvidence::Standings { playoff: true, .. })
             {
-                pledge.late_contention = true;
-            }
-            if let Some(won) = finished {
-                let result = if won || (!win && pledge.late_contention) {
-                    PledgeOutcome::Kept
-                } else {
-                    PledgeOutcome::Missed
+                self.finish_recruitment_pledge(index, PledgeOutcome::Unobservable, date);
+            } else if year == season {
+                let result = match evidence {
+                    TitleEvidence::Standings {
+                        late_contention, ..
+                    } => {
+                        pledge.late_contention |= late_contention;
+                        continue;
+                    }
+                    TitleEvidence::Champion { won }
+                        if won || (!needs_win && pledge.late_contention) =>
+                    {
+                        PledgeOutcome::Kept
+                    }
+                    TitleEvidence::Champion { .. } => PledgeOutcome::Missed,
                 };
                 self.finish_recruitment_pledge(index, result, date);
             }

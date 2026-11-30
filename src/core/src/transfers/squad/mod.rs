@@ -1135,7 +1135,7 @@ impl SquadReviewPass {
                 {
                     market
                 } else {
-                    fallback = development::DevelopmentMarket::countries(country);
+                    fallback = development::DevelopmentMarket::countries(country, date);
                     &fallback
                 };
                 let capacity =

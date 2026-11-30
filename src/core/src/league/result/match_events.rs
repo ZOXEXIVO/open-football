@@ -2747,8 +2747,8 @@ impl MatchOutcomeDispatcher {
             &state,
             data,
         );
-        Self::drop_unused_substitutes(side, data);
-        Self::drop_omitted_players(side, data);
+        Self::drop_unused_substitutes(side, ctx.is_friendly, state.today_date, data);
+        Self::drop_omitted_players(side, ctx.is_friendly, state.today_date, data);
         Self::record_overlooked_players(side, ctx, data);
     }
 
@@ -2898,6 +2898,7 @@ impl MatchOutcomeDispatcher {
             match_season_year: state.match_season_year,
             date: state.today_date,
             club_id: state.player_club_id,
+            team_id: side.team_id,
             standard_of_football: ctx.details.standard_of_football,
             penalties_saved: ctx.details.penalties_saved_by(pid),
             penalties_missed: ctx.details.penalties_missed_by(pid),
@@ -3023,6 +3024,7 @@ impl MatchOutcomeDispatcher {
             match_season_year: 0,
             date: state.today_date,
             club_id: state.player_club_id,
+            team_id: 0,
             standard_of_football: ctx.details.standard_of_football,
             penalties_saved: 0,
             penalties_missed: 0,
@@ -3036,7 +3038,12 @@ impl MatchOutcomeDispatcher {
     /// the squad selector attached a `MatchSelectionContext` for this
     /// player so the events feed reads "Lost out to Marco Silva..."
     /// instead of "Dropped from match squad".
-    fn drop_unused_substitutes<D: LeagueProcessAccess>(side: &FieldSquad, data: &mut D) {
+    fn drop_unused_substitutes<D: LeagueProcessAccess>(
+        side: &FieldSquad,
+        friendly: bool,
+        date: NaiveDate,
+        data: &mut D,
+    ) {
         // Rotation pre-brief: a manager with real man-management explains
         // his policy omissions before the squad goes up, converting the
         // silent-snub grievance into an understood rest. Resolved once per
@@ -3052,9 +3059,12 @@ impl MatchOutcomeDispatcher {
                 .find(|o| o.player_id == pid)
                 .map(|o| rotation_brief.applied(o.context.clone()));
             if let Some(player) = data.player_mut(pid) {
-                match ctx {
+                let eligible = match ctx {
                     Some(c) => player.on_match_dropped_with_context(c),
                     None => player.on_match_dropped(),
+                };
+                if eligible && !friendly {
+                    player.observe_pledge_fixture(side.team_id, date, false, None);
                 }
             }
         }
@@ -3064,7 +3074,12 @@ impl MatchOutcomeDispatcher {
     /// snub. They never reached `side.main` / `side.substitutes`, so
     /// the squad selector flagged them upstream — fire the contextual
     /// drop event here.
-    fn drop_omitted_players<D: LeagueProcessAccess>(side: &FieldSquad, data: &mut D) {
+    fn drop_omitted_players<D: LeagueProcessAccess>(
+        side: &FieldSquad,
+        friendly: bool,
+        date: NaiveDate,
+        data: &mut D,
+    ) {
         let rotation_brief = RotationBriefGate::for_team(data, side.team_id);
         for omitted in &side.selection_omissions {
             if side.main.contains(&omitted.player_id)
@@ -3072,9 +3087,12 @@ impl MatchOutcomeDispatcher {
             {
                 continue;
             }
-            if let Some(player) = data.player_mut(omitted.player_id) {
-                player
-                    .on_match_dropped_with_context(rotation_brief.applied(omitted.context.clone()));
+            if let Some(player) = data.player_mut(omitted.player_id)
+                && player
+                    .on_match_dropped_with_context(rotation_brief.applied(omitted.context.clone()))
+                && !friendly
+            {
+                player.observe_pledge_fixture(side.team_id, date, false, None);
             }
         }
     }
@@ -3089,6 +3107,7 @@ impl MatchOutcomeDispatcher {
         ctx: &MatchDispatchContext<'_>,
         data: &mut D,
     ) {
+        let date = data.date().date();
         for &pid in &side.overlooked {
             if side.main.contains(&pid)
                 || side.substitutes.contains(&pid)
@@ -3096,8 +3115,10 @@ impl MatchOutcomeDispatcher {
             {
                 continue;
             }
-            if let Some(player) = data.player_mut(pid) {
-                player.on_match_overlooked(ctx.is_friendly);
+            if let Some(player) = data.player_mut(pid)
+                && player.on_match_overlooked(ctx.is_friendly)
+            {
+                player.observe_pledge_fixture(side.team_id, date, false, None);
             }
         }
     }

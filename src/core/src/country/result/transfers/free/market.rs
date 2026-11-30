@@ -390,6 +390,16 @@ impl FreeAgentMarketPass {
                         None => 0, // already a free agent
                     };
 
+                    // Loan returns settle after this pass. Keep the agreement and
+                    // its reservation for the next pass that can register him.
+                    if days_left <= 0
+                        && player.pending_pre_contract().is_some_and(|agreement| {
+                            ClubView::awaits_loan_departure(country, agreement, player, date)
+                        })
+                    {
+                        continue;
+                    }
+
                     // Contract already expired — release player
                     if days_left <= 0 && player.contract.is_some() {
                         expired_player_ids.push(player.id);
@@ -1079,7 +1089,7 @@ impl FreeAgentMarketPass {
             from_club_name: best.club_name.to_string(),
             to_club_id: buyer.club.id,
             reason: TransferReason::key(brief.request.reason.as_signing_reason_key()),
-            terms: Some(terms),
+            terms,
             fills_group: Some(brief.group),
         });
     }
@@ -1211,7 +1221,7 @@ impl FreeAgentMarketPass {
             signing.to_club_id,
             date,
         );
-        offer.personal_terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
+        offer.personal_terms = Some(signing.terms.to_personal_terms());
 
         let mut negotiation = TransferNegotiation::new(
             neg_id,
@@ -1242,12 +1252,14 @@ impl FreeAgentMarketPass {
         candidate: ArrivalCandidate,
         date: NaiveDate,
     ) -> Option<GlobalFreeAgentSigning> {
+        let accepted = signing.terms.to_personal_terms();
+        let accepted_role = accepted.squad_status_promise;
         let mut offer = TransferOffer::new(
             CurrencyValue::new(0.0, Currency::Usd),
             signing.to_club_id,
             date,
-        );
-        offer.personal_terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
+        )
+        .with_personal_terms(accepted);
         if let Some(mandate) = ArrivalProjection::free_mandate(
             country,
             signing.to_club_id,
@@ -1261,12 +1273,17 @@ impl FreeAgentMarketPass {
         if !ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date) {
             return None;
         }
+        let projected = offer.personal_terms?;
+        if projected.squad_status_promise != accepted_role {
+            return None;
+        }
         country.transfer_market.pool_arrivals.insert(
             (signing.to_club_id, signing.player_id),
             PoolArrival {
                 nationality: candidate.nationality,
-                annual_wage: signing.terms.map_or(0, |terms| terms.annual_wage),
-                playing_time: offer.personal_terms.and_then(|terms| terms.playing_time),
+                annual_wage: signing.terms.annual_wage,
+                term: ArrivalTerm::permanent(date, signing.terms.contract_years),
+                playing_time: projected.playing_time,
                 fills_group: signing.fills_group,
             },
         );
@@ -1277,7 +1294,7 @@ impl FreeAgentMarketPass {
             buying_country_id: country.id,
             buying_club_id: signing.to_club_id,
             reason: signing.reason,
-            terms: signing.terms,
+            terms: Some(signing.terms),
         })
     }
 
@@ -1295,16 +1312,14 @@ impl FreeAgentMarketPass {
             .unwrap_or_default();
         let is_pre_contract = signing.reason.key == "pre_contract";
         if !is_pre_contract
-            && !ClubView::can_reserve_arrival_during(
+            && !ClubView::can_reserve_offer_during(
                 country,
                 signing.to_club_id,
                 signing.player_id,
                 None,
                 0.0,
-                ArrivalTerm {
-                    start: date,
-                    end: None,
-                },
+                signing.terms.annual_wage,
+                ArrivalTerm::permanent(date, signing.terms.contract_years),
             )
         {
             return;
@@ -1401,11 +1416,11 @@ impl FreeAgentMarketPass {
             buying_club_id: signing.to_club_id,
             fee: 0.0,
             is_loan: false,
-            agreed_annual_wage: signing.terms.map(|terms| terms.annual_wage),
+            agreed_annual_wage: Some(signing.terms.annual_wage),
             buying_league_reputation,
             sell_on_percentage: None,
             loan_future_fee: None,
-            personal_terms: signing.terms.map(|terms| terms.to_personal_terms()),
+            personal_terms: Some(signing.terms.to_personal_terms()),
             offer_clauses: Vec::new(),
             mandate: None,
         }
@@ -1433,5 +1448,142 @@ impl FreeAgentMarketPass {
             .with_reason(signing.reason.clone())
             .with_origin_country(country.id),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::club::staff::coach::projection::BorrowerPlayingTime;
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+    use crate::{PlayerPositionType, PlayerSquadStatus};
+
+    impl FreeAgentSigning {
+        fn test_offer(role: BuyerRoleFit, wage: u32) -> Self {
+            Self {
+                player_id: 12,
+                player_name: "New signing".into(),
+                from_club_id: 1,
+                from_club_name: "Seller".into(),
+                to_club_id: 2,
+                reason: TransferReason::key("free_agent"),
+                fills_group: None,
+                terms: EmergencySignedTerms {
+                    pitch: None,
+                    pitch_eligible: None,
+                    annual_wage: wage,
+                    contract_years: 2,
+                    role,
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn direct_free_signings_honour_the_wages_reserved_for_other_players() {
+        let date = TestDate::today();
+        let mut player = TestPlayer::new(12).country_id(1).build();
+        player.contract = None;
+        let mut buyer = TestClub::new(2).build();
+        buyer.finance.wage_budget = Some(CurrencyValue::new(10_000.0, Currency::Usd));
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(1).players(vec![player]).build(), buyer])
+            .build();
+        let offer = TransferOffer::new(CurrencyValue::new(0.0, Currency::Usd), 2, date)
+            .with_personal_terms(PersonalTermsOffer {
+                annual_wage: Some(6_000),
+                contract_years: Some(1),
+                ..Default::default()
+            });
+        let pending = TransferNegotiation::new(1, 11, 0, 1, 2, offer, date, 0.5, 0.5, 25, 0.5);
+        country.transfer_market.negotiations.insert(1, pending);
+        let mut ledger = FreeAgentLedger {
+            summary: &mut TransferActivitySummary::new(),
+            domestic_signed_ids: &mut Vec::new(),
+            global_offered_ids: &mut Vec::new(),
+            global_rejected_ids: &mut Vec::new(),
+            global_blocked: &mut Vec::new(),
+        };
+        FreeAgentMarketPass::execute_domestic_signing(
+            &mut country,
+            date,
+            FreeAgentSigning::test_offer(BuyerRoleFit::Backup, 4_001),
+            &mut ledger,
+        );
+        assert!(ledger.domestic_signed_ids.is_empty());
+        assert!(country.transfer_market.transfer_history.is_empty());
+        FreeAgentMarketPass::execute_domestic_signing(
+            &mut country,
+            date,
+            FreeAgentSigning::test_offer(BuyerRoleFit::Backup, 4_000),
+            &mut ledger,
+        );
+        assert_eq!(ledger.domestic_signed_ids, &[12]);
+        assert_eq!(
+            country.clubs[1]
+                .teams
+                .main()
+                .unwrap()
+                .players
+                .find(12)
+                .unwrap()
+                .roster_wage(),
+            4_000
+        );
+    }
+
+    #[test]
+    fn a_pool_player_only_signs_if_his_accepted_role_is_available() {
+        let date = TestDate::today();
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(2).build()])
+            .build();
+        let player = TestPlayer::new(12)
+            .position(PlayerPositionType::Goalkeeper)
+            .age(26)
+            .ability(145)
+            .skills_match_ability()
+            .build();
+        let candidate = ArrivalCandidate::observed(&player, date);
+        let promised = PoolArrival {
+            term: ArrivalTerm::permanent(date, 2),
+            nationality: 1,
+            annual_wage: 100,
+            playing_time: Some(BorrowerPlayingTime {
+                position: PlayerPositionType::Goalkeeper,
+                position_slot: 0,
+                share: 0.90,
+                status: PlayerSquadStatus::FirstTeamRegular,
+            }),
+            fills_group: None,
+        };
+        country
+            .transfer_market
+            .pool_arrivals
+            .insert((2, 11), promised);
+        assert!(
+            FreeAgentMarketPass::stage_global_signing(
+                &mut country,
+                FreeAgentSigning::test_offer(BuyerRoleFit::Starter, 200),
+                candidate,
+                date
+            )
+            .is_none()
+        );
+        assert!(!country.transfer_market.pool_arrivals.contains_key(&(2, 12)));
+        country.transfer_market.pool_arrivals.clear();
+        let signed = FreeAgentMarketPass::stage_global_signing(
+            &mut country,
+            FreeAgentSigning::test_offer(BuyerRoleFit::Starter, 200),
+            candidate,
+            date,
+        )
+        .unwrap();
+        let row = &country.transfer_market.pool_arrivals[&(2, 12)];
+        assert_eq!(
+            row.playing_time.as_ref().unwrap().status,
+            signed.terms.unwrap().role.promised_status().unwrap()
+        );
+        assert_eq!(row.annual_wage, 200);
     }
 }

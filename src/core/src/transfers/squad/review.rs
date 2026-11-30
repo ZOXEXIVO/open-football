@@ -1105,8 +1105,14 @@ impl<'a> SquadReview<'a> {
             let confidence = scout.map_or(0.35, |p| p.confidence);
             let proposal =
                 (ledger.discretionary_unit * 0.3).min(ledger.available_budget - ledger.budget_used);
-            let alloc =
-                capacity.budget(group, level, confidence, proposal, proposal.max(0.0) * 0.08);
+            let alloc = capacity.budget(
+                group,
+                level,
+                0,
+                confidence,
+                proposal,
+                proposal.max(0.0) * 0.08,
+            );
             if alloc <= 0.0 {
                 continue;
             }

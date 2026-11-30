@@ -3546,6 +3546,26 @@ mod tests {
     }
 
     #[test]
+    fn a_winter_break_adds_no_appearance_debt_without_an_eligible_fixture() {
+        let today = first_of_month(2027, 1);
+        let after_break = today + chrono::Duration::days(31);
+        for fixtures in [Some(36), None] {
+            let mut player = make_starved_loanee(today);
+            let loan = player.contract_loan.as_mut().unwrap();
+            loan.loan_expected_fixtures = fixtures;
+            loan.loan_min_appearances = Some(24);
+            let before = player.loan_involvement(today).unwrap().expected_apps;
+            assert!(before > 0);
+            assert_eq!(
+                player.loan_involvement(after_break).unwrap().expected_apps,
+                before
+            );
+            player.happiness.eligible_official_matches_since_join += 3;
+            assert!(player.loan_involvement(after_break).unwrap().expected_apps > before);
+        }
+    }
+
+    #[test]
     fn twelve_cameos_fulfil_the_clause_but_break_the_role_once() {
         let today = first_of_month(2026, 6);
         let mut p = make_starved_loanee(today);

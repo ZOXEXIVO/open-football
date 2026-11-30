@@ -12,6 +12,7 @@ pub mod route;
 pub mod window;
 
 use crate::transfers::squad::development::DevelopmentMarket;
+use crate::transfers::view::club::LoanRegistration;
 pub use affinity::*;
 pub use knowledge::*;
 pub use map::*;
@@ -26,7 +27,7 @@ use crate::shared::CurrencyValue;
 use crate::transfers::deal::negotiation::{
     NegotiationRejectionReason, NegotiationStatus, TransferNegotiation,
 };
-use crate::transfers::deal::offer::{PromisedSquadStatus, TransferOffer};
+use crate::transfers::deal::offer::{ArrivalTerm, PromisedSquadStatus, TransferOffer};
 use crate::transfers::deal::pitch::{PitchResponse, RecruitmentPitch};
 use crate::transfers::{CompletedTransfer, TransferType};
 use chrono::Duration;
@@ -58,6 +59,7 @@ pub struct PreContractContact {
 /// An accepted free signing awaiting registration from the global pool.
 #[derive(Debug, Clone)]
 pub(crate) struct PoolArrival {
+    pub term: ArrivalTerm,
     pub nationality: u32,
     pub annual_wage: u32,
     pub playing_time: Option<BorrowerPlayingTime>,
@@ -67,6 +69,8 @@ pub(crate) struct PoolArrival {
 #[derive(Debug, Clone)]
 pub struct TransferMarket {
     pub(crate) development: Option<Arc<DevelopmentMarket>>,
+    /// Per-owner changes to the morning's world loan snapshot.
+    pub(crate) loan_changes: FxHashMap<u32, FxHashMap<u32, Option<LoanRegistration>>>,
     pub(crate) pool_arrivals: FxHashMap<(u32, u32), PoolArrival>,
     pub(crate) pre_contract_sources: OnceLock<PreContractSources>,
     pub pre_contract_contacts: Vec<PreContractContact>,
@@ -341,6 +345,19 @@ impl Default for TransferMarket {
 }
 
 impl TransferMarket {
+    /// Override the owner's morning entry when an actual loan opens or closes during settlement.
+    pub(crate) fn record_loan_registration(
+        &mut self,
+        owner: u32,
+        player: u32,
+        loan: Option<LoanRegistration>,
+    ) {
+        self.loan_changes
+            .entry(owner)
+            .or_default()
+            .insert(player, loan);
+    }
+
     pub(crate) fn incoming_from_pool(
         &self,
         buyer: u32,
@@ -368,6 +385,7 @@ impl TransferMarket {
     pub fn new() -> Self {
         TransferMarket {
             development: None,
+            loan_changes: FxHashMap::default(),
             pool_arrivals: FxHashMap::default(),
             pre_contract_sources: OnceLock::new(),
             pre_contract_contacts: Vec::new(),

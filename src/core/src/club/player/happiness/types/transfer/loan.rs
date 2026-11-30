@@ -304,7 +304,8 @@ impl Player {
         if eligible == 0 {
             return None;
         }
-        let days = (date - loan.started?).num_days().max(0);
+        let start = loan.started?;
+        let days = (date - start).num_days().max(0);
         let cfg = PlayingTimeFrustrationConfig::default();
         let role = loan.loan_playing_time.as_ref();
         let status = role.map(|r| &r.status);
@@ -314,14 +315,19 @@ impl Player {
         let eligible = f32::from(eligible);
         let actual_apps = h.starts_since_join.saturating_add(h.sub_apps_since_join);
         let delivered = h.official_minutes_since_join as f32 / 90.0;
-        let remaining = (loan.expiration - date).num_days().max(0) as f32;
-        let fixtures_left = remaining * eligible / days.max(1) as f32;
-        let expected_apps = loan
-            .loan_min_appearances
-            .map_or(0, |target| {
-                (f32::from(target) * eligible / (eligible + fixtures_left)).floor() as u16
-            })
-            .min(eligible as u16);
+        let expected_apps = loan.loan_min_appearances.map_or(0, |target| {
+            let due = if date >= loan.expiration {
+                target
+            } else {
+                // Imported clauses without a fixture projection assume one game per week.
+                let fixtures = loan.loan_expected_fixtures.map_or_else(
+                    || ((loan.expiration - start).num_days() as f32 / 7.0).max(1.0),
+                    |n| f32::from(n.max(1)),
+                );
+                (f32::from(target) * (eligible / fixtures).min(1.0)).floor() as u16
+            };
+            due.min(h.eligible_official_matches_since_join)
+        });
         let share = delivered / eligible;
         let shared_debt = self
             .decision_history
@@ -333,9 +339,7 @@ impl Player {
                     && Some(p.pitch.club_id) == loan.loan_to_club_id
                     && Some(p.signed_on) == loan.started
             })
-            .and_then(|p| {
-                p.shared_start_debt(h.eligible_official_matches_since_join, h.starts_since_join)
-            });
+            .and_then(|p| p.shared_start_debt());
         let expected_football = role.map_or(0.0, |r| eligible * r.share);
         let mut role_debt = expected_football - delivered;
         if let Some(start_debt) = shared_debt {

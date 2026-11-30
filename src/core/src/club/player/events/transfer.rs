@@ -538,9 +538,7 @@ impl Player {
     ) {
         let age = self.age(date);
         let years = Self::transfer_contract_years(age, personal_terms);
-        let expiry = date
-            .checked_add_signed(Duration::days(years * 365))
-            .unwrap_or(date);
+        let expiry = PlayerClubContract::transfer_expiry(date, years).unwrap_or(date);
 
         let resolved_wage = self.resolve_transfer_wage(
             age,
@@ -580,7 +578,7 @@ impl Player {
 
     /// Age-banded contract length, overridden by an explicitly agreed
     /// number of years.
-    fn transfer_contract_years(age: u8, personal_terms: Option<&PersonalTermsOffer>) -> i64 {
+    fn transfer_contract_years(age: u8, personal_terms: Option<&PersonalTermsOffer>) -> u8 {
         personal_terms.and_then(|t| t.contract_years).unwrap_or({
             if age < 24 {
                 5
@@ -591,7 +589,7 @@ impl Player {
             } else {
                 2
             }
-        }) as i64
+        })
     }
 
     /// Resolved wage: structured terms beat the loose `agreed_wage`

@@ -46,9 +46,8 @@ pub struct ParentReading {
     pub starter_share: f32,
     /// Years of prime left, 0..1.
     pub runway: f32,
-    /// Spells he has already been sent on.
-    pub loans_used: u8,
-    pub previous_spell: Option<LoanSpellVerdict>,
+    /// Combined cost of this owner's previous placements.
+    pub placement_cost: f32,
     pub previous_underuse: Option<PreviousPlacement>,
     /// A season away is how this man gets better: young, and below the
     /// club's level — [`super::LoanAssetGuard::is_development`].
@@ -66,6 +65,25 @@ pub struct ParentReading {
     pub plan_push: f32,
     /// He has formally asked to go.
     pub requested: bool,
+}
+
+impl ParentReading {
+    pub(super) fn placement_cost(
+        total: u8,
+        outcomes: impl Iterator<Item = LoanSpellVerdict>,
+    ) -> f32 {
+        let mut unrecorded = total;
+        let mut cost = 0;
+        for verdict in outcomes {
+            unrecorded = unrecorded.saturating_sub(1);
+            cost += match verdict {
+                LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled => 160,
+                LoanSpellVerdict::Standout | LoanSpellVerdict::Successful => 8,
+                LoanSpellVerdict::Steady | LoanSpellVerdict::Inconclusive => 30,
+            };
+        }
+        (cost + 30 * u32::from(unrecorded)) as f32 / 100.0
+    }
 }
 
 /// The three readings every loan caller needs about one man at one
@@ -166,15 +184,6 @@ impl ParentWillingness {
     /// thirty-one-year-old squad player going out for a season is
     /// ordinary football.
     const AGE_FIT_FLOOR: f32 = 0.25;
-    /// Spells already used, as a damper.
-    fn repeat_placement(reading: &ParentReading) -> f32 {
-        let cost = match reading.previous_spell {
-            Some(LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled) => 1.6,
-            Some(LoanSpellVerdict::Standout | LoanSpellVerdict::Successful) => 0.08,
-            _ => 0.3,
-        };
-        1.0 / (1.0 + cost * f32::from(reading.loans_used))
-    }
     /// Bodies over the fielding minimum at which depth stops being a
     /// worry at all.
     const DEPTH_SPAN: f32 = 3.0;
@@ -221,7 +230,7 @@ impl ParentWillingness {
         } else {
             0.75 + 0.25 * age_fit
         };
-        let loan_fatigue = Self::repeat_placement(reading);
+        let loan_fatigue = 1.0 / (1.0 + reading.placement_cost);
         // Zero is the caller saying it cannot see the club's roster at
         // all, which is no view rather than an empty position group.
         let depth_room = if reading.group_count == 0 {
@@ -1067,8 +1076,7 @@ mod tests {
                 key_man: false,
                 starter_share: 0.1,
                 runway: 0.8,
-                loans_used: 0,
-                previous_spell: None,
+                placement_cost: 0.0,
                 previous_underuse: None,
                 development: true,
                 group_count: 7,
@@ -1238,6 +1246,19 @@ mod tests {
     }
 
     #[test]
+    fn each_completed_placement_costs_the_owner_its_own_verdict() {
+        use LoanSpellVerdict::{Peripheral, Successful};
+        let mixed = [Successful, Successful, Peripheral];
+        let cost = ParentReading::placement_cost(3, mixed.into_iter());
+        assert_eq!(
+            cost,
+            ParentReading::placement_cost(3, mixed.into_iter().rev())
+        );
+        assert!(cost > ParentReading::placement_cost(3, [Successful; 3].into_iter()));
+        assert!(cost < ParentReading::placement_cost(3, [Peripheral; 3].into_iter()));
+    }
+
+    #[test]
     fn a_thirty_one_year_old_fringe_player_is_still_loanable() {
         let veteran = ParentWillingness::of(&ParentReading {
             runway: 0.25,
@@ -1254,15 +1275,17 @@ mod tests {
     fn a_club_with_repeated_poor_placements_prefers_another_solution() {
         for stage in [PathwayStage::Prospect, PathwayStage::LoanOut] {
             let fourth = ParentWillingness::of(&ParentReading {
-                loans_used: 3,
-                previous_spell: Some(LoanSpellVerdict::Peripheral),
+                placement_cost: ParentReading::placement_cost(
+                    3,
+                    [LoanSpellVerdict::Peripheral; 3].into_iter(),
+                ),
                 stage,
                 ..Fx::fringe()
             });
             assert!(!fourth.entertains(), "{stage:?}: {:.3}", fourth.score);
         }
         let second = ParentWillingness::of(&ParentReading {
-            loans_used: 1,
+            placement_cost: ParentReading::placement_cost(1, std::iter::empty()),
             ..Fx::fringe()
         });
         assert!(second.entertains(), "{:.3}", second.score);
@@ -1271,7 +1294,7 @@ mod tests {
     #[test]
     fn a_third_spell_is_priced_rather_than_blocked() {
         let third = ParentWillingness::of(&ParentReading {
-            loans_used: 2,
+            placement_cost: ParentReading::placement_cost(2, std::iter::empty()),
             ..Fx::fringe()
         });
         let first = ParentWillingness::of(&Fx::fringe());
@@ -1283,8 +1306,10 @@ mod tests {
     fn a_productive_established_player_can_discuss_a_third_placement() {
         let established = |loans_used| {
             ParentWillingness::of(&ParentReading {
-                loans_used,
-                previous_spell: Some(LoanSpellVerdict::Successful),
+                placement_cost: ParentReading::placement_cost(
+                    loans_used,
+                    std::iter::repeat_n(LoanSpellVerdict::Successful, usize::from(loans_used)),
+                ),
                 development: false,
                 runway: 0.6,
                 ..Fx::fringe()
@@ -1299,7 +1324,7 @@ mod tests {
         });
         assert!(senior_cover.entertains());
         let boy = ParentWillingness::of(&ParentReading {
-            loans_used: 2,
+            placement_cost: ParentReading::placement_cost(2, std::iter::empty()),
             ..Fx::fringe()
         });
         assert!(

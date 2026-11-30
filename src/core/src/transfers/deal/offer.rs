@@ -1,7 +1,7 @@
-use crate::PlayerSquadStatus;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
+use crate::{PlayerClubContract, PlayerSquadStatus};
 use chrono::{Months, NaiveDate};
 
 /// Occupancy starts on registration and ends on the day a player returns or is released.
@@ -43,7 +43,7 @@ impl ArrivalTerm {
     }
 
     fn contract_end(start: NaiveDate, years: Option<u8>) -> Option<NaiveDate> {
-        start.checked_add_months(Months::new(u32::from(years.filter(|y| *y > 0)?) * 12))
+        PlayerClubContract::transfer_expiry(start, years.filter(|y| *y > 0)?)
     }
 
     pub fn overlaps(self, other: Self) -> bool {
@@ -108,6 +108,8 @@ pub struct PersonalTermsOffer {
     pub borrower_wage: Option<u32>,
     /// An expressly agreed appearance minimum over the remaining loan term.
     pub loan_min_appearances: Option<u16>,
+    /// Expected opportunities over the whole term when the appearance clause was offered.
+    pub loan_expected_fixtures: Option<u16>,
     /// Annual salary the buyer commits to.
     pub annual_wage: Option<u32>,
     /// One-off signing bonus paid on contract installation. Captured as
@@ -264,7 +266,7 @@ impl TransferOffer {
             .and_then(|terms| terms.loan_end)
             .or_else(|| {
                 self.offered_date
-                    .checked_add_months(chrono::Months::new(u32::from(self.loan_duration_months?)))
+                    .checked_add_months(Months::new(u32::from(self.loan_duration_months?)))
             })
     }
 

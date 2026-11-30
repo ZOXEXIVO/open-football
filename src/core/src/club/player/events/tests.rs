@@ -141,6 +141,7 @@ fn outcome<'a>(
         opponent_club_id: None,
         played_for: None,
         club_id: 7,
+        team_id: 70,
         standard_of_football: MatchStandard::CALIBRATION,
         penalties_saved: 0,
         penalties_missed: 0,
@@ -234,7 +235,7 @@ fn a_january_loan_retains_only_borrower_evidence_across_the_season_rollover() {
 
 mod recruitment_pledge {
     use super::*;
-    use crate::club::player::model::pledge::PledgeOutcome;
+    use crate::club::player::model::pledge::{PledgeOutcome, TitleEvidence};
     use crate::transfers::deal::offer::PersonalTermsOffer;
     use crate::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
 
@@ -242,6 +243,7 @@ mod recruitment_pledge {
         RecruitmentPitch {
             manager_id: 19,
             club_id: 7,
+            team_id: 70,
             player_id: p.id,
             opening_id: 4,
             proposed_on: d(2026, 8, 1),
@@ -292,17 +294,41 @@ mod recruitment_pledge {
             p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
             assert_eq!(p.decision_history.recruitment_pledges.len(), 1);
             assert_eq!(p.promises().len(), 1);
-            p.review_title_pledge(5, 2026, 1, 38, 0, None, d(2026, 8, 10));
+            p.review_title_pledge(
+                70,
+                &[5],
+                2026,
+                TitleEvidence::standings(1, 38, 0, false),
+                d(2026, 8, 10),
+            );
             assert!(!p.decision_history.recruitment_pledges[0].late_contention);
-            p.review_title_pledge(5, 2026, 37, 38, 1, None, d(2027, 5, 21));
-            p.review_title_pledge(5, 2026, 38, 38, 2, Some(false), pitch.until);
+            p.review_title_pledge(
+                70,
+                &[5],
+                2026,
+                TitleEvidence::standings(37, 38, 1, false),
+                d(2027, 5, 21),
+            );
+            p.review_title_pledge(
+                70,
+                &[5],
+                2026,
+                TitleEvidence::Champion { won: false },
+                pitch.until,
+            );
             assert_eq!(
                 p.decision_history.recruitment_pledges[0].outcome,
                 Some(outcome)
             );
             let trust = p.rapport.score(19);
             assert_eq!(trust > 0, outcome == PledgeOutcome::Kept);
-            p.review_title_pledge(5, 2026, 38, 38, 2, Some(false), pitch.until);
+            p.review_title_pledge(
+                70,
+                &[5],
+                2026,
+                TitleEvidence::Champion { won: false },
+                pitch.until,
+            );
             assert_eq!(p.rapport.score(19), trust);
             assert!(p.promises().is_empty());
         }
@@ -326,9 +352,17 @@ mod recruitment_pledge {
         ));
         assert!(pledge.outcome.is_none());
         for _ in 0..8 {
-            p.on_match_overlooked(false);
+            if p.on_match_overlooked(false) {
+                p.observe_pledge_fixture(pitch.team_id, pitch.proposed_on, false, None);
+            }
         }
-        p.review_title_pledge(5, 2026, 38, 38, 0, Some(true), pitch.until);
+        p.review_title_pledge(
+            70,
+            &[5],
+            2026,
+            TitleEvidence::Champion { won: true },
+            pitch.until,
+        );
         p.review_recruitment_role(7, 19, d(2027, 5, 31), &[4]);
         assert_eq!(
             p.decision_history.recruitment_pledges[0].outcome,
@@ -363,12 +397,24 @@ mod recruitment_pledge {
                     0,
                     MatchParticipation::Starter,
                 );
+                game.team_id = 71;
+                game.slot = Some(PlayerPositionType::MidfielderRight);
+                p.on_match_played(&game);
+                game.team_id = promise.team_id;
                 game.slot = Some(position);
                 p.on_match_played(&game);
             }
             p.review_recruitment_role(7, 19, d(2026, 10, 3), &[]);
             let original = p.decision_history.recruitment_pledges[0];
-            assert_eq!((original.known_assignments, original.in_position), (4, 0));
+            assert_eq!(
+                (
+                    original.eligible,
+                    original.starts,
+                    original.known_assignments,
+                    original.in_position
+                ),
+                (4, 4, 4, 0)
+            );
             assert_eq!(original.revision.unwrap().2, accepts);
             p.review_recruitment_role(7, 19, d(2027, 5, 31), &[]);
             assert_eq!(
@@ -392,7 +438,9 @@ mod recruitment_pledge {
         };
         let pitch = invite(&p, claim);
         p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
-        p.on_match_overlooked(false);
+        if p.on_match_overlooked(false) {
+            p.observe_pledge_fixture(pitch.team_id, pitch.proposed_on, false, None);
+        }
         p.review_recruitment_role(7, 20, d(2026, 9, 3), &[]);
         let row = p.decision_history.recruitment_pledges[0];
         assert_eq!(
@@ -403,7 +451,9 @@ mod recruitment_pledge {
         let mut p = forward();
         p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
         p.player_attributes.is_injured = true;
-        p.on_match_overlooked(false);
+        if p.on_match_overlooked(false) {
+            p.observe_pledge_fixture(pitch.team_id, pitch.proposed_on, false, None);
+        }
         p.review_recruitment_role(7, 19, d(2027, 5, 31), &[]);
         assert_eq!(
             p.decision_history.recruitment_pledges[0].outcome,
@@ -425,7 +475,9 @@ mod recruitment_pledge {
         );
         p.accept_recruitment_pitch(pitch, pitch.proposed_on, true);
         for _ in 0..12 {
-            p.on_match_overlooked(false);
+            if p.on_match_overlooked(false) {
+                p.observe_pledge_fixture(pitch.team_id, pitch.proposed_on, false, None);
+            }
         }
         p.verify_promises(pitch.until, Some(7));
         assert_eq!(p.promises().len(), 1);
@@ -438,7 +490,7 @@ mod recruitment_pledge {
         assert!(p.promises().is_empty());
         let final_pledge = p.decision_history.recruitment_pledges[0];
         assert_eq!(
-            final_pledge.shared_start_debt(40, 18),
+            final_pledge.shared_start_debt(),
             Some(12.0 * 0.6),
             "fixtures outside the agreed term cannot erase or increase its shortfall"
         );
@@ -761,6 +813,7 @@ fn borrowed_appearance_books_to_secondary_team_not_home() {
             league_name: "Premier League",
         }),
         club_id: 7,
+        team_id: 70,
         standard_of_football: MatchStandard::CALIBRATION,
         penalties_saved: 0,
         penalties_missed: 0,
@@ -820,6 +873,7 @@ fn home_appearance_books_to_player_statistics() {
             league_name: "Second Division B2",
         }),
         club_id: 7,
+        team_id: 70,
         standard_of_football: MatchStandard::CALIBRATION,
         penalties_saved: 0,
         penalties_missed: 0,
@@ -7483,6 +7537,7 @@ fn ordinary_match_at(is_friendly: bool, stats: &PlayerMatchEndStats) -> MatchOut
             league_name: "Premier League",
         }),
         club_id: 7,
+        team_id: 70,
         standard_of_football: MatchStandard::CALIBRATION,
         penalties_saved: 0,
         penalties_missed: 0,

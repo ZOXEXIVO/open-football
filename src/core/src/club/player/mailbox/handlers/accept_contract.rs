@@ -91,6 +91,7 @@ impl AcceptContractHandler {
             loan_future_fee_obligation: false,
             loan_recall_available_after: None,
             loan_min_appearances: None,
+            loan_expected_fixtures: None,
             loan_playing_time: None,
             bonuses,
             clauses,

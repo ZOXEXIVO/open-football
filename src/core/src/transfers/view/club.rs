@@ -3,10 +3,11 @@
 use crate::club::player::transfer::PreContractAgreement;
 use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause};
+use crate::transfers::gate::fit::SquadRegistrationLimits;
 use crate::transfers::market::PreContractSources;
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::view::player::PlayerView;
-use crate::{Club, Country, Player, ReputationLevel, StaffPosition, TeamType};
+use crate::{Club, Country, Player, PlayerClubContract, ReputationLevel, StaffPosition, TeamType};
 use chrono::NaiveDate;
 
 #[derive(Clone, Copy, Default)]
@@ -69,7 +70,55 @@ impl RegistrationCalendar {
     }
 }
 
+/// The parent's payroll during a loan and the main-team registration it owes on return.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoanRegistration {
+    pub player: u32,
+    passport: u32,
+    end: NaiveDate,
+    returns: bool,
+    pub retained_wage: u32,
+    full_wage: u32,
+}
+
+impl LoanRegistration {
+    pub(crate) fn new(player: &Player, loan: &PlayerClubContract) -> Self {
+        Self {
+            player: player.id,
+            passport: player.country_id,
+            end: loan.expiration,
+            returns: !loan.loan_future_fee_obligation,
+            retained_wage: player.owner_wage(),
+            full_wage: player.contract.as_ref().map_or(0, |c| c.salary),
+        }
+    }
+
+    fn book(self, calendar: &mut RegistrationCalendar, home: u32) {
+        calendar.book(
+            ArrivalTerm {
+                start: NaiveDate::MIN,
+                end: Some(self.end),
+            },
+            false,
+            false,
+            self.retained_wage,
+        );
+        if self.returns {
+            calendar.book(
+                ArrivalTerm {
+                    start: self.end,
+                    end: None,
+                },
+                true,
+                self.passport != home,
+                self.full_wage,
+            );
+        }
+    }
+}
+
 /// Remaining fee, wage and registration authority for one borrowing period.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ArrivalRoom {
     home: u32,
     places: i32,
@@ -80,6 +129,41 @@ pub(crate) struct ArrivalRoom {
 
 impl ArrivalRoom {
     pub(crate) fn read(country: &Country, club: &Club, except: u32, term: ArrivalTerm) -> Self {
+        let market = &country.transfer_market;
+        // The world snapshot includes foreign borrowers. During settlement, overlay
+        // registrations opened, returned or bought out since that snapshot.
+        let changes = market.loan_changes.get(&club.id);
+        let indexed = market.development.iter().flat_map(|m| m.loans_at(club.id));
+        let domestic = if market.development.is_none() {
+            country.clubs.as_slice()
+        } else {
+            &[]
+        };
+        let local = domestic
+            .iter()
+            .flat_map(|c| c.teams.iter())
+            .flat_map(|t| t.players.iter())
+            .filter_map(|player| {
+                let loan = player.contract_loan.as_ref()?;
+                (loan.loan_from_club_id == Some(club.id))
+                    .then(|| LoanRegistration::new(player, loan))
+            });
+        let unchanged = indexed
+            .chain(local)
+            .filter(|l| changes.is_none_or(|c| !c.contains_key(&l.player)));
+        let updated = changes
+            .into_iter()
+            .flat_map(|c| c.values().flatten().copied());
+        Self::with_loans(country, club, except, term, unchanged.chain(updated))
+    }
+
+    pub(crate) fn with_loans(
+        country: &Country,
+        club: &Club,
+        except: u32,
+        term: ArrivalTerm,
+        loans: impl Iterator<Item = LoanRegistration>,
+    ) -> Self {
         let mut calendar = RegistrationCalendar {
             term,
             opening: RegistrationUse::default(),
@@ -93,7 +177,6 @@ impl ArrivalRoom {
         for team in club.teams.iter() {
             let main = Some(team.id) == main_team;
             for player in team.players.iter() {
-                let contract = player.contract_loan.as_ref().or(player.contract.as_ref());
                 let stay = ArrivalTerm {
                     end: player.committed_departure(),
                     ..immediate
@@ -102,13 +185,16 @@ impl ArrivalRoom {
                     stay,
                     main,
                     main && player.country_id != country.id,
-                    contract.map_or(0, |c| c.salary),
+                    player.roster_wage(),
                 );
             }
         }
+        for loan in loans {
+            loan.book(&mut calendar, country.id);
+        }
         for pool in country.transfer_market.incoming_from_pool(club.id, except) {
             calendar.book(
-                immediate,
+                pool.term,
                 true,
                 pool.nationality != 0 && pool.nationality != country.id,
                 pool.annual_wage,
@@ -247,6 +333,37 @@ impl ClubView {
     /// approaches rather than discovering the problem at execution.
     pub fn can_accept_player(club: &Club) -> bool {
         Self::registration_places(club) > 0
+    }
+
+    /// The market processes free signings before the day's physical loan returns.
+    pub(crate) fn awaits_loan_departure(
+        country: &Country,
+        agreement: &PreContractAgreement,
+        player: &Player,
+        date: NaiveDate,
+    ) -> bool {
+        if agreement.to_country_id != country.id {
+            return false;
+        }
+        let Some(buyer) = country.clubs.iter().find(|c| c.id == agreement.to_club_id) else {
+            return false;
+        };
+        let Some(team) = buyer.teams.main() else {
+            return false;
+        };
+        let full = !Self::can_accept_player(buyer);
+        let quota = SquadRegistrationLimits::new(country.id, &country.regulations)
+            .count(buyer)
+            .would_block(player.country_id);
+        team.players.iter().any(|p| {
+            p.contract_loan
+                .as_ref()
+                .is_some_and(|loan| loan.loan_from_club_id.is_some())
+                && p.committed_departure().is_some_and(|end| end <= date)
+                && (full
+                    || (quota && p.country_id != country.id)
+                    || p.position().position_group() == player.position().position_group())
+        })
     }
 
     pub(crate) fn registration_places(club: &Club) -> usize {
@@ -485,7 +602,6 @@ impl ClubView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PlayerClubContract;
     use crate::club::board::SeasonTargets;
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::offer::PersonalTermsOffer;
@@ -547,6 +663,62 @@ mod tests {
                 ClubView::can_reserve_wage_during(&world, 2, 33, 10_000, term),
                 can_fit
             );
+        }
+    }
+
+    #[test]
+    fn returning_loans_book_the_parent_shirt_passport_and_wages_across_borders() {
+        use crate::transfers::squad::development::DevelopmentMarket;
+        use std::sync::Arc;
+
+        let date = TestDate::today();
+        let end = date + Duration::days(20);
+        for foreign_borrower in [false, true] {
+            let mut player = TestPlayer::new(11).country_id(9).build();
+            player.contract = Some(PlayerClubContract::new(100_000, end + Duration::days(365)));
+            player.contract_loan = Some(PlayerClubContract::new_loan(40_000, end, 1, 10, 2));
+            let borrower = TestClub::new(2).players(vec![player]).build();
+            let mut owner = TestClub::new(1).build();
+            owner.board.season_targets = Some(SeasonTargets {
+                max_squad_size: 2,
+                wage_budget: 120_000,
+                ..Default::default()
+            });
+            let mut home = TestCountry::new(1).clubs(vec![owner]).build();
+            home.regulations.foreign_player_limit = Some(1);
+            if foreign_borrower {
+                let away = TestCountry::new(2).clubs(vec![borrower]).build();
+                home.transfer_market.development =
+                    Some(Arc::new(DevelopmentMarket::countries([&home, &away], date)));
+            } else {
+                home.clubs.push(borrower);
+            }
+            let before = ArrivalRoom::read(
+                &home,
+                &home.clubs[0],
+                12,
+                ArrivalTerm {
+                    start: date,
+                    end: Some(end),
+                },
+            );
+            assert!(before.admits(9, 0.0, 60_000));
+            assert!(!before.admits(9, 0.0, 60_001));
+            let overlapping = ArrivalTerm {
+                start: date,
+                end: end.succ_opt(),
+            };
+            let during = ArrivalRoom::read(&home, &home.clubs[0], 12, overlapping);
+            assert!(during.admits(1, 0.0, 20_000));
+            assert!(!during.admits(1, 0.0, 20_001));
+            assert!(!during.admits(9, 0.0, 1));
+            home.clubs[0]
+                .board
+                .season_targets
+                .as_mut()
+                .unwrap()
+                .max_squad_size = 1;
+            assert!(!ArrivalRoom::read(&home, &home.clubs[0], 12, overlapping).admits(1, 0.0, 0));
         }
     }
 

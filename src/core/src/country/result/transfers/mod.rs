@@ -144,6 +144,9 @@ impl TransferTick {
         market_map: &MarketMap,
         placement_reach: &PlacementReachIndex,
     ) -> DeferredTransferOps {
+        if world_pool.development.is_some() {
+            country.transfer_market.loan_changes.clear();
+        }
         country.transfer_market.development = world_pool.development.cloned();
         let country_id = country.id;
         let mut summary = TransferActivitySummary::new();

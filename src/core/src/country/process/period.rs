@@ -1,7 +1,9 @@
 use crate::ClubResult;
 use crate::Country;
 use crate::club::finance::ParachuteEntitlement;
+use crate::club::player::model::pledge::TitleEvidence;
 use crate::country::CountryResult;
+use crate::league::LeagueLadder;
 use crate::transfers::squad::promotion::PromotionReview;
 use crate::utils::DateUtils;
 use crate::{
@@ -15,10 +17,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 impl Country {
     fn review_competition_pledges(&mut self, date: NaiveDate) {
         for club in &mut self.clubs {
-            let Some(team) = club.teams.main_mut() else {
+            let Some(team) = club.teams.main() else {
                 continue;
             };
-            if !team.players.iter().any(|p| {
+            if !club.teams.iter().flat_map(|t| t.players.iter()).any(|p| {
                 p.decision_history
                     .recruitment_pledges
                     .iter()
@@ -58,16 +60,31 @@ impl Country {
                 .min(usize::from(u16::MAX)) as u16;
             let total = if scheduled == 0 && league.final_table.is_none() {
                 u16::try_from(standings.len().saturating_sub(1) * 2).unwrap_or(u16::MAX)
-            } else { scheduled.max(u16::from(row.played)) };
+            } else {
+                scheduled.max(u16::from(row.played))
+            };
+            let team_id = team.id;
+            let playoff = league.playoff_crowned(&self.playoffs);
             let won = league
                 .final_table
-                .is_some()
-                .then_some(leader.team_id == team.id);
+                .as_ref()
+                .filter(|_| !playoff)
+                .map(|_| leader.team_id == team_id);
             let gap = leader
                 .effective_points()
                 .saturating_sub(row.effective_points());
-            for p in &mut team.players.players {
-                p.review_title_pledge(league.id, season as u16, row.played, total, gap, won, date);
+            let standings = TitleEvidence::standings(row.played, total, gap, playoff);
+            for player in club.teams.iter_mut().flat_map(|t| t.players.iter_mut()) {
+                player.review_title_pledge(team_id, &[league.id], season as u16, standings, date);
+                if let Some(won) = won {
+                    player.review_title_pledge(
+                        team_id,
+                        &[league.id],
+                        season as u16,
+                        TitleEvidence::Champion { won },
+                        date,
+                    );
+                }
             }
         }
     }
@@ -188,11 +205,12 @@ impl PromotionRelegationSwap {
         lower_ids.dedup();
         let swap_count = relegated_team_ids.len().max(1);
 
-        let relegation_outcome_by_team = country
+        let upper = country
             .leagues
             .leagues
             .iter()
-            .find(|league| league.id == tier1_id)
+            .find(|league| league.id == tier1_id);
+        let relegation_outcome_by_team = upper
             .and_then(|league| league.final_table.as_ref())
             .map(|table| {
                 let total = table.len();
@@ -234,13 +252,7 @@ impl PromotionRelegationSwap {
             .flatten()
             .collect();
 
-        let vacated_tier = country
-            .leagues
-            .leagues
-            .iter()
-            .find(|league| league.id == tier1_id)
-            .map(|league| league.settings.tier.max(1))
-            .unwrap_or(1);
+        let vacated_tier = upper.map_or(1, |league| league.settings.tier.max(1));
         let crosses_tier = country
             .leagues
             .leagues
@@ -259,7 +271,10 @@ impl PromotionRelegationSwap {
             .leagues
             .leagues
             .iter()
-            .filter(|league| !league.friendly && league.settings.tier > vacated_tier)
+            .filter(|league| {
+                !league.friendly
+                    && upper.is_some_and(|u| LeagueLadder::step(league) > LeagueLadder::step(u))
+            })
             .map(|league| league.id)
             .collect();
 
@@ -446,5 +461,99 @@ impl PromotionRelegationSwap {
             };
             team.move_to_league(new_league_id + type_offset);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::club::player::model::pledge::PledgeOutcome;
+    use crate::league::{LeaguePlayoff, LeagueTable, PlayoffFormat, PlayoffSeries, PlayoffStage};
+    use crate::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
+
+    #[test]
+    fn the_playoff_final_settles_the_main_teams_title_pledge_for_players_in_the_reserves() {
+        let date = TestDate::on(2027, 5, 30);
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(1).build(), TestClub::new(2).build()])
+            .build();
+        let league = &mut country.leagues.leagues[0];
+        let season = league
+            .settings
+            .season_calendar()
+            .season_of(date)
+            .opening_year;
+        let mut table = LeagueTable::new(&[10, 20]);
+        for (row, points) in table.rows.iter_mut().zip([65, 63]) {
+            row.played = 30;
+            row.points = points;
+        }
+        league.final_table = Some(table.rows);
+        let mut cup = LeaguePlayoff::new(
+            league.clone(),
+            "Playoffs".into(),
+            vec![1],
+            2,
+            PlayoffFormat::SingleElimination,
+            PlayoffStage::FullSeason,
+        );
+        cup.season_start_year = season;
+        cup.series.push(PlayoffSeries {
+            round: 1,
+            bracket: 0,
+            slot: 0,
+            home_team_id: 10,
+            away_team_id: 20,
+            best_of: 1,
+            home_wins: 0,
+            away_wins: 0,
+            neutral: false,
+            games_scheduled: 1,
+            last_game_date: Some(date),
+        });
+        country.playoffs.push(cup);
+        for club in &mut country.clubs {
+            let mut player = TestPlayer::new(club.id + 100).build();
+            let pitch = RecruitmentPitch {
+                manager_id: 19,
+                club_id: club.id,
+                team_id: club.teams.main().unwrap().id,
+                player_id: player.id,
+                opening_id: 4,
+                proposed_on: date.pred_opt().unwrap(),
+                until: date,
+                ground: PitchGround::SportingProject,
+                claim: PitchClaim::WinTitle {
+                    league_id: 1,
+                    season: season as u16,
+                },
+                importance: 0.9,
+                credibility: 0.8,
+                affinity: 0.5,
+            };
+            player.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
+            club.teams.teams.push(
+                TestTeam::new(club.id * 10 + 1)
+                    .club_id(club.id)
+                    .team_type(TeamType::Reserve)
+                    .players(vec![player])
+                    .build(),
+            );
+        }
+        country.review_competition_pledges(date);
+        let outcome = |club: &Club| {
+            club.teams.teams[1].players.players[0]
+                .decision_history
+                .recruitment_pledges[0]
+                .outcome
+        };
+        assert!(country.clubs.iter().all(|club| outcome(club).is_none()));
+        // The playoff still belongs to this edition if a finalist's league registration changes.
+        country.clubs[1].teams.main_mut().unwrap().league_id = Some(3);
+        country.playoffs[0].series[0].away_wins = 1;
+        country.on_playoff_winner_awards(date.succ_opt().unwrap());
+        assert_eq!(outcome(&country.clubs[0]), Some(PledgeOutcome::Missed));
+        assert_eq!(outcome(&country.clubs[1]), Some(PledgeOutcome::Kept));
     }
 }

@@ -1845,8 +1845,8 @@ mod market_fallback_age_tests {
         country.clubs.push(MarketAgeFixtures::club(3, "Borrower", vec![MarketAgeFixtures::team(31, 3, Vec::new())]));
         let capacity = DevelopmentCapacity::in_country(&country.clubs[0], &country, None, date);
         let group = PlayerFieldPositionGroup::Goalkeeper;
-        assert!(capacity.external_place(group, ability));
-        let budget = capacity.budget(group, ability, 0.8, 10_000_000.0, 100_000.0);
+        assert!(capacity.external_place(group, ability, 1, 100_000, 10_000_000.0));
+        let budget = capacity.budget(group, ability, 1, 0.8, 10_000_000.0, 100_000.0);
         assert!(budget > 0.0);
         let request = &mut country.clubs[0].transfer_plan.transfer_requests[0];
         request.min_ability = ability + 1;

@@ -601,25 +601,11 @@ impl Team {
     /// — including them here would double-count.
     ///
     /// Loan accounting:
-    ///   - Loaned-IN players (contract_loan.is_some()): the borrower's
-    ///     payroll line is the loan contract salary, not the parent
-    ///     contract. The parent's residual share is accepted as zero on
-    ///     the parent side — when a player is loaned out they leave the
-    ///     parent's roster, so the parent's wage bill drops by their full
-    ///     contract for the duration of the loan.
-    ///   - Other players: parent contract salary as installed.
+    ///   - The borrower pays the loan salary. The world settlement charges
+    ///     the parent its residual because the player is absent from its roster.
+    ///   - Other players draw their primary contract salary.
     pub fn get_annual_salary(&self) -> u32 {
-        self.players
-            .players
-            .iter()
-            .filter_map(|p| {
-                if let Some(loan) = p.contract_loan.as_ref() {
-                    Some(loan.salary)
-                } else {
-                    p.contract.as_ref().map(|c| c.salary)
-                }
-            })
-            .sum()
+        self.players.iter().map(|p| p.roster_wage()).sum()
     }
 
     pub fn tactics(&self) -> Cow<'_, Tactics> {

@@ -125,7 +125,9 @@ impl DomesticApproachPass {
         }
 
         Self::commit(country, date, actions);
-        Self::clear_rejects(country, plausibility_rejected);
+        for reject in plausibility_rejected {
+            reject.apply(country);
+        }
 
         LoanPipeline::process_loan_out_listings(country, date);
     }
@@ -518,6 +520,7 @@ impl DomesticApproachPass {
                         scout
                             .assessed
                             .map_or_else(|| AbilityEstimator::observable_level(p), |v| v.0),
+                        p.country_id,
                         scout.confidence.unwrap_or(0.0),
                         candidate.estimated_fee.max(1.0),
                         f64::from(expected_wage),
@@ -656,21 +659,12 @@ impl DomesticApproachPass {
     fn commit(country: &mut Country, date: NaiveDate, actions: Vec<NegotiationAction>) {
         // Pass 2: Start negotiations
         for mut action in actions {
-            if let Some(mandate) = action.mandate.filter(|m| m.prospect_objective.is_some())
-                && !ArrivalProjection::supports_prospect(
-                    country,
-                    action.arrival,
-                    &action.offer,
-                    &mandate,
-                    date,
-                )
-            {
-                continue;
-            }
-            if !ArrivalProjection::prepare(
+            if !ApproachPass::prepare_offer(
                 country,
                 action.arrival,
                 &mut action.offer,
+                action.mandate,
+                action.shortlist_request_id,
                 action.is_loan,
                 false,
                 date,
@@ -769,69 +763,6 @@ impl DomesticApproachPass {
                     action.player_id,
                     if action.is_loan { "loan" } else { "transfer" }
                 );
-            }
-        }
-    }
-
-    /// Mark every candidate the gate refused as unavailable and
-    /// advance its shortlist past the dud ONCE.
-    ///
-    /// These never opened a negotiation, so routing them through
-    /// `on_negotiation_resolved` was wrong on three counts: it advanced the
-    /// cursor a second time (silently skipping the next viable candidate),
-    /// decremented the active-negotiation slot counter for a slot never taken,
-    /// and charged the manager a failed-bid morale hit for a bid never made.
-    fn clear_rejects(country: &mut Country, plausibility_rejected: Vec<PlausibilityReject>) {
-        // Apply plausibility/band rejects: mark each shortlist candidate
-        // as unavailable, advance the shortlist past the dud ONCE, and
-        // update monitoring + request status inline. These never opened a
-        // negotiation, so routing them through `on_negotiation_resolved`
-        // was wrong on three counts: it advanced the cursor a second time
-        // (silently skipping the next viable candidate), decremented the
-        // active-negotiation slot counter for a slot never taken, and
-        // charged the manager a failed-bid morale hit for a bid that was
-        // never made.
-        for reject in plausibility_rejected {
-            if let Some(club) = country.clubs.iter_mut().find(|c| c.id == reject.club_id) {
-                let plan = &mut club.transfer_plan;
-                plan.set_monitoring_status_for_player(
-                    reject.player_id,
-                    ScoutMonitoringStatus::Lost,
-                );
-                if let Some(shortlist) = plan
-                    .shortlists
-                    .iter_mut()
-                    .find(|s| s.transfer_request_id == reject.shortlist_request_id)
-                {
-                    if let Some(candidate) = shortlist
-                        .candidates
-                        .iter_mut()
-                        .find(|c| c.player_id == reject.player_id)
-                    {
-                        candidate.status = ShortlistCandidateStatus::Unavailable;
-                    }
-                    shortlist.advance_to_next();
-                    let exhausted = shortlist.all_exhausted();
-                    if let Some(req) = plan
-                        .transfer_requests
-                        .iter_mut()
-                        .find(|r| r.id == reject.shortlist_request_id)
-                    {
-                        // Never resurrect a need that was filled or
-                        // vetoed while this candidate sat on the list.
-                        let request_live = req.status != TransferRequestStatus::Fulfilled
-                            && req.status != TransferRequestStatus::Abandoned;
-                        if request_live {
-                            req.status = if !exhausted {
-                                TransferRequestStatus::Shortlisted
-                            } else if req.priority == TransferNeedPriority::Critical {
-                                TransferRequestStatus::Pending
-                            } else {
-                                TransferRequestStatus::Abandoned
-                            };
-                        }
-                    }
-                }
             }
         }
     }

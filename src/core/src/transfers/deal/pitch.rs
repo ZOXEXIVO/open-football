@@ -50,6 +50,7 @@ pub struct PitchReply {
 pub struct RecruitmentPitch {
     pub manager_id: u32,
     pub club_id: u32,
+    pub team_id: u32,
     pub player_id: u32,
     pub opening_id: u32,
     pub proposed_on: NaiveDate,
@@ -133,10 +134,10 @@ impl ManagerContact {
         team.players
             .iter()
             .filter(|p| {
-                p.player_attributes.is_injured
+                p.player_attributes.days_until_available() > 0
                     && p.position().position_group() == request.position.position_group()
             })
-            .max_by_key(|p| p.player_attributes.recovery_days_remaining)
+            .max_by_key(|p| p.player_attributes.days_until_available())
     }
 
     fn already_considered(&self, request: &TransferRequest) -> bool {
@@ -162,6 +163,18 @@ impl RecruitmentPitch {
         request_id: Option<u32>,
         terms: &PersonalTermsOffer,
         date: NaiveDate,
+    ) -> (bool, Option<Self>) {
+        Self::for_arrival(country, buyer, player, request_id, terms, date, date)
+    }
+
+    pub(crate) fn for_arrival(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        request_id: Option<u32>,
+        terms: &PersonalTermsOffer,
+        date: NaiveDate,
+        joining: NaiveDate,
     ) -> (bool, Option<Self>) {
         let Some(club) = country.clubs.iter().find(|c| c.id == buyer) else {
             return (false, None);
@@ -207,6 +220,7 @@ impl RecruitmentPitch {
             terms,
             affinity,
             date,
+            joining,
         ) else {
             return (true, None);
         };
@@ -224,6 +238,7 @@ impl RecruitmentPitch {
             Some(Self {
                 manager_id: manager.id,
                 club_id: buyer,
+                team_id: team.id,
                 player_id: player,
                 opening_id: request.id,
                 proposed_on: date,
@@ -331,10 +346,11 @@ impl RecruitmentPitch {
         terms: &PersonalTermsOffer,
         affinity: f32,
         date: NaiveDate,
+        joining: NaiveDate,
     ) -> Option<(PitchGround, PitchClaim, NaiveDate, f32)> {
         let role = terms.playing_time.as_ref();
         let position = role.map_or(request.position, |r| r.position);
-        let until = terms.loan_end.unwrap_or(date + Duration::days(365));
+        let until = terms.loan_end.unwrap_or(joining + Duration::days(365));
         let credibility = manager.manager_standing();
         let reunion = affinity >= DossierTuning::AFFINITY_REQUEST_MIN;
         let ground = if reunion {
@@ -345,9 +361,9 @@ impl RecruitmentPitch {
         if request.reason == TransferNeedReason::InjuryCoverLoan {
             let injured = ManagerContact::injured(team, request)?;
             let end = (date
-                + Duration::days(i64::from(injured.player_attributes.recovery_days_remaining)))
+                + Duration::days(i64::from(injured.player_attributes.days_until_available())))
             .min(until);
-            if end <= date {
+            if end <= joining {
                 return None;
             }
             if let Some(r) = role.filter(|r| r.share >= 0.50) {
@@ -370,7 +386,7 @@ impl RecruitmentPitch {
             ));
         }
         if let Some((claim, end, title_credibility)) =
-            Self::title(country, team, club, manager, date, until)
+            Self::title(country, team, club, manager, joining, until)
         {
             return Some((PitchGround::SportingProject, claim, end, title_credibility));
         }
@@ -407,16 +423,19 @@ impl RecruitmentPitch {
             .leagues
             .iter()
             .find(|l| Some(l.id) == team.league_id && !l.friendly && !l.is_cup)?;
-        let season = league.settings.season_calendar().season_of(date);
-        let end = league.settings.season_ending_half;
-        let end_year = season.opening_year + i32::from(season.crosses_new_year);
-        let end =
-            NaiveDate::from_ymd_opt(end_year, u32::from(end.to_month), u32::from(end.to_day))?;
-        if end < date || end > until {
+        let end = league.settings.next_season_end(date)?;
+        if end > until {
             return None;
         }
         let belief = Self::title_credibility(league, team, manager);
-        let season = u16::try_from(season.opening_year).ok()?;
+        let season = u16::try_from(
+            league
+                .settings
+                .season_calendar()
+                .season_of(end)
+                .opening_year,
+        )
+        .ok()?;
         let claim = if target == 1 && manager.attributes.ambition >= 17.0 {
             PitchClaim::WinTitle {
                 league_id: league.id,
@@ -721,7 +740,7 @@ mod tests {
             .take_player(&67)
             .unwrap();
         player.accept_recruitment_pitch(pitch, date, false);
-        player.on_match_overlooked(false);
+        player.observe_pledge_fixture(pitch.team_id, date, false, None);
         let teams = &mut country.clubs[0].teams;
         teams.main_mut().unwrap().players.add(player);
         teams.review_recruitment_roles(date);
@@ -917,6 +936,43 @@ mod tests {
     }
 
     #[test]
+    fn the_pitch_appraisal_reads_only_live_offers_from_other_buyers_for_his_shirt() {
+        use crate::transfers::deal::NegotiationStatus;
+        use crate::transfers::gate::appraisal::{OfferView, PlayerStance};
+        use crate::transfers::gate::stance::OfferViewBuilder;
+        let (mut country, date, opening, mut terms) = Fixture::world();
+        terms.pitch = RecruitmentPitch::for_offer(&country, 1, 67, Some(opening), &terms, date).1;
+        for (id, player, buyer, share, status) in [
+            (1, 67, 1, 0.95, NegotiationStatus::Pending),
+            (2, 67, 3, 0.9, NegotiationStatus::Rejected),
+            (3, 68, 4, 1.0, NegotiationStatus::Pending),
+            (4, 67, 5, 0.75, NegotiationStatus::Pending),
+            (5, 67, 6, 0.60, NegotiationStatus::Countered),
+        ] {
+            let mut alternative = terms.clone();
+            alternative.playing_time.as_mut().unwrap().share = share;
+            let offer = TransferOffer::default().with_personal_terms(alternative);
+            let mut talk =
+                TransferNegotiation::new(id, player, 0, 2, buyer, offer, date, 0.5, 0.5, 25, 0.5);
+            talk.status = status;
+            country.transfer_market.negotiations.insert(id, talk);
+        }
+        let mut view = OfferView {
+            buyer_club_id: 1,
+            ..OfferView::neutral()
+        };
+        OfferViewBuilder::apply_terms(
+            &mut view,
+            &country,
+            67,
+            Some(&terms),
+            &PlayerStance::neutral(),
+        );
+        assert_eq!(view.pitch, terms.pitch);
+        assert_eq!(view.alternative_share, Some(0.75));
+    }
+
+    #[test]
     fn player_can_clarify_decline_or_continue_without_a_pledge() {
         let (country, date, id, mut terms) = Fixture::world();
         let mut pitch = RecruitmentPitch::for_offer(&country, 1, 67, Some(id), &terms, date)
@@ -971,14 +1027,26 @@ mod tests {
             TransferNeedReason::InjuryCoverLoan;
         let injured = &mut country.clubs[0].teams.main_mut().unwrap().players.players[0];
         injured.player_attributes.is_injured = true;
-        injured.player_attributes.recovery_days_remaining = 42;
+        injured.player_attributes.injury_days_remaining = 90;
+        injured.player_attributes.recovery_days_remaining = 14;
+        let mut recovering = injured.clone();
+        recovering.id = 45;
+        recovering.player_attributes.is_injured = false;
+        recovering.player_attributes.injury_days_remaining = 0;
+        recovering.player_attributes.recovery_days_remaining = 30;
+        country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .add(recovering);
         let ask = |country: &Country, terms: &PersonalTermsOffer| {
             RecruitmentPitch::for_offer(country, 1, 67, Some(id), terms, date)
                 .1
                 .unwrap()
         };
         let cover = ask(&country, &terms);
-        assert_eq!(cover.until, date + Duration::days(42));
+        assert_eq!(cover.until, date + Duration::days(104));
         assert!(
             matches!(cover.claim,PitchClaim::Start{injured_player:Some(44),share,..} if share==0.7)
         );
@@ -1011,5 +1079,15 @@ mod tests {
             ask(&country, &terms).claim,
             PitchClaim::WinTitle { league_id: 1, .. }
         ));
+        let joining = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let pitch = RecruitmentPitch::for_arrival(&country, 1, 67, Some(id), &terms, date, joining)
+            .1
+            .unwrap();
+        assert_eq!(pitch.proposed_on, date);
+        assert!(matches!(
+            pitch.claim,
+            PitchClaim::WinTitle { season: 2026, .. }
+        ));
+        assert!(pitch.until > joining);
     }
 }

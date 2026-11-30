@@ -64,17 +64,13 @@ impl OwnershipBook {
     pub(super) fn player(&mut self, player: &Player, owner: Option<u32>, date: NaiveDate) {
         if let Some(owner) = owner {
             self.open(player.id, owner);
-            // This is the owner's booked payroll: the engine charges a loaned
-            // player on the borrower's roster, not on his absent parent roster.
-            let wage = if player.is_on_loan() {
-                0.0
+            let annual = player.owner_wage();
+            let monthly = if player.is_on_loan() {
+                f64::from(annual / 12)
             } else {
-                player
-                    .contract
-                    .as_ref()
-                    .map_or(0.0, |c| f64::from(c.salary))
+                f64::from(annual) / 12.0
             };
-            self.payroll.insert(player.id, (owner, wage));
+            self.payroll.insert(player.id, (owner, monthly));
             self.sell_ons.insert(
                 player.id,
                 player
@@ -99,13 +95,13 @@ impl OwnershipBook {
             return;
         }
         self.last_payday = Some(date);
-        for (&id, &(owner, wage)) in &self.payroll {
+        for (&id, &(owner, monthly)) in &self.payroll {
             if let Some(last) = self
                 .holdings
                 .get_mut(&(id, owner))
                 .and_then(|s| s.last_mut())
             {
-                last.wages += wage / 12.0;
+                last.wages += monthly;
             }
         }
     }
@@ -293,6 +289,36 @@ impl OwnershipBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_subsidised_loan_charges_the_owner_its_monthly_residual_once() {
+        use core::shared::fullname::FullName;
+        use core::{PlayerClubContract, PlayerPosition, PlayerPositionType, PlayerPositions};
+        let date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let player = Player::builder()
+            .id(11)
+            .country_id(1)
+            .full_name(FullName::new("Loan".into(), "Player".into()))
+            .birth_date(NaiveDate::from_ymd_opt(2004, 1, 1).unwrap())
+            .attributes(Default::default())
+            .positions(PlayerPositions {
+                positions: vec![PlayerPosition {
+                    position: PlayerPositionType::Striker,
+                    level: 20,
+                }],
+            })
+            .skills(Default::default())
+            .player_attributes(Default::default())
+            .contract(Some(PlayerClubContract::new(100_005, date)))
+            .contract_loan(Some(PlayerClubContract::new_loan(40_000, date, 1, 10, 2)))
+            .build()
+            .unwrap();
+        let mut book = OwnershipBook::default();
+        book.player(&player, Some(1), date);
+        book.payday(date);
+        book.payday(date);
+        assert_eq!(book.holdings[&(11, 1)][0].wages, 5_000.0);
+    }
 
     #[test]
     fn cash_results_and_observed_first_team_integration_have_separate_denominators() {

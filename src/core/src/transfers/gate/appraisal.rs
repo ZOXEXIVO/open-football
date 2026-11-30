@@ -46,7 +46,7 @@ use crate::club::player::mind::{
 use crate::club::player::transfer::LevelFloor;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::deal::offer::PromisedSquadStatus;
-use crate::transfers::deal::pitch::{PitchClaim, RecruitmentPitch};
+use crate::transfers::deal::pitch::{PitchClaim, PitchResponse, RecruitmentPitch};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::minutes::PlayingTimeExpectation;
 
@@ -930,6 +930,39 @@ impl PlayerOfferAppraisal {
     /// contract cannot divide by zero into an infinite raise.
     const WAGE_FLOOR: f64 = 500.0;
 
+    /// If the manager's invitation puts him off, he can still agree ordinary terms.
+    pub(crate) fn consider_pitch(
+        stance: &PlayerStance,
+        offer: &OfferView,
+        disposition: f32,
+        cfg: &AppraisalConfig,
+    ) -> (Appraisal, PitchResponse) {
+        let appraisal = Self::appraise(stance, offer, disposition, cfg);
+        if appraisal.accepts() {
+            let reply = if offer.pitch.is_some() {
+                PitchResponse::Accepted
+            } else {
+                PitchResponse::OrdinaryTerms
+            };
+            return (appraisal, reply);
+        }
+        if offer.pitch.is_some() {
+            let ordinary = Self::appraise(
+                stance,
+                &OfferView {
+                    pitch: None,
+                    ..*offer
+                },
+                disposition,
+                cfg,
+            );
+            if ordinary.accepts() {
+                return (ordinary, PitchResponse::OrdinaryTerms);
+            }
+        }
+        (appraisal, PitchResponse::Declined)
+    }
+
     /// Weigh the offer.
     pub fn appraise(
         stance: &PlayerStance,
@@ -1328,6 +1361,7 @@ mod tests {
         let date = chrono::NaiveDate::from_ymd_opt(2027, 7, 1).unwrap();
         let pitch = RecruitmentPitch {
             manager_id: 12,
+            team_id: 90,
             player_id: 4,
             club_id: 9,
             opening_id: 2,

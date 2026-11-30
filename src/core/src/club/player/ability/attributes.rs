@@ -186,6 +186,12 @@ impl PlayerAttributes {
         false
     }
 
+    /// Days until he has completed both treatment and rehabilitation.
+    pub fn days_until_available(&self) -> u16 {
+        self.injury_days_remaining
+            .saturating_add(self.recovery_days_remaining)
+    }
+
     /// Check if this player is in the post-injury recovery phase
     pub fn is_in_recovery(&self) -> bool {
         !self.is_injured && self.recovery_days_remaining > 0

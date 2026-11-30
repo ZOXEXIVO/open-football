@@ -29,7 +29,7 @@ use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::squad::development::{DevelopmentCapacity, DevelopmentMarket};
 use crate::transfers::value::wage::OwnerEnvelopeReservations;
-use crate::transfers::view::club::ClubView;
+use crate::transfers::view::club::{ClubView, LoanRegistration};
 use crate::transfers::view::world::MarketWorld;
 use crate::world::SimulatorData;
 use crate::{
@@ -1294,6 +1294,10 @@ impl TransferExecutor {
             &loan.from_info,
             loan.history_source_info,
         );
+        let registration = player
+            .contract_loan
+            .as_ref()
+            .map(|loan| LoanRegistration::new(&player, loan));
         Self::install_loanee_at_borrower(
             buying_country,
             loan.buying_club_index,
@@ -1308,6 +1312,13 @@ impl TransferExecutor {
             transfer,
             date,
         );
+        if let Some(parent) = data.country_mut(selling_country_id) {
+            parent.transfer_market.record_loan_registration(
+                selling_club_id,
+                player_id,
+                registration,
+            );
+        }
         Self::record_parent_placement(
             data,
             selling_country_id,
@@ -1541,7 +1552,7 @@ impl TransferExecutor {
 
         let loan_end = data
             .country(selling_country_id)
-            .map(|c| ExecutionLookup::loan_end(selling_league_id, c, date))
+            .map(|c| LoanPipeline::league_season_end(selling_league_id, c, date))
             .unwrap_or_else(|| {
                 let year = if date.month() >= 6 {
                     date.year() + 1
@@ -1846,6 +1857,7 @@ impl ExecutionLookup {
 
         if let Some(terms) = &transfer.personal_terms {
             contract.loan_min_appearances = terms.loan_min_appearances;
+            contract.loan_expected_fixtures = terms.loan_expected_fixtures;
             contract.loan_playing_time = terms.playing_time.clone();
             if let Some(role) = terms.squad_status_promise {
                 let status = role.as_squad_status();
@@ -1884,32 +1896,6 @@ impl ExecutionLookup {
                     .add_transfer_income_at(-credited_fee, share);
             }
         }
-    }
-
-    fn loan_end(league_id: Option<u32>, country: &Country, date: NaiveDate) -> NaiveDate {
-        league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|league| {
-                let end = &league.settings.season_ending_half;
-                let end_month = end.to_month as u32;
-                let end_day = end.to_day as u32;
-                let year = if date.month() > end_month
-                    || (date.month() == end_month && date.day() > end_day)
-                {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                NaiveDate::from_ymd_opt(year, end_month, end_day).unwrap_or(date)
-            })
-            .unwrap_or_else(|| {
-                let year = if date.month() >= 6 {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                NaiveDate::from_ymd_opt(year, 5, 31).unwrap_or(date)
-            })
     }
 }
 
@@ -2078,7 +2064,7 @@ impl DevelopmentLoanPathway {
         let market = if let Some(market) = country.transfer_market.development.as_deref() {
             market
         } else {
-            fallback = DevelopmentMarket::countries([&*country]);
+            fallback = DevelopmentMarket::countries([&*country], date);
             &fallback
         };
         if let Some(group) = Self::placement(club, player, country, market, date) {
@@ -2152,7 +2138,16 @@ impl DevelopmentLoanPathway {
         }
         let capacity =
             DevelopmentCapacity::read(club, Some(country), market, Some(player.id), date);
-        capacity.external_place(group, level).then_some(group)
+        let value = LoanPipeline::listing_value(country, club, player, date);
+        capacity
+            .external_place(
+                group,
+                level,
+                player.country_id,
+                player.owner_wage(),
+                value.amount,
+            )
+            .then_some(group)
     }
 
     fn stage(

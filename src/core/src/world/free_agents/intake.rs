@@ -72,7 +72,7 @@ impl SimulatorData {
     }
 
     fn leaves_for_free_agency(p: &Player) -> bool {
-        p.contract.is_none() && !p.is_on_loan() && !p.retired
+        p.contract.is_none() && p.pending_pre_contract().is_none() && !p.is_on_loan() && !p.retired
     }
 
     fn sweep_released_country(country: &mut crate::Country, date: NaiveDate) -> Vec<Player> {

@@ -153,7 +153,11 @@ impl ForeignApproachPass {
         }
 
         Self::commit(data, country_id, date, resolved);
-        Self::apply_rejects(data, country_id, foreign_rejected);
+        if let Some(country) = data.country_mut(country_id) {
+            for reject in foreign_rejected {
+                reject.apply(country);
+            }
+        }
     }
 
     /// Pass 1 — read: every shortlist candidate this country does not hold.
@@ -567,6 +571,7 @@ impl ForeignApproachPass {
                         scout
                             .assessed
                             .map_or_else(|| AbilityEstimator::observable_level(player), |v| v.0),
+                        player.country_id,
                         scout.confidence.unwrap_or(0.0),
                         asking_price.amount.max(1.0),
                         f64::from(expected_wage),
@@ -921,21 +926,12 @@ impl ForeignApproachPass {
                 None => continue,
             };
 
-            if let Some(mandate) = action.mandate.filter(|m| m.prospect_objective.is_some())
-                && !ArrivalProjection::supports_prospect(
-                    country,
-                    action.arrival,
-                    &action.offer,
-                    &mandate,
-                    date,
-                )
-            {
-                continue;
-            }
-            if !ArrivalProjection::prepare(
+            if !ApproachPass::prepare_offer(
                 country,
                 action.arrival,
                 &mut action.offer,
+                action.mandate,
+                action.shortlist_request_id,
                 action.is_loan,
                 true,
                 date,
@@ -1015,45 +1011,6 @@ impl ForeignApproachPass {
                 debug!(
                     "Foreign negotiation: Club {} started negotiation for player {} from country {}",
                     action.buying_club_id, action.player_id, action.selling_country_id
-                );
-            }
-        }
-    }
-
-    /// Mark every refused candidate so its shortlist cursor advances.
-    fn apply_rejects(
-        data: &mut SimulatorData,
-        country_id: u32,
-        foreign_rejected: Vec<PlausibilityReject>,
-    ) {
-        // Apply the foreign plausibility rejects: mark each shortlist
-        // candidate unavailable and advance the shortlist so the next
-        // pursuit cycle skips the impossible move instead of retrying it.
-        if !foreign_rejected.is_empty()
-            && let Some(country) = data.country_mut(country_id)
-        {
-            for reject in foreign_rejected {
-                if let Some(club) = country.clubs.iter_mut().find(|c| c.id == reject.club_id)
-                    && let Some(shortlist) = club
-                        .transfer_plan
-                        .shortlists
-                        .iter_mut()
-                        .find(|s| s.transfer_request_id == reject.shortlist_request_id)
-                {
-                    if let Some(candidate) = shortlist
-                        .candidates
-                        .iter_mut()
-                        .find(|c| c.player_id == reject.player_id)
-                    {
-                        candidate.status = ShortlistCandidateStatus::Unavailable;
-                    }
-                    shortlist.advance_to_next();
-                }
-                ApproachPass::on_negotiation_resolved(
-                    country,
-                    reject.club_id,
-                    reject.player_id,
-                    false,
                 );
             }
         }

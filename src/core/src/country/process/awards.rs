@@ -1,4 +1,6 @@
+use crate::club::player::model::pledge::TitleEvidence;
 use crate::club::team::reputation::{Achievement, AchievementType};
+use crate::league::PlayoffStage;
 use crate::{
     AwardReputationInput, AwardReputationKind, Country, HappinessEventType, Player,
     TrophyEventContext, TrophyKind,
@@ -248,6 +250,31 @@ impl Country {
         player.apply_award_reputation_impact(AwardReputationKind::DomesticCupWinner, input, date);
     }
 
+    fn review_playoff_pledges(&mut self, index: usize, winner: u32, date: NaiveDate) {
+        let playoff = &self.playoffs[index];
+        let closing = playoff.stage != PlayoffStage::FirstStage;
+        for club in &mut self.clubs {
+            let Some(team) = club.teams.main() else {
+                continue;
+            };
+            let won = team.id == winner;
+            // A second tournament can still deliver a title in the same season.
+            if !won && !closing {
+                continue;
+            }
+            let team_id = team.id;
+            for player in club.teams.iter_mut().flat_map(|t| t.players.iter_mut()) {
+                player.review_title_pledge(
+                    team_id,
+                    &playoff.group_league_ids,
+                    playoff.season_start_year as u16,
+                    TitleEvidence::Champion { won },
+                    date,
+                );
+            }
+        }
+    }
+
     /// Emit the champion fan-out for resolved grouped-competition playoffs
     /// (MLS Cup, Torneo Apertura/Clausura) plus the Supporters' Shield for
     /// MLS-format competitions. The playoff champion IS the competition's
@@ -314,6 +341,7 @@ impl Country {
                         club.board.on_achievement(AchievementType::LeagueTitle);
                     }
                 }
+                self.review_playoff_pledges(idx, winner_team_id, date);
                 self.playoffs[idx].mark_winner_award_emitted(winner_team_id, date);
             }
 

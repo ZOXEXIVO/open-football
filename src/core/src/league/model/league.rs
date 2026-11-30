@@ -4,8 +4,8 @@ use crate::league::season::SeasonCalendar;
 use crate::league::simulation::matchday::MatchdayCommitments;
 use crate::league::{
     CompetitionLevel, LeagueAwards, LeagueBuildOutput, LeagueDynamics, LeagueMatch,
-    LeagueMilestones, LeagueNewsroom, LeaguePendingState, LeagueRegulations, LeagueResult,
-    LeagueStatistics, LeagueTable, LeagueTableResult, LeagueTableRow, MatchStorage,
+    LeagueMilestones, LeagueNewsroom, LeaguePendingState, LeaguePlayoff, LeagueRegulations,
+    LeagueResult, LeagueStatistics, LeagueTable, LeagueTableResult, LeagueTableRow, MatchStorage,
     PlayerOfTheWeekHistory, Schedule, ScheduleItem, TableLine,
 };
 use crate::r#match::MatchResult;
@@ -88,6 +88,16 @@ impl LeagueFinancials {
 }
 
 impl League {
+    pub(crate) fn playoff_crowned(&self, playoffs: &[LeaguePlayoff]) -> bool {
+        self.settings
+            .league_group
+            .as_ref()
+            .is_some_and(|g| g.playoff.is_some())
+            || playoffs
+                .iter()
+                .any(|p| p.group_league_ids.contains(&self.id))
+    }
+
     pub fn new(
         id: u32,
         name: String,
@@ -570,6 +580,14 @@ impl PlayoffFormat {
 }
 
 impl LeagueSettings {
+    /// The next campaign close a player joining on this date can participate in.
+    pub(crate) fn next_season_end(&self, date: NaiveDate) -> Option<NaiveDate> {
+        let end = self.season_ending_half;
+        let month_day = (u32::from(end.to_month), u32::from(end.to_day));
+        let year = date.year() + i32::from((date.month(), date.day()) > month_day);
+        NaiveDate::from_ymd_opt(year, month_day.0, month_day.1)
+    }
+
     pub fn season_calendar(&self) -> SeasonCalendar {
         SeasonCalendar::new(&self.season_starting_half, &self.season_ending_half)
     }
