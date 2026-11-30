@@ -179,6 +179,19 @@ pub enum ClauseTrigger {
     Promotion,
 }
 
+impl PendingTransferClause {
+    /// The clause still has an unpaid obligation under its cap.
+    fn has_fire_left(&self) -> bool {
+        self.fires_so_far < self.max_fires
+    }
+
+    /// Past the last day on which the clause could fire. Open-ended
+    /// clauses are retired by the fire cap instead.
+    fn expired_on(&self, today: NaiveDate) -> bool {
+        self.expires_on.is_some_and(|deadline| today > deadline)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TransferListing {
     pub player_id: u32,
@@ -257,6 +270,18 @@ pub enum TransferListingStatus {
     Cancelled,
 }
 
+impl TransferListingStatus {
+    /// Still on the market: a seller will hear bids, and talks have not
+    /// closed the row. The one definition of an open listing; every
+    /// buyer-side walk and every listing reinstate path asks here.
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self,
+            TransferListingStatus::Available | TransferListingStatus::InNegotiation
+        )
+    }
+}
+
 impl TransferListing {
     /// Share of its anchor an unbid listing decays to and no further.
     pub const DECAY_FLOOR: f64 = 0.6;
@@ -331,10 +356,7 @@ impl TransferListing {
     pub fn is_live_sale(&self) -> bool {
         self.listing_type == TransferListingType::Transfer
             && self.origin.is_genuine_sale()
-            && matches!(
-                self.status,
-                TransferListingStatus::Available | TransferListingStatus::InNegotiation
-            )
+            && self.status.is_open()
     }
 }
 
@@ -485,28 +507,12 @@ impl TransferMarket {
     /// settled here — those need counters that live outside the
     /// market and are handled by [`Self::resolve_performance_clauses`].
     pub fn drain_due_installments(&mut self, today: NaiveDate) -> Vec<PendingTransferClause> {
-        let mut due: Vec<PendingTransferClause> = Vec::new();
-        let mut keep: Vec<PendingTransferClause> = Vec::with_capacity(self.pending_clauses.len());
-        for mut clause in self.pending_clauses.drain(..) {
-            // Drop expired entries silently — the player may have left
-            // the buying club before the milestone could be reached.
-            if let Some(deadline) = clause.expires_on
-                && today > deadline
-            {
-                continue;
-            }
-            if let ClauseTrigger::Installment { scheduled_date } = clause.trigger
-                && clause.fires_so_far < clause.max_fires
-                && today >= scheduled_date
-            {
-                clause.fires_so_far = clause.fires_so_far.saturating_add(1);
-                due.push(clause);
-                continue;
-            }
-            keep.push(clause);
-        }
-        self.pending_clauses = keep;
-        due
+        self.settle_due_clauses(today, |clause| {
+            matches!(
+                clause.trigger,
+                ClauseTrigger::Installment { scheduled_date } if today >= scheduled_date
+            )
+        })
     }
 
     /// Settle performance-triggered add-ons that have crossed their
@@ -527,36 +533,17 @@ impl TransferMarket {
         F: FnMut(u32, u32, Option<NaiveDate>) -> Option<u32>,
         G: FnMut(u32, u32, Option<NaiveDate>) -> Option<u32>,
     {
-        let mut fired: Vec<PendingTransferClause> = Vec::new();
-        let mut keep: Vec<PendingTransferClause> = Vec::with_capacity(self.pending_clauses.len());
-        for mut clause in self.pending_clauses.drain(..) {
-            if let Some(deadline) = clause.expires_on
-                && today > deadline
-            {
-                continue;
+        self.settle_due_clauses(today, |clause| match clause.trigger {
+            ClauseTrigger::AppearanceMilestone { target_appearances } => {
+                appearance_count(clause.player_id, clause.buying_club_id, clause.created_on)
+                    .is_some_and(|apps| apps >= target_appearances)
             }
-            let crosses_threshold = match clause.trigger {
-                ClauseTrigger::AppearanceMilestone { target_appearances } => {
-                    appearance_count(clause.player_id, clause.buying_club_id, clause.created_on)
-                        .map(|apps| apps >= target_appearances)
-                        .unwrap_or(false)
-                }
-                ClauseTrigger::GoalMilestone { target_goals } => {
-                    goal_count(clause.player_id, clause.buying_club_id, clause.created_on)
-                        .map(|goals| goals >= target_goals)
-                        .unwrap_or(false)
-                }
-                _ => false,
-            };
-            if crosses_threshold && clause.fires_so_far < clause.max_fires {
-                clause.fires_so_far = clause.fires_so_far.saturating_add(1);
-                fired.push(clause);
-                continue;
+            ClauseTrigger::GoalMilestone { target_goals } => {
+                goal_count(clause.player_id, clause.buying_club_id, clause.created_on)
+                    .is_some_and(|goals| goals >= target_goals)
             }
-            keep.push(clause);
-        }
-        self.pending_clauses = keep;
-        fired
+            _ => false,
+        })
     }
 
     /// Trigger promotion add-ons when the buying club has been promoted
@@ -568,26 +555,40 @@ impl TransferMarket {
         today: NaiveDate,
         promoted_clubs: &[u32],
     ) -> Vec<PendingTransferClause> {
-        let mut fired: Vec<PendingTransferClause> = Vec::new();
-        let mut keep: Vec<PendingTransferClause> = Vec::with_capacity(self.pending_clauses.len());
-        for mut clause in self.pending_clauses.drain(..) {
-            if let Some(deadline) = clause.expires_on
-                && today > deadline
-            {
-                continue;
-            }
-            if matches!(clause.trigger, ClauseTrigger::Promotion)
-                && clause.fires_so_far < clause.max_fires
+        self.settle_due_clauses(today, |clause| {
+            matches!(clause.trigger, ClauseTrigger::Promotion)
                 && promoted_clubs.contains(&clause.buying_club_id)
-            {
-                clause.fires_so_far = clause.fires_so_far.saturating_add(1);
-                fired.push(clause);
+        })
+    }
+
+    /// The one settlement walk behind every trigger family: retire
+    /// expired rows, fire the ones whose predicate says they are due and
+    /// still have a payment left, and requeue the rest. Keeping the
+    /// expiry and fire-cap rules here is what stops an installment and an
+    /// add-on from disagreeing about when a clause dies.
+    fn settle_due_clauses<F>(
+        &mut self,
+        today: NaiveDate,
+        mut is_due: F,
+    ) -> Vec<PendingTransferClause>
+    where
+        F: FnMut(&PendingTransferClause) -> bool,
+    {
+        let mut settled = Vec::new();
+        let mut keep = Vec::with_capacity(self.pending_clauses.len());
+        for mut clause in self.pending_clauses.drain(..) {
+            if clause.expired_on(today) {
                 continue;
             }
-            keep.push(clause);
+            if clause.has_fire_left() && is_due(&clause) {
+                clause.fires_so_far = clause.fires_so_far.saturating_add(1);
+                settled.push(clause);
+            } else {
+                keep.push(clause);
+            }
         }
         self.pending_clauses = keep;
-        fired
+        settled
     }
 
     fn next_pending_clause_id(&self) -> u32 {
@@ -605,8 +606,7 @@ impl TransferMarket {
             l.player_id == listing.player_id
                 && l.club_id == listing.club_id
                 && l.listing_type == listing.listing_type
-                && l.status != TransferListingStatus::Completed
-                && l.status != TransferListingStatus::Cancelled
+                && l.status.is_open()
         }) {
             self.listings.push(listing);
         }
@@ -630,22 +630,15 @@ impl TransferMarket {
     }
 
     pub fn get_listing_by_player(&self, player_id: u32) -> Option<&TransferListing> {
-        self.listings.iter().find(|l| {
-            l.player_id == player_id
-                && (l.status == TransferListingStatus::Available
-                    || l.status == TransferListingStatus::InNegotiation)
-        })
+        self.listings
+            .iter()
+            .find(|l| l.player_id == player_id && l.status.is_open())
     }
 
     /// Close the player's live listings when he registers.
     pub fn complete_listings_for_player(&mut self, player_id: u32) {
         for listing in &mut self.listings {
-            if listing.player_id == player_id
-                && matches!(
-                    listing.status,
-                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                )
-            {
+            if listing.player_id == player_id && listing.status.is_open() {
                 listing.status = TransferListingStatus::Completed;
             }
         }
@@ -676,11 +669,7 @@ impl TransferMarket {
         // no type-matched one exists (unsolicited approaches back their bid
         // with a synthetic listing of the right type anyway).
         let wants_loan_listing = offer.loan_duration_months.is_some();
-        let open_listing = |l: &TransferListing| {
-            l.player_id == player_id
-                && (l.status == TransferListingStatus::Available
-                    || l.status == TransferListingStatus::InNegotiation)
-        };
+        let open_listing = |l: &TransferListing| l.player_id == player_id && l.status.is_open();
         let type_matched = self.listings.iter().position(|l| {
             open_listing(l)
                 && if wants_loan_listing {
@@ -745,10 +734,7 @@ impl TransferMarket {
             let listing = self.listings.get_mut(listing_idx)?;
             if listing.player_id != negotiation.player_id
                 || listing.club_id != negotiation.selling_club_id
-                || !matches!(
-                    listing.status,
-                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                )
+                || !listing.status.is_open()
             {
                 return None;
             }
@@ -833,8 +819,7 @@ impl TransferMarket {
         for (id, negotiation) in &mut self.negotiations {
             if negotiation.player_id == player_id
                 && *id != except_negotiation_id
-                && (negotiation.status == NegotiationStatus::Pending
-                    || negotiation.status == NegotiationStatus::Countered)
+                && negotiation.status.is_active()
             {
                 negotiation.status = NegotiationStatus::Rejected;
             }
@@ -930,10 +915,7 @@ impl TransferMarket {
                 && listing.club_id == selling_club_id
                 && listing.is_seller_advertised()
                 && !listing.withdrawn
-                && matches!(
-                    listing.status,
-                    TransferListingStatus::Completed | TransferListingStatus::Cancelled
-                )
+                && !listing.status.is_open()
             {
                 listing.status = TransferListingStatus::Available;
             }
@@ -974,11 +956,10 @@ impl TransferMarket {
     }
 
     fn reopen_listing_if_no_active_bids(&mut self, player_id: u32) {
-        let has_other_active = self.negotiations.values().any(|n| {
-            n.player_id == player_id
-                && (n.status == NegotiationStatus::Pending
-                    || n.status == NegotiationStatus::Countered)
-        });
+        let has_other_active = self
+            .negotiations
+            .values()
+            .any(|n| n.player_id == player_id && n.status.is_active());
 
         if !has_other_active {
             for listing in &mut self.listings {
@@ -1017,10 +998,7 @@ impl TransferMarket {
             .filter(|n| {
                 n.player_id == player_id
                     && n.buying_club_id != excluding_club_id
-                    && matches!(
-                        n.status,
-                        NegotiationStatus::Pending | NegotiationStatus::Countered
-                    )
+                    && n.status.is_active()
             })
             .count() as u32
     }
@@ -1029,11 +1007,7 @@ impl TransferMarket {
     pub fn active_negotiation_count_for_club(&self, club_id: u32) -> u32 {
         self.negotiations
             .values()
-            .filter(|n| {
-                n.buying_club_id == club_id
-                    && (n.status == NegotiationStatus::Pending
-                        || n.status == NegotiationStatus::Countered)
-            })
+            .filter(|n| n.buying_club_id == club_id && n.status.is_active())
             .count() as u32
     }
 
@@ -1044,7 +1018,7 @@ impl TransferMarket {
     pub fn active_negotiation_counts(&self) -> FxHashMap<u32, u32> {
         let mut counts: FxHashMap<u32, u32> = FxHashMap::default();
         for n in self.negotiations.values() {
-            if n.status == NegotiationStatus::Pending || n.status == NegotiationStatus::Countered {
+            if n.status.is_active() {
                 *counts.entry(n.buying_club_id).or_insert(0) += 1;
             }
         }
@@ -1057,9 +1031,7 @@ impl TransferMarket {
     pub fn active_negotiation_pairs(&self) -> FxHashSet<(u32, u32)> {
         self.negotiations
             .values()
-            .filter(|n| {
-                n.status == NegotiationStatus::Pending || n.status == NegotiationStatus::Countered
-            })
+            .filter(|n| n.status.is_active())
             .map(|n| (n.player_id, n.buying_club_id))
             .collect()
     }
@@ -1268,5 +1240,60 @@ mod tests {
             (asking - 600_000.0).abs() < 1.0,
             "decay must stop at 60% of the new anchor, got {asking}"
         );
+    }
+
+    #[test]
+    fn only_available_and_in_negotiation_listings_are_open() {
+        assert!(TransferListingStatus::Available.is_open());
+        assert!(TransferListingStatus::InNegotiation.is_open());
+        assert!(!TransferListingStatus::Completed.is_open());
+        assert!(!TransferListingStatus::Cancelled.is_open());
+    }
+
+    #[test]
+    fn a_promotion_clause_fires_only_for_a_promoted_buyer() {
+        let mut market = TransferMarket::new();
+        market.schedule_performance_addon(
+            2,
+            1,
+            10,
+            ClauseTrigger::Promotion,
+            500_000.0,
+            None,
+            d(2026, 7, 1),
+        );
+
+        assert!(
+            market
+                .resolve_promotion_clauses(d(2027, 5, 1), &[3])
+                .is_empty()
+        );
+        assert_eq!(market.pending_clauses.len(), 1);
+
+        let fired = market.resolve_promotion_clauses(d(2027, 5, 25), &[2, 3]);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].fires_so_far, 1);
+        assert!(market.pending_clauses.is_empty());
+    }
+
+    #[test]
+    fn an_expired_clause_never_fires_and_leaves_the_queue() {
+        let mut market = TransferMarket::new();
+        market.schedule_performance_addon(
+            2,
+            1,
+            10,
+            ClauseTrigger::Promotion,
+            500_000.0,
+            Some(d(2027, 5, 1)),
+            d(2026, 7, 1),
+        );
+
+        assert!(
+            market
+                .resolve_promotion_clauses(d(2027, 5, 2), &[2])
+                .is_empty()
+        );
+        assert!(market.pending_clauses.is_empty());
     }
 }

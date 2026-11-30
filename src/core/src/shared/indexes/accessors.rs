@@ -1,5 +1,4 @@
 use crate::transfers::ScoutingRegion;
-use crate::transfers::deal::negotiation::NegotiationStatus;
 use crate::transfers::gate::PursuitAction;
 use crate::transfers::pipeline::ClubTransferPlan;
 use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
@@ -432,12 +431,7 @@ impl SimulatorData {
         // have already produced a completed transfer (and would otherwise keep
         // the buying club showing as "Negotiating" forever after the move).
         let in_negotiation = country.transfer_market.negotiations.values().any(|n| {
-            n.player_id == player_id
-                && n.buying_club_id == club.id
-                && matches!(
-                    n.status,
-                    NegotiationStatus::Pending | NegotiationStatus::Countered
-                )
+            n.player_id == player_id && n.buying_club_id == club.id && n.status.is_active()
         });
         let recommended_by_staff: Vec<u32> = plan
             .staff_recommendations

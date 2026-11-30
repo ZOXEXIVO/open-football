@@ -14,8 +14,8 @@ use crate::transfers::pipeline::{LoanOutReason, TransferTrace};
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::value::asking::AskingPrice;
 use crate::transfers::{
-    NegotiationStatus, TransferListing, TransferListingOrigin, TransferListingStatus,
-    TransferListingType, TransferMarket,
+    TransferListing, TransferListingOrigin, TransferListingStatus, TransferListingType,
+    TransferMarket,
 };
 use crate::{
     Club, ClubLevelAnchor, ContractType, Country, HappinessEventType, Person, Player,
@@ -69,13 +69,11 @@ pub(crate) struct MarketPresence {
 impl MarketPresence {
     pub(crate) fn of(market: &TransferMarket, player_id: u32) -> Self {
         let mut presence = Self::default();
-        for listing in market.listings.iter().filter(|l| {
-            l.player_id == player_id
-                && matches!(
-                    l.status,
-                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                )
-        }) {
+        for listing in market
+            .listings
+            .iter()
+            .filter(|l| l.player_id == player_id && l.status.is_open())
+        {
             match listing.listing_type {
                 TransferListingType::Transfer => presence.for_sale = true,
                 TransferListingType::Loan => {
@@ -279,10 +277,7 @@ impl ListingPass {
             .filter(|l| {
                 l.listing_type == TransferListingType::Transfer
                     && l.origin == TransferListingOrigin::PlayerAsked
-                    && matches!(
-                        l.status,
-                        TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                    )
+                    && l.status.is_open()
             })
             .map(|l| {
                 (
@@ -316,10 +311,7 @@ impl ListingPass {
                     l.player_id == player_id
                         && l.club_id == club_id
                         && l.origin == TransferListingOrigin::PlayerAsked
-                        && matches!(
-                            l.status,
-                            TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                        )
+                        && l.status.is_open()
                 }) {
                     listing.origin = TransferListingOrigin::SellerListed;
                 }
@@ -460,12 +452,7 @@ impl ListingPass {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| {
-                matches!(
-                    n.status,
-                    NegotiationStatus::Pending | NegotiationStatus::Countered
-                )
-            })
+            .filter(|n| n.status.is_active())
             .map(|n| n.player_id)
             .collect();
         let mut stranded: FxHashMap<u32, Vec<StrandedListing>> = FxHashMap::default();

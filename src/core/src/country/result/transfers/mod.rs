@@ -13,7 +13,6 @@ use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::player::transfer::FreeAgentBlockReason;
 use crate::country::result::transfers::free::FreeAgentPass;
 use crate::country::result::transfers::free::{FreeAgentLedger, FreeAgentWorld};
-use crate::transfers::NegotiationStatus;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::knowledge::PlacementReachIndex;
@@ -479,13 +478,11 @@ impl TransferTick {
         let expired = country.transfer_market.update(current_date);
         for (buying_club_id, player_id) in expired {
             ApproachPass::on_negotiation_resolved(country, buying_club_id, player_id, false);
-            let saga_still_live = country.transfer_market.negotiations.values().any(|n| {
-                n.player_id == player_id
-                    && matches!(
-                        n.status,
-                        NegotiationStatus::Pending | NegotiationStatus::Countered
-                    )
-            });
+            let saga_still_live = country
+                .transfer_market
+                .negotiations
+                .values()
+                .any(|n| n.player_id == player_id && n.status.is_active());
             if !saga_still_live && let Some(player) = CountryRoster::find_mut(country, player_id) {
                 player.statuses.remove(PlayerStatusType::Bid);
                 player.statuses.remove(PlayerStatusType::Trn);

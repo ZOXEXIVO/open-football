@@ -77,6 +77,17 @@ pub enum NegotiationStatus {
 }
 
 impl NegotiationStatus {
+    /// Still on the table: neither side has ended the talks, and the
+    /// seller has not accepted. Every "is this bid live?" question in the
+    /// transfer system answers here, so a status added later cannot be
+    /// classified differently by two callers.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            NegotiationStatus::Pending | NegotiationStatus::Countered
+        )
+    }
+
     pub fn as_i18n_key(&self) -> &'static str {
         match self {
             NegotiationStatus::Pending => "neg_status_pending",
@@ -349,10 +360,7 @@ impl TransferNegotiation {
     }
 
     pub fn counter_offer(&mut self, mut counter: TransferOffer) {
-        if !matches!(
-            self.status,
-            NegotiationStatus::Pending | NegotiationStatus::Countered
-        ) {
+        if !self.status.is_active() {
             return;
         }
         if counter.personal_terms.is_none() {
@@ -380,10 +388,8 @@ impl TransferNegotiation {
     }
 
     pub(crate) fn reserves_arrival(&self) -> bool {
-        matches!(
-            self.status,
-            NegotiationStatus::Pending | NegotiationStatus::Countered
-        ) || self.status == NegotiationStatus::Accepted && self.registration_fee.is_some()
+        self.status.is_active()
+            || self.status == NegotiationStatus::Accepted && self.registration_fee.is_some()
     }
 
     pub fn reject(&mut self) {
@@ -392,9 +398,7 @@ impl TransferNegotiation {
 
     /// Check if the current phase is ready to be resolved
     pub fn is_phase_ready(&self, current_date: NaiveDate) -> bool {
-        current_date >= self.phase_expiry
-            && (self.status == NegotiationStatus::Pending
-                || self.status == NegotiationStatus::Countered)
+        current_date >= self.phase_expiry && self.status.is_active()
     }
 
     pub fn advance_to_club_negotiation(&mut self, current_date: NaiveDate) {
@@ -506,10 +510,7 @@ impl TransferNegotiation {
     }
 
     pub fn check_expired(&mut self, current_date: NaiveDate) -> bool {
-        if current_date >= self.expiry_date
-            && (self.status == NegotiationStatus::Pending
-                || self.status == NegotiationStatus::Countered)
-        {
+        if current_date >= self.expiry_date && self.status.is_active() {
             self.rejection_reason = Some(NegotiationRejectionReason::WindowClosed);
             self.status = NegotiationStatus::Expired;
             return true;
@@ -597,6 +598,15 @@ mod personal_terms_round_tests {
         // A bare offer carries no structured personal-terms package, so only
         // the loose wage updates — and the call must not panic.
         assert!(n.current_offer.personal_terms.is_none());
+    }
+
+    #[test]
+    fn only_pending_and_countered_negotiations_are_active() {
+        assert!(NegotiationStatus::Pending.is_active());
+        assert!(NegotiationStatus::Countered.is_active());
+        assert!(!NegotiationStatus::Accepted.is_active());
+        assert!(!NegotiationStatus::Rejected.is_active());
+        assert!(!NegotiationStatus::Expired.is_active());
     }
 
     /// A7 — the anchor is stamped WITH the offer, not latched after a

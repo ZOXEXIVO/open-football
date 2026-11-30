@@ -287,10 +287,7 @@ impl NegotiationPass {
     fn negotiation_data(country: &Country, neg_id: u32) -> Option<NegotiationData> {
         let negotiation = country.transfer_market.negotiations.get(&neg_id)?;
         // Another medical in this pass may already have closed a rival's bid.
-        if !matches!(
-            negotiation.status,
-            NegotiationStatus::Pending | NegotiationStatus::Countered
-        ) {
+        if !negotiation.status.is_active() {
             return None;
         }
         let listing_ref = country
@@ -299,10 +296,7 @@ impl NegotiationPass {
             .get(negotiation.listing_id as usize);
         let asking_price = listing_ref.map(|l| l.asking_price.amount).unwrap_or(0.0);
         let has_market_listing = listing_ref
-            .map(|listing| {
-                listing.status == TransferListingStatus::InNegotiation
-                    || listing.status == TransferListingStatus::Available
-            })
+            .map(|listing| listing.status.is_open())
             .unwrap_or(false);
         let listing_origin = listing_ref.map(|listing| listing.origin);
         let player_is_available = CountryRoster::find(country, negotiation.player_id)
@@ -530,10 +524,7 @@ impl NegotiationPass {
         let another_live = country.transfer_market.negotiations.values().any(|n| {
             n.id != neg_id
                 && n.player_id == player_id
-                && matches!(
-                    n.status,
-                    NegotiationStatus::Pending | NegotiationStatus::Countered
-                )
+                && n.status.is_active()
                 && matches!(
                     n.phase,
                     NegotiationPhase::PersonalTerms { .. }
@@ -661,10 +652,7 @@ impl NegotiationPass {
             if n.player_id != player_id || n.id == neg_id {
                 continue;
             }
-            if !matches!(
-                n.status,
-                NegotiationStatus::Pending | NegotiationStatus::Countered
-            ) {
+            if !n.status.is_active() {
                 continue;
             }
             rivals += 1;
@@ -1599,11 +1587,11 @@ impl NegotiationPass {
     }
 
     pub(crate) fn reopen_listing_for_player(country: &mut Country, player_id: u32) {
-        let still_has_active_bid = country.transfer_market.negotiations.values().any(|n| {
-            n.player_id == player_id
-                && (n.status == NegotiationStatus::Pending
-                    || n.status == NegotiationStatus::Countered)
-        });
+        let still_has_active_bid = country
+            .transfer_market
+            .negotiations
+            .values()
+            .any(|n| n.player_id == player_id && n.status.is_active());
         if still_has_active_bid {
             return;
         }
@@ -1667,10 +1655,7 @@ impl NegotiationPass {
                     && l.club_id == neg_data.selling_club_id
                     && l.listing_type == TransferListingType::Transfer
                     && l.origin.is_genuine_sale()
-                    && matches!(
-                        l.status,
-                        TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                    )
+                    && l.status.is_open()
             })
             .map(|l| (date - l.listed_date).num_days().max(0))
             .max()
@@ -2497,10 +2482,7 @@ impl NegotiationPass {
                 .is_none_or(|listing| {
                     listing.player_id != talk.player_id
                         || listing.club_id != talk.selling_club_id
-                        || !matches!(
-                            listing.status,
-                            TransferListingStatus::InNegotiation | TransferListingStatus::Available
-                        )
+                        || !listing.status.is_open()
                 })
         {
             return false;
@@ -2634,12 +2616,7 @@ impl NegotiationPass {
                 .negotiations
                 .values()
                 .filter(|n| {
-                    n.player_id == neg_data.player_id
-                        && n.id != neg_id
-                        && matches!(
-                            n.status,
-                            NegotiationStatus::Pending | NegotiationStatus::Countered
-                        )
+                    n.player_id == neg_data.player_id && n.id != neg_id && n.status.is_active()
                 })
                 .map(|n| n.buying_club_id)
                 .collect();
@@ -2709,14 +2686,7 @@ impl NegotiationPass {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| {
-                n.player_id == neg_data.player_id
-                    && n.id != neg_id
-                    && matches!(
-                        n.status,
-                        NegotiationStatus::Pending | NegotiationStatus::Countered
-                    )
-            })
+            .filter(|n| n.player_id == neg_data.player_id && n.id != neg_id && n.status.is_active())
             .map(|n| n.buying_club_id)
             .collect();
 

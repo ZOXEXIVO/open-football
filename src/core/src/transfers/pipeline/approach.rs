@@ -1848,13 +1848,7 @@ impl ApproachPass {
                     .transfer_market
                     .negotiations
                     .values()
-                    .filter(|n| {
-                        signed.contains(&n.player_id)
-                            && matches!(
-                                n.status,
-                                NegotiationStatus::Pending | NegotiationStatus::Countered
-                            )
-                    })
+                    .filter(|n| signed.contains(&n.player_id) && n.status.is_active())
                     .map(|n| (n.buying_club_id, n.player_id))
                     .collect();
                 for (club_id, player_id) in losers {
@@ -1965,10 +1959,7 @@ impl ApproachPass {
             .filter(|(pid, _)| signed.contains(pid))
             .collect();
         for listing in country.transfer_market.listings.iter_mut() {
-            if signed.contains(&listing.player_id)
-                && listing.status != TransferListingStatus::Completed
-                && listing.status != TransferListingStatus::Cancelled
-            {
+            if signed.contains(&listing.player_id) && listing.status.is_open() {
                 let is_new_owners_loan_listing = listing.listing_type == TransferListingType::Loan
                     && own_loan_listing_pairs.contains(&(listing.player_id, listing.club_id));
                 if !is_new_owners_loan_listing {
@@ -1981,10 +1972,7 @@ impl ApproachPass {
     /// Negotiations that were still live when the player moved end rejected.
     fn reject_stale_negotiations(country: &mut Country, signed: &FxHashSet<u32>) {
         for negotiation in country.transfer_market.negotiations.values_mut() {
-            if signed.contains(&negotiation.player_id)
-                && (negotiation.status == NegotiationStatus::Pending
-                    || negotiation.status == NegotiationStatus::Countered)
-            {
+            if signed.contains(&negotiation.player_id) && negotiation.status.is_active() {
                 negotiation.status = NegotiationStatus::Rejected;
             }
         }

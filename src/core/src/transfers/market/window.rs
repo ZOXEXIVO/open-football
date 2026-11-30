@@ -361,10 +361,7 @@ impl KnownCalendar {
             // year. Two windows cover the off-season (December/
             // January) and the mid-year break (June/July).
             KnownCalendar::SouthernHemisphereLatam => CountryTransferWindow {
-                summer_window: (
-                    mk(year, 12, 1),
-                    mk(year.saturating_add(1).min(year + 1), 1, 31),
-                ),
+                summer_window: (mk(year, 12, 1), mk(year.saturating_add(1), 1, 31)),
                 winter_window: (mk(year, 6, 1), mk(year, 7, 20)),
             },
             // Calendar-year season: winter break is the primary

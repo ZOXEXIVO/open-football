@@ -29,7 +29,6 @@ use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutingRegion;
-use crate::transfers::deal::negotiation::NegotiationStatus;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{ForeignSlotCount, SquadFitSnapshot, SquadRegistrationLimits};
@@ -266,12 +265,7 @@ impl ListingBroadcast {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| {
-                matches!(
-                    n.status,
-                    NegotiationStatus::Pending | NegotiationStatus::Countered
-                )
-            })
+            .filter(|n| n.status.is_active())
             .map(|n| n.player_id)
             .collect();
         let pending_loans = LoanPipeline::pending_incoming_loans_by_club(country);
@@ -311,12 +305,7 @@ impl ListingBroadcast {
         // contract documented above.
         let mut keep_ids: Vec<u32> = Vec::new();
         for listing in &country.transfer_market.listings {
-            if listing.listing_type != TransferListingType::Loan
-                || !matches!(
-                    listing.status,
-                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                )
-            {
+            if listing.listing_type != TransferListingType::Loan || !listing.status.is_open() {
                 continue;
             }
             // Never broadcast a synthetic row: the parent did not list this
@@ -987,12 +976,7 @@ impl ListingBroadcast {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| {
-                matches!(
-                    n.status,
-                    NegotiationStatus::Pending | NegotiationStatus::Countered
-                )
-            })
+            .filter(|n| n.status.is_active())
             .map(|n| n.player_id)
             .collect();
 
@@ -1025,10 +1009,7 @@ impl ListingBroadcast {
         for listing in &country.transfer_market.listings {
             if listing.listing_type != TransferListingType::Transfer
                 || !listing.origin.is_genuine_sale()
-                || !matches!(
-                    listing.status,
-                    TransferListingStatus::Available | TransferListingStatus::InNegotiation
-                )
+                || !listing.status.is_open()
             {
                 continue;
             }

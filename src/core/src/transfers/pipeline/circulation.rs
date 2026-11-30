@@ -34,7 +34,6 @@ use log::debug;
 
 use crate::club::player::transfer::AvailabilityBlockReason;
 use crate::transfers::MarketMap;
-use crate::transfers::deal::negotiation::NegotiationStatus;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::fit::{SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::gate::{
@@ -347,10 +346,7 @@ impl MarketCirculation {
             }
         }
         for n in country.transfer_market.negotiations.values() {
-            if matches!(
-                n.status,
-                NegotiationStatus::Pending | NegotiationStatus::Countered
-            ) {
+            if n.status.is_active() {
                 interested.insert(n.player_id);
             }
         }
