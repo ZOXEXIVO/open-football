@@ -357,11 +357,49 @@ pub enum ProspectObjective {
     Resale,
 }
 
+/// A possible destination at the time of the bid. Only a registered loan secures the shirt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProspectDestination {
+    pub country: u32,
+    pub club: u32,
+    pub group: PlayerFieldPositionGroup,
+    pub projected_share: f32,
+    pub borrower_wage: u32,
+    pub loan_fee: u32,
+    pub available_from: NaiveDate,
+    pub through: NaiveDate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProspectAppraisal {
+    pub incumbent: Option<u32>,
+    pub home_share: f32,
+    pub confidence: f32,
+    pub expected_receipts: f64,
+    pub expected_cost: f64,
+    pub destinations: [Option<ProspectDestination>; 3],
+    pub review_on: NaiveDate,
+}
+
+impl ProspectAppraisal {
+    /// A season away is worth proposing when the home shirt is shared and the borrower
+    /// expects to give him regular starts. The football on offer is rechecked at signing.
+    pub(crate) fn placement_improves(&self, home: f32) -> bool {
+        home < 0.50
+            && self
+                .destinations
+                .iter()
+                .flatten()
+                .any(|d| d.projected_share >= 0.50 && d.projected_share >= home + 0.20)
+    }
+}
+
 /// What the board signed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SigningMandate {
     pub purpose: MandatePurpose,
     pub prospect_objective: Option<ProspectObjective>,
+    pub prospect_appraisal: Option<ProspectAppraisal>,
     /// Expected share of the club's matches per season over the deal.
     pub minutes: MinutesCurve,
     pub approved_fee: f64,
@@ -385,6 +423,7 @@ impl SigningMandate {
     ) -> Self {
         SigningMandate {
             purpose,
+            prospect_appraisal: None,
             prospect_objective: (purpose == MandatePurpose::Prospect)
                 .then_some(ProspectObjective::FirstTeam),
             minutes: MinutesCurve::for_purpose(purpose, group, issued, player_age),
@@ -421,9 +460,15 @@ impl SigningMandate {
         )
     }
 
+    /// A named successor has a first-team objective even when the board expects him to stay home.
+    pub fn development_objective(&self) -> Option<ProspectObjective> {
+        self.prospect_objective
+            .or_else(|| self.incumbent_id().map(|_| ProspectObjective::FirstTeam))
+    }
+
     /// A development purchase at a selling club is expected to recover its costs on exit.
     pub fn for_owner(mut self, philosophy: &ClubPhilosophy) -> Self {
-        if self.purpose == MandatePurpose::Prospect {
+        if self.purpose == MandatePurpose::Prospect && self.prospect_appraisal.is_none() {
             self.prospect_objective = Some(match philosophy {
                 ClubPhilosophy::DevelopAndSell => ProspectObjective::Resale,
                 _ => ProspectObjective::FirstTeam,

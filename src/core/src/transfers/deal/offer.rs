@@ -1,3 +1,5 @@
+use super::retention::LoanBack;
+use crate::club::board::mandate::ProspectDestination;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
@@ -96,6 +98,12 @@ pub struct TransferOffer {
 pub struct PersonalTermsOffer {
     pub pitch: Option<super::pitch::RecruitmentPitch>,
     pub pitch_eligible: Option<bool>,
+    /// Purchased registration is conditional on returning to the seller on these terms.
+    pub loan_back: Option<LoanBack>,
+    /// A named borrower that still needs to offer a place and choose the player.
+    pub possible_placement: Option<ProspectDestination>,
+    /// When the parent and player will review his home and placement options.
+    pub placement_review_on: Option<NaiveDate>,
     /// Last day of the loan when the parties agreed an end date.
     pub loan_end: Option<NaiveDate>,
     /// Football reserved for this arrival. On a loan these are the terms the borrower offers.
@@ -251,6 +259,11 @@ impl TransferOffer {
         self.loan_duration_months != counter.loan_duration_months
             || self.resolved_contract_years() != counter.resolved_contract_years()
             || self.resolved_annual_wage() != counter.resolved_annual_wage()
+            || old.and_then(|t| t.home_share) != new.and_then(|t| t.home_share)
+            || old.and_then(|t| t.possible_placement) != new.and_then(|t| t.possible_placement)
+            || old.and_then(|t| t.placement_review_on) != new.and_then(|t| t.placement_review_on)
+            || old.and_then(|t| t.loan_back.as_ref()) != new.and_then(|t| t.loan_back.as_ref())
+            || old.and_then(|t| t.pitch) != new.and_then(|t| t.pitch)
             || old.and_then(|t| t.loan_end) != new.and_then(|t| t.loan_end)
             || old.and_then(|t| t.playing_time.as_ref())
                 != new.and_then(|t| t.playing_time.as_ref())

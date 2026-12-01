@@ -257,3 +257,93 @@ For a completed spell the owner SHALL judge competitive minutes and starts again
 
 - **WHEN** a loanee has been injured throughout the spell or no eligible fixtures were played
 - **THEN** the review records insufficient evidence and assigns no failed-placement verdict on elapsed time alone
+
+### Requirement: A borrower weighs the football a prospect has actually played
+
+For a loan vacancy, the borrower SHALL use verified senior involvement in its interest and ordering of suitable candidates. It SHALL read the level and side of each spell, including a previous loan, in domestic searches, foreign searches and responses to a parent's offer. The borrower's need, its credible minutes, affordability, registration, the parent's willingness and the player's consent SHALL still govern agreement.
+
+#### Scenario: Choosing whom to borrow
+
+- **WHEN** two otherwise equivalent prospects are available on the same loan terms for a rotation vacancy and one has already played twice in senior competition at a relevant level
+- **THEN** the borrower gives him greater consideration and can choose him for the approach in a domestic or covered foreign market
+
+#### Scenario: A parent offers a player around
+
+- **WHEN** a parent offers its prospect to a club that could use him and his previous senior starts were at a lower-division borrower
+- **THEN** the receiving club weighs those starts at the borrower's level and attributes any separately earned first-team appearances to the parent
+
+#### Scenario: A loan the parties cannot support
+
+- **WHEN** the prospect has two elite cameos but the parent refuses release, the player refuses the destination, or the borrower cannot support the offered role
+- **THEN** that proposal cannot complete on those terms
+
+### Requirement: A planned development loan reaches a borrower with a reason to play the prospect
+
+A parent intending to lend a new signing SHALL carry credible destinations from acquisition planning into its approaches. It SHALL compare available minutes in the player's position, standard of opposition, coaching, support for settling in, financial terms and timing. A borrower SHALL compare that player with its own players, affordable permanent or free signings and other loan offers for the vacancy. It SHALL be able to propose a wage share, duration, role or option to buy the parent and player can consider. A projected opening SHALL become a placement only after the parent, borrower and player agree and registration succeeds. Multiple deals SHALL respect competing claims on the same shirt and budget.
+
+#### Scenario: A smaller club wants a winger for this season
+
+- **WHEN** a promoted club has an open role its academy winger cannot yet fill, a permanent signing exceeds its budget, and a prospect is willing to come on an affordable wage share with meaningful minutes
+- **THEN** the borrower can pursue and register him through the ordinary loan market, and the parent can prefer it over a more prestigious club offering only occasional appearances
+
+#### Scenario: The borrower backs its own academy player
+
+- **WHEN** the borrower's own player can provide comparable football at lower total cost, or it requires an option to buy that the parent rejects
+- **THEN** it can decline and the parent's planned destination remains unfilled
+
+#### Scenario: The expected shirt disappears
+
+- **WHEN** a target borrower fills the position, the player declines the destination or the window closes after an unconditional purchase
+- **THEN** the parent retains the contract and wage obligation, can approach another admissible borrower, or sets a credible role and review date at home. The record shows the actual outcome
+
+### Requirement: Development on loan depends on football and support the player receives
+
+A development loan SHALL have a purpose, an agreed role and a review point. The parent SHALL monitor eligible starts and minutes, position, standard, known training and coaching, settling-in evidence and the reliability of performances. The player's development SHALL follow work done and football played at an appropriate level. During the spell the parties SHALL be able to continue a productive placement, arrange support or discuss a change of role. Persistent eligible underuse SHALL be able to trigger a recall or a different placement when the contract, window and next opportunity allow it. The parent SHALL use previous delivery by that borrower as evidence in a later placement at the same club.
+
+#### Scenario: Regular football at a suitable level
+
+- **WHEN** comparable prospects spend a spell training, and one also plays sustained competitive minutes in his agreed position against suitably challenging opposition
+- **THEN** his playing experience contributes to development and his parent's assessment, with the size of any improvement governed by the existing development model
+
+#### Scenario: An unsettled player and an unused player need different interventions
+
+- **WHEN** one loanee gets his agreed minutes but struggles with the language and a second has settled but is repeatedly omitted while eligible
+- **THEN** the first can receive language or mentoring support and time to adjust, while the second can seek a minutes review with the borrower and an admissible recall if the shortfall persists
+
+#### Scenario: An injury interrupts the spell
+
+- **WHEN** a player misses the review period through injury or has too few eligible fixtures for a reliable assessment
+- **THEN** the parent records the limits of the evidence, can review again when fit and assigns no underuse penalty to the borrower for that period
+
+### Requirement: The owner acts on the loan review and the player's original purpose
+
+At return or an agreed decision date the owner SHALL compare the original intention with current evidence, available first-team minutes, competing recruits, contract runway, the player's wishes and real offers. A prospect bought for resale SHALL be able to earn a first-team place, and one bought as a future starter SHALL be able to leave permanently when that route closes. Another development loan SHALL offer a credible benefit over the completed spell. A failed placement or a completed sale at a loss SHALL be a possible outcome. The career record SHALL distinguish a role offered from minutes actually played, and a forecast or listing from a completed sale and its realised financial result.
+
+#### Scenario: The returnee wins the shirt
+
+- **WHEN** a player originally bought for resale returns ready for a vacant senior role and his coach rates him ahead of an outside target
+- **THEN** the club can revise its intention, close or reduce that external search and select the returnee, with integration measured from subsequent first-team minutes
+
+#### Scenario: A future starter is sold after a successful loan
+
+- **WHEN** the original succession opening has closed, a borrower or another club offers a suitable permanent role and a fee the owner accepts, and the player agrees terms
+- **THEN** the sale can complete and its return is reported from settled receipts less attributable costs, including retained wages and sell-on payments, even when the result is a loss
+
+#### Scenario: A second loan has to earn its place
+
+- **WHEN** a player remains blocked at home after a season of repeated eligible omissions and two borrowers are available, one offering the same blocked role and the other a supported position with regular football
+- **THEN** the owner can pursue the improved placement with the player's consent, and record a different plan or an open decision if that option falls through
+
+### Requirement: Continental football played for a borrower can draw further loan or transfer interest
+
+A borrower following a continental tournament SHALL be able to approach a prospect it first observed there for a suitable loan vacancy. During a spell, continental minutes actually played SHALL inform development reviews and future recruitment under the borrower's name. The parent and player SHALL be able to consider a borrower's continental schedule alongside the player's registration prospects and expected minutes when choosing a destination.
+
+#### Scenario: Another club follows a Europa League loanee
+
+- **WHEN** a teenager starts a Europa League knockout tie for his smaller borrowing club and another club with a loan vacancy watches the tournament
+- **THEN** the watching club can enquire about a subsequent loan, and the parent can use those minutes at its return review even if the player has never played a European match for the parent
+
+#### Scenario: Two potential borrowers offer different football
+
+- **WHEN** a tournament participant cannot register the prospect for its remaining European fixtures and another club offers regular domestic starts appropriate to his level
+- **THEN** the player and parent can favour the domestic starts, and the first club's participation supplies zero promised European minutes

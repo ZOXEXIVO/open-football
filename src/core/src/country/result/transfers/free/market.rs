@@ -189,7 +189,8 @@ impl FreeAgentMarketPass {
         // with both, how long he has been available, and whether this is a
         // league that buys names. Computed once here because the answer is a
         // property of the market, not of the club doing the asking.
-        let visibility = FreeAgentMarketVisibility::build(country.id, market_map, &candidates);
+        let visibility = FreeAgentMarketVisibility::build(country.id, market_map, &candidates)
+            .with_clubs(country);
 
         // The league's foreigner quota, resolved once for the whole pass.
         // Every free-agent door — request matcher, emergency fill, both
@@ -337,7 +338,7 @@ impl FreeAgentMarketPass {
 
         // Surface the tick's skip reasons; Phase C stamps them onto
         // the pool players' market state outside the country borrow.
-        recorder.drain_into(global_blocked);
+        recorder.drain_into(country, &visibility, date, global_blocked);
 
         // Split signings: in-country (player still has a from-club row)
         // versus global pool (player lives in `sim.free_agents`, signaled
@@ -357,6 +358,7 @@ impl FreeAgentMarketPass {
             world,
             &mut candidates,
             &ExpiryOutcome { expired, renewed },
+            date,
         );
         candidates
     }
@@ -430,6 +432,7 @@ impl FreeAgentMarketPass {
 
                         let last_salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
                         candidates.push(FreeAgentCandidate {
+                            experience: RecruitmentExperience::read(player, date),
                             arrival: ArrivalCandidate::observed(player, date),
                             player_id: player.id,
                             player_name: Cow::Owned(player.full_name.to_string()),
@@ -521,6 +524,7 @@ impl FreeAgentMarketPass {
         world: &FreeAgentWorld<'a>,
         candidates: &mut Vec<FreeAgentCandidate<'a>>,
         expiry: &ExpiryOutcome,
+        date: NaiveDate,
     ) {
         let global_pool = world.global_pool;
         let expired_player_ids = &expiry.expired;
@@ -536,6 +540,7 @@ impl FreeAgentMarketPass {
         candidates.reserve(global_pool.len());
         for fa in global_pool {
             candidates.push(FreeAgentCandidate {
+                experience: fa.experience.clone(),
                 arrival: fa.arrival,
                 player_id: fa.player_id,
                 player_name: Cow::Borrowed(&fa.player_name),
@@ -586,6 +591,16 @@ impl FreeAgentMarketPass {
                             "Contract expired: player {} ({}) released from {}",
                             player.full_name, player_id, club.name
                         );
+                        if let Some(primary) = player.contract.as_mut() {
+                            let signing_bonus = primary.take_signing_bonus();
+                            if signing_bonus > 0 {
+                                club.finance.signing_bonuses_due.push((
+                                    player_id,
+                                    date,
+                                    signing_bonus,
+                                ));
+                            }
+                        }
                         player.contract = None;
                         break;
                     }
@@ -769,6 +784,7 @@ impl FreeAgentMarketPass {
         group: PlayerFieldPositionGroup,
     ) -> RequestBuyerContext<'a> {
         RequestBuyerContext {
+            club_id: buyer.club.id,
             club_score: buyer.club_score,
             league_reputation: buyer.league_reputation,
             negotiator_skill: buyer.negotiator_skill,
@@ -951,6 +967,7 @@ impl FreeAgentMarketPass {
             return CandidateOutcome::Filled;
         }
 
+        state.recorder.offer(buyer.club.id, best);
         if best.is_global_pool
             && let Some(outcome) = Self::global_pool_answer(buyer, brief, best, role, market, state)
         {
@@ -1037,6 +1054,10 @@ impl FreeAgentMarketPass {
             .and_then(|team| team.staffs.find_negotiator().map(|staff| staff.id));
 
         state.depth_offers.push(DepthNegotiationAction {
+            evidence: market
+                .visibility
+                .observation(buyer.club.id, &best.experience)
+                .cloned(),
             observed: best.arrival,
             player_id: best.player_id,
             player_name: best.player_name.to_string(),
@@ -1082,16 +1103,14 @@ impl FreeAgentMarketPass {
         )
         .signed_terms(best);
 
-        state.signings.push(FreeAgentSigning {
-            player_id: best.player_id,
-            player_name: best.player_name.to_string(),
-            from_club_id: best.club_id,
-            from_club_name: best.club_name.to_string(),
-            to_club_id: buyer.club.id,
-            reason: TransferReason::key(brief.request.reason.as_signing_reason_key()),
+        state.signings.push(FreeAgentSigning::for_opening(
+            best,
+            buyer.club.id,
+            TransferReason::key(brief.request.reason.as_signing_reason_key()),
             terms,
-            fills_group: Some(brief.group),
-        });
+            brief.group,
+            Some(brief.request.id),
+        ));
     }
     /// and the history record come out identical however he was found.
     fn global_pool_answer(
@@ -1221,7 +1240,7 @@ impl FreeAgentMarketPass {
             signing.to_club_id,
             date,
         );
-        offer.personal_terms = Some(signing.terms.to_personal_terms());
+        offer.personal_terms = Some(signing.terms.for_request(&signing.reason));
 
         let mut negotiation = TransferNegotiation::new(
             neg_id,
@@ -1252,7 +1271,7 @@ impl FreeAgentMarketPass {
         candidate: ArrivalCandidate,
         date: NaiveDate,
     ) -> Option<GlobalFreeAgentSigning> {
-        let accepted = signing.terms.to_personal_terms();
+        let accepted = signing.terms.for_request(&signing.reason);
         let accepted_role = accepted.squad_status_promise;
         let mut offer = TransferOffer::new(
             CurrencyValue::new(0.0, Currency::Usd),
@@ -1283,11 +1302,13 @@ impl FreeAgentMarketPass {
                 nationality: candidate.nationality,
                 annual_wage: signing.terms.annual_wage,
                 term: ArrivalTerm::permanent(date, signing.terms.contract_years),
-                playing_time: projected.playing_time,
+                playing_time: projected.playing_time.clone(),
                 fills_group: signing.fills_group,
+                request_id: signing.request_id,
             },
         );
         Some(GlobalFreeAgentSigning {
+            agreed_terms: Some(projected),
             negotiation_id: None,
             player_id: signing.player_id,
             player_name: signing.player_name,
@@ -1369,7 +1390,12 @@ impl FreeAgentMarketPass {
         Self::record_domestic_signing(country, date, &signing, to_club_name);
         ApproachPass::clear_player_interest(country, signing.player_id);
         if let Some(group) = signing.fills_group {
-            TransferPlanSync::mark_group_fulfilled(country, signing.to_club_id, group);
+            TransferPlanSync::mark_fulfilled(
+                country,
+                signing.to_club_id,
+                group,
+                signing.request_id,
+            );
         }
 
         ledger.domestic_signed_ids.push(signing.player_id);
@@ -1420,7 +1446,7 @@ impl FreeAgentMarketPass {
             buying_league_reputation,
             sell_on_percentage: None,
             loan_future_fee: None,
-            personal_terms: Some(signing.terms.to_personal_terms()),
+            personal_terms: Some(signing.terms.for_request(&signing.reason)),
             offer_clauses: Vec::new(),
             mandate: None,
         }
@@ -1452,6 +1478,226 @@ impl FreeAgentMarketPass {
 }
 
 #[cfg(test)]
+mod released_appearance_tests {
+    use super::*;
+    use crate::competitions::global::GlobalCompetitions;
+    use crate::continent::Continent;
+    use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+    use crate::league::result::appearances::Madrid;
+    use crate::transfers::market::map::{MarketCountryFacts, RegionPrestigeTable};
+    use crate::transfers::pipeline::TransferNeedPriority;
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+    use crate::utils::random::engine::RandomEngine;
+    use crate::{PlayerPositionType, SimulatorData, StaffCollection, StaffPosition, StaffStub};
+    use crate::{StaffClubContract, StaffStatus};
+    use rustc_hash::FxHashMap;
+
+    #[test]
+    fn first_search_after_release_keeps_the_competition_and_two_foreign_observers() {
+        let _random = RandomEngine::hold_seed_for_test(17);
+        RandomEngine::with_country_stream(1717, || {
+            let released = NaiveDate::from_ymd_opt(2027, 4, 6).unwrap();
+            let mut clubs = Vec::new();
+            let mut facts = FxHashMap::default();
+            for (id, code, continent) in [(1, "es", 1), (2, "jp", 4), (3, "au", 5), (4, "cm", 0)] {
+                let club_id = id * 100;
+                let mut club = TestClub::new(club_id)
+                    .location_country_id(id)
+                    .reputation(3500)
+                    .balance(40_000_000)
+                    .build();
+                if id == 1 {
+                    for (id, cup, minutes) in [
+                        (70, false, &[8, 3][..]),
+                        (71, true, &[8, 3][..]),
+                        (72, false, &[][..]),
+                    ] {
+                        let mut player = Madrid::recruitment_player(
+                            cup.then_some((
+                                CompetitionTier::EuropaLeague,
+                                CompetitionStage::QuarterFinals,
+                            )),
+                            minutes,
+                            false,
+                        );
+                        player.id = id;
+                        player.country_id = 1;
+                        player.contract = None;
+                        // Identical football and wages on every other part of the scout's sheet.
+                        let matched = TestPlayer::new(id)
+                            .position(PlayerPositionType::Striker)
+                            .ability(95)
+                            .potential(115)
+                            .skills_match_ability()
+                            .fit()
+                            .build();
+                        player.skills = matched.skills;
+                        player.positions = matched.positions;
+                        player.player_attributes = matched.player_attributes;
+                        club.teams.main_mut().unwrap().players.add(player);
+                    }
+                } else if id != 4 {
+                    let mut scout = StaffStub::build();
+                    scout.id = id + 50;
+                    scout.contract = Some(StaffClubContract::new(
+                        40_000,
+                        released + chrono::Duration::days(700),
+                        StaffPosition::Scout,
+                        StaffStatus::Active,
+                    ));
+                    scout.staff_attributes.knowledge.known_regions =
+                        vec![ScoutingRegion::WesternEurope];
+                    club.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![scout]);
+                }
+                facts.insert(
+                    id,
+                    MarketCountryFacts {
+                        id,
+                        code: code.into(),
+                        continent_id: continent,
+                        region: ScoutingRegion::from_country(continent, code),
+                        reputation: 3500,
+                        top_flight_reputation: 3500,
+                        median_top_flight_wage: 60_000,
+                    },
+                );
+                let mut buyers = vec![club];
+                if id == 1 {
+                    buyers.push(
+                        TestClub::new(101)
+                            .location_country_id(1)
+                            .reputation(3500)
+                            .balance(40_000_000)
+                            .build(),
+                    );
+                }
+                clubs.push(
+                    TestCountry::new(id)
+                        .continent_id(continent)
+                        .code(code)
+                        .reputation(3500)
+                        .clubs(buyers)
+                        .build(),
+                );
+            }
+            let map = MarketMap::new(Default::default(), facts);
+            let mut world = SimulatorData::new(
+                released.and_hms_opt(12, 0, 0).unwrap(),
+                vec![Continent::new(1, "World".into(), clubs, vec![])],
+                GlobalCompetitions::new(vec![]),
+            );
+            world.sweep_released_to_free_agents();
+            let _prestige = RegionPrestigeTable::hold_for_test(&map);
+            let pool = GlobalFreeAgentPool::snapshot(&mut world, released);
+            let config = TransferConfig::default();
+            let foreign = FreeAgentWorld {
+                global_pool: &pool,
+                market_map: &map,
+                config: &config,
+            };
+            let mut counts = [0; 3];
+            let mut approaches = std::collections::BTreeMap::new();
+            for country in &mut world.continents[0].countries {
+                let id = country.id;
+                let candidates = FreeAgentMarketPass::candidates(country, released, &foreign);
+                let visible =
+                    FreeAgentMarketVisibility::build(id, &map, &candidates).with_clubs(country);
+                for (slot, player) in [70, 71, 72].into_iter().enumerate() {
+                    let man = candidates.iter().find(|c| c.player_id == player).unwrap();
+                    assert_eq!(man.experience.appearances(), if slot == 2 { 0 } else { 2 });
+                    if id == 1 {
+                        assert!(visible.club_sees(100, man, 0));
+                        continue;
+                    }
+                    if visible.club_sees(id * 100, man, 0) {
+                        counts[slot] += 1;
+                    }
+                    if slot == 1 && id != 4 {
+                        let seen = visible.observation(100 * id, &man.experience).unwrap();
+                        assert_eq!(
+                            seen.example.context.round,
+                            Some(CompetitionStage::QuarterFinals)
+                        );
+                        assert_eq!(seen.side_total.minutes, Some(11));
+                    }
+                }
+                let club = country.clubs.last_mut().unwrap();
+                club.transfer_plan.initialized = true;
+                club.transfer_plan
+                    .transfer_requests
+                    .push(TransferRequest::new(
+                        1,
+                        PlayerPositionType::Striker,
+                        TransferNeedPriority::Critical,
+                        TransferNeedReason::QualityUpgrade,
+                        35,
+                        100,
+                        2_000_000.0,
+                    ));
+                for offset in 0..28 {
+                    let date = released + chrono::Duration::days(offset);
+                    let mut offered = vec![];
+                    let mut ledger = FreeAgentLedger {
+                        summary: &mut TransferActivitySummary::new(),
+                        domestic_signed_ids: &mut vec![],
+                        global_offered_ids: &mut offered,
+                        global_rejected_ids: &mut vec![],
+                        global_blocked: &mut vec![],
+                    };
+                    RandomEngine::with_country_stream(
+                        (i64::from(id) * 100 + offset) as u64,
+                        || FreeAgentMarketPass::run(country, date, &foreign, &mut ledger),
+                    );
+                    for player in offered {
+                        approaches.entry((id, player)).or_insert(offset);
+                    }
+                    if approaches.contains_key(&(id, 71)) {
+                        break;
+                    }
+                }
+            }
+            println!(
+                "released first offers (country, player) => days since release {approaches:?}"
+            );
+            for pid in [70, 71] {
+                for foreign in [false, true] {
+                    let stages = [
+                        InterestStage::Watch,
+                        InterestStage::Enquiry,
+                        InterestStage::Offer,
+                    ]
+                    .map(|stage| {
+                        world.continents[0]
+                            .countries
+                            .iter()
+                            .filter(|c| (c.id != 1) == foreign)
+                            .flat_map(|c| &c.clubs)
+                            .filter(|c| {
+                                c.transfer_plan
+                                    .appearance_interest
+                                    .get(&pid)
+                                    .is_some_and(|rows| rows.iter().any(|r| r.stage == stage))
+                            })
+                            .count()
+                    });
+                    println!(
+                        "released player={pid} foreign={foreign} distinct (watch, enquiry, offer)={stages:?}"
+                    );
+                }
+            }
+            assert!(
+                approaches.contains_key(&(1, 71))
+                    && approaches.contains_key(&(2, 71))
+                    && approaches.contains_key(&(3, 71))
+            );
+            assert!(!approaches.contains_key(&(2, 70)) && !approaches.contains_key(&(4, 71)));
+            assert!(counts[1] >= 2 && counts[1] > counts[0], "{counts:?}");
+            assert_eq!(counts[0], counts[2]);
+        });
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::club::staff::coach::projection::BorrowerPlayingTime;
@@ -1468,6 +1714,7 @@ mod tests {
                 to_club_id: 2,
                 reason: TransferReason::key("free_agent"),
                 fills_group: None,
+                request_id: None,
                 terms: EmergencySignedTerms {
                     pitch: None,
                     pitch_eligible: None,
@@ -1556,6 +1803,7 @@ mod tests {
                 status: PlayerSquadStatus::FirstTeamRegular,
             }),
             fills_group: None,
+            request_id: None,
         };
         country
             .transfer_market

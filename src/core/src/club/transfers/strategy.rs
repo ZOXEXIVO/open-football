@@ -327,7 +327,14 @@ impl ClubTransferStrategy {
         // the wage-split is set later by the execution layer.
         let mut offer = offer.with_contract_length(contract_years);
         if !ctx.is_loan() {
-            let terms = PersonalTermsPackager::build(self, player, ctx, contract_years, age);
+            let terms = PersonalTermsPackager::build(
+                self,
+                player,
+                ctx,
+                contract_years,
+                age,
+                offer.base_fee.amount,
+            );
             offer = offer.with_personal_terms(terms);
         }
         offer
@@ -739,15 +746,34 @@ impl ContractTiming {
 pub struct PersonalTermsPackager;
 
 impl PersonalTermsPackager {
+    fn is_star(player: &Player) -> bool {
+        player.player_attributes.current_ability >= 150
+            || player.player_attributes.world_reputation >= 6000
+    }
+
+    pub(crate) fn commission(
+        player: &Player,
+        base_fee: f64,
+        stance: FinancialStance,
+    ) -> Option<u32> {
+        if stance == FinancialStance::Austerity {
+            return None;
+        }
+        let rate = if Self::is_star(player) { 0.08 } else { 0.04 };
+        let fee = (base_fee.max(0.0) * rate).round() as u32;
+        (fee > 0).then_some(fee)
+    }
+
     pub fn build(
         strategy: &ClubTransferStrategy,
         player: &Player,
         ctx: &TransferStrategyContext,
         contract_years: u8,
         age: u8,
+        transfer_fee: f64,
     ) -> PersonalTermsOffer {
         let ca = player.player_attributes.current_ability;
-        let star = ca >= 150 || player.player_attributes.world_reputation >= 6000;
+        let star = Self::is_star(player);
         // Prospect framing reads the scouts' belief (or the observable
         // ceiling), never the hidden biological PA.
         let assessed_potential = ctx
@@ -807,15 +833,8 @@ impl PersonalTermsPackager {
             ((annual_wage as f32) * pct.clamp(0.0, 0.40)).round() as u32
         };
 
-        // Agent fee: scales with base fee — typical real-world packages
-        // are 5–10% of the transfer fee for big moves.
-        let agent_fee = if strategy.recruitment.financial_stance == FinancialStance::Austerity {
-            0
-        } else {
-            let base_fee = ctx.allocated_budget.max(0.0);
-            let pct = if star { 0.08 } else { 0.04 };
-            (base_fee * pct).round() as u32
-        };
+        let agent_fee =
+            Self::commission(player, transfer_fee, strategy.recruitment.financial_stance);
 
         // Release clause: an ambitious buyer chasing a star pays the
         // headline number but commits to a release tag so the seller
@@ -835,7 +854,7 @@ impl PersonalTermsPackager {
             } else {
                 None
             },
-            agent_fee: if agent_fee > 0 { Some(agent_fee) } else { None },
+            agent_fee,
             contract_years: Some(contract_years),
             squad_status_promise: role_promise,
             release_clause_fee,

@@ -13,6 +13,7 @@ pub mod desk;
 pub mod exposure;
 pub mod judgement;
 pub mod recruitment;
+pub(crate) mod tournament;
 pub mod watch;
 pub mod watchlist;
 
@@ -20,6 +21,8 @@ pub use desk::*;
 pub use recruitment::*;
 pub use watchlist::MarketKnowledge;
 
+use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::scouting::assignment::ClubScan;
 use crate::transfers::scouting::judgement::ScoutJudgement;
@@ -119,6 +122,7 @@ struct ClubScoutingStaged {
 /// A viewing to file, staged by the read pass with the gate's reading of
 /// the move and committed through the plan's door.
 struct MonitoringUpdate {
+    evidence: Option<RecruitmentObservation>,
     club_id: u32,
     reading: FileReading,
     seen: FileObservation,
@@ -1038,6 +1042,9 @@ impl ScoutingPass {
         );
 
         staged.monitoring_updates.push(MonitoringUpdate {
+            evidence: RecruitmentExperience::read(player, current_date)
+                .sample()
+                .cloned(),
             club_id: club.id,
             reading: seen.reading,
             seen: FileObservation {
@@ -1160,8 +1167,12 @@ impl ScoutingPass {
         // Apply monitoring updates — match-context scouting.
         for update in monitoring_updates {
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == update.club_id) {
-                club.transfer_plan
-                    .keep_file(update.reading, update.seen, current_date);
+                club.transfer_plan.file_observation(
+                    update.reading,
+                    update.seen,
+                    update.evidence,
+                    current_date,
+                );
             }
         }
 
@@ -1495,7 +1506,7 @@ impl ScoutingPass {
 
         for update in staged.monitoring_updates {
             club.transfer_plan
-                .keep_file(update.reading, update.seen, date);
+                .file_observation(update.reading, update.seen, update.evidence, date);
         }
 
         for (_club_id, staff_id, event_type) in staged.staff_events {

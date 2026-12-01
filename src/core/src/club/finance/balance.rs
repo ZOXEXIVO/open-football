@@ -13,6 +13,9 @@ use log::debug;
 
 #[derive(Debug, Clone)]
 pub struct ClubFinances {
+    pub development: super::DevelopmentAccounts,
+    /// Signing obligations whose contract ended before the next payroll.
+    pub(crate) signing_bonuses_due: Vec<(u32, NaiveDate, i64)>,
     pub balance: ClubFinancialBalance,
     pub history: ClubFinancialBalanceHistory,
     pub sponsorship: ClubSponsorship,
@@ -142,8 +145,24 @@ impl DistressLevel {
 }
 
 impl ClubFinances {
+    pub(crate) fn record_player_sale(
+        &mut self,
+        player: u32,
+        day: NaiveDate,
+        received: i64,
+        outstanding_bonus: i64,
+    ) {
+        self.development.sold(player, day, received);
+        if outstanding_bonus > 0 {
+            self.signing_bonuses_due
+                .push((player, day, outstanding_bonus));
+        }
+    }
+
     pub fn new(amount: i64, sponsorship_contract: Vec<ClubSponsorshipContract>) -> Self {
         ClubFinances {
+            development: Default::default(),
+            signing_bonuses_due: Vec::new(),
             balance: ClubFinancialBalance::new(amount),
             history: ClubFinancialBalanceHistory::new(),
             sponsorship: ClubSponsorship::new(sponsorship_contract),
@@ -165,6 +184,8 @@ impl ClubFinances {
         wage_budget: Option<CurrencyValue>,
     ) -> Self {
         ClubFinances {
+            development: Default::default(),
+            signing_bonuses_due: Vec::new(),
             balance: ClubFinancialBalance::new(amount),
             history: ClubFinancialBalanceHistory::new(),
             sponsorship: ClubSponsorship::new(sponsorship_contract),

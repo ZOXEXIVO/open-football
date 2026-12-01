@@ -155,3 +155,70 @@ Scouting assignments, shortlist fallbacks and the board SHALL treat preferred ag
 
 - **WHEN** an otherwise identical senior candidate crosses a preferred age during the week between observation and negotiation
 - **THEN** his age preference changes gradually and the club can carry the same evidence through both stages
+
+### Requirement: A first-team appearance can earn a prospect a scouting visit
+
+A recruiting club SHALL weigh verified senior involvement when deciding whom to observe for an attainable role and whom to advance on comparable assessments. The evidence SHALL have positive weight from the first appearance, including an ordinary substitute display. Its weight SHALL reflect the standing of the side and competition, the club's coverage, how recently the player played and the amount of football he completed. Additional appearances SHALL have diminishing marginal weight. Strong independent evidence of suitability SHALL be able to outweigh a few appearances at a famous club. Private observation, shortlisting and negotiation SHALL continue to require their respective move stages.
+
+#### Scenario: One scouting visit available
+
+- **WHEN** a club covers the Spanish market, both candidates are within reach for the same role, and two otherwise equivalent teenagers differ only in two recent Real Madrid first-team cameos
+- **THEN** the club gives earlier scouting attention to the one who played, even with no goals, assists or standout rating, and can open a private file explaining that choice
+
+#### Scenario: Two appearances on different stages
+
+- **WHEN** a scout covers both competitions equally and two comparable prospects have played the same minutes with the same ordinary performances, one for a prominent first team at a higher competitive level
+- **THEN** that player attracts more initial attention, and if both later earn equal assessments for an affordable vacancy his experience can decide who receives the paid approach
+
+#### Scenario: A starter makes the stronger case
+
+- **WHEN** a paid-transfer search for immediate cover compares that prospect with a similarly affordable player whose sustained starts at the required level give stronger evidence of positional fit and readiness
+- **THEN** the regular can rank first and receive the approach
+
+#### Scenario: The evidence ages and travels only as far as the club can scout
+
+- **WHEN** otherwise equal candidates have the same two appearances at the same level, one this month and the other several seasons ago
+- **THEN** the recent pair earns more attention in a covered market, and a club whose standing or market reach precludes private scouting opens a file on neither player
+
+### Requirement: Scouts can act on a future signing alongside today's vacancy
+
+A recruitment department SHALL be able to open a development search when senior positions are filled or a separate first-team search is already funded. It SHALL compare a scouted player's current level, observed trajectory, the uncertainty of that assessment, expected cost and routes to suitable competitive football with the alternatives already available to the club. The purpose and evidence SHALL reach the shortlist and the board. The available fee, wages, supervision and viable playing opportunities SHALL limit the number of simultaneous projects.
+
+#### Scenario: An established winger and a future winger
+
+- **WHEN** a club is recruiting a senior winger and its scouts identify an affordable teenager in the same position with a credible two-season route to the first team through a smaller club
+- **THEN** both searches can progress in the same window, each against its own budget and intended role
+
+#### Scenario: There is a better prospect already at the club
+
+- **WHEN** a purchase and an academy graduate would use the same remaining loan opportunity and the graduate makes the stronger sporting case at lower cost
+- **THEN** the club can prioritise the graduate and defer the purchase or keep watching the external player
+
+#### Scenario: Two cameos start the inquiry
+
+- **WHEN** a high-profile debut brings a prospect to a scout's attention but gives little evidence of his likely progress or a future buyer
+- **THEN** the club can request another observation, and approving a development purchase still requires a credible sporting or financial case
+
+### Requirement: Continental appearances draw interest from a wider set of clubs
+
+A club covering a senior continental tournament SHALL be able to discover a prospect through a match he played there even if it seldom scouts his domestic league. A verified appearance in the Champions League, Europa League, Conference League or Copa Libertadores SHALL widen his potential audience according to the tournament's reach and each club's own scouting resources. Among eligible clubs with comparable vacancies, terms and assessments, recent continental appearances SHALL lead to interest from more distinct clubs than otherwise equivalent domestic appearances when additional clubs cover the tournament. The effect SHALL be observable in clubs opening files and, where their assessments and available roles support it, in enquiries and offers. The weight of the evidence SHALL reflect the competition, known round, opposition, recency and actual involvement. Repeated observations of one player by one club SHALL count once at each stage of interest.
+
+#### Scenario: Two Europa League cameos draw a new foreign enquiry
+
+- **WHEN** two otherwise comparable, affordable 18-year-olds play the same minutes with ordinary ratings for similar sides, one in two Europa League ties and one in two domestic fixtures, and a foreign club with a suitable vacancy watches the tournament but rarely scouts that league
+- **THEN** the European appearances can bring the first player onto that club's watchlist and lead it to enquire through its normal transfer search, in addition to the clubs already watching him at home
+
+#### Scenario: The scout can distinguish a cameo from a run of knockout starts
+
+- **WHEN** the same scout sees one prospect's late Champions League group-stage cameo and another's several recent knockout starts against strong opponents, with comparable performances per minute
+- **THEN** both receive attention and the scout has stronger grounds to advance the regular starter to an approach for a demanding role
+
+#### Scenario: The round matters even at equal minutes
+
+- **WHEN** two comparable prospects play the same minutes against similarly strong opposition in the same continental competition, one in a decisive semi-final and one in a low-stakes early match
+- **THEN** a club covering both gives more weight to the semi-final appearance and can identify the round that influenced its decision
+
+#### Scenario: Tournament coverage has a limit
+
+- **WHEN** a Brazilian teenager plays in the Copa Libertadores and one interested club covers that competition while another has neither tournament nor domestic coverage
+- **THEN** the first can discover him through the match, the second gains no scouting file from it, and each counts only stages it actually reaches

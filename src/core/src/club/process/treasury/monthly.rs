@@ -63,6 +63,19 @@ impl Club {
         for team in self.teams.iter() {
             let annual_salary = team.get_annual_salary();
             let monthly_salary = annual_salary / 12;
+            // Allocate the team's integer payroll in roster order, including its rounding remainder.
+            if !self.finance.development.players.is_empty() {
+                let mut remainder = 0u64;
+                for player in team.players.iter() {
+                    let amount = u64::from(player.roster_wage()) + remainder;
+                    if !player.is_on_loan()
+                        && let Some(holding) = self.finance.development.active(player.id)
+                    {
+                        holding.wages += (amount / 12) as i64;
+                    }
+                    remainder = amount % 12;
+                }
+            }
             self.finance.push_salary(club_name, monthly_salary as i64);
         }
 

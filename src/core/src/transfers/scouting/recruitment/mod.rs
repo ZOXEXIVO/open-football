@@ -21,6 +21,7 @@
 
 pub mod meeting;
 
+use crate::club::player::statistics::RecruitmentObservation;
 use chrono::NaiveDate;
 
 use crate::transfers::ScoutingRegion;
@@ -92,6 +93,7 @@ pub enum ScoutMonitoringSource {
 /// they saw — successor scouts can pick the file back up.
 #[derive(Debug, Clone)]
 pub struct ScoutPlayerMonitoring {
+    pub appearance_at_discovery: Option<(NaiveDate, RecruitmentObservation)>,
     pub id: u32,
     pub scout_staff_id: u32,
     pub player_id: u32,
@@ -139,6 +141,7 @@ impl ScoutPlayerMonitoring {
         date: NaiveDate,
     ) -> Self {
         ScoutPlayerMonitoring {
+            appearance_at_discovery: None,
             id,
             scout_staff_id,
             player_id,

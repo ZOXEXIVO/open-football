@@ -88,6 +88,7 @@ pub struct OfferView {
     pub promised_status: Option<PromisedSquadStatus>,
     pub projected_shares: Option<(f32, f32)>,
     pub pitch: Option<RecruitmentPitch>,
+    pub settling_support: f32,
     pub alternative_share: Option<f32>,
     /// Sporting distance of the move, positive when the buyer is below the
     /// seller — [`crate::transfers::gate::TransferPlausibilityEvaluator::sporting_drop`].
@@ -149,6 +150,7 @@ impl OfferView {
             promised_status: None,
             projected_shares: None,
             pitch: None,
+            settling_support: 0.0,
             alternative_share: None,
             sporting_drop: 0.0,
             league_level: 0,
@@ -274,6 +276,7 @@ pub struct PlayerStance {
     pub buyer_sentiment: f32,
     /// The credibility of a sporting promise from this specific borrower.
     pub borrower_role_trust: f32,
+    pub previous_loan_adjustment: Option<f32>,
     /// Agent bias on this move, −1..+1. Positive argues for signing.
     pub agent_bias: f32,
     /// The buyer is one of the clubs he grew up wanting to play for.
@@ -339,6 +342,7 @@ impl PlayerStance {
             secure_future_pressure: 0.0,
             buyer_sentiment: 0.0,
             borrower_role_trust: 0.0,
+            previous_loan_adjustment: None,
             agent_bias: 0.0,
             buyer_is_favourite: false,
             language_profile: LanguageProfile::default(),
@@ -964,6 +968,36 @@ impl PlayerOfferAppraisal {
     }
 
     /// Weigh the offer.
+    fn place(stance: &PlayerStance, offer: &OfferView, cfg: &AppraisalConfig) -> f32 {
+        // A season the player actually lived through weighs most when the same borrower asks him back.
+        let memory = if offer.kind.is_loan() { 0.38 } else { 0.22 };
+        (if stance.is_home_country(offer) {
+            0.0
+        } else {
+            // The dressing room only changes language when the COUNTRY
+            // does. Arsenal → Chelsea was costing a Brazilian
+            // 0.12 × (1 − affinity) for a move that changes nothing about
+            // what is spoken around him.
+            let changes_country = stance.seller_country_id != offer.buyer_country_id;
+            let raw = cfg.place_prestige * offer.prestige_drop.max(0.0)
+                + cfg.place_continent * if offer.crosses_continent { 1.0 } else { 0.0 }
+                + if changes_country {
+                    cfg.place_language * (1.0 - offer.language_affinity.clamp(0.0, 1.0))
+                        // Somewhere nobody like him has played. A Brazilian
+                        // knows what Portugal is; he has no picture of
+                        // Kazakhstan at all, and the difference costs
+                        // something on top of the language he lacks in both.
+                        + cfg.place_unfamiliar * (1.0 - offer.place_familiarity.clamp(0.0, 1.0))
+                } else {
+                    0.0
+                };
+            let settles = cfg.place_adaptability_floor
+                + (1.0 - cfg.place_adaptability_floor) * (1.0 - stance.adaptability_drive);
+            -raw * settles * Self::family(stance, cfg)
+        }) + (offer.settling_support + memory * stance.previous_loan_adjustment.unwrap_or(0.0))
+            * (1.0 - 0.5 * stance.adaptability_drive.clamp(0.0, 1.0))
+    }
+
     pub fn appraise(
         stance: &PlayerStance,
         offer: &OfferView,
@@ -1011,36 +1045,7 @@ impl PlayerOfferAppraisal {
         // positive terms on the same scale rather than a discount here.
         let role = Self::role(stance, offer, cfg);
 
-        // ── P · place ───────────────────────────────────────────
-        //
-        // Priced, not walled. The old −110-points-per-prestige-point block
-        // refused a Gulf move at any wage; here a 0.6 drop costs ≈ 0.27
-        // before adaptability and family, which is payable by ≈ 2.5× wage
-        // at 30 and ≈ 5× at 25 — the population that actually moves.
-        let place = if stance.is_home_country(offer) {
-            0.0
-        } else {
-            // The dressing room only changes language when the COUNTRY
-            // does. Arsenal → Chelsea was costing a Brazilian
-            // 0.12 × (1 − affinity) for a move that changes nothing about
-            // what is spoken around him.
-            let changes_country = stance.seller_country_id != offer.buyer_country_id;
-            let raw = cfg.place_prestige * offer.prestige_drop.max(0.0)
-                + cfg.place_continent * if offer.crosses_continent { 1.0 } else { 0.0 }
-                + if changes_country {
-                    cfg.place_language * (1.0 - offer.language_affinity.clamp(0.0, 1.0))
-                        // Somewhere nobody like him has played. A Brazilian
-                        // knows what Portugal is; he has no picture of
-                        // Kazakhstan at all, and the difference costs
-                        // something on top of the language he lacks in both.
-                        + cfg.place_unfamiliar * (1.0 - offer.place_familiarity.clamp(0.0, 1.0))
-                } else {
-                    0.0
-                };
-            let settles = cfg.place_adaptability_floor
-                + (1.0 - cfg.place_adaptability_floor) * (1.0 - stance.adaptability_drive);
-            -raw * settles * Self::family(stance, cfg)
-        };
+        let place = Self::place(stance, offer, cfg);
 
         // ── H · home ────────────────────────────────────────────
         //
@@ -1213,7 +1218,11 @@ impl PlayerOfferAppraisal {
             PitchClaim::PlayPosition(_) => credibility - 0.35,
             PitchClaim::Compete(_) => 0.55 * credibility,
         };
-        weight * (0.19 * confidence + 0.11 * affinity)
+        let coaching = pitch.coaching.map_or(0.0, |_| {
+            let runway = (30.0 - f32::from(stance.age)).clamp(0.0, 14.0) / 14.0;
+            0.11 * runway * credibility * (0.5 + 0.5 * ambition)
+        });
+        weight * (0.19 * confidence + 0.11 * affinity + coaching)
     }
 
     /// What pushes him toward any move at all.
@@ -1360,6 +1369,7 @@ mod tests {
         use crate::transfers::deal::pitch::PitchGround;
         let date = chrono::NaiveDate::from_ymd_opt(2027, 7, 1).unwrap();
         let pitch = RecruitmentPitch {
+            coaching: None,
             manager_id: 12,
             team_id: 90,
             player_id: 4,

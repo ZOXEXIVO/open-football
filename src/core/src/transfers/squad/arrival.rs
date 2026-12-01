@@ -1,18 +1,25 @@
 //! The football a club can offer incoming players after its existing commitments.
 
 use super::development::DevelopmentCapacity;
-use crate::club::board::mandate::{MandatePurpose, ProspectObjective, SigningMandate};
+use crate::club::board::mandate::{
+    MandatePurpose, ProspectAppraisal, ProspectObjective, SigningMandate,
+};
 use crate::club::player::calculators::WageCalculator;
 use crate::club::staff::coach::projection::{
     ArrivalCandidate, BorrowerPlayingTime, BorrowerShirts, ShirtReservation,
 };
 use crate::club::staff::coach::{ShareClimate, SquadDepthChart};
+use crate::club::staff::perception::{
+    AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
+};
 use crate::transfers::deal::offer::{
     ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus, TransferClause, TransferOffer,
 };
 use crate::transfers::loan::PlacementMinutes;
 use crate::transfers::pipeline::TransferNeedReason;
+use crate::transfers::pipeline::TransferRequestStatus;
 use crate::transfers::pipeline::processor::PlayerSummary;
+use crate::transfers::scouting::judgement::ScoutView;
 use crate::transfers::value::UpgradeMath;
 use crate::transfers::view::club::{ArrivalRoom, ClubView};
 use crate::transfers::view::player::PlayerView;
@@ -263,7 +270,7 @@ impl<'a> LoanFootballBoard<'a> {
         } else {
             PlayerSquadStatus::FirstTeamSquadRotation
         };
-        let observed = ArrivalProjection::assessed_candidate(self.club, candidate);
+        let observed = ArrivalProjection::assessed_candidate(self.club, candidate, self.date);
         let role = self
             .shirts()
             .project(observed, brief, 0..self.days, &self.reserved)?;
@@ -330,42 +337,137 @@ impl ArrivalProjection {
         mandate: &SigningMandate,
         date: NaiveDate,
     ) -> bool {
-        let Some(club) = country
+        Self::project_prospect(country, candidate, offer, *mandate, date).is_some()
+    }
+
+    fn prospect_reading(
+        club: &Club,
+        candidate: ArrivalCandidate,
+        date: NaiveDate,
+    ) -> (u8, u8, f32, f64) {
+        let scout = ScoutView::for_player(&club.transfer_plan, candidate.id, date);
+        let (level, ceiling) = scout.assessed.unwrap_or((candidate.level, candidate.level));
+        (
+            level,
+            ceiling,
+            scout.confidence.unwrap_or(0.35),
+            scout.estimated_value,
+        )
+    }
+
+    /// On arrival, the coach and recruitment department can compare the football on offer.
+    /// A ceiling materially below the player's observed level can rebut the original plan.
+    pub(crate) fn development_loan_level(
+        club: &Club,
+        player: &Player,
+        date: NaiveDate,
+    ) -> Option<u8> {
+        let observed = AbilityEstimator::observable_level(player);
+        let coach = PotentialEstimator::estimate_for_staff(
+            player,
+            club.teams.main()?.staffs.head_coach(),
+            &EstimationContext::default(),
+            date,
+        );
+        let scout = ScoutView::for_player(&club.transfer_plan, player.id, date);
+        let (level, ceiling) = scout
+            .assessed
+            .unwrap_or((observed, coach.estimated_potential));
+        let confidence = scout.confidence.unwrap_or(coach.confidence);
+        // Current ability and projected ceiling are both reported to the nearest whole point.
+        let margin = PotentialEstimate::assessment_margin(coach.uncertainty, confidence).max(1.0);
+        let upper = f32::from(ceiling) + margin + PotentialEstimator::recent_growth(player, date);
+        (upper >= f32::from(observed)).then_some(level)
+    }
+
+    fn succession_at(
+        club: &Club,
+        candidate: ArrivalCandidate,
+        date: NaiveDate,
+    ) -> (Option<u32>, f32) {
+        let slot = club
+            .transfer_plan
+            .brief
+            .as_ref()
+            .and_then(|b| b.slot_for(candidate.position));
+        let successor = slot.and_then(|s| s.incumbent).filter(|i| {
+            club.teams
+                .main()
+                .and_then(|t| t.players.find(i.player_id))
+                .is_some_and(|p| {
+                    i.age >= 30
+                        || p.contract
+                            .as_ref()
+                            .is_some_and(|c| (c.expiration - date).num_days() < 730)
+                })
+        });
+        let required = slot.map_or_else(
+            || UpgradeMath::incumbent_level(club, candidate.position.position_group()),
+            |s| f32::from(s.incumbent_level),
+        );
+        (successor.map(|i| i.player_id), required)
+    }
+
+    fn resale_receipts(
+        country: &Country,
+        owner: u32,
+        candidate: ArrivalCandidate,
+        offer: &TransferOffer,
+        years: u8,
+        level: u8,
+        confidence: f32,
+        market_value: f64,
+        growth: f64,
+    ) -> f64 {
+        let proceeds_share = offer
+            .clauses
+            .iter()
+            .filter_map(|c| {
+                if let TransferClause::SellOnClause(pct) = c {
+                    Some(f64::from(*pct))
+                } else {
+                    None
+                }
+            })
+            .sum::<f64>()
+            .clamp(0.0, 1.0);
+        let demand = country.transfer_market.negotiations.values().any(|n| {
+            n.player_id == candidate.id && n.buying_club_id != owner && n.status.is_active()
+        }) || country.clubs.iter().any(|other| {
+            other.id != owner
+                && other.transfer_plan.transfer_requests.iter().any(|r| {
+                    !matches!(
+                        r.status,
+                        TransferRequestStatus::Abandoned | TransferRequestStatus::Fulfilled
+                    ) && r.position.position_group() == candidate.position.position_group()
+                        && r.budget_allocation >= market_value
+                        && f64::from(r.min_ability) <= f64::from(level) + growth
+                })
+        });
+        if demand && years >= 2 {
+            market_value
+                * (1.0 + growth / f64::from(level.max(1))).powi(3)
+                * (0.65 + 0.25 * f64::from(confidence))
+                * (1.0 - proceeds_share)
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn project_prospect(
+        country: &Country,
+        candidate: ArrivalCandidate,
+        offer: &TransferOffer,
+        mut mandate: SigningMandate,
+        date: NaiveDate,
+    ) -> Option<SigningMandate> {
+        let club = country
             .clubs
             .iter()
-            .find(|club| club.id == offer.offering_club_id)
-        else {
-            return false;
-        };
+            .find(|c| c.id == offer.offering_club_id)?;
         let capacity = DevelopmentCapacity::in_country(club, country, Some(candidate.id), date);
-        let belief = club
-            .transfer_plan
-            .known_player(candidate.id)
-            .map(|m| {
-                (
-                    m.assessed_ability,
-                    m.assessed_potential,
-                    m.confidence,
-                    m.estimated_fee,
-                )
-            })
-            .or_else(|| {
-                club.transfer_plan
-                    .scouting_reports
-                    .iter()
-                    .rev()
-                    .find(|r| r.player_id == candidate.id)
-                    .map(|r| {
-                        (
-                            r.assessed_ability,
-                            r.assessed_potential,
-                            r.confidence,
-                            r.estimated_value,
-                        )
-                    })
-            });
         let (level, ceiling, confidence, market_value) =
-            belief.unwrap_or((candidate.level, candidate.level, 0.35, 0.0));
+            Self::prospect_reading(club, candidate, date);
         let fee = offer.base_fee.amount;
         let terms = offer.personal_terms.as_ref();
         let agent = terms
@@ -377,26 +479,88 @@ impl ArrivalProjection {
             .resolved_annual_wage()
             .map(f64::from)
             .unwrap_or(mandate.approved_wage);
-        if mandate.prospect_objective == Some(ProspectObjective::Resale) {
-            let growth = f64::from(ceiling.saturating_sub(level)) * f64::from(confidence);
-            let relative_level = 1.0 + growth / f64::from(level.max(1));
-            let receipts =
-                market_value * relative_level.powi(3) * (0.65 + 0.25 * f64::from(confidence));
-            let review_years = f64::from(mandate.minutes.review_horizon().max(1));
-            if receipts <= acquisition + wage * review_years {
-                return false;
-            }
+        let group = candidate.position.position_group();
+        let room = capacity.acquisition_room(
+            group,
+            level,
+            candidate.nationality,
+            confidence,
+            wage,
+            market_value.max(fee),
+        )?;
+        if acquisition > room {
+            return None;
         }
-        capacity
-            .acquisition_room(
-                candidate.position.position_group(),
-                level,
-                candidate.nationality,
+        let destinations = capacity.likely_destinations(
+            group,
+            level,
+            candidate.nationality,
+            wage.ceil() as u32,
+            market_value.max(fee),
+            &[],
+        );
+        let (successor, required) = Self::succession_at(club, candidate, date);
+        let growth = f64::from(ceiling.saturating_sub(level)) * f64::from(confidence);
+        let expected_level = f64::from(level) + growth;
+        let home_share = Self::read(
+            country,
+            club.id,
+            candidate,
+            PlayerSquadStatus::FirstTeamRegular,
+            365,
+            date,
+        )
+        .map_or(0.0, |p| p.role.share);
+        let service = home_share >= 0.30
+            || successor.is_some() && expected_level + 8.0 >= f64::from(required)
+            || expected_level >= f64::from(required) && destinations[0].is_some();
+        let years = offer
+            .resolved_contract_years()
+            .unwrap_or(mandate.amortisation_years)
+            .max(1);
+        let review_years = years.min(mandate.minutes.review_horizon()).max(1);
+        let expected_cost = acquisition + wage * f64::from(review_years);
+        let expected_receipts = Self::resale_receipts(
+            country,
+            club.id,
+            candidate,
+            offer,
+            years,
+            level,
+            confidence,
+            market_value,
+            growth,
+        );
+        let resale =
+            expected_receipts > expected_cost && (home_share >= 0.30 || destinations[0].is_some());
+        let objective = match (service, resale) {
+            (false, false) => return None,
+            (true, false) => ProspectObjective::FirstTeam,
+            (false, true) => ProspectObjective::Resale,
+            (true, true)
+                if successor.is_none()
+                    && expected_receipts
+                        > expected_cost
+                            * (2.1 - f64::from(club.philosophy.development_lean()) * 0.7
+                                + f64::from(home_share)) =>
+            {
+                ProspectObjective::Resale
+            }
+            _ => ProspectObjective::FirstTeam,
+        };
+        if mandate.prospect_appraisal.is_none() {
+            mandate.prospect_objective = Some(objective);
+            mandate.prospect_appraisal = Some(ProspectAppraisal {
+                incumbent: successor,
+                home_share,
                 confidence,
-                wage,
-                market_value.max(fee),
-            )
-            .is_some_and(|room| acquisition <= room)
+                expected_receipts,
+                expected_cost,
+                destinations,
+                review_on: date + chrono::Duration::days(90),
+            });
+        }
+        Some(mandate)
     }
 
     /// Reserve the expected shirt for a purchase or free signing, or record the actual
@@ -582,22 +746,13 @@ impl ArrivalProjection {
     pub(crate) fn assessed_candidate(
         club: &Club,
         mut candidate: ArrivalCandidate,
+        date: NaiveDate,
     ) -> ArrivalCandidate {
-        let plan = &club.transfer_plan;
-        candidate.level = plan
-            .scout_monitoring
-            .iter()
-            .filter(|row| row.player_id == candidate.id && row.is_active_interest())
-            .max_by(|a, b| a.confidence.total_cmp(&b.confidence))
-            .map(|row| row.current_assessed_ability)
-            .or_else(|| {
-                plan.scouting_reports
-                    .iter()
-                    .rev()
-                    .find(|row| row.player_id == candidate.id)
-                    .map(|row| row.assessed_ability)
-            })
-            .unwrap_or(candidate.level);
+        if let Some((level, _)) =
+            ScoutView::for_player(&club.transfer_plan, candidate.id, date).assessed
+        {
+            candidate.level = level;
+        }
         candidate
     }
 
@@ -611,7 +766,7 @@ impl ArrivalProjection {
     ) -> Option<Self> {
         let club = country.clubs.iter().find(|club| club.id == buyer)?;
         let team = club.teams.main()?;
-        let candidate = Self::assessed_candidate(club, candidate);
+        let candidate = Self::assessed_candidate(club, candidate, date);
         let climate = team.share_climate(date, Some(club.philosophy.development_lean()));
         let term = ArrivalTerm {
             start: date.checked_add_days(Days::new(u64::from(days.start)))?,
@@ -715,6 +870,7 @@ mod tests {
         };
         future.stage_pre_contract(
             PreContractAgreement {
+                request_id: None,
                 pitch: None,
                 pitch_eligible: None,
                 playing_time: Some(promised),
@@ -753,6 +909,83 @@ mod tests {
         .role
         .share;
         assert!((full_overlap - 0.10).abs() < 0.001);
+    }
+
+    #[test]
+    fn one_board_values_a_future_starter_and_a_resale_against_different_evidence() {
+        use crate::transfers::pipeline::{
+            DetailedScoutingReport, ScoutingRecommendation, TransferNeedPriority, TransferRequest,
+        };
+        let date = TestDate::today();
+        let pos = PlayerPositionType::Striker;
+        let mut investor = TestClub::new(1).balance(40_000_000).build();
+        investor.finance.transfer_budget = Some(CurrencyValue::new(15_000_000.0, Currency::Usd));
+        investor.finance.wage_budget = Some(CurrencyValue::new(1_000_000.0, Currency::Usd));
+        for (id, value) in [(7, 100_000.0), (8, 4_000_000.0)] {
+            investor
+                .transfer_plan
+                .scouting_reports
+                .push(DetailedScoutingReport {
+                    player_id: id,
+                    assignment_id: 1,
+                    assessed_ability: 110,
+                    assessed_potential: 143,
+                    confidence: 0.8,
+                    estimated_value: value,
+                    recommendation: ScoutingRecommendation::Buy,
+                    role_fit: 1.0,
+                    risk_flags: vec![],
+                });
+        }
+        let mut other = TestClub::new(2).balance(50_000_000).build();
+        other
+            .transfer_plan
+            .transfer_requests
+            .push(TransferRequest::new(
+                12,
+                pos,
+                TransferNeedPriority::Critical,
+                TransferNeedReason::FormationGap,
+                95,
+                120,
+                7_000_000.0,
+            ));
+        let world = TestCountry::new(1).clubs(vec![investor, other]).build();
+        let assess = |id, fee| {
+            let player = TestPlayer::new(id)
+                .age(19)
+                .position(pos)
+                .ability(110)
+                .skills_match_ability()
+                .build();
+            let candidate = ArrivalCandidate::observed(&player, date);
+            let mandate = ArrivalProjection::free_mandate(
+                &world,
+                1,
+                candidate,
+                TransferNeedReason::DevelopmentSigning.as_signing_reason_key(),
+                date,
+            )
+            .unwrap();
+            let mut offer = TransferOffer::new(CurrencyValue::new(fee, Currency::Usd), 1, date);
+            offer.personal_terms = Some(PersonalTermsOffer {
+                annual_wage: Some(50_000),
+                contract_years: Some(4),
+                ..Default::default()
+            });
+            ArrivalProjection::project_prospect(&world, candidate, &offer, mandate, date)
+        };
+        let football = assess(7, 300_000.0).unwrap();
+        let trade = assess(8, 300_000.0).unwrap();
+        assert_eq!(
+            football.prospect_objective,
+            Some(ProspectObjective::FirstTeam)
+        );
+        assert_eq!(trade.prospect_objective, Some(ProspectObjective::Resale));
+        let forecast = trade.prospect_appraisal.unwrap();
+        assert!(forecast.expected_receipts > forecast.expected_cost);
+        assert!(forecast.destinations.iter().flatten().any(|d| d.club == 2));
+        assert!(assess(8, 30_000_000.0).is_none());
     }
 
     #[test]

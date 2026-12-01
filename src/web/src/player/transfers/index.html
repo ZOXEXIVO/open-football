@@ -92,6 +92,35 @@
         {% endif %}
     </section>
 
+    {% if !development.is_empty() %}
+    <section class="fm-panel fm-pt-section">
+        <div class="fm-panel-head"><h3>{{ i18n.t("player_development") }}</h3></div>
+        {% for spell in development %}
+        <article class="fm-panel-body">
+            <h4>{{ spell.date }} · {{ spell.owner }} · {{ i18n.t(spell.objective) }}</h4>
+            {% for fact in spell.facts %}<p>{{ fact }}</p>{% endfor %}
+        </article>
+        {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if !appearance_decisions.is_empty() %}
+    <section class="fm-panel fm-pt-section">
+        <div class="fm-panel-head"><h3>{{ i18n.t("appearance_decisions") }}</h3></div>
+        <table class="fm-table">
+            <thead><tr>
+                <th scope="col">{{ i18n.t("date") }}</th><th scope="col">{{ i18n.t("club") }}</th>
+                <th scope="col">{{ i18n.t("status") }}</th><th scope="col">{{ i18n.t("team") }}</th>
+                <th scope="col">{{ i18n.t("competition") }}</th><th scope="col">{{ i18n.t("appearance_involvement") }}</th>
+            </tr></thead>
+            <tbody>{% for row in appearance_decisions %}<tr>
+                <td>{{ row.date }}</td><td>{{ row.club }}</td><td>{{ i18n.t(row.stage) }}</td>
+                <td>{{ row.fielded }}</td><td>{{ row.competition }}</td><td>{{ row.involvement }}</td>
+            </tr>{% endfor %}</tbody>
+        </table>
+    </section>
+    {% endif %}
+
     <section class="fm-panel fm-pt-section scout-monitoring" aria-labelledby="scout-monitoring-title">
         <div class="fm-panel-head">
             <h3 id="scout-monitoring-title">{{ i18n.t("scout_monitoring") }}</h3>

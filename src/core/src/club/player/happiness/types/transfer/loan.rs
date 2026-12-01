@@ -1,5 +1,5 @@
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
-use crate::{Player, PlayerStatistics};
+use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +283,8 @@ pub struct CompletedLoanSpell {
     pub ended: NaiveDate,
     pub promised_share: Option<f32>,
     pub role_trust: Option<f32>,
+    /// Dated evidence of help or unresolved isolation in this dressing room.
+    pub settling: Option<f32>,
     pub spell: LoanSpellRecord,
 }
 
@@ -425,10 +427,59 @@ impl Player {
             ended: date,
             promised_share: loan.loan_playing_time.as_ref().map(|r| r.share),
             role_trust: self.loan_involvement(date).and_then(|read| read.role_trust),
+            settling: self.current_loan_adjustment(date),
             spell: self.loan_spell_record(date),
         };
         self.statistics_history.completed_loans.push(record);
         Some(record.spell)
+    }
+
+    pub(crate) fn current_loan_adjustment(&self, date: NaiveDate) -> Option<f32> {
+        let start = self.contract_loan.as_ref()?.started?;
+        let days = (date - start).num_days().clamp(0, 42) as u16;
+        if days < 7 {
+            return None;
+        }
+        let recent = |kind| self.happiness.has_recent_event(&kind, days);
+        let help = self
+            .decision_history
+            .last_mentoring_session
+            .filter(|(on, _, _)| {
+                *on >= start && (0..=i64::from(days)).contains(&(date - *on).num_days())
+            })
+            .map(|(_, _, help)| help);
+        let coached = self.decision_history.recruitment_pledges.iter().any(|r| {
+            r.signed_on >= start
+                && r.last_coaching_day
+                    .is_some_and(|on| (0..=i64::from(days)).contains(&(date - on).num_days()))
+        });
+        let isolated = recent(HappinessEventType::FeelingIsolated);
+        if isolated && help != Some(true) && !coached {
+            Some(-1.0)
+        } else if recent(HappinessEventType::SettledIntoSquad)
+            || recent(HappinessEventType::AdaptationBreakthrough)
+            || help == Some(true)
+            || coached
+        {
+            Some(if isolated { 0.15 } else { 0.7 })
+        } else {
+            help.map(|_| -0.5)
+        }
+    }
+
+    pub(crate) fn previous_loan_adjustment(&self, borrower: u32, day: NaiveDate) -> Option<f32> {
+        if self
+            .contract_loan
+            .as_ref()
+            .is_some_and(|l| l.loan_to_club_id == Some(borrower))
+        {
+            return self.current_loan_adjustment(day);
+        }
+        CompletedLoanSpell::previous_adjustment(
+            &self.statistics_history.completed_loans,
+            borrower,
+            day,
+        )
     }
 
     pub(crate) fn borrower_role_trust(&self, borrower: u32, date: NaiveDate) -> f32 {
@@ -447,6 +498,23 @@ impl Player {
             .filter(|record| record.borrower_club_id == borrower)
             .find_map(|record| record.role_trust)
             .unwrap_or(0.0)
+    }
+}
+
+impl CompletedLoanSpell {
+    pub(crate) fn previous_adjustment(
+        records: &[Self],
+        borrower: u32,
+        day: NaiveDate,
+    ) -> Option<f32> {
+        let spell = records
+            .iter()
+            .rev()
+            .find(|r| r.borrower_club_id == borrower)?;
+        let age = (day - spell.ended).num_days();
+        (0..730)
+            .contains(&age)
+            .then_some(spell.settling? * (1.0 - age as f32 / 730.0))
     }
 }
 

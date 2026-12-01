@@ -158,3 +158,42 @@ history.
 - **WHEN** two players with identical skills, assurance, self-belief, morale, temperament and big-match record, but
   different career appearance totals, start the same match
 - **THEN** their kickoff state of mind is identical
+
+### Requirement: Early first-team selection builds self-belief
+
+Playing in official first-team football early in a player's senior career SHALL give him a bounded positive contribution to self-belief. The first and second appearances SHALL each matter under otherwise neutral conditions. Involvement and the step up from the football he knows SHALL shape the contribution, which SHALL diminish as he gains experience at that standard. A player already accustomed to the level SHALL gain less from routine selection. Performance, errors and match outcome SHALL still make their own contributions. Only newly played fixtures SHALL trigger this selection effect.
+
+#### Scenario: A second uneventful cameo still matters
+
+- **WHEN** a young forward enters two official first-team games at a new standard, with ordinary performances and no other belief-changing events
+- **THEN** his self-belief increases after each appearance and his next kickoff reflects that belief
+
+#### Scenario: The manager entrusts him with a full start
+
+- **WHEN** two otherwise identical debutants play in the same neutral conditions at the same standard, one starting and playing 80 minutes and the other coming on for three
+- **THEN** the start and longer involvement give the first player a larger selection contribution
+
+#### Scenario: Experience tempers the lift
+
+- **WHEN** an established regular and a debutant with equal prior self-belief play the same minutes in a neutral match at the regular's usual level
+- **THEN** the debutant gains more belief from being selected
+
+#### Scenario: A difficult debut
+
+- **WHEN** a substitute in his first senior match makes a costly error with a larger effect on self-belief than his selection lift
+- **THEN** he finishes the match with lower self-belief despite receiving credit for the appearance
+
+#### Scenario: Only playing produces the lift
+
+- **WHEN** a player is named on an unused bench, plays a youth friendly, changes clubs, or has last season's appearances loaded at world creation
+- **THEN** those events produce zero first-team selection lift, and imported players start with the existing neutral self-belief
+
+#### Scenario: A young player earns his first continental start
+
+- **WHEN** a teenager accustomed to domestic first-team football starts a Champions League knockout match against stronger opposition and plays an uneventful hour
+- **THEN** the unfamiliar standard and his manager's selection can lift his self-belief through the same bounded match update, with one contribution from selection regardless of how many scouts watch
+
+#### Scenario: A teammate travels to the same tournament
+
+- **WHEN** a teammate has the same previous experience and is an unused substitute in that tie
+- **THEN** his self-belief receives no selection lift for the tournament appearance

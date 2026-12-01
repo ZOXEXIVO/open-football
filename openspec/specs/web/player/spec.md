@@ -486,3 +486,41 @@ When a weekly paper publishes another enriched story about the same player in th
 
 - **WHEN** a reader returns to the earlier issue after the player changes clubs or accumulates more assists
 - **THEN** the earlier report SHALL still give its original tally, borrowing side and phrasing on both the player's and publishing club's News pages.
+
+### Requirement: The player pages explain appearance-led interest and manager commitments
+
+When verified football materially contributed to a scouting or recruitment decision shown on the player's Transfers page, that decision SHALL identify the side, known competition and involvement the club considered at the time. The Events page SHALL show agreed coaching or playing-time commitments and their reviews, with the manager, date, target, delivered evidence and outcome as available. These records SHALL remain readable after a loan return, release or move. Unknown details SHALL be omitted or described as unknown, and the explanations SHALL use the selected language.
+
+#### Scenario: Reading why a club followed a released player
+
+- **WHEN** a club with a suitable vacancy acts on two first-team substitute appearances and the user opens the free agent's Transfers page
+- **THEN** the decision names the club that fielded him and identifies the two substitute appearances as a reason for interest at the stage actually reached
+
+#### Scenario: Following a manager's word across a move
+
+- **WHEN** a player leaves after his manager delivered the training he promised but missed the agreed share of starts
+- **THEN** the Events page at the new club identifies the original manager, review date and separate outcomes with the available sessions and eligible starts
+
+#### Scenario: An old record only identifies appearances
+
+- **WHEN** an interest decision relied on an imported record with two verified appearances and unknown minutes
+- **THEN** the explanation reports the appearances in the selected language and omits the minute total
+
+### Requirement: The player's history explains continental interest and the outcome of a development signing
+
+A dated item of interest SHALL show the club and stage actually reached and, when continental experience influenced it, the known tournament, round and involvement that club saw. The player pages SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
+
+#### Scenario: A scout watched the first leg
+
+- **WHEN** a scout opens a file after a late substitute appearance in a Europa League quarter-final and the player starts the second leg a week later
+- **THEN** the original item still names the fielding club, tournament, round and substitute appearance the scout saw, and an enquiry or offer appears only if that later stage occurred
+
+#### Scenario: Following a player from purchase to return
+
+- **WHEN** a prospect bought for future first-team service spends a season on loan, receives a review of his eligible minutes and subsequently plays regular senior football for his parent
+- **THEN** his history identifies the original intention, borrower, agreed role, actual involvement at both clubs and the date the parent gave him his opportunity
+
+#### Scenario: Following a sale at a loss
+
+- **WHEN** the parent sells a development signing whose known acquisition costs and retained wages exceed the settled receipts
+- **THEN** the career account can explain the loss, and a comparable spell with missing purchase costs shows an unknown net result

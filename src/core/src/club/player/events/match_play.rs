@@ -69,6 +69,16 @@ impl Player {
             .find(|e| e.departed_date.is_none())
             .map(|e| e.team_slug.clone())
             .unwrap_or_default();
+        if let Some(appearance) = &o.appearance {
+            let comparable = self.appearances_at_standard(&appearance.context);
+            self.mind
+                .competitive
+                .selected(CompetitiveMind::selection_lift(
+                    comparable,
+                    appearance.starts == Some(1),
+                    appearance.minutes,
+                ));
+        }
         self.record_match_appearance(o);
         self.record_match_stats(o, &home_slug);
         self.develop_from_match(o);
@@ -304,7 +314,7 @@ impl Player {
         // Feed the per-player form EMA before we mutate any stat bucket —
         // `effective_rating` is the post-settlement rating already used for
         // season averages and POM selection, so form stays consistent.
-        if !o.is_friendly {
+        if !o.is_friendly && o.effective_rating >= 1.0 {
             self.load.update_form(o.effective_rating);
         }
 
@@ -338,6 +348,9 @@ impl Player {
         // dampened value, leaving the user staring at two different
         // numbers for the same match.
         let s = self.match_stats_bucket_mut(o, home_slug);
+        if let Some(evidence) = &o.appearance {
+            s.add_appearance_evidence(evidence.clone());
+        }
         s.record_match_line(
             o.stats,
             o.effective_rating,
@@ -616,7 +629,7 @@ impl Player {
     }
 
     fn record_rating_debrief(&mut self, o: &MatchOutcome<'_>) {
-        if o.stats.match_rating < 1.0 {
+        if !o.stats.is_rated() {
             return;
         }
         if o.effective_rating < 5.5 {
@@ -833,8 +846,8 @@ impl Player {
         // defeat or after a red card. Amplified by controversy/low
         // temperament; dampened by professionalism (settles ego).
         let fan_criticism_trigger = o.stats.red_cards > 0
-            || o.effective_rating < 5.7
-            || (o.team_lost && o.effective_rating < 6.2);
+            || (o.stats.is_rated()
+                && (o.effective_rating < 5.7 || (o.team_lost && o.effective_rating < 6.2)));
         if fan_criticism_trigger {
             self.remember_match(EpisodeKind::FansHostility, Self::crowd(o), o);
             let rep_mul =
@@ -944,7 +957,7 @@ impl Player {
                 // red cards. Base around -3 (catalog), extra up to -3.0
                 // for a red-card collapse, capped to keep magnitudes sane.
                 let mut extra = 0.0f32;
-                if o.effective_rating < 6.0 {
+                if o.stats.is_rated() && o.effective_rating < 6.0 {
                     extra += (6.0 - o.effective_rating).clamp(0.0, 1.0) * 1.5;
                 }
                 if o.stats.red_cards > 0 {
@@ -1012,6 +1025,7 @@ impl Player {
             // narrative.
             if pos.is_forward()
                 && self.happiness.apps_since_last_competitive_goal >= 6
+                && o.stats.is_rated()
                 && o.effective_rating < 6.8
             {
                 let cfg = HappinessConfig::default();
@@ -1148,11 +1162,13 @@ impl Player {
         // falls off naturally instead of waiting for a block boundary.
         const MEDIA_WINDOW: u8 = 5;
         const WINDOW_MASK: u8 = (1 << MEDIA_WINDOW) - 1; // 0b11111
-        let poor_bit: u8 = if o.effective_rating < 6.0 { 1 } else { 0 };
-        self.happiness.recent_low_rating_mask =
-            ((self.happiness.recent_low_rating_mask << 1) | poor_bit) & WINDOW_MASK;
-        self.happiness.recent_low_rating_len =
-            (self.happiness.recent_low_rating_len + 1).min(MEDIA_WINDOW);
+        if o.stats.is_rated() {
+            let poor_bit = u8::from(o.effective_rating < 6.0);
+            self.happiness.recent_low_rating_mask =
+                ((self.happiness.recent_low_rating_mask << 1) | poor_bit) & WINDOW_MASK;
+            self.happiness.recent_low_rating_len =
+                (self.happiness.recent_low_rating_len + 1).min(MEDIA_WINDOW);
+        }
 
         let high_profile = self.player_attributes.current_reputation >= 5000;
         let poor_marquee = (o.is_cup || o.is_derby) && o.stats.red_cards > 0;
@@ -1195,6 +1211,9 @@ impl Player {
     }
 
     fn record_match_reputation(&mut self, o: &MatchOutcome<'_>) {
+        if !o.stats.is_rated() {
+            return;
+        }
         let rating_delta = (o.effective_rating - Self::ORDINARY_RATING) * 20.0;
         let goal_bonus = o.stats.goals.min(3) as f32 * 15.0;
         let assist_bonus = o.stats.assists.min(3) as f32 * 8.0;
@@ -1243,10 +1262,13 @@ impl Player {
         o: &MatchOutcome<'_>,
         home_slug: &str,
     ) -> &'a mut PlayerStatistics {
-        if o.is_cup {
-            self.cup_competition_statistics_mut(o.competition_slug)
-        } else if o.is_friendly {
+        if o.is_friendly {
             &mut self.friendly_statistics
+        } else if o.is_cup {
+            self.cup_statistics_for(
+                o.competition_slug,
+                o.appearance.as_ref().map(|a| a.context.as_ref()),
+            )
         } else if let Some(team) = o
             .played_for
             .as_ref()
@@ -1290,7 +1312,10 @@ impl SeniorDebut {
     fn observe(player: &mut Player, date: NaiveDate) {
         let official = player.statistics.total_games();
         let cup = player.cup_statistics.played + player.cup_statistics.played_subs;
-        if official + cup > 0 {
+        if player.made_senior_debut
+            || official + cup > 0
+            || player.career_appearance_evidence().next().is_some()
+        {
             return;
         }
         if player.age(date) > Self::MAX_DEBUT_AGE {

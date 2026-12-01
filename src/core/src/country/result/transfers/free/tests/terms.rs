@@ -120,6 +120,7 @@ impl TermsFixtures {
     /// pressure-widened band would have admitted him almost anywhere.
     fn candidate(player_id: u32, ability: u8, age: u8) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            experience: Default::default(),
             arrival: FreeArrivalFixture::observed(player_id, Self::GK, ability, age, 0),
             player_id,
             player_name: format!("Free{player_id}").into(),
@@ -179,6 +180,7 @@ impl TermsFixtures {
         let main = club.teams.main().unwrap();
         let ladder = main.squad_ladder();
         let ctx = RequestBuyerContext {
+            club_id: 0,
             club_score: main.reputation.overall_score(),
             league_reputation: 5000,
             negotiator_skill: 50,

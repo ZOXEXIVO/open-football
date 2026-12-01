@@ -422,6 +422,7 @@ impl HistoryView {
             PlayerStatCompetitionKind::League => "league",
             PlayerStatCompetitionKind::ContinentalCup => "continental_cup",
             PlayerStatCompetitionKind::DomesticCup => "domestic_cup",
+            PlayerStatCompetitionKind::UnspecifiedCup => "cup",
             PlayerStatCompetitionKind::Friendly => "friendly",
         };
         if !slug.is_empty() {

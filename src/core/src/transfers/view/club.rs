@@ -261,6 +261,15 @@ impl ArrivalRoom {
         }
     }
 
+    /// The current occupant is sold and re-registered on loan in the same transaction.
+    pub(crate) fn retains(&self, player: &Player, borrower_wage: u32) -> bool {
+        self.places >= 0
+            && (player.country_id == self.home || self.foreign_places.is_none_or(|left| left >= 0))
+            && self.wage.is_none_or(|room| {
+                room + f64::from(player.roster_wage()) >= f64::from(borrower_wage)
+            })
+    }
+
     fn unreserved_fee(talk: &TransferNegotiation) -> f64 {
         if talk.registration_fee.is_some() {
             return 0.0;
@@ -618,6 +627,7 @@ mod tests {
         future.contract = Some(PlayerClubContract::new(10_000, arrival));
         future.stage_pre_contract(
             PreContractAgreement {
+                request_id: None,
                 pitch: None,
                 pitch_eligible: None,
                 playing_time: None,

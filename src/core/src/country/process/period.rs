@@ -516,6 +516,7 @@ mod tests {
         for club in &mut country.clubs {
             let mut player = TestPlayer::new(club.id + 100).build();
             let pitch = RecruitmentPitch {
+                coaching: None,
                 manager_id: 19,
                 club_id: club.id,
                 team_id: club.teams.main().unwrap().id,

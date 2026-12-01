@@ -21,6 +21,7 @@ mod vacancy;
 
 use crate::club::board::mandate::MandateIncumbent;
 use crate::club::player::contract::PlayerSquadStatus;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::process::DepartedPlayer;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{
@@ -52,20 +53,24 @@ use chrono::Duration;
 use std::cmp::Ordering;
 
 pub(in crate::transfers) mod processor {
-    use crate::club::player::happiness::CompletedLoanSpell;
     use crate::PathwayStage;
     use crate::PlayerPreferredFoot;
+    use crate::club::board::mandate::ProspectDestination;
+    use crate::club::player::happiness::CompletedLoanSpell;
     use crate::club::player::language::LanguageProfile;
     use crate::club::player::mind::{AnchorView, CareerPlanView};
+    use crate::club::player::statistics::RecruitmentExperience;
     use crate::club::player::transfer::LevelFloor;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
     use crate::transfers::loan::guard::ParentLoanView;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::{
-        PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus, PositionCoverage, RoleLevels,
+        PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus, PositionCoverage,
+        RoleLevels,
     };
     use rustc_hash::FxHashMap;
+    use std::sync::Arc;
 
     /// Info about a player in the squad for formation-based analysis.
     /// `estimated_potential` is the **head coach's belief** about the
@@ -178,6 +183,10 @@ pub(in crate::transfers) mod processor {
     #[allow(dead_code)]
     #[derive(Clone)]
     pub struct PlayerSummary {
+        pub listed_loan_fee: Option<f64>,
+        pub placement_contacts: Option<Arc<[Option<ProspectDestination>; 3]>>,
+        pub loan_parent: Option<u32>,
+        pub experience: RecruitmentExperience,
         pub completed_loans: Vec<CompletedLoanSpell>,
         pub player_id: u32,
         pub club_id: u32,
@@ -725,14 +734,19 @@ pub enum RecruitmentHorizon {
 impl RecruitmentHorizon {
     pub fn for_reason(reason: &TransferNeedReason) -> Self {
         match reason {
-            TransferNeedReason::DevelopmentSigning | TransferNeedReason::SuccessionPlanning => Self::Development,
+            TransferNeedReason::DevelopmentSigning | TransferNeedReason::SuccessionPlanning => {
+                Self::Development
+            }
             _ => Self::Immediate,
         }
     }
 
     pub fn age_preference(self, age: u8, min: u8, max: u8) -> f32 {
         let distance = min.saturating_sub(age).max(age.saturating_sub(max));
-        let cost = match self { Self::Development => 0.07, Self::Immediate => 0.035 };
+        let cost = match self {
+            Self::Development => 0.07,
+            Self::Immediate => 0.035,
+        };
         1.0 / (1.0 + cost * f32::from(distance))
     }
 
@@ -740,7 +754,9 @@ impl RecruitmentHorizon {
     pub fn expected_level(self, ability: u8, ceiling: u8, confidence: f32) -> f32 {
         let growth = match self {
             Self::Immediate => 0.0,
-            Self::Development => 0.6 * confidence.clamp(0.0, 1.0) * f32::from(ceiling.saturating_sub(ability)),
+            Self::Development => {
+                0.6 * confidence.clamp(0.0, 1.0) * f32::from(ceiling.saturating_sub(ability))
+            }
         };
         f32::from(ability) + growth
     }
@@ -909,7 +925,8 @@ impl TransferRequest {
 
     /// Staff favour the brief's age range, with a stronger preference for a long-term project.
     pub fn age_preference(&self, age: u8) -> f32 {
-        self.horizon().age_preference(age, self.preferred_age_min, self.preferred_age_max)
+        self.horizon()
+            .age_preference(age, self.preferred_age_min, self.preferred_age_max)
     }
 
     pub fn horizon(&self) -> RecruitmentHorizon {
@@ -1074,7 +1091,8 @@ impl RoleProfile {
 
 impl ScoutingAssignment {
     pub fn age_preference(&self, age: u8) -> f32 {
-        self.horizon.age_preference(age, self.preferred_age_min, self.preferred_age_max)
+        self.horizon
+            .age_preference(age, self.preferred_age_min, self.preferred_age_max)
     }
 
     pub fn new(
@@ -1680,6 +1698,8 @@ pub struct ClubTransferPlan {
 
     /// Persistent knowledge gathered from scouting and match exposure.
     pub known_players: Vec<KnownPlayerMemory>,
+    /// Dated evidence survives closing a live scouting file when a player moves.
+    pub appearance_interest: FxHashMap<u32, Vec<AppearanceInterest>>,
 
     /// Persistent scout-by-player monitoring rows. Survives window
     /// resets when active — only signed/lost/rejected entries are
@@ -1836,6 +1856,74 @@ impl FileReading {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestStage {
+    Watch,
+    Enquiry,
+    Offer,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppearanceInterest {
+    pub stage: InterestStage,
+    pub decided_on: NaiveDate,
+    pub evidence: RecruitmentObservation,
+}
+
+impl ClubTransferPlan {
+    pub(crate) fn record_appearance_interest(
+        &mut self,
+        player: u32,
+        day: NaiveDate,
+        stage: InterestStage,
+        evidence: Option<&RecruitmentObservation>,
+    ) {
+        let Some(evidence) = evidence else { return };
+        let history = self.appearance_interest.entry(player).or_default();
+        if history
+            .iter()
+            .rev()
+            .take_while(|row| row.decided_on == day)
+            .any(|row| row.stage == stage)
+        {
+            return;
+        }
+        if stage == InterestStage::Watch
+            && history
+                .last()
+                .is_some_and(|r| r.stage == stage && r.evidence.same_reading(evidence))
+        {
+            return;
+        }
+        history.push(AppearanceInterest {
+            stage,
+            decided_on: day,
+            evidence: evidence.clone(),
+        });
+    }
+
+    pub(crate) fn file_observation(
+        &mut self,
+        reading: FileReading,
+        seen: FileObservation,
+        evidence: Option<RecruitmentObservation>,
+        date: NaiveDate,
+    ) -> bool {
+        let id = seen.player_id;
+        let scout = seen.scout_staff_id;
+        if !self.keep_file(reading, seen, date) {
+            return false;
+        }
+        self.record_appearance_interest(id, date, InterestStage::Watch, evidence.as_ref());
+        if let Some(row) = self.find_monitoring_mut(scout, id)
+            && row.appearance_at_discovery.is_none()
+        {
+            row.appearance_at_discovery = evidence.map(|e| (date, e));
+        }
+        true
+    }
+}
+
 /// One viewing, as a scout files it.
 #[derive(Debug, Clone)]
 pub struct FileObservation {
@@ -1896,12 +1984,22 @@ impl ClubTransferPlan {
         }
     }
 
+    pub(crate) fn cover_request_from_within(&mut self, id: u32) {
+        if let Some(r) = self.transfer_requests.iter_mut().find(|r| r.id == id) {
+            r.status = TransferRequestStatus::Fulfilled;
+        }
+        self.shortlists.retain(|s| s.transfer_request_id != id);
+        self.scouting_assignments
+            .retain(|s| s.transfer_request_id != id);
+    }
+
     /// Raise a vacancy's search, or re-shape the search already open for
     /// the same shirt to it: the vacancy's level, age band, money and
     /// urgency replace the smaller need's, and its shortlist starts again.
     pub fn open_replacement_search(&mut self, request: TransferRequest) {
         let open = self.transfer_requests.iter_mut().find(|existing| {
             existing.position == request.position
+                && existing.horizon() == request.horizon()
                 && existing.status != TransferRequestStatus::Fulfilled
                 && existing.status != TransferRequestStatus::Abandoned
         });
@@ -2094,13 +2192,22 @@ impl ClubTransferPlan {
 
     /// They have signed somewhere: every file the club kept on them closes.
     pub fn forget_players(&mut self, signed: &FxHashSet<u32>) {
+        self.close_player_files(signed, false);
+    }
+
+    /// The agreed buyer can still use its scout's report until the player registers.
+    fn close_player_files(&mut self, signed: &FxHashSet<u32>, awaiting_arrival: bool) {
         for assignment in &mut self.scouting_assignments {
             assignment
                 .observations
                 .retain(|o| !signed.contains(&o.player_id));
         }
-        self.scouting_reports
-            .retain(|r| !signed.contains(&r.player_id));
+        if !awaiting_arrival {
+            self.scouting_reports
+                .retain(|r| !signed.contains(&r.player_id));
+            self.scout_monitoring
+                .retain(|m| !signed.contains(&m.player_id));
+        }
         for shortlist in &mut self.shortlists {
             shortlist
                 .candidates
@@ -2108,8 +2215,6 @@ impl ClubTransferPlan {
         }
         self.staff_recommendations
             .retain(|r| !signed.contains(&r.player_id));
-        self.scout_monitoring
-            .retain(|m| !signed.contains(&m.player_id));
     }
 
     /// Scouts who have left the club: their open assignments are released
@@ -2300,6 +2405,7 @@ impl ClubTransferPlan {
             loan_placements: Vec::new(),
             shadow_reports: Vec::new(),
             known_players: Vec::new(),
+            appearance_interest: FxHashMap::default(),
             scout_monitoring: Vec::new(),
             recruitment_meetings: Vec::new(),
             next_monitoring_id: 1,
@@ -2885,7 +2991,9 @@ impl ClubTransferPlan {
             existing.last_known_country_id = memory.last_known_country_id;
             existing.position = memory.position;
             existing.position_group = memory.position_group;
-            if memory.last_seen >= existing.last_seen { existing.age = memory.age; }
+            if memory.last_seen >= existing.last_seen {
+                existing.age = memory.age;
+            }
             existing.last_seen = existing.last_seen.max(memory.last_seen);
             existing.official_appearances_seen = existing
                 .official_appearances_seen
@@ -3060,6 +3168,48 @@ mod known_player_memory_tests {
             official_appearances_seen: 1,
             friendly_appearances_seen: 0,
         }
+    }
+
+    #[test]
+    fn a_recent_scouted_target_keeps_his_assessment_when_a_new_watch_has_no_observations() {
+        use crate::transfers::scouting::judgement::ScoutView;
+        use crate::transfers::scouting::recruitment::{
+            ScoutMonitoringSource, ScoutPlayerMonitoring,
+        };
+        let now = d(2027, 7, 1);
+        let mut plan = ClubTransferPlan::new();
+        let seen = now - chrono::Duration::days(21);
+        plan.remember_known_player(memory(71, 105, 0.78, seen));
+        plan.scout_monitoring.push(ScoutPlayerMonitoring::new(
+            1,
+            21,
+            71,
+            ScoutMonitoringSource::TransferRequest,
+            now,
+        ));
+        let current = ScoutView::for_player(&plan, 71, now);
+        assert_eq!(current.assessed, Some((105, 115)));
+        assert_eq!(current.confidence, Some(0.78));
+        assert_eq!(current.estimated_value, 1_000_000.0);
+        let stale = ScoutView::for_player(&plan, 71, seen + chrono::Duration::days(181));
+        assert!(stale.assessed.is_none());
+        assert!(ScoutView::for_player(&plan, 72, now).assessed.is_none());
+
+        use crate::club::staff::coach::projection::ArrivalCandidate;
+        use crate::transfers::squad::arrival::ArrivalProjection;
+        use crate::transfers::tests::kit::{TestClub, TestPlayer};
+        let candidate = ArrivalCandidate::observed(&TestPlayer::new(71).build(), now);
+        let mut borrower = TestClub::new(3).build();
+        borrower.transfer_plan = plan;
+        assert_eq!(
+            ArrivalProjection::assessed_candidate(&borrower, candidate, now).level,
+            105
+        );
+        let expired = seen + chrono::Duration::days(181);
+        assert_eq!(
+            ArrivalProjection::assessed_candidate(&borrower, candidate, expired).level,
+            candidate.level
+        );
     }
 
     #[test]

@@ -12,6 +12,9 @@ use crate::club::player::events::discipline::{CompetitionFamily, YELLOW_CARD_BAN
 use crate::club::player::events::{MatchOutcome, MatchParticipation, MatchTeamRef};
 use crate::club::player::personality::adaptation::AdaptationSquadContext;
 use crate::club::player::player::Player;
+use crate::club::player::statistics::{
+    AppearanceCompetition, AppearanceContext, AppearanceEvidence,
+};
 use crate::club::staff::coach::standing::{EvidenceLens, LadderContext, StandingTuning};
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::reputation::{
@@ -43,6 +46,7 @@ use chrono::Datelike;
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use crate::Team;
 use crate::club::staff::{CoachMatchObservation, CoachProfile};
@@ -520,8 +524,15 @@ impl LeagueResult {
             return;
         }
 
-        let (is_continental_cup, is_cup, is_friendly) =
+        let (continental_id, cup_id, league_friendly) =
             Self::classify_competition(result.league_id, data);
+        use crate::r#match::CompetitionKind;
+        let fixture = result.details.as_ref().and_then(|d| d.fixture);
+        let kind = fixture.map(|f| f.competition);
+        let is_continental_cup = continental_id || kind == Some(CompetitionKind::Continental);
+        let is_cup = cup_id || is_continental_cup || kind == Some(CompetitionKind::DomesticCup);
+        let is_friendly =
+            result.friendly || league_friendly || kind == Some(CompetitionKind::Friendly);
 
         // Players inside their post-transfer settlement window play at a
         // reduced level. Compute the public/effective rating once, then
@@ -530,7 +541,7 @@ impl LeagueResult {
         // / season awards, cup showcase, league stat-rebuild) sees the
         // canonical adjusted value. The original engine verdict is
         // preserved on `raw_match_rating` for calibration / debug.
-        let now_date = data.date().date();
+        let now_date = fixture.map_or_else(|| data.date().date(), |f| f.date);
         let effective_ratings = Self::canonicalize_ratings(result, data, now_date);
         let details = match &result.details {
             Some(d) => d,
@@ -729,6 +740,7 @@ impl LeagueResult {
         facts: &MatchEventFacts,
     ) {
         let ctx = MatchDispatchContext {
+            fixture_id: &result.id,
             details,
             effective_ratings,
             best_player_id: facts.best_player_id,
@@ -2241,6 +2253,9 @@ impl EffectiveRatingCalculator {
         date_seed: f64,
         sides: &RatingSides<'_>,
     ) -> f32 {
+        if !stats.is_rated() {
+            return 0.0;
+        }
         let (side_ctx, opponent_rep, player_team_id) = sides.for_player(player_id, details);
         let location = data
             .indexes()
@@ -2685,6 +2700,7 @@ impl MatchReputation {
 /// Everything one side's match dispatch needs that is shared by both
 /// sides of the fixture.
 struct MatchDispatchContext<'a> {
+    fixture_id: &'a str,
     details: &'a MatchResultRaw,
     effective_ratings: &'a FxHashMap<u32, f32>,
     best_player_id: Option<u32>,
@@ -2705,7 +2721,7 @@ struct SideDispatchState {
     match_season_year: u16,
     coach_match_importance: f32,
     early_hooks: FxHashSet<u32>,
-    played_for_team: Option<(String, String, u16, String, String)>,
+    appearance: Option<Arc<AppearanceContext>>,
     opponent_club_id: Option<u32>,
     player_club_id: u32,
 }
@@ -2765,17 +2781,15 @@ impl MatchOutcomeDispatcher {
         state: &SideDispatchState,
         data: &mut D,
     ) -> Vec<crate::club::staff::CoachMatchObservation> {
-        let starter_ids: Vec<u32> = side.main.to_vec();
-        let sub_ids: Vec<u32> = side.substitutes_used.to_vec();
-        let all_ids: Vec<(u32, MatchParticipation)> = starter_ids
+        let all_ids = side
+            .main
             .iter()
             .map(|id| (*id, MatchParticipation::Starter))
             .chain(
-                sub_ids
+                side.substitutes_used
                     .iter()
                     .map(|id| (*id, MatchParticipation::Substitute)),
-            )
-            .collect();
+            );
 
         // Build coach observations alongside the per-player match dispatch.
         // The persistent staff lives on `team.staffs`, so we collect the
@@ -2783,17 +2797,39 @@ impl MatchOutcomeDispatcher {
         // a single team_mut borrow — keeping the player_mut borrows for
         // `on_match_played` from overlapping with the staff borrow.
         let mut coach_observations: Vec<crate::club::staff::CoachMatchObservation> = Vec::new();
+        let mut entered = FxHashSet::default();
         for (pid, participation) in all_ids {
-            let stats = match ctx.details.player_stats.get(&pid) {
-                Some(s) => s,
-                None => continue,
+            if !entered.insert(pid) {
+                continue;
+            }
+            let Some(player) = data.player_mut(pid) else {
+                continue;
+            };
+            let is_starter = matches!(participation, MatchParticipation::Starter);
+            let measured = ctx.details.player_stats.get(&pid);
+            let minutes = measured.map(|s| s.minutes_played).or_else(|| {
+                ctx.details
+                    .minutes_from_sheet(side.team_id, pid, is_starter)
+            });
+            let unrated;
+            let stats = if let Some(stats) = measured {
+                stats
+            } else {
+                if state.appearance.is_none() {
+                    continue;
+                }
+                unrated = PlayerMatchEndStats::neutral(
+                    player.position().position_group(),
+                    minutes.unwrap_or(0),
+                    0.0,
+                );
+                &unrated
             };
             let effective = *ctx
                 .effective_ratings
                 .get(&pid)
                 .unwrap_or(&stats.match_rating);
             let is_motm = ctx.best_player_id == Some(pid);
-            let is_starter = matches!(participation, MatchParticipation::Starter);
             // Slot the player started in, taken from the kickoff `FieldSquad`.
             // Drives the coach's `role_fit` reading so an emergency-slot
             // appearance (e.g. midfielder pressed into fullback) registers as
@@ -2803,22 +2839,30 @@ impl MatchOutcomeDispatcher {
             } else {
                 None
             };
-            if let Some(player) = data.player_mut(pid) {
-                player.on_match_played(&Self::match_outcome(
-                    side,
-                    pid,
-                    stats,
-                    participation,
-                    effective,
-                    is_motm,
-                    is_starter,
-                    team_scored,
-                    team_conceded,
-                    team_won,
-                    team_lost,
-                    ctx,
-                    state,
-                ));
+            let mut outcome = Self::match_outcome(
+                side,
+                pid,
+                stats,
+                participation,
+                effective,
+                is_motm,
+                is_starter,
+                team_scored,
+                team_conceded,
+                team_won,
+                team_lost,
+                ctx,
+                state,
+            );
+            outcome.appearance = state.appearance.as_ref().map(|context| AppearanceEvidence {
+                context: Arc::clone(context),
+                appearances: 1,
+                starts: Some(u16::from(is_starter)),
+                minutes: minutes.map(u32::from),
+                is_loan: player.is_on_loan(),
+            });
+            player.on_match_played(&outcome);
+            if measured.is_some() && stats.is_rated() {
                 coach_observations.push(CoachObservationBuilder::build(
                     player,
                     pid,
@@ -2864,6 +2908,7 @@ impl MatchOutcomeDispatcher {
             None
         };
         MatchOutcome {
+            appearance: None,
             stats,
             effective_rating: effective,
             participation,
@@ -2886,15 +2931,13 @@ impl MatchOutcomeDispatcher {
             is_continental: ctx.is_continental,
             opponent_team_id: ctx.opponent_team_id,
             opponent_club_id: state.opponent_club_id,
-            played_for: state.played_for_team.as_ref().map(
-                |(slug, name, reputation, league_slug, league_name)| MatchTeamRef {
-                    slug,
-                    name,
-                    reputation: *reputation,
-                    league_slug,
-                    league_name,
-                },
-            ),
+            played_for: state.appearance.as_ref().map(|a| MatchTeamRef {
+                slug: &a.side.slug,
+                name: &a.side.name,
+                reputation: a.side.reputation,
+                league_slug: &a.side.league_slug,
+                league_name: &a.side.league_name,
+            }),
             match_season_year: state.match_season_year,
             date: state.today_date,
             club_id: state.player_club_id,
@@ -3002,6 +3045,7 @@ impl MatchOutcomeDispatcher {
         state: &SideDispatchState,
     ) -> Option<crate::BigMatchKind> {
         MatchOutcome {
+            appearance: None,
             stats,
             effective_rating: 0.0,
             participation: MatchParticipation::Starter,
@@ -3138,7 +3182,10 @@ impl SideDispatchState {
         ctx: &MatchDispatchContext<'_>,
         data: &D,
     ) -> Self {
-        let today_date = data.date().date();
+        let today_date = ctx
+            .details
+            .fixture
+            .map_or_else(|| data.date().date(), |f| f.date);
         let coach_match_importance = CoachObservationBuilder::match_importance(
             ctx.is_friendly,
             ctx.is_cup,
@@ -3160,26 +3207,10 @@ impl SideDispatchState {
             .map(|s| s.player_out_id)
             .collect();
 
-        let played_for_team: Option<(String, String, u16, String, String)> =
-            if ctx.is_friendly || ctx.is_cup {
-                None
-            } else {
-                data.team(side.team_id).map(|t| {
-                    let (league_name, league_slug) = t
-                        .league_id
-                        .and_then(|lid| data.league(lid))
-                        .map(|l| (l.name.clone(), l.slug.clone()))
-                        .unwrap_or_default();
-                    (
-                        t.slug.clone(),
-                        t.name.clone(),
-                        t.reputation.world,
-                        league_slug,
-                        league_name,
-                    )
-                })
-            };
-        let match_season_year = Season::from_date(today_date).start_year;
+        let appearance = Self::appearance_context(side, ctx, data, today_date).map(Arc::new);
+        let match_season_year = appearance
+            .as_ref()
+            .map_or_else(|| Season::from_date(today_date).start_year, |a| a.season);
 
         // The opponent's CLUB — `sold_from` records the selling club, so the
         // scored-against-former-club beat can only match on it.
@@ -3197,10 +3228,74 @@ impl SideDispatchState {
             match_season_year,
             coach_match_importance,
             early_hooks,
-            played_for_team,
+            appearance,
             opponent_club_id,
             player_club_id,
         }
+    }
+
+    fn appearance_context<D: LeagueProcessAccess>(
+        side: &FieldSquad,
+        ctx: &MatchDispatchContext<'_>,
+        data: &D,
+        date: NaiveDate,
+    ) -> Option<AppearanceContext> {
+        use crate::r#match::CompetitionKind;
+        let team = data.team(side.team_id)?;
+        let fixture = ctx.details.fixture;
+        if ctx.is_friendly
+            || team.team_type.is_youth()
+            || fixture.is_some_and(|f| {
+                matches!(
+                    f.competition,
+                    CompetitionKind::Friendly | CompetitionKind::International
+                )
+            })
+        {
+            return None;
+        }
+        let league = team.league_id.and_then(|id| data.league(id));
+        let mut fielded = team.history_info();
+        if let Some(league) = league {
+            fielded.league_slug.clone_from(&league.slug);
+            fielded.league_name.clone_from(&league.name);
+        }
+        let competition = if ctx.is_continental {
+            AppearanceCompetition::ContinentalCup
+        } else if ctx.is_cup {
+            AppearanceCompetition::DomesticCup
+        } else {
+            AppearanceCompetition::League
+        };
+        Some(AppearanceContext {
+            fixture_id: Some(Arc::from(ctx.fixture_id)),
+            date: Some(date),
+            season: league
+                .and_then(|l| {
+                    l.settings
+                        .season_calendar()
+                        .season_of(date)
+                        .opening_year
+                        .try_into()
+                        .ok()
+                })
+                .unwrap_or_else(|| Season::from_date(date).start_year),
+            club_id: Some(team.club_id),
+            team_id: Some(team.id),
+            team_type: Some(team.team_type),
+            side: fielded,
+            competition: Some(competition),
+            competition_slug: ctx.competition_slug.to_owned(),
+            round: fixture.and_then(|f| f.continental_round),
+            opponent_team_id: ctx.opponent_team_id,
+            opponent_reputation: ctx
+                .opponent_team_id
+                .and_then(|id| data.team(id))
+                .map(|t| t.reputation.world),
+            league_reputation: league.map(|l| l.reputation),
+            standard: (ctx.details.standard_of_football > 0.0)
+                .then_some(ctx.details.standard_of_football),
+        })
     }
 }
 
@@ -3637,6 +3732,7 @@ mod canonical_rating_tests {
         /// minimal.
         fn match_with(stats: FxHashMap<u32, PlayerMatchEndStats>) -> MatchResultRaw {
             MatchResultRaw {
+                fixture: None,
                 score: None,
                 position_data: ResultMatchPositionData::empty(),
                 recording_artifacts: None,

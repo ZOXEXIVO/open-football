@@ -9,7 +9,8 @@ pub const EUROPA_LEAGUE_ID: u32 = 900_000_002;
 pub const CONFERENCE_LEAGUE_ID: u32 = 900_000_003;
 pub const COPA_LIBERTADORES_ID: u32 = 900_000_004;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CompetitionStage {
     NotStarted,
     Qualifying,

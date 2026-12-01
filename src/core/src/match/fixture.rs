@@ -4,6 +4,7 @@
 //! (`MatchEnvironment::for_fixture`, `RefereeProfile::draw`), seeded by
 //! the fixture so the same fixture always draws the same.
 
+use crate::continent::competitions::CompetitionStage;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,8 @@ pub struct FixtureContext {
     pub rivalry: f32,
     /// Seeds everything drawn from the fixture.
     pub seed: u64,
+    #[serde(default)]
+    pub continental_round: Option<CompetitionStage>,
 }
 
 impl FixtureContext {
@@ -67,6 +70,7 @@ impl FixtureContext {
             gate: Self::TYPICAL_GATE,
             rivalry: 0.0,
             seed: Self::seed_of(id, date),
+            continental_round: None,
         }
     }
 

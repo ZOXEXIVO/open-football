@@ -14,6 +14,7 @@ use super::substitution::SubstitutionInfo;
 use super::tally::MatchTally;
 use crate::club::team::talks::TeamTalkTone;
 use crate::league::LeagueMatch;
+use crate::r#match::FixtureContext;
 use crate::r#match::engine::environment::{Pitch, Weather};
 use crate::r#match::engine::teamplay::coach::CoachRecord;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
@@ -37,6 +38,9 @@ pub struct PenaltyShootoutKick {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MatchResultRaw {
     pub score: Option<Score>,
+    /// Fixture facts fixed before kickoff, including the round of a continental tie.
+    #[serde(default)]
+    pub fixture: Option<FixtureContext>,
 
     /// Position-replay payload. Never serialised *as part of a result* —
     /// `ResultMatchPositionData` is serialise-only (its `Serialize` writes the
@@ -149,6 +153,7 @@ impl Clone for MatchResultRaw {
     fn clone(&self) -> Self {
         MatchResultRaw {
             score: self.score.clone(),
+            fixture: self.fixture,
             position_data: self.position_data.clone(),
             recording_artifacts: self.recording_artifacts.clone(),
             left_team_players: self.left_team_players.clone(),
@@ -178,9 +183,39 @@ impl Clone for MatchResultRaw {
 }
 
 impl MatchResultRaw {
+    /// Recover a stint when the team sheet survived without an individual line.
+    pub(crate) fn minutes_from_sheet(&self, team: u32, player: u32, starter: bool) -> Option<u16> {
+        let changes = || self.substitutions.iter().filter(|s| s.team_id == team);
+        let entered = if starter {
+            0
+        } else {
+            changes().find(|s| s.player_in_id == player)?.match_time_ms
+        };
+        let dismissed =
+            self.score
+                .as_ref()
+                .and_then(|score| {
+                    score.details.iter().find(|e| {
+                        e.player_id == player && e.stat_type == MatchStatisticType::RedCard
+                    })
+                })
+                .map(|e| e.time);
+        let left = changes()
+            .find(|s| s.player_out_id == player)
+            .map(|s| s.match_time_ms)
+            .or(dismissed)
+            .or_else(|| {
+                (self.match_time_ms > 0
+                    && (!starter || self.physical_snapshots.contains_key(&player)))
+                .then_some(self.match_time_ms)
+            })?;
+        (left.checked_sub(entered)? / 60_000).try_into().ok()
+    }
+
     pub fn with_match_time(match_time_ms: u64) -> Self {
         MatchResultRaw {
             score: None,
+            fixture: None,
             position_data: ResultMatchPositionData::empty(),
             recording_artifacts: None,
             left_team_players: FieldSquad::new(),
@@ -211,6 +246,7 @@ impl MatchResultRaw {
     pub fn copy_without_data_positions(&self) -> Self {
         MatchResultRaw {
             score: self.score.clone(),
+            fixture: self.fixture,
             position_data: ResultMatchPositionData::empty(),
             recording_artifacts: None,
             left_team_players: self.left_team_players.clone(),

@@ -711,6 +711,12 @@ impl<'a> PlayerOverviewStatsBuilder<'a> {
                         stats: Self::to_dto(&row.statistics),
                     });
                 }
+                PlayerStatCompetitionKind::UnspecifiedCup => {
+                    cups.push(CompetitionStatisticsRow {
+                        competition_name: self.i18n.t("cup").to_string(),
+                        stats: Self::to_dto(&row.statistics),
+                    });
+                }
                 PlayerStatCompetitionKind::DomesticCup
                 | PlayerStatCompetitionKind::ContinentalCup => {
                     cups.push(CompetitionStatisticsRow {

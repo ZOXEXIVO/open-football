@@ -167,6 +167,7 @@ impl EmergencyFillFixtures {
     ) -> FreeAgentCandidate<'static> {
         let code = if same_country { "en" } else { "ar" };
         FreeAgentCandidate {
+            experience: Default::default(),
             arrival: FreeArrivalFixture::observed(player_id, position_group, ability, age, 0),
             player_id,
             player_name: format!("Cand{player_id}").into(),
@@ -614,6 +615,7 @@ fn emergency_pass_skips_player_already_signed_in_same_tick() {
             pitch_eligible: None,
         },
         fills_group: Some(PlayerFieldPositionGroup::Defender),
+        request_id: None,
     }];
 
     EmergencyFillFixtures::run_emergency(
@@ -1010,6 +1012,47 @@ fn rejected_emergency_offer_updates_offered_and_rejected_ids() {
 }
 
 #[test]
+fn free_signings_fill_their_own_brief_while_the_other_horizon_stays_open() {
+    let group = PlayerFieldPositionGroup::Defender;
+    for (opening, immediate, project) in [
+        (
+            None,
+            TransferRequestStatus::Fulfilled,
+            TransferRequestStatus::Pending,
+        ),
+        (
+            Some(12),
+            TransferRequestStatus::Pending,
+            TransferRequestStatus::Fulfilled,
+        ),
+    ] {
+        let main = EmergencyFillFixtures::team(10, "FC", "fc", Vec::new());
+        let mut club = EmergencyFillFixtures::club(100, "FC", main);
+        for (id, reason) in [
+            (11, TransferNeedReason::DepthCover),
+            (12, TransferNeedReason::DevelopmentSigning),
+        ] {
+            club.transfer_plan
+                .transfer_requests
+                .push(TransferRequest::new(
+                    id,
+                    PlayerPositionType::DefenderCenter,
+                    TransferNeedPriority::Important,
+                    reason,
+                    50,
+                    80,
+                    1_000_000.0,
+                ));
+        }
+        let mut country = EmergencyFillFixtures::country(vec![club]);
+        TransferPlanSync::mark_fulfilled(&mut country, 100, group, opening);
+        let requests = &country.clubs[0].transfer_plan.transfer_requests;
+        assert_eq!(requests[0].status, immediate);
+        assert_eq!(requests[1].status, project);
+    }
+}
+
+#[test]
 fn emergency_signing_marks_matching_transfer_request_fulfilled() {
     // Stage a transfer request for a defender on the club's
     // transfer plan; emergency signing should mark it fulfilled.
@@ -1060,7 +1103,12 @@ fn emergency_signing_marks_matching_transfer_request_fulfilled() {
     if let Some(signing) = signings.iter().find(|s| s.player_id == 5300)
         && let Some(group) = signing.fills_group
     {
-        TransferPlanSync::mark_group_fulfilled(&mut country, signing.to_club_id, group);
+        TransferPlanSync::mark_fulfilled(
+            &mut country,
+            signing.to_club_id,
+            group,
+            signing.request_id,
+        );
     }
     let club = &country.clubs[0];
     // Either: the request was marked fulfilled by the sync helper,
@@ -1207,6 +1255,7 @@ impl CrossRegionFixtures {
             )
         };
         EmergencyBuyerContext {
+            club_id: 0,
             country_reputation: rep,
             country_code: code,
             continent_id: continent,
@@ -1239,6 +1288,7 @@ impl CrossRegionFixtures {
         career_pressure: f32,
     ) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            experience: Default::default(),
             arrival: FreeArrivalFixture::observed(player_id, group, ability, age, 0),
             player_id,
             player_name: format!("Cand{player_id}").into(),
@@ -1414,6 +1464,7 @@ impl EmergencyMarketFixtures {
         import_capacity: f32,
     ) -> EmergencyBuyerContext {
         EmergencyBuyerContext {
+            club_id: 0,
             country_reputation: 6000,
             country_code: code.to_string(),
             continent_id,
@@ -1644,6 +1695,7 @@ fn realism_region_gate_blocks_russian_to_african_gk_at_routine_pressure() {
     // is allowed to cross continents into a markedly weaker region
     // even for a no-keeper slot.
     let cameroonian_buyer = EmergencyBuyerContext {
+        club_id: 0,
         country_reputation: 1100,
         country_code: "cm".to_string(),
         continent_id: 0,
@@ -1682,6 +1734,7 @@ fn realism_region_gate_passes_russian_to_african_gk_at_high_pressure() {
     // veteran landing a desperation no-keeper slot is the
     // realistic carve-out the dial is meant to allow.
     let cameroonian_buyer = EmergencyBuyerContext {
+        club_id: 0,
         country_reputation: 1100,
         country_code: "cm".to_string(),
         continent_id: 0,
@@ -2003,6 +2056,8 @@ impl DepthPipelineFixtures {
     ) -> GlobalFreeAgentSummary {
         let code = if same_country { "en" } else { "ar" };
         GlobalFreeAgentSummary {
+            live_offers: Vec::new(),
+            experience: Default::default(),
             arrival: FreeArrivalFixture::observed(
                 player_id,
                 group,
@@ -2414,6 +2469,7 @@ fn pool_depth_medical_completion_defers_global_signing_without_direct_history() 
             &mut country,
             date,
             &MarketMap::default(),
+            &[],
             &mut summary,
         );
 
@@ -2586,6 +2642,7 @@ fn pool_executor_writes_single_history_row_on_success() {
     data.free_agents.push(pool_player);
 
     let signing = GlobalFreeAgentSigning {
+        agreed_terms: None,
         negotiation_id: None,
         player_id: 9400,
         player_name: "Pool P9400".to_string(),
@@ -2656,6 +2713,7 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
     // Pool is empty — another country claimed the player earlier in
     // the same tick. The executor must fail silently.
     let signing = GlobalFreeAgentSigning {
+        agreed_terms: None,
         negotiation_id: Some(99),
         player_id: 9400,
         player_name: "Pool P9400".to_string(),

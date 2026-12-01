@@ -243,6 +243,7 @@ impl MarketDiscoveryDiagnosis {
             TransferPlausibilityReason::UnaffordableFee => {
                 AvailabilityBlockReason::AskingPriceTooHigh
             }
+            TransferPlausibilityReason::PlayingOnLoan => AvailabilityBlockReason::TooEarly,
             TransferPlausibilityReason::NoSportingUpside => {
                 AvailabilityBlockReason::NoAffordableSquadNeed
             }

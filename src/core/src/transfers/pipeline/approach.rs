@@ -1,5 +1,11 @@
+use crate::club::board::mandate::ProspectObjective;
+use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::transfers::PersonalTermsPackager;
 use crate::transfers::deal::reason::TransferReasonBuilder;
+use crate::transfers::deal::retention::LoanBack;
 use crate::transfers::market::window::MarketCadence;
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::transfers::scouting::recruitment::meeting::MeetingPass;
 use crate::transfers::value::asking::AskingPrice;
 use crate::transfers::view::player::PlayerView;
@@ -19,7 +25,7 @@ use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutMonitoringStatus;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::negotiation::NegotiationStatus;
-use crate::transfers::deal::offer::{TransferClause, TransferOffer};
+use crate::transfers::deal::offer::{PromisedSquadStatus, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::appraisal::PlayerStance;
 use crate::transfers::gate::build::Suitor;
@@ -29,9 +35,7 @@ use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility}
 use crate::transfers::view::player::PlayerSummaryBuilder;
 mod domestic;
 mod foreign;
-mod scouting;
-
-pub(super) use scouting::ScoutView;
+use crate::transfers::scouting::judgement::ScoutView;
 
 /// What the board decided one deal is, and what it is worth to it.
 ///
@@ -49,14 +53,13 @@ use crate::transfers::MarketMap;
 use crate::transfers::market::{
     TransferListing, TransferListingOrigin, TransferListingStatus, TransferListingType,
 };
+use crate::transfers::pipeline::ClubTransferPlan;
 use crate::transfers::pipeline::trace::TransferTrace;
-use crate::transfers::pipeline::{ClubTransferPlan, DetailedScoutingReport};
 use crate::transfers::pipeline::{
     ShortlistCandidateStatus, TransferApproach, TransferNeedPriority, TransferNeedReason,
     TransferRequest, TransferRequestStatus,
 };
 use crate::transfers::pool::FreeAgentBumpBatch;
-use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::squad::plan::{BriefTier, MoneySlack, PlanningCadence};
@@ -130,8 +133,7 @@ pub(in crate::transfers) struct ApproachTarget<'a> {
     pub selling_rep_score: f32,
     pub selling_league_reputation: u16,
     pub is_rival: bool,
-    pub monitoring: Option<&'a ScoutPlayerMonitoring>,
-    pub scouting_report: Option<&'a DetailedScoutingReport>,
+    pub scout: ScoutView,
 }
 
 /// What the buyer decided to do about this target.
@@ -342,29 +344,15 @@ impl ApproachBuilder {
         let plan = buyer.plan;
         let player = target.player;
         let player_id = player.id;
-        let monitoring = target.monitoring;
-        let scouting_report = target.scouting_report;
+        let scout = target.scout;
         let date = ctx.date;
 
         let strategy = Self::buying_strategy(buyer, target, drift);
 
-        // Dossier built from the scout context hoisted above
-        // — strategy uses assessed potential instead of
-        // hidden PA, and respects dossier risk flags. Both
-        // sources are optional — minimal context falls back
-        // to the previous behaviour.
-        let dossier = if monitoring.is_some() || scouting_report.is_some() {
-            Some(MeetingPass::build_board_dossier(
-                plan,
-                player_id,
-                ctx.shortlist_request_id,
-            ))
-        } else {
-            None
-        };
-        let scout_assessed_ability = monitoring
-            .map(|m| m.current_assessed_ability)
-            .or_else(|| scouting_report.map(|r| r.assessed_ability));
+        let dossier = scout
+            .assessed
+            .map(|_| MeetingPass::build_board_dossier(plan, player_id, ctx.shortlist_request_id));
+        let scout_assessed_ability = scout.assessed.map(|(level, _)| level);
         // Where the club believes he would stand the day he arrives: its
         // own reading of him, placed in its own depth chart. The promise
         // it makes cannot sit above it.
@@ -393,12 +381,8 @@ impl ApproachBuilder {
             shortlist_rank: drift.shortlist_rank,
             competition_count: drift.competition_count,
             scout_assessed_ability,
-            scout_assessed_potential: monitoring
-                .map(|m| m.current_assessed_potential)
-                .or_else(|| scouting_report.map(|r| r.assessed_potential)),
-            scout_confidence: monitoring
-                .map(|m| m.confidence)
-                .or_else(|| scouting_report.map(|r| r.confidence)),
+            scout_assessed_potential: scout.assessed.map(|(_, ceiling)| ceiling),
+            scout_confidence: scout.confidence,
             seller_is_rival: target.is_rival,
             arrival_status,
         };
@@ -441,7 +425,18 @@ impl ApproachBuilder {
             offered_annual_wage,
             tier,
         );
+        let previous_fee = offer.base_fee.amount;
         Self::apply_opening_ratio(ctx, drift, actual_asking, priced.as_ref(), tier, offer);
+        if offer.base_fee.amount != previous_fee
+            && !ctx.is_loan
+            && let Some(terms) = &mut offer.personal_terms
+        {
+            terms.agent_fee = PersonalTermsPackager::commission(
+                target.player,
+                offer.base_fee.amount,
+                buyer.club.board.vision.financial_stance,
+            );
+        }
         (offered_annual_wage, priced, tier)
     }
 
@@ -506,8 +501,11 @@ impl ApproachBuilder {
         let player = target.player;
         let date = ctx.date;
         let group = player.position().position_group();
-        let (believed_level, believed_ceiling) =
-            Self::believed_levels(target.monitoring, target.scouting_report, player);
+        let (level, ceiling) = target.scout.assessed.unwrap_or_else(|| {
+            let level = PlayerView::position_evaluation_ability(player);
+            (level, level)
+        });
+        let (believed_level, believed_ceiling) = (f32::from(level), f32::from(ceiling));
 
         // The man he would REPLACE, not the best man in the
         // group. The brief knows which shirt this search is
@@ -535,11 +533,7 @@ impl ApproachBuilder {
         let league_gap =
             ((buyer.league_reputation as f32 - target.selling_league_reputation as f32) / 10_000.0)
                 .clamp(0.0, 1.0);
-        let confidence = target
-            .monitoring
-            .map(|m| m.confidence)
-            .or_else(|| target.scouting_report.map(|r| r.confidence))
-            .unwrap_or(0.0);
+        let confidence = target.scout.confidence.unwrap_or(0.0);
         let purpose = match request {
             Some(request) => MandatePurpose::from_request(request, slot, date),
             // Nobody raised a request for him — an unsolicited look, a
@@ -597,25 +591,6 @@ impl ApproachBuilder {
         })
     }
 
-    /// The scout's believed current level and ceiling, falling back to the
-    /// club's own positional read when nobody has watched him.
-    fn believed_levels(
-        monitoring: Option<&ScoutPlayerMonitoring>,
-        scouting_report: Option<&DetailedScoutingReport>,
-        player: &Player,
-    ) -> (f32, f32) {
-        let level = monitoring
-            .map(|m| m.current_assessed_ability)
-            .or_else(|| scouting_report.map(|r| r.assessed_ability))
-            .unwrap_or_else(|| PlayerView::position_evaluation_ability(player))
-            as f32;
-        let ceiling = monitoring
-            .map(|m| m.current_assessed_potential)
-            .or_else(|| scouting_report.map(|r| r.assessed_potential))
-            .unwrap_or(level as u8) as f32;
-        (level, ceiling)
-    }
-
     /// Open where the tier and the calendar say, not where the budget alone
     /// does — and never above what the deal is worth or what the club can
     /// fund. A club that opens at 60 % of the ask for the signing meant to
@@ -642,6 +617,37 @@ impl ApproachBuilder {
                 offer.base_fee.amount = FormattingUtils::round_fee(capped);
             }
         }
+    }
+
+    fn loan_back(
+        buyer: &ApproachBuyer<'_>,
+        target: &ApproachTarget<'_>,
+        ctx: &ApproachContext<'_>,
+        priced: Option<MandatedPrice>,
+        annual_wage: u32,
+    ) -> Option<LoanBack> {
+        let deferred_shirt = priced.is_some_and(|p| match p.mandate.purpose {
+            MandatePurpose::Heir { handover, .. } => (handover - ctx.date).num_days() >= 180,
+            _ => false,
+        });
+        if ctx.is_loan || (!ctx.is_prospect_purchase && !deferred_shirt) {
+            return None;
+        }
+        let back = LoanBack::propose(
+            ctx.sell_country,
+            target.selling_club,
+            target.player,
+            annual_wage,
+            ctx.date,
+        )?;
+        (back.role.share
+            > ArrivalProjection::home_share(
+                ctx.buy_country,
+                buyer.club.id,
+                target.player,
+                ctx.date,
+            ))
+        .then_some(back)
     }
 
     /// The clauses, the negotiator, the reason, and the last plausibility
@@ -676,6 +682,12 @@ impl ApproachBuilder {
         let has_option_to_buy = ctx.has_option_to_buy;
 
         Self::attach_clauses(&mut offer, buyer, target, ctx, drift, asking_price);
+        if let Some(back) = Self::loan_back(buyer, target, ctx, priced, offered_annual_wage) {
+            offer
+                .personal_terms
+                .get_or_insert_with(Default::default)
+                .loan_back = Some(back);
+        }
 
         // Resolve negotiator staff and build reason
         let negotiator_staff_id = team.staffs.find_negotiator().map(|s| s.id);
@@ -696,7 +708,16 @@ impl ApproachBuilder {
             return ApproachOutcome::Refused;
         }
 
+        let experience = RecruitmentExperience::read(player, ctx.date);
+        let evidence = buyer
+            .suitor
+            .tournaments
+            .observed(&experience)
+            .or_else(|| experience.sample())
+            .cloned();
+        let offer_fee = offer.base_fee.amount;
         ApproachOutcome::Approach(Box::new(NegotiationAction {
+            evidence,
             arrival: ArrivalCandidate::observed(player, ctx.date),
             club_id: club.id,
             player_id,
@@ -733,7 +754,25 @@ impl ApproachBuilder {
                 ),
             buyer_ceiling_fee: priced.as_ref().map(|p| p.envelope.ceiling(p.stretch)),
             approved_fee: priced.as_ref().map(|p| p.envelope.walk_away),
-            mandate: priced.as_ref().map(|p| p.mandate),
+            mandate: priced.as_ref().map(|p| p.mandate).or_else(|| {
+                let request =
+                    request.filter(|r| !is_loan && r.horizon() != RecruitmentHorizon::Immediate)?;
+                let slot = plan
+                    .brief
+                    .as_ref()
+                    .and_then(|b| b.slot_for(request.position));
+                let purpose = MandatePurpose::from_request(request, slot, ctx.date);
+                Some(
+                    SigningMandate::new(
+                        purpose,
+                        request.position.position_group(),
+                        player.age(ctx.date),
+                        ctx.date,
+                        club.board.mandate_author(),
+                    )
+                    .with_money(offer_fee, f64::from(offered_annual_wage)),
+                )
+            }),
             brief_tier: Some(tier),
             is_rival,
             seller_asking: actual_asking.clone(),
@@ -968,6 +1007,7 @@ pub(in crate::transfers) struct ProspectSigningContext {
 }
 
 pub(in crate::transfers) struct NegotiationAction {
+    evidence: Option<RecruitmentObservation>,
     arrival: ArrivalCandidate,
     club_id: u32,
     player_id: u32,
@@ -1131,17 +1171,45 @@ impl ApproachPass {
         country: &mut Country,
         candidate: ArrivalCandidate,
         offer: &mut TransferOffer,
-        mandate: Option<SigningMandate>,
+        mandate: &mut Option<SigningMandate>,
         request: u32,
         loan: bool,
         foreign: bool,
         date: NaiveDate,
     ) -> bool {
-        let supported = mandate
-            .filter(|m| m.prospect_objective.is_some())
-            .is_none_or(|m| {
-                ArrivalProjection::supports_prospect(country, candidate, offer, &m, date)
-            });
+        if let Some(current) = *mandate
+            && let MandatePurpose::Heir {
+                incumbent_id,
+                handover,
+            } = current.purpose
+            && (handover - date).num_days() >= 180
+            && !loan
+            && let Some(mut reviewed) =
+                ArrivalProjection::project_prospect(country, candidate, offer, current, date)
+            && let Some(appraisal) = &mut reviewed.prospect_appraisal
+            && appraisal.placement_improves(appraisal.home_share)
+        {
+            appraisal.incumbent = Some(incumbent_id);
+            reviewed.prospect_objective = Some(ProspectObjective::FirstTeam);
+            *mandate = Some(reviewed);
+        }
+        let supported = if let Some(current) = mandate.filter(|m| m.prospect_objective.is_some()) {
+            let assessed =
+                ArrivalProjection::project_prospect(country, candidate, offer, current, date);
+            *mandate = assessed;
+            if let Some(reading) = assessed.and_then(|m| m.prospect_appraisal) {
+                let terms = offer.personal_terms.get_or_insert_with(Default::default);
+                terms.home_share = Some(reading.home_share);
+                terms.possible_placement = reading.destinations[0];
+                terms.placement_review_on = Some(reading.review_on);
+                if reading.placement_improves(reading.home_share) || terms.loan_back.is_some() {
+                    terms.squad_status_promise = Some(PromisedSquadStatus::HotProspectForTheFuture);
+                }
+            }
+            assessed.is_some()
+        } else {
+            true
+        };
         if supported && ArrivalProjection::prepare(country, candidate, offer, loan, foreign, date) {
             return true;
         }
@@ -1161,11 +1229,14 @@ impl ApproachPass {
         request: u32,
         player: u32,
         prospect: bool,
+        evidence: Option<&RecruitmentObservation>,
+        date: NaiveDate,
     ) {
         let Some(club) = country.clubs.iter_mut().find(|club| club.id == buyer) else {
             return;
         };
         let plan = &mut club.transfer_plan;
+        plan.record_appearance_interest(player, date, super::InterestStage::Enquiry, evidence);
         if let Some(candidate) = plan
             .shortlists
             .iter_mut()
@@ -1576,13 +1647,23 @@ impl ApproachPass {
         // loan flag off the (still stored) negotiation before the club
         // borrow; the newest entry for the pair is the one resolving.
         // None when no negotiation ever existed (plausibility rejects).
-        let resolved_was_loan = country
+        let resolved = country
             .transfer_market
             .negotiations
             .values()
             .filter(|n| n.player_id == player_id && n.buying_club_id == buying_club_id)
-            .max_by_key(|n| n.id)
-            .map(|n| n.is_loan);
+            .max_by_key(|n| n.id);
+        let resolved_was_loan = resolved.map(|n| n.is_loan);
+        let origin = resolved.and_then(|n| n.shortlist_request_id);
+        let fallback_horizon = resolved.and_then(|n| {
+            if n.reason.key == TransferNeedReason::DevelopmentSigning.as_signing_reason_key()
+                || n.reason.key == TransferNeedReason::SuccessionPlanning.as_signing_reason_key()
+            {
+                Some(RecruitmentHorizon::Development)
+            } else {
+                n.is_loan.then_some(RecruitmentHorizon::Immediate)
+            }
+        });
 
         // Loan-scan deals carry no shortlist, so the shortlist loop below
         // never marks their triggering request fulfilled — a daily-scanning
@@ -1614,13 +1695,11 @@ impl ApproachPass {
             // DevelopmentSigning pursuit releases its in-flight slot;
             // only completed buys keep consuming the window cap, so a
             // failed bid doesn't block later prospect buying.
+            let request_id =
+                origin.or_else(|| Self::pursued_request(plan, player_id, fallback_horizon));
             let prospect_purchase_resolved = resolved_was_loan == Some(false)
-                && plan.shortlists.iter().any(|s| {
-                    s.candidates.iter().any(|c| c.player_id == player_id)
-                        && plan.transfer_requests.iter().any(|r| {
-                            r.id == s.transfer_request_id
-                                && r.reason == TransferNeedReason::DevelopmentSigning
-                        })
+                && plan.transfer_requests.iter().any(|r| {
+                    Some(r.id) == request_id && r.reason == TransferNeedReason::DevelopmentSigning
                 });
             if prospect_purchase_resolved {
                 plan.prospect_pursuits_active = plan.prospect_pursuits_active.saturating_sub(1);
@@ -1631,7 +1710,7 @@ impl ApproachPass {
             }
 
             let (shortlist_matched, filled_group, manager_satisfaction_hit) =
-                Self::resolve_shortlist_entry(plan, player_id, accepted);
+                Self::resolve_shortlist_entry(plan, request_id, player_id, accepted);
 
             // The search is over: whatever the club had learned about failing
             // to fill this position stops applying the moment somebody signs
@@ -1640,14 +1719,14 @@ impl ApproachPass {
                 plan.clear_unmet_need(group);
             }
 
-            // No shortlist candidate matched and the resolved deal was a
-            // completed loan — i.e. a loan-scan signing. Mark the open
-            // request in that position group fulfilled so it stops re-firing
-            // and stacking further loans on an already-covered position.
+            // A loan found by the borrower scan covers its immediate vacancy.
+            // A separately funded acquisition still needs a player the club can own.
             if !shortlist_matched && let Some(group) = loan_filled_group {
                 plan.clear_unmet_need(group);
                 for request in plan.transfer_requests.iter_mut() {
-                    if request.position.position_group() != group {
+                    if request.position.position_group() != group
+                        || request.horizon() != RecruitmentHorizon::Immediate
+                    {
                         continue;
                     }
                     if matches!(
@@ -1681,9 +1760,20 @@ impl ApproachPass {
     /// interest data for that player from every club in the country so that
     /// stale scouting/shortlist entries don't linger.
     pub fn clear_player_interest(country: &mut Country, player_id: u32) {
+        Self::close_player_interest(country, player_id, None);
+    }
+
+    /// Resolve active pursuits at agreement. Only the incoming owner still needs its
+    /// observations for the placement decision before registration closes those files.
+    pub(crate) fn close_player_interest(
+        country: &mut Country,
+        player_id: u32,
+        pending_owner: Option<u32>,
+    ) {
+        let signed = FxHashSet::from_iter([player_id]);
         for club in &mut country.clubs {
             let plan = &mut club.transfer_plan;
-            plan.forget_player(player_id);
+            plan.close_player_files(&signed, Some(club.id) == pending_owner);
 
             // Loan-out candidates: a moved player is no longer at this
             // club's disposal to be loaned out — unless this IS the club
@@ -2115,12 +2205,42 @@ impl ApproachPass {
         ForeignApproachPass::run(data, country_id, date);
     }
 
+    /// Reconcile an older negotiation or a free-agent pursuit with its live shortlist.
+    fn pursued_request(
+        plan: &ClubTransferPlan,
+        player: u32,
+        horizon: Option<RecruitmentHorizon>,
+    ) -> Option<u32> {
+        let mut available = None;
+        for shortlist in &plan.shortlists {
+            let id = shortlist.transfer_request_id;
+            if let Some(expected) = horizon
+                && !plan
+                    .transfer_requests
+                    .iter()
+                    .any(|r| r.id == id && r.horizon() == expected)
+            {
+                continue;
+            }
+            if let Some(man) = shortlist.candidates.iter().find(|c| c.player_id == player) {
+                if man.status == ShortlistCandidateStatus::CurrentlyPursuing {
+                    return Some(id);
+                }
+                if man.status == ShortlistCandidateStatus::Available {
+                    available.get_or_insert(id);
+                }
+            }
+        }
+        available
+    }
+
     /// Mirror one resolved negotiation onto the shortlist that produced it:
     /// the candidate's own status, the request behind him, and what the
     /// outcome does to the manager's standing. Reports whether any shortlist
     /// claimed the player at all, and which position the club just filled.
     fn resolve_shortlist_entry(
         plan: &mut ClubTransferPlan,
+        request_id: Option<u32>,
         player_id: u32,
         accepted: bool,
     ) -> (bool, Option<PlayerFieldPositionGroup>, f32) {
@@ -2132,95 +2252,96 @@ impl ApproachPass {
         // shortlists mutably for its whole body.
         let mut filled_group: Option<PlayerFieldPositionGroup> = None;
 
-        for shortlist in &mut plan.shortlists {
-            if let Some(candidate) = shortlist
+        if let Some(shortlist) = plan
+            .shortlists
+            .iter_mut()
+            .find(|s| Some(s.transfer_request_id) == request_id)
+            && let Some(candidate) = shortlist
                 .candidates
                 .iter_mut()
                 .find(|c| c.player_id == player_id)
-            {
-                if accepted {
-                    candidate.status = ShortlistCandidateStatus::Signed;
+        {
+            if accepted {
+                candidate.status = ShortlistCandidateStatus::Signed;
 
+                if let Some(req) = plan
+                    .transfer_requests
+                    .iter_mut()
+                    .find(|r| r.id == shortlist.transfer_request_id)
+                {
+                    req.status = TransferRequestStatus::Fulfilled;
+                    filled_group = Some(req.position.position_group());
+                    // Signing a Critical target is a real morale lift.
+                    manager_satisfaction_hit += match req.priority {
+                        TransferNeedPriority::Critical => 3.0,
+                        TransferNeedPriority::Important => 1.5,
+                        TransferNeedPriority::Optional => 0.5,
+                    };
+                }
+            } else {
+                candidate.status = ShortlistCandidateStatus::NegotiationFailed;
+                shortlist.advance_to_next();
+
+                // A need that was already Fulfilled (an FA instant
+                // signing or a parallel deal landed while this
+                // negotiation ran) or Abandoned (board veto) must
+                // not be resurrected by an unrelated failed bid —
+                // that re-opened filled needs and double-signed
+                // the position.
+                let request_live = plan
+                    .transfer_requests
+                    .iter()
+                    .find(|r| r.id == shortlist.transfer_request_id)
+                    .map(|r| {
+                        r.status != TransferRequestStatus::Fulfilled
+                            && r.status != TransferRequestStatus::Abandoned
+                    })
+                    .unwrap_or(false);
+
+                if request_live && shortlist.all_exhausted() {
                     if let Some(req) = plan
                         .transfer_requests
                         .iter_mut()
                         .find(|r| r.id == shortlist.transfer_request_id)
                     {
-                        req.status = TransferRequestStatus::Fulfilled;
-                        filled_group = Some(req.position.position_group());
-                        // Signing a Critical target is a real morale lift.
-                        manager_satisfaction_hit += match req.priority {
-                            TransferNeedPriority::Critical => 3.0,
-                            TransferNeedPriority::Important => 1.5,
-                            TransferNeedPriority::Optional => 0.5,
-                        };
-                    }
-                } else {
-                    candidate.status = ShortlistCandidateStatus::NegotiationFailed;
-                    shortlist.advance_to_next();
-
-                    // A need that was already Fulfilled (an FA instant
-                    // signing or a parallel deal landed while this
-                    // negotiation ran) or Abandoned (board veto) must
-                    // not be resurrected by an unrelated failed bid —
-                    // that re-opened filled needs and double-signed
-                    // the position.
-                    let request_live = plan
-                        .transfer_requests
-                        .iter()
-                        .find(|r| r.id == shortlist.transfer_request_id)
-                        .map(|r| {
-                            r.status != TransferRequestStatus::Fulfilled
-                                && r.status != TransferRequestStatus::Abandoned
-                        })
-                        .unwrap_or(false);
-
-                    if request_live && shortlist.all_exhausted() {
-                        if let Some(req) = plan
-                            .transfer_requests
-                            .iter_mut()
-                            .find(|r| r.id == shortlist.transfer_request_id)
-                        {
-                            // A Critical need re-opens, and so now does one
-                            // the club has failed at before: walking away
-                            // from the weakest position in the side after a
-                            // single unlucky shortlist is how a squad ends
-                            // up carrying the same hole for years. The
-                            // escalation count is capped, so this loop
-                            // always terminates — once it tops out the
-                            // request closes and the next squad evaluation
-                            // picks the search back up, louder.
-                            let reopens = req.priority == TransferNeedPriority::Critical
-                                || req.escalation.reopens_on_exhaustion();
-                            if reopens {
-                                // Re-opened — but the repeated failure
-                                // still stings.
-                                req.status = TransferRequestStatus::Pending;
-                                manager_satisfaction_hit -= 2.0;
-                            } else {
-                                req.status = TransferRequestStatus::Abandoned;
-                                // Abandoned target = identified need we
-                                // couldn't address. Hits manager morale.
-                                manager_satisfaction_hit -= match req.priority {
-                                    TransferNeedPriority::Critical => 4.0,
-                                    TransferNeedPriority::Important => 2.5,
-                                    TransferNeedPriority::Optional => 0.75,
-                                };
-                            }
+                        // A Critical need re-opens, and so now does one
+                        // the club has failed at before: walking away
+                        // from the weakest position in the side after a
+                        // single unlucky shortlist is how a squad ends
+                        // up carrying the same hole for years. The
+                        // escalation count is capped, so this loop
+                        // always terminates — once it tops out the
+                        // request closes and the next squad evaluation
+                        // picks the search back up, louder.
+                        let reopens = req.priority == TransferNeedPriority::Critical
+                            || req.escalation.reopens_on_exhaustion();
+                        if reopens {
+                            // Re-opened — but the repeated failure
+                            // still stings.
+                            req.status = TransferRequestStatus::Pending;
+                            manager_satisfaction_hit -= 2.0;
+                        } else {
+                            req.status = TransferRequestStatus::Abandoned;
+                            // Abandoned target = identified need we
+                            // couldn't address. Hits manager morale.
+                            manager_satisfaction_hit -= match req.priority {
+                                TransferNeedPriority::Critical => 4.0,
+                                TransferNeedPriority::Important => 2.5,
+                                TransferNeedPriority::Optional => 0.75,
+                            };
                         }
-                    } else if request_live
-                        && let Some(req) = plan
-                            .transfer_requests
-                            .iter_mut()
-                            .find(|r| r.id == shortlist.transfer_request_id)
-                    {
-                        req.status = TransferRequestStatus::Shortlisted;
                     }
+                } else if request_live
+                    && let Some(req) = plan
+                        .transfer_requests
+                        .iter_mut()
+                        .find(|r| r.id == shortlist.transfer_request_id)
+                {
+                    req.status = TransferRequestStatus::Shortlisted;
                 }
-
-                shortlist_matched = true;
-                break;
             }
+
+            shortlist_matched = true;
         }
 
         (shortlist_matched, filled_group, manager_satisfaction_hit)
@@ -2427,7 +2548,7 @@ mod cleanup_tests {
                     &mut country,
                     candidate(11),
                     &mut costly,
-                    None,
+                    &mut None,
                     3,
                     false,
                     foreign,
@@ -2446,7 +2567,7 @@ mod cleanup_tests {
                 &mut country,
                 candidate(12),
                 &mut affordable,
-                None,
+                &mut None,
                 3,
                 false,
                 foreign,
@@ -2579,6 +2700,44 @@ mod cleanup_tests {
     }
 
     #[test]
+    fn filling_a_senior_shirt_with_a_scanned_loan_keeps_the_funded_purchase_open() {
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+        let day = d(2027, 7, 1);
+        let player = TestPlayer::new(73)
+            .position(PlayerPositionType::Striker)
+            .build();
+        let seller = TestClub::new(200).players(vec![player]).build();
+        let mut buyer = TestClub::new(100).build();
+        for (id, need) in [
+            (12, TransferNeedReason::QualityUpgrade),
+            (13, TransferNeedReason::DevelopmentSigning),
+        ] {
+            buyer
+                .transfer_plan
+                .transfer_requests
+                .push(TransferRequest::new(
+                    id,
+                    PlayerPositionType::Striker,
+                    TransferNeedPriority::Important,
+                    need,
+                    50,
+                    100,
+                    1_000_000.0,
+                ));
+        }
+        put_shortlist_candidate(&mut buyer, 13, 73);
+        let mut country = TestCountry::new(1).clubs(vec![buyer, seller]).build();
+        let offer = TransferOffer::new(CurrencyValue::new(20_000.0, Currency::Usd), 100, day);
+        let mut loan = TransferNegotiation::new(1, 73, 0, 200, 100, offer, day, 0.6, 0.6, 22, 10.0);
+        loan.is_loan = true;
+        country.transfer_market.negotiations.insert(1, loan);
+        ApproachPass::on_negotiation_resolved(&mut country, 100, 73, true);
+        let requests = &country.clubs[0].transfer_plan.transfer_requests;
+        assert_eq!(requests[0].status, TransferRequestStatus::Fulfilled);
+        assert_eq!(requests[1].status, TransferRequestStatus::Pending);
+    }
+
+    #[test]
     fn cross_country_cleanup_clears_both_sides() {
         let player_id: u32 = 300;
         let selling_club_id: u32 = 6;
@@ -2699,6 +2858,60 @@ mod cleanup_tests {
             99, // arbitrary selling club id
             NegotiationStatus::Rejected,
         );
+    }
+
+    #[test]
+    fn a_player_on_two_shortlists_only_fills_the_request_that_negotiated_his_purchase() {
+        let player = 600;
+        for (purchased_as_project, linked_offer) in
+            [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let mut buyer = make_club(1, "Buyer");
+            put_shortlist_candidate(&mut buyer, 11, player);
+            buyer
+                .transfer_plan
+                .transfer_requests
+                .push(TransferRequest::new(
+                    11,
+                    PlayerPositionType::Striker,
+                    TransferNeedPriority::Important,
+                    TransferNeedReason::QualityUpgrade,
+                    70,
+                    100,
+                    2_000_000.0,
+                ));
+            let mut country = make_country(1, "EN", "england", vec![buyer]);
+            put_prospect_pursuit(&mut country, 0, 12, player, 7);
+            let origin = if purchased_as_project { 1 } else { 0 };
+            if linked_offer {
+                country
+                    .transfer_market
+                    .negotiations
+                    .get_mut(&7)
+                    .unwrap()
+                    .shortlist_request_id = Some(if purchased_as_project { 12 } else { 11 });
+            }
+            let plan = &mut country.clubs[0].transfer_plan;
+            let active = if linked_offer { 1 - origin } else { origin };
+            plan.shortlists[active].candidates[0].status =
+                ShortlistCandidateStatus::CurrentlyPursuing;
+            plan.transfer_requests[origin].status = TransferRequestStatus::Negotiating;
+            plan.prospect_pursuits_active = u8::from(purchased_as_project);
+            ApproachPass::on_negotiation_resolved(&mut country, 1, player, true);
+            let plan = &country.clubs[0].transfer_plan;
+            assert_eq!(
+                plan.transfer_requests[origin].status,
+                TransferRequestStatus::Fulfilled
+            );
+            assert_eq!(
+                plan.transfer_requests[1 - origin].status,
+                TransferRequestStatus::Pending
+            );
+            assert_eq!(
+                plan.prospect_buys_this_window,
+                u8::from(purchased_as_project)
+            );
+        }
     }
 
     /// A failed prospect-purchase bid must release the in-flight slot

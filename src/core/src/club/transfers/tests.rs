@@ -111,6 +111,50 @@ impl Fx {
 // ============================================================
 
 #[test]
+fn every_permanent_offer_prices_the_agent_on_the_fee_offered_for_that_player() {
+    let date = Fx::d(2026, 8, 1);
+    let mut player = Fx::make_player(
+        71,
+        Fx::d(2005, 6, 15),
+        PlayerPositionType::Goalkeeper,
+        110,
+        125,
+        Some(Fx::d(2029, 6, 30)),
+    );
+    let request = |reason| {
+        TransferRequest::new(
+            1,
+            PlayerPositionType::Goalkeeper,
+            TransferNeedPriority::Optional,
+            reason,
+            90,
+            130,
+            105_800_000.0,
+        )
+    };
+    let mut ctx = Fx::ctx_for(date, 105_800_000.0);
+    let senior = request(TransferNeedReason::QualityUpgrade);
+    let development = request(TransferNeedReason::DevelopmentSigning);
+    let asking = CurrencyValue::new(2_900_000.0, Currency::Usd);
+    let mut strategy = Fx::keeper_strategy();
+    for brief in [Some(&senior), Some(&development), None] {
+        ctx.request = brief;
+        for (standing, rate) in [(0, 0.04), (6500, 0.08)] {
+            player.player_attributes.world_reputation = standing;
+            let bid = strategy.calculate_initial_offer_with_context(&player, &asking, &ctx);
+            assert!(bid.base_fee.amount > 0.0 && bid.base_fee.amount < 5_000_000.0);
+            assert_eq!(
+                bid.personal_terms.as_ref().unwrap().agent_fee,
+                Some((bid.base_fee.amount * rate).round() as u32)
+            );
+        }
+    }
+    strategy.recruitment.financial_stance = FinancialStance::Austerity;
+    let bid = strategy.calculate_initial_offer_with_context(&player, &asking, &ctx);
+    assert_eq!(bid.personal_terms.as_ref().unwrap().agent_fee, None);
+}
+
+#[test]
 fn cash_rich_elite_club_offers_more_upfront_with_fewer_clauses() {
     // Same player, same asking price; an ambitious elite buyer
     // should put more cash on the table and attach fewer
@@ -575,7 +619,7 @@ impl Fx {
         let mut ctx = Fx::ctx_for(Fx::d(2026, 7, 1), 2_000_000.0);
         ctx.request = Some(request);
         ctx.arrival_status = arrival;
-        PersonalTermsPackager::build(&Fx::keeper_strategy(), &player, &ctx, 3, 22)
+        PersonalTermsPackager::build(&Fx::keeper_strategy(), &player, &ctx, 3, 22, 400_000.0)
             .squad_status_promise
     }
 }

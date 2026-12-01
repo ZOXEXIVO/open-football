@@ -5,10 +5,75 @@
 //! department makes of his output, and what the report has to flag as a
 //! risk. They decide nothing on their own — the gates read them.
 
-use crate::transfers::pipeline::ReportRiskFlag;
 use crate::transfers::pipeline::processor::PlayerSummary;
+use crate::transfers::pipeline::{ClubTransferPlan, ReportRiskFlag};
 use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::config::ScoutingConfig;
+use chrono::NaiveDate;
+
+/// The best documented assessment still available to the recruitment department.
+#[derive(Clone, Copy, Default)]
+pub(in crate::transfers) struct ScoutView {
+    pub assessed: Option<(u8, u8)>,
+    pub confidence: Option<f32>,
+    pub estimated_value: f64,
+}
+
+impl ScoutView {
+    pub(in crate::transfers) fn for_player(
+        plan: &ClubTransferPlan,
+        id: u32,
+        day: NaiveDate,
+    ) -> Self {
+        let recent = |seen: NaiveDate| (0..=180).contains(&(day - seen).num_days());
+        let memory = plan
+            .known_player(id)
+            .filter(|m| recent(m.last_seen))
+            .map(|m| {
+                (
+                    m.assessed_ability,
+                    m.assessed_potential,
+                    m.confidence,
+                    m.estimated_fee,
+                )
+            });
+        let reports = plan
+            .scouting_reports
+            .iter()
+            .filter(|r| r.player_id == id)
+            .map(|r| {
+                (
+                    r.assessed_ability,
+                    r.assessed_potential,
+                    r.confidence,
+                    r.estimated_value,
+                )
+            });
+        let watched = plan
+            .scout_monitoring
+            .iter()
+            .filter(|m| m.player_id == id && recent(m.last_observed))
+            .map(|m| {
+                (
+                    m.current_assessed_ability,
+                    m.current_assessed_potential,
+                    m.confidence,
+                    m.estimated_value,
+                )
+            });
+        memory
+            .into_iter()
+            .chain(reports)
+            .chain(watched)
+            .filter(|&(level, _, confidence, _)| level > 0 && confidence > 0.0)
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map_or_else(Self::default, |(level, ceiling, confidence, value)| Self {
+                assessed: Some((level, ceiling)),
+                confidence: Some(confidence),
+                estimated_value: value,
+            })
+    }
+}
 
 /// The scout's readings.
 pub(in crate::transfers) struct ScoutJudgement;
@@ -61,7 +126,7 @@ impl ScoutJudgement {
             p.age,
             p.seller_ctx.league_reputation,
         ));
-        ability + form + output + breakout.score * 0.2
+        ability + form + output + breakout.score * 0.2 + p.experience.recognition() * 5.0
     }
 
     /// Estimate a player's growth potential from observable attributes.

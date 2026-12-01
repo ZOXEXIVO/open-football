@@ -2,6 +2,7 @@ use crate::club::player::development::SessionWork;
 use crate::club::player::language::Language;
 use crate::club::player::training::result::PlayerTrainingResult;
 use crate::club::staff::CoachPlayerBond;
+use crate::transfers::deal::coaching::CoachingBlock;
 use crate::{
     ChangeType, ConflictLocation, HappinessEventCause, HappinessEventContext,
     HappinessEventEvidence, HappinessEventFollowUp, HappinessEventScope, HappinessEventSeverity,
@@ -197,9 +198,15 @@ impl TeamTraining {
             // coach; everybody else with the squad's training coach, which
             // is the `coach` argument. See
             // [`StaffCollection::training_coach_for`].
-            let coach = team
-                .staffs
-                .training_coach_for(&team.team_type, player.position().position_group());
+            let specialist = player.coaching_at(today).and_then(|block| {
+                team.staffs.iter().find(|staff| {
+                    staff.id == block.specialist && CoachingBlock::can_coach(staff, block.focus)
+                })
+            });
+            let coach = specialist.unwrap_or_else(|| {
+                team.staffs
+                    .training_coach_for(&team.team_type, player.position().position_group())
+            });
             let mut r = PlayerTraining::train(player, coach, session, date, facility_quality);
             r.effects.work.scale_quality(chem_factor);
             // Coach-player bond gates absorption per polish task #4 —
@@ -1709,7 +1716,7 @@ pub enum TrainingFocus {
     MentalDevelopment,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillType {
     FreeKicks,
     Penalties,

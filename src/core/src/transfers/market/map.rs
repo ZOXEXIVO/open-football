@@ -25,6 +25,8 @@
 //! stops being a prior and becomes a routing table.
 
 use rustc_hash::FxHashMap;
+#[cfg(test)]
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::club::player::personality::Language;
@@ -473,7 +475,29 @@ pub struct RegionPrestigeTable;
 static REGION_PRESTIGE_BITS: [AtomicU32; ScoutingRegion::COUNT] =
     [const { AtomicU32::new(0) }; ScoutingRegion::COUNT];
 
+// A matched single-country test can pin the map it is comparing while other
+// test threads build unrelated worlds and publish their league reputations.
+#[cfg(test)]
+thread_local! {
+    static TEST_REGION_PRESTIGE: Cell<Option<[f32; ScoutingRegion::COUNT]>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct HeldRegionPrestige(Option<[f32; ScoutingRegion::COUNT]>);
+
+#[cfg(test)]
+impl Drop for HeldRegionPrestige {
+    fn drop(&mut self) {
+        TEST_REGION_PRESTIGE.set(self.0);
+    }
+}
+
 impl RegionPrestigeTable {
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(map: &MarketMap) -> HeldRegionPrestige {
+        HeldRegionPrestige(TEST_REGION_PRESTIGE.replace(Some(map.region_prestige_table())))
+    }
+
     /// Publish a table computed from the loaded world.
     pub fn publish(table: [f32; ScoutingRegion::COUNT]) {
         for (slot, value) in REGION_PRESTIGE_BITS.iter().zip(table.iter()) {
@@ -492,6 +516,10 @@ impl RegionPrestigeTable {
     /// Prestige for one region — the loaded world's answer when there is
     /// one, the authored constant otherwise.
     pub fn get(region: ScoutingRegion) -> f32 {
+        #[cfg(test)]
+        if let Some(table) = TEST_REGION_PRESTIGE.get() {
+            return table[region.index()];
+        }
         let bits = REGION_PRESTIGE_BITS[region.index()].load(Ordering::Relaxed);
         if bits == 0 {
             region.authored_league_prestige()

@@ -26,6 +26,7 @@
 use super::EmergencySignedTerms;
 use crate::Country;
 use crate::PlayerFieldPositionGroup;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::shared::{Currency, CurrencyValue};
@@ -35,6 +36,7 @@ use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::appraisal::PlayerStance;
 use crate::transfers::market::{TransferListing, TransferListingType};
+use crate::transfers::pipeline::InterestStage;
 use crate::transfers::pipeline::{
     TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestSource,
     TransferRequestStatus,
@@ -130,6 +132,7 @@ impl EmergencyDepthRequestPlanner {
 /// matcher loop itself iterates `&country.clubs` and cannot touch the
 /// market.
 pub(super) struct DepthNegotiationAction {
+    pub evidence: Option<RecruitmentObservation>,
     pub observed: ArrivalCandidate,
     pub player_id: u32,
     pub player_name: String,
@@ -234,7 +237,7 @@ impl FreeAgentNegotiationStager {
                 action.to_club_id,
                 date,
             )
-            .with_personal_terms(action.terms.to_personal_terms());
+            .with_personal_terms(action.terms.for_request(&action.reason));
             let mandate = ArrivalProjection::free_mandate(
                 country,
                 action.to_club_id,
@@ -294,6 +297,12 @@ impl FreeAgentNegotiationStager {
 
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.to_club_id) {
                 let plan = &mut club.transfer_plan;
+                plan.record_appearance_interest(
+                    action.player_id,
+                    date,
+                    InterestStage::Offer,
+                    action.evidence.as_ref(),
+                );
                 plan.pursue_free_agent(action.request_id, action.player_id);
                 if let Some(request) = plan
                     .transfer_requests

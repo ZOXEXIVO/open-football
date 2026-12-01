@@ -269,7 +269,9 @@ impl<'a> ClubScan<'a> {
             .iter()
             .copied()
             .filter(|p| {
-                club_scout_reach.contains(&p.region) || scout_known_regions.contains(&p.region)
+                club_scout_reach.contains(&p.region)
+                    || scout_known_regions.contains(&p.region)
+                    || suitor.tournaments.observed(&p.experience).is_some()
             })
             .filter(player_filter)
             .collect();
@@ -636,6 +638,12 @@ impl<'a> ClubScan<'a> {
 
         if let Some(scout_id) = assignment.scout_staff_id {
             monitoring_updates.push(MonitoringUpdate {
+                evidence: self
+                    .suitor
+                    .tournaments
+                    .observed(&target.experience)
+                    .or_else(|| target.experience.sample())
+                    .cloned(),
                 club_id: club.id,
                 reading: FileReading::of(assessment, self.date),
                 seen: FileObservation {

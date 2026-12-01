@@ -98,6 +98,7 @@ impl AcceptContractHandler {
             last_yearly_rise_year: None,
             last_loyalty_paid_year: None,
             signing_bonus_paid: false,
+            parent_wages_paid_on: None,
             promised_squad_status,
         });
 

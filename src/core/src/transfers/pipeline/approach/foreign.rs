@@ -13,12 +13,14 @@
 //! seller-side facts staged here because the buying country's resolver cannot
 //! reach back over the border to recompute them.
 
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::process::SellerCover;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::TransferMoveAssessment;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanAssetGuard;
-use crate::transfers::pipeline::approach::{ApproachPass, ScoutView};
+use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::scouting::judgement::ScoutView;
 use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::value::asking::AskingPrice;
@@ -48,6 +50,7 @@ struct ForeignCandidate {
 /// shared builder produced, plus the seller-side facts only this side of the
 /// border can see.
 struct ResolvedNeg {
+    evidence: Option<RecruitmentObservation>,
     arrival: ArrivalCandidate,
     buying_club_id: u32,
     player_nationality: u32,
@@ -546,7 +549,7 @@ impl ForeignApproachPass {
         // live with the buying club's plan; believed ability/potential
         // feeds the buy/loan decision and the offer strategy — hidden
         // PA is never consulted.
-        let scout = ScoutView::for_player(&buy_club.transfer_plan, cand.player_id);
+        let scout = ScoutView::for_player(&buy_club.transfer_plan, cand.player_id, date);
 
         let buying_league_reputation = suitor.division;
 
@@ -612,8 +615,7 @@ impl ForeignApproachPass {
             league_reputation: buying_league_reputation,
             budget,
             request,
-            monitoring: scout.monitoring,
-            scouting_report: scout.scouting_report,
+            scout,
             approach,
             is_loan,
             has_option_to_buy,
@@ -664,6 +666,7 @@ impl ForeignApproachPass {
             && !seller.player.statuses.has(PlayerStatusType::Loa);
 
         let neg = ResolvedNeg {
+            evidence: action.evidence,
             arrival: action.arrival,
             player_nationality: seller.player.country_id,
             buying_club_id: cand.buying_club_id,
@@ -749,8 +752,7 @@ impl ForeignApproachPass {
                 // Rivalry is a domestic idea in this model; the
                 // cross-border pass has never read it.
                 is_rival: false,
-                monitoring: buyer.monitoring,
-                scouting_report: buyer.scouting_report,
+                scout: buyer.scout,
             },
             buyer.request,
             &ApproachContext {
@@ -905,7 +907,7 @@ impl ForeignApproachPass {
                 country,
                 action.arrival,
                 &mut action.offer,
-                action.mandate,
+                &mut action.mandate,
                 action.shortlist_request_id,
                 action.is_loan,
                 true,
@@ -972,6 +974,7 @@ impl ForeignApproachPass {
                     negotiation.buyer_ceiling_fee = action.buyer_ceiling_fee;
                     negotiation.approved_fee = action.approved_fee;
                     negotiation.mandate = action.mandate;
+                    negotiation.shortlist_request_id = Some(action.shortlist_request_id);
                     negotiation.brief_tier = action.brief_tier;
                 }
 
@@ -981,6 +984,8 @@ impl ForeignApproachPass {
                     action.shortlist_request_id,
                     action.player_id,
                     action.is_prospect_purchase,
+                    action.evidence.as_ref(),
+                    date,
                 );
 
                 debug!(
@@ -1008,8 +1013,7 @@ struct ForeignBuyer<'a> {
     league_reputation: u16,
     budget: f64,
     request: Option<&'a TransferRequest>,
-    monitoring: Option<&'a ScoutPlayerMonitoring>,
-    scouting_report: Option<&'a DetailedScoutingReport>,
+    scout: ScoutView,
     /// Buy, loan, or loan-with-option — the director of football's call.
     approach: TransferApproach,
     is_loan: bool,

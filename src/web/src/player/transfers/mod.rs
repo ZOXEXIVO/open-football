@@ -1,4 +1,8 @@
+mod appearances;
+mod development;
 pub mod routes;
+use appearances::AppearanceDecision;
+use development::DevelopmentCareer;
 
 use crate::leagues::address::LeagueAddress;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -58,6 +62,8 @@ pub struct PlayerTransfersTemplate {
     pub transfer_status: PlayerTransferStatusDto,
     pub listing: Option<PlayerListingDto>,
     pub interested_clubs: Vec<PlayerInterestedClubDto>,
+    pub appearance_decisions: Vec<AppearanceDecision>,
+    pub development: Vec<DevelopmentCareer>,
     pub monitoring: Vec<PlayerMonitoringClubDto>,
     pub monitoring_count: usize,
     pub negotiations: Vec<PlayerNegotiationDto>,
@@ -341,6 +347,8 @@ impl PlayerTransfersPage {
             transfer_status: view.transfer_status,
             listing: view.listing,
             interested_clubs: view.interested_clubs,
+            appearance_decisions: view.appearance_decisions,
+            development: view.development,
             monitoring: view.monitoring,
             monitoring_count: view.monitoring_count,
             negotiations: view.negotiations,
@@ -351,6 +359,8 @@ impl PlayerTransfersPage {
 }
 
 struct TransfersView {
+    appearance_decisions: Vec<AppearanceDecision>,
+    development: Vec<DevelopmentCareer>,
     transfer_status: PlayerTransferStatusDto,
     listing: Option<PlayerListingDto>,
     interested_clubs: Vec<PlayerInterestedClubDto>,
@@ -409,6 +419,8 @@ impl TransfersView {
                 i18n,
             ),
             listing: Self::listing(country, player),
+            appearance_decisions: AppearanceDecision::for_player(data, player.id, i18n),
+            development: DevelopmentCareer::for_player(data, player, i18n),
             negotiations: Self::negotiations(country, data, player),
             interested_clubs: data
                 .clubs_interested_in_player(player.id)
@@ -1220,6 +1232,188 @@ mod tests {
         );
     }
 
+    fn add_appearance_history(world: &mut SimulatorData) {
+        use core::club::player::statistics::{
+            AppearanceCompetition, AppearanceContext, AppearanceEvidence, RecruitmentExperience,
+            TeamInfo,
+        };
+        use core::continent::competitions::{CompetitionStage, EUROPA_LEAGUE_SLUG};
+        use core::transfers::pipeline::{AppearanceInterest, InterestStage};
+        let row = |day, starts, minutes| AppearanceEvidence {
+            context: Arc::new(AppearanceContext {
+                fixture_id: Some(format!("cup-{day}").into()),
+                date: Some(observation_date(day)),
+                season: 2030,
+                club_id: Some(98),
+                team_id: Some(980),
+                team_type: Some(TeamType::Main),
+                side: TeamInfo {
+                    name: "Real Madrid".into(),
+                    slug: "real-madrid".into(),
+                    reputation: 9000,
+                    league_name: String::new(),
+                    league_slug: String::new(),
+                },
+                competition: Some(AppearanceCompetition::ContinentalCup),
+                competition_slug: EUROPA_LEAGUE_SLUG.into(),
+                round: Some(CompetitionStage::QuarterFinals),
+                opponent_team_id: None,
+                opponent_reputation: None,
+                league_reputation: None,
+                standard: None,
+            }),
+            appearances: 1,
+            starts: Some(starts),
+            minutes,
+            is_loan: false,
+        };
+        let pool = &mut world.free_agents[0];
+        let mut history = Vec::new();
+        for (day, stage, minutes) in [
+            (7, InterestStage::Watch, 8),
+            (14, InterestStage::Enquiry, 3),
+        ] {
+            pool.statistics
+                .add_appearance_evidence(row(day, 0, Some(minutes)));
+            let reading = RecruitmentExperience::read(pool, observation_date(day));
+            history.push(AppearanceInterest {
+                stage,
+                decided_on: observation_date(day),
+                evidence: reading.sample().unwrap().clone(),
+            });
+        }
+        pool.statistics
+            .add_appearance_evidence(row(16, 1, Some(90)));
+        let mut signed = pool.clone();
+        signed.id = 3;
+        add_reviewed_pledge(pool);
+        add_reviewed_pledge(&mut signed);
+        let observer = world.club_mut(11).unwrap();
+        observer
+            .transfer_plan
+            .appearance_interest
+            .insert(1, history.clone());
+        observer
+            .transfer_plan
+            .appearance_interest
+            .insert(3, history);
+        observer.teams.main_mut().unwrap().players.add(signed);
+        world.reconcile_indexes();
+    }
+
+    fn add_reviewed_pledge(player: &mut Player) {
+        use core::club::player::model::pledge::{PledgeOutcome, RecruitmentPledge};
+        use core::transfers::deal::coaching::CoachingBlock;
+        use core::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
+        use core::{PlayerPositionType, SkillType};
+        let block = CoachingBlock {
+            focus: SkillType::Crossing,
+            specialist: 72,
+            days: 4,
+            starts_on: observation_date(1),
+            review_on: observation_date(14),
+        };
+        let pitch = RecruitmentPitch {
+            coaching: Some(block),
+            manager_id: 71,
+            team_id: 11,
+            club_id: 11,
+            player_id: player.id,
+            opening_id: 2,
+            proposed_on: observation_date(1),
+            until: observation_date(15),
+            ground: PitchGround::PrivateDevelopment,
+            claim: PitchClaim::Start {
+                position: PlayerPositionType::MidfielderRight,
+                share: 0.5,
+                injured_player: None,
+            },
+            importance: 0.7,
+            credibility: 0.8,
+            affinity: 0.0,
+        };
+        player
+            .decision_history
+            .recruitment_pledges
+            .push(RecruitmentPledge {
+                pitch,
+                signed_on: observation_date(2),
+                coaching_days: 4,
+                eligible_coaching_days: 6,
+                last_coaching_opportunity: Some(observation_date(11)),
+                last_coaching_day: Some(observation_date(11)),
+                coaching_succession: None,
+                coaching_review: Some((observation_date(14), PledgeOutcome::Kept)),
+                reviewed_on: Some(observation_date(16)),
+                outcome: Some(PledgeOutcome::Missed),
+                eligible: 4,
+                starts: 1,
+                known_assignments: 0,
+                in_position: 0,
+                last_position: None,
+                revision: None,
+                shared_loan_role: false,
+                late_contention: false,
+            });
+    }
+
+    fn add_development_accounts(world: &mut SimulatorData) {
+        use core::club::board::mandate::{
+            MandateAuthor, MandatePurpose, ProspectAppraisal, SigningMandate,
+        };
+        use core::club::finance::{DevelopmentHolding, DevelopmentReturnReview};
+        use core::{PathwayStage, PlayerFieldPositionGroup};
+        let acquired = observation_date(1);
+        let mut original = SigningMandate::new(
+            MandatePurpose::Prospect,
+            PlayerFieldPositionGroup::Forward,
+            18,
+            acquired,
+            MandateAuthor::Board,
+        );
+        original.prospect_appraisal = Some(ProspectAppraisal {
+            incumbent: None,
+            home_share: 0.15,
+            expected_cost: 140_000.0,
+            expected_receipts: 260_000.0,
+            confidence: 0.65,
+            destinations: [None; 3],
+            review_on: observation_date(15),
+        });
+        let owner = world.club_mut(11).unwrap();
+        for (id, acquisition, sold, released) in [
+            (3, Some(100_000), None, None),
+            (1, None, Some(observation_date(17)), None),
+        ] {
+            owner.finance.development.players.insert(
+                id,
+                vec![DevelopmentHolding {
+                    acquired,
+                    original,
+                    acquisition,
+                    sold,
+                    released,
+                    wages: 10_000,
+                    agent: 300,
+                    signing_bonus: 700,
+                    loan_fees: 4000,
+                    sale_receipts: if sold.is_some() { 200_000 } else { 0 },
+                    sell_on_paid: 0,
+                    sell_on_received: 0,
+                    returns: vec![DevelopmentReturnReview {
+                        day: observation_date(14),
+                        borrower: 12,
+                        stage: PathwayStage::Rotation,
+                        home_share: 0.5,
+                        outside_target: None,
+                        covered_request: Some(5),
+                        bid: None,
+                    }],
+                }],
+            );
+        }
+    }
+
     #[test]
     fn transfer_routes_render_localized_club_flags_and_monitoring() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1229,6 +1423,8 @@ mod tests {
         let _runtime_guard = runtime.enter();
         let i18n = Arc::new(crate::I18nManager::new());
         let mut world = monitoring_world();
+        add_appearance_history(&mut world);
+        add_development_accounts(&mut world);
         let counterparts = [
             (11, "Amkar", 1, TransferType::Permanent),
             (99, "Recorded Club", 1, TransferType::Permanent),
@@ -1253,16 +1449,18 @@ mod tests {
                 )
                 .with_origin_country(origin)
             }));
+        let event_catalog = Arc::new(crate::EventI18nManager::new(&i18n));
         let state = GameAppData {
             database: Arc::new(database::DatabaseLoader::load()),
             world: crate::World::start(Some(world), Arc::clone(&i18n)),
             news_i18n: Arc::new(crate::NewsI18nManager::new()),
-            events_i18n: Arc::new(crate::EventI18nManager::new(&i18n)),
+            events_i18n: Arc::clone(&event_catalog),
             i18n: Arc::clone(&i18n),
             workers: crate::WorkerRegistry::empty(),
             ai: crate::AiConfig::new(),
         };
         let app = routes::PlayerTransfersRoutes::create()
+            .merge(crate::player::events::routes::PlayerEventsRoutes::create())
             .merge(TeamTransfersRoutes::router())
             .with_state(state);
         let country_labels = [
@@ -1278,6 +1476,35 @@ mod tests {
         ];
         for (lang, country_name) in country_labels {
             let localization = i18n.for_lang(lang);
+            let events = event_catalog.for_lang(lang);
+            for player in [1, 3] {
+                let feed = runtime.block_on(transfer_page_html(
+                    &app,
+                    format!("/{lang}/players/{player}-seb-nava/events"),
+                ));
+                for key in [
+                    "pledge_agreed",
+                    "pledge_football_review",
+                    "pledge_coaching_review",
+                ] {
+                    assert!(feed.contains(events.t(key)), "{lang} player {player} {key}");
+                }
+                let work = events
+                    .t("pledge_coaching_delivery")
+                    .replace("{skill}", events.t("crossing"))
+                    .replace("{done}", "4")
+                    .replace("{days}", "4")
+                    .replace("{eligible}", "6");
+                let matches = events
+                    .t("pledge_match_delivery")
+                    .replace("{starts}", "1")
+                    .replace("{eligible}", "4");
+                assert!(
+                    feed.contains(&work) && feed.contains(&matches),
+                    "{lang} player {player}"
+                );
+                assert!(feed.contains("#71") && feed.contains("#72"));
+            }
             let label = localization.t("scouting_observations");
             assert_ne!(label, "scouting_observations");
             if lang != "en" {
@@ -1287,6 +1514,75 @@ mod tests {
                 &app,
                 format!("/{lang}/players/1-seb-nava/transfers"),
             ));
+            let appearances = |html: &str| {
+                assert!(html.contains(localization.t("development_future_first_team")));
+                assert!(
+                    html.contains(
+                        &localization
+                            .t("development_return_decision")
+                            .replace("{date}", &observation_date(14).to_string())
+                            .replace("{share}", "50")
+                            .replace("{stage}", localization.t("pathway_stage_rotation"))
+                    )
+                );
+                assert!(
+                    html.contains("$ 140000")
+                        && html.contains("$ 260000")
+                        && html.contains("$ 10000")
+                );
+                if html.contains("$ 200000") {
+                    assert!(
+                        html.contains(
+                            &localization
+                                .t("development_sold_net")
+                                .replace("{date}", &observation_date(17).to_string())
+                                .replace("{net}", localization.t("unknown"))
+                        )
+                    );
+                }
+                let panel = html
+                    .split_once(localization.t("appearance_decisions"))
+                    .unwrap()
+                    .1
+                    .split_once("</section>")
+                    .unwrap()
+                    .0;
+                let rows: Vec<_> = panel
+                    .split("<tbody>")
+                    .nth(1)
+                    .unwrap()
+                    .split("<tr>")
+                    .skip(1)
+                    .collect();
+                assert_eq!(rows.len(), 2);
+                for row in &rows {
+                    assert!(
+                        row.contains("Real Madrid")
+                            && row.contains(localization.t("europa_league"))
+                    );
+                    assert!(row.contains(localization.t("quarter_finals")));
+                    assert!(
+                        !row.contains(&localization.t("appearance_minutes").replace("{n}", "90"))
+                    );
+                }
+                assert!(rows[0].contains(localization.t("player_status_enquiry")));
+                assert!(
+                    rows[0].contains(&localization.t("appearance_substitutes").replace("{n}", "2"))
+                );
+                assert!(rows[1].contains(localization.t("watched")));
+                assert!(
+                    rows[1].contains(&localization.t("appearance_minutes").replace("{n}", "8"))
+                );
+                assert!(
+                    !rows[1]
+                        .contains(&localization.t("appearance_substitutes").replace("{n}", "2"))
+                );
+            };
+            appearances(&html);
+            appearances(&runtime.block_on(transfer_page_html(
+                &app,
+                format!("/{lang}/players/3-seb-nava/transfers"),
+            )));
             let interested = html.split_once("fm-pt-clubs\"").unwrap().1;
             let interested = interested.split_once("</div>").unwrap().0;
             let flag_label =
@@ -1316,7 +1612,9 @@ mod tests {
             assert_eq!(panel.matches("scope=\"col\"").count(), 6);
             assert_eq!(panel.matches("<td class=\"pt-club\"").count(), 5);
             assert_eq!(
-                panel.matches("<td class=\"pt-club\" rowspan=\"2\">").count(),
+                panel
+                    .matches("<td class=\"pt-club\" rowspan=\"2\">")
+                    .count(),
                 1
             );
             assert_eq!(panel.matches("class=\"pt-group-start\"").count(), 5);

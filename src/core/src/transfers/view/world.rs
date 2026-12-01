@@ -1,10 +1,10 @@
 //! How a market pass reaches the world it is moving players around in.
 
-use std::sync::Arc;
-use crate::transfers::squad::development::DevelopmentMarket;
 use crate::transfers::pipeline::PlayerSummary;
+use crate::transfers::squad::development::DevelopmentMarket;
 use crate::world::SimulatorData;
 use crate::{Club, Country};
+use std::sync::Arc;
 
 /// The world, as the transfer executors need to see it: countries by id,
 /// readable and writable.
@@ -69,15 +69,49 @@ impl MarketWorld for SimulatorData {
 /// the pool, so a summary resolves by id from any country.
 pub struct WorldPoolIndex {
     by_id: Vec<(u32, u32)>,
+    tournament_loanees: Vec<PlayerSummary>,
     development: Option<Arc<DevelopmentMarket>>,
 }
 
 impl WorldPoolIndex {
     pub(crate) fn with_development(mut self, data: &SimulatorData) -> Self {
-        self.development = Some(Arc::new(
-            DevelopmentMarket::world(data),
-        ));
+        let date = data.date.date();
+        if chrono::Datelike::weekday(&date) == chrono::Weekday::Mon {
+            self.tournament_loanees = Self::tournament_loanees(data, date);
+        }
+        self.development = Some(Arc::new(DevelopmentMarket::world(data)));
         self
+    }
+
+    /// Borrowed players can be seen playing on the continent during their spell.
+    /// Keep observations outside the transferable pool until their return.
+    fn tournament_loanees(data: &SimulatorData, date: chrono::NaiveDate) -> Vec<PlayerSummary> {
+        use super::player::{PlayerSummaryBuilder, SummaryClubContext};
+        use crate::club::player::statistics::RecruitmentExperience;
+        let mut summaries = Vec::new();
+        for country in data.continents.iter().flat_map(|c| &c.countries) {
+            for club in &country.clubs {
+                let mut context = None;
+                for team in club.teams.iter() {
+                    for player in team.players.iter().filter(|p| p.parent_club_id().is_some()) {
+                        let experience = RecruitmentExperience::read(player, date);
+                        if experience
+                            .tournament_where(|_, row| row.example.is_loan)
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        let ctx = context.get_or_insert_with(|| {
+                            SummaryClubContext::of(country, club, date, false)
+                        });
+                        summaries.push(PlayerSummaryBuilder::with_experience(
+                            country, club, ctx, team, player, date, experience,
+                        ));
+                    }
+                }
+            }
+        }
+        summaries
     }
 
     pub fn build(summaries: &[PlayerSummary]) -> Self {
@@ -89,6 +123,7 @@ impl WorldPoolIndex {
         by_id.sort_unstable_by_key(|(id, _)| *id);
         WorldPoolIndex {
             by_id,
+            tournament_loanees: Vec::new(),
             development: None,
         }
     }
@@ -99,9 +134,9 @@ impl WorldPoolIndex {
 #[derive(Clone, Copy)]
 pub struct WorldPool<'a> {
     summaries: &'a [PlayerSummary],
+    tournament_loanees: &'a [PlayerSummary],
     by_id: &'a [(u32, u32)],
-    pub(crate) development:
-        Option<&'a Arc<DevelopmentMarket>>,
+    pub(crate) development: Option<&'a Arc<DevelopmentMarket>>,
 }
 
 impl<'a> WorldPool<'a> {
@@ -109,6 +144,7 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries,
             by_id: &index.by_id,
+            tournament_loanees: &index.tournament_loanees,
             development: index.development.as_ref(),
         }
     }
@@ -118,6 +154,7 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries: &[],
             by_id: &[],
+            tournament_loanees: &[],
             development: None,
         }
     }
@@ -177,6 +214,16 @@ impl<'a> ForeignPool<'a> {
 
     pub fn iter(&self) -> impl Iterator<Item = &'a PlayerSummary> + Clone + 'a {
         self.before.iter().chain(self.after)
+    }
+
+    pub(crate) fn tournament_loanees(
+        &self,
+        home: u32,
+    ) -> impl Iterator<Item = &'a PlayerSummary> + 'a {
+        self.world
+            .tournament_loanees
+            .iter()
+            .filter(move |s| s.country_id != home)
     }
 
     pub fn is_empty(&self) -> bool {

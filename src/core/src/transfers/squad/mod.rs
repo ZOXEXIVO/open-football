@@ -2350,6 +2350,7 @@ mod stalled_prospect_tests {
                     ended: end,
                     promised_share: None,
                     role_trust: None,
+                    settling: None,
                     spell,
                 });
         }
@@ -2818,6 +2819,7 @@ mod goalkeeper_prospect_tests {
     use crate::context::HomeLeagueTable;
     use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};
+    use crate::transfers::pipeline::RecruitmentHorizon;
     use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason};
     use crate::{
         ClubColors, ClubFacilities, ClubFinances, ClubStatus, MatchTacticType, PersonAttributes,
@@ -3365,6 +3367,84 @@ mod goalkeeper_prospect_tests {
         assert!(
             GkFx::gk_succession_request(&eval).is_none(),
             "don't shop for what the academy already delivered"
+        );
+    }
+
+    #[test]
+    fn funded_prospect_and_senior_search_share_a_position_but_need_two_places() {
+        use crate::transfers::tests::kit::{TestClub, TestCountry};
+        let date = GkFx::date();
+        let mut contender = GkFx::continental_club();
+        contender.philosophy = ClubPhilosophy::SignToCompete;
+        contender
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .players
+            .retain(|p| p.id > 2);
+        let mut borrower = TestClub::new(200).balance(20_000_000).build();
+        borrower.finance.wage_budget = Some(CurrencyValue::new(5_000_000.0, Currency::Usd));
+        let mut country = TestCountry::new(1).clubs(vec![contender, borrower]).build();
+        let review = |country: &crate::Country| {
+            SquadReviewPass::evaluate_single_club(
+                Some(country),
+                &country.clubs[0],
+                date,
+                None,
+                false,
+                &SquadHomeContext {
+                    country_id: 1,
+                    country_code: "en",
+                    continent_id: 1,
+                    home_leagues: &HomeLeagueTable::default(),
+                },
+            )
+        };
+        let requests = |eval: &SquadEvaluation| {
+            let searches: Vec<_> = eval
+                .requests
+                .iter()
+                .filter(|r| {
+                    r.position.position_group() == PlayerFieldPositionGroup::Goalkeeper
+                        && r.budget_allocation > 0.0
+                })
+                .collect();
+            (
+                searches
+                    .iter()
+                    .filter(|r| r.horizon() == RecruitmentHorizon::Immediate)
+                    .count(),
+                searches
+                    .iter()
+                    .filter(|r| r.reason == TransferNeedReason::DevelopmentSigning)
+                    .count(),
+            )
+        };
+        let eval = review(&country);
+        assert_eq!(requests(&eval), (1, 1));
+        country.clubs.pop();
+        let plan = &mut country.clubs[0].transfer_plan;
+        plan.initialized = true;
+        use crate::transfers::scouting::recruitment::{
+            ScoutMonitoringSource, ScoutPlayerMonitoring,
+        };
+        plan.scout_monitoring.push(ScoutPlayerMonitoring::new(
+            1,
+            21,
+            8888,
+            ScoutMonitoringSource::TransferRequest,
+            date,
+        ));
+        let eval = review(&country);
+        assert_eq!(requests(&eval), (1, 0));
+        SquadReviewPass::apply_evaluation(&mut country, date, false, eval);
+        assert_eq!(
+            country.clubs[0]
+                .transfer_plan
+                .monitorings_for_player(8888)
+                .len(),
+            1
         );
     }
 

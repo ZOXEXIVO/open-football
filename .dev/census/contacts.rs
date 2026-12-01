@@ -582,6 +582,7 @@ mod tests {
                     team_id: 34,
                     player_id: 99,
                     opening_id: 4,
+                    coaching: None,
                     proposed_on: date,
                     until: date,
                     ground: PitchGround::Reunion,

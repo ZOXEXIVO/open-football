@@ -14,9 +14,11 @@
 //! player his club never loan-listed at all. The order is load-bearing: the
 //! cap and the per-group dedupe carry across all four.
 
+use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::window::MarketCadence;
+use crate::transfers::pipeline::InterestStage;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::PlayerView;
 use chrono::NaiveDate;
@@ -54,6 +56,7 @@ use crate::transfers::loan::legacy::{LegacyDomesticGate, LoanDestinationLevel};
 /// bigger club never listed but would let go.
 // Collect available loan listings (Pass 1 read)
 struct LoanListing {
+    recognition: f32,
     candidate: ArrivalCandidate,
     home_share: f32,
     player_id: u32,
@@ -216,6 +219,7 @@ impl LoanBoard {
                             })
                             .unwrap_or(false);
                 loan_listings.push(LoanListing {
+                    recognition: RecruitmentExperience::read(player, date).recognition(),
                     candidate: ArrivalCandidate::observed(player, date),
                     home_share: LoanFootballBoard::home(parent_team, player),
                     player_id: listing.player_id,
@@ -448,6 +452,7 @@ impl LoanBoard {
         willingness: ParentWillingness,
     ) -> LoanListing {
         LoanListing {
+            recognition: RecruitmentExperience::read(player, date).recognition(),
             candidate: ArrivalCandidate::observed(player, date),
             home_share: LoanFootballBoard::home(club.teams.main(), player),
             player_id: player.id,
@@ -828,6 +833,7 @@ impl<'a> BorrowerScan<'a> {
 
     fn profile_of(&self, l: &LoanListing, fee: f64) -> LoanCandidateProfile {
         LoanCandidateProfile {
+            recognition: l.recognition,
             player_id: l.player_id,
             true_ability: l.ability,
             age: l.age,
@@ -1183,6 +1189,16 @@ impl LoanScanCommit {
                 p_age,
                 p_ambition,
             ) {
+                let evidence = PlayerView::find_player_in_country(country, action.player_id)
+                    .and_then(|p| RecruitmentExperience::read(p, date).sample().cloned());
+                if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
+                    club.transfer_plan.record_appearance_interest(
+                        action.player_id,
+                        date,
+                        InterestStage::Enquiry,
+                        evidence.as_ref(),
+                    );
+                }
                 // Resolve player and club names
                 let (p_name, sc_name) = PlayerView::resolve_player_and_club_name(
                     country,

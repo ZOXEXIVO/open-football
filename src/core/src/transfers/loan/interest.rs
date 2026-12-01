@@ -183,6 +183,7 @@ impl BorrowerTaste {
         let quality = (1.0 + gain).clamp(0.25, 2.5);
 
         let interest = quality
+            * (1.0 + 0.30 * candidate.recognition)
             * self.age_fit(candidate.age, candidate.is_development)
             * self.profile_fit(candidate.is_development)
             * self.fee_comfort(candidate.fee)
@@ -257,6 +258,7 @@ impl BorrowerTaste {
 /// One already-eligible loan candidate, as the borrowing club sees him.
 /// Bundled so the scan's several branches ask the same question the same way.
 pub(in crate::transfers) struct LoanCandidateProfile {
+    pub recognition: f32,
     pub player_id: u32,
     /// True current ability. The *gates* read this; [`BorrowerTaste`] converts
     /// it into a believed figure before ranking on it.
@@ -565,6 +567,7 @@ mod tests {
 
         fn candidate(player_id: u32, age: u8, ability: u8) -> LoanCandidateProfile {
             LoanCandidateProfile {
+                recognition: 0.0,
                 player_id,
                 true_ability: ability,
                 age,

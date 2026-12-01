@@ -20,7 +20,9 @@ use crate::club::player::mind::{
 };
 use crate::club::player::plan::PlayerPlan;
 use crate::club::player::rapport::PlayerRapport;
-use crate::club::player::statistics::{MatchExperienceBackground, StuckCareerScan};
+use crate::club::player::statistics::{
+    AppearanceContext, MatchExperienceBackground, StuckCareerScan,
+};
 use crate::club::player::traits::PlayerTrait;
 use crate::club::player::transfer::availability::AvailabilityMarketState;
 use crate::club::player::transfer::free::{FreeAgentMarketState, PreContractAgreement};
@@ -797,11 +799,19 @@ impl Player {
     /// books cup appearances here (keyed by the match's `league_slug`)
     /// rather than into a single shared bucket.
     pub fn cup_competition_statistics_mut(&mut self, slug: &str) -> &mut PlayerStatistics {
-        if let Some(idx) = self
-            .cup_statistics_by_competition
-            .iter()
-            .position(|c| c.competition_slug == slug)
-        {
+        self.cup_statistics_for(slug, None)
+    }
+
+    pub(crate) fn cup_statistics_for(
+        &mut self,
+        slug: &str,
+        fielding: Option<&AppearanceContext>,
+    ) -> &mut PlayerStatistics {
+        let side = fielding.map(|f| (f.team_id, f.season));
+        if let Some(idx) = self.cup_statistics_by_competition.iter().position(|c| {
+            c.competition_slug == slug
+                && c.statistics.fielding_side().map(|f| (f.team_id, f.season)) == side
+        }) {
             return &mut self.cup_statistics_by_competition[idx].statistics;
         }
         self.cup_statistics_by_competition

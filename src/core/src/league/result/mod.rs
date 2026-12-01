@@ -4,6 +4,9 @@ mod match_events;
 mod physical;
 mod types;
 
+#[cfg(test)]
+pub(crate) mod appearances;
+
 pub use data_access::{
     ClubProcessCtx, CountryProcessCtx, DeferredContractInteraction, DeferredGlobalOps,
     LeagueProcessAccess, StagedClubOps, WorldSnapshot,
@@ -51,9 +54,9 @@ impl LeagueResult {
     pub fn process(self, data: &mut SimulatorData, result: &mut SimulationResult) {
         if let Some(match_results) = self.match_results {
             for mut match_result in match_results {
-                Self::process_match_results(&mut match_result, data);
-
-                result.match_results.push(match_result);
+                if Self::process_match_results(&mut match_result, data) {
+                    result.match_results.push(match_result);
+                }
             }
         }
     }
@@ -71,8 +74,9 @@ impl LeagueResult {
     ) {
         if let Some(match_results) = self.match_results {
             for mut match_result in match_results {
-                Self::process_match_results(&mut match_result, ctx);
-                out_match_results.push(match_result);
+                if Self::process_match_results(&mut match_result, ctx) {
+                    out_match_results.push(match_result);
+                }
             }
         }
     }
@@ -86,8 +90,30 @@ impl LeagueResult {
     fn process_match_results<D: data_access::LeagueProcessAccess>(
         result: &mut MatchResult,
         data: &mut D,
+    ) -> bool {
+        let previous = data
+            .team(result.home_team_id)
+            .and_then(|team| team.match_history.fixture(&result.id, result.league_id));
+        if previous.is_some_and(|row| row.lineups_applied || result.details.is_none()) {
+            return false;
+        }
+        let update = previous.is_some();
+        Self::record_fixture(result, data, update);
+        Self::process_match_events(result, data);
+        true
+    }
+
+    fn record_fixture<D: data_access::LeagueProcessAccess>(
+        result: &MatchResult,
+        data: &mut D,
+        update: bool,
     ) {
-        let now = data.date();
+        let today = data.date();
+        let now = result
+            .details
+            .as_ref()
+            .and_then(|d| d.fixture)
+            .map_or(today, |f| f.date.and_time(today.time()));
 
         // Update league schedule (skip for friendlies without a league)
         let kickoff = data.league_mut(result.league_id).and_then(|league| {
@@ -104,7 +130,7 @@ impl LeagueResult {
         // monthly finance pass can scale the gate by actual fixtures
         // rather than a hardcoded `* 2`. Friendlies don't draw paying
         // crowds for the model, so they're skipped.
-        if !result.friendly {
+        if !update && !result.friendly {
             let home_club_id = data.team(home_team_id).map(|t| t.club_id);
             if let Some(club_id) = home_club_id
                 && let Some(home_club) = data.club_mut(club_id)
@@ -174,7 +200,8 @@ impl LeagueResult {
         if let Some(((start, change_minute), _)) = tactic_summary {
             home_item = home_item.with_tactic_summary(start, final_home_tactic, change_minute);
         }
-        home_team.match_history.add(home_item);
+        home_item.lineups_applied = result.details.is_some();
+        home_team.match_history.record_result(home_item, update);
 
         let away_team = data
             .team_mut(away_team_id)
@@ -195,8 +222,7 @@ impl LeagueResult {
         if let Some((_, (start, change_minute))) = tactic_summary {
             away_item = away_item.with_tactic_summary(start, final_away_tactic, change_minute);
         }
-        away_team.match_history.add(away_item);
-
-        Self::process_match_events(result, data);
+        away_item.lineups_applied = result.details.is_some();
+        away_team.match_history.record_result(away_item, update);
     }
 }

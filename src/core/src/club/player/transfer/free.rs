@@ -442,6 +442,7 @@ pub struct FreeAgentStatusExplanation {
 /// that prices and later executes it.
 #[derive(Debug, Clone)]
 pub struct PreContractAgreement {
+    pub request_id: Option<u32>,
     pub pitch: Option<RecruitmentPitch>,
     pub pitch_eligible: Option<bool>,
     /// The projected share reserved at the destination when the agreement was signed.
@@ -593,6 +594,11 @@ impl Player {
     /// player isn't a free agent.
     pub fn on_offer_received(&mut self, date: NaiveDate) {
         if let Some(state) = self.free_agent_state.as_mut() {
+            if state.last_offer_date.is_none() {
+                log::debug!(target: "recruitment_census",
+                    "first_free_offer player={} free_since={} first_offer={} previous_club={:?}",
+                    self.id, state.free_since, date, state.last_club_id);
+            }
             let cutoff = date - Duration::days(30);
             state.recent_offer_dates.retain(|d| *d >= cutoff);
             state.recent_offer_dates.push(date);

@@ -293,6 +293,23 @@ impl CompetitiveMind {
         self.absorb(read, pace);
     }
 
+    /// Selection moves belief most while the player is still finding out
+    /// whether a coach will use him at this level. History informs familiarity
+    /// only when a new selection actually happens.
+    pub(crate) fn selection_lift(
+        familiar_appearances: f32,
+        starts: bool,
+        minutes: Option<u32>,
+    ) -> f32 {
+        let involvement = minutes.unwrap_or(0).min(90) as f32 / 90.0;
+        let weight = 0.025 + 0.025 * f32::from(starts) + 0.035 * involvement;
+        weight / (1.0 + familiar_appearances.max(0.0) * 0.65)
+    }
+
+    pub(crate) fn selected(&mut self, lift: f32) {
+        self.shift(lift);
+    }
+
     /// How much of a clean sheet belongs to a man in this part of the
     /// side: the keeper's all of it, a defender's nearly as much, a
     /// midfielder's a little, a forward's none.

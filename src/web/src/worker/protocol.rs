@@ -34,7 +34,8 @@ use serde::{Deserialize, Serialize};
 /// v8: every result names the takers of its in-play penalties that missed.
 /// v9: every squad carries its head coach's card, and every result records
 /// how each side was managed.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// v10 carries the continental round to kickoff and the fixture back with the result.
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// What the coordinator wants recorded, sent once per connection.
 ///

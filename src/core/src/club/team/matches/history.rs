@@ -51,6 +51,27 @@ impl MatchHistory {
         self.items.push(item);
     }
 
+    pub(crate) fn fixture(&self, id: &str, league: u32) -> Option<&MatchHistoryItem> {
+        self.items
+            .iter()
+            .rev()
+            .find(|row| row.match_id.as_ref() == id && row.league_id == league)
+    }
+
+    pub(crate) fn record_result(&mut self, item: MatchHistoryItem, update: bool) {
+        if update
+            && let Some(previous) = self
+                .items
+                .iter_mut()
+                .rev()
+                .find(|row| row.match_id == item.match_id && row.league_id == item.league_id)
+        {
+            *previous = item;
+        } else {
+            self.add(item);
+        }
+    }
+
     pub fn items(&self) -> &[MatchHistoryItem] {
         &self.items
     }
@@ -254,6 +275,7 @@ pub struct MatchHistoryItem {
     /// clock, which never leaves midnight.
     pub kickoff: Option<NaiveTime>,
     pub substitutes_used: Vec<u32>,
+    pub(crate) lineups_applied: bool,
 }
 
 impl MatchHistoryItem {
@@ -271,6 +293,7 @@ impl MatchHistoryItem {
             league_id: 0,
             kickoff: None,
             substitutes_used: Vec::new(),
+            lineups_applied: false,
         }
     }
 

@@ -35,6 +35,13 @@ pub struct PotentialEstimate {
     pub credible_potential: u8,
 }
 
+impl PotentialEstimate {
+    /// Error band for a staff reading, narrowed by confidence in the evidence.
+    pub(crate) fn assessment_margin(uncertainty: u8, confidence: f32) -> f32 {
+        f32::from(uncertainty) * (1.15 - confidence).clamp(0.25, 1.15)
+    }
+}
+
 /// Inputs the estimator needs that aren't on the `Player` itself.
 #[derive(Debug, Clone, Copy)]
 pub struct EstimationContext {
@@ -324,8 +331,8 @@ impl PotentialEstimator {
         // to zero. Extra youth conservatism for under-18s with broad
         // age-room — without it, every 16yo with mid-range mentals
         // saturates the 5★ potential band against any baseline.
-        let confidence_factor = (1.15 - confidence).clamp(0.25, 1.15);
-        let mut credible = estimated_potential as f32 - uncertainty as f32 * confidence_factor;
+        let mut credible = f32::from(estimated_potential)
+            - PotentialEstimate::assessment_margin(uncertainty, confidence);
         if age < 18 {
             let years_below = (18 - age) as f32;
             credible -= years_below * 1.5 * (1.0 - confidence);

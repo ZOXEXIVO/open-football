@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use core::{LoanSpellVerdict, SimulatorData};
+use core::{LoanSpellVerdict, SimulatorData, TeamType};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Clone, Copy)]
@@ -69,9 +69,123 @@ impl Totals {
     }
 }
 
+/// Regular integration requires half of the available minutes across at least four eligible matches.
+#[derive(Default)]
+struct HomeFootball {
+    active: BTreeMap<u32, HomeSpell>,
+    finished: Vec<(u32, HomeSpell)>,
+}
+
+struct HomeSpell {
+    acquired: NaiveDate,
+    returned: NaiveDate,
+    parent: u32,
+    borrower: u32,
+    loan_fixtures: u16,
+    loan_minutes: u32,
+    eligible: u16,
+    minutes: u32,
+    last_eligible: u16,
+    integrated: Option<NaiveDate>,
+}
+
+impl HomeFootball {
+    fn returned(&mut self, data: &SimulatorData, id: u32, loan: &Use, date: NaiveDate) {
+        let Some((player, team)) = data.player_with_team(id) else {
+            return;
+        };
+        if team.club_id != loan.parent || player.is_on_loan() {
+            return;
+        }
+        let Some(holding) = data
+            .club(loan.parent)
+            .and_then(|c| c.finance.development.players.get(&id))
+            .and_then(|spells| {
+                spells.iter().rev().find(|h| {
+                    h.sold.is_none()
+                        && h.released.is_none()
+                        && loan.start.is_some_and(|start| h.acquired <= start)
+                })
+            })
+        else {
+            return;
+        };
+        if let Some(old) = self.active.insert(
+            id,
+            HomeSpell {
+                acquired: holding.acquired,
+                returned: date,
+                parent: loan.parent,
+                borrower: loan.borrower,
+                loan_fixtures: loan.eligible,
+                loan_minutes: loan.minutes,
+                minutes: 0,
+                eligible: 0,
+                last_eligible: player.happiness.eligible_official_matches_since_join,
+                integrated: None,
+            },
+        ) {
+            self.finished.push((id, old));
+        }
+    }
+
+    fn observe(&mut self, data: &SimulatorData, date: NaiveDate) {
+        let closed: Vec<_> = self
+            .active
+            .iter_mut()
+            .filter_map(|(&id, row)| {
+                let Some((player, team)) = data
+                    .player_with_team(id)
+                    .filter(|(p, t)| !p.is_on_loan() && t.club_id == row.parent)
+                else {
+                    return Some(id);
+                };
+                let eligible = player.happiness.eligible_official_matches_since_join;
+                if team.team_type == TeamType::Main {
+                    row.eligible += eligible.checked_sub(row.last_eligible).unwrap_or(eligible);
+                    if row.eligible >= 4 && row.minutes * 2 >= u32::from(row.eligible) * 90 {
+                        row.integrated.get_or_insert(date);
+                    }
+                }
+                row.last_eligible = eligible;
+                None
+            })
+            .collect();
+        for id in closed {
+            if let Some(row) = self.active.remove(&id) {
+                self.finished.push((id, row));
+            }
+        }
+    }
+
+    fn report(&self) {
+        let active = self.active.iter().map(|(id, row)| (*id, row));
+        for (id, r) in self
+            .finished
+            .iter()
+            .map(|(id, row)| (*id, row))
+            .chain(active)
+        {
+            println!(
+                "development_football player={id} owner={} signed={} borrower={} returned={} loan_eligible={} loan_minutes={} owner_eligible={} owner_minutes={} integrated={:?}",
+                r.parent,
+                r.acquired,
+                r.borrower,
+                r.returned,
+                r.loan_fixtures,
+                r.loan_minutes,
+                r.eligible,
+                r.minutes,
+                r.integrated
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Spells {
     active: BTreeMap<u32, Use>,
+    home: HomeFootball,
     replaced: Vec<(u32, Use)>,
     finished: BTreeMap<(u32, u32, u32, NaiveDate), Use>,
 }
@@ -101,9 +215,21 @@ impl Spells {
         }
     }
 
+    pub(super) fn home_minutes(&mut self, player: u32, club: u32, minutes: u32) {
+        if let Some(spell) = self
+            .home
+            .active
+            .get_mut(&player)
+            .filter(|r| r.parent == club)
+        {
+            spell.minutes += minutes;
+        }
+    }
+
     pub(super) fn observe(&mut self, data: &SimulatorData, date: NaiveDate) {
         for (id, mut row) in self.replaced.drain(..) {
             Self::finish(data, date, id, &mut row);
+            self.home.returned(data, id, &row, date);
             self.finished
                 .insert((id, row.parent, row.borrower, date), row);
         }
@@ -120,10 +246,12 @@ impl Spells {
                 return true;
             }
             Self::finish(data, date, id, row);
+            self.home.returned(data, id, row, date);
             self.finished
                 .insert((id, row.parent, row.borrower, date), *row);
             false
         });
+        self.home.observe(data, date);
     }
 
     fn finish(data: &SimulatorData, date: NaiveDate, id: u32, row: &mut Use) {
@@ -148,6 +276,7 @@ impl Spells {
     }
 
     pub(super) fn report(&self) {
+        self.home.report();
         let mut by_source = [Totals::default(), Totals::default()];
         let mut by_borrower = BTreeMap::<_, Totals>::new();
         for row in self.finished.values().chain(self.active.values()) {

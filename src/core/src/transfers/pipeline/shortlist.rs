@@ -1,6 +1,8 @@
 use crate::club::staff::DossierTuning;
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::scouting::recruitment::meeting::MeetingPass;
+use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::view::player::PlayerView;
 use chrono::NaiveDate;
 use log::debug;
@@ -155,9 +157,47 @@ struct BoardClubFinances {
 /// The club a shortlist is built for: one account of it, and where it can
 /// read the names it is offered.
 struct ShortlistBuyer<'a> {
+    development: Option<DevelopmentCapacity<'a>>,
     suitor: Suitor<'a>,
     world: WorldPool<'a>,
     market_map: &'a MarketMap,
+}
+
+impl<'a> ShortlistBuyer<'a> {
+    /// A funded loan place can support a player who would fall below the owner's depth chart.
+    fn can_place(
+        &self,
+        horizon: RecruitmentHorizon,
+        man: &PlayerSummary,
+        level: u8,
+        ceiling: u8,
+        confidence: f32,
+        fee: f64,
+        budget: f64,
+    ) -> bool {
+        if horizon != RecruitmentHorizon::Development
+            || ceiling <= level
+            || fee <= 0.0
+            || budget < fee
+        {
+            return false;
+        }
+        let Some(capacity) = self.development.as_ref() else {
+            return false;
+        };
+        let group = man.position_group;
+        capacity.budget(
+            group,
+            level,
+            man.nationality_country_id,
+            confidence,
+            fee,
+            f64::from(man.salary),
+        ) >= fee
+            && capacity
+                .destinations(group, level, man.nationality_country_id, man.salary, fee)
+                .any(|p| p.projected_share >= 0.5)
+    }
 }
 
 /// The fixed inputs of one market fallback screen: the buying club, the
@@ -333,6 +373,18 @@ impl ShortlistPass {
         {
             let plan = &club.transfer_plan;
             let buyer = ShortlistBuyer {
+                development: plan
+                    .transfer_requests
+                    .iter()
+                    .any(|r| {
+                        r.horizon() == RecruitmentHorizon::Development
+                            && r.budget_allocation > 0.0
+                            && !matches!(
+                                r.status,
+                                TransferRequestStatus::Abandoned | TransferRequestStatus::Fulfilled
+                            )
+                    })
+                    .then(|| DevelopmentCapacity::in_country(club, country, None, date)),
                 suitor: Suitor::of(country, club, date),
                 world,
                 market_map,
@@ -1290,6 +1342,15 @@ impl MarketScreen<'_> {
         if self
             .fit
             .surplus_for(horizon, p.skill_ability, est_potential, 0.4)
+            && !self.buyer.can_place(
+                horizon,
+                p,
+                p.skill_ability,
+                est_potential,
+                0.4,
+                p.estimated_value,
+                self.request.budget_allocation,
+            )
         {
             return None;
         }
@@ -1328,7 +1389,7 @@ impl MarketScreen<'_> {
         };
         Some(ShortlistCandidate {
             player_id: p.player_id,
-            score: (level / 200.0)
+            score: (level / 200.0 + 0.035 * p.experience.recognition())
                 * self.request.age_preference(p.age)
                 * budget_fit
                 * rival_penalty
@@ -1363,6 +1424,14 @@ impl ReportScreen<'_> {
             report.assessed_ability,
             report.assessed_potential,
             report.confidence,
+        ) && !self.buyer.can_place(
+            self.assignment.horizon,
+            summary,
+            report.assessed_ability,
+            report.assessed_potential,
+            report.confidence,
+            report.estimated_value,
+            self.budget_alloc,
         ) {
             return None;
         }
@@ -1412,7 +1481,10 @@ impl ReportScreen<'_> {
         };
         Some((
             report,
-            plausibility_mult * foot_mult * self.assignment.age_preference(summary.age),
+            plausibility_mult
+                * foot_mult
+                * self.assignment.age_preference(summary.age)
+                * (1.0 + 0.055 * summary.experience.recognition()),
         ))
     }
 
@@ -1540,8 +1612,9 @@ mod market_fallback_age_tests {
     use crate::transfers::market::{TransferListing, TransferListingType};
     use crate::transfers::pipeline::shortlist::ShortlistPass;
     use crate::transfers::pipeline::{
-        DetailedScoutingReport, RecruitmentHorizon, ScoutingRecommendation, TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestStatus,
-        WatchAvailability, WatchlistEntry,
+        DetailedScoutingReport, RecruitmentHorizon, ScoutingRecommendation, TransferNeedPriority,
+        TransferNeedReason, TransferRequest, TransferRequestStatus, WatchAvailability,
+        WatchlistEntry,
     };
     use crate::transfers::scouting::ScoutingPass;
     use crate::transfers::squad::development::DevelopmentCapacity;
@@ -1791,8 +1864,13 @@ mod market_fallback_age_tests {
         let buyer = &mut country.clubs[0].transfer_plan;
         buyer.initialized = true;
         buyer.transfer_requests[0] = TransferRequest::new(
-            1, PlayerPositionType::Goalkeeper, TransferNeedPriority::Important,
-            TransferNeedReason::FormationGap, 95, 110, 10_000_000.0,
+            1,
+            PlayerPositionType::Goalkeeper,
+            TransferNeedPriority::Important,
+            TransferNeedReason::FormationGap,
+            95,
+            110,
+            10_000_000.0,
         );
         let map = MarketMap::default();
         ScoutingPass::assign_scouts(&mut country, WorldPool::empty(), &map, date);
@@ -1800,10 +1878,18 @@ mod market_fallback_age_tests {
         let assignment = &mut plan.scouting_assignments[0];
         assert_eq!(assignment.horizon, RecruitmentHorizon::Immediate);
         assignment.reports_produced = 2;
-        let report = |player_id, assessed_ability, assessed_potential, estimated_value| DetailedScoutingReport {
-            player_id, assignment_id: assignment.id, assessed_ability, assessed_potential,
-            confidence: 0.9, estimated_value, recommendation: ScoutingRecommendation::Buy,
-            role_fit: 1.0, risk_flags: Vec::new(),
+        let report = |player_id, assessed_ability, assessed_potential, estimated_value| {
+            DetailedScoutingReport {
+                player_id,
+                assignment_id: assignment.id,
+                assessed_ability,
+                assessed_potential,
+                confidence: 0.9,
+                estimated_value,
+                recommendation: ScoutingRecommendation::Buy,
+                role_fit: 1.0,
+                risk_flags: Vec::new(),
+            }
         };
         plan.scouting_reports = vec![
             report(MarketAgeFixtures::PROSPECT_ID, 102, 174, 9_500_000.0),
@@ -1842,7 +1928,11 @@ mod market_fallback_age_tests {
         unchanged.id = control;
         unchanged.development = Default::default();
         *players.find_mut(control).unwrap() = unchanged;
-        country.clubs.push(MarketAgeFixtures::club(3, "Borrower", vec![MarketAgeFixtures::team(31, 3, Vec::new())]));
+        country.clubs.push(MarketAgeFixtures::club(
+            3,
+            "Borrower",
+            vec![MarketAgeFixtures::team(31, 3, Vec::new())],
+        ));
         let capacity = DevelopmentCapacity::in_country(&country.clubs[0], &country, None, date);
         let group = PlayerFieldPositionGroup::Goalkeeper;
         assert!(capacity.external_place(group, ability, 1, 100_000, 10_000_000.0));
@@ -2021,6 +2111,7 @@ mod readable_report_tests {
         let club = &country.clubs[0];
         let map = MarketMap::default();
         let buyer = ShortlistBuyer {
+            development: None,
             suitor: Suitor::of(&country, club, TestDate::today()),
             world: WorldPool::new(&readable, &index),
             market_map: &map,

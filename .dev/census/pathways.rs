@@ -5,10 +5,12 @@ mod clubs;
 mod contacts;
 #[path = "ownership.rs"]
 mod ownership;
-#[path = "spells.rs"]
-mod spells;
+#[path = "recruitment.rs"]
+mod recruitment;
 #[path = "speakers.rs"]
 mod speakers;
+#[path = "spells.rs"]
+mod spells;
 use crate::opening::OpeningLoans;
 use chrono::NaiveDate;
 use clubs::ClubSeasons;
@@ -448,6 +450,13 @@ impl PathwayCensus {
                     continue;
                 };
                 for id in side.main.iter().chain(&side.substitutes_used) {
+                    if let Some(stats) = details.player_stats.get(id) {
+                        self.spells.home_minutes(
+                            *id,
+                            team.club_id,
+                            u32::from(stats.minutes_played),
+                        );
+                    }
                     if let Some(story) = self.players.get_mut(id)
                         && let Some(stats) = details.player_stats.get(id)
                         && stats.minutes_played > 0
@@ -483,6 +492,11 @@ impl PathwayCensus {
             return;
         }
         let player = data.player(row.player_id);
+        log::debug!(target: "recruitment_census",
+            "registration day={} player={} kind={kind} seller={} buyer={} fee={} reason={} development={}",
+            row.transfer_date, row.player_id, row.from_club_id, row.to_club_id,
+            row.fee.amount, row.reason.key,
+            Cohort::arrival(row, player) == Some(Cohort::BoughtProspect));
         self.contacts.moved(row);
         self.clubs
             .moved(row.from_club_id, row.to_club_id, &row.transfer_type);

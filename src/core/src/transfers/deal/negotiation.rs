@@ -101,6 +101,13 @@ impl NegotiationStatus {
 
 #[derive(Debug, Clone)]
 pub struct TransferNegotiation {
+    /// The outside terms actually disclosed by this player's agent, before his answer.
+    pub disclosed_offer: Option<(
+        NaiveDate,
+        u32,
+        u32,
+        Option<super::offer::PromisedSquadStatus>,
+    )>,
     pub pitch_replies: Vec<PitchReply>,
     pub id: u32,
     pub player_id: u32,
@@ -240,6 +247,8 @@ pub struct TransferNegotiation {
     /// which is where "what did we buy him for" stops being derived from
     /// his age and his fee.
     pub mandate: Option<SigningMandate>,
+    /// The buying club's request that opened this negotiation.
+    pub shortlist_request_id: Option<u32>,
     /// How transformative the buying club means this signing to be — the
     /// [`crate::transfers::squad::plan::BriefTier`] of the request it
     /// answers, captured at creation. Drives the opening ratio and the
@@ -301,6 +310,7 @@ impl TransferNegotiation {
             .unwrap_or(created_date);
 
         TransferNegotiation {
+            disclosed_offer: None,
             pitch_replies: Vec::new(),
             id,
             player_id,
@@ -349,6 +359,7 @@ impl TransferNegotiation {
             approved_fee: None,
             rehearings: 0,
             mandate: None,
+            shortlist_request_id: None,
             brief_tier: None,
             staged_stance: None,
             staged_sporting_drop: None,

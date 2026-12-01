@@ -4,10 +4,10 @@ use crate::club::player::mind::SpellChange;
 use crate::club::player::transfer::ReleaseContext;
 use crate::club::process::{DepartedPlayer, DepartureKind};
 use crate::shared::{Currency, CurrencyValue};
+use crate::simulator::{CountryPhase, CountryWorkers};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::{CompletedTransfer, TransferType};
-use crate::simulator::{CountryPhase, CountryWorkers};
 use crate::world::SimulatorData;
 use crate::world::bootstrap::ClubIdentity;
 use crate::{Person, Player, PlayerSquadStatus, PlayerStatusType};
@@ -143,6 +143,9 @@ impl SimulatorData {
         }
         let mut departures: Vec<DepartedPlayer> = Vec::with_capacity(leaving.len());
         for player_id in leaving {
+            if let Some(holding) = club.finance.development.active(player_id) {
+                holding.released = Some(ctx.date);
+            }
             departures.extend(DepartedPlayer::read(
                 club,
                 player_id,

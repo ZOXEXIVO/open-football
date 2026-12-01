@@ -311,6 +311,7 @@ pub struct EmergencyCandidateView {
 /// slot's reason tag.
 #[derive(Debug, Clone)]
 pub struct EmergencyBuyerContext {
+    pub club_id: u32,
     /// Country reputation (0..10000). Drives the rep-drop tolerance —
     /// a low-rep club shouldn't sign a high-rep player even in an
     /// emergency because the player will refuse the offer anyway.
@@ -780,6 +781,7 @@ mod tests {
     impl ScoringFixtures {
         fn buyer(rep: u16, urgent: bool) -> EmergencyBuyerContext {
             EmergencyBuyerContext {
+                club_id: 0,
                 country_reputation: rep,
                 country_code: "en".to_string(),
                 continent_id: 1,

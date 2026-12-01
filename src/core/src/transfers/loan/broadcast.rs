@@ -12,10 +12,14 @@
 //! why they were sequential regions of one function rather than anything
 //! shareable.
 
+use crate::club::board::mandate::ProspectDestination;
+use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::loan::agreement::LoanTerms;
 use crate::transfers::market::window::MarketCadence;
+use crate::transfers::pipeline::InterestStage;
 use crate::transfers::squad::bands::TierBands;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::PlayerView;
@@ -154,6 +158,8 @@ pub(in crate::transfers::loan) struct ListingBroadcast;
 
 /// A player his parent club has loan-listed and is shopping around.
 struct Broadcastable {
+    destinations: [Option<ProspectDestination>; 3],
+    experience: RecruitmentExperience,
     candidate: ArrivalCandidate,
     home_share: f32,
     player_id: u32,
@@ -214,6 +220,7 @@ struct Sellable {
 
 /// A loan a parent club is offering around, and to whom.
 struct LoanPushAction {
+    evidence: Option<RecruitmentObservation>,
     borrower_id: u32,
     player_id: u32,
     selling_club_id: u32,
@@ -247,6 +254,27 @@ struct TransferPushAction {
 }
 
 impl ListingBroadcast {
+    pub(super) fn open_invitation(
+        country: &mut Country,
+        date: NaiveDate,
+        borrower_id: u32,
+        player: &PlayerSummary,
+        fee: f64,
+    ) {
+        Self::loan_open(
+            country,
+            date,
+            vec![LoanPushAction {
+                evidence: player.experience.sample().cloned(),
+                borrower_id,
+                player_id: player.player_id,
+                selling_club_id: player.club_id,
+                is_development: true,
+                offer_amount: fee,
+            }],
+        );
+    }
+
     /// A parent club that loan-listed somebody and got no answer goes looking.
     pub(in crate::transfers::loan) fn loans(country: &mut Country, date: NaiveDate) {
         let _mid_season_window = MarketCadence::is_mid_season_window_for(&country.code, date);
@@ -362,6 +390,11 @@ impl ListingBroadcast {
                 .iter()
                 .find(|candidate| candidate.player_id == listing.player_id);
             broadcastable.push(Broadcastable {
+                destinations: player
+                    .mandate()
+                    .and_then(|m| m.prospect_appraisal)
+                    .map_or([None; 3], |a| a.destinations),
+                experience: RecruitmentExperience::read(player, date),
                 candidate: ArrivalCandidate::observed(player, date),
                 home_share: LoanFootballBoard::home(Some(parent_team), player),
                 player_id: listing.player_id,
@@ -518,6 +551,7 @@ impl ListingBroadcast {
                 .collect();
             if let Some(borrower_id) = InterestDraw::pick(&destinations) {
                 actions.push(LoanPushAction {
+                    evidence: b.experience.sample().cloned(),
                     borrower_id,
                     player_id: b.player_id,
                     is_development: b.is_development,
@@ -784,7 +818,14 @@ impl ListingBroadcast {
         let club = borrower.club;
         let team = borrower.team;
         let depth = &borrower.depth;
+        let prior = b
+            .destinations
+            .iter()
+            .flatten()
+            .find(|p| p.club == club.id && p.through > date);
+        let contact = prior.map_or(1.0, |p| 1.0 + 0.6 * p.projected_share);
         agreement
+            * contact
             * Self::cascade_weight(parent.offered_tier, team.reputation.level(), b)
             * DestinationAppeal {
                 borrower_rep: team.reputation.world,
@@ -838,7 +879,7 @@ impl ListingBroadcast {
         .for_budget(
             request,
             b.guard.as_ref().map_or(0.0, LoanAssetGuard::market_value),
-        )
+        ) * (1.0 + 0.30 * b.experience.recognition())
     }
 
     /// How much the parent's own cascade prefers this destination.
@@ -934,6 +975,18 @@ impl ListingBroadcast {
                 p_age,
                 p_ambition,
             ) {
+                if let Some(club) = country
+                    .clubs
+                    .iter_mut()
+                    .find(|c| c.id == action.borrower_id)
+                {
+                    club.transfer_plan.record_appearance_interest(
+                        action.player_id,
+                        date,
+                        InterestStage::Enquiry,
+                        action.evidence.as_ref(),
+                    );
+                }
                 let (p_name, sc_name) = PlayerView::resolve_player_and_club_name(
                     country,
                     action.player_id,

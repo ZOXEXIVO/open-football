@@ -538,7 +538,22 @@ impl LoanPipeline {
 
             let team_id = club.teams.teams.first().map(|t| t.id).unwrap_or(0);
 
-            let asking_price = if candidate.loan_fee > 0.0 {
+            let quoted = player
+                .mandate()
+                .and_then(|m| m.prospect_appraisal)
+                .filter(|a| a.placement_improves(a.home_share))
+                .and_then(|a| {
+                    a.destinations
+                        .into_iter()
+                        .flatten()
+                        .find(|d| d.through > date)
+                });
+            let asking_price = if let Some(place) = quoted {
+                CurrencyValue::new(
+                    f64::from(place.loan_fee) / LoanMoney::OFFER_SHARE,
+                    Currency::Usd,
+                )
+            } else if candidate.loan_fee > 0.0 {
                 CurrencyValue {
                     amount: candidate.loan_fee,
                     currency: Currency::Usd,
@@ -731,7 +746,7 @@ impl ForeignUnsolicitedLoanTarget {
 /// deep, and `would_get_minutes` rejects destinations where the player
 /// would sit behind a wall of clearly better names — a development loan
 /// must buy pitch time, not a bench seat.
-struct BorrowerPositionDepth {
+pub(in crate::transfers) struct BorrowerPositionDepth {
     /// Headcount view: who is FILED under each group. A man occupies one
     /// shirt in the squad register however many roles he can play, so the
     /// squad-bloat cap counts labels.
@@ -926,14 +941,19 @@ impl BorrowerPositionDepth {
         candidate_ability: u8,
         parent_best_in_group: u8,
     ) -> bool {
-        if parent_best_in_group == 0 || MarketSwitches::loan_guard_off() {
-            return true;
-        }
         let best_here = self
             .role_row(group)
             .and_then(|(_, abilities)| abilities.iter().copied().max())
             .unwrap_or(0);
-        if best_here == 0 {
+        Self::suitable_standard(best_here, candidate_ability, parent_best_in_group)
+    }
+
+    pub(crate) fn suitable_standard(
+        best_here: u8,
+        candidate_ability: u8,
+        parent_best_in_group: u8,
+    ) -> bool {
+        if best_here == 0 || parent_best_in_group == 0 || MarketSwitches::loan_guard_off() {
             return true;
         }
         let readiness = LevelBand::readiness_of(candidate_ability, parent_best_in_group);

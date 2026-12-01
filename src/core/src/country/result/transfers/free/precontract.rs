@@ -23,6 +23,7 @@ use super::pricing::{BuyerRoleFit, FreeAgentMarketCalculator};
 use crate::Club;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::contract::RENEWAL_REJECTED_LABEL;
+use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::transfer::{LevelFloor, MarketStage, PreContractAgreement};
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::PotentialEstimator;
@@ -107,6 +108,7 @@ impl StagedPreContract {
 /// One expiring player worth pre-signing, lifted out of the roster scan so
 /// the buyer search doesn't hold a borrow on the whole club list.
 struct LeavingPlayer {
+    experience: RecruitmentExperience,
     arrival: ArrivalCandidate,
     player_id: u32,
     current_club_id: u32,
@@ -429,7 +431,14 @@ impl PreContractManager {
             buying_rep,
             &MarketMap::default(),
         );
-        OfferViewBuilder::apply_terms(&mut offer, country, player.id, Some(terms), &stance);
+        OfferViewBuilder::apply_terms(
+            &mut offer,
+            country,
+            player.id,
+            Some(terms),
+            &stance,
+            &MarketMap::default(),
+        );
         let config = AppraisalConfig::default();
         let disposition = PlayerDisposition::for_negotiation(
             country.id,
@@ -481,6 +490,7 @@ impl PreContractManager {
                         continue;
                     }
                     out.push(LeavingPlayer {
+                        experience: RecruitmentExperience::read(player, date),
                         arrival: ArrivalCandidate::observed(player, date),
                         player_id: player.id,
                         current_club_id: club.id,
@@ -496,6 +506,11 @@ impl PreContractManager {
             }
         }
         country.transfer_market.pre_contract_sources = sources.into();
+        out.sort_by(|a, b| {
+            b.experience
+                .recognition()
+                .total_cmp(&a.experience.recognition())
+        });
         out
     }
 
@@ -630,6 +645,7 @@ impl PreContractManager {
                         to_club_id,
                         from_club_id: player.current_club_id,
                         agreement: PreContractAgreement {
+                            request_id: Some(request.id),
                             pitch: None,
                             pitch_eligible: None,
                             playing_time: None,
@@ -875,6 +891,46 @@ mod tests {
     }
 
     #[test]
+    fn precontract_shortlist_orders_the_matched_madrid_teens_by_official_involvement() {
+        use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+        use crate::league::result::appearances::Madrid;
+        let day = PreContractFixtures::d(2027, 4, 5);
+        let mut players = Vec::new();
+        for (id, cup, minutes) in [
+            (1, false, &[][..]),
+            (2, false, &[8, 3][..]),
+            (3, true, &[8, 3][..]),
+        ] {
+            let tournament =
+                cup.then_some((CompetitionTier::EuropaLeague, CompetitionStage::GroupStage));
+            let mut player = Madrid::recruitment_player(tournament, minutes, false);
+            player.id = id;
+            player.contract = PreContractFixtures::leaving_player(id, day, 1).contract;
+            players.push(player);
+        }
+        let seller = PreContractFixtures::club(100, PreContractFixtures::team(11, 100, players));
+        let mut country = PreContractFixtures::country(vec![seller]);
+        let leaving = PreContractManager::collect_leaving_players(
+            &mut country,
+            day,
+            &TransferConfig::default(),
+        );
+        assert_eq!(
+            leaving.iter().map(|p| p.player_id).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+        assert_eq!(
+            leaving[0].experience.sample().unwrap().side_total.minutes,
+            Some(11)
+        );
+        assert_eq!(
+            leaving[1].experience.sample().unwrap().side_total.minutes,
+            Some(11)
+        );
+        assert!(leaving[2].experience.sample().is_none());
+    }
+
+    #[test]
     fn pre_contract_is_staged_without_moving_the_player_before_expiry() {
         let today = PreContractFixtures::d(2026, 3, 1);
         let config = TransferConfig::default();
@@ -1044,6 +1100,7 @@ mod tests {
         let mut leaver = PreContractFixtures::leaving_player(1, today, 0);
         leaver.stage_pre_contract(
             PreContractAgreement {
+                request_id: None,
                 pitch: None,
                 pitch_eligible: None,
                 to_club_id: 200,
@@ -1117,6 +1174,7 @@ mod tests {
         /// A standard staged agreement pointing at `to_club_id`.
         fn agreement_to(to_club_id: u32, today: NaiveDate) -> PreContractAgreement {
             PreContractAgreement {
+                request_id: None,
                 pitch: None,
                 pitch_eligible: None,
                 to_club_id,
@@ -1456,6 +1514,7 @@ mod tests {
 
     fn leaving_keeper(ability: u8) -> LeavingPlayer {
         LeavingPlayer {
+            experience: Default::default(),
             arrival: ArrivalCandidate {
                 id: 1,
                 position: PlayerPositionType::Goalkeeper,
@@ -1732,6 +1791,7 @@ mod pre_contract_badge_tests {
         let mut player = player_with_contract(NaiveDate::from_ymd_opt(2026, 6, 30).unwrap());
         player.stage_pre_contract(
             PreContractAgreement {
+                request_id: None,
                 pitch: None,
                 pitch_eligible: None,
                 playing_time: None,

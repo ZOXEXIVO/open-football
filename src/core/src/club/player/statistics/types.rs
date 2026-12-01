@@ -15,6 +15,8 @@ pub struct TeamInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct PlayerStatistics {
+    /// Fixture evidence is shared by the live, frozen and display copies of a stat slice.
+    pub appearances: Option<std::sync::Arc<Vec<super::AppearanceEvidence>>>,
     pub played: u16,
     pub played_subs: u16,
 
@@ -429,6 +431,7 @@ impl PlayerStatistics {
     /// Merge another stat set into this one (combine stints at same club in one season).
     /// Weighted-averages the rating, sums everything else.
     pub fn merge_from(&mut self, other: &PlayerStatistics) {
+        self.merge_appearances(other);
         // Snapshot BOTH ledgers for both sides before writing anything.
         // The legacy-synthesis branches read `average_rating`, `played`
         // and `played_subs`, all of which this method overwrites — so

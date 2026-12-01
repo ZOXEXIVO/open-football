@@ -122,6 +122,7 @@ fn outcome<'a>(
     let won = team_for > team_against;
     let lost = team_for < team_against;
     MatchOutcome {
+        appearance: None,
         stats: s,
         effective_rating: rating,
         participation,
@@ -241,6 +242,7 @@ mod recruitment_pledge {
 
     fn invite(p: &Player, claim: PitchClaim) -> RecruitmentPitch {
         RecruitmentPitch {
+            coaching: None,
             manager_id: 19,
             club_id: 7,
             team_id: 70,
@@ -788,6 +790,7 @@ fn borrowed_appearance_books_to_secondary_team_not_home() {
     // A Premier League appearance fielded for the MAIN team (borrowed up).
     let s = stats(7.5, 2, 0, 0, PlayerFieldPositionGroup::Forward);
     let o = MatchOutcome {
+        appearance: None,
         stats: &s,
         effective_rating: 7.5,
         participation: MatchParticipation::Starter,
@@ -848,6 +851,7 @@ fn home_appearance_books_to_player_statistics() {
     // A Second-Division appearance for his OWN (home) team.
     let s = stats(7.0, 1, 0, 0, PlayerFieldPositionGroup::Forward);
     let o = MatchOutcome {
+        appearance: None,
         stats: &s,
         effective_rating: 7.0,
         participation: MatchParticipation::Starter,
@@ -7512,6 +7516,7 @@ fn a_synthetic_squad_kicks_off_neutral() {
 
 fn ordinary_match_at(is_friendly: bool, stats: &PlayerMatchEndStats) -> MatchOutcome<'_> {
     MatchOutcome {
+        appearance: None,
         stats,
         effective_rating: 6.5,
         participation: MatchParticipation::Starter,

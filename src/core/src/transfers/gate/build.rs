@@ -19,6 +19,7 @@
 
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
 use crate::club::staff::DossierTuning;
+use crate::transfers::scouting::tournament::TournamentCoverage;
 use chrono::NaiveDate;
 
 use super::{
@@ -41,6 +42,7 @@ use std::cell::RefCell;
 /// fee it can reach and the markets it knows. Every route and every stage
 /// reads the club through it, so no two of them can disagree about it.
 pub(crate) struct Suitor<'a> {
+    pub(crate) tournaments: TournamentCoverage,
     club: &'a Club,
     date: NaiveDate,
     pub country_id: u32,
@@ -104,6 +106,7 @@ impl<'a> Suitor<'a> {
             }
         }
         Suitor {
+            tournaments: TournamentCoverage::of(club, country),
             club,
             date,
             country_id: country.id,
@@ -182,12 +185,13 @@ impl<'a> Suitor<'a> {
             return 1.0;
         }
         let key = (target.nationality_country_id, target.country_id);
-        if let Some(cached) = self.reach.borrow().get(&key) {
-            return *cached;
-        }
-        let reach = self.reach_for_pair(market_map, key);
-        self.reach.borrow_mut().insert(key, reach);
-        reach
+        let cached = self.reach.borrow().get(&key).copied();
+        let geography = cached.unwrap_or_else(|| {
+            let reach = self.reach_for_pair(market_map, key);
+            self.reach.borrow_mut().insert(key, reach);
+            reach
+        });
+        self.tournaments.reach(&target.experience, geography)
     }
 
     /// The same read, addressed by `(nationality, country he plays in)`.
@@ -250,7 +254,13 @@ impl TransferMovePlausibility {
         terms: MoveTerms,
         market_reach: f32,
     ) -> TransferMoveAssessment {
-        Self::assess(&MoveInputs::of(suitor, target, terms, market_reach))
+        let mut reading = Self::assess(&MoveInputs::of(suitor, target, terms, market_reach));
+        if target.loan_parent.is_some() && reading.stage > super::TransferMoveStage::CanScoutQuietly
+        {
+            reading.stage = super::TransferMoveStage::CanScoutQuietly;
+            reading.blocking_reason = Some(super::TransferPlausibilityReason::PlayingOnLoan);
+        }
+        reading
     }
 }
 

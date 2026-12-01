@@ -10,11 +10,88 @@ use std::collections::{BTreeMap, HashSet};
 pub struct OpeningLoans;
 
 impl OpeningLoans {
-    pub fn report(data: &SimulatorData) {
+    pub fn report(data: &SimulatorData, positions_only: bool) {
         let date = data.date.date();
+        Self::report_starting_world(data);
+        if positions_only {
+            Self::report_positions(data);
+            return;
+        }
         let source = Self::source(date);
         Self::cohort("source", date, &source);
         Self::report_world(data, date, &source);
+    }
+
+    /// Record the hydrated primary positions, including generated players, before any market decision.
+    fn report_positions(data: &SimulatorData) {
+        let players = data
+            .continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .flat_map(|c| &c.clubs)
+            .flat_map(|club| {
+                club.teams
+                    .iter()
+                    .flat_map(|t| t.players.iter())
+                    .chain(club.academy.players.iter())
+            })
+            .chain(data.free_agents.iter());
+        let positions: BTreeMap<_, _> = players
+            .map(|p| (p.id, p.position().position_group()))
+            .collect();
+        for (player, group) in positions {
+            println!("opening_position player={player} group={group:?}");
+        }
+    }
+
+    fn report_starting_world(data: &SimulatorData) {
+        let mut clubs = Vec::new();
+        let mut players = Vec::new();
+        let roster = |player: &Player, team: u32| {
+            (
+                player.id,
+                team,
+                player.player_attributes.current_ability,
+                player.player_attributes.potential_ability,
+                player.owner_wage(),
+            )
+        };
+        for country in data.continents.iter().flat_map(|c| &c.countries) {
+            for club in &country.clubs {
+                clubs.push((
+                    country.id,
+                    club.id,
+                    club.finance.balance.balance,
+                    club.finance
+                        .transfer_budget
+                        .as_ref()
+                        .map(|b| b.amount.to_bits()),
+                    club.finance
+                        .wage_budget
+                        .as_ref()
+                        .map(|b| b.amount.to_bits()),
+                ));
+                for team in club.teams.iter() {
+                    players.extend(team.players.iter().map(|p| roster(p, team.id)));
+                }
+            }
+        }
+        players.extend(data.free_agents.iter().map(|p| roster(p, 0)));
+        clubs.sort_unstable();
+        players.sort_unstable();
+        let mut hash = Sha256::new();
+        for club in &clubs {
+            hash.update(format!("club {club:?}\n"));
+        }
+        for player in &players {
+            hash.update(format!("player {player:?}\n"));
+        }
+        println!(
+            "opening roster_and_budgets_sha256={} clubs={} players={}",
+            CensusRun::hex(&hash.finalize()),
+            clubs.len(),
+            players.len()
+        );
     }
 
     fn source(date: NaiveDate) -> BTreeMap<u32, (u32, u32, u8)> {

@@ -50,6 +50,45 @@ fn played(results: &[(usize, MatchResultRaw)], index: usize) -> String {
 }
 
 #[test]
+fn club_match_carries_its_official_appearance_sheet_in_either_engine() {
+    use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+    use crate::r#match::Match;
+    let id = String::from("quarter-final-leg-2");
+    let mut context = FixtureContext::new(
+        &id,
+        NaiveDate::from_ymd_opt(2027, 4, 8).unwrap(),
+        CompetitionKind::Continental,
+        true,
+    );
+    context.continental_round = Some(CompetitionStage::QuarterFinals);
+    let tier = CompetitionTier::EuropaLeague;
+    let home = squad(1, 100);
+    let away = squad(2, 200);
+    let starters: Vec<_> = home.main_squad.iter().map(|p| p.id).collect();
+    let result = Match::make(
+        id.clone(),
+        tier.league_id(),
+        tier.slug(),
+        home,
+        away,
+        context,
+    )
+    .play();
+    assert_eq!(result.id, id);
+    let raw = result.details.unwrap();
+    assert_eq!(raw.fixture, Some(context));
+    assert_eq!(raw.left_team_players.team_id, 1);
+    assert_eq!(raw.left_team_players.main, starters);
+    assert!(starters.iter().all(|id| raw.player_stats.contains_key(id)));
+    assert!(
+        raw.left_team_players
+            .substitutes_used
+            .iter()
+            .all(|id| raw.left_team_players.substitutes.contains(id))
+    );
+}
+
+#[test]
 fn a_fixture_plays_the_same_whichever_order_its_batch_is_in() {
     let _seed = RandomEngine::hold_seed_for_test(0x5EED_F1C7);
     let pool = MatchPlayEnginePool::new(2);

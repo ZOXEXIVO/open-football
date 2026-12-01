@@ -103,19 +103,19 @@
 //! whole run into silence; redirect directly instead.
 
 mod guards;
-mod replacement;
 #[path = "../../census/opening.rs"]
 mod opening;
 #[path = "../../census/pathways.rs"]
 mod pathways;
+mod replacement;
 #[path = "../../census/run.rs"]
 mod run;
 
 use core::club::board::ChairmanAmbition;
 use core::club::board::mandate::{MandateExit, MandateOutcome, MandatePurpose};
 use core::club::board::ownership::{ClubBenefactor, OwnershipType};
-use core::club::player::player::TransferRequestReason;
 use core::club::player::mind::GoalKind;
+use core::club::player::player::TransferRequestReason;
 use core::club::player::statistics::StuckCareerScan;
 use core::club::player::transfer::MarketStage;
 use core::club::player::transfer::{BigStagePull, BigStagePullContext};
@@ -3830,7 +3830,10 @@ impl LoanAssetCensus {
                             let Some(parent_id) = loan.loan_from_club_id else {
                                 continue;
                             };
-                            if !self.seen.insert((player.id, parent_id, club.id, loan.started)) {
+                            if !self
+                                .seen
+                                .insert((player.id, parent_id, club.id, loan.started))
+                            {
                                 continue;
                             }
                             // Day zero is the world as the source database
@@ -3855,7 +3858,9 @@ impl LoanAssetCensus {
                             let parent = data.club(parent_id);
                             let (parent_league_rep, parent_club_rep) = parent
                                 .zip(data.country_by_club(parent_id))
-                                .map(|(c, nation)| PlayerValuationCalculator::seller_context(nation, c))
+                                .map(|(c, nation)| {
+                                    PlayerValuationCalculator::seller_context(nation, c)
+                                })
                                 .unwrap_or((0, 0));
                             let parent_main = parent
                                 .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()));
@@ -5054,10 +5059,14 @@ impl SimHarness {
     fn generate() -> Self {
         let database = DatabaseLoader::load();
         let data = DatabaseGenerator::generate(&database);
-        OpeningLoans::report(&data);
+        OpeningLoans::report(&data, false);
         let pathways = CareerPathwayCensus::at_opening(&data);
         let transfers = TransferCensus::at_opening(&data, &database);
-        Self { data, pathways, transfers }
+        Self {
+            data,
+            pathways,
+            transfers,
+        }
     }
 
     fn tick(&mut self) -> SimulationResult {
@@ -5079,8 +5088,11 @@ impl SimHarness {
     }
 
     fn run(&mut self, days: u32, every: Option<u32>, observe_football: bool) {
-        let mut guards = observe_football.then(|| guards::FootballGuards::at_opening(&self.data, days));
-        if days == 0 && let Some(guards) = &mut guards {
+        let mut guards =
+            observe_football.then(|| guards::FootballGuards::at_opening(&self.data, days));
+        if days == 0
+            && let Some(guards) = &mut guards
+        {
             guards.report_if_finished(0);
         }
         let start = Instant::now();
@@ -5110,6 +5122,7 @@ impl SimHarness {
             }
         }
         self.pathways.report();
+        CareerPathwayCensus::report_recruitment(&self.data);
         self.transfers.report(&self.data, days);
         eprintln!(
             "simulated {days} days in {:.1}s",
@@ -5873,15 +5886,25 @@ impl HarnessUsage {
     ];
 
     fn print() {
-        println!("dev_transfers [days] [--every N] [--seed S] [--parallel] [--threads N] [--guard-observers] [--help]");
-        println!("  --guard-observers   Observe the opening 330 days of team sheets and four years of development.");
+        println!(
+            "dev_transfers [days] [--every N] [--seed S] [--parallel] [--threads N] [--guard-observers] [--help]"
+        );
+        println!(
+            "  --guard-observers   Observe the opening 330 days of team sheets and four years of development."
+        );
         println!();
         println!("  days       world ticks to simulate (default {DEFAULT_DAYS})");
         println!("  --every N  print an interim report every N days");
         println!("  --seed S   pin the simulation seed before generation");
-        println!("  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)");
-        println!("  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers");
-        println!("  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)");
+        println!(
+            "  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)"
+        );
+        println!(
+            "  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers"
+        );
+        println!(
+            "  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)"
+        );
         println!();
         println!("A/B arms — set to 1 to DISARM the named market arm:");
         for (name, what) in Self::ARMS {
@@ -5936,13 +5959,18 @@ impl SimHarness {
                     let value = options.next().expect("--every requires days");
                     every = Some(value.parse().expect("invalid interval"));
                 }
-                _ => days = arg.parse().expect("expected a day count or a census option"),
+                _ => {
+                    days = arg
+                        .parse()
+                        .expect("expected a day count or a census option")
+                }
             }
         }
         run.apply();
 
         if observe_football {
-            guards::FootballGuards::provenance(&args).expect("guard observer executable provenance");
+            guards::FootballGuards::provenance(&args)
+                .expect("guard observer executable provenance");
         }
         HarnessUsage::print_arms();
         eprintln!("generating world…");

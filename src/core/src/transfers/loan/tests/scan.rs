@@ -418,6 +418,7 @@ fn foreign_scan_opens_affordable_cover_talks_for_a_fit_35_year_old() {
                 ended: end,
                 promised_share: Some(0.6),
                 role_trust: Some(0.8),
+                settling: None,
                 spell: LoanSpellRecord {
                     verdict: LoanSpellVerdict::Successful,
                     eligible_fixtures: 20,
@@ -797,4 +798,304 @@ fn a_borrower_without_wage_room_cannot_claim_a_funded_clubs_target() {
     }
     assert_eq!(funded_wins.iter().sum::<usize>(), 64);
     assert!(funded_wins.iter().all(|&wins| wins > 0));
+}
+
+#[test]
+fn an_invited_borrower_can_counter_for_an_option_or_give_the_shirt_to_its_own_keeper() {
+    use crate::competitions::global::GlobalCompetitions;
+    use crate::continent::Continent;
+    use crate::{PlayerStatusType, SimulatorData};
+    let day = Fx::monday();
+    let setup = |promote: bool| {
+        let mut prospect = Fx::keeper(200, 80, 145, 18, false);
+        prospect.statuses.add(day, PlayerStatusType::Loa);
+        let mut next = Fx::keeper(201, 78, 145, 18, false);
+        next.statuses.add(day, PlayerStatusType::Loa);
+        let parent = Fx::club(
+            1,
+            vec![
+                Fx::team(
+                    10,
+                    1,
+                    TeamType::Main,
+                    5500,
+                    vec![
+                        Fx::keeper(101, 122, 122, 27, false),
+                        Fx::keeper(102, 115, 115, 26, false),
+                    ],
+                ),
+                Fx::team(11, 1, TeamType::Reserve, 4100, vec![prospect, next]),
+            ],
+            12_000_000,
+        );
+        let mut borrower = Fx::club(
+            2,
+            vec![Fx::team(
+                20,
+                2,
+                TeamType::Main,
+                5400,
+                vec![Fx::keeper(231, 60, 61, 23, false)],
+            )],
+            6_000_000,
+        );
+        borrower.transfer_plan.initialized = true;
+        if promote {
+            let young = Fx::keeper(222, 115, 150, 17, true);
+            assert!(borrower.academy.pathway_readiness_score(&young, day) >= 50);
+            borrower.academy.players.add(young);
+        }
+        let mut country = TestCountry::new(1)
+            .code("GB-ENG")
+            .league_reputation(5000)
+            .clubs(vec![parent, borrower])
+            .build();
+        for player in [200, 201] {
+            country
+                .transfer_market
+                .add_listing(TransferListing::new_with_origin(
+                    player,
+                    1,
+                    11,
+                    CurrencyValue::new(40_000.0, Currency::Usd),
+                    day,
+                    TransferListingType::Loan,
+                    TransferListingOrigin::SellerListed,
+                ));
+        }
+        let continent = Continent::new(1, "Europe".into(), vec![country], vec![]);
+        SimulatorData::new(
+            day.and_hms_opt(12, 0, 0).unwrap(),
+            vec![continent],
+            GlobalCompetitions::new(vec![]),
+        )
+    };
+    let mut promotes = setup(true);
+    assert!(!LoanPipeline::contact_borrower(
+        &mut promotes,
+        1,
+        200,
+        1,
+        2,
+        None,
+        day
+    ));
+    let mut buys_minutes = setup(false);
+    buys_minutes
+        .country_mut(1)
+        .unwrap()
+        .transfer_market
+        .listings
+        .iter_mut()
+        .find(|l| l.player_id == 200)
+        .unwrap()
+        .asking_price
+        .amount = 2_000_000.0;
+    assert!(!LoanPipeline::contact_borrower(
+        &mut buys_minutes,
+        1,
+        200,
+        1,
+        2,
+        None,
+        day
+    ));
+    assert!(LoanPipeline::contact_borrower(
+        &mut buys_minutes,
+        1,
+        200,
+        1,
+        2,
+        Some(24_000),
+        day
+    ));
+    let country = buys_minutes.country_mut(1).unwrap();
+    let offer = country
+        .transfer_market
+        .negotiations
+        .values_mut()
+        .find(|n| n.player_id == 200)
+        .unwrap();
+    assert!(
+        offer.current_offer.base_fee.amount > 0.0
+            && offer.current_offer.base_fee.amount <= 24_000.0
+    );
+    assert!(
+        offer
+            .current_offer
+            .loan_future_fee()
+            .is_some_and(|(fee, mandatory)| fee.amount > 0.0 && !mandatory)
+    );
+    let role = offer
+        .current_offer
+        .personal_terms
+        .as_ref()
+        .unwrap()
+        .playing_time
+        .as_ref()
+        .unwrap();
+    assert!(role.share >= 0.5);
+    offer.advance_to_medical(day);
+    assert!(!LoanPipeline::contact_borrower(
+        &mut buys_minutes,
+        1,
+        201,
+        1,
+        2,
+        None,
+        day
+    ));
+}
+
+impl LoanPipeline {
+    pub(crate) fn matched_borrower_markets(
+        cup: bool,
+        solvent: bool,
+    ) -> (Vec<u32>, Country, Country, u32, NaiveDate) {
+        use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+        use crate::league::result::appearances::Madrid;
+        use crate::transfers::market::knowledge::PlacementReachIndex;
+        use crate::transfers::scouting::ScoutingPass;
+        use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+        use crate::transfers::{
+            MarketMap, TransferNeedPriority, TransferNeedReason, TransferRequest,
+        };
+        use crate::{
+            PlayerStatusType, StaffClubContract, StaffCollection, StaffPosition, StaffStatus,
+            StaffStub,
+        };
+        let day = NaiveDate::from_ymd_opt(2027, 7, 5).unwrap();
+        let mut target = Madrid::returned_recruit(cup.then_some((
+            CompetitionTier::EuropaLeague,
+            CompetitionStage::QuarterFinals,
+        )));
+        let player_id = target.id;
+        let owner = target
+            .statistics_history
+            .completed_loans
+            .last()
+            .unwrap()
+            .parent_club_id;
+        let model = Fx::keeper(player_id, 88, 130, 18, false);
+        target.player_attributes = model.player_attributes;
+        target.skills = model.skills;
+        target.positions = model.positions;
+        target.contract = model.contract;
+        target.statuses.add(day, PlayerStatusType::Loa);
+        let senior = vec![
+            Fx::keeper(191, 117, 117, 27, false),
+            Fx::keeper(192, 109, 109, 26, false),
+        ];
+        let parent = Fx::club(
+            owner,
+            vec![
+                Fx::team(110, owner, TeamType::Main, 5200, senior),
+                Fx::team(111, owner, TeamType::Reserve, 4200, vec![target]),
+            ],
+            12_000_000,
+        );
+        let mut source = TestCountry::new(1)
+            .code("az")
+            .league_reputation(4100)
+            .clubs(vec![parent])
+            .build();
+        let pool = ScoutingPass::collect_player_pool(&source, day, true);
+        let prospect = pool.iter().find(|s| s.player_id == player_id).unwrap();
+        let evidence = prospect.experience.sample().unwrap();
+        assert_eq!(evidence.example.context.side.name, "Borrower");
+        assert_eq!(evidence.side_total.minutes, Some(11));
+        let index = WorldPoolIndex::build(&pool);
+        let mut clubs = Vec::new();
+        for id in [20, 30] {
+            let mut club = Fx::club(
+                id,
+                vec![Fx::team(
+                    id * 10,
+                    id,
+                    TeamType::Main,
+                    5400,
+                    vec![Fx::keeper(id * 10 + 1, 60, 60, 26, false)],
+                )],
+                10_000_000,
+            );
+            club.transfer_plan.initialized = true;
+            if id == 20 {
+                let mut scout = StaffStub::build();
+                scout.id = 520;
+                scout.contract = Some(StaffClubContract::new(
+                    35_000,
+                    day + Duration::days(730),
+                    StaffPosition::Scout,
+                    StaffStatus::Active,
+                ));
+                club.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![scout]);
+            }
+            if !solvent {
+                club.finance.wage_budget = Some(CurrencyValue::new(1.0, Currency::Usd));
+            }
+            club.transfer_plan
+                .transfer_requests
+                .push(TransferRequest::new(
+                    1,
+                    PlayerPositionType::Goalkeeper,
+                    TransferNeedPriority::Critical,
+                    TransferNeedReason::FormationGap,
+                    60,
+                    90,
+                    850_000.0,
+                ));
+            clubs.push(club);
+        }
+        let mut destination = TestCountry::new(2)
+            .continent_id(1)
+            .code("it")
+            .league_reputation(4500)
+            .clubs(clubs)
+            .build();
+        LoanPipeline::scan_foreign_loan_market(
+            &mut destination,
+            WorldPool::new(&pool, &index).foreign(2),
+            day,
+            &MarketMap::default(),
+            &PlacementReachIndex::default(),
+        );
+        let talks: Vec<_> = destination
+            .transfer_market
+            .negotiations
+            .values()
+            .filter(|n| n.is_loan && n.player_id == player_id)
+            .map(|n| n.buying_club_id)
+            .collect();
+        // A borrower at home gets the same vacancy and wage limit on both team sheets.
+        let mut home = Fx::club(
+            40,
+            vec![Fx::team(
+                400,
+                40,
+                TeamType::Main,
+                5400,
+                vec![Fx::keeper(401, 60, 60, 26, false)],
+            )],
+            10_000_000,
+        );
+        home.transfer_plan.initialized = true;
+        if !solvent {
+            home.finance.wage_budget = Some(CurrencyValue::new(1.0, Currency::Usd));
+        }
+        home.transfer_plan
+            .transfer_requests
+            .push(TransferRequest::new(
+                1,
+                PlayerPositionType::Goalkeeper,
+                TransferNeedPriority::Critical,
+                TransferNeedReason::FormationGap,
+                60,
+                90,
+                850_000.0,
+            ));
+        source.clubs.push(home);
+        Fx::loan_list(&mut source, player_id, owner, 111);
+        LoanPipeline::scan_loan_market(&mut source, day);
+        (talks, destination, source, player_id, day)
+    }
 }

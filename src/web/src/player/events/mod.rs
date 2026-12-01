@@ -1,3 +1,4 @@
+mod pledges;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
@@ -1167,6 +1168,7 @@ impl PlayerEventsCounter {
     /// rows than the page shows is worse than no badge.
     pub fn count(player: &core::Player) -> usize {
         Self::visible_iter(player).count()
+            + pledges::PledgeFeed::dated(player).count()
             + player.decision_history.items.len()
             + player.mind.journal().len()
             + player.mind.career.anchors.chapters.len()
@@ -1221,6 +1223,11 @@ impl PlayerEventFeed {
                 .items
                 .iter()
                 .map(|row| DecisionRender::to_event(row, events_i18n, today)),
+        );
+
+        events.extend(
+            pledges::PledgeFeed::dated(player)
+                .map(|row| row.render(simulator_data, events_i18n, today)),
         );
 
         // And so does his own head. Not truncated either — the journal is

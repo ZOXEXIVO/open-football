@@ -15,6 +15,7 @@
 //! willingness, the asset ledger's sale motive, the squad page — never as
 //! a gate.
 
+use super::loan_return::ReturnMarket;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -114,7 +115,7 @@ impl PathwayReview {
     /// side, rather than merely good enough to be …
     const PLAYING_SHARE: f32 = 0.45;
     /// … and the lower one it settles for when the boy has asked to go.
-    const ASKED_PLAYING_SHARE: f32 = 0.35;
+    pub(super) const ASKED_PLAYING_SHARE: f32 = 0.35;
     /// Observable points of believed growth that make a below-band player
     /// a prospect rather than surplus.
     const PROSPECT_UPSIDE: i16 = 8;
@@ -143,7 +144,7 @@ impl PathwayReview {
     /// Days a returnee the club was pleased with holds the squad place
     /// it promised him. Shorter than a standout's: it is a look, not a
     /// shirt.
-    const SUCCESSFUL_PROMISE_DAYS: i64 = 120;
+    pub(super) const SUCCESSFUL_PROMISE_DAYS: i64 = 120;
 
     /// Read a player as the club sees him.
     pub(in crate::club::process) fn signals(
@@ -428,7 +429,11 @@ pub(in crate::club::process) struct LoanReturnVerdict {
 }
 
 impl LoanReturnVerdict {
-    fn promote(stage: PathwayStage, promise: PromisedSquadStatus, review_in_days: i64) -> Self {
+    pub(super) fn promote(
+        stage: PathwayStage,
+        promise: PromisedSquadStatus,
+        review_in_days: i64,
+    ) -> Self {
         LoanReturnVerdict {
             stage: Some(stage),
             promise: Some(promise),
@@ -450,7 +455,7 @@ impl LoanReturnVerdict {
         }
     }
 
-    fn sell(stage: PathwayStage, asking_multiple: f32) -> Self {
+    pub(super) fn sell(stage: PathwayStage, asking_multiple: f32) -> Self {
         LoanReturnVerdict {
             stage: Some(stage),
             promise: None,
@@ -693,17 +698,64 @@ impl Player {
     }
 }
 
+impl Player {
+    fn review_returned_spell(
+        &mut self,
+        club_id: u32,
+        decision: LoanReturnVerdict,
+        verdict: LoanSpellVerdict,
+        date: NaiveDate,
+    ) {
+        if self.plan.is_none() {
+            self.plan =
+                Some(self.default_plan(PlayerPlanRole::Development, PathwayStage::Reassess, date));
+        }
+        if let Some(plan) = self.plan.as_mut() {
+            plan.last_loan_reviewed_on = Some(date);
+            plan.last_verdict = Some(verdict);
+            plan.loans_used = plan.loans_used.saturating_add(1);
+        }
+        match decision.stage {
+            // A second loan is the club's own decision, so the one
+            // club-side producer states it — stage, purpose, row and the
+            // player's reaction, once.
+            Some(PathwayStage::Reassess) if decision.loan_purpose.is_some() => {}
+            Some(stage) => {
+                self.on_pathway_advanced(club_id, stage, decision.review_in_days, date);
+            }
+            None => {
+                if let Some(plan) = self.plan.as_mut() {
+                    plan.defer_review(date, decision.review_in_days);
+                }
+            }
+        }
+        if let Some(promise) = decision.promise {
+            self.on_squad_role_promised(promise, date, decision.review_in_days);
+        }
+        // The price the verdict named, on the one row a seller's ask is
+        // ever built from. Writing it to the team's own list instead put
+        // a number where no market code reads one.
+        if let Some(multiple) = decision.asking_multiple {
+            self.on_listed_by_club("dec_reason_pathway_exhausted", date);
+            if let Some(plan) = self.plan.as_mut() {
+                plan.asking_multiple = Some(multiple);
+            }
+        }
+    }
+}
+
 impl Club {
     /// A loan has ended and the player is back. The parent reads the
     /// spell and says what he is now, rather than letting a blanket move
     /// to the reserves make that decision for it.
-    pub fn on_loanee_returned(
+    pub(crate) fn on_loanee_returned(
         &mut self,
         player_id: u32,
         spell: &LoanSpellRecord,
         spell_band: f32,
         home_share: f32,
         date: NaiveDate,
+        bid: Option<super::ReturnBid>,
     ) {
         let verdict = spell.verdict;
         let Some(main_idx) = self.teams.main_index() else {
@@ -728,10 +780,18 @@ impl Club {
         // with is a queue he is not in, and it is the queue the verdict
         // reads to decide whether anybody is in his way.
         let ranks = Self::group_standing(&self.teams.teams[main_idx]);
-        let (decision, keep_on_main) = {
+        let (decision, keep_on_main, market) = {
             let Some(player) = self.teams.teams[team_idx].players.find(player_id) else {
                 return;
             };
+            if player
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.last_loan_reviewed_on == Some(date))
+            {
+                return;
+            }
+            let market = ReturnMarket::read(self, player, bid, date);
             let (rank, best) = ranks
                 .iter()
                 .find(|(g, _, _)| *g == player.position().position_group())
@@ -754,7 +814,10 @@ impl Club {
                     &owned
                 }
             };
-            let decision = PathwayReview::after_loan(verdict, &signals, plan, &philosophy);
+            let ordinary = PathwayReview::after_loan(verdict, &signals, plan, &philosophy);
+            let decision = market.map_or(ordinary, |m| {
+                m.decision(ordinary, plan, home_share, verdict)
+            });
             // A man the club means to cash in stays where his own band
             // puts him: he is worth a premium because he is a first-team
             // player, and a reserve is not.
@@ -765,50 +828,13 @@ impl Club {
                 Some(stage) => stage.is_first_team(),
                 None => false,
             };
-            (decision, keep_on_main)
+            (decision, keep_on_main, market)
         };
 
         let Some(player) = self.teams.teams[team_idx].players.find_mut(player_id) else {
             return;
         };
-        if player.plan.is_none() {
-            player.plan = Some(player.default_plan(
-                PlayerPlanRole::Development,
-                PathwayStage::Reassess,
-                date,
-            ));
-        }
-        if let Some(plan) = player.plan.as_mut() {
-            plan.last_verdict = Some(verdict);
-            plan.loans_used = plan.loans_used.saturating_add(1);
-        }
-        match decision.stage {
-            // A second loan is the club's own decision, so the one
-            // club-side producer states it — stage, purpose, row and the
-            // player's reaction, once.
-            Some(PathwayStage::Reassess) if decision.loan_purpose.is_some() => {}
-            Some(stage) => {
-                player.on_pathway_advanced(club_id, stage, decision.review_in_days, date);
-            }
-            None => {
-                if let Some(plan) = player.plan.as_mut() {
-                    plan.defer_review(date, decision.review_in_days);
-                }
-            }
-        }
-        if let Some(promise) = decision.promise {
-            player.on_squad_role_promised(promise, date, decision.review_in_days);
-        }
-        // The price the verdict named, on the one row a seller's ask is
-        // ever built from. Writing it to the team's own list instead put
-        // a number where no market code reads one.
-        if let Some(multiple) = decision.asking_multiple {
-            player.on_listed_by_club("dec_reason_pathway_exhausted", date);
-            if let Some(plan) = player.plan.as_mut() {
-                plan.asking_multiple = Some(multiple);
-            }
-        }
-
+        player.review_returned_spell(club_id, decision, verdict, date);
         if let Some(purpose) = decision.loan_purpose {
             match decision.loan_band_target {
                 Some(band) => self.on_pathway_loan_staged_at(player_id, purpose, band, date),
@@ -821,6 +847,11 @@ impl Club {
         // he is a first-team player, and a reserve is not.
         if !keep_on_main && team_idx == main_idx {
             self.demote_to_reserve(player_id, date);
+        } else if keep_on_main && team_idx != main_idx {
+            self.return_to_main(player_id, team_idx, main_idx, date);
+        }
+        if let Some(market) = market {
+            market.record(self, player_id, decision, home_share, date);
         }
     }
 
@@ -901,6 +932,9 @@ impl Club {
             .iter_mut()
             .find(|c| c.player_id == player_id)
         {
+            if existing.status == LoanOutStatus::Completed {
+                existing.status = LoanOutStatus::Identified;
+            }
             existing.reason = purpose;
             existing.band_target = band_target;
             return;
@@ -960,6 +994,18 @@ impl Club {
     /// carry one for the passes that read it, and there is no money in it
     /// to answer for.
     pub fn on_mandate_ended(&mut self, player: &Player, exit: MandateExit, date: NaiveDate) {
+        if let Some(plan) = &player.plan
+            && (plan.mandate.is_purchase() || plan.mandate.prospect_appraisal.is_some())
+        {
+            self.finance
+                .development
+                .acquire(player.id, plan.started, Some(plan.mandate), None, 0);
+        }
+        if matches!(exit, MandateExit::Released | MandateExit::Retired)
+            && let Some(holding) = self.finance.development.active(player.id)
+        {
+            holding.released = Some(date);
+        }
         let Some(mandate) = player.mandate().filter(|m| m.is_purchase()) else {
             return;
         };
@@ -1425,7 +1471,7 @@ mod tests {
         player.happiness.starts_since_join = 2;
         player.happiness.official_minutes_since_join = 200;
         let spell = player.loan_spell_record(Fx::date());
-        club.on_loanee_returned(1, &spell, 0.5, 0.1, Fx::date());
+        club.on_loanee_returned(1, &spell, 0.5, 0.1, Fx::date(), None);
 
         let player = club.teams.teams[0].players.find(1).unwrap();
         assert_eq!(

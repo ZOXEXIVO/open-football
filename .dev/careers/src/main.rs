@@ -24,11 +24,11 @@ mod cohort;
 mod judgement;
 mod listing_watch;
 mod memory;
-mod reading;
 #[path = "../../census/opening.rs"]
 mod opening;
 #[path = "../../census/pathways.rs"]
 mod pathways;
+mod reading;
 #[path = "../../census/run.rs"]
 mod run;
 
@@ -73,11 +73,16 @@ struct Sim;
 
 impl Sim {
     fn tick(data: &mut SimulatorData) -> SimulationResult {
+        let day = data.date.date();
+        let started = Instant::now();
         let mut future = pin!(FootballSimulator::simulate(data));
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         loop {
             if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+                log::debug!(target: "recruitment_census",
+                    "world_tick day={day} micros={} panicked_continents={}",
+                    started.elapsed().as_micros(), result.panicked_continents);
                 return result;
             }
             std::hint::spin_loop();
@@ -107,7 +112,9 @@ impl Options {
                 "--every" => options.every = value().unwrap_or(0) as u32,
                 "--bios" => options.bios = value().unwrap_or(6) as usize,
                 "--transfers-through" => {
-                    let day = value().and_then(|n| u32::try_from(n).ok()).expect("--transfers-through requires a day count");
+                    let day = value()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .expect("--transfers-through requires a day count");
                     options.transfers_through = Some(day);
                 }
                 other => {
@@ -117,8 +124,12 @@ impl Options {
                 }
             }
         }
-        assert!(options.transfers_through.is_none_or(|day| day > 0 && day <= SELECT_AFTER_DAYS + options.days),
-            "--transfers-through must fall inside the simulated days");
+        assert!(
+            options
+                .transfers_through
+                .is_none_or(|day| day > 0 && day <= SELECT_AFTER_DAYS + options.days),
+            "--transfers-through must fall inside the simulated days"
+        );
         options
     }
 }
@@ -131,7 +142,9 @@ struct TransferPeriod {
 
 impl TransferPeriod {
     fn observe(&mut self, data: &mut SimulatorData, pathways: &PathwayCensus, day: u32) {
-        let Some(reader) = &mut self.reader else { return };
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
         reader.observe(data, day);
         if day == self.through {
             println!("paired transfer report day={day} begin");
@@ -139,7 +152,8 @@ impl TransferPeriod {
             reader.report(data, day);
             println!("paired transfer report day={day} end");
             self.reader = None;
-            data.match_store = take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
+            data.match_store =
+                take(&mut data.match_store).with_retention_days(MATCH_RETENTION_DAYS);
         } else if self.every > 0 && day.is_multiple_of(self.every) {
             println!("paired transfer report day={day} begin");
             reader.report(data, day);
@@ -184,9 +198,9 @@ impl CareerCensus {
             let now = Snap::read(p, date, place);
             let today = rows.get(&p.id);
             let before = census.snaps.get(&p.id).copied();
-            let sold_today = today.is_some_and(|r| {
-                r.iter().any(|x| x.kind != MoveKind::Loan && x.fee > 0.0)
-            }) && before.is_some_and(|b| b.club_id != now.club_id);
+            let sold_today = today
+                .is_some_and(|r| r.iter().any(|x| x.kind != MoveKind::Loan && x.fee > 0.0))
+                && before.is_some_and(|b| b.club_id != now.club_id);
             judgement.on_player(p, before.as_ref(), &now, sold_today);
             if let Some(before) = before.as_ref() {
                 listing_watch.on_player(p, before, &now, day, date, today, place.main_team);
@@ -236,11 +250,26 @@ impl CareerCensus {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
     let run = CensusRun::parse(args().skip(1)).unwrap_or_else(|e| panic!("{e}"));
-    if run.arguments.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
-        println!("dev_careers [days] [--every N] [--bios N] [--transfers-through N] [--seed S] [--parallel] [--threads N]");
-        println!("  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)");
-        println!("  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers");
-        println!("  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)");
+    if run
+        .arguments
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        println!(
+            "dev_careers [days] [--every N] [--bios N] [--transfers-through N] [--seed S] [--parallel] [--threads N]"
+        );
+        println!(
+            "  --parallel   simulate countries concurrently with country-specific random streams (default seed 7)"
+        );
+        println!(
+            "  --threads N  country workers with --parallel (default: available CPUs), otherwise world and match workers"
+        );
+        println!(
+            "  --opening-positions  print the starting roster's primary position groups and exit"
+        );
+        println!(
+            "  OF_CENSUS_HEAP_DIR  use a temporary Windows heap file in this directory (OF_CENSUS_HEAP_GIB defaults to 64)"
+        );
         return;
     }
     run.apply();
@@ -250,11 +279,17 @@ fn main() {
     let database = DatabaseLoader::load();
     let mut data = DatabaseGenerator::generate(&database);
     run.report(data.date.date());
-    OpeningLoans::report(&data);
+    let positions_only = run.arguments.iter().any(|arg| arg == "--opening-positions");
+    OpeningLoans::report(&data, positions_only);
+    if positions_only {
+        return;
+    }
     let mut transfers = TransferPeriod {
         through: options.transfers_through.unwrap_or(0),
         every: options.every,
-        reader: options.transfers_through.map(|_| TransferCensus::at_opening(&data, &database)),
+        reader: options
+            .transfers_through
+            .map(|_| TransferCensus::at_opening(&data, &database)),
     };
     if let Some(reader) = &transfers.reader {
         reader.opening_report(&data);
@@ -308,4 +343,5 @@ fn main() {
     }
     lab.report(&data, options.days, options.bios, &started);
     pathways.report();
+    PathwayCensus::report_recruitment(&data);
 }

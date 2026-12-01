@@ -7,15 +7,18 @@ use crate::loaders::{
 use chrono::{Datelike, NaiveDate, Utc};
 use core::PlayerIdSequence;
 use core::club::player::maturation::{MaturationGroup, SkillMaturation};
+use core::club::player::statistics::{
+    AppearanceCompetition, AppearanceContext, AppearanceEvidence,
+};
 use core::league::Season;
 use core::shared::FullName;
 use core::utils::IntegerUtils;
 use core::{
     ContractType, Goalkeeping, Mental, PeopleNameGeneratorData, PersonAttributes, Physical, Player,
     PlayerAttributes, PlayerClubContract, PlayerFieldPositionGroup, PlayerFoots, PlayerPosition,
-    PlayerPositionType, PlayerPositions, PlayerPreferredFoot, PlayerSkills, PlayerSquadStatus, PlayerStatistics,
-    PlayerStatisticsHistory, PlayerStatisticsHistoryItem, PositionWeights, ReputationStanding,
-    TeamType, Technical, WageCalculator,
+    PlayerPositionType, PlayerPositions, PlayerPreferredFoot, PlayerSkills, PlayerSquadStatus,
+    PlayerStatistics, PlayerStatisticsHistory, PlayerStatisticsHistoryItem, PositionWeights,
+    ReputationStanding, TeamType, Technical, WageCalculator,
 };
 use log::warn;
 use std::cmp::Reverse;
@@ -2214,32 +2217,60 @@ impl<'a> StatisticsHistoryHydrator<'a> {
     }
 
     fn item(&self, seq: usize, h: &OdbHistoryItem) -> PlayerStatisticsHistoryItem {
-        let (team_name, team_slug, team_reputation, league_name, league_slug) =
+        let (mut team_name, mut team_slug, team_reputation, league_name, league_slug) =
             self.data.club_display(h.club_id);
-
-        let statistics = PlayerStatistics {
-            played: h.played,
-            played_subs: 0,
+        let fielded = self.fielding_side(h);
+        if let Some((_, team)) = fielded {
+            team_name.clone_from(&team.name);
+            team_slug.clone_from(&team.slug);
+        }
+        let known_starts = h.starts.filter(|starts| *starts <= h.played);
+        let mut statistics = PlayerStatistics {
+            played: known_starts.unwrap_or(h.played),
+            played_subs: known_starts.map_or(0, |starts| h.played - starts),
             goals: h.goals,
-            assists: 0,
-            penalties: 0,
-            player_of_the_match: 0,
-            yellow_cards: 0,
-            red_cards: 0,
-            shots_on_target: 0.0,
-            tackling: 0.0,
-            passes: 0,
             average_rating: h.rating,
-            rating_points: 0.0,
-            rating_weight: 0.0,
-            // Imported career history carries a season average, not
-            // per-match ratings. Both ledgers stay empty and their
-            // accessors fall back to `average_rating`.
-            rating_sum: 0.0,
-            rating_matches: 0,
-            conceded: 0,
-            clean_sheets: 0,
+            ..Default::default()
         };
+        let category = fielded.and_then(|(_, team)| team.team_type.parse::<TeamType>().ok());
+        if h.played > 0 && !category.is_some_and(|kind| kind.is_youth()) {
+            let competition = h.competition_kind.or_else(|| {
+                (core::PlayerStatCompetitionKind::from_cup_slug(&h.competition_slug)
+                    == core::PlayerStatCompetitionKind::ContinentalCup)
+                    .then_some(AppearanceCompetition::ContinentalCup)
+            });
+            let context = AppearanceContext {
+                fixture_id: None,
+                date: None,
+                season: h.season,
+                club_id: Some(fielded.map_or(h.club_id, |(club, _)| club.id)),
+                team_id: fielded.map(|(_, team)| team.id).or(h.team_id),
+                team_type: category,
+                side: core::TeamInfo {
+                    name: team_name.clone(),
+                    slug: fielded.map_or_else(String::new, |(_, team)| team.slug.clone()),
+                    reputation: 0,
+                    league_name: String::new(),
+                    league_slug: String::new(),
+                },
+                competition,
+                competition_slug: h.competition_slug.clone(),
+                round: h
+                    .round
+                    .filter(|_| competition == Some(AppearanceCompetition::ContinentalCup)),
+                opponent_team_id: None,
+                opponent_reputation: None,
+                league_reputation: None,
+                standard: None,
+            };
+            statistics.add_appearance_evidence(AppearanceEvidence {
+                context: context.into(),
+                appearances: h.played,
+                starts: known_starts,
+                minutes: h.minutes,
+                is_loan: h.is_loan,
+            });
+        }
 
         PlayerStatisticsHistoryItem {
             season: Season::new(h.season),
@@ -2253,6 +2284,21 @@ impl<'a> StatisticsHistoryHydrator<'a> {
             statistics,
             seq_id: seq as u32,
         }
+    }
+
+    fn fielding_side(
+        &self,
+        row: &OdbHistoryItem,
+    ) -> Option<(&crate::ClubEntity, &crate::ClubTeamEntity)> {
+        let team_id = row.team_id.or_else(|| {
+            self.data
+                .club_by_id(row.club_id)
+                .is_none()
+                .then_some(row.club_id)
+        })?;
+        self.data
+            .team_by_id(team_id)
+            .filter(|(club, _)| club.id == row.club_id || team_id == row.club_id)
     }
 }
 
@@ -2515,6 +2561,7 @@ impl<'a> ContractHydrator<'a> {
             last_yearly_rise_year: None,
             last_loyalty_paid_year: None,
             signing_bonus_paid: false,
+            parent_wages_paid_on: None,
             promised_squad_status: None,
         };
         // If currently loaned out, the main contract retains parent terms but
@@ -2642,6 +2689,7 @@ impl<'a> ContractHydrator<'a> {
             last_yearly_rise_year: None,
             last_loyalty_paid_year: None,
             signing_bonus_paid: false,
+            parent_wages_paid_on: None,
             promised_squad_status: None,
         })
     }
@@ -4395,6 +4443,85 @@ mod odb_hydration_tests {
         assert!(name.is_empty() && slug.is_empty());
     }
 
+    #[test]
+    fn imported_appearances_retain_only_the_precision_the_source_documents() {
+        let data = crate::DatabaseLoader::load();
+        let (club, main) = data
+            .clubs
+            .iter()
+            .find_map(|club| {
+                club.teams
+                    .iter()
+                    .find(|side| side.team_type.eq_ignore_ascii_case("Main"))
+                    .map(|side| (club, side))
+            })
+            .unwrap();
+        let input = serde_json::json!([
+            {"s":2020,"c":club.id,"p":2},
+            {"s":2021,"c":club.id,"team_id":main.id,"p":2,"starts":0},
+            {"s":2022,"c":club.id,"p":2,"competition_slug":"copa-libertadores"},
+            {"s":2023,"c":club.id,"p":2,"competition_kind":"cup"},
+            {"s":2024,"c":club.id}
+        ]);
+        let rows: Vec<OdbHistoryItem> = serde_json::from_value(input).unwrap();
+        let history = StatisticsHistoryHydrator::new(&rows, &data)
+            .build()
+            .unwrap();
+        let ledger: Vec<_> = history.season_ledger.iter().collect();
+        let evidence: Vec<_> = ledger
+            .iter()
+            .flat_map(|row| row.statistics.appearance_evidence())
+            .collect();
+        assert_eq!(evidence.len(), 4);
+        assert!(evidence.iter().all(|e| e.minutes.is_none()
+            && e.context.date.is_none()
+            && e.context.round.is_none()
+            && e.context.standard.is_none()
+            && e.context.league_reputation.is_none()
+            && e.appearances == 2));
+        assert_eq!(
+            (
+                evidence[0].starts,
+                evidence[0].context.team_id,
+                evidence[0].context.season
+            ),
+            (None, None, 2020)
+        );
+        assert_eq!(
+            (
+                evidence[1].substitute_appearances(),
+                evidence[1].context.team_type
+            ),
+            (Some(2), Some(TeamType::Main))
+        );
+        assert_eq!(evidence[1].context.side.name, main.name);
+        assert_eq!(
+            (
+                evidence[2].context.competition,
+                evidence[2].context.competition_slug.as_str()
+            ),
+            (
+                Some(AppearanceCompetition::ContinentalCup),
+                "copa-libertadores"
+            )
+        );
+        assert_eq!(
+            ledger[2].competition_kind,
+            core::PlayerStatCompetitionKind::ContinentalCup
+        );
+        assert_eq!(
+            evidence[3].context.competition,
+            Some(AppearanceCompetition::UnspecifiedCup)
+        );
+        assert!(evidence[3].context.competition_slug.is_empty());
+        assert_eq!(
+            ledger[3].competition_kind,
+            core::PlayerStatCompetitionKind::UnspecifiedCup
+        );
+        assert_eq!(ledger[4].team_name, club.name);
+        assert!(ledger[4].statistics.appearance_evidence().is_empty());
+    }
+
     fn record(id: u32, ca: u8, pa: i16, positions: Vec<(&str, u8)>) -> OdbPlayer {
         OdbPlayer {
             id,
@@ -4489,6 +4616,7 @@ mod odb_hydration_tests {
                 played: 20,
                 goals: 3,
                 rating: 7.0,
+                ..Default::default()
             })
             .collect()
     }

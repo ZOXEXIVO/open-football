@@ -107,3 +107,51 @@ floor falling far enough for him to find a club.
 - **WHEN** a regular in a 9000 division, near the end of his deal, is considered for a pre-contract by a club in a 6000
   division
 - **THEN** the club is not an acceptable buyer for him
+
+### Requirement: Zero-fee recruitment can act on verified senior appearances
+
+A club SHALL be able to discover and rank a free agent on verified football from before his release, starting with his first senior appearance. Request matching, staged depth recruitment, emergency recruitment and market clearing SHALL receive the same evidence when they consider him. A domestic pre-contract search SHALL read the still-employed player's current evidence. At equal fit and terms, fresh appearances at a meaningful level SHALL increase priority from the first eligible search, including when a club can already see both names. Familiar markets and scouting coverage SHALL determine who hears about him. The role on arrival, vacancy, wage and signing costs, registration and the player's willingness SHALL still govern the signing.
+
+#### Scenario: Two former Madrid academy players become free agents today
+
+- **WHEN** a club with one affordable vacancy considers two newly released 18-year-olds of equal assessed level, position, wage, role fit and release date, and only one played two ordinary official first-team cup cameos
+- **THEN** the club ranks the player who played higher and can offer him a contract on its first eligible pass, including when it recruits through the international free-agent pool
+
+#### Scenario: The final months of the contract
+
+- **WHEN** the same prospect makes a senior appearance while eligible for a domestic pre-contract and is later evaluated as unattached
+- **THEN** both searches recognise the same appearance once, and only the unattached search applies time spent unemployed
+
+#### Scenario: Emergency cover and market clearing
+
+- **WHEN** a club has one shirt available and two otherwise equal affordable candidates qualify for an emergency or market-clearing pass
+- **THEN** recent verified senior involvement can give one candidate priority for that shirt, subject to that route's own urgency and eligibility rules
+
+#### Scenario: A famous last club cannot pay a wage or open a shirt
+
+- **WHEN** the only interested club cannot afford the prospect's wages, would receive him as surplus or cannot register him
+- **THEN** those appearances earn no signing there, and an eligible alternative can fill the request
+
+#### Scenario: A prospect stays unsigned
+
+- **WHEN** a player spends several seasons without adding to his two senior appearances
+- **THEN** the appearances are still attributable to his former side, their weight in recruitment falls, and his willingness to take a suitable smaller club's offer can increase with unemployment
+
+### Requirement: Continental interest follows the player onto the free market
+
+From the first eligible search after release, clubs following a tournament SHALL be able to find a free agent through the verified continental appearances he made for his former club or a borrower. In a pool with additional eligible tournament observers those appearances SHALL attract more distinct interested clubs than comparable domestic-only football. An existing observer SHALL be able to renew its interest as the fee or availability changes. A club offering a development signing at zero transfer fee SHALL identify the credible home or loan role, check wage and signing costs and disclose how certain the placement is. The player SHALL be able to choose a competing offer for immediate football. If he or his agent discloses a live competing offer, the other club SHALL be able to improve terms within its budget and available role, stand by its offer or withdraw.
+
+#### Scenario: A Europa League prospect is released tomorrow
+
+- **WHEN** two newly released teenagers have equal roles, costs and minutes, only one played those minutes in the Europa League, and two foreign clubs have tournament coverage, suitable vacancies and room to offer
+- **THEN** additional clubs can consider the Europa League player immediately, including a club that never approached his former employer, and he can receive competing offers while he is still free
+
+#### Scenario: A free agent can choose the club that will play him
+
+- **WHEN** a well-resourced club offers a free agent a development contract with a credible proposed loan and a smaller club offers a first-team role now on comparable wages
+- **THEN** he can choose the smaller club, and if the proposed loan route loses its only viable opening the first club must reassess the offer against its home role and commitments
+
+#### Scenario: An actual second offer changes the negotiation
+
+- **WHEN** a released teenager's Europa League appearances bring two offers and his agent tells the first club that the second offers more starts
+- **THEN** the first club can revise its supported role or wage within its limits, or let him choose the rival, and a private scout visit alone gives the agent no competing offer to cite

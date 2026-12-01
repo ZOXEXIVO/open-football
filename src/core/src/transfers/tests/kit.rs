@@ -728,6 +728,10 @@ impl TestSummary {
     pub fn build(self) -> PlayerSummary {
         let region = ScoutingRegion::from_country(1, &self.country_code);
         let mut summary = PlayerSummary {
+            loan_parent: None,
+            listed_loan_fee: None,
+            placement_contacts: None,
+            experience: Default::default(),
             completed_loans: Vec::new(),
             player_id: self.player_id,
             club_id: self.club_id,

@@ -1,4 +1,5 @@
 pub mod audit;
+pub(in crate::country::result::transfers) mod competition;
 mod depth;
 mod market;
 pub mod precontract;
@@ -20,6 +21,8 @@ use crate::PlayerPlan;
 use crate::club::board::mandate::SigningMandate;
 use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
 use crate::club::player::mailbox::handlers::contract_proposal::ProcessContractHandler;
+use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::player::transfer::{
     FreeAgentBlockReason, LevelFloor, MarketStage, PreContractAgreement,
 };
@@ -33,8 +36,10 @@ use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{ForeignSlotCount, SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::market::region::ScoutingRegion;
+use crate::transfers::pipeline::InterestStage;
 use crate::transfers::pipeline::approach::ApproachPass;
-use crate::transfers::pipeline::{TransferRequest, TransferRequestStatus};
+use crate::transfers::pipeline::{RecruitmentHorizon, TransferRequest, TransferRequestStatus};
+use crate::transfers::scouting::tournament::TournamentCoverage;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::needs::{
     EmergencyBuyerContext, EmergencyCandidateView, EmergencyGroupSlot, EmergencyProjectedSquad,
@@ -69,9 +74,7 @@ use super::types::TransferActivitySummary;
 use crate::transfers::deal::negotiation::{
     NegotiationPhase, NegotiationStatus, TransferNegotiation,
 };
-#[cfg(test)]
 use crate::transfers::deal::offer::TransferOffer;
-#[cfg(test)]
 use crate::transfers::pipeline::TransferNeedReason;
 
 /// Country ids already reported by the unknown-nationality fallback in
@@ -93,6 +96,8 @@ static UNKNOWN_NATIONALITY_WARNED: LazyLock<Mutex<FxHashSet<u32>>> =
 /// for Malta" forever, even after a year of unemployment.
 #[derive(Clone)]
 pub struct GlobalFreeAgentSummary {
+    pub(in crate::country::result::transfers) live_offers: Vec<competition::FreeAgentQuote>,
+    pub experience: RecruitmentExperience,
     pub(crate) arrival: ArrivalCandidate,
     /// The lowest division he will play in. Falls as he stays unsigned.
     pub level_floor: LevelFloor,
@@ -159,6 +164,8 @@ pub struct GlobalFreeAgentSummary {
 /// `sim.free_agents` requires `&mut SimulatorData` access, which the
 /// per-country handler doesn't have.
 pub struct GlobalFreeAgentSigning {
+    /// Complete terms as last agreed, including signing costs and the coach's commitment.
+    pub(crate) agreed_terms: Option<PersonalTermsOffer>,
     pub(crate) negotiation_id: Option<u32>,
     pub player_id: u32,
     pub player_name: String,
@@ -192,6 +199,15 @@ pub struct EmergencySignedTerms {
 }
 
 impl EmergencySignedTerms {
+    fn for_request(self, reason: &TransferReason) -> PersonalTermsOffer {
+        let mut terms = self.to_personal_terms();
+        if reason.key == TransferNeedReason::DevelopmentSigning.as_signing_reason_key() {
+            terms.agent_fee = Some(self.annual_wage / 24);
+            terms.signing_bonus = Some(self.annual_wage / 12);
+        }
+        terms
+    }
+
     /// Render the staged terms into a `PersonalTermsOffer` so the
     /// in-country execution path and `complete_free_agent_signing`
     /// install the wage + length + role promise. Role maps to a
@@ -226,6 +242,7 @@ impl EmergencySignedTerms {
 #[allow(dead_code)]
 #[derive(Clone)]
 pub(super) struct FreeAgentCandidate<'a> {
+    pub experience: RecruitmentExperience,
     pub(super) arrival: ArrivalCandidate,
     pub player_id: u32,
     pub player_name: Cow<'a, str>,
@@ -325,6 +342,7 @@ impl FreeAgentCandidate<'_> {
 /// clubs × requests × candidates.
 pub(super) struct FreeAgentMarketVisibility {
     by_player: FxHashMap<u32, MarketView>,
+    observers: FxHashMap<u32, (TournamentCoverage, FxHashSet<u32>)>,
     import_capacity: f32,
 }
 
@@ -362,6 +380,7 @@ impl FreeAgentMarketVisibility {
         // quietly refusing every foreign signing.
         if map.is_silent() {
             return FreeAgentMarketVisibility {
+                observers: FxHashMap::default(),
                 by_player: FxHashMap::default(),
                 import_capacity: 1.0,
             };
@@ -438,6 +457,7 @@ impl FreeAgentMarketVisibility {
             );
         }
         FreeAgentMarketVisibility {
+            observers: FxHashMap::default(),
             by_player,
             import_capacity,
         }
@@ -451,6 +471,47 @@ impl FreeAgentMarketVisibility {
             .get(&player_id)
             .map(|view| view.visibility)
             .unwrap_or(1.0)
+    }
+
+    fn with_clubs(mut self, country: &Country) -> Self {
+        self.observers = country
+            .clubs
+            .iter()
+            .map(|club| {
+                let tournaments = TournamentCoverage::of(club, country);
+                let watched = club
+                    .transfer_plan
+                    .known_players
+                    .iter()
+                    .map(|p| p.player_id)
+                    .chain(club.transfer_plan.appearance_interest.keys().copied())
+                    .collect();
+                (club.id, (tournaments, watched))
+            })
+            .collect();
+        self
+    }
+
+    fn observation<'a>(
+        &self,
+        club: u32,
+        experience: &'a RecruitmentExperience,
+    ) -> Option<&'a RecruitmentObservation> {
+        self.observers
+            .get(&club)
+            .and_then(|(coverage, _)| coverage.observed(experience))
+            .or_else(|| experience.sample())
+    }
+
+    fn club_sees(&self, club: u32, candidate: &FreeAgentCandidate, relief: u8) -> bool {
+        self.is_visible_with_relief(candidate, relief)
+            || self
+                .observers
+                .get(&club)
+                .is_some_and(|(tournaments, watched)| {
+                    watched.contains(&candidate.player_id)
+                        || tournaments.observed(&candidate.experience).is_some()
+                })
     }
 
     /// Corridor plausibility of this market for one candidate, 0..1. Read
@@ -515,9 +576,31 @@ pub(super) struct FreeAgentSigning {
     /// transfer requests as fulfilled after the signing executes so
     /// the weekly re-evaluation doesn't re-emit them.
     pub fills_group: Option<PlayerFieldPositionGroup>,
+    pub request_id: Option<u32>,
 }
 
 impl FreeAgentSigning {
+    fn for_opening(
+        candidate: &FreeAgentCandidate<'_>,
+        buyer: u32,
+        reason: TransferReason,
+        terms: EmergencySignedTerms,
+        group: PlayerFieldPositionGroup,
+        request_id: Option<u32>,
+    ) -> Self {
+        Self {
+            player_id: candidate.player_id,
+            player_name: candidate.player_name.to_string(),
+            from_club_id: candidate.club_id,
+            from_club_name: candidate.club_name.to_string(),
+            to_club_id: buyer,
+            reason,
+            terms,
+            fills_group: Some(group),
+            request_id,
+        }
+    }
+
     /// Whether this signing lands in `group` at `club_id`. A squad
     /// snapshot taken before today's signings cannot see him, so every
     /// door treats a pending arrival in the same group as the squad it is
@@ -608,6 +691,7 @@ impl EmergencyFillContext<'_> {
             let urgent = projected.is_urgent();
             let strictness = EmergencySlotStrictness::from_reason(slot.reason, urgent);
             let buyer_ctx = EmergencyBuyerContext {
+                club_id: club.id,
                 country_reputation: self.buyer_rep,
                 country_code: self.buyer_country_code.clone(),
                 continent_id: self.buyer_continent_id,
@@ -642,6 +726,7 @@ impl EmergencyFillContext<'_> {
                     BuyerRoleFit::arriving(ladder, best.ability, best.age, slot.group)
                 })
                 .unwrap_or(BuyerRoleFit::Emergency);
+            recorder.offer(club.id, best);
             let Some(pricing) = FreeAgentPass::emergency_offer_accepted(
                 best,
                 slot,
@@ -658,16 +743,14 @@ impl EmergencyFillContext<'_> {
                 continue;
             };
 
-            signings.push(FreeAgentSigning {
-                player_id: best.player_id,
-                player_name: best.player_name.to_string(),
-                from_club_id: best.club_id,
-                from_club_name: best.club_name.to_string(),
-                to_club_id: club.id,
-                reason: TransferReason::key(slot.reason),
-                terms: pricing.signed_terms(best),
-                fills_group: Some(slot.group),
-            });
+            signings.push(FreeAgentSigning::for_opening(
+                best,
+                club.id,
+                TransferReason::key(slot.reason),
+                pricing.signed_terms(best),
+                slot.group,
+                None,
+            ));
             projected.apply_signing(slot.group);
             club_signed += 1;
             *country_signed += 1;
@@ -800,6 +883,9 @@ impl FreeAgentPass {
                 role,
             },
             fills_group: Some(group),
+            request_id: agreement
+                .request_id
+                .or_else(|| agreement.pitch.map(|p| p.opening_id)),
         })
     }
 
@@ -1288,6 +1374,7 @@ impl FreeAgentPass {
             recorder,
         )?;
         let candidate_market = ClearingMarketKnowledge {
+            visibility,
             country,
             map: market_map,
             date,
@@ -1362,6 +1449,7 @@ impl FreeAgentPass {
         let threshold = FreeAgentMarketCalculator::acceptance_threshold(candidate.career_pressure);
         let prob = FreeAgentMarketCalculator::acceptance_probability(score, threshold)
             * candidate.floor_allows(offer.buyer_league_reputation);
+        recorder.offer(offer.buyer_club_id, candidate);
         global_offered_ids.push(candidate.player_id);
         let acceptance_roll = IntegerUtils::random(1, 1000) as f32 / 1000.0;
         if acceptance_roll > prob {
@@ -1386,6 +1474,7 @@ impl FreeAgentPass {
             reason: TransferReason::key("free_agent_market_clearing"),
             terms: offer.pricing.signed_terms(candidate),
             fills_group: None,
+            request_id: None,
         });
         debug!(
             "Market clearing ({} tier): club {} signs long-term free agent {} (cp={:.2}, days_free={})",
@@ -1450,12 +1539,12 @@ impl FreeAgentPass {
                 a.career_pressure,
                 a.ability,
                 a.days_free,
-            );
+            ) + 0.045 * a.experience.recognition();
             let score_b = FreeAgentMarketCalculator::clearing_queue_score(
                 b.career_pressure,
                 b.ability,
                 b.days_free,
-            );
+            ) + 0.045 * b.experience.recognition();
             score_b
                 .partial_cmp(&score_a)
                 .unwrap_or(Ordering::Equal)
@@ -1521,7 +1610,12 @@ impl FreeAgentPass {
         // The clearing tiers are the backstop, not a bypass: a market
         // that has never seen anyone like him does not sign him just
         // because his contract ran out somewhere else.
-        if !visibility.is_visible(candidate) {
+        if !visibility.is_visible(candidate)
+            && !visibility
+                .observers
+                .keys()
+                .any(|id| visibility.club_sees(*id, candidate, 0))
+        {
             recorder.record(candidate.player_id, FreeAgentBlockReason::MarketUnfamiliar);
             return None;
         }
@@ -1560,7 +1654,11 @@ impl FreeAgentPass {
         // already stocked with better men at his position.
         let mut stocked_fits = 0usize;
         for buyer in buyers {
-            if candidate.was_let_go_by(buyer.club_id) {
+            if candidate.was_let_go_by(buyer.club_id)
+                || !candidate_market
+                    .visibility
+                    .club_sees(buyer.club_id, candidate, 0)
+            {
                 continue;
             }
             let min_ca = FreeAgentMarketCalculator::min_acceptable_ca(
@@ -2067,7 +2165,7 @@ impl EmergencyRealismGates {
             EmergencyStrictness::Standard => 1,
             EmergencyStrictness::Flexible => 2,
         };
-        visibility.is_visible_with_relief(candidate, relief)
+        visibility.club_sees(buyer.club_id, candidate, relief)
     }
 
     /// Same CA band the normal global matcher uses, tuned per slot:
@@ -2451,7 +2549,7 @@ impl EmergencyCandidateOrdering {
         let ability_fit =
             FreeAgentMarketCalculator::quality_fit_score(candidate.ability, min_ca, max_ca);
         EmergencyOrderingKey {
-            score,
+            score: score + 0.045 * candidate.experience.recognition(),
             domestic,
             in_country,
             same_continent,
@@ -2475,24 +2573,25 @@ struct EmergencyOrderingKey {
     ability_fit: f32,
 }
 
-/// Mark a buying club's open transfer requests as fulfilled once the
-/// emergency pass actually staged a signing for the matching group.
-/// Without this every weekly re-evaluation would either find a stale
-/// "needs this group" request still pending (and try to scout for it
-/// again) or generate a duplicate. The dedup in `evaluate_squads`
-/// only blocks NEW duplicates — it doesn't tidy fulfilled-but-stale
-/// rows.
-///
-/// Idempotent: marks every matching unfulfilled row in the same group.
-/// Multiple emergency signings in the same group during one tick will
-/// each call this; the second call simply finds zero remaining matches.
+/// Reconcile a completed free signing with the brief that produced the offer.
+/// An emergency arrival can cover stand-alone immediate vacancies in the same group.
 struct TransferPlanSync;
 
 impl TransferPlanSync {
-    fn mark_group_fulfilled(country: &mut Country, club_id: u32, group: PlayerFieldPositionGroup) {
+    fn mark_fulfilled(
+        country: &mut Country,
+        club_id: u32,
+        group: PlayerFieldPositionGroup,
+        request_id: Option<u32>,
+    ) {
         if let Some(club) = country.clubs.iter_mut().find(|c| c.id == club_id) {
             for request in club.transfer_plan.transfer_requests.iter_mut() {
-                if request.position.position_group() != group {
+                if request.position.position_group() != group
+                    || !request_id.map_or_else(
+                        || request.horizon() == RecruitmentHorizon::Immediate,
+                        |id| id == request.id,
+                    )
+                {
                     continue;
                 }
                 if request.status == TransferRequestStatus::Fulfilled
@@ -2519,6 +2618,7 @@ impl TransferPlanSync {
 /// gates, ordering, and offer pricing all read so the request loop
 /// passes one context instead of seven scalars.
 struct RequestBuyerContext<'a> {
+    club_id: u32,
     club_score: f32,
     league_reputation: u16,
     negotiator_skill: u8,
@@ -2637,7 +2737,7 @@ impl RequestCandidateGates {
         // three gates above ask whether the move is a plausible STEP; this
         // one asks whether the two sides have ever heard of each other.
         // Widens with time on the market, along the corridors.
-        if !buyer.visibility.is_visible(candidate) {
+        if !buyer.visibility.club_sees(buyer.club_id, candidate, 0) {
             return Err(FreeAgentBlockReason::MarketUnfamiliar);
         }
         // And could he be registered if he signed? The paid paths count
@@ -2709,6 +2809,7 @@ impl RequestCandidateOrdering {
             0.0
         };
         base * request.age_preference(candidate.age)
+            + 0.045 * candidate.experience.recognition()
             + fresh_release
             + RequestCandidateOrdering::owner_money_nudge(buyer, candidate)
     }
@@ -2762,12 +2863,14 @@ impl RequestCandidateOrdering {
 /// `FreeAgentMarketState::last_block` outside the country borrow.
 pub(super) struct BlockReasonRecorder {
     reasons: FxHashMap<u32, FreeAgentBlockReason>,
+    offered: Vec<(u32, u32, RecruitmentExperience)>,
 }
 
 impl BlockReasonRecorder {
     pub(super) fn new() -> Self {
         BlockReasonRecorder {
             reasons: FxHashMap::default(),
+            offered: Vec::new(),
         }
     }
 
@@ -2782,8 +2885,29 @@ impl BlockReasonRecorder {
             .or_insert(reason);
     }
 
-    pub(super) fn drain_into(self, out: &mut Vec<(u32, FreeAgentBlockReason)>) {
+    fn offer(&mut self, club: u32, candidate: &FreeAgentCandidate) {
+        self.offered
+            .push((club, candidate.player_id, candidate.experience.clone()));
+    }
+
+    pub(super) fn drain_into(
+        self,
+        country: &mut Country,
+        visibility: &FreeAgentMarketVisibility,
+        date: NaiveDate,
+        out: &mut Vec<(u32, FreeAgentBlockReason)>,
+    ) {
         out.extend(self.reasons);
+        for (club, player, experience) in self.offered {
+            if let Some(buyer) = country.clubs.iter_mut().find(|c| c.id == club) {
+                buyer.transfer_plan.record_appearance_interest(
+                    player,
+                    date,
+                    InterestStage::Offer,
+                    visibility.observation(club, &experience),
+                );
+            }
+        }
     }
 }
 
@@ -2818,6 +2942,7 @@ struct MarketClearingBuyer {
 /// quality band actually fits him — which is what keeps a per-club,
 /// per-candidate question off the hot path.
 struct ClearingMarketKnowledge<'a> {
+    visibility: &'a FreeAgentMarketVisibility,
     country: &'a Country,
     map: &'a MarketMap,
     date: NaiveDate,
@@ -3011,9 +3136,16 @@ impl GlobalFreeAgentPool {
         date: NaiveDate,
     ) -> Vec<GlobalFreeAgentSummary> {
         let nationality_cache = Self::nationality_cache(data);
+        let live_offers = competition::FreeAgentQuote::in_world(data, date);
         data.free_agents
             .par_iter_mut()
-            .map(|player| Self::summary_for_player(player, date, &nationality_cache))
+            .map(|player| {
+                let mut summary = Self::summary_for_player(player, date, &nationality_cache);
+                if let Some(offers) = live_offers.get(&player.id) {
+                    summary.live_offers.clone_from(offers);
+                }
+                summary
+            })
             .collect()
     }
 
@@ -3103,6 +3235,8 @@ impl GlobalFreeAgentPool {
             .unwrap_or(0);
 
         GlobalFreeAgentSummary {
+            live_offers: Vec::new(),
+            experience: RecruitmentExperience::read(player, date),
             arrival: ArrivalCandidate::observed(player, date),
             level_floor: player.free_agent_floor(date, career_pressure),
             let_go_by,
@@ -3192,9 +3326,8 @@ impl GlobalFreeAgentPool {
 
     /// Execute a deferred global free-agent signing produced by
     /// `handle_free_agents`. Returns true if the player was placed at the
-    /// buying club. First-come-first-served deduplication: if another country
-    /// already claimed the player earlier in the same tick, the lookup misses
-    /// and we return false silently.
+    /// buying club. The global offer comparison chooses in the player's order of
+    /// preference, then this registration consumes the deal and its reservation.
     ///
     /// The "Free Agent" string survives only on the country-level
     /// `CompletedTransfer` log written below, where it is the correct label.
@@ -3222,8 +3355,11 @@ impl GlobalFreeAgentPool {
             reserved.is_some() || signing.negotiation_id.is_some(),
         );
         if let Some(destination) = data.country_mut(country) {
-            if signed && let Some(group) = reserved.and_then(|arrival| arrival.fills_group) {
-                TransferPlanSync::mark_group_fulfilled(destination, buyer, group);
+            if signed
+                && let Some(arrival) = reserved
+                && let Some(group) = arrival.fills_group
+            {
+                TransferPlanSync::mark_fulfilled(destination, buyer, group, arrival.request_id);
             }
             if !signed && let Some(talk_id) = signing.negotiation_id {
                 if let Some(talk) = destination.transfer_market.negotiations.get_mut(&talk_id) {
@@ -3242,29 +3378,14 @@ impl GlobalFreeAgentPool {
         signed
     }
 
-    fn register(
-        data: &mut SimulatorData,
+    fn has_registration_room(
+        data: &SimulatorData,
         signing: &GlobalFreeAgentSigning,
+        passport: u32,
         date: NaiveDate,
         reserved: bool,
     ) -> bool {
-        // Pre-check 1: is the player still in the global pool? Where he came
-        // FROM is read now, before the signing clears his market state. A
-        // pool signing writes `from_club_id: 0`, so this is the only record
-        // the world keeps of which league released him — and the free-agent
-        // corridor is a real corridor: a released man signs where he is known.
-        let Some(player_idx) = data.free_agents.slot_of(signing.player_id) else {
-            return false;
-        };
-        let origin_country_id = data.free_agents[player_idx]
-            .free_agent_state()
-            .and_then(|state| state.last_country_id)
-            .unwrap_or(0);
-
-        // Pre-check 2: the buying club can still accept a player.
-        let passport = data.free_agents[player_idx].country_id;
-        let has_room = data
-            .country(signing.buying_country_id)
+        data.country(signing.buying_country_id)
             .is_some_and(|country| {
                 if !reserved {
                     return ClubView::can_reserve_arrival_during(
@@ -3289,15 +3410,38 @@ impl GlobalFreeAgentPool {
                                 .count(buyer)
                                 .would_block(passport)
                     })
-            });
-        if !has_room {
+            })
+    }
+
+    fn register(
+        data: &mut SimulatorData,
+        signing: &GlobalFreeAgentSigning,
+        date: NaiveDate,
+        reserved: bool,
+    ) -> bool {
+        // Pre-check 1: is the player still in the global pool? Where he came
+        // FROM is read now, before the signing clears his market state. A
+        // pool signing writes `from_club_id: 0`, so this is the only record
+        // the world keeps of which league released him — and the free-agent
+        // corridor is a real corridor: a released man signs where he is known.
+        let Some(player_idx) = data.free_agents.slot_of(signing.player_id) else {
+            return false;
+        };
+        let origin_country_id = data.free_agents[player_idx]
+            .free_agent_state()
+            .and_then(|state| state.last_country_id)
+            .unwrap_or(0);
+
+        // Pre-check 2: the buying club can still accept a player.
+        let passport = data.free_agents[player_idx].country_id;
+        if !Self::has_registration_room(data, signing, passport, date, reserved) {
             return false;
         }
 
         // Staged emergency terms (wage, length, role promise) go in with
         // the contract, so the role the club pitched him is the one his
         // plan is formed from.
-        let terms = signing.terms.map(EmergencySignedTerms::to_personal_terms);
+        let terms = signing.personal_terms();
         let candidate = ArrivalCandidate::observed(&data.free_agents[player_idx], date);
         let mandate = data.country(signing.buying_country_id).and_then(|c| {
             ArrivalProjection::free_mandate(
@@ -3308,6 +3452,23 @@ impl GlobalFreeAgentPool {
                 date,
             )
         });
+        let mandate = match (mandate, data.country(signing.buying_country_id)) {
+            (Some(proposed), Some(country)) if terms.is_some() => {
+                let mut offer = TransferOffer::new(
+                    CurrencyValue::new(0.0, Currency::Usd),
+                    signing.buying_club_id,
+                    date,
+                );
+                offer.personal_terms = terms.clone();
+                let Some(assessed) =
+                    ArrivalProjection::project_prospect(country, candidate, &offer, proposed, date)
+                else {
+                    return false;
+                };
+                Some(assessed)
+            }
+            (other, _) => other,
+        };
         if !Self::complete_signing(
             data,
             player_idx,
@@ -3467,6 +3628,16 @@ impl GlobalFreeAgentPool {
         // a man walking into a dressing room like any other, and the manager
         // is entitled to have an opinion about him — including the opinion
         // he already formed somewhere else.
+        let agent = terms.and_then(|t| t.agent_fee).unwrap_or(0);
+        let finance = &mut buying_country.clubs[buying_club_idx].finance;
+        finance.adjust_cash(-f64::from(agent));
+        finance.development.acquire(
+            player_id,
+            date,
+            player.mandate().copied(),
+            Some(0),
+            i64::from(agent),
+        );
         TransferExecution::sign_into_main_team(
             &mut buying_country.clubs[buying_club_idx],
             player,
@@ -3499,7 +3670,6 @@ impl GlobalFreeAgentPool {
             date,
         );
 
-        ApproachPass::clear_player_interest(buying_country, player_id);
         DevelopmentLoanPathway::stage_after_purchase(
             buying_country,
             buying_club_id,
@@ -3507,6 +3677,7 @@ impl GlobalFreeAgentPool {
             terms,
             date,
         );
+        ApproachPass::clear_player_interest(buying_country, player_id);
 
         // Stale interest in OTHER countries — monitoring or shortlist rows
         // that survived the local clear — is swept by the caller. That sweep

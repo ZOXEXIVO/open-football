@@ -305,6 +305,7 @@ impl TeamBehaviour {
 
         // Playing time complaints (player-initiated requests)
         Self::process_playing_time_complaints(players, staffs, &mut result, &ctx);
+        result.stage_development_talk(players, &ctx);
 
         // Head-coach-driven squad cleanup: terminate contracts of players
         // the manager has given up on, provided the payout is acceptable.

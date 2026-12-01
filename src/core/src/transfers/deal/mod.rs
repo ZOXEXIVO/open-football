@@ -3,10 +3,12 @@
 //! move leaves behind in the record.
 
 pub mod auction;
+pub mod coaching;
 pub mod negotiation;
 pub mod offer;
 pub mod pitch;
 pub mod reason;
+pub mod retention;
 
 pub use negotiation::*;
 pub use offer::*;

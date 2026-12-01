@@ -33,6 +33,8 @@ pub enum PlayerStatCompetitionKind {
     /// Copa Libertadores). Overview shows them per cup; History folds
     /// them into the season's League row exactly once.
     ContinentalCup,
+    /// Historical senior cup appearances with no documented tournament.
+    UnspecifiedCup,
     /// Pre-season / friendly / youth-league appearances. Never counts
     /// toward career history; renders only as a separate Overview row.
     Friendly,

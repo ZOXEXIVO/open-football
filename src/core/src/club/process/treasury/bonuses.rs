@@ -18,6 +18,12 @@ impl Club {
     pub(in crate::club::process) fn settle_lump_sum_bonuses(&mut self, date: NaiveDate) -> i64 {
         let year = date.year();
         let mut total: i64 = 0;
+        for (player, owned_on, amount) in self.finance.signing_bonuses_due.drain(..) {
+            total += amount;
+            self.finance
+                .development
+                .signing_bonus_paid(player, owned_on, amount);
+        }
         for team in self.teams.teams.iter_mut() {
             for player in team.players.players.iter_mut() {
                 // Cap-tracking baseline lives on the player; caps cumulative
@@ -25,17 +31,22 @@ impl Club {
                 let current_caps = player.player_attributes.international_apps;
                 let baseline_caps = player.last_intl_caps_paid;
 
+                let on_loan = player.contract_loan.is_some();
                 if let Some(contract) = player.contract.as_mut() {
+                    if !on_loan {
+                        let paid = contract.take_signing_bonus();
+                        total += paid;
+                        if paid > 0
+                            && let Some(spell) = self.finance.development.active(player.id)
+                        {
+                            spell.signing_bonus += paid;
+                        }
+                    }
                     for bonus in &contract.bonuses {
                         if bonus.value <= 0 {
                             continue;
                         }
                         match bonus.bonus_type {
-                            ContractBonusType::SigningBonus => {
-                                if !contract.signing_bonus_paid {
-                                    total += bonus.value as i64;
-                                }
-                            }
                             ContractBonusType::LoyaltyBonus => {
                                 // Pay only when the calendar date is on or
                                 // past the contract's month/day anniversary
@@ -67,14 +78,6 @@ impl Club {
                     }
                     // Memo updates AFTER the bonus value scan so a re-entrant
                     // call within the same month is a no-op.
-                    if !contract.signing_bonus_paid
-                        && contract
-                            .bonuses
-                            .iter()
-                            .any(|b| matches!(b.bonus_type, ContractBonusType::SigningBonus))
-                    {
-                        contract.signing_bonus_paid = true;
-                    }
                     if let Some(started) = contract.started
                         && year > started.year()
                         && contract.last_loyalty_paid_year != Some(year)
@@ -125,6 +128,145 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn parent_pays_the_signing_bonus_on_an_ordinary_cross_country_loan_once() {
+        use crate::competitions::global::GlobalCompetitions;
+        use crate::continent::Continent;
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+        use crate::world::free_agents::LoanWageSettlement;
+        use crate::{ContractBonus, ContractBonusType, PlayerClubContract, SimulatorData};
+        let date = d(2027, 2, 1);
+        let contract = |salary| {
+            let mut primary = PlayerClubContract::new(salary, d(2030, 6, 30));
+            primary
+                .bonuses
+                .push(ContractBonus::new(9_000, ContractBonusType::SigningBonus));
+            primary
+                .bonuses
+                .push(ContractBonus::new(1_000, ContractBonusType::SigningBonus));
+            primary
+        };
+        let mut home = TestPlayer::new(110).build();
+        home.contract = Some(contract(12_000));
+        let mut loanee = TestPlayer::new(210).build();
+        loanee.contract = Some(contract(60_000));
+        loanee.contract_loan = Some(PlayerClubContract::new_loan(
+            48_000,
+            d(2027, 6, 30),
+            10,
+            100,
+            20,
+        ));
+        let mut paid = TestPlayer::new(211).build();
+        let mut primary = contract(40_000);
+        primary.signing_bonus_paid = true;
+        paid.contract = Some(primary);
+        paid.contract_loan = Some(PlayerClubContract::new_loan(
+            40_000,
+            d(2027, 6, 30),
+            10,
+            100,
+            20,
+        ));
+        let countries = vec![
+            TestCountry::new(1)
+                .clubs(vec![TestClub::new(10).players(vec![home]).build()])
+                .build(),
+            TestCountry::new(2)
+                .clubs(vec![TestClub::new(20).players(vec![loanee, paid]).build()])
+                .build(),
+        ];
+        let mut data = SimulatorData::new(
+            date.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), countries, Vec::new())],
+            GlobalCompetitions::new(Vec::new()),
+        );
+        assert_eq!(data.club_mut(20).unwrap().settle_lump_sum_bonuses(date), 0);
+        assert_eq!(
+            data.club_mut(10).unwrap().settle_lump_sum_bonuses(date),
+            10_000
+        );
+        assert_eq!(data.club_mut(10).unwrap().settle_lump_sum_bonuses(date), 0);
+        let start = data.club(10).unwrap().finance.balance.expense_player_wages;
+        LoanWageSettlement::settle(&mut data);
+        LoanWageSettlement::settle(&mut data);
+        assert_eq!(
+            data.club(10).unwrap().finance.balance.expense_player_wages - start,
+            11_000
+        );
+        assert!(
+            data.player(210)
+                .unwrap()
+                .contract
+                .as_ref()
+                .unwrap()
+                .signing_bonus_paid
+        );
+        assert_eq!(
+            data.club(20).unwrap().finance.balance.expense_player_wages,
+            0
+        );
+        data.date = d(2027, 3, 1).and_hms_opt(12, 0, 0).unwrap();
+        LoanWageSettlement::settle(&mut data);
+        assert_eq!(
+            data.club(10).unwrap().finance.balance.expense_player_wages - start,
+            12_000
+        );
+    }
+
+    #[test]
+    fn domestic_loan_with_full_borrower_wages_keeps_the_parents_unpaid_bonus() {
+        use crate::competitions::global::GlobalCompetitions;
+        use crate::continent::Continent;
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+        use crate::world::free_agents::LoanWageSettlement;
+        use crate::{ContractBonus, ContractBonusType, PlayerClubContract, SimulatorData};
+        let date = d(2027, 2, 1);
+        let mut player = TestPlayer::new(210).build();
+        let mut primary = PlayerClubContract::new(60_000, d(2030, 6, 30));
+        primary
+            .bonuses
+            .push(ContractBonus::new(7_500, ContractBonusType::SigningBonus));
+        player.contract = Some(primary);
+        player.contract_loan = Some(PlayerClubContract::new_loan(
+            60_000,
+            d(2027, 6, 30),
+            10,
+            100,
+            20,
+        ));
+        let country = TestCountry::new(1)
+            .clubs(vec![
+                TestClub::new(10).build(),
+                TestClub::new(20).players(vec![player]).build(),
+            ])
+            .build();
+        let mut data = SimulatorData::new(
+            date.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+            GlobalCompetitions::new(vec![]),
+        );
+        LoanWageSettlement::settle(&mut data);
+        assert_eq!(data.club_mut(20).unwrap().settle_lump_sum_bonuses(date), 0);
+        LoanWageSettlement::settle(&mut data);
+        assert_eq!(
+            data.club(10).unwrap().finance.balance.expense_player_wages,
+            7_500
+        );
+        assert_eq!(
+            data.club(20).unwrap().finance.balance.expense_player_wages,
+            0
+        );
+        assert!(
+            data.player(210)
+                .unwrap()
+                .contract
+                .as_ref()
+                .unwrap()
+                .signing_bonus_paid
+        );
     }
 
     #[test]

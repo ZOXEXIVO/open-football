@@ -1,12 +1,13 @@
 use crate::HappinessEventType;
 use crate::club::player::development::{SessionWork, SkillKey};
 use crate::club::player::training::result::{PlayerTrainingResult, TrainingOutcomeBreakdown};
+use crate::transfers::deal::coaching::CoachingBlock;
 use crate::utils::DateUtils;
 use crate::{
     Player, SkillType, Staff, TrainingEffects, TrainingEventEvidence, TrainingEventReason,
     TrainingFocus, TrainingIntensity, TrainingSession, TrainingType,
 };
-use chrono::{Datelike, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 
 /// Inputs to the reason-picking logic. Keeps the function signature
 /// readable when the caller has 15+ booleans / scalars to pass.
@@ -163,7 +164,8 @@ impl PlayerTraining {
         );
         Self::apply_recovery_session(&mut effects, session.session_type.clone());
 
-        Self::apply_individual_plan(player, session, &mut effects);
+        let coaching =
+            Self::apply_individual_plan(player, coach, session, &mut effects, date.date());
 
         Self::apply_duration(session, &mut effects);
 
@@ -220,6 +222,7 @@ impl PlayerTraining {
         effects.morale_change = Self::morale_change_from_outcome(player, &outcome);
 
         let mut result = PlayerTrainingResult::new(player.id, effects);
+        result.agreed_coaching = coaching;
         result.session_performance = outcome.raw_score;
         result.outcome = Some(outcome);
         result
@@ -227,9 +230,13 @@ impl PlayerTraining {
 
     fn apply_individual_plan(
         player: &Player,
+        coach: &Staff,
         session: &TrainingSession,
         effects: &mut TrainingEffects,
-    ) {
+        date: NaiveDate,
+    ) -> Option<(CoachingBlock, bool)> {
+        let mut delivered = false;
+        let block = player.coaching_at(date);
         // ===== INDIVIDUAL TRAINING PLAN =====
         // Focused extra reps layered on top of the group session, so a
         // coach-assigned plan (training_direction) actually moves the
@@ -257,6 +264,11 @@ impl PlayerTraining {
                             SkillType::Dribbling => SkillKey::Dribbling,
                         };
                         effects.work.practise(key, focus_reps);
+                        delivered |= block.is_some_and(|b| {
+                            b.focus == *skill
+                                && b.specialist == coach.id
+                                && CoachingBlock::can_coach(coach, *skill)
+                        });
                     }
                     TrainingFocus::FitnessBuilding => {
                         effects.work.practise(SkillKey::Stamina, focus_reps * 0.6);
@@ -277,6 +289,13 @@ impl PlayerTraining {
                 }
             }
         }
+        block
+            .filter(|_| {
+                !is_recovery_family
+                    && !player.player_attributes.is_injured
+                    && !player.player_attributes.is_in_recovery()
+            })
+            .map(|b| (b, delivered))
     }
 
     fn apply_duration(session: &TrainingSession, effects: &mut TrainingEffects) {

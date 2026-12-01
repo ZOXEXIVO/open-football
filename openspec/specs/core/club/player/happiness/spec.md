@@ -158,3 +158,65 @@ The player SHALL remember a signed personal pitch by speaker, club, content, com
 
 - **WHEN** a player who signed to return to the wing regularly plays at full-back again and asks about the role
 - **THEN** a string of starts fulfils any agreed involvement but can leave a positional grievance, and the player can accept a revised role or remember the original pledge
+
+### Requirement: A developing player can discuss his next opportunity with his manager
+
+When a player has broken into the senior side and the opportunities that follow fall short of his sporting aims, he SHALL be able to ask his manager about the next step through a private talk. The manager SHALL be able to explain competition for a place, agree to attainable involvement, or agree to a specific block of coaching with a review date. The player's ambitions, prior minutes, current opportunities and trust SHALL affect his response. A reply that only invites him to compete SHALL create no guaranteed minutes. Repeated talks about the same unchanged opportunity SHALL respect the existing conversation cooldown.
+
+#### Scenario: The next appearance is slow to come
+
+- **WHEN** a young winger makes his first two appearances, remains available, and then repeatedly misses out while seeking more football
+- **THEN** he can ask where he stands, hear the actual role his manager can offer and accept it or remain concerned
+
+#### Scenario: An honest answer from the manager
+
+- **WHEN** the winger asks for starts that the squad plan cannot support and his manager can offer only a chance to compete and a block of crossing work
+- **THEN** the player can agree to the coaching alone, and only that undertaking comes due
+
+### Requirement: The player reviews the football and coaching his manager delivered
+
+For an agreed development commitment made in a private talk or when joining, the player SHALL review the agreed focus and amount of coached work actually received during the review period. He SHALL assess any promised starts or minute share against eligible fixtures over that period. Repeated eligible omissions SHALL count as missed opportunities. Injury, ineligibility and the absence of scheduled opportunities SHALL be accounted for separately. Evidence too thin for a verdict SHALL yield an inconclusive outcome. Delivery and a substantiated breach SHALL move trust and morale in their respective directions and inform a later conversation or offer. The same undertaking SHALL have one outcome across contract, loan and conversation records. A successor SHALL be able to discuss continuing or revising it with the player, with the original terms and speaker preserved.
+
+#### Scenario: Coaching delivered, starts missed
+
+- **WHEN** a winger receives the agreed crossing sessions but gets only late cameos across a sufficient run of eligible fixtures despite an agreed starting share
+- **THEN** he judges the coaching kept even if his crossing rating stands still, can raise the missed starts with his manager and gives a later promise of starts from that speaker less weight
+
+#### Scenario: A plan exists only on paper
+
+- **WHEN** the player is fit through the review period and the staff repeatedly train without giving him the agreed work despite enough suitable training opportunities
+- **THEN** the coaching promise is recorded as missed with its reason and the player's trust falls
+
+#### Scenario: Injury leaves too little evidence
+
+- **WHEN** injury or the schedule removes the opportunities required to judge the agreement
+- **THEN** the review records insufficient evidence with a neutral trust outcome
+
+#### Scenario: The borrower changes manager
+
+- **WHEN** a borrowing manager leaves after making a development commitment and his successor proposes a different plan
+- **THEN** the player can accept the change or hold the club to the original agreement, and reviewing the spell again on return applies each agreed undertaking's consequence once
+
+### Requirement: The player weighs how he expects to settle and reacts to the move he experiences
+
+Before a paid move, free signing or loan, the player SHALL be able to weigh the proposed role, tactical fit, working language, familiar teammates or coaches and support the destination can plausibly supply. After arrival, actual contact, language progress, coaching, role and opportunities SHALL influence settling in, confidence in the plan and initial playing readiness. The player and manager SHALL be able to act on a difficulty while the spell is in progress. How the club responds SHALL inform later talks about staying, extending the loan or moving on. A return or repeat loan SHALL take account of relationships and experience that still apply at that destination.
+
+#### Scenario: The same player considers two unfamiliar clubs
+
+- **WHEN** two borrowers offer similar wages and minutes but one has a former teammate, a role the player knows and a coach who speaks his working language
+- **THEN** the player can prefer that destination, and a domestic move to an unfamiliar role and dressing room can also take time to settle
+
+#### Scenario: Help after a difficult first month
+
+- **WHEN** a new signing struggles to follow tactical instructions, and his manager pairs him with a suitable mentor and regularly trains him in the promised position
+- **THEN** the work they actually do can improve his adjustment and readiness over subsequent weeks, and his next conversation reflects the support he received
+
+#### Scenario: The promised welcome never happens
+
+- **WHEN** a player raises an adjustment problem, the agreed support fails to materialise through eligible weeks and the club asks him to extend his loan
+- **THEN** he can cite the unresolved problem, ask for a change or decline the extension, even if his promised minutes were delivered
+
+#### Scenario: A return to familiar teammates
+
+- **WHEN** a loanee returns to a parent where he already knows the language and several teammates but now faces a new manager and role
+- **THEN** his adjustment reflects the relationships that remain and the tactical work still ahead, and his loan experience stays part of his career record

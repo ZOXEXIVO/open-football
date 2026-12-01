@@ -109,14 +109,43 @@ impl TeamCollection {
 
     pub(crate) fn review_recruitment_roles(&mut self, date: NaiveDate) {
         if !self.teams.iter().flat_map(|t| t.players.iter()).any(|p| {
-            p.decision_history
-                .recruitment_pledges
-                .iter()
-                .any(|r| r.outcome.is_none())
+            p.decision_history.recruitment_pledges.iter().any(|r| {
+                r.outcome.is_none() || (r.pitch.coaching.is_some() && r.coaching_review.is_none())
+            })
         }) {
             return;
         }
         let manager = self.recruitment_manager().map_or(0, |s| s.id);
+        let changes: Vec<u32> = self
+            .teams
+            .iter()
+            .flat_map(|t| t.players.iter())
+            .filter(|p| {
+                p.decision_history.recruitment_pledges.iter().any(|r| {
+                    r.pitch.manager_id != manager
+                        && r.pitch.coaching.is_some()
+                        && r.coaching_succession.is_none()
+                        && r.coaching_review.is_none()
+                })
+            })
+            .map(|p| p.id)
+            .collect();
+        for player in changes {
+            let talk = self.find_team_with_player(player).and_then(|team| {
+                team.players.find(player)?.successor_development_talk(
+                    team,
+                    self.recruitment_manager()?,
+                    date,
+                )
+            });
+            if let Some((index, pitch, agreed)) = talk
+                && let Some(p) = self
+                    .find_team_with_player_mut(player)
+                    .and_then(|t| t.players.find_mut(player))
+            {
+                p.answer_successor(index, pitch, agreed, date);
+            }
+        }
         let available: Vec<_> = self
             .teams
             .iter()

@@ -45,6 +45,8 @@
 //! Per project convention this hangs off [`ScoutingPass`] rather than a
 //! loose function; every type is reached through a `use` at the file header.
 
+use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::RecruitmentObservation;
 use crate::transfers::pipeline::StaffRecommendations;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::scouting::judgement::ScoutJudgement;
@@ -103,6 +105,23 @@ struct BreakoutCandidate {
     admitted_on_standing: bool,
 }
 
+impl BreakoutCandidate {
+    /// Two recent first-team entries warrant opening a file. Sustained starts
+    /// can go further, while the department still weighs fit, price and role.
+    fn selection_score(experience: &RecruitmentExperience) -> f32 {
+        if experience.appearances() == 0 {
+            return 0.0;
+        }
+        (38.0 + 39.0 * experience.recognition()).min(74.0)
+    }
+
+    fn discovery(&self) -> f32 {
+        self.breakout_score
+            .max(self.standing_score)
+            .max(Self::selection_score(&self.summary.experience))
+    }
+}
+
 /// One accepted find the apply pass will file on a buyer's books.
 struct WatchAction {
     club_id: u32,
@@ -114,6 +133,7 @@ struct WatchAction {
     position_group: PlayerFieldPositionGroup,
     age: u8,
     appearances: u16,
+    observed: Option<RecruitmentObservation>,
     assessed_ability: u8,
     assessed_potential: u8,
     confidence: f32,
@@ -249,7 +269,13 @@ impl DomesticBrowse<'_> {
         summary_ctx: &SummaryClubContext,
         group_ranks: &ClubGroupRanks,
     ) -> Option<BreakoutCandidate> {
-        if player.is_on_loan() {
+        let experience = RecruitmentExperience::read(player, self.date);
+        if player.is_on_loan()
+            && (player.parent_club_id().is_none()
+                || experience
+                    .tournament_where(|_, row| row.example.is_loan)
+                    .is_none())
+        {
             return None;
         }
         let group = player.position().position_group();
@@ -283,19 +309,24 @@ impl DomesticBrowse<'_> {
         // exists for the CROSS-BORDER read, where the evidence a
         // scout has is thinner and the player's own wish to leave
         // is what puts his name in front of anyone.
-        let admitted_on_standing =
-            standing >= BreakoutPerformanceSignal::BREAKOUT_THRESHOLD && standing > breakout.score;
-        if !breakout.is_breakout() && !admitted_on_standing {
+        let selection = BreakoutCandidate::selection_score(&experience);
+        let admitted_on_standing = standing >= BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
+            && standing > breakout.score.max(selection);
+        if !breakout.is_breakout()
+            && !admitted_on_standing
+            && selection < BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
+        {
             return None;
         }
 
-        let summary = PlayerSummaryBuilder::build(
+        let summary = PlayerSummaryBuilder::with_experience(
             self.country,
             self.club,
             summary_ctx,
             team,
             player,
             self.date,
+            experience,
         );
 
         let estimated_potential = skill_ability
@@ -533,10 +564,6 @@ impl FormWatch {
             return;
         }
 
-        if actions.is_empty() {
-            return;
-        }
-
         Self::file_finds(country, date, actions);
     }
 
@@ -602,7 +629,10 @@ impl FormWatch {
         // evidence, which makes his bar effectively higher, never lower.
         // Whether a club may follow him is the gate's question, asked per
         // buyer — not the reputation of the country he plays in.
-        for s in foreign_players.iter() {
+        for s in foreign_players
+            .iter()
+            .chain(foreign_players.tournament_loanees(country.id))
+        {
             let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs {
                 position_group: s.position_group,
                 goals: s.goals,
@@ -645,7 +675,8 @@ impl FormWatch {
                 s.seller_ctx.league_reputation,
                 best_league_reputation,
             );
-            let admitted_on_standing = standing >= bar && standing > breakout.score;
+            let selection = BreakoutCandidate::selection_score(&s.experience);
+            let admitted_on_standing = standing >= bar && standing > breakout.score.max(selection);
 
             if TransferTrace::is(s.player_id) {
                 TransferTrace::line(
@@ -664,12 +695,12 @@ impl FormWatch {
                         s.career_record.prior_season_rating,
                         s.career_record.prior_season_appearances,
                         s.career_record.seasons_as_regular,
-                        breakout.score.max(standing) >= bar,
+                        breakout.score.max(standing).max(selection) >= bar,
                     ),
                 );
             }
 
-            if breakout.score.max(standing) < bar {
+            if breakout.score.max(standing).max(selection) < bar {
                 continue;
             }
             let estimated_potential = s.skill_ability
@@ -734,7 +765,7 @@ impl FormWatch {
                 // A standing find on a player the department already has a
                 // stale file on RAISES that file rather than being dropped
                 // because one exists.
-                if !plan.keep_file(
+                if !plan.file_observation(
                     action.reading,
                     FileObservation {
                         scout_staff_id: action.recommender_staff_id,
@@ -751,6 +782,7 @@ impl FormWatch {
                         risk_flags: Vec::new(),
                         is_match: false,
                     },
+                    action.observed,
                     date,
                 ) {
                     continue;
@@ -927,7 +959,7 @@ impl FormWatch {
         recommender_id: u32,
     ) -> WatchAction {
         let s = &cand.summary;
-        let discovery = cand.breakout_score.max(cand.standing_score);
+        let discovery = cand.discovery();
         if TransferTrace::is(s.player_id) {
             TransferTrace::line(
                 s.player_id,
@@ -948,6 +980,11 @@ impl FormWatch {
             position_group: s.position_group,
             age: s.age,
             appearances: s.appearances,
+            observed: suitor
+                .tournaments
+                .observed(&s.experience)
+                .or_else(|| s.experience.sample())
+                .cloned(),
             assessed_ability: s.skill_ability,
             assessed_potential: cand.estimated_potential,
             // Confidence scales with discovery strength so a clear
@@ -983,10 +1020,15 @@ impl FormWatch {
                 let s = &c.summary;
                 // Identity gates — own player, rival, or one this club is
                 // already tracking.
-                if s.club_id == club.id || club.is_rival(s.club_id) {
+                if s.club_id == club.id
+                    || s.loan_parent == Some(club.id)
+                    || club.is_rival(s.club_id)
+                {
                     return None;
                 }
-                if !reach.contains(&s.region) {
+                if !reach.contains(&s.region)
+                    && suitor.tournaments.observed(&s.experience).is_none()
+                {
                     return None;
                 }
                 // A file that already says what this find would say, or that
@@ -1066,7 +1108,7 @@ impl FormWatch {
                     // the same question from the other side, so the
                     // stronger of the two is the honest discovery signal
                     // to rank him with.
-                    breakout_score: c.breakout_score.max(c.standing_score),
+                    breakout_score: c.discovery(),
                     world_reputation: s.world_reputation,
                     ambition: c.ambition,
                     parent_club_score: s.seller_ctx.club_reputation_score,
@@ -1104,8 +1146,6 @@ impl FormWatch {
 #[cfg(test)]
 mod breakout_watch_tests {
     use super::*;
-    use crate::PathwayStage;
-    use crate::PlayerPreferredFoot;
     use crate::club::academy::ClubAcademy;
     use crate::club::player::LanguageProfile;
     use crate::club::player::builder::PlayerBuilder;
@@ -1124,9 +1164,10 @@ mod breakout_watch_tests {
         Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, PersonAttributes, Player,
         PlayerAttributes, PlayerCollection, PlayerFieldPositionGroup, PlayerPosition,
         PlayerPositionType, PlayerPositions, PlayerSkills, PlayerSquadStatus, PositionCoverage,
-        RoleLevels, StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub, Team,
-        TeamCollection, TeamReputation, TeamType, TrainingSchedule,
+        RoleLevels, StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub,
+        Team, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
+    use crate::{PathwayStage, PlayerPreferredFoot, SimulatorData};
     use chrono::NaiveTime;
 
     /// Fixtures for the cross-border breakout watch. The buying country
@@ -1262,7 +1303,11 @@ mod breakout_watch_tests {
         /// average — contented, unlisted, no market flag of any kind.
         fn massalyga(ability: u8) -> PlayerSummary {
             let mut s = PlayerSummary {
-            completed_loans: Vec::new(),
+                loan_parent: None,
+                listed_loan_fee: None,
+                placement_contacts: None,
+                experience: Default::default(),
+                completed_loans: Vec::new(),
                 player_id: 9001,
                 club_id: 300,
                 preferred_foot: PlayerPreferredFoot::Right,
@@ -1356,6 +1401,248 @@ mod breakout_watch_tests {
             s.assists = 1;
             s.average_rating = 6.6;
             s
+        }
+    }
+
+    #[test]
+    fn official_appearances_draw_distinct_observers_through_tournament_coverage() {
+        use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+        use crate::league::result::appearances::Madrid;
+        use chrono::Duration;
+        let date = NaiveDate::from_ymd_opt(2027, 4, 5).unwrap();
+        let domestic = Madrid::recruitment_evidence(None, &[8, 3], false, date);
+        let cup = Some((CompetitionTier::EuropaLeague, CompetitionStage::GroupStage));
+        let europe = Madrid::recruitment_evidence(cup, &[8, 3], false, date);
+        let older = Madrid::recruitment_evidence(None, &[8, 3], false, date + Duration::days(1095));
+        let regular = Madrid::recruitment_evidence(None, &[90, 90, 90], true, date);
+        let semi = Madrid::recruitment_evidence(
+            Some((CompetitionTier::EuropaLeague, CompetitionStage::SemiFinals)),
+            &[8, 3],
+            false,
+            date,
+        );
+        assert!(regular.recognition() > europe.recognition());
+        assert!(semi.recognition() > europe.recognition());
+        assert!(
+            europe.recognition() > domestic.recognition()
+                && domestic.recognition() > older.recognition()
+        );
+
+        let look = |reputation, code: &str, continent, record: &RecruitmentExperience| {
+            let mut country = Fx::country(reputation);
+            country.code = code.into();
+            country.continent_id = continent;
+            let club = &mut country.clubs[0];
+            let standing = club.teams.main().unwrap().reputation.overall_score();
+            let level =
+                TierBands::tier_starter_ca_score(standing, PlayerFieldPositionGroup::Midfielder);
+            club.teams.main_mut().unwrap().players = PlayerCollection::new(
+                (1..=4)
+                    .map(|i| Fx::player(800 + i, level.saturating_sub(20)))
+                    .collect(),
+            );
+            let mut target = Fx::ordinary_foreigner(level);
+            target.age = 18;
+            target.estimated_value = 110_000.0;
+            target.salary = 22_000;
+            target.seller_ctx.club_reputation_score = standing;
+            target.seller_ctx.position_group_rank = 8;
+            target.region = ScoutingRegion::MiddleEastEurope;
+            target.goals = 0;
+            target.assists = 0;
+            target.appearances = 0;
+            target.average_rating = 0.0;
+            target.experience = record.clone();
+            let summaries = [target];
+            let index = WorldPoolIndex::build(&summaries);
+            let pool = WorldPool::new(&summaries, &index).foreign(country.id);
+            for _ in 0..2 {
+                FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), date);
+            }
+            let rows = country.clubs[0]
+                .transfer_plan
+                .monitorings_for_player(summaries[0].player_id);
+            assert!(rows.len() <= 1);
+            rows.first()
+                .and_then(|row| row.appearance_at_discovery.clone())
+        };
+        let empty = Default::default();
+        for (rep, code, continent, domestic_observer, tournament_observer) in [
+            (3_600, "az", 1, true, true),
+            (3_600, "it", 1, false, true),
+            (3_600, "br", 3, false, false),
+        ] {
+            assert!(look(rep, code, continent, &empty).is_none());
+            assert_eq!(
+                look(rep, code, continent, &domestic).is_some(),
+                domestic_observer,
+                "{code} league"
+            );
+            let found = look(rep, code, continent, &europe);
+            assert_eq!(found.is_some(), tournament_observer, "{code} tournament");
+            if let Some((observed, row)) = found {
+                assert_eq!(observed, date);
+                assert_eq!(
+                    row.example.context.round,
+                    Some(CompetitionStage::GroupStage)
+                );
+                assert_eq!(row.example.context.side.name, "Real Madrid");
+            }
+        }
+        assert!(look(3_600, "az", 1, &older).is_none());
+    }
+
+    impl FormWatch {
+        pub(crate) fn madrid_pursuit(
+            tournament: bool,
+            affordable: bool,
+            domestic: bool,
+        ) -> (SimulatorData, u32, NaiveDate, bool) {
+            use crate::PlayerClubContract;
+            use crate::competitions::global::GlobalCompetitions;
+            use crate::continent::Continent;
+            use crate::continent::competitions::{CompetitionStage, CompetitionTier};
+            use crate::league::result::appearances::Madrid;
+            use crate::transfers::pipeline::approach::ApproachPass;
+            use crate::transfers::pipeline::shortlist::ShortlistPass;
+            use crate::transfers::pipeline::{TransferNeedPriority, TransferRequest};
+            use crate::transfers::scouting::recruitment::meeting::MeetingPass;
+            use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+            let tournament = tournament.then_some((
+                CompetitionTier::EuropaLeague,
+                CompetitionStage::QuarterFinals,
+            ));
+            let mut player = Madrid::recruitment_player(tournament, &[8, 3], false);
+            let player_id = player.id;
+            let date = NaiveDate::from_ymd_opt(2027, 7, 5).unwrap();
+            let mut home = Fx::country(3_600);
+            home.code = "it".into();
+            let team = home.clubs[0].teams.main_mut().unwrap();
+            let group = PlayerFieldPositionGroup::Midfielder;
+            let level = TierBands::tier_starter_ca_score(team.reputation.overall_score(), group);
+            let pos = PlayerPositionType::MidfielderCenter;
+            team.players = PlayerCollection::new(
+                (1..=4)
+                    .map(|i| Fx::player(800 + i, level.saturating_sub(20)))
+                    .collect(),
+            );
+            let athlete = TestPlayer::new(player_id)
+                .position(pos)
+                .ability(level)
+                .potential(level.saturating_add(20))
+                .skills_match_ability()
+                .build();
+            player.skills = athlete.skills;
+            player.positions = athlete.positions;
+            player.player_attributes = athlete.player_attributes;
+            player.country_id = 2;
+            player.contract = Some(PlayerClubContract::new(
+                22_000,
+                NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
+            ));
+            let mut others: Vec<_> = (9100..9108)
+                .map(|i| Fx::player(i, level.saturating_add(12)))
+                .collect();
+            others.push(player);
+            let seller_country = if domestic { 1 } else { 2 };
+            let seller_club = TestClub::new(300)
+                .location_country_id(seller_country)
+                .reputation(3_600)
+                .players(others)
+                .build();
+            let mut seller = TestCountry::new(seller_country)
+                .code(if domestic { "it" } else { "az" })
+                .reputation(3_600)
+                .clubs(vec![seller_club])
+                .build();
+            let map = MarketMap::default();
+            let summary = PlayerSummaryBuilder::one(
+                &seller,
+                &seller.clubs[0],
+                seller.clubs[0]
+                    .teams
+                    .main()
+                    .unwrap()
+                    .players
+                    .find(player_id)
+                    .unwrap(),
+                date,
+            )
+            .unwrap();
+            let summaries = [summary];
+            let idx = WorldPoolIndex::build(&summaries);
+            let pool = WorldPool::new(&summaries, &idx);
+            let request = TransferRequest::new(
+                1,
+                pos,
+                TransferNeedPriority::Critical,
+                TransferNeedReason::QualityUpgrade,
+                level.saturating_sub(8),
+                level,
+                4_000_000.0,
+            );
+            home.clubs[0].transfer_plan.transfer_requests.push(request);
+            let seen = NaiveDate::from_ymd_opt(2027, 4, 5).unwrap();
+            let april = [PlayerSummaryBuilder::one(
+                &seller,
+                &seller.clubs[0],
+                seller.clubs[0]
+                    .teams
+                    .main()
+                    .unwrap()
+                    .players
+                    .find(player_id)
+                    .unwrap(),
+                seen,
+            )
+            .unwrap()];
+            if domestic {
+                home.clubs.append(&mut seller.clubs);
+            }
+            let april_index = WorldPoolIndex::build(&april);
+            FormWatch::scan_breakout_form(
+                &mut home,
+                WorldPool::new(&april, &april_index).foreign(1),
+                &map,
+                seen,
+            );
+            let watched = !home.clubs[0]
+                .transfer_plan
+                .monitorings_for_player(player_id)
+                .is_empty();
+            if !affordable {
+                home.clubs[0].finance.wage_budget = Some(CurrencyValue::new(1.0, Currency::Usd));
+            }
+            for week in 0..4 {
+                let day = date + chrono::Duration::days(week * 7);
+                FormWatch::scan_breakout_form(&mut home, pool.foreign(1), &map, day);
+                ScoutingPass::assign_scouts(&mut home, pool, &map, day);
+                ScoutingPass::process_scouting(&mut home, pool.foreign(1), day, &map);
+                MeetingPass::run_recruitment_meetings(&mut home, day);
+                StaffRecommendations::process_staff_recommendations(&mut home, pool, &map, day);
+                ShortlistPass::build_shortlists(&mut home, pool, &map, day);
+            }
+            let mut data = SimulatorData::new(
+                date.and_hms_opt(12, 0, 0).unwrap(),
+                vec![Continent::new(
+                    1,
+                    "Europe".into(),
+                    if domestic {
+                        vec![home]
+                    } else {
+                        vec![home, seller]
+                    },
+                    vec![],
+                )],
+                GlobalCompetitions::new(vec![]),
+            );
+            let opened = date + chrono::Duration::days(21);
+            if domestic {
+                ApproachPass::initiate_negotiations(data.country_mut(1).unwrap(), &map, opened);
+            } else {
+                ApproachPass::initiate_foreign_negotiations(&mut data, 1, opened);
+            }
+            (data, player_id, opened, watched)
         }
     }
 

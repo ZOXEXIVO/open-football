@@ -69,8 +69,12 @@ impl Player {
             .map(|c| (c.competition_slug.clone(), c.statistics.clone()))
             .collect();
         for (slug, stats) in slices {
+            let (season_year, team) = stats
+                .fielding_side()
+                .map_or((season_year, team), |a| (a.season, &a.side));
+            let team = team.clone();
             self.statistics_history
-                .record_continental(season_year, team, slug, stats);
+                .record_continental(season_year, &team, slug, stats);
         }
     }
 
@@ -87,8 +91,12 @@ impl Player {
             .map(|c| (c.competition_slug.clone(), c.statistics.clone()))
             .collect();
         for (slug, stats) in slices {
+            let (season_year, team) = stats
+                .fielding_side()
+                .map_or((season_year, team), |a| (a.season, &a.side));
+            let team = team.clone();
             self.statistics_history
-                .record_domestic_cup(season_year, team, slug, stats);
+                .record_domestic_cup(season_year, &team, slug, stats);
         }
     }
 
@@ -210,6 +218,7 @@ impl Player {
             });
         let effective_team = spell_team.as_ref().unwrap_or(team);
 
+        self.statistics_history.freeze_secondary_into_ledger();
         self.record_continental_spell(season_year, effective_team);
         self.record_domestic_cup_spell(season_year, effective_team);
         let recorded_source = self.friendly_source_slug.take();
@@ -223,13 +232,19 @@ impl Player {
         stats
     }
 
+    /// Move-local settling evidence ends with the spell that produced it.
+    fn record_move(&mut self, date: NaiveDate) {
+        self.decision_history.last_mentoring_session = None;
+        self.last_transfer_date = Some(date);
+    }
+
     /// Record a permanent transfer (called by transfer execution).
     pub fn on_transfer(&mut self, from: &TeamInfo, to: &TeamInfo, fee: f64, date: NaiveDate) {
         let season_year = self.spell_season_anchor(&from.slug, date);
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history
             .record_transfer(stats, from, to, fee, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
     }
 
     /// Loan buyout — ownership flips to the borrower while the player
@@ -242,7 +257,7 @@ impl Player {
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history
             .record_loan_buyout(stats, borrowing, fee, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
     }
 
     /// Player reassigned across teams of the same club (Main ↔ B / Second /
@@ -304,7 +319,22 @@ impl Player {
     /// the open spell's league and cup games included. See
     /// [`crate::PlayerStatisticsHistory::club_tally`].
     pub fn club_tally(&self) -> CompetitiveTally {
-        self.statistics_history.club_tally(self.live_tally())
+        let mut live = CompetitiveTally::of(&self.statistics);
+        if self.cup_statistics_by_competition.is_empty() {
+            live.add(&self.cup_statistics);
+        } else {
+            let active = self.statistics_history.active_team_slug();
+            for cup in &self.cup_statistics_by_competition {
+                if cup
+                    .statistics
+                    .fielding_side()
+                    .is_none_or(|f| active.is_none_or(|slug| slug == f.side.slug))
+                {
+                    live.add(&cup.statistics);
+                }
+            }
+        }
+        self.statistics_history.club_tally(live)
     }
 
     /// The whole competitive career, the open spell included. See
@@ -384,7 +414,7 @@ impl Player {
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history
             .record_loan(stats, from, to, loan_fee, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
     }
 
     /// Record a loan return (called at end of loan period). The
@@ -397,7 +427,7 @@ impl Player {
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history
             .record_loan_return(stats, borrowing, parent, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
         // Any force-selection pin belonged to the borrowing club's spell —
         // the parent's manager hasn't asked for this player, so the pin must
         // not survive the return. Mirrors the transfer / loan-out paths.
@@ -549,7 +579,7 @@ impl Player {
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history
             .record_cancel_loan(stats, borrowing, parent, is_loan, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
         // The pin belonged to the borrowing club's spell — drop it as the
         // player returns to the parent, same as the natural loan return.
         self.is_force_match_selection = false;
@@ -566,7 +596,7 @@ impl Player {
         let season_year = self.spell_season_anchor(&from.slug, date);
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history.record_release(stats, from, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
         self.is_force_match_selection = false;
     }
 
@@ -604,7 +634,7 @@ impl Player {
         self.reset_cup_statistics();
         self.statistics_history
             .record_free_agent_signing(stats, to, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
         self.is_force_match_selection = false;
     }
 
@@ -621,7 +651,7 @@ impl Player {
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history
             .record_departure_loan(stats, from, parent, to, is_loan, date);
-        self.last_transfer_date = Some(date);
+        self.record_move(date);
         self.is_force_match_selection = false;
     }
 }

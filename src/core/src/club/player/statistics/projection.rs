@@ -154,6 +154,7 @@ impl OverviewAccumulator {
                     acc.friendly_seen = true;
                 }
                 kind @ (PlayerStatCompetitionKind::DomesticCup
+                | PlayerStatCompetitionKind::UnspecifiedCup
                 | PlayerStatCompetitionKind::ContinentalCup) => {
                     let key = (kind, entry.competition_slug.clone());
                     let row = acc.per_cup.entry(key.clone()).or_insert_with(|| {
@@ -216,11 +217,12 @@ impl OverviewAccumulator {
         // Domestic cups before continental ones, in stable insertion
         // order within each block.
         let mut per_cup = self.per_cup;
-        for key in self
-            .cup_order
-            .iter()
-            .filter(|(k, _)| *k == PlayerStatCompetitionKind::DomesticCup)
-        {
+        for key in self.cup_order.iter().filter(|(k, _)| {
+            matches!(
+                k,
+                PlayerStatCompetitionKind::DomesticCup | PlayerStatCompetitionKind::UnspecifiedCup
+            )
+        }) {
             if let Some(row) = per_cup.remove(key) {
                 rows.push(row);
             }
@@ -805,7 +807,7 @@ impl PlayerStatisticsProjection {
                 league_name: slice.league_name.clone(),
                 competition_kind: PlayerStatCompetitionKind::League,
                 competition_slug: slice.league_slug.clone(),
-                is_loan: false,
+                is_loan: slice.statistics.is_loan_spell(),
                 transfer_fee: None,
                 coverage_days: None,
                 spell_end: None,
@@ -825,6 +827,14 @@ impl PlayerStatisticsProjection {
         // The domestic-cup override (if any) wins over the live slice
         // with the same slug: cups must be read from exactly one source
         // per render.
+        // A records-derived total can fill an older missing slice. A dated
+        // team sheet already identifies every side that earned its cup games.
+        let domestic_cup = domestic_cup.filter(|d| {
+            !live.cups.iter().any(|c| {
+                c.competition_slug == d.competition_slug && c.statistics.fielding_side().is_some()
+            })
+        });
+        Self::append_fielding_cup_rows(ledger, live, active_anchor.map_or(0, |a| a.4));
         let domestic_slug = domestic_cup.map(|d| d.competition_slug.as_str());
         let Some((team_slug, league_slug, league_name, season_year, active_seq)) = active_anchor
         else {
@@ -832,7 +842,9 @@ impl PlayerStatisticsProjection {
         };
 
         for slice in live.cups {
-            if Some(slice.competition_slug) == domestic_slug {
+            if slice.statistics.fielding_side().is_some()
+                || Some(slice.competition_slug) == domestic_slug
+            {
                 continue;
             }
             if slice.statistics.total_games() == 0 {
@@ -901,6 +913,35 @@ impl PlayerStatisticsProjection {
                 spell_end: None,
                 statistics: live.friendly.clone(),
             });
+        }
+    }
+
+    fn append_fielding_cup_rows(
+        ledger: &mut Vec<PlayerStatLedgerEntry>,
+        live: &PlayerLiveStatsInput<'_>,
+        active_seq: u32,
+    ) {
+        for slice in live.cups {
+            if let Some(side) = slice.statistics.fielding_side() {
+                ledger.push(PlayerStatLedgerEntry {
+                    seq_id: active_seq,
+                    season_start_year: side.season,
+                    team_slug: side.side.slug.clone(),
+                    team_name: side.side.name.clone(),
+                    team_reputation: side.side.reputation,
+                    league_slug: side.side.league_slug.clone(),
+                    league_name: side.side.league_name.clone(),
+                    competition_kind: PlayerStatCompetitionKind::from_cup_slug(
+                        slice.competition_slug,
+                    ),
+                    competition_slug: slice.competition_slug.to_owned(),
+                    is_loan: slice.statistics.is_loan_spell(),
+                    transfer_fee: None,
+                    coverage_days: None,
+                    spell_end: None,
+                    statistics: slice.statistics.clone(),
+                });
+            }
         }
     }
 
@@ -1504,7 +1545,7 @@ impl PlayerStatisticsProjection {
         match kind {
             PlayerStatCompetitionKind::League => 0,
             PlayerStatCompetitionKind::ContinentalCup => 1,
-            PlayerStatCompetitionKind::DomesticCup => 2,
+            PlayerStatCompetitionKind::DomesticCup | PlayerStatCompetitionKind::UnspecifiedCup => 2,
             PlayerStatCompetitionKind::Friendly => 3,
         }
     }

@@ -456,7 +456,7 @@ impl CopaLibertadores {
                 home_team: tie.home_team,
                 away_team: tie.away_team,
                 date: leg1_date,
-                stage: stage.clone(),
+                stage,
                 match_id: String::new(),
                 result: None,
             });
@@ -464,7 +464,7 @@ impl CopaLibertadores {
                 home_team: tie.away_team,
                 away_team: tie.home_team,
                 date: leg2_date,
-                stage: stage.clone(),
+                stage,
                 match_id: String::new(),
                 result: None,
             });
@@ -601,7 +601,7 @@ mod lifecycle_tests {
     /// of that stage's fixtures played — exactly the state
     /// `maybe_advance_knockout` reads before drawing the next round.
     fn resolve_current_round(copa: &mut CopaLibertadores) {
-        let stage = copa.current_stage.clone();
+        let stage = copa.current_stage;
         let pairings: Vec<(u32, u32)> = copa
             .knockout_round
             .iter()

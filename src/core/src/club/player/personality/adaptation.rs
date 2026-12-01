@@ -501,7 +501,18 @@ impl Player {
                 // Adaptability 20 → half depth; adaptability ~2 → full.
                 let adapt_scale =
                     1.05 - (self.attributes.adaptability.clamp(0.0, 20.0) / 20.0) * 0.55;
-                1.0 - SETTLING_DEPTH * shortfall * adapt_scale
+                let helped = self
+                    .decision_history
+                    .last_mentoring_session
+                    .filter(|(day, _, _)| {
+                        now.is_some_and(|date| {
+                            (0..=28).contains(&(date - *day).num_days())
+                                && self.last_transfer_date.is_none_or(|joined| *day >= joined)
+                        })
+                    });
+                let support =
+                    helped.map_or(1.0, |(_, _, positive)| if positive { 0.70 } else { 1.15 });
+                1.0 - SETTLING_DEPTH * shortfall * adapt_scale * support
             }
             _ => 1.0,
         };
@@ -2197,6 +2208,7 @@ struct EnvCandidate {
 /// pretend a defaulted `AdaptationSquadContext` is realistic.
 #[derive(Debug, Clone, Copy)]
 struct SocialSignals {
+    recent_mentor_quality: Option<bool>,
     same_language_teammates: u8,
     same_nationality_teammates: u8,
     team_chemistry: f32,
@@ -2208,9 +2220,17 @@ impl SocialSignals {
     /// pre-tick) + `player.relations.get_team_chemistry()`. Returns
     /// neutral defaults only when the social view hasn't been populated
     /// yet — a recent transfer's first weekly tick falls in this bucket.
-    fn from_player(player: &Player) -> Self {
+    fn from_player(player: &Player, date: NaiveDate) -> Self {
         let view = player.squad_social_view.as_ref();
         SocialSignals {
+            recent_mentor_quality: player
+                .decision_history
+                .last_mentoring_session
+                .filter(|(day, _, _)| {
+                    (0..=28).contains(&(date - *day).num_days())
+                        && player.last_transfer_date.is_none_or(|m| *day >= m)
+                })
+                .map(|(_, _, helped)| helped),
             same_language_teammates: view.map(|v| v.same_language_teammates).unwrap_or(0),
             same_nationality_teammates: view.map(|v| v.same_nationality_teammates).unwrap_or(0),
             team_chemistry: player.relations.get_team_chemistry().clamp(0.0, 100.0),
@@ -2220,13 +2240,6 @@ impl SocialSignals {
             // pretending we have the data.
             manager_relation_level: 0.0,
         }
-    }
-
-    /// True when the player has at least one social anchor — a
-    /// compatriot or a fluent shared-language teammate. Drives the
-    /// `SeniorMentorSupport` gate.
-    fn has_support_anchor(&self) -> bool {
-        self.same_language_teammates >= 1 || self.same_nationality_teammates >= 1
     }
 
     /// Build an `AdaptationSquadContext` for the weekly tick. The
@@ -2239,7 +2252,7 @@ impl SocialSignals {
         AdaptationSquadContext {
             same_language_teammates: self.same_language_teammates,
             same_nationality_teammates: self.same_nationality_teammates,
-            mentor_quality: None,
+            mentor_quality: self.recent_mentor_quality,
             squad_chemistry: self.team_chemistry,
             manager_relation_level: self.manager_relation_level,
             is_loan,
@@ -2269,8 +2282,7 @@ impl Player {
         now: NaiveDate,
         profile: &TransferEnvironmentProfile,
     ) {
-        let _ = now;
-        let signals = SocialSignals::from_player(self);
+        let signals = SocialSignals::from_player(self, now);
 
         // Build the candidate pool. Each builder method is gate-checked
         // and returns None when the situation doesn't fit — so calling
@@ -2574,7 +2586,7 @@ impl TransferEnvironmentProfile {
     /// compatriots, or a high-professionalism profile. Lifts only when
     /// the player needs the support (weak-at-elite or star-at-weak).
     fn senior_mentor_support_candidate(&self, s: &SocialSignals) -> Option<EnvCandidate> {
-        if !s.has_support_anchor() && self.professionalism < 12.0 {
+        if s.recent_mentor_quality != Some(true) {
             return None;
         }
         let cfg = HappinessConfig::default();
@@ -3135,7 +3147,7 @@ impl Player {
         // a club id, so the favourite-club flag is supplied as false
         // here — the loan-cap inside `adaptation_score` is the only
         // consumer and the weekly tick fires past the initial shock.
-        let social = SocialSignals::from_player(self);
+        let social = SocialSignals::from_player(self, now);
         let squad_ctx = social.adaptation_squad_context(self.is_on_loan(), false);
         let adaptation_score =
             self.adaptation_score(now, country_code, club_rep_0_to_1, None, &squad_ctx);
@@ -4140,9 +4152,14 @@ mod transfer_environment_tests {
             same_nationality_teammates: 2,
             same_language_teammates: 2,
         });
+        let today = d(2026, 4, 26);
         let pend = pending(100, 0.0, false, 2000, 2500, Some(5));
-        let profile = TransferEnvironmentProfile::build(&p, d(2026, 4, 26), &pend, 0.85, 9000);
-        p.apply_first_tick_environment_events(d(2026, 4, 26), &profile);
+        let profile = TransferEnvironmentProfile::build(&p, today, &pend, 0.85, 9000);
+        let mut waiting = p.clone();
+        waiting.apply_first_tick_environment_events(today, &profile);
+        assert_eq!(count(&waiting, HappinessEventType::SeniorMentorSupport), 0);
+        p.decision_history.last_mentoring_session = Some((today, 80, true));
+        p.apply_first_tick_environment_events(today, &profile);
         assert_eq!(count(&p, HappinessEventType::SeniorMentorSupport), 1);
         // RolePathBlocked got out-ranked.
         assert_eq!(count(&p, HappinessEventType::RolePathBlockedAtEliteClub), 0);

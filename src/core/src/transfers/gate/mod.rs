@@ -72,6 +72,7 @@ pub enum TransferPlausibilityReason {
     #[allow(dead_code)]
     NoSportingUpside,
     LoanNotCredible,
+    PlayingOnLoan,
     /// Real-world country-pair friction closes this route on the
     /// current sim date — see
     /// [`TransferRoutePolicy::is_blocked`]. The only

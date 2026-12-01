@@ -108,7 +108,8 @@ impl MentorshipScorer {
         } else {
             0.0
         };
-        personality_gap * 1.0 + age_factor * 0.5 + low_caps
+        let needs_support = player.current_loan_adjustment(now).is_some_and(|s| s < 0.0);
+        personality_gap + age_factor * 0.5 + low_caps + if needs_support { 6.0 } else { 0.0 }
     }
 
     /// Compatibility score for a (mentor, mentee) pair. 0..100 axis. Pairs
@@ -358,6 +359,7 @@ impl MentorshipProcessor {
 
 impl Player {
     fn apply_bad_mentorship(&mut self, mentor_id: u32, date: NaiveDate) {
+        self.decision_history.last_mentoring_session = Some((date, mentor_id, false));
         // Negative influence — pull mentee's professionalism down a notch and
         // record training friction with the mentor.
         self.attributes.professionalism =
@@ -428,6 +430,7 @@ impl Player {
         compatibility: f32,
         date: NaiveDate,
     ) {
+        self.decision_history.last_mentoring_session = Some((date, mentor_id, true));
         // Healthy mentoring — drift personality and bond.
         self.on_mentored(&Mentoring {
             professionalism: mentor_professionalism,

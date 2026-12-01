@@ -6,6 +6,7 @@ use crate::club::player::condition::{
 use crate::club::player::development::SessionWork;
 use crate::club::player::injury::InjuryType;
 use crate::league::result::LeagueProcessAccess;
+use crate::transfers::deal::coaching::CoachingBlock;
 use crate::utils::DateUtils;
 use crate::utils::random::engine::RandomEngine;
 use crate::{
@@ -38,6 +39,8 @@ pub struct TrainingOutcomeBreakdown {
 }
 
 pub struct PlayerTrainingResult {
+    /// (signed work block, the specialist delivered the agreed drill).
+    pub(crate) agreed_coaching: Option<(CoachingBlock, bool)>,
     pub player_id: u32,
     pub effects: TrainingEffects,
     /// How well the player executed this session (1.0-20.0)
@@ -67,6 +70,7 @@ impl SessionState {
 impl PlayerTrainingResult {
     pub fn new(player_id: u32, effects: TrainingEffects) -> Self {
         PlayerTrainingResult {
+            agreed_coaching: None,
             player_id,
             effects,
             session_performance: 10.0,
@@ -76,6 +80,7 @@ impl PlayerTrainingResult {
 
     pub fn empty(player_id: u32) -> Self {
         PlayerTrainingResult {
+            agreed_coaching: None,
             player_id,
             effects: TrainingEffects {
                 work: SessionWork::default(),
@@ -108,6 +113,9 @@ impl PlayerTrainingResult {
     /// `process()` entry point is still the canonical caller — it
     /// owns the data lookup and date threading.
     pub fn apply_to_player(&self, player: &mut Player, current_date: NaiveDate) {
+        if let Some((block, delivered)) = self.agreed_coaching {
+            player.attend_coaching(current_date, block, delivered);
+        }
         self.apply_session_stats(player, current_date);
         let state = SessionState::capture(player);
         let new_condition = self.apply_condition(player, current_date, &state);

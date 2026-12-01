@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 
 use crate::TeamInfo;
 use crate::club::PlayerClubContract;
+use crate::club::player::statistics::AppearanceEvidence;
 use crate::r#match::PlayerMatchEndStats;
 use crate::transfers::deal::offer::PersonalTermsOffer;
 
@@ -40,6 +41,7 @@ pub struct MatchTeamRef<'a> {
 /// time; the Player owns all resulting stat bookkeeping, morale events,
 /// and reputation changes.
 pub struct MatchOutcome<'a> {
+    pub appearance: Option<AppearanceEvidence>,
     pub stats: &'a PlayerMatchEndStats,
     pub effective_rating: f32,
     pub participation: MatchParticipation,

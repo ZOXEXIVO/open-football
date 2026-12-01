@@ -359,6 +359,7 @@ mod tests {
 
     fn make_match_with_stats(stats: FxHashMap<u32, PlayerMatchEndStats>) -> MatchResult {
         let raw = MatchResultRaw {
+            fixture: None,
             score: Some(Score::new(1, 2)),
             position_data: ResultMatchPositionData::empty(),
             recording_artifacts: None,

@@ -50,6 +50,7 @@ use types::{CountryRoster, PendingPlayerSignal};
 /// sweep has to run: the players it placed or moved, and the follow-ups that
 /// must wait for the sweep — see [`TransferTick::conclude`].
 pub(crate) struct TransferTail {
+    global_signings: Vec<GlobalFreeAgentSigning>,
     country_id: u32,
     window_open: bool,
     transfers: Vec<DeferredTransfer>,
@@ -92,12 +93,11 @@ pub struct DeferredTransferOps {
     /// "signed pre-contract" vs "signed off a domestic expiry" counters
     /// from this plus `domestic_signed_ids.len()`.
     pub pre_contract_signed: u32,
-    /// Clause payouts owed to sellers that don't live in this country —
-    /// `(club_id, amount)` pairs the settler couldn't route locally.
-    /// Drained serially in Phase C via `TransferExecutor::credit_club` so a
-    /// cross-country performance add-on actually reaches the foreign
-    /// seller instead of vanishing (the buyer was already debited).
-    pub cross_country_clause_credits: Vec<(u32, f64)>,
+    /// Clause payouts owed to sellers that don't live in this country.
+    /// Drained serially in Phase C so a cross-country performance add-on
+    /// actually reaches the foreign seller instead of vanishing (the buyer
+    /// was already debited).
+    pub cross_country_clause_credits: Vec<settlement::ClauseCredit>,
     /// Saga beats for players in OTHER countries — the negotiation runs
     /// in this (buying) country's parallel pass, the player lives in the
     /// seller's partition. Delivered serially in Phase C; without this
@@ -238,8 +238,6 @@ impl TransferTick {
         ops: DeferredTransferOps,
         current_date: NaiveDate,
     ) -> TransferTail {
-        let config = TransferConfig::default();
-
         // Cross-country interest sweep used to fire per signed id here.
         // Every country's `domestic_signed_ids` now join the players the
         // drain places in the single sweep of [`Self::conclude`],
@@ -260,8 +258,17 @@ impl TransferTick {
         // pass; the foreign seller is credited here or the money is
         // destroyed.
         let stage = PerformanceProfiler::stage_scope("drain_clause_credits", 3);
-        for (club_id, amount) in &ops.cross_country_clause_credits {
-            TransferExecutor::credit_club(data, *club_id, *amount);
+        for credit in &ops.cross_country_clause_credits {
+            if let Some(club) = data.club_mut(credit.club) {
+                club.finance.adjust_cash(credit.amount);
+                club.finance.development.dated_cash(
+                    credit.player,
+                    credit.deal,
+                    true,
+                    credit.is_loan,
+                    credit.amount.round() as i64,
+                );
+            }
         }
         drop(stage);
 
@@ -274,17 +281,6 @@ impl TransferTick {
         PerformanceProfiler::stage("drain_player_signals", 3, || {
             Self::deliver_pending_player_signals(data, &ops.player_signals)
         });
-
-        // Execute global free-agent signings (Move-on-Free players from
-        // `data.free_agents`).
-        let stage = PerformanceProfiler::stage_scope("drain_free_agent_signings", 3);
-        let mut swept: Vec<u32> = Vec::new();
-        for signing in &ops.global_signings {
-            if GlobalFreeAgentPool::execute_signing(data, signing, current_date, &config) {
-                swept.push(signing.player_id);
-            }
-        }
-        drop(stage);
 
         // Monthly diagnostics flow: every domestic signed id is an
         // in-country free-agent signing (the global-pool ones defer to
@@ -308,9 +304,10 @@ impl TransferTick {
         let stage = PerformanceProfiler::stage_scope("drain_execute_transfers", 3);
         let moves = TransferExecutor::move_all(data, &ops.deferred_transfers, current_date);
         drop(stage);
-        swept.extend_from_slice(&moves.moved);
+        let swept = moves.moved.clone();
 
         TransferTail {
+            global_signings: ops.global_signings,
             country_id: ops.country_id,
             window_open: ops.window_open,
             transfers: ops.deferred_transfers,
@@ -332,11 +329,16 @@ impl TransferTick {
     pub(crate) fn conclude(
         data: &mut SimulatorData,
         signed: Vec<u32>,
-        tails: Vec<TransferTail>,
+        mut tails: Vec<TransferTail>,
         date: NaiveDate,
     ) {
+        let offers = tails
+            .iter_mut()
+            .flat_map(|t| std::mem::take(&mut t.global_signings));
+        let pool_signings = GlobalFreeAgentPool::settle_offers(data, offers, date);
         let swept: Vec<u32> = signed
             .into_iter()
+            .chain(pool_signings)
             .chain(tails.iter().flat_map(|t| t.swept.iter().copied()))
             .collect();
         PerformanceProfiler::stage("drain_interest_sweep", 2, || {
@@ -463,6 +465,7 @@ impl TransferTick {
                     country,
                     current_date,
                     market_map,
+                    global_free_agents,
                     summary,
                 )
             },

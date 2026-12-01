@@ -1,10 +1,9 @@
-use crate::club::staff::perception::EstimationContext;
-use crate::club::staff::perception::PotentialEstimator;
-use crate::transfers::squad::arrival::ArrivalProjection;
+mod retention;
+
 use super::types::DeferredTransfer;
 use crate::club::Person;
 use crate::club::SquadDepartures;
-use crate::club::board::mandate::{MandateExit, SigningMandate};
+use crate::club::board::mandate::{MandateExit, ProspectDestination, SigningMandate};
 use crate::club::mind::organs::memory::{ActorRef, EpisodeKind};
 use crate::club::mind::verdict::MindOption;
 use crate::club::player::calculators::WageCalculator;
@@ -14,7 +13,6 @@ use crate::club::player::model::player::SellOnObligation;
 use crate::club::process::{DepartedPlayer, DepartureKind};
 use crate::club::staff::SeparationCause;
 use crate::club::staff::mind::StaffSubMind;
-use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::MarketLedgerUpdate;
 use crate::transfers::TransferRoutePolicy;
 use crate::transfers::TransferWindowManager;
@@ -22,11 +20,13 @@ use crate::transfers::deal::negotiation::NegotiationStatus;
 #[cfg(test)]
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::offer::{PersonalTermsOffer, TransferClause};
+use crate::transfers::deal::pitch::PitchClaim;
 use crate::transfers::gate::fit::SquadRegistrationLimits;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::{ClauseTrigger, TransferMarket};
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::development::{DevelopmentCapacity, DevelopmentMarket};
 use crate::transfers::value::wage::OwnerEnvelopeReservations;
 use crate::transfers::view::club::{ClubView, LoanRegistration};
@@ -531,7 +531,7 @@ pub struct TransferExecutor;
 pub(crate) struct TransferMoves {
     pub(crate) failed: Vec<usize>,
     pub(crate) moved: Vec<u32>,
-    pathways: Vec<usize>,
+    pathways: Vec<(usize, u8)>,
 }
 
 struct CrossCountryLoan {
@@ -699,10 +699,7 @@ impl TransferExecutor {
         }
         let success = Self::move_player(data, transfer, date);
         if success {
-            ApproachPass::cleanup_player_transfer_interest(data, transfer.player_id);
-            if !transfer.is_loan {
-                Self::stage_development_loan(data, &OnceCell::new(), transfer, date);
-            }
+            Self::review_single_arrival(data, transfer, date);
         }
         success
     }
@@ -719,10 +716,27 @@ impl TransferExecutor {
     ) -> bool {
         let moved = Self::complete_permanent(data, transfer, date);
         if moved {
-            ApproachPass::cleanup_player_transfer_interest(data, transfer.player_id);
-            Self::stage_development_loan(data, &OnceCell::new(), transfer, date);
+            Self::review_single_arrival(data, transfer, date);
         }
         moved
+    }
+
+    fn review_single_arrival(
+        data: &mut SimulatorData,
+        transfer: &DeferredTransfer,
+        date: NaiveDate,
+    ) {
+        let level = DevelopmentLoanPathway::purchase_level(data, transfer, date);
+        ApproachPass::cleanup_player_transfer_interest(data, transfer.player_id);
+        if let Some(level) = level {
+            DevelopmentLoanPathway::stage_after_purchase_global(
+                data,
+                &OnceCell::new(),
+                transfer,
+                level,
+                date,
+            );
+        }
     }
 
     /// Move a tick's worth of deferred transfers for one country — the first
@@ -743,8 +757,8 @@ impl TransferExecutor {
             }
             if Self::move_player(data, transfer, date) {
                 moves.moved.push(transfer.player_id);
-                if !transfer.is_loan {
-                    moves.pathways.push(index);
+                if let Some(level) = DevelopmentLoanPathway::purchase_level(data, transfer, date) {
+                    moves.pathways.push((index, level));
                 }
             } else {
                 moves.failed.push(index);
@@ -761,30 +775,12 @@ impl TransferExecutor {
         moves: &TransferMoves,
         date: NaiveDate,
     ) {
-        for &index in &moves.pathways {
-            Self::stage_development_loan(data, loanees, &transfers[index], date);
-        }
-    }
-
-    /// Include the owner's worldwide placements when deciding where an arrival
-    /// can play, alongside the football its own coach can offer.
-    fn stage_development_loan(
-        data: &mut SimulatorData,
-        loanees: &OnceCell<DevelopmentMarket>,
-        transfer: &DeferredTransfer,
-        date: NaiveDate,
-    ) {
-        {
-            let player_id = transfer.player_id;
-            let buying_country_id = transfer.buying_country_id;
-            let buying_club_id = transfer.buying_club_id;
+        for &(index, level) in &moves.pathways {
             DevelopmentLoanPathway::stage_after_purchase_global(
                 data,
                 loanees,
-                buying_country_id,
-                buying_club_id,
-                player_id,
-                transfer.personal_terms.as_ref(),
+                &transfers[index],
+                level,
                 date,
             );
         }
@@ -824,6 +820,9 @@ impl TransferExecutor {
                 && let Some(negotiation) = buying_country.transfer_market.negotiations.get_mut(&id)
             {
                 negotiation.reject();
+                if let Some(buyer) = buying_country.club_mut(transfer.buying_club_id) {
+                    buyer.transfer_plan.forget_player(player_id);
+                }
             }
             ApproachPass::on_negotiation_resolved(
                 buying_country,
@@ -954,6 +953,13 @@ impl TransferExecutor {
             return false;
         }
 
+        if let Some(back) = transfer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.loan_back.as_ref())
+        {
+            return Self::register_loan_back(data, transfer, back, date);
+        }
         Self::complete_permanent(data, transfer, date)
     }
 
@@ -1106,12 +1112,11 @@ impl TransferExecutor {
         let to = ExecutionLookup::buying_club_info(buying_country, buying_club_id)
             .unwrap_or_else(ExecutionLookup::empty_team_info);
         let obligations = player.drain_sell_on_obligations();
-        let source_is_rival = buying_country
-            .clubs
-            .iter()
-            .find(|club| club.id == buying_club_id)
-            .map(|club| club.is_rival(selling_club_id))
-            .unwrap_or(false);
+        let signing_bonus = player
+            .contract
+            .as_mut()
+            .map_or(0, |c| c.take_signing_bonus());
+        let source_is_rival = buying_country.clubs[buying_club_index].is_rival(selling_club_id);
 
         player.complete_transfer(TransferCompletion {
             from: from_info,
@@ -1144,6 +1149,11 @@ impl TransferExecutor {
             fee,
             date,
         );
+        if let Some(seller) = data.club_mut(selling_club_id) {
+            seller
+                .finance
+                .record_player_sale(player_id, date, upfront as i64, signing_bonus);
+        }
         Self::settle_cross_country_clauses(
             data,
             transfer,
@@ -1158,16 +1168,6 @@ impl TransferExecutor {
             player_id, selling_country_id, buying_country_id, fee
         );
         true
-    }
-
-    /// Locate a club anywhere in this world and add `amount` to its finance
-    /// balance. Used for sell-on routing where the beneficiary sits in a
-    /// different country from the seller, and by the Phase-C drain of
-    /// cross-border clause settlements.
-    pub(crate) fn credit_club<W: MarketWorld>(world: &mut W, club_id: u32, amount: f64) {
-        if let Some(club) = world.club_mut(club_id) {
-            club.finance.adjust_cash(amount);
-        }
     }
 
     fn loan<W: MarketWorld>(data: &mut W, transfer: &DeferredTransfer, date: NaiveDate) -> bool {
@@ -1319,6 +1319,11 @@ impl TransferExecutor {
                 registration,
             );
         }
+        if let Some(parent) = data.club_mut(selling_club_id)
+            && let Some(spell) = parent.finance.development.active(player_id)
+        {
+            spell.loan_fees += loan.loan_fee as i64;
+        }
         Self::record_parent_placement(
             data,
             selling_country_id,
@@ -1452,6 +1457,18 @@ impl TransferExecutor {
                     .unwrap_or(SigningMandate::DEFAULT_AMORTISATION_YEARS),
             );
             buying_club.transfer_plan.spent += upfront;
+            let agent = transfer
+                .personal_terms
+                .as_ref()
+                .and_then(|t| t.agent_fee)
+                .unwrap_or(0);
+            buying_club.finance.development.acquire(
+                player_id,
+                date,
+                player.mandate().copied(),
+                Some(upfront as i64),
+                i64::from(agent),
+            );
             // Agent fee — a pure cash movement (not sale income), so it must not
             // perturb the transfer budget.
             if let Some(terms) = transfer.personal_terms.as_ref()
@@ -1514,15 +1531,30 @@ impl TransferExecutor {
             if payout <= 0.0 {
                 continue;
             }
-            TransferExecutor::credit_club(data, obligation.beneficiary_club_id, payout);
-            TransferExecutor::credit_club(data, selling_club_id, -payout);
+            if let Some(recipient) = data.club_mut(obligation.beneficiary_club_id) {
+                recipient.finance.adjust_cash(payout);
+                recipient.finance.development.sell_on(
+                    transfer.player_id,
+                    date,
+                    true,
+                    payout.round() as i64,
+                );
+                if let Some(seller) = data.club_mut(selling_club_id) {
+                    seller.finance.adjust_cash(-payout);
+                    seller.finance.development.sell_on(
+                        transfer.player_id,
+                        date,
+                        false,
+                        payout.round() as i64,
+                    );
+                }
+            }
         }
 
         // Schedule future clauses on the BUYER's country market (where the
-        // daily settlement walk runs against the buyer's club). Cross-
-        // country sells still route payouts via `TransferExecutor::credit_club`
-        // when the time comes, so the seller's country doesn't matter for
-        // bookkeeping — only the buyer's does.
+        // daily settlement walk runs against the buyer's club). A payout owed
+        // to a foreign seller rides out on the Phase-C clause credits, so the
+        // seller's country doesn't matter for bookkeeping — only the buyer's.
         if let Some(buying_country) = data.country_mut(buying_country_id) {
             TransferClauseScheduler::schedule_for_transfer(
                 &mut buying_country.transfer_market,
@@ -1641,8 +1673,15 @@ impl TransferExecutor {
             borrowing_club_id: buying_club_id,
             parent_league_reputation,
         });
-        if let Some(pitch) = transfer.personal_terms.as_ref().and_then(|terms| terms.pitch) {
-            let shared = player.contract_loan.as_ref().is_some_and(|loan| loan.loan_playing_time.is_some());
+        if let Some(pitch) = transfer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.pitch)
+        {
+            let shared = player
+                .contract_loan
+                .as_ref()
+                .is_some_and(|loan| loan.loan_playing_time.is_some());
             player.accept_recruitment_pitch(pitch, date, shared);
         }
     }
@@ -1826,7 +1865,11 @@ impl ExecutionLookup {
             parent_desire_to_develop,
         );
 
-        let borrower_wage = transfer.personal_terms.as_ref().and_then(|terms| terms.borrower_wage).unwrap_or(borrower_wage);
+        let borrower_wage = transfer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.borrower_wage)
+            .unwrap_or(borrower_wage);
         // Wage-contribution percentage = borrower share of total. Computed
         // back from borrower_wage / parent_wage so it stays consistent with
         // the split helper. Capped at 100; floored at 0.
@@ -1933,6 +1976,7 @@ impl TransferClauseScheduler {
                 .unwrap_or(date),
         );
 
+        let first = market.pending_clauses.len();
         for clause in &transfer.offer_clauses {
             match clause {
                 TransferClause::Installments(amount, years) => {
@@ -2013,6 +2057,17 @@ impl TransferClauseScheduler {
                 | TransferClause::LoanObligationToBuy(_) => {}
             }
         }
+        for clause in &mut market.pending_clauses[first..] {
+            clause.is_loan = transfer.is_loan;
+            if transfer.is_loan
+                && let Some(end) = transfer
+                    .personal_terms
+                    .as_ref()
+                    .and_then(|terms| terms.loan_end)
+            {
+                clause.expires_on = Some(end);
+            }
+        }
     }
 }
 
@@ -2022,29 +2077,84 @@ impl TransferClauseScheduler {
 pub(crate) struct DevelopmentLoanPathway;
 
 impl DevelopmentLoanPathway {
-    pub(crate) fn stage_after_purchase_global(
+    /// Read the buyer's evidence before the world closes the completed scouting files.
+    fn purchase_level(
+        data: &SimulatorData,
+        transfer: &DeferredTransfer,
+        date: NaiveDate,
+    ) -> Option<u8> {
+        if transfer.is_loan {
+            return None;
+        }
+        let country = data.country(transfer.buying_country_id)?;
+        let (club, player) = Self::project(
+            country,
+            transfer.buying_club_id,
+            transfer.player_id,
+            transfer.personal_terms.as_ref(),
+        )?;
+        ArrivalProjection::development_loan_level(club, player, date)
+    }
+
+    fn stage_after_purchase_global(
         data: &mut SimulatorData,
         market: &OnceCell<DevelopmentMarket>,
-        buying_country_id: u32,
-        buying_club_id: u32,
-        player_id: u32,
-        personal_terms: Option<&PersonalTermsOffer>,
+        transfer: &DeferredTransfer,
+        level: u8,
         date: NaiveDate,
     ) {
+        let (buying_country_id, buying_club_id, player_id) = (
+            transfer.buying_country_id,
+            transfer.buying_club_id,
+            transfer.player_id,
+        );
         let Some(country) = data.country(buying_country_id) else {
             return;
         };
-        let Some((club, player)) =
-            Self::project(country, buying_club_id, player_id, personal_terms)
-        else {
+        let Some((club, player)) = Self::project(
+            country,
+            buying_club_id,
+            player_id,
+            transfer.personal_terms.as_ref(),
+        ) else {
             return;
         };
         let market = market.get_or_init(|| DevelopmentMarket::world(data));
-        let group = Self::placement(club, player, country, market, date);
-        if let Some(group) = group
-            && let Some(country) = data.country_mut(buying_country_id)
-        {
-            Self::stage(country, buying_club_id, player_id, group, date);
+        let placement = Self::placement(club, player, country, market, level, date);
+        let listed = placement.is_some_and(|(group, _)| {
+            data.country_mut(buying_country_id)
+                .is_some_and(|country| Self::stage(country, buying_club_id, player_id, group, date))
+        });
+        let places = placement.map_or([None; 3], |(_, places)| places);
+        log::debug!(
+            target: "recruitment_census",
+            "placement_review day={date} player={player_id} owner={buying_club_id} listed={listed} identified={}",
+            places.iter().flatten().count()
+        );
+        if listed {
+            for destination in places
+                .into_iter()
+                .flatten()
+                .filter(|d| d.available_from <= date && date < d.through)
+            {
+                let interested = LoanPipeline::contact_borrower(
+                    data,
+                    buying_club_id,
+                    player_id,
+                    destination.country,
+                    destination.club,
+                    Some(destination.loan_fee),
+                    date,
+                );
+                log::debug!(
+                    target: "recruitment_census",
+                    "placement_invitation day={date} player={player_id} owner={buying_club_id} borrower={} enquiry={interested}",
+                    destination.club
+                );
+                if interested {
+                    break;
+                }
+            }
         }
     }
 
@@ -2067,7 +2177,10 @@ impl DevelopmentLoanPathway {
             fallback = DevelopmentMarket::countries([&*country], date);
             &fallback
         };
-        if let Some(group) = Self::placement(club, player, country, market, date) {
+        let Some(level) = ArrivalProjection::development_loan_level(club, player, date) else {
+            return;
+        };
+        if let Some((group, _)) = Self::placement(club, player, country, market, level, date) {
             Self::stage(country, buying_club_id, player_id, group, date);
         }
     }
@@ -2080,6 +2193,14 @@ impl DevelopmentLoanPathway {
     ) -> Option<(&'a Club, &'a Player)> {
         let club = country.clubs.iter().find(|c| c.id == buyer)?;
         let player = club.teams.main()?.players.iter().find(|p| p.id == player)?;
+        let home_commitment = player.decision_history.recruitment_pledges.iter().any(|p| {
+            p.pitch.club_id == buyer
+                && (p.coaching_review.is_none() && p.pitch.coaching.is_some()
+                    || p.outcome.is_none() && matches!(p.pitch.claim, PitchClaim::Start { .. }))
+        });
+        if home_commitment {
+            return None;
+        }
         let role = terms
             .and_then(|t| t.squad_status_promise)
             .map(|r| r.as_squad_status())
@@ -2091,11 +2212,9 @@ impl DevelopmentLoanPathway {
                     | PlayerSquadStatus::FirstTeamRegular
                     | PlayerSquadStatus::FirstTeamSquadRotation
             )
-        }) || !player
-            .plan
-            .as_ref()
-            .is_some_and(|p| p.role == PlayerPlanRole::Development)
-        {
+        }) || !player.plan.as_ref().is_some_and(|p| {
+            p.role == PlayerPlanRole::Development || p.mandate.prospect_appraisal.is_some()
+        }) {
             return None;
         }
         Some((club, player))
@@ -2106,39 +2225,29 @@ impl DevelopmentLoanPathway {
         player: &Player,
         country: &Country,
         market: &DevelopmentMarket,
+        level: u8,
         date: NaiveDate,
-    ) -> Option<PlayerFieldPositionGroup> {
+    ) -> Option<(PlayerFieldPositionGroup, [Option<ProspectDestination>; 3])> {
         let group = player.position().position_group();
-        let team = club.teams.main()?;
-        let level = AbilityEstimator::observable_level(player);
-        let projected = ArrivalProjection::home_share(
-            country, club.id, player, date,
-        );
-        if projected >= 0.32 {
-            return None;
-        }
-        let estimate = PotentialEstimator::estimate_for_staff(
-            player,
-            team.staffs.head_coach(),
-            &EstimationContext::default(),
-            date,
-        );
-        let (ceiling, confidence) = club
-            .transfer_plan
-            .known_player(player.id)
-            .map_or((estimate.estimated_potential, estimate.confidence), |m| {
-                (m.assessed_potential, m.confidence)
-            });
-        let growth = f32::from(ceiling.saturating_sub(level)) * confidence
-            + PotentialEstimator::recent_growth(player, date);
-        // A staff-backed project can earn time through current readiness even when
-        // there is little visible headroom; an adverse observation rebuts the plan.
-        if f32::from(ceiling) + growth < f32::from(level) {
+        let projected = ArrivalProjection::home_share(country, club.id, player, date);
+        let appraisal = player.mandate().and_then(|m| m.prospect_appraisal);
+        if !appraisal.map_or(projected < 0.32, |a| a.placement_improves(projected)) {
             return None;
         }
         let capacity =
             DevelopmentCapacity::read(club, Some(country), market, Some(player.id), date);
         let value = LoanPipeline::listing_value(country, club, player, date);
+        if let Some(plan) = appraisal {
+            let places = capacity.likely_destinations(
+                group,
+                level,
+                player.country_id,
+                player.owner_wage(),
+                value.amount,
+                &plan.destinations,
+            );
+            return places[0].map(|_| (group, places));
+        }
         capacity
             .external_place(
                 group,
@@ -2147,7 +2256,7 @@ impl DevelopmentLoanPathway {
                 player.owner_wage(),
                 value.amount,
             )
-            .then_some(group)
+            .then_some((group, [None; 3]))
     }
 
     fn stage(
@@ -2156,10 +2265,9 @@ impl DevelopmentLoanPathway {
         player_id: u32,
         group: PlayerFieldPositionGroup,
         date: NaiveDate,
-    ) {
-        if Self::stage_development_loan(country, buying_club_id, player_id, group, date) {
-            Self::publish_development_loan(country, buying_club_id, player_id, date);
-        }
+    ) -> bool {
+        Self::stage_development_loan(country, buying_club_id, player_id, group, date)
+            && Self::publish_development_loan(country, buying_club_id, player_id, date)
     }
 
     fn stage_development_loan(
@@ -2184,11 +2292,19 @@ impl DevelopmentLoanPathway {
         if already_staged {
             return false;
         }
+        club.on_pathway_loan_staged(player_id, LoanOutReason::DevelopmentPathway, date);
+        if !club
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .any(|c| c.player_id == player_id)
+        {
+            return false;
+        }
         debug!(
             "Development pathway: club {} stages player {} ({:?}) for a development loan",
             buying_club_id, player_id, group
         );
-        club.on_pathway_loan_staged(player_id, LoanOutReason::DevelopmentPathway, date);
         for team in &mut club.teams.teams {
             if let Some(player) = team
                 .players
@@ -2213,17 +2329,18 @@ impl DevelopmentLoanPathway {
         buying_club_id: u32,
         player_id: u32,
         date: NaiveDate,
-    ) {
+    ) -> bool {
         let window_open = TransferWindowManager::for_country(country.id, &country.code, date)
             .current_window_dates(country.id, date)
             .is_some();
         if window_open {
-            LoanPipeline::list_loan_out_candidate(country, buying_club_id, player_id, date);
+            LoanPipeline::list_loan_out_candidate(country, buying_club_id, player_id, date)
         } else {
             debug!(
                 "Development pathway: window closed — loan listing for player {} deferred",
                 player_id
             );
+            false
         }
     }
 }
@@ -2600,9 +2717,9 @@ mod country_pair_execution_tests {
 
 #[cfg(test)]
 mod development_pathway_tests {
-    use crate::club::board::mandate::{MandateAuthor, MandatePurpose};
     use super::*;
     use crate::academy::ClubAcademy;
+    use crate::club::board::mandate::{MandateAuthor, MandatePurpose};
     use crate::club::player::builder::PlayerBuilder;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
@@ -2993,6 +3110,207 @@ mod development_pathway_tests {
     /// reason — and the candidate survives the post-transfer interest
     /// sweep that `execute_transfer` runs (ownership-aware cleanup).
     #[test]
+    fn realised_development_sale_reconciles_paid_wages_fees_and_signing_costs() {
+        use crate::club::board::mandate::{MandateAuthor, MandatePurpose};
+        use crate::context::{GlobalContext, SimulationContext};
+        for net in [-300_000, 0, 400_000] {
+            let terms = PersonalTermsOffer {
+                annual_wage: Some(120_000),
+                signing_bonus: Some(3_000),
+                agent_fee: Some(2_000),
+                ..Default::default()
+            };
+            let (mut data, mut purchase) = DevPathwayFixtures::world(8500, 2008, Some(terms));
+            let (date, id) = (DevPathwayFixtures::date(), purchase.player_id);
+            purchase.sell_on_percentage = None;
+            let group = data.player(id).unwrap().position().position_group();
+            purchase.mandate = Some(SigningMandate::new(
+                MandatePurpose::Prospect,
+                group,
+                18,
+                date,
+                MandateAuthor::Board,
+            ));
+            let owner = purchase.buying_club_id;
+            let initial = data.club(owner).unwrap().finance.balance.balance;
+            assert!(TransferExecutor::one(&mut data, &purchase, date));
+            let club = data.club_mut(owner).unwrap();
+            assert_eq!(initial - club.finance.balance.balance, 2_002_000);
+            assert_eq!(
+                club.finance.development.players[&id][0].realised_net(),
+                None
+            );
+            let payday = DevPathwayFixtures::d(2026, 8, 1);
+            let ctx =
+                GlobalContext::new(SimulationContext::new(payday.and_hms_opt(0, 0, 0).unwrap()))
+                    .with_country(1)
+                    .with_club(owner, "Owner");
+            club.simulate(ctx);
+            let h = &club.finance.development.players[&id][0];
+            assert_eq!((h.wages, h.signing_bonus, h.agent), (10_000, 3_000, 2_000));
+            let cost = 2_000_000 + h.wages + h.signing_bonus + h.agent;
+            let cash = club.finance.balance.balance;
+            let price = (cost + net) as f64;
+            let sale = DeferredTransfer::unnegotiated(
+                id,
+                1,
+                owner,
+                1,
+                purchase.selling_club_id,
+                price,
+                5500,
+                None,
+            );
+            let sold = DevPathwayFixtures::d(2026, 8, 18);
+            let buyer = data.club_mut(sale.buying_club_id).unwrap();
+            buyer.finance.transfer_budget = None;
+            assert!(
+                TransferExecutor::can_register(&data, &sale, price),
+                "buyer can register at {price}"
+            );
+            assert!(
+                data.club(owner).unwrap().teams.contains_player(id),
+                "still owned before sale"
+            );
+            assert!(TransferExecutor::one(&mut data, &sale, sold));
+            assert!(!TransferExecutor::one(&mut data, &sale, sold));
+            let book = &data.club(owner).unwrap().finance;
+            let h = &book.development.players[&id][0];
+            assert_eq!(book.balance.balance - cash, price as i64);
+            assert_eq!(h.acquisition, Some(2_000_000));
+            assert_eq!(h.realised_net(), Some(net));
+        }
+    }
+
+    #[test]
+    fn promotion_contender_keeps_its_starter_only_when_both_registrations_can_complete() {
+        use crate::club::board::mandate::{MandateAuthor, MandatePurpose};
+        use crate::league::LeagueTable;
+        use crate::shared::{Currency, CurrencyValue};
+        use crate::transfers::TransferType;
+        use crate::transfers::deal::retention::LoanBack;
+        use crate::transfers::gate::appraisal::PlayerStance;
+        let (mut data, mut sale) = DevPathwayFixtures::world(8500, 2008, None);
+        let day = DevPathwayFixtures::d(2027, 1, 10);
+        let maturity = DevPathwayFixtures::d(2029, 6, 30);
+        let country = data.country_mut(1).unwrap();
+        let league = &mut country.leagues.leagues[0];
+        league.settings.promotion_spots = 2;
+        league.settings.tier = 2;
+        league.table = LeagueTable::new(&[11, 12, 13, 14]);
+        league.table.rows[0].played = 20;
+        let seller = &mut country.clubs[0];
+        let player = seller.teams.teams[0]
+            .players
+            .find_mut(sale.player_id)
+            .unwrap();
+        player.contract = Some(PlayerClubContract::new(60_000, maturity));
+        player.happiness.appearances_tracked = 20;
+        player.happiness.starter_ratio = 0.81;
+        let player = seller.teams.teams[0].players.find(sale.player_id).unwrap();
+        let group = player.position().position_group();
+        let mut back = LoanBack::propose(
+            country,
+            &country.clubs[0],
+            country.clubs[0].teams.teams[0]
+                .players
+                .find(sale.player_id)
+                .unwrap(),
+            100_000,
+            day,
+        )
+        .unwrap();
+        assert_eq!(back.until, DevPathwayFixtures::d(2027, 5, 31));
+        let terms = PersonalTermsOffer {
+            home_share: Some(0.12),
+            annual_wage: Some(100_000),
+            agent_fee: Some(2_000),
+            signing_bonus: Some(3_000),
+            ..Default::default()
+        };
+        assert!(back.accepts(&PlayerStance::neutral(), &terms, day));
+        let regular = PersonalTermsOffer {
+            squad_status_promise: Some(PromisedSquadStatus::FirstTeamRegular),
+            ..terms.clone()
+        };
+        assert!(!back.accepts(&PlayerStance::neutral(), &regular, day));
+        back.agreed_on = Some(day);
+        sale.personal_terms = Some(PersonalTermsOffer {
+            loan_back: Some(back.clone()),
+            ..terms
+        });
+        sale.mandate = Some(SigningMandate::new(
+            MandatePurpose::Prospect,
+            group,
+            18,
+            day,
+            MandateAuthor::Board,
+        ));
+        let opening: Vec<_> = data
+            .country(1)
+            .unwrap()
+            .clubs
+            .iter()
+            .map(|c| c.finance.balance.balance)
+            .collect();
+        let seller = data.club_mut(sale.selling_club_id).unwrap();
+        seller.finance.wage_budget = Some(CurrencyValue::new(30_000.0, Currency::Usd));
+        for _ in 0..2 {
+            assert!(!TransferExecutor::one(&mut data, &sale, day));
+            let clubs = &data.country(1).unwrap().clubs;
+            assert_eq!(clubs[0].finance.balance.balance, opening[0]);
+            assert_eq!(clubs[1].finance.balance.balance, opening[1]);
+            assert!(
+                !clubs[0].teams.teams[0]
+                    .players
+                    .find(sale.player_id)
+                    .unwrap()
+                    .is_on_loan()
+            );
+        }
+        data.club_mut(sale.selling_club_id)
+            .unwrap()
+            .finance
+            .wage_budget = Some(CurrencyValue::new(100_000.0, Currency::Usd));
+        assert!(TransferExecutor::one(&mut data, &sale, day));
+        assert!(!TransferExecutor::one(&mut data, &sale, day));
+        let country = data.country(1).unwrap();
+        let player = country.clubs[0].teams.teams[0]
+            .players
+            .find(sale.player_id)
+            .unwrap();
+        assert_eq!(player.parent_club_id(), Some(sale.buying_club_id));
+        assert_eq!(player.contract.as_ref().unwrap().salary, 100_000);
+        assert_eq!(player.roster_wage(), 60_000);
+        assert_eq!(player.owner_wage(), 40_000);
+        assert_eq!(
+            player.contract_loan.as_ref().unwrap().expiration,
+            back.until
+        );
+        assert_eq!(
+            country.clubs[0].finance.balance.balance - opening[0],
+            sale.fee as i64
+        );
+        assert_eq!(
+            opening[1] - country.clubs[1].finance.balance.balance,
+            sale.fee as i64 + 2_000
+        );
+        let holding = &country.clubs[1].finance.development.players[&sale.player_id][0];
+        assert_eq!(holding.acquisition, Some(sale.fee as i64));
+        assert_eq!(holding.agent, 2_000);
+        assert_eq!(holding.realised_net(), None);
+        assert_eq!(
+            country
+                .transfer_market
+                .transfer_history
+                .iter()
+                .filter(|row| matches!(row.transfer_type, TransferType::Loan(_)))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn bought_development_prospect_is_staged_for_loan_out() {
         let (mut data, transfer) = DevPathwayFixtures::world(8500, 2008, None);
         let date = DevPathwayFixtures::date();
@@ -3037,6 +3355,7 @@ mod development_pathway_tests {
             .unwrap();
         data.free_agents.push(player);
         let signing = GlobalFreeAgentSigning {
+            agreed_terms: None,
             negotiation_id: None,
             player_id: id,
             player_name: "Prospect".into(),
@@ -3223,6 +3542,127 @@ mod development_pathway_tests {
         );
     }
 
+    #[test]
+    fn post_purchase_loan_weighs_minutes_and_scouting_confidence_at_the_observed_level() {
+        use crate::club::staff::perception::{
+            AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
+        };
+        use crate::transfers::pipeline::{DetailedScoutingReport, ScoutingRecommendation};
+
+        let date = DevPathwayFixtures::d(2026, 8, 31);
+        let fixture = || DevPathwayFixtures::world(8500, 2008, None);
+        let (initial, transfer) = fixture();
+        let player = initial.player(transfer.player_id).unwrap();
+        let club = initial.club(transfer.buying_club_id).unwrap();
+        let observed = AbilityEstimator::observable_level(player);
+        let coach = PotentialEstimator::estimate_for_staff(
+            player,
+            club.teams.main().unwrap().staffs.head_coach(),
+            &EstimationContext::default(),
+            date,
+        );
+        let narrow = PotentialEstimate::assessment_margin(coach.uncertainty, 0.95).max(1.0);
+        let borderline = narrow.floor() as u8 + 1;
+        for (gap, confidence, expects_listing) in [
+            (1, 0.95, true),
+            (borderline, 0.20, true),
+            (borderline, 0.95, false),
+            (40, 0.95, false),
+        ] {
+            let (mut data, sale) = fixture();
+            data.club_mut(sale.buying_club_id)
+                .unwrap()
+                .transfer_plan
+                .scouting_reports
+                .push(DetailedScoutingReport {
+                    player_id: sale.player_id,
+                    assignment_id: 1,
+                    assessed_ability: observed,
+                    assessed_potential: observed.saturating_sub(gap),
+                    confidence,
+                    estimated_value: 2_000_000.0,
+                    recommendation: ScoutingRecommendation::Consider,
+                    role_fit: 1.0,
+                    risk_flags: vec![],
+                });
+            ApproachPass::close_player_interest(
+                data.country_mut(sale.buying_country_id).unwrap(),
+                sale.player_id,
+                Some(sale.buying_club_id),
+            );
+            let moves = TransferExecutor::move_all(&mut data, std::slice::from_ref(&sale), date);
+            assert_eq!(moves.moved, [sale.player_id]);
+            ApproachPass::cleanup_player_transfer_interest_batch(&mut data, &moves.moved);
+            assert!(
+                data.club(sale.buying_club_id)
+                    .unwrap()
+                    .transfer_plan
+                    .scouting_reports
+                    .is_empty()
+            );
+            TransferExecutor::stage_pathways(
+                &mut data,
+                &OnceCell::new(),
+                std::slice::from_ref(&sale),
+                &moves,
+                date,
+            );
+            let listing = data
+                .country(sale.buying_country_id)
+                .unwrap()
+                .transfer_market
+                .get_listing_by_player(sale.player_id);
+            assert_eq!(
+                listing.is_some_and(|l| l.club_id == sale.buying_club_id
+                    && l.listing_type == TransferListingType::Loan),
+                expects_listing,
+                "project with {gap} points of discrepancy at confidence {confidence}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parent_keeping_its_first_choice_records_no_loan_listing() {
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+        use crate::{PlayerClubContract, PlayerPositionType};
+        let date = DevPathwayFixtures::d(2026, 8, 22);
+        let mut keeper = TestPlayer::new(31)
+            .position(PlayerPositionType::Goalkeeper)
+            .age(27)
+            .ability(170)
+            .skills_match_ability()
+            .build();
+        let mut contract = PlayerClubContract::new(220_000, DevPathwayFixtures::d(2030, 6, 30));
+        contract.squad_status = PlayerSquadStatus::KeyPlayer;
+        keeper.contract = Some(contract);
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(2).players(vec![keeper]).build()])
+            .build();
+        assert!(!DevelopmentLoanPathway::stage(
+            &mut country,
+            2,
+            31,
+            PlayerFieldPositionGroup::Goalkeeper,
+            date
+        ));
+        let owner = &country.clubs[0];
+        assert!(
+            !owner
+                .transfer_plan
+                .loan_out_candidates
+                .iter()
+                .any(|c| c.player_id == 31)
+        );
+        let keeper = owner.teams.main().unwrap().players.find(31).unwrap();
+        assert!(
+            !keeper
+                .decision_history
+                .items
+                .iter()
+                .any(|d| d.decision == "dec_reason_development_pathway")
+        );
+    }
+
     /// A purchase executed outside any registration window stages the
     /// candidate but deliberately defers the listing — the next open
     /// window picks it up (or the window reset re-evaluates).
@@ -3257,6 +3697,52 @@ mod development_pathway_tests {
             LoanOutStatus::Identified,
             "deferred candidate stays Identified for the next listing pass"
         );
+    }
+
+    #[test]
+    fn an_unconditional_purchase_losing_its_placement_keeps_its_contract_payroll_and_dated_home_review()
+     {
+        use crate::club::board::mandate::{MandateAuthor, MandatePurpose};
+        use crate::context::{GlobalContext, SimulationContext};
+        use crate::{PathwayStage, PlayerPlan};
+        let terms = PersonalTermsOffer {
+            annual_wage: Some(120_000),
+            ..Default::default()
+        };
+        let (mut data, mut sale) = DevPathwayFixtures::world(8500, 2008, Some(terms));
+        let day = DevPathwayFixtures::d(2026, 8, 31);
+        let id = sale.player_id;
+        let group = data.player(id).unwrap().position().position_group();
+        sale.mandate = Some(SigningMandate::new(
+            MandatePurpose::Prospect,
+            group,
+            18,
+            day,
+            MandateAuthor::Board,
+        ));
+        assert!(TransferExecutor::one(&mut data, &sale, day));
+        let club = data.club_mut(sale.buying_club_id).unwrap();
+        let player = club.teams.main().unwrap().players.find(id).unwrap();
+        assert_eq!(player.pathway_stage(), PathwayStage::LoanOut);
+        club.on_window_closed(day);
+        let player = club.teams.main().unwrap().players.find(id).unwrap();
+        assert!(player.contract_loan.is_none());
+        assert_eq!(player.owner_wage(), 120_000);
+        let path = player.plan.as_ref().unwrap();
+        assert_eq!(path.stage, PathwayStage::Reassess);
+        assert_eq!(
+            path.review_on,
+            day + chrono::Duration::days(PlayerPlan::SHORT_REVIEW_DAYS)
+        );
+        let payday = day + chrono::Duration::days(1);
+        let ctx = GlobalContext::new(SimulationContext::new(payday.and_hms_opt(0, 0, 0).unwrap()))
+            .with_country(1)
+            .with_club(club.id, "Owner");
+        club.simulate(ctx);
+        let book = &club.finance.development.players[&id][0];
+        assert_eq!(book.wages, 10_000);
+        assert_eq!(book.loan_fees, 0);
+        assert!(book.sold.is_none() && book.released.is_none());
     }
 
     /// The next daily pipeline pass must not double-list the candidate

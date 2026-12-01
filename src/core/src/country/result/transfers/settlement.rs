@@ -28,6 +28,15 @@ use crate::{ClauseWindfallKind, ClubAffair, Country};
 /// an API and stays a single, discoverable entry point.
 pub(crate) struct TransferClauseSettler;
 
+/// The credit due to a seller outside the buyer's country, including the sale it settles.
+pub struct ClauseCredit {
+    pub is_loan: bool,
+    pub club: u32,
+    pub player: u32,
+    pub deal: Option<NaiveDate>,
+    pub amount: f64,
+}
+
 impl TransferClauseSettler {
     /// Resolve every clause whose calendar/counter trigger has fired
     /// today. Cash routing happens inline — buyer's finance debit,
@@ -36,7 +45,7 @@ impl TransferClauseSettler {
     /// that don't live in this country (cross-border deals): the buyer
     /// was debited here, and the caller must route the credit globally
     /// once the country borrow ends, or the money is destroyed.
-    pub(crate) fn settle_due(country: &mut Country, today: NaiveDate) -> Vec<(u32, f64)> {
+    pub(crate) fn settle_due(country: &mut Country, today: NaiveDate) -> Vec<ClauseCredit> {
         let mut foreign_credits = Self::settle_installments(country, today);
         foreign_credits.extend(Self::settle_performance_addons(country, today));
         foreign_credits
@@ -72,6 +81,7 @@ impl TransferClauseSettler {
                     .transfer_market
                     .pending_clauses
                     .push(PendingTransferClause {
+                        is_loan: false,
                         trigger: ClauseTrigger::Installment {
                             scheduled_date: today,
                         },
@@ -84,7 +94,7 @@ impl TransferClauseSettler {
         }
     }
 
-    fn settle_installments(country: &mut Country, today: NaiveDate) -> Vec<(u32, f64)> {
+    fn settle_installments(country: &mut Country, today: NaiveDate) -> Vec<ClauseCredit> {
         let due = country.transfer_market.drain_due_installments(today);
         let mut foreign = Vec::new();
         for clause in due {
@@ -99,7 +109,7 @@ impl TransferClauseSettler {
     /// the buying club's roster — the player has to still be on it
     /// for the milestone to count (parent-club appearances accumulate
     /// elsewhere; this market only tracks the buyer-side total).
-    fn settle_performance_addons(country: &mut Country, today: NaiveDate) -> Vec<(u32, f64)> {
+    fn settle_performance_addons(country: &mut Country, today: NaiveDate) -> Vec<ClauseCredit> {
         // First pass: build a snapshot of (player_id → buying_club_id)
         // → (appearances, goals) from the country roster so the
         // closures below can do O(1) lookups without re-walking the
@@ -133,7 +143,7 @@ impl TransferClauseSettler {
         country: &mut Country,
         clause: &PendingTransferClause,
         today: NaiveDate,
-    ) -> Option<(u32, f64)> {
+    ) -> Option<ClauseCredit> {
         let amount = clause.amount.max(0.0);
         if amount <= 0.0 {
             return None;
@@ -154,10 +164,26 @@ impl TransferClauseSettler {
             (b, s)
         };
         if let Some(i) = buyer_idx {
-            country.clubs[i].finance.adjust_cash(-amount);
+            let finance = &mut country.clubs[i].finance;
+            finance.adjust_cash(-amount);
+            finance.development.dated_cash(
+                clause.player_id,
+                clause.created_on,
+                false,
+                clause.is_loan,
+                amount.round() as i64,
+            );
         }
         if let Some(i) = seller_idx {
-            country.clubs[i].finance.adjust_cash(amount);
+            let finance = &mut country.clubs[i].finance;
+            finance.adjust_cash(amount);
+            finance.development.dated_cash(
+                clause.player_id,
+                clause.created_on,
+                true,
+                clause.is_loan,
+                amount.round() as i64,
+            );
             // Money arriving because of a player the club sold years
             // ago is the one balance-sheet line that is genuinely a
             // story, so the seller's diary keeps the day it landed.
@@ -191,7 +217,13 @@ impl TransferClauseSettler {
         );
         match seller_idx {
             Some(_) => None,
-            None => Some((seller, amount)),
+            None => Some(ClauseCredit {
+                is_loan: clause.is_loan,
+                club: seller,
+                player: clause.player_id,
+                deal: clause.created_on,
+                amount,
+            }),
         }
     }
 }
@@ -354,6 +386,7 @@ mod tests {
         c.transfer_market
             .pending_clauses
             .push(PendingTransferClause {
+                is_loan: false,
                 id: 1,
                 buying_club_id: 101,
                 selling_club_id: 202,
@@ -391,6 +424,7 @@ mod tests {
         c.transfer_market
             .pending_clauses
             .push(PendingTransferClause {
+                is_loan: false,
                 id: 1,
                 buying_club_id: 101,
                 selling_club_id: 202,
@@ -428,6 +462,7 @@ mod tests {
         c.transfer_market
             .pending_clauses
             .push(PendingTransferClause {
+                is_loan: false,
                 id: 1,
                 buying_club_id: 101,
                 selling_club_id: 202,
@@ -456,6 +491,7 @@ mod tests {
         c.transfer_market
             .pending_clauses
             .push(PendingTransferClause {
+                is_loan: false,
                 id: 1,
                 buying_club_id: 101,
                 selling_club_id: 202,
@@ -485,6 +521,7 @@ mod tests {
         c.transfer_market
             .pending_clauses
             .push(PendingTransferClause {
+                is_loan: false,
                 id: 1,
                 buying_club_id: 101,
                 selling_club_id: 202,

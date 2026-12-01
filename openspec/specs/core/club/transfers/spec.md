@@ -82,3 +82,83 @@ A coach SHALL be able to offer a specific starting role, to promise that his clu
 
 - **WHEN** the coach claims his club will win the league this season but its squad and table position offer little support
 - **THEN** the player can discount the claim or distrust the pitch, and the championship continues to be decided by the competition
+
+### Requirement: A recruiting manager can offer a development commitment the player can judge
+
+In an admissible paid transfer, loan or free signing, a manager SHALL be able to offer an individual coaching focus with a measurable amount of work and a review date. He SHALL ground it in the player's needs and the staff and training time available at the destination. He SHALL state any playing-time undertaking separately, in terms of the starts or minutes his squad plan can support over eligible fixtures. Existing commitments to other players SHALL count against what he can offer. A player SHALL weigh the offer against his recent senior football, career priorities, alternatives and past experience of that coach or club. He SHALL be able to accept, ask for clarity, take ordinary terms or decline. Only agreed terms SHALL bind the parties, beginning when the player joins.
+
+#### Scenario: An offer to a recently released winger
+
+- **WHEN** two clubs offer the same attainable rotation role and wage, and one manager with a credible record offers an agreed block of crossing work by a review date
+- **THEN** a winger who wants that development values that offer more and can choose it, and his signed terms preserve the focus, target, promised involvement, speaker and review date
+
+#### Scenario: A prospect wants matches more than coaching
+
+- **WHEN** a prospect with recent first-team involvement wants regular football and weighs a credible smaller-club role against prestigious training alongside an established starter
+- **THEN** he can prefer the credible minutes, seek clarification or turn down the move on the same financial terms
+
+#### Scenario: The manager has already offered the shirt
+
+- **WHEN** a buyer or borrower has committed the available starts to an incumbent, or cannot provide the proposed specialist training
+- **THEN** it can offer a supportable alternative or ordinary terms, and a material change to an offer already accepted in principle requires a fresh player decision
+
+#### Scenario: A pre-contract takes effect on arrival
+
+- **WHEN** the player accepts the manager's development offer in February for a July arrival, or a borrower makes it for a half-season loan
+- **THEN** credited work begins on arrival and the review falls within the agreed spell, including a new decision if the offer's basis changes before signature
+
+### Requirement: The board chooses a development purpose for each acquisition
+
+Before bidding for a prospect, the buyer SHALL compare the value of future first-team service with a plausible return from developing and selling him. It SHALL consider who holds the shirt, when it may open, assessed progress and uncertainty, contract length, likely demand, fee, wages, other acquisition costs and a credible route to football. Club strategy SHALL influence the decision. Two purchases by the same well-resourced club SHALL be able to have different objectives, including when that club primarily competes for trophies. The board SHALL retain its original objective and reason when later circumstances change. A first-team role promised at home SHALL take precedence over a proposed immediate loan.
+
+#### Scenario: One buyer sees two different futures
+
+- **WHEN** a title contender can fund and supervise two prospects, one has a credible route to succeed an ageing starter and the other is blocked long term but has credible resale demand and a distinct willing borrower
+- **THEN** it can buy the first for future service and the second for development and sale, protecting money and shirts already committed
+
+#### Scenario: A high future fee still makes a poor purchase
+
+- **WHEN** the plausible proceeds after fees, retained wages and sell-on obligations do not cover the investment, and the player has little prospect of a first-team role
+- **THEN** the board can decline or keep watching even though it could afford the asking price today
+
+### Requirement: A seller can negotiate a continuing interest in a prospect
+
+A seller considering an offer SHALL weigh immediate receipts, the difficulty of replacing the player's football and credible future proceeds. It SHALL be able to prefer a deal with a sell-on share or an agreed loan back for a period when that better serves its interests. Both clubs and the player SHALL agree to a loan back under the applicable registration and loan rules. The value of a conditional term SHALL depend on how likely it is to be delivered. Actual payments and player registrations SHALL be recorded once.
+
+#### Scenario: The seller wants to finish the season with its starter
+
+- **WHEN** a smaller club needs its young starter for a promotion campaign and two acceptable bids differ in whether he can stay on loan through season end
+- **THEN** it can favour the loan-back proposal, and a deal conditional on that spell can close only when both agreements can take effect
+
+#### Scenario: Cash today or a share of the next sale
+
+- **WHEN** one bid offers more guaranteed cash and another offers less cash plus a sell-on share supported by genuine resale prospects
+- **THEN** a seller needing cash now can choose the first and one able to wait can choose the second, with the sell-on recognised as a receipt only when payable and settled
+
+### Requirement: The player decides whether to sign for a club planning to lend him
+
+When immediate first-team football is unlikely and a loan is material to the proposed move, the buyer SHALL disclose the expected home role, the likely loan route, what a borrower has actually agreed and when the parent will review the player's prospects. The player SHALL weigh this against staying or taking another attainable offer. Signing for the parent SHALL leave him a separate decision on a specific loan. A material change to terms he relied on before signing SHALL reopen that decision.
+
+#### Scenario: A permanent shirt at a smaller club
+
+- **WHEN** a teenager who wants continuity compares a smaller club offering regular minutes with a bigger club offering similar wages and an uncertain placement
+- **THEN** he can take the smaller club's offer, while a player who values its coaching and accepts the proposed route can choose the bigger club
+
+#### Scenario: The first-team promise contradicts the loan plan
+
+- **WHEN** the player signed on a binding promise to play for the parent's first team and a borrower asks for him immediately
+- **THEN** the parent honours the agreed role unless the player accepts a revised plan, and the borrower still needs his consent
+
+### Requirement: Autonomous clubs buy and place prospects in ordinary transfer windows
+
+Across comparable seasons, well-resourced clubs with funded development places and willing borrowers SHALL complete more purchases followed by registered development loans when credible prospects also play in a position covered by a senior search. Clubs with a binding budget, a stronger owned prospect or no credible placement SHALL be able to pass. Verification SHALL follow the same players from their original searches through paid registration, a completed loan and its outcome. It SHALL count eligible club windows, failed or open placements and players still developing when observation ends.
+
+#### Scenario: An ordinary market produces a purchase and a loan
+
+- **WHEN** a title contender starts a window with a funded senior search and a credible succession need in the same position, its scouts can discover an affordable prospect, and a smaller club and the player would accept a development loan
+- **THEN** normal scouting, bidding, signing and loan negotiation can register him first with the buyer and then with the borrower, without supplying a completed purchase or a preset loan
+
+#### Scenario: Measuring a buying strategy over several seasons
+
+- **WHEN** matched multi-season runs compare the original market with the revised one across equivalent club budgets, prospects and available borrowers
+- **THEN** the comparison shows purchases followed by actual loans per eligible buying-club window, how often the borrower played the prospect, subsequent first-team use at the owner and net results of completed sales, with losses and unfinished careers visible

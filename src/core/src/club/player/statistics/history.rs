@@ -246,8 +246,21 @@ impl PlayerStatisticsHistory {
                 team_reputation: i.team_reputation,
                 league_slug: i.league_slug.clone(),
                 league_name: i.league_name.clone(),
-                competition_kind: PlayerStatCompetitionKind::League,
-                competition_slug: i.league_slug.clone(),
+                competition_kind: i
+                    .statistics
+                    .appearance_evidence()
+                    .first()
+                    .and_then(|a| a.context.competition)
+                    .map_or(PlayerStatCompetitionKind::League, Into::into),
+                competition_slug: i
+                    .statistics
+                    .appearance_evidence()
+                    .first()
+                    .filter(|a| a.context.competition.is_some())
+                    .map_or_else(
+                        || i.league_slug.clone(),
+                        |a| a.context.competition_slug.clone(),
+                    ),
                 is_loan: i.is_loan,
                 transfer_fee: i.transfer_fee,
                 coverage_days: None,
@@ -334,7 +347,7 @@ impl PlayerStatisticsHistory {
             team,
             competition_kind,
             competition_slug,
-            false,
+            statistics.is_loan_spell(),
             None,
             None,
             None,
@@ -549,7 +562,7 @@ impl PlayerStatisticsHistory {
                 slice.season_start_year,
                 &team,
                 PlayerStatCompetitionKind::League,
-                false,
+                slice.statistics.is_loan_spell(),
                 None,
                 None,
                 None,
@@ -1636,6 +1649,12 @@ impl PlayerStatisticsHistory {
             })
             .collect();
         let mut closing_team_recorded = false;
+        let closing_seq = self
+            .current
+            .iter()
+            .rev()
+            .find(|e| e.team_slug == team.slug && e.is_loan == is_loan && e.departed_date.is_none())
+            .map(|e| e.seq_id);
         for (
             entry_seq,
             entry_team,
@@ -1650,7 +1669,7 @@ impl PlayerStatisticsHistory {
                 continue;
             }
             let mut stats = entry_stats;
-            if entry_team.slug == team.slug && entry_loan == is_loan {
+            if Some(entry_seq) == closing_seq {
                 stats.merge_from(current_stats);
                 closing_team_recorded = true;
             }

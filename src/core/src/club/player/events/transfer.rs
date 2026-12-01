@@ -141,11 +141,7 @@ impl Player {
     ) {
         let mandate =
             mandate.unwrap_or_else(|| SigningMandate::unnegotiated(self, club_reputation, date));
-        let annual_wage = self
-            .contract
-            .as_ref()
-            .map(|c| c.salary as f64 * 12.0)
-            .unwrap_or(0.0);
+        let annual_wage = self.contract.as_ref().map_or(0.0, |c| f64::from(c.salary));
         let mut stamped = mandate.with_money(fee, annual_wage);
         stamped.issued = date;
         self.plan = Some(PlayerPlan::from_mandate(stamped, date));
@@ -1152,6 +1148,27 @@ mod free_agent_source_aware_tests {
                 loan_buyout: false,
             }
         }
+    }
+
+    #[test]
+    fn new_signing_mandates_use_the_annual_salary_on_the_installed_contract() {
+        let date = FreeAgentFixtures::d(2026, 7, 1);
+        let from = MoveFixtures::team("Old FC");
+        let to = MoveFixtures::team("New FC");
+        let terms = FreeAgentFixtures::wage(120_000);
+        let mut player = FreeAgentFixtures::player(24, 12.0, 3_000);
+        let mut transfer = MoveFixtures::completion(&from, &to, 250_000.0, date, true);
+        transfer.agreed_wage = terms.annual_wage;
+        player.complete_transfer(transfer);
+        assert_eq!(player.contract.as_ref().unwrap().salary, 120_000);
+        assert_eq!(player.mandate().unwrap().approved_wage, 120_000.0);
+        assert_eq!(player.mandate().unwrap().approved_fee, 250_000.0);
+
+        let mut free = FreeAgentFixtures::player(19, 12.0, 3_000);
+        free.complete_free_agent_signing(&to, date, 20, 5_000, Some(&terms));
+        assert_eq!(free.contract.as_ref().unwrap().salary, 120_000);
+        assert_eq!(free.mandate().unwrap().approved_wage, 120_000.0);
+        assert_eq!(free.mandate().unwrap().approved_fee, 0.0);
     }
 
     /// A fee-bearing permanent transfer stamps a `dec_transfer_completed`

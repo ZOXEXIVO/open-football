@@ -127,7 +127,7 @@ impl TrainingDirection {
         let reference = player.skills.technical.average();
         candidates
             .iter()
-            .map(|s| (s.clone(), Self::skill_value(player, s)))
+            .map(|s| (*s, Self::skill_value(player, s)))
             .filter(|(_, v)| {
                 *v <= Self::SPECIFIC_SKILL_ELIGIBLE_MAX
                     && *v <= reference - Self::SPECIFIC_SKILL_LAG

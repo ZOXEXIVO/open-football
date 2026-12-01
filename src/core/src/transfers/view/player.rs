@@ -9,9 +9,13 @@
 //! [`CountryPlayerLookup`] travels with them because it is the same
 //! question asked many times with an index in front of it.
 
-use crate::club::staff::perception::PotentialEstimator;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
+use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::PotentialEstimator;
+use crate::shared::CurrencyValue;
+use crate::transfers::ScoutingRegion;
+use crate::transfers::market::TransferListingType;
 use crate::{TransferInterestSource, TransferInterestStage};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
@@ -24,7 +28,6 @@ use crate::club::player::mind::{GoalKind, MindClock, MindSituation};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::club::player::transfer::{LevelFloor, StandingReading};
 use crate::club::team::squad::SquadEvidenceContext;
-use crate::transfers::ScoutingRegion;
 use crate::transfers::gate::{
     AppraisalConfig, AvailabilityView, EffectivePlayerReputation, PlayerOfferAppraisal,
     PlayerStance, PlayerStanceBuilder, SquadEvidenceSource,
@@ -135,7 +138,21 @@ impl PlayerSummaryBuilder {
         player: &Player,
         date: NaiveDate,
     ) -> PlayerSummary {
-        let mut summary = SummaryInputs::of(country, club, ctx, team, player, date).summary();
+        let experience = RecruitmentExperience::read(player, date);
+        Self::with_experience(country, club, ctx, team, player, date, experience)
+    }
+
+    pub(in crate::transfers) fn with_experience(
+        country: &Country,
+        club: &Club,
+        ctx: &SummaryClubContext,
+        team: &Team,
+        player: &Player,
+        date: NaiveDate,
+        experience: RecruitmentExperience,
+    ) -> PlayerSummary {
+        let mut summary =
+            SummaryInputs::of(country, club, ctx, team, player, date).summary(experience);
         let stance = PlayerStance {
             fair_wage_at_current: Self::fair_wage(player, ctx, date) as f64,
             ..PlayerStanceBuilder::from_summary(&summary, 0.0, ctx.country_region)
@@ -289,21 +306,50 @@ impl<'a> SummaryInputs<'a> {
         }
     }
 
-    fn summary(&self) -> PlayerSummary {
+    fn listed_loan_fee(&self) -> Option<f64> {
+        if !self.player.statuses.has(PlayerStatusType::Loa) {
+            return None;
+        }
+        self.country
+            .transfer_market
+            .listings
+            .iter()
+            .find(|l| {
+                l.player_id == self.player.id
+                    && l.club_id == self.club.id
+                    && l.listing_type == TransferListingType::Loan
+                    && l.status.is_open()
+            })
+            .map(|l| l.asking_price.amount)
+    }
+
+    fn value(&self) -> CurrencyValue {
+        PlayerValuationCalculator::calculate_value_with_price_level(
+            self.player,
+            self.date,
+            self.ctx.price_level,
+            self.ctx.seller_league_rep,
+            self.ctx.seller_club_rep,
+        )
+    }
+
+    fn summary(&self, experience: RecruitmentExperience) -> PlayerSummary {
         let country = self.country;
         let club = self.club;
         let ctx = self.ctx;
         let player = self.player;
         let date = self.date;
         let group = self.group;
-        let value = PlayerValuationCalculator::calculate_value_with_price_level(
-            player,
-            date,
-            ctx.price_level,
-            ctx.seller_league_rep,
-            ctx.seller_club_rep,
-        );
+        let value = self.value();
         let mut summary = PlayerSummary {
+            listed_loan_fee: self.listed_loan_fee(),
+            placement_contacts: player
+                .mandate()
+                .and_then(|m| m.prospect_appraisal)
+                .filter(|a| a.destinations.iter().flatten().any(|d| d.through > date))
+                .map(|a| std::sync::Arc::new(a.destinations)),
+            loan_parent: player.parent_club_id(),
+            experience,
             completed_loans: player.statistics_history.completed_loans.clone(),
             player_id: player.id,
             club_id: club.id,
@@ -353,7 +399,11 @@ impl<'a> SummaryInputs<'a> {
             is_listed: player.statuses.has(PlayerStatusType::Lst),
             is_loan_listed: player.statuses.has(PlayerStatusType::Loa),
             skill_ability: PlayerView::position_evaluation_ability(player),
-            planned_share: club.teams.main().and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id)).map(|entry| entry.share),
+            planned_share: club
+                .teams
+                .main()
+                .and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id))
+                .map(|entry| entry.share),
             observed_ceiling: PotentialEstimator::observable_ceiling(player, date),
             observable_level: AbilityEstimator::observable_level(player),
             pathway_stage: player.pathway_stage(),

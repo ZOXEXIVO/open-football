@@ -361,7 +361,7 @@ pub struct OdbLoan {
 /// Keys are single-letter on the wire: history arrays repeat the same keys
 /// once per season per player across ~50k players, so short names cut the
 /// uncompressed JSON size meaningfully (gzip still benefits downstream).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct OdbHistoryItem {
     /// Season start year (e.g. 2017 for the 2017/18 season).
     #[serde(rename = "s")]
@@ -375,6 +375,20 @@ pub struct OdbHistoryItem {
 
     #[serde(default, rename = "p")]
     pub played: u16,
+    /// Optional detail from a season or tournament record. An employer id
+    /// alone doesn't identify the senior side or the competition.
+    #[serde(default)]
+    pub team_id: Option<u32>,
+    #[serde(default)]
+    pub starts: Option<u16>,
+    #[serde(default)]
+    pub minutes: Option<u32>,
+    #[serde(default)]
+    pub competition_kind: Option<core::club::player::statistics::AppearanceCompetition>,
+    #[serde(default)]
+    pub competition_slug: String,
+    #[serde(default)]
+    pub round: Option<core::continent::competitions::CompetitionStage>,
     #[serde(default, rename = "g")]
     pub goals: u16,
     /// Average match rating 0.0–10.0. Zero renders as "-".

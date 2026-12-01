@@ -18,7 +18,7 @@
 use crate::club::player::calculators::{ContractValuation, ValuationContext};
 use crate::club::player::contract::agent::PlayerAgent;
 use crate::club::player::happiness::processing::PlayingTimeFrustrationConfig;
-use crate::club::player::language::Language;
+use crate::club::player::language::{Language, LanguageProfile};
 use crate::club::player::mind::{MindClock, MindSituation};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::ScoutingRegion;
@@ -27,7 +27,7 @@ use crate::transfers::gate::appraisal::{OfferKind, OfferView, PlayerStance};
 use crate::transfers::market::TransferListingOrigin;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::{MarketAffinity, MarketMap};
-use crate::{Club, Country, HappinessEventType, Player, PlayerSquadStatus, PlayerStatusType};
+use crate::{Club, Country, HappinessEventType, Player, PlayerSquadStatus, PlayerStatusType, Team};
 use chrono::NaiveDate;
 
 /// Everything the stance builder needs that it cannot read off the player.
@@ -213,6 +213,7 @@ impl PlayerStanceBuilder {
             listed_by_club: inputs.listed_by_club,
             at_favourite_club: player.favorite_clubs.contains(&inputs.seller_club.id),
             borrower_role_trust: player.borrower_role_trust(inputs.buyer_club_id, date),
+            previous_loan_adjustment: player.previous_loan_adjustment(inputs.buyer_club_id, date),
             buyer_sentiment: player
                 .mind
                 .club_sentiment(inputs.buyer_club_id, &mind_ctx)
@@ -384,6 +385,7 @@ impl OfferViewBuilder {
         player: u32,
         terms: Option<&PersonalTermsOffer>,
         stance: &PlayerStance,
+        map: &MarketMap,
     ) {
         if offer.kind.is_loan()
             && let Some(t) = terms
@@ -391,6 +393,29 @@ impl OfferViewBuilder {
         {
             offer.projected_shares =
                 Some((role.share, t.home_share.unwrap_or(stance.starter_ratio)));
+        }
+        let team = country
+            .clubs
+            .iter()
+            .find(|c| c.id == offer.buyer_club_id)
+            .and_then(|c| c.teams.main());
+        if let Some(team) = team {
+            offer.settling_support =
+                Self::support_at(country, team, player, stance.language_profile, terms, map);
+        }
+        if let Some(terms) = terms
+            && let Some(home) = terms.home_share
+            && !offer.kind.is_loan()
+        {
+            let away = terms.loan_back.as_ref().map(|b| b.role.share).or_else(|| {
+                terms.possible_placement.map(|p| {
+                    let review = terms
+                        .placement_review_on
+                        .is_some_and(|date| date < p.through);
+                    home + (p.projected_share - home).max(0.0) * if review { 0.25 } else { 0.15 }
+                })
+            });
+            offer.projected_shares = Some((away.unwrap_or(home), stance.starter_ratio));
         }
         offer.pitch = terms.and_then(|t| t.pitch);
         if offer.pitch.is_some() {
@@ -415,6 +440,52 @@ impl OfferViewBuilder {
                 })
                 .max_by(f32::total_cmp);
         }
+    }
+
+    /// Only known colleagues, a language spoken in this squad, and a role he can cover
+    /// can reduce the cost of settling. The player can read this across a national border.
+    pub(crate) fn support_at(
+        country: &Country,
+        team: &Team,
+        player: u32,
+        language: LanguageProfile,
+        terms: Option<&PersonalTermsOffer>,
+        map: &MarketMap,
+    ) -> f32 {
+        let own_languages = language.conversational_mask;
+        let mut spoken = 0u64;
+        let mut friendship = 0.0_f32;
+        for teammate in team.players.iter().filter(|p| p.id != player) {
+            spoken |= LanguageProfile::from_languages(&teammate.languages).conversational_mask;
+            if let Some(tie) = teammate.relations.get_player(player) {
+                friendship = friendship.max((tie.friendship / 100.0).clamp(0.0, 1.0));
+            }
+        }
+        // Staff have a home country recorded. Use its known working languages in the same
+        // way as a player's nationality language baseline when no staff language history exists.
+        let coach = team.staffs.head_coach();
+        let native = map
+            .facts(coach.country_id)
+            .map(|facts| facts.code.as_str())
+            .or_else(|| {
+                (coach.country_id != 0 && coach.country_id == country.id)
+                    .then_some(country.code.as_str())
+            });
+        let understands_coach =
+            native.is_some_and(|code| Language::country_language_mask(code) & own_languages != 0);
+        let communication = if own_languages == 0 || spoken == 0 {
+            0.0
+        } else if own_languages & spoken != 0 {
+            0.04
+        } else {
+            -0.10
+        };
+        let tactical = terms
+            .and_then(|t| t.arrival_assessment.zip(t.playing_time.as_ref()))
+            .map_or(0.0, |(candidate, role)| {
+                (candidate.roles.level(role.position) / 20.0 - 0.75) * 0.10
+            });
+        communication + friendship * 0.14 + tactical + if understands_coach { 0.05 } else { 0.0 }
     }
 
     /// The move as the buying club is putting it.
@@ -462,6 +533,7 @@ impl OfferViewBuilder {
             offered_wage,
             promised_status,
             projected_shares: None,
+            settling_support: 0.0,
             pitch: None,
             alternative_share: None,
             sporting_drop,
@@ -568,6 +640,10 @@ mod tests {
 
     fn brazilian_at_arsenal() -> PlayerSummary {
         let mut s = PlayerSummary {
+            loan_parent: None,
+            listed_loan_fee: None,
+            placement_contacts: None,
+            experience: Default::default(),
             completed_loans: Vec::new(),
             player_id: 1,
             club_id: 100,

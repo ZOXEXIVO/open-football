@@ -285,6 +285,7 @@ fn synth_match_result(home_score: u8, away_score: u8, scorer_id: Option<u32>) ->
     left_team_players.main.extend(scorer_id);
 
     MatchResultRaw {
+        fixture: None,
         score: Some(synth_score(home_score, away_score)),
         position_data: ResultMatchPositionData::new(),
         recording_artifacts: None,

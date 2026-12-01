@@ -158,6 +158,7 @@ pub struct PlayerPlan {
     /// purpose implies. Gone with the staged loan.
     pub loan_subsidy: Option<f32>,
     pub loans_used: u8,
+    pub(crate) last_loan_reviewed_on: Option<NaiveDate>,
     pub last_verdict: Option<LoanSpellVerdict>,
     /// What the club would take for him, as a multiple of his value —
     /// the number a return verdict named. Read by the asset ledger,
@@ -259,10 +260,15 @@ impl PlayerPlan {
             mandate,
             stage,
             stage_since: date,
-            review_on: date + Duration::days(Self::REVIEW_DAYS),
+            review_on: mandate
+                .prospect_appraisal
+                .map_or(date + Duration::days(Self::REVIEW_DAYS), |a| {
+                    a.review_on.max(date)
+                }),
             loan_purpose: None,
             loan_subsidy: None,
             loans_used: 0,
+            last_loan_reviewed_on: None,
             last_verdict: None,
             asking_multiple: None,
             band_target: stage.band_target(),
@@ -281,10 +287,15 @@ impl PlayerPlan {
             mandate,
             stage,
             stage_since: date,
-            review_on: date + Duration::days(Self::REVIEW_DAYS),
+            review_on: mandate
+                .prospect_appraisal
+                .map_or(date + Duration::days(Self::REVIEW_DAYS), |a| {
+                    a.review_on.max(date)
+                }),
             loan_purpose: None,
             loan_subsidy: None,
             loans_used: 0,
+            last_loan_reviewed_on: None,
             last_verdict: None,
             asking_multiple: None,
             band_target: stage.band_target(),

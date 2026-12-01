@@ -142,6 +142,12 @@ pub struct PlayerMatchEndStats {
 }
 
 impl PlayerMatchEndStats {
+    /// A recorded engine rating. Unrated appearances (for example an imported
+    /// team sheet) carry zero and must not feed rating-driven reactions.
+    pub fn is_rated(&self) -> bool {
+        self.match_rating >= 1.0
+    }
+
     /// A stat line with nothing on it but the minutes and the rating: a
     /// match played and nothing recorded of how.
     pub fn neutral(position_group: PlayerFieldPositionGroup, minutes: u16, rating: f32) -> Self {

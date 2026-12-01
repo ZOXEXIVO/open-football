@@ -226,7 +226,7 @@ impl ContinentalFixture<'_> {
             tie.home_team,
             tie.away_team
         );
-        let fixture = FixtureContext::new(
+        let mut fixture = FixtureContext::new(
             &match_id,
             date,
             CompetitionKind::Continental,
@@ -240,6 +240,7 @@ impl ContinentalFixture<'_> {
             1.0,
         ))
         .with_rivalry(if is_derby { 1.0 } else { 0.0 });
+        fixture.continental_round = Some(tie.stage);
         Some(Match::make(
             match_id,
             self.tier.league_id(),

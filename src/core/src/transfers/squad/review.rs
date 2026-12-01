@@ -13,6 +13,7 @@
 //! reading what the ones before it put in the ledger, so this is an
 //! accumulator and not six independent producers.
 
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::transfers::squad::SquadReviewPass;
 use crate::transfers::squad::bands::TierBands;
 use chrono::NaiveDate;
@@ -1085,11 +1086,11 @@ impl<'a> SquadReview<'a> {
             return;
         }
         for group in PlayerFieldPositionGroup::ALL {
-            if ledger
-                .requests
-                .iter()
-                .any(|r| r.position.position_group() == group)
-            {
+            let covered = ledger.requests.iter().any(|r| {
+                r.position.position_group() == group
+                    && r.horizon() == RecruitmentHorizon::Development
+            });
+            if covered && !log::log_enabled!(target: "recruitment_census", log::Level::Debug) {
                 continue;
             }
             let scout = self
@@ -1113,7 +1114,27 @@ impl<'a> SquadReview<'a> {
                 proposal,
                 proposal.max(0.0) * 0.08,
             );
-            if alloc <= 0.0 {
+            let senior_search = ledger.requests.iter().any(|r| {
+                r.position.position_group() == group && r.horizon() == RecruitmentHorizon::Immediate
+            });
+            if let Some((open, close)) = self.current_window {
+                log::debug!(target: "recruitment_census",
+                    "prospect_review club={} day={} open={} close={} group={:?} senior_search={} headroom={} allocation={}",
+                    self.club.id, self.date, open, close, group,
+                    senior_search,
+                    ledger.available_budget - ledger.budget_used, alloc);
+            }
+            if covered
+                || alloc <= 0.0
+                || (senior_search
+                    && !capacity.external_place(
+                        group,
+                        level,
+                        0,
+                        (proposal.max(0.0) * 0.08).ceil() as u32,
+                        proposal,
+                    ))
+            {
                 continue;
             }
             let position = match group {

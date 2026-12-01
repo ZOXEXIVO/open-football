@@ -64,6 +64,7 @@ pub(crate) struct PoolArrival {
     pub annual_wage: u32,
     pub playing_time: Option<BorrowerPlayingTime>,
     pub fills_group: Option<PlayerFieldPositionGroup>,
+    pub request_id: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +129,7 @@ pub struct MarketStoryCounters {
 /// the caller threads in.
 #[derive(Debug, Clone)]
 pub struct PendingTransferClause {
+    pub is_loan: bool,
     /// Unique id within this market — used for cancellation / debug.
     pub id: u32,
     /// Buying club that owes the future payment.
@@ -448,6 +450,7 @@ impl TransferMarket {
                     .unwrap_or(start_date)
             });
             self.pending_clauses.push(PendingTransferClause {
+                is_loan: false,
                 id,
                 buying_club_id,
                 selling_club_id,
@@ -484,6 +487,7 @@ impl TransferMarket {
         // single milestone crossing.
         let id = self.next_pending_clause_id();
         self.pending_clauses.push(PendingTransferClause {
+            is_loan: false,
             id,
             buying_club_id,
             selling_club_id,

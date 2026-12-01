@@ -520,10 +520,10 @@ pub struct PlayerClubContract {
     /// per contract anniversary; this guards against duplicate payments
     /// when end-of-period or anniversary checks fire more than once.
     pub last_loyalty_paid_year: Option<i32>,
-    /// Anchor year for one-shot signing-bonus payment. Set when the
-    /// contract is first installed; if the bonus has been paid out the
-    /// flag is `Some(year)` and we don't pay again on subsequent ticks.
+    /// The signing club has paid the signing bonuses on this contract.
     pub signing_bonus_paid: bool,
+    /// Last payday for the owner's portion of this loan contract.
+    pub parent_wages_paid_on: Option<NaiveDate>,
 
     /// Squad-status role promised to the player at signing/renewal, with the
     /// date it stops binding. Held separately from `squad_status` — which the
@@ -553,6 +553,25 @@ impl Player {
 }
 
 impl PlayerClubContract {
+    pub(crate) fn outstanding_signing_bonus(&self) -> i64 {
+        if self.signing_bonus_paid {
+            return 0;
+        }
+        self.bonuses
+            .iter()
+            .filter(|b| matches!(b.bonus_type, ContractBonusType::SigningBonus))
+            .map(|b| i64::from(b.value.max(0)))
+            .sum()
+    }
+
+    pub(crate) fn take_signing_bonus(&mut self) -> i64 {
+        let amount = self.outstanding_signing_bonus();
+        if amount > 0 {
+            self.signing_bonus_paid = true;
+        }
+        amount
+    }
+
     pub(crate) fn transfer_expiry(start: NaiveDate, years: u8) -> Option<NaiveDate> {
         start.checked_add_signed(Duration::days(i64::from(years) * 365))
     }
@@ -590,6 +609,7 @@ impl PlayerClubContract {
             last_yearly_rise_year: None,
             last_loyalty_paid_year: None,
             signing_bonus_paid: false,
+            parent_wages_paid_on: None,
             promised_squad_status: None,
         }
     }

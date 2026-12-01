@@ -13,7 +13,8 @@
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanPipeline;
-use crate::transfers::pipeline::approach::{ApproachPass, ScoutView};
+use crate::transfers::pipeline::approach::ApproachPass;
+use crate::transfers::scouting::judgement::ScoutView;
 use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::PlayerView;
@@ -52,8 +53,7 @@ struct DomesticTarget<'a> {
     selling_rep_score: f32,
     selling_league_reputation: u16,
     is_rival: bool,
-    monitoring: Option<&'a ScoutPlayerMonitoring>,
-    scouting_report: Option<&'a DetailedScoutingReport>,
+    scout: ScoutView,
     approach: TransferApproach,
     is_loan: bool,
     has_option_to_buy: bool,
@@ -371,8 +371,7 @@ impl DomesticApproachPass {
             selling_rep_score,
             selling_league_reputation,
             is_rival,
-            monitoring,
-            scouting_report,
+            scout,
             approach,
             is_loan,
             has_option_to_buy,
@@ -397,8 +396,7 @@ impl DomesticApproachPass {
                 selling_rep_score,
                 selling_league_reputation,
                 is_rival,
-                monitoring,
-                scouting_report,
+                scout,
             },
             pursuit.request,
             &ApproachContext {
@@ -483,7 +481,7 @@ impl DomesticApproachPass {
         // ability/potential from monitoring rows or reports.
         // Drives both the buy/loan decision and (further down)
         // the offer strategy. Hidden PA is never consulted.
-        let scout = ScoutView::for_player(buyer.plan, player_id);
+        let scout = ScoutView::for_player(buyer.plan, player_id, date);
 
         let target = PlayerView::find_player_in_country(country, player_id);
         let player_age = target.map(|p| p.age(date)).unwrap_or(25);
@@ -558,8 +556,7 @@ impl DomesticApproachPass {
             selling_rep_score,
             selling_league_reputation,
             is_rival,
-            monitoring: scout.monitoring,
-            scouting_report: scout.scouting_report,
+            scout,
             approach,
             is_loan,
             has_option_to_buy,
@@ -629,7 +626,7 @@ impl DomesticApproachPass {
                 country,
                 action.arrival,
                 &mut action.offer,
-                action.mandate,
+                &mut action.mandate,
                 action.shortlist_request_id,
                 action.is_loan,
                 false,
@@ -711,6 +708,7 @@ impl DomesticApproachPass {
                     negotiation.buyer_ceiling_fee = action.buyer_ceiling_fee;
                     negotiation.approved_fee = action.approved_fee;
                     negotiation.mandate = action.mandate;
+                    negotiation.shortlist_request_id = Some(action.shortlist_request_id);
                     negotiation.brief_tier = action.brief_tier;
                     negotiation.reason.rival = action.is_rival;
                 }
@@ -721,6 +719,8 @@ impl DomesticApproachPass {
                     action.shortlist_request_id,
                     action.player_id,
                     action.is_prospect_purchase,
+                    action.evidence.as_ref(),
+                    date,
                 );
 
                 debug!(

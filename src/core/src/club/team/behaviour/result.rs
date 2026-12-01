@@ -6,7 +6,9 @@ use crate::club::player::interaction::{
 };
 use crate::club::staff::coach::standing::{EvidenceLens, StandingEvidence};
 use crate::club::staff::perception::CoachProfile;
+use crate::context::GlobalContext;
 use crate::league::result::LeagueProcessAccess;
+use crate::transfers::deal::pitch::RecruitmentPitch;
 use crate::{
     ChangeType, ConflictLocation, HappinessEventCause, HappinessEventChangeKind,
     HappinessEventContext, HappinessEventEvidence, HappinessEventFollowUp, HappinessEventScope,
@@ -21,6 +23,7 @@ use std::cmp::Ordering;
 pub struct TeamBehaviourResult {
     pub players: PlayerBehaviourResult,
     pub manager_talks: Vec<ManagerTalkResult>,
+    development_talk: Option<(u32, u32)>,
     /// Head-coach-approved mutual contract terminations pending finance
     /// and player-state commit. Applied in `process()`.
     pub contract_terminations: Vec<ContractTermination>,
@@ -59,6 +62,7 @@ impl TeamBehaviourResult {
         TeamBehaviourResult {
             players: PlayerBehaviourResult::new(),
             manager_talks: Vec::new(),
+            development_talk: None,
             contract_terminations: Vec::new(),
             fines: Vec::new(),
         }
@@ -67,9 +71,42 @@ impl TeamBehaviourResult {
     pub fn process<D: LeagueProcessAccess>(&self, data: &mut D) {
         self.players.process(data);
         self.process_manager_talks(data);
+        if let Some((team_id, player_id)) = self.development_talk {
+            let date = data.date().date();
+            let reply = data.team(team_id).and_then(|team| {
+                RecruitmentPitch::private_development(
+                    data.country_by_club(team.club_id)?,
+                    team,
+                    data.player(player_id)?,
+                    date,
+                )
+            });
+            if let Some(reply) = reply
+                && let Some(player) = data.player_mut(player_id)
+            {
+                player.answer_development_talk(reply);
+            }
+        }
         self.record_talks_with_the_manager(data);
         self.process_contract_terminations(data);
         self.process_fines(data);
+    }
+
+    pub(super) fn stage_development_talk(
+        &mut self,
+        players: &crate::PlayerCollection,
+        ctx: &GlobalContext<'_>,
+    ) {
+        let Some(team) = &ctx.team else { return };
+        let date = ctx.simulation.date.date();
+        self.development_talk = players
+            .iter()
+            .filter(|p| {
+                p.wants_development_talk(date)
+                    && !self.manager_talks.iter().any(|t| t.player_id == p.id)
+            })
+            .max_by(|a, b| a.attributes.ambition.total_cmp(&b.attributes.ambition))
+            .map(|p| (team.id, p.id));
     }
 
     /// The coach's side of a conversation.

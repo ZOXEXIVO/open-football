@@ -3,6 +3,7 @@ use crate::club::player::interaction::{
     InteractionOutcome, InteractionTone, InteractionTopic, ManagerInteraction,
 };
 use crate::club::player::player::ManagerPromiseKind;
+use crate::transfers::deal::coaching::CoachingBlock;
 use crate::transfers::deal::pitch::{PitchClaim, RecruitmentPitch};
 use crate::{Player, PlayerPositionType};
 use chrono::NaiveDate;
@@ -45,6 +46,13 @@ impl TitleEvidence {
 /// player's own response if asked to change those terms.
 #[derive(Debug, Clone, Copy)]
 pub struct RecruitmentPledge {
+    /// The successor who discussed the remaining work, and the player's answer.
+    pub coaching_succession: Option<(NaiveDate, u32, bool)>,
+    pub coaching_days: u16,
+    pub eligible_coaching_days: u16,
+    pub last_coaching_opportunity: Option<NaiveDate>,
+    pub last_coaching_day: Option<NaiveDate>,
+    pub coaching_review: Option<(NaiveDate, PledgeOutcome)>,
     pub pitch: RecruitmentPitch,
     pub signed_on: NaiveDate,
     pub reviewed_on: Option<NaiveDate>,
@@ -76,6 +84,16 @@ impl RecruitmentPledge {
             self.pitch.claim,
             PitchClaim::Start { .. } | PitchClaim::Compete(_) | PitchClaim::PlayPosition(_)
         )
+    }
+
+    /// A successor only replaces the speaker the player already agreed to.
+    /// Refusing that talk keeps the original manager's claim alive.
+    fn keeps_speaker(&self, club: u32, manager: u32) -> bool {
+        self.pitch.club_id == club
+            && (self.pitch.manager_id == manager
+                || self
+                    .coaching_succession
+                    .is_some_and(|(_, _, agreed)| !agreed))
     }
 
     /// A shared loan term can promise starts only until a named incumbent
@@ -135,9 +153,18 @@ impl Player {
             return;
         }
         self.bind_recruitment_claim(pitch, signed_on);
+        if let Some(block) = pitch.coaching {
+            block.assign(self, signed_on);
+        }
         self.decision_history
             .recruitment_pledges
             .push(RecruitmentPledge {
+                coaching_succession: None,
+                coaching_days: 0,
+                last_coaching_day: None,
+                coaching_review: None,
+                eligible_coaching_days: 0,
+                last_coaching_opportunity: None,
                 pitch,
                 signed_on,
                 reviewed_on: None,
@@ -154,9 +181,97 @@ impl Player {
         self.record_pledge_interaction(
             pitch.manager_id,
             signed_on,
-            InteractionOutcome::PromiseMade,
+            if matches!(pitch.claim, PitchClaim::Compete(_)) && pitch.coaching.is_none() {
+                InteractionOutcome::Positive
+            } else {
+                InteractionOutcome::PromiseMade
+            },
             0.0,
         );
+    }
+
+    pub(crate) fn coaching_at(&self, date: NaiveDate) -> Option<CoachingBlock> {
+        self.decision_history
+            .recruitment_pledges
+            .iter()
+            .rev()
+            .filter(|p| p.signed_on <= date && p.coaching_review.is_none())
+            .filter_map(|p| p.pitch.coaching)
+            .find(|b| b.starts_on <= date && b.review_on >= date)
+    }
+
+    pub(crate) fn attend_coaching(
+        &mut self,
+        date: NaiveDate,
+        block: CoachingBlock,
+        attended: bool,
+    ) {
+        if let Some(pledge) = self
+            .decision_history
+            .recruitment_pledges
+            .iter_mut()
+            .rev()
+            .find(|p| {
+                p.coaching_review.is_none()
+                    && p.pitch.coaching == Some(block)
+                    && p.signed_on <= date
+                    && block.starts_on <= date
+                    && date <= block.review_on
+            })
+        {
+            if pledge.last_coaching_opportunity.is_none_or(|d| d < date) {
+                pledge.eligible_coaching_days = pledge.eligible_coaching_days.saturating_add(1);
+                pledge.last_coaching_opportunity = Some(date);
+            }
+            if attended && pledge.last_coaching_day.is_none_or(|d| d < date) {
+                pledge.coaching_days = pledge.coaching_days.saturating_add(1);
+                pledge.last_coaching_day = Some(date);
+            }
+        }
+    }
+
+    fn review_coaching(&mut self, club: u32, manager: u32, date: NaiveDate) {
+        for i in 0..self.decision_history.recruitment_pledges.len() {
+            let pledge = &mut self.decision_history.recruitment_pledges[i];
+            let Some(block) = pledge.pitch.coaching else {
+                continue;
+            };
+            if pledge.coaching_review.is_some() {
+                continue;
+            }
+            let outcome = if pledge.coaching_days >= block.days {
+                PledgeOutcome::Kept
+            } else if date > block.review_on {
+                if pledge.eligible_coaching_days < block.days {
+                    PledgeOutcome::Unobservable
+                } else {
+                    PledgeOutcome::Missed
+                }
+            } else if !pledge.keeps_speaker(club, manager) {
+                PledgeOutcome::Withdrawn
+            } else {
+                continue;
+            };
+            pledge.coaching_review = Some((date, outcome));
+            let speaker = pledge.pitch.manager_id;
+            let source = Some(pledge.pitch.club_id);
+            let weight = pledge.pitch.importance.max(0.25) * (0.5 + pledge.pitch.credibility);
+            let (response, delta) = match outcome {
+                PledgeOutcome::Kept => (InteractionOutcome::Positive, 2),
+                PledgeOutcome::Missed => (InteractionOutcome::Negative, -3),
+                _ => (InteractionOutcome::Neutral, 0),
+            };
+            self.record_pledge_interaction(speaker, date, response, delta as f32);
+            if delta > 0 {
+                self.rapport.on_positive(speaker, date, delta);
+                self.remember_promise_episodes(date, source, &[(speaker, weight)], &[]);
+                self.apply_promise_morale(weight, 0.0, PromiseKind::Other);
+            } else if delta < 0 {
+                self.rapport.on_negative(speaker, date, -delta);
+                self.remember_promise_episodes(date, source, &[], &[(speaker, weight)]);
+                self.apply_promise_morale(0.0, weight, PromiseKind::Other);
+            }
+        }
     }
 
     fn bind_recruitment_claim(&mut self, pitch: RecruitmentPitch, signed_on: NaiveDate) {
@@ -263,6 +378,8 @@ impl Player {
             self.finish_recruitment_pledge(index, PledgeOutcome::Renegotiated, date);
             let mut revised = pledge;
             revised.pitch.claim = alternative;
+            // A new football term leaves the original coaching undertaking with its speaker.
+            revised.pitch.coaching = None;
             revised.signed_on = date;
             revised.eligible = 0;
             revised.starts = 0;
@@ -281,6 +398,85 @@ impl Player {
         }
     }
 
+    pub(crate) fn successor_development_talk(
+        &self,
+        team: &crate::Team,
+        coach: &crate::Staff,
+        date: NaiveDate,
+    ) -> Option<(usize, RecruitmentPitch, bool)> {
+        let (index, original) = self
+            .decision_history
+            .recruitment_pledges
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, p)| {
+                p.pitch.club_id == team.club_id
+                    && p.pitch.manager_id != coach.id
+                    && p.pitch.coaching.is_some()
+                    && p.coaching_review.is_none()
+                    && p.coaching_succession.is_none()
+                    && p.pitch
+                        .coaching
+                        .is_some_and(|b| date < b.review_on && p.coaching_days < b.days)
+            })?;
+        let block =
+            original
+                .pitch
+                .coaching?
+                .remaining_at(team, self.id, original.coaching_days, date);
+        let affinity = coach.affinity_for(self.id, date);
+        let pitch = RecruitmentPitch {
+            manager_id: coach.id,
+            team_id: team.id,
+            proposed_on: date,
+            coaching: block,
+            claim: PitchClaim::Compete(self.position()),
+            affinity,
+            credibility: coach.manager_standing(),
+            ..original.pitch
+        };
+        let football = matches!(original.pitch.claim, PitchClaim::Compete(_))
+            || !original.shared_loan_role
+                && self.attributes.adaptability > self.attributes.ambition + 3.0
+                && affinity >= 0.25;
+        let agreed = block.is_some() && football && self.rapport.score(coach.id) >= 0;
+        Some((index, pitch, agreed))
+    }
+
+    pub(crate) fn answer_successor(
+        &mut self,
+        index: usize,
+        pitch: RecruitmentPitch,
+        agreed: bool,
+        day: NaiveDate,
+    ) {
+        use crate::transfers::deal::pitch::{PitchReply, PitchResponse};
+        let Some(original) = self.decision_history.recruitment_pledges.get_mut(index) else {
+            return;
+        };
+        if original.coaching_succession.is_some() {
+            return;
+        }
+        original.coaching_succession = Some((day, pitch.manager_id, agreed));
+        self.decision_history.development_talks.push(PitchReply {
+            date: day,
+            pitch,
+            response: if agreed {
+                PitchResponse::Accepted
+            } else {
+                PitchResponse::Declined
+            },
+        });
+        if agreed {
+            original.coaching_review = Some((day, PledgeOutcome::Renegotiated));
+            if original.outcome.is_none() {
+                self.finish_recruitment_pledge(index, PledgeOutcome::Renegotiated, day);
+            }
+            self.accept_recruitment_pitch(pitch, day, false);
+        }
+    }
+
     pub(crate) fn review_recruitment_role(
         &mut self,
         club: u32,
@@ -288,12 +484,13 @@ impl Player {
         date: NaiveDate,
         available: &[u32],
     ) {
+        self.review_coaching(club, manager, date);
         for index in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[index];
             if pledge.outcome.is_some() {
                 continue;
             }
-            if pledge.pitch.club_id != club || pledge.pitch.manager_id != manager {
+            if !pledge.keeps_speaker(club, manager) {
                 self.finish_recruitment_pledge(index, PledgeOutcome::Withdrawn, date);
             } else if date > pledge.pitch.until {
                 if let Some(outcome) = pledge.review() {
@@ -321,6 +518,7 @@ impl Player {
     }
 
     pub(crate) fn close_recruitment_pledges(&mut self, date: NaiveDate) {
+        self.review_coaching(0, 0, date);
         for index in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[index];
             if pledge.outcome.is_some() {

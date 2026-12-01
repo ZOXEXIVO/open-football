@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.8.830"
+version = "1.8.870"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"

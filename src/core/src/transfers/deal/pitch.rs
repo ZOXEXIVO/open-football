@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PitchGround {
+    PrivateDevelopment,
     Reunion,
     TacticalNeed,
     SportingProject,
@@ -48,6 +49,7 @@ pub struct PitchReply {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecruitmentPitch {
+    pub coaching: Option<super::coaching::CoachingBlock>,
     pub manager_id: u32,
     pub club_id: u32,
     pub team_id: u32,
@@ -236,6 +238,9 @@ impl RecruitmentPitch {
         (
             true,
             Some(Self {
+                coaching: super::coaching::CoachingBlock::offer(
+                    team, source, terms, joining, until,
+                ),
                 manager_id: manager.id,
                 club_id: buyer,
                 team_id: team.id,
@@ -593,7 +598,15 @@ impl RecruitmentPitch {
             .find(|c| c.id == talk.buying_club_id)
             .and_then(|c| c.teams.recruitment_manager())
             .map(|s| s.id);
-        if current == Some(pitch.manager_id) {
+        let specialist_available = pitch.coaching.is_none_or(|block| {
+            country
+                .clubs
+                .iter()
+                .find(|club| club.id == talk.buying_club_id)
+                .and_then(|club| club.teams.main())
+                .is_some_and(|team| block.available(team, date))
+        });
+        if current == Some(pitch.manager_id) && specialist_available {
             return false;
         }
         let Some(talk) = country.transfer_market.negotiations.get_mut(&id) else {
@@ -936,6 +949,61 @@ mod tests {
     }
 
     #[test]
+    fn a_familiar_squad_and_its_current_coach_change_the_players_read_of_identical_domestic_offers()
+    {
+        use crate::club::player::language::{Language, LanguageProfile, PlayerLanguage};
+        use crate::transfers::MarketMap;
+        use crate::transfers::gate::appraisal::{
+            AppraisalConfig, OfferView, PlayerOfferAppraisal, PlayerStance,
+        };
+        use crate::transfers::gate::stance::OfferViewBuilder;
+        let (mut country, _, _, terms) = Fixture::world();
+        country.code = "es".into();
+        let languages = vec![PlayerLanguage::native(Language::Spanish)];
+        let player = PlayerStance {
+            seller_country_id: country.id,
+            language_profile: LanguageProfile::from_languages(&languages),
+            ..PlayerStance::neutral()
+        };
+        let assess = |country: &Country| {
+            let mut view = OfferView {
+                buyer_club_id: 1,
+                buyer_country_id: country.id,
+                ..OfferView::neutral()
+            };
+            OfferViewBuilder::apply_terms(
+                &mut view,
+                country,
+                67,
+                Some(&terms),
+                &player,
+                &MarketMap::default(),
+            );
+            PlayerOfferAppraisal::appraise(&player, &view, 0.0, &AppraisalConfig::default())
+        };
+        let team = country.clubs[0].teams.main_mut().unwrap();
+        team.players.find_mut(44).unwrap().languages =
+            vec![PlayerLanguage::native(Language::Japanese)];
+        team.staffs.head_coach_mut().unwrap().country_id = 0;
+        let unfamiliar = assess(&country);
+        let team = country.clubs[0].teams.main_mut().unwrap();
+        team.players.find_mut(44).unwrap().languages = languages;
+        team.staffs.head_coach_mut().unwrap().country_id = country.id;
+        let familiar = assess(&country);
+        country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .staffs
+            .head_coach_mut()
+            .unwrap()
+            .country_id = 0;
+        let successor = assess(&country);
+        assert!(familiar.place > successor.place && successor.place > unfamiliar.place);
+        assert!(familiar.utility > unfamiliar.utility);
+    }
+
+    #[test]
     fn the_pitch_appraisal_reads_only_live_offers_from_other_buyers_for_his_shirt() {
         use crate::transfers::deal::NegotiationStatus;
         use crate::transfers::gate::appraisal::{OfferView, PlayerStance};
@@ -961,12 +1029,14 @@ mod tests {
             buyer_club_id: 1,
             ..OfferView::neutral()
         };
+        use crate::transfers::MarketMap;
         OfferViewBuilder::apply_terms(
             &mut view,
             &country,
             67,
             Some(&terms),
             &PlayerStance::neutral(),
+            &MarketMap::default(),
         );
         assert_eq!(view.pitch, terms.pitch);
         assert_eq!(view.alternative_share, Some(0.75));
