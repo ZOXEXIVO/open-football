@@ -262,6 +262,8 @@ impl Followed {
     }
 }
 
+type Registration = (NaiveDate, u32, u32, u32, &'static str);
+
 #[derive(Default)]
 pub struct PathwayCensus {
     clubs: ClubSeasons,
@@ -273,7 +275,7 @@ pub struct PathwayCensus {
     players: BTreeMap<u32, Followed>,
     history_cursors: HashMap<u32, usize>,
     retirements: RetirementWatch,
-    moves: HashSet<(NaiveDate, u32, u32, u32, &'static str)>,
+    moves: HashSet<Registration>,
     refusals: HashSet<(u32, u32, NaiveDate)>,
     negotiators: HashMap<(u32, u32, NaiveDate), Option<u32>>,
     fees: HashMap<(u32, u32), f64>,
@@ -476,21 +478,53 @@ impl PathwayCensus {
         }
     }
 
-    fn on_move(&mut self, data: &SimulatorData, row: &CompletedTransfer) {
+    pub fn reconcile_registrations(&self, data: &SimulatorData) {
+        let mut history = HashSet::new();
+        let mut rows = 0;
+        for row in data
+            .continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .flat_map(|c| &c.transfer_market.transfer_history)
+        {
+            rows += 1;
+            history.insert(Self::registration(row));
+        }
+        let missing = history.difference(&self.moves).count();
+        let extra = self.moves.difference(&history).count();
+        println!(
+            "registration_reconciliation daily={} history={} missing={missing} extra={extra} rows={rows}",
+            self.moves.len(),
+            history.len()
+        );
+        assert_eq!(
+            (missing, extra),
+            (0, 0),
+            "daily and final registration identities"
+        );
+    }
+
+    fn registration(row: &CompletedTransfer) -> Registration {
         let kind = match row.transfer_type {
             TransferType::Permanent => "permanent",
             TransferType::Free => "free",
             TransferType::Loan(_) => "loan",
         };
-        if !self.moves.insert((
+        (
             row.transfer_date,
             row.player_id,
             row.from_club_id,
             row.to_club_id,
             kind,
-        )) {
+        )
+    }
+
+    fn on_move(&mut self, data: &SimulatorData, row: &CompletedTransfer) {
+        let identity = Self::registration(row);
+        if !self.moves.insert(identity) {
             return;
         }
+        let (_, _, _, _, kind) = identity;
         let player = data.player(row.player_id);
         log::debug!(target: "recruitment_census",
             "registration day={} player={} kind={kind} seller={} buyer={} fee={} reason={} development={}",

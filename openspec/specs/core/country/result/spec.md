@@ -331,3 +331,46 @@ A binding loan purchase SHALL settle at its recorded fee, including a recorded z
 
 - **WHEN** a loan expires with neither a recorded fee nor a binding purchase
 - **THEN** the player follows the ordinary return process
+
+### Requirement: A club cannot settle a purchase of its own player
+
+A purchase SHALL have distinct owning and acquiring clubs. Encountering a self-loan in a running world SHALL clear its loan links, retain one owned player under his existing main terms and produce zero purchase, sale, instalment, departure or transfer-history activity. Reprocessing the same event SHALL have no further effect.
+
+#### Scenario: An existing self-loan reaches a buyout scan twice
+
+- **WHEN** Marseille already owns and fields a player whose malformed loan names Marseille on both sides, with an option or an obligation worth $38 million
+- **THEN** the two scans leave one owned registration, the original main contract and the same club accounts, with no purchase decision or history row
+
+#### Scenario: A distinct borrower owes its parent a fee
+
+- **WHEN** an obligation between two simulated clubs comes due and settlement is retried
+- **THEN** the borrower acquires the player once, the parent receives the fee once and the history contains one permanent acquisition
+
+### Requirement: A loan ending without a simulated parent reaches a final disposition
+
+The first scheduled return scan at or after expiry SHALL close the borrower registration and the loan spell once. A named external parent with continuing employment rights SHALL retain the player until those rights expire. A player with no remaining employer SHALL enter the free-agent pool once under his original identity. A continuing loan SHALL remain effective until a contractual reason to end it arises. A return SHALL preserve spell evidence and SHALL create no purchase or sale. A binding purchase with a distinct identified seller SHALL settle on its existing terms.
+
+#### Scenario: The parent exists outside the simulated leagues
+
+- **WHEN** the borrower’s loan ends on 30 June and the named outside parent has the player under contract through the following December
+- **THEN** the first due scan removes him from the borrower and records his return to that parent, he stays off the free-agent market during that contract, and he becomes available once it expires
+
+#### Scenario: Employment ended or no owner was recorded
+
+- **WHEN** an expired loan has no remaining parent contract, as with Jonan Tan, or its only parent identifier is zero and there is no employment record
+- **THEN** the first due scan closes the spell and places that player in the pool once, preserving his borrower history across subsequent scans
+
+#### Scenario: A foreign parent is reachable
+
+- **WHEN** the parent is present in another simulated country and the loan ends without a buyout
+- **THEN** its team receives the same player with his main terms and completed spell, and the borrower no longer registers him
+
+#### Scenario: An outside parent is named on a live loan
+
+- **WHEN** the parent is absent from the simulated leagues and a scan runs before the loan is due, with no early-return or recall decision
+- **THEN** the player continues at the borrower on the recorded terms
+
+#### Scenario: An identified outside seller has a binding purchase clause
+
+- **WHEN** the borrower owes a fee under a genuine obligation to buy from a named external parent and the loan comes due
+- **THEN** one payment to that seller and one permanent registration close the spell, and a later scan cannot settle it again

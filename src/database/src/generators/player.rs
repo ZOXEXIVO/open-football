@@ -1627,6 +1627,10 @@ impl PlayerGenerator {
     /// Smart initial contract duration based on age, ability, and reputation.
     /// Mirrors real football: young prospects get longer deals, aging players get shorter ones.
     fn generate_contract_years(age: u32, ability: u8, reputation: i16) -> i32 {
+        Self::contract_years(age, ability, reputation, IntegerUtils::random(-1, 1))
+    }
+
+    fn contract_years(age: u32, ability: u8, reputation: i16, variation: i32) -> i32 {
         let mut years: f32 = 3.0;
 
         // Age factor: young players get longer contracts, old players shorter
@@ -1666,7 +1670,7 @@ impl PlayerGenerator {
         }
 
         // Add slight randomness (±0.5 year) to avoid all contracts expiring at once
-        years += IntegerUtils::random(-1, 1) as f32 * 0.5;
+        years += variation as f32 * 0.5;
 
         (years.round() as i32).clamp(1, 5)
     }
@@ -1854,8 +1858,8 @@ impl PlayerGenerator {
         let (foots, preferred_foot) = Self::hydrate_foots(record);
 
         let contracts = ContractHydrator::new(record, data);
-        let contract = contracts.main(age, primary);
-        let contract_loan = contracts.loan();
+        let contract = contracts.main(WorldStart::date(), primary);
+        let contract_loan = contracts.loan(contract.as_ref());
 
         let mut player_attributes = PlayerAttributeHydrator::new(
             record,
@@ -2528,48 +2532,52 @@ impl<'a> ContractHydrator<'a> {
         Self { record, data }
     }
 
-    fn main(&self, age: u32, primary: PlayerPositionType) -> Option<PlayerClubContract> {
-        // Free-agent records have no active contract — leave the player
-        // contract-less so the free-agent flows treat them as available.
-        let src = self.record.contract.as_ref()?;
-        let salary = match src.salary {
-            Some(s) if s > 0 => s,
-            _ => self.annual_salary(age, primary),
+    fn main(&self, opening: NaiveDate, primary: PlayerPositionType) -> Option<PlayerClubContract> {
+        let age = self.record.age_in_years(opening);
+        let mut contract = if let Some(src) = &self.record.contract {
+            let salary = src
+                .salary
+                .filter(|s| *s > 0)
+                .unwrap_or_else(|| self.annual_salary(age, primary));
+            let mut terms = PlayerClubContract::new(salary, src.expiration);
+            terms.shirt_number = src.shirt_number;
+            terms.contract_type = Self::contract_type(src.contract_type.as_deref());
+            terms.started = src.started;
+            terms
+        } else {
+            let employer = self.data.club_by_id(self.record.club_id)?;
+            if !self
+                .data
+                .leagues
+                .iter()
+                .any(|l| l.country_id == employer.country_id)
+            {
+                return None;
+            }
+            let mut rng =
+                HydrationRng::from_seed(u64::from(self.record.id) ^ 0x434F_4E54_5241_4354);
+            let rep = self
+                .record
+                .reputation
+                .as_ref()
+                .and_then(|r| r.current)
+                .unwrap_or(i16::from(self.record.current_ability) * 8);
+            let years = PlayerGenerator::contract_years(
+                age,
+                self.record.current_ability,
+                rep,
+                rng.int_range(-1, 2),
+            );
+            let season_end = NaiveDate::from_ymd_opt(opening.year() + years, 6, 30)?;
+            let expiry = self
+                .record
+                .loan
+                .as_ref()
+                .map_or(season_end, |l| l.expiration.max(season_end));
+            PlayerClubContract::new(self.annual_salary(age, primary), expiry)
         };
-        let mut c = PlayerClubContract {
-            shirt_number: src.shirt_number,
-            salary,
-            contract_type: Self::contract_type(src.contract_type.as_deref()),
-            squad_status: PlayerSquadStatus::NotYetSet,
-            is_transfer_listed: false,
-            transfer_status: None,
-            started: src.started,
-            expiration: src.expiration,
-            loan_from_club_id: None,
-            loan_from_team_id: None,
-            loan_to_club_id: None,
-            loan_match_fee: None,
-            loan_wage_contribution_pct: None,
-            loan_future_fee: None,
-            loan_future_fee_obligation: false,
-            loan_recall_available_after: None,
-            loan_min_appearances: None,
-            loan_expected_fixtures: None,
-            loan_playing_time: None,
-            bonuses: vec![],
-            clauses: vec![],
-            last_yearly_rise_year: None,
-            last_loyalty_paid_year: None,
-            signing_bonus_paid: false,
-            parent_wages_paid_on: None,
-            promised_squad_status: None,
-        };
-        // If currently loaned out, the main contract retains parent terms but
-        // records the borrower via loan_to_club_id so the value/wage code knows.
-        if let Some(ref loan) = self.record.loan {
-            c.loan_to_club_id = Some(loan.to_club_id);
-        }
-        Some(c)
+        contract.loan_to_club_id = self.record.loan.as_ref().map(|l| l.to_club_id);
+        Some(contract)
     }
 
     /// Default-fill an annual salary using the same wage curve the runtime
@@ -2628,7 +2636,7 @@ impl<'a> ContractHydrator<'a> {
         )
     }
 
-    fn loan(&self) -> Option<PlayerClubContract> {
+    fn loan(&self, main: Option<&PlayerClubContract>) -> Option<PlayerClubContract> {
         let loan = self.record.loan.as_ref()?;
         // Anchor the loan-out on the parent club's Reserve team rather than
         // the Main squad, so the player shows up in the reserve squad page
@@ -2648,22 +2656,10 @@ impl<'a> ContractHydrator<'a> {
         // Loan-leg salary defaults to the borrower's share of the parent
         // contract when the data omits it (loan blocks scraped without a
         // wage figure).
-        let loan_salary = match loan.salary {
-            Some(s) if s > 0 => s,
-            _ => {
-                let parent_salary = self
-                    .record
-                    .contract
-                    .as_ref()
-                    .and_then(|c| c.salary)
-                    .unwrap_or(0);
-                if parent_salary > 0 {
-                    WageCalculator::loan_wage_split(parent_salary).0
-                } else {
-                    0
-                }
-            }
-        };
+        let loan_salary = loan
+            .salary
+            .filter(|w| *w > 0)
+            .unwrap_or_else(|| main.map_or(0, |c| WageCalculator::loan_wage_split(c.salary).0));
         Some(PlayerClubContract {
             shirt_number: None,
             salary: loan_salary,
@@ -4397,13 +4393,76 @@ mod odb_hydration_tests {
                 future_fee_obligation: false,
                 min_appearances: minimum,
             });
-            let loaded = ContractHydrator::new(&source, &data).loan().unwrap();
+            let loaded = ContractHydrator::new(&source, &data).loan(None).unwrap();
             assert_eq!(loaded.loan_min_appearances, minimum);
             assert_eq!(loaded.loan_playing_time, None);
             let copied = loaded.clone();
             assert_eq!(copied.loan_min_appearances, minimum);
             assert_eq!(copied.loan_playing_time, None);
         }
+    }
+
+    #[test]
+    fn omitted_employment_is_repeatable_and_covers_the_borrower_wage_and_spell() {
+        let data = crate::DatabaseLoader::load();
+        let day = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let position = PlayerPositionType::Striker;
+        let mut source = record(73, 110, 125, vec![("ST", 20)]);
+        source.club_id = data
+            .clubs
+            .iter()
+            .find(|c| data.leagues.iter().any(|l| l.country_id == c.country_id))
+            .unwrap()
+            .id;
+        let mut explicit = source.contract.take().unwrap();
+        let first = ContractHydrator::new(&source, &data)
+            .main(day, position)
+            .unwrap();
+        let repeat = ContractHydrator::new(&source, &data)
+            .main(day, position)
+            .unwrap();
+        assert!(first.salary > 0 && first.expiration > day);
+        assert_eq!(
+            (first.salary, first.expiration),
+            (repeat.salary, repeat.expiration)
+        );
+        let end = NaiveDate::from_ymd_opt(2032, 1, 5).unwrap();
+        source.loan = Some(OdbLoan {
+            to_club_id: 294,
+            to_team_id: None,
+            expiration: end,
+            salary: None,
+            match_fee: None,
+            wage_contribution_pct: None,
+            future_fee: None,
+            future_fee_obligation: false,
+            min_appearances: None,
+        });
+        let hydration = ContractHydrator::new(&source, &data);
+        let parent = hydration.main(day, position).unwrap();
+        assert_eq!(parent.expiration, end);
+        assert_eq!(parent.loan_to_club_id, Some(294));
+        assert_eq!(
+            hydration.loan(Some(&parent)).unwrap().salary,
+            WageCalculator::loan_wage_split(parent.salary).0
+        );
+        source.loan = None;
+        explicit.expiration = day.pred_opt().unwrap();
+        source.contract = Some(explicit.clone());
+        assert_eq!(
+            ContractHydrator::new(&source, &data)
+                .main(day, position)
+                .unwrap()
+                .expiration,
+            explicit.expiration
+        );
+        source.club_id = 0;
+        source.contract = None;
+        assert!(
+            ContractHydrator::new(&source, &data)
+                .main(day, position)
+                .is_none()
+        );
     }
 
     fn empty_data() -> DatabaseEntity {

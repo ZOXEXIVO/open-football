@@ -170,6 +170,9 @@ impl SimulatorData {
         if let Some(player) = self.free_agents.find(id) {
             return Some(player);
         }
+        if let Some(registration) = self.external_registrations.players.get(&id) {
+            return Some(&registration.player);
+        }
         if let Some(player) = self.indexed_listed_player(id) {
             return Some(player);
         }
@@ -279,6 +282,13 @@ impl SimulatorData {
         }
         if let Some(slot) = self.free_agents.slot_of(id) {
             return Some(&mut self.free_agents[slot]);
+        }
+        if self.external_registrations.players.contains_key(&id) {
+            return self
+                .external_registrations
+                .players
+                .get_mut(&id)
+                .map(|r| &mut r.player);
         }
         let (ci, coi, cli, ti) = self.find_player_position(id)?;
         self.continents[ci].countries[coi].clubs[cli].teams.teams[ti]

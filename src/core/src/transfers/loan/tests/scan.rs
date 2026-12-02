@@ -393,144 +393,219 @@ fn a_listed_35_year_old_can_reach_talks_through_the_seller_broadcast() {
 }
 
 #[test]
-fn foreign_scan_opens_affordable_cover_talks_for_a_fit_35_year_old() {
-    use crate::club::player::CompletedLoanSpell;
-    use crate::transfers::market::knowledge::PlacementReachIndex;
-    use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason, TransferRequest};
-    use crate::transfers::scouting::ScoutingPass;
-    use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
-    use crate::transfers::{MarketMap, ScoutingRegion};
-    use crate::{LoanSpellRecord, LoanSpellVerdict, PlayerStatusType, StaffCollection, StaffStub};
-
-    let date = Fx::monday();
-    let mut veteran = Fx::keeper(200, 88, 88, 35, false);
-    veteran.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotNeeded;
-    veteran.statuses.add(date, PlayerStatusType::Loa);
-    for (borrower, days_back) in [(30, 470), (40, 110)] {
-        let end = date - Duration::days(days_back);
-        veteran
-            .statistics_history
-            .completed_loans
-            .push(CompletedLoanSpell {
-                parent_club_id: 10,
-                borrower_club_id: borrower,
-                started: Some(end - Duration::days(160)),
-                ended: end,
-                promised_share: Some(0.6),
-                role_trust: Some(0.8),
-                settling: None,
-                spell: LoanSpellRecord {
-                    verdict: LoanSpellVerdict::Successful,
-                    eligible_fixtures: 20,
-                    starts: 15,
-                    appearances: 15,
-                    minutes: 1350,
-                    average_rating: Some(7.0),
-                    playing_standard: Some(90.0),
-                    days: 160,
-                    goals: 0,
-                    assists: 0,
-                    clean_sheets: 5,
-                    conceded: 18,
-                    is_goalkeeper: true,
-                },
-            });
+fn development_and_senior_cover_are_distinct_in_both_loan_searches() {
+    for foreign in [false, true] {
+        for first in [false, true] {
+            for (age, growth) in [(36, false), (19, false), (22, true)] {
+                Fx::request_loan(foreign, age, growth, first);
+            }
+        }
     }
-    assert_eq!(
-        veteran.statistics_history.loan_spells_at_current_club(10),
-        2
-    );
-    let parent = Fx::club(
-        10,
-        vec![
-            Fx::team(
-                110,
-                10,
-                TeamType::Main,
-                5200,
-                vec![
-                    Fx::keeper(101, 117, 117, 27, false),
-                    Fx::keeper(102, 109, 109, 26, false),
-                    Fx::keeper(103, 104, 104, 30, false),
-                ],
-            ),
-            Fx::team(111, 10, TeamType::Reserve, 4200, vec![veteran]),
-        ],
-        12_000_000,
-    );
-    let source = TestCountry::new(1)
-        .code("en")
-        .league_reputation(4100)
-        .clubs(vec![parent])
-        .build();
-    let world = ScoutingPass::collect_player_pool(&source, date, true);
-    let offered = world.iter().find(|p| p.player_id == 200).unwrap();
-    assert_eq!(offered.age, 35);
-    assert!(offered.parent_loan.is_some());
-    let mut buyer = Fx::club(
-        20,
-        vec![Fx::team(
-            210,
+}
+
+impl Fx {
+    fn request_loan(foreign: bool, age: u8, growth: bool, development_first: bool) {
+        use crate::club::player::CompletedLoanSpell;
+        use crate::club::staff::perception::PotentialEstimator;
+        use crate::transfers::market::knowledge::PlacementReachIndex;
+        use crate::transfers::pipeline::approach::ApproachPass;
+        use crate::transfers::pipeline::{
+            TransferNeedPriority, TransferNeedReason, TransferRequest, TransferRequestStatus,
+        };
+        use crate::transfers::scouting::ScoutingPass;
+        use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+        use crate::transfers::{MarketMap, ScoutingRegion};
+        use crate::{
+            LoanSpellRecord, LoanSpellVerdict, PlayerStatusType, StaffCollection, StaffStub,
+        };
+
+        let date = Fx::monday();
+        let mut veteran = Fx::keeper(200, 88, if age <= 22 { 150 } else { 88 }, age, false);
+        if age < 22 {
+            veteran.attributes.professionalism = 18.0;
+            veteran.attributes.ambition = 18.0;
+            veteran.skills.mental.determination = 16.0;
+            veteran.skills.mental.work_rate = 16.0;
+            veteran.skills.mental.anticipation = 15.0;
+        }
+        if growth {
+            use crate::club::player::development::{SessionWork, SkillKey};
+            let mut work = SessionWork::default();
+            for &skill in SkillKey::ALL.iter() {
+                work.practise(skill, 5.0);
+            }
+            for days_back in [380, 330, 180, 90, 30, 7] {
+                veteran.on_training_session(&work, date - Duration::days(days_back));
+            }
+            assert!(PotentialEstimator::recent_growth(&veteran, date) >= 1.0);
+        }
+        veteran.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotNeeded;
+        veteran.statuses.add(date, PlayerStatusType::Loa);
+        for (borrower, days_back) in [(30, 470), (40, 110)] {
+            let end = date - Duration::days(days_back);
+            veteran
+                .statistics_history
+                .completed_loans
+                .push(CompletedLoanSpell {
+                    parent_club_id: 10,
+                    borrower_club_id: borrower,
+                    started: Some(end - Duration::days(160)),
+                    ended: end,
+                    promised_share: Some(0.6),
+                    role_trust: Some(0.8),
+                    settling: None,
+                    spell: LoanSpellRecord {
+                        verdict: LoanSpellVerdict::Successful,
+                        eligible_fixtures: 20,
+                        starts: 15,
+                        appearances: 15,
+                        minutes: 1350,
+                        average_rating: Some(7.0),
+                        playing_standard: Some(90.0),
+                        days: 160,
+                        goals: 0,
+                        assists: 0,
+                        clean_sheets: 5,
+                        conceded: 18,
+                        is_goalkeeper: true,
+                    },
+                });
+        }
+        assert_eq!(
+            veteran.statistics_history.loan_spells_at_current_club(10),
+            2
+        );
+        let parent = Fx::club(
+            10,
+            vec![
+                Fx::team(
+                    110,
+                    10,
+                    TeamType::Main,
+                    5200,
+                    vec![
+                        Fx::keeper(101, 117, 117, 27, false),
+                        Fx::keeper(102, 109, 109, 26, false),
+                        Fx::keeper(103, 104, 104, 30, false),
+                    ],
+                ),
+                Fx::team(111, 10, TeamType::Reserve, 4200, vec![veteran]),
+            ],
+            12_000_000,
+        );
+        let mut source = TestCountry::new(1)
+            .code("en")
+            .league_reputation(4100)
+            .clubs(vec![parent])
+            .build();
+        let world = ScoutingPass::collect_player_pool(&source, date, true);
+        let offered = world.iter().find(|p| p.player_id == 200).unwrap();
+        assert_eq!(offered.age, age);
+        assert!(offered.parent_loan.is_some());
+        let mut buyer = Fx::club(
             20,
-            TeamType::Main,
-            5400,
-            vec![Fx::keeper(301, 63, 63, 27, false)],
-        )],
-        10_000_000,
-    );
-    let mut scout = StaffStub::build();
-    scout
-        .staff_attributes
-        .knowledge
-        .known_regions
-        .push(ScoutingRegion::from_country(1, "en"));
-    buyer.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![scout]);
-    buyer.transfer_plan.initialized = true;
-    buyer.transfer_plan.max_concurrent_negotiations = 2;
-    buyer
-        .transfer_plan
-        .transfer_requests
-        .push(TransferRequest::new(
-            1,
-            PlayerPositionType::Goalkeeper,
-            TransferNeedPriority::Critical,
-            TransferNeedReason::DepthCover,
-            68,
-            90,
-            180_000.0,
-        ));
-    let mut destination = TestCountry::new(2)
-        .code("be")
-        .league_reputation(4500)
-        .clubs(vec![buyer])
-        .build();
-    let index = WorldPoolIndex::build(&world);
-    LoanPipeline::scan_foreign_loan_market(
-        &mut destination,
-        WorldPool::new(&world, &index).foreign(2),
-        date,
-        &MarketMap::default(),
-        &PlacementReachIndex::default(),
-    );
-    let talk = destination
-        .transfer_market
-        .negotiations
-        .values()
-        .find(|n| n.player_id == 200)
-        .expect("a fit, spare veteran fits the borrower's funded vacancy");
-    assert_eq!(
-        (
-            talk.selling_country_id,
-            talk.buying_club_id,
-            talk.player_age
-        ),
-        (Some(1), 20, 35)
-    );
-    assert!(talk.is_loan && !talk.is_unsolicited);
-    let terms = talk.current_offer.personal_terms.as_ref().unwrap();
-    assert!(terms.playing_time.as_ref().unwrap().share > 0.0);
-    assert!(terms.borrower_wage.is_some_and(|w| w > 0));
-    assert!(terms.loan_end.is_some_and(|end| end > date));
+            vec![Fx::team(
+                210,
+                20,
+                TeamType::Main,
+                5400,
+                vec![Fx::keeper(301, 63, 63, 27, false)],
+            )],
+            10_000_000,
+        );
+        let mut scout = StaffStub::build();
+        scout
+            .staff_attributes
+            .knowledge
+            .known_regions
+            .push(ScoutingRegion::from_country(1, "en"));
+        buyer.teams.main_mut().unwrap().staffs = StaffCollection::new(vec![scout]);
+        buyer.transfer_plan.initialized = true;
+        buyer.transfer_plan.max_concurrent_negotiations = 2;
+        buyer
+            .transfer_plan
+            .transfer_requests
+            .push(TransferRequest::new(
+                1,
+                PlayerPositionType::Goalkeeper,
+                TransferNeedPriority::Critical,
+                TransferNeedReason::DepthCover,
+                68,
+                90,
+                180_000.0,
+            ));
+        let mut development = buyer.transfer_plan.transfer_requests[0].clone();
+        development.id = 2;
+        development.reason = TransferNeedReason::DevelopmentSigning;
+        development.preferred_age_min = 16;
+        development.preferred_age_max = 21;
+        buyer
+            .transfer_plan
+            .transfer_requests
+            .insert(usize::from(!development_first), development);
+        let mut destination = TestCountry::new(2)
+            .code("be")
+            .league_reputation(4500)
+            .clubs(vec![buyer])
+            .build();
+        if foreign {
+            let index = WorldPoolIndex::build(&world);
+            LoanPipeline::scan_foreign_loan_market(
+                &mut destination,
+                WorldPool::new(&world, &index).foreign(2),
+                date,
+                &MarketMap::default(),
+                &PlacementReachIndex::default(),
+            );
+        } else {
+            destination.clubs.append(&mut source.clubs);
+            Fx::loan_list(&mut destination, 200, 10, 111);
+            LoanPipeline::scan_loan_market(&mut destination, date);
+        }
+        let talk = destination
+            .transfer_market
+            .negotiations
+            .values()
+            .find(|n| n.player_id == 200)
+            .expect("a fit, spare veteran fits the borrower's funded vacancy");
+        assert_eq!(
+            (
+                talk.selling_country_id,
+                talk.buying_club_id,
+                talk.player_age
+            ),
+            (foreign.then_some(1), 20, age)
+        );
+        let expected = if development_first && age <= 22 { 2 } else { 1 };
+        assert_eq!(
+            talk.shortlist_request_id,
+            Some(expected),
+            "age={age} foreign={foreign} growth={growth}"
+        );
+        assert_eq!(
+            talk.reason.key,
+            destination.clubs[0]
+                .transfer_plan
+                .transfer_requests
+                .iter()
+                .find(|r| r.id == expected)
+                .unwrap()
+                .reason
+                .as_signing_reason_key()
+        );
+        assert!(talk.is_loan && !talk.is_unsolicited);
+        let terms = talk.current_offer.personal_terms.as_ref().unwrap();
+        assert!(terms.playing_time.as_ref().unwrap().share > 0.0);
+        assert!(terms.borrower_wage.is_some_and(|w| w > 0));
+        assert!(terms.loan_end.is_some_and(|end| end > date));
+        ApproachPass::on_negotiation_resolved(&mut destination, 20, 200, true);
+        for r in &destination.clubs[0].transfer_plan.transfer_requests {
+            assert_eq!(
+                r.status == TransferRequestStatus::Fulfilled,
+                r.id == expected
+            );
+        }
+    }
 }
 
 /// A DEVELOPMENT loanee is shopped to the whole market at once: the parent

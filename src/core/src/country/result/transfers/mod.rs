@@ -350,9 +350,16 @@ impl TransferTick {
             TransferExecutor::stage_pathways(data, &loanees, &tail.transfers, &tail.moves, date);
             for index in &tail.moves.failed {
                 let transfer = &tail.transfers[*index];
-                if let Some(country) = data.country_mut(transfer.buying_country_id) {
+                log::debug!(target: "recruitment_census",
+                    "settlement day={date} buyer={} seller={} player={} negotiation={:?} decision=execution_failed",
+                    transfer.buying_club_id, transfer.selling_club_id, transfer.player_id, transfer.negotiation_id);
+                if let Some(id) = transfer.negotiation_id
+                    && let Some(country) = data.country_mut(transfer.buying_country_id)
+                {
                     country.transfer_market.transfer_history.retain(|t| {
-                        !(t.player_id == transfer.player_id
+                        !(t.negotiation_id == Some(id)
+                            && t.player_id == transfer.player_id
+                            && t.from_club_id == transfer.selling_club_id
                             && t.to_club_id == transfer.buying_club_id
                             && t.transfer_date == date)
                     });

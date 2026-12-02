@@ -231,6 +231,9 @@ impl DomesticApproachPass {
             match Self::decide(buyer, &pursuit, date, price_level) {
                 PursuitOutcome::Action(action) => actions.push(*action),
                 PursuitOutcome::Rejected => {
+                    log::debug!(target: "recruitment_census",
+                        "approach day={date} buyer={} player={} request={} decision=offer_refused",
+                        club.id, pursuit.candidate.player_id, pursuit.shortlist.transfer_request_id);
                     plausibility_rejected.push(PlausibilityReject {
                         club_id: club.id,
                         player_id: pursuit.candidate.player_id,
@@ -238,7 +241,12 @@ impl DomesticApproachPass {
                     });
                     continue;
                 }
-                PursuitOutcome::Skip => continue,
+                PursuitOutcome::Skip => {
+                    log::debug!(target: "recruitment_census",
+                        "approach day={date} buyer={} player={} request={} decision=offer_deferred",
+                        club.id, pursuit.candidate.player_id, pursuit.shortlist.transfer_request_id);
+                    continue;
+                }
             }
 
             negotiations_this_club += 1;

@@ -160,6 +160,15 @@ impl Madrid {
         minutes: &[u16],
         start: bool,
     ) -> crate::Player {
+        Self::recruitment_player_in(tournament, minutes, start, 2027)
+    }
+
+    pub(crate) fn recruitment_player_in(
+        tournament: Option<(CompetitionTier, CompetitionStage)>,
+        minutes: &[u16],
+        start: bool,
+        year: i32,
+    ) -> crate::Player {
         let mut world = Self::world();
         for (i, &minutes) in minutes.iter().enumerate() {
             let kind = if tournament.is_some() {
@@ -167,7 +176,16 @@ impl Madrid {
             } else {
                 CompetitionKind::League
             };
-            let mut result = Self::fixture(Self::TEAM, 2 + i as u32, kind, tournament.clone());
+            let day = 2 + i as u32;
+            let mut result = Self::fixture(Self::TEAM, day, kind, tournament.clone());
+            result
+                .details
+                .as_mut()
+                .unwrap()
+                .fixture
+                .as_mut()
+                .unwrap()
+                .date = TestDate::on(year, 4, day);
             if start {
                 Self::start(&mut result, minutes);
             } else {

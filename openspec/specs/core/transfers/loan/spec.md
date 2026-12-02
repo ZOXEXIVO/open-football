@@ -347,3 +347,22 @@ A borrower following a continental tournament SHALL be able to approach a prospe
 
 - **WHEN** a tournament participant cannot register the prospect for its remaining European fixtures and another club offers regular domestic starts appropriate to his level
 - **THEN** the player and parent can favour the domestic starts, and the first club's participation supplies zero promised European minutes
+
+### Requirement: The borrower can justify a loan recorded as a development signing
+
+For both domestic and foreign loans the borrower SHALL assess candidates against the specific development request it intends to fill. It SHALL weigh that request's preferred ages gradually and require a credible prospect of improvement over the spell, supported by staff evidence and playing opportunity. A candidate who only meets an immediate need SHALL leave the development request open. The signing reason SHALL describe the request that actually justified the approach.
+
+#### Scenario: The club also has a vacancy for senior cover
+
+- **WHEN** the club has development and cover requests for the same position, and a fit 36-year-old offers immediate cover with no credible development case
+- **THEN** either loan search can advance him for cover, and neither can use him to fulfill or record a development signing
+
+#### Scenario: A late improver has a place to play
+
+- **WHEN** a candidate has just passed the preferred upper age, repeated observations show improvement and the borrower can offer the role needed to continue it
+- **THEN** he remains eligible for the development request at home and across a covered border, subject to the usual loan decisions
+
+#### Scenario: Two equally promising candidates differ in age preference
+
+- **WHEN** two candidates have equal playing opportunity, assessed progress, confidence, cost and availability and only one falls within the request's preferred ages
+- **THEN** the borrower gives the in-range player greater weight in the selection for that request

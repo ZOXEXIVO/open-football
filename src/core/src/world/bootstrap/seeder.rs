@@ -56,6 +56,12 @@ impl WorldSeeder {
             });
         in_countries
             .chain(&data.free_agents)
+            .chain(
+                data.external_registrations
+                    .players
+                    .values()
+                    .map(|r| &r.player),
+            )
             .map(|player| player.id)
             .max()
             .unwrap_or(0)

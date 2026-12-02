@@ -18,13 +18,13 @@ use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
 use crate::transfers::pipeline::{
-    ClubTransferPlan, FileReading, KnownPlayerMemory, ShortlistCandidate, ShortlistCandidateStatus,
+    ClubTransferPlan, FileReading, ShortlistCandidate, ShortlistCandidateStatus,
     StaffRecommendation, TransferNeedPriority, TransferNeedReason, TransferRequest,
     TransferRequestStatus,
 };
 use crate::transfers::view::player::CountryPlayerLookup;
 use crate::transfers::view::world::WorldPool;
-use crate::{Club, Country, PositionCoverage};
+use crate::{Club, Country, PlayerPositionType};
 
 use super::BuyerNeedPicture;
 
@@ -82,6 +82,12 @@ struct IntakeScan<'a> {
 }
 
 impl IntakeScan<'_> {
+    fn trace(&self, rec: &StaffRecommendation, request: Option<u32>, decision: &str) {
+        log::debug!(target: "recruitment_census",
+            "intake day={} buyer={} player={} filed={} source={:?} staff={} request={request:?} decision={decision}",
+            self.date, self.club.id, rec.player_id, rec.date_recommended, rec.source, rec.recommender_staff_id);
+    }
+
     /// Every recommendation filed in the last seven days, gated and routed.
     fn stage(&self, actions: &mut Vec<RecommendationProcessAction>) {
         let country = self.country;
@@ -102,28 +108,9 @@ impl IntakeScan<'_> {
             // recommendation source (scout network, listed-star sweep,
             // bargain hunts) at once.
             if plan.is_rejected(rec.player_id, date) {
+                self.trace(rec, None, "meeting_rejection");
                 continue;
             }
-            // Determine the player's position group — and every group he
-            // can actually play in, so a recommendation can answer the
-            // brief the club is genuinely short in rather than the one his
-            // primary label happens to name.
-            let memory = plan.known_player(rec.player_id);
-            let (player_pos_group, player_coverage) =
-                if let Some(player) = player_lookup.find_player(country, rec.player_id) {
-                    (
-                        player.position().position_group(),
-                        PositionCoverage::of(&player.positions),
-                    )
-                } else if let Some(memory) = memory {
-                    (
-                        memory.position_group,
-                        PositionCoverage::single(memory.position),
-                    )
-                } else {
-                    continue;
-                };
-
             // Re-check plausibility before promoting a stale
             // recommendation. Player status and seller balance may
             // have shifted since the recommendation was filed.
@@ -134,8 +121,11 @@ impl IntakeScan<'_> {
                 .find_summary(country, rec.player_id, date)
                 .or_else(|| self.world.find(rec.player_id))
             else {
+                self.trace(rec, None, "missing_summary");
                 continue;
             };
+            let player_pos_group = summary.position_group;
+            let player_coverage = summary.coverage;
             let assessment = TransferMovePlausibility::read(
                 &self.suitor,
                 summary,
@@ -143,6 +133,9 @@ impl IntakeScan<'_> {
                 self.market_map,
             );
             if !assessment.reaches(PursuitAction::Shortlist.needs()) {
+                log::debug!(target: "recruitment_census",
+                    "intake day={date} buyer={} player={} filed={} request=None decision=gate_{:?}",
+                    self.club.id, rec.player_id, rec.date_recommended, assessment.blocking_reason);
                 continue;
             }
             let reading = FileReading::of(&assessment, date);
@@ -189,7 +182,9 @@ impl IntakeScan<'_> {
             if let Some(req) = matching_request {
                 self.attach_to_request(rec, req, reading, actions);
             } else if rec.confidence >= 0.6 && rec.assessed_ability >= 50 {
-                self.open_request(rec, memory, reading, actions);
+                self.open_request(rec, summary.position, reading, actions);
+            } else {
+                self.trace(rec, None, "insufficient_evidence");
             }
         }
     }
@@ -224,6 +219,15 @@ impl IntakeScan<'_> {
                     && s.candidates.iter().any(|c| c.player_id == rec.player_id)
             });
 
+            self.trace(
+                rec,
+                Some(req.id),
+                if already_in {
+                    "already_shortlisted"
+                } else {
+                    "attach"
+                },
+            );
             if !already_in {
                 actions.push(RecommendationProcessAction {
                     club_id: club.id,
@@ -247,6 +251,7 @@ impl IntakeScan<'_> {
             }
         } else if rec.confidence >= 0.6 && rec.assessed_ability >= 50 && req.budget_allocation > 0.0
         {
+            self.trace(rec, Some(req.id), "seed");
             // The request is open, funded and empty. Open its
             // shortlist with the name the department has
             // actually found — see `SeedShortlist`. A
@@ -268,6 +273,16 @@ impl IntakeScan<'_> {
                     },
                 },
             });
+        } else {
+            self.trace(
+                rec,
+                Some(req.id),
+                if req.budget_allocation <= 0.0 {
+                    "no_allocation"
+                } else {
+                    "insufficient_evidence"
+                },
+            );
         }
     }
 
@@ -277,24 +292,12 @@ impl IntakeScan<'_> {
     fn open_request(
         &self,
         rec: &StaffRecommendation,
-        memory: Option<&KnownPlayerMemory>,
+        player_position: PlayerPositionType,
         reading: FileReading,
         actions: &mut Vec<RecommendationProcessAction>,
     ) {
-        let country = self.country;
         let club = self.club;
         let plan = self.plan;
-        let player_lookup = self.lookup;
-
-        // No existing request — create a new one
-        let player_position =
-            if let Some(player) = player_lookup.find_player(country, rec.player_id) {
-                player.position()
-            } else if let Some(memory) = memory {
-                memory.position
-            } else {
-                return;
-            };
 
         // Check we don't already have too many requests
         let active_requests = plan
@@ -307,6 +310,7 @@ impl IntakeScan<'_> {
             .count();
 
         if active_requests >= 8 {
+            self.trace(rec, None, "request_capacity");
             return;
         }
 
@@ -330,6 +334,7 @@ impl IntakeScan<'_> {
             .min(available_budget * SquadReviewPass::MAX_INVESTMENT_SHARE);
 
         if alloc <= 0.0 {
+            self.trace(rec, None, "no_budget");
             return;
         }
 
@@ -342,6 +347,7 @@ impl IntakeScan<'_> {
                 })
                 .count() as u32;
 
+        self.trace(rec, Some(next_id), "open");
         actions.push(RecommendationProcessAction {
             club_id: club.id,
             reading,
@@ -529,8 +535,11 @@ mod readable_intake_tests {
         club.transfer_plan.initialized = true;
         club.transfer_plan.total_budget = 5_000_000.0;
         for player_id in [81, 82] {
-            club.transfer_plan
-                .remember_known_player(Fx::memory(player_id));
+            if player_id == 82 {
+                // Memory alone cannot make a missing player marketable.
+                club.transfer_plan
+                    .remember_known_player(Fx::memory(player_id));
+            }
             club.transfer_plan
                 .staff_recommendations
                 .push(Fx::recommendation(player_id));

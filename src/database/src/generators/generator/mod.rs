@@ -62,6 +62,22 @@ impl DatabaseGenerator {
         let mut simulator_data = SimulatorData::new(current_date, continents, global_competitions);
 
         Self::register_country_info(&mut simulator_data, data, &country_id_by_code);
+        if let Some(odb) = &data.players_odb {
+            for id in odb
+                .records()
+                .filter(|r| r.loan.is_some())
+                .map(|r| r.club_id)
+            {
+                if simulator_data.club(id).is_none()
+                    && let Some(name) = data.history_club_name(id)
+                {
+                    simulator_data
+                        .external_registrations
+                        .club_names
+                        .insert(id, name.to_owned());
+                }
+            }
+        }
 
         // The market map was built from the participating countries alone;
         // rebuild it now that all 224 nationalities carry their card, so a

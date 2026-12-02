@@ -28,6 +28,10 @@ pub enum BuyerRoleFit {
 }
 
 impl BuyerRoleFit {
+    pub(super) fn offers_development_minutes(self) -> bool {
+        matches!(self, Self::Rotation | Self::Starter | Self::KeyPlayer)
+    }
+
     /// The role a club can honestly offer a man arriving at `status`.
     /// `None` when he would arrive surplus — there is no role to offer.
     /// A backup below the club's first-team level is the stop-gap

@@ -60,11 +60,18 @@ Once a database entity collection is loaded, resolving a club, sub-team, or leag
 - **THEN** each lookup after the first SHALL resolve via a precomputed index rather than scanning every club or league record
 
 ### Requirement: A duplicate player record (same id, differing loan presence) collapses to exactly one, favoring the loan-bearing copy
-When two or more player records share the same id, only one SHALL survive in the loaded player index. If any of the duplicate records carries loan information and another does not, the surviving record SHALL be the one that carries the loan information.
+
+The loader SHALL keep one record per player ID. A loan between distinct identified clubs that runs through or beyond the world opening date SHALL take precedence over a loan that ended earlier, a self-loan or a loanless borrower copy. The chosen record SHALL supply both the owner and the loan terms. Among otherwise equally authoritative records the loader SHALL keep export order and retain the player's original place in the index. A genuine expired loan that is the only evidence of ownership SHALL retain enough information to settle its return.
 
 #### Scenario: A loanee exported twice (once at the parent club with a loan block, once at the borrowing club without one) collapses to a single record retaining the loan
-- **WHEN** the source data contains two records with the same player id — one naming the parent club with loan details, one naming the borrowing club with no loan block
-- **THEN** the loaded player index SHALL contain exactly one record for that id, indexed under the borrowing club, and that record SHALL carry the loan information (so the player's contractual parent is still discoverable)
+
+- **WHEN** a player appears under his parent with an active loan and under the borrower without the loan block
+- **THEN** the borrower fields one copy and the parent and loan terms come from the parent record
+
+#### Scenario: Two parents name the same borrower
+
+- **WHEN** Pablo Viudez's records name borrower 120939 and loans from club 93 ending 30 June 2026 and club 130849 ending 31 December 2026, and the world opens on 1 August 2026
+- **THEN** either input order yields one player at 120939 on loan from 130849 until 31 December, with no opening-day release caused by the discarded record
 
 ### Requirement: Players are indexed by the club that physically fields them, not their contractual owner
 The loaded player index SHALL group players by the club where they physically play: an on-loan player is indexed under the borrowing club, not the contractual parent club, and the parent club's squad listing SHALL NOT include him.
@@ -108,3 +115,12 @@ A league group record that omits its level SHALL load as level 0, a regional gro
 #### Scenario: Ranked group record
 - **WHEN** a league's group record declares level 1
 - **THEN** the runtime league's group carries level 1
+
+### Requirement: A loan to the owning club is an owned registration
+
+When a source loan names its own nonzero club as borrower, the loader SHALL disregard that loan before assigning the physical registration or interpreting its clauses. The player's valid main contract and any genuine current loan selected from a duplicate SHALL retain their authority.
+
+#### Scenario: A club appears on both sides of a purchase obligation
+
+- **WHEN** the only record places the player on loan from his club to itself with a future fee
+- **THEN** that club fields him once as an owned player and carries neither a borrower marker nor a buyout clause from that loan

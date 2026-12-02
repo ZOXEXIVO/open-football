@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 use super::compiled::CompiledDatabase;
+use crate::generators::world_start::WorldStart;
 
 /// A single player record. Fields with `#[serde(default)]` are optional —
 /// the hydrator fills sensible defaults so a minimal scraper output still
@@ -424,6 +425,17 @@ pub struct PlayersOdb {
     free_agents: Vec<OdbPlayer>,
 }
 
+/// Ordered by the strength of the evidence for the opening registration.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum RegistrationEvidence {
+    UnidentifiedLoan,
+    ExpiredEmployment,
+    Unattached,
+    Owned,
+    ExpiredLoan,
+    CurrentLoan,
+}
+
 impl PlayersOdb {
     /// Build the index from the embedded compiled database. Returns `None`
     /// only when the compiled doc has no players at all (fresh repo, no
@@ -446,7 +458,11 @@ impl PlayersOdb {
 
     /// Index an in-memory list of players — useful for tests and ad-hoc tools.
     pub fn from_players(players: Vec<OdbPlayer>) -> Self {
-        let players = Self::dedupe_by_id(players);
+        Self::from_players_at(players, WorldStart::date())
+    }
+
+    pub fn from_players_at(players: Vec<OdbPlayer>, opening: NaiveDate) -> Self {
+        let players = Self::dedupe_by_id(players, opening);
         let mut by_physical_club: HashMap<u32, Vec<OdbPlayer>> = HashMap::new();
         let mut free_agents: Vec<OdbPlayer> = Vec::new();
         for p in players {
@@ -464,21 +480,15 @@ impl PlayersOdb {
         }
     }
 
-    /// Collapse multiple records sharing one player id into one. Sortitoutsi
-    /// exports a loanee under both the parent club (with a `loan` block) and
-    /// the borrower (without it). Both records resolve to the same physical
-    /// club, so without this pass the borrower's squad ends up with two
-    /// `Player` instances at the same id — and the loan-less one shadows the
-    /// authoritative loan relationship on every lookup that hits it first
-    /// (player page renders "Contracted to <borrower>" instead of the loan
-    /// banner). Keep the record carrying loan info — it's the parent's
-    /// canonical listing. Records keep the order they were exported in —
-    /// a map's iteration order would deal every club's roster out
-    /// differently on every run.
-    fn dedupe_by_id(players: Vec<OdbPlayer>) -> Vec<OdbPlayer> {
+    /// Keep a player's first export slot, replacing the whole record when a
+    /// later copy documents a more authoritative registration on opening day.
+    fn dedupe_by_id(players: Vec<OdbPlayer>, opening: NaiveDate) -> Vec<OdbPlayer> {
         let mut slot_of: HashMap<u32, usize> = HashMap::with_capacity(players.len());
         let mut kept: Vec<OdbPlayer> = Vec::with_capacity(players.len());
-        for p in players {
+        for mut p in players {
+            if p.club_id != 0 && p.loan.as_ref().is_some_and(|l| l.to_club_id == p.club_id) {
+                p.loan = None;
+            }
             match slot_of.entry(p.id) {
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(kept.len());
@@ -486,13 +496,38 @@ impl PlayersOdb {
                 }
                 std::collections::hash_map::Entry::Occupied(e) => {
                     let slot = &mut kept[*e.get()];
-                    if p.loan.is_some() && slot.loan.is_none() {
+                    if Self::authority(&p, opening) > Self::authority(slot, opening) {
                         *slot = p;
                     }
                 }
             }
         }
         kept
+    }
+
+    fn authority(player: &OdbPlayer, opening: NaiveDate) -> RegistrationEvidence {
+        match &player.loan {
+            Some(loan) if player.club_id != 0 && loan.to_club_id != 0 => {
+                if loan.expiration >= opening {
+                    RegistrationEvidence::CurrentLoan
+                } else {
+                    RegistrationEvidence::ExpiredLoan
+                }
+            }
+            _ if player.club_id != 0 => {
+                if player
+                    .contract
+                    .as_ref()
+                    .is_some_and(|c| c.expiration < opening)
+                {
+                    RegistrationEvidence::ExpiredEmployment
+                } else {
+                    RegistrationEvidence::Owned
+                }
+            }
+            None => RegistrationEvidence::Unattached,
+            Some(_) => RegistrationEvidence::UnidentifiedLoan,
+        }
     }
 
     pub fn for_club(&self, club_id: u32) -> Option<&[OdbPlayer]> {
@@ -584,6 +619,79 @@ mod tests {
             team_type_hint: None,
             attrs: None,
         }
+    }
+
+    #[test]
+    fn a_free_agent_copy_supersedes_an_expired_employer_in_either_order() {
+        let opening = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        for (id, employer) in [(67_061_770, 12_005_104), (85_121_620, 1_201_001)] {
+            let mut free = make_player(id, 0, None);
+            free.contract = None;
+            let mut registered = make_player(id, employer, None);
+            for live in [false, true] {
+                registered.contract.as_mut().unwrap().expiration = if live {
+                    opening
+                } else {
+                    opening.pred_opt().unwrap()
+                };
+                for rows in [
+                    vec![free.clone(), registered.clone()],
+                    vec![registered.clone(), free.clone()],
+                ] {
+                    let odb = PlayersOdb::from_players_at(rows, opening);
+                    assert_eq!(odb.records().count(), 1);
+                    assert_eq!(odb.free_agents().len(), usize::from(!live));
+                    assert_eq!(odb.has_club(employer), live);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn current_viudez_record_wins_in_either_export_order() {
+        let opening = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let expired = make_player(2_000_009_466, 93, Some(120939));
+        let mut current = make_player(expired.id, 130849, Some(120939));
+        let loan = current.loan.as_mut().unwrap();
+        loan.expiration = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        loan.future_fee = Some(75_000);
+        let borrower = make_player(expired.id, 120939, None);
+        for rows in [
+            vec![expired.clone(), borrower.clone(), current.clone()],
+            vec![current.clone(), borrower, expired.clone()],
+        ] {
+            let odb = PlayersOdb::from_players_at(rows, opening);
+            assert_eq!(odb.records().count(), 1);
+            let player = &odb.for_club(120939).unwrap()[0];
+            assert_eq!(player.club_id, current.club_id);
+            assert_eq!(
+                player.loan.as_ref().unwrap().expiration,
+                current.loan.as_ref().unwrap().expiration
+            );
+            assert_eq!(player.loan.as_ref().unwrap().future_fee, Some(75_000));
+        }
+        let lone = PlayersOdb::from_players_at(vec![expired], opening);
+        assert_eq!(lone.for_club(120939).unwrap()[0].club_id, 93);
+    }
+
+    #[test]
+    fn a_self_loan_discards_its_fee_and_equal_records_keep_the_first_slot() {
+        let opening = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let mut first = make_player(7, 93, Some(93));
+        first.loan.as_mut().unwrap().future_fee = Some(38_000_000);
+        let mut second = make_player(7, 93, None);
+        second.current_ability = 1;
+        let other = make_player(8, 93, None);
+        let odb = PlayersOdb::from_players_at(vec![first.clone(), other, second], opening);
+        let group = odb.for_club(93).unwrap();
+        assert_eq!(group.iter().map(|p| p.id).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(group[0].current_ability, first.current_ability);
+        assert!(group[0].loan.is_none());
+        let mut due = make_player(7, 99, Some(93));
+        due.loan.as_mut().unwrap().expiration = opening;
+        let odb = PlayersOdb::from_players_at(vec![first, due], opening);
+        assert_eq!(odb.records().count(), 1);
+        assert_eq!(odb.for_club(93).unwrap()[0].club_id, 99);
     }
 
     #[test]

@@ -4069,8 +4069,8 @@ mod loan_history_source_tests {
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};
-    use crate::transfers::deal::TransferOffer;
     use crate::transfers::deal::offer::PersonalTermsOffer;
+    use crate::transfers::deal::{CompletedTransfer, TransferOffer, TransferType};
     use crate::transfers::market::{TransferListing, TransferListingType};
     use crate::{
         Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, Country, PersonAttributes,
@@ -4361,6 +4361,44 @@ mod loan_history_source_tests {
             transfer.negotiation_id = Some(id);
             id
         }
+    }
+
+    #[test]
+    fn a_failed_agreement_keeps_a_same_day_free_signing_for_the_same_buyer() {
+        let date = LoanHistoryFixtures::d(2026, 9, 15);
+        let (mut data, mut agreement) = LoanHistoryFixtures::world(false);
+        let id = LoanHistoryFixtures::agreed_loan(&mut data, &mut agreement, date);
+        let free = DeferredTransfer::unnegotiated(500, 1, 100, 1, 200, 0.0, 5500, None);
+        assert!(TransferExecutor::one(&mut data, &free, date));
+        let market = &mut data.country_mut(1).unwrap().transfer_market;
+        let free_registration = CompletedTransfer::new(
+            500,
+            "Player".into(),
+            100,
+            11,
+            "Seller".into(),
+            200,
+            "Buyer".into(),
+            date,
+            CurrencyValue::new(0.0, Currency::Usd),
+            TransferType::Free,
+        );
+        market.transfer_history.push(free_registration);
+        let mut ops = DeferredTransferOps::empty(1);
+        ops.deferred_transfers.push(agreement);
+        let tail = TransferTick::apply_deferred_transfer_ops(&mut data, ops, date);
+        assert_eq!(tail.moves.failed, [0]);
+        TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+        let country = data.country(1).unwrap();
+        let history = &country.transfer_market.transfer_history;
+        assert_eq!(history.len(), 1);
+        assert!(matches!(history[0].transfer_type, TransferType::Free));
+        assert_eq!((history[0].from_club_id, history[0].to_club_id), (100, 200));
+        assert!(country.clubs[1].teams.contains_player(500));
+        assert_eq!(
+            country.transfer_market.negotiations[&id].status,
+            NegotiationStatus::Rejected
+        );
     }
 
     #[test]

@@ -212,6 +212,7 @@ pub(in crate::transfers) mod processor {
         pub skill_ability: u8,
         /// Level suggested by visible skills and the player's recorded development.
         pub observed_ceiling: u8,
+        pub recent_growth: f32,
         pub planned_share: Option<f32>,
         pub average_rating: f32,
         pub goals: u16,
@@ -927,6 +928,24 @@ impl TransferRequest {
     pub fn age_preference(&self, age: u8) -> f32 {
         self.horizon()
             .age_preference(age, self.preferred_age_min, self.preferred_age_max)
+    }
+
+    /// A development brief requires a playable role and observable upside. Outside the
+    /// preferred band the player's own recorded progress must support the projection.
+    pub(crate) fn supports_development(
+        &self,
+        age: u8,
+        level: u8,
+        ceiling: u8,
+        growth: f32,
+        can_play: bool,
+    ) -> bool {
+        if self.reason != TransferNeedReason::DevelopmentSigning {
+            return true;
+        }
+        let in_range = (self.preferred_age_min..=self.preferred_age_max).contains(&age);
+        let projected = self.horizon().expected_level(level, ceiling, 0.5);
+        can_play && (growth >= 1.0 || (in_range && projected >= f32::from(level) + 1.0))
     }
 
     pub fn horizon(&self) -> RecruitmentHorizon {
@@ -2069,6 +2088,24 @@ impl ClubTransferPlan {
         }
     }
 
+    pub(in crate::transfers) fn file_staff_tip(
+        &mut self,
+        buyer: u32,
+        reading: FileReading,
+        rec: StaffRecommendation,
+    ) -> bool {
+        let player = rec.player_id;
+        let day = rec.date_recommended;
+        let source = rec.source.clone();
+        let staff = rec.recommender_staff_id;
+        let kind = rec.recommendation_type.clone();
+        let filed = self.recommend(reading, rec);
+        log::debug!(target: "recruitment_census",
+            "advice day={day} buyer={buyer} player={player} source={source:?} staff={staff} kind={kind:?} filed={filed} gate={:?}",
+            reading.stopped_by);
+        filed
+    }
+
     /// A staff recommendation, filed once per player.
     pub fn recommend(&mut self, reading: FileReading, rec: StaffRecommendation) -> bool {
         self.remember_reading(rec.player_id, reading);
@@ -2696,6 +2733,23 @@ impl ClubTransferPlan {
                     | ScoutMonitoringStatus::Lost
                     | ScoutMonitoringStatus::Rejected
             )
+        });
+    }
+
+    /// Keep a scout assigned while a file is current or still attached to a live pursuit.
+    pub(in crate::transfers) fn archive_dormant_monitoring(
+        &mut self,
+        date: NaiveDate,
+        max_age_days: i64,
+    ) {
+        self.scout_monitoring.retain(|row| {
+            row.transfer_request_id.is_some()
+                || row.origin_assignment_id.is_some()
+                || matches!(
+                    row.status,
+                    ScoutMonitoringStatus::Negotiating | ScoutMonitoringStatus::PromotedToShortlist
+                )
+                || (date - row.last_observed).num_days() <= max_age_days
         });
     }
 

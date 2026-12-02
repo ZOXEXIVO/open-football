@@ -645,6 +645,19 @@ impl<'a> ClubAdviceScan<'a> {
         let memory_recommender_id = self.memory_recommender_id;
         let plausibility_rejects = |player_id: u32, is_loan: bool| self.rejects(player_id, is_loan);
 
+        if log::log_enabled!(target: "recruitment_census", log::Level::Debug) {
+            let (mut home, mut foreign) = (0, 0);
+            for memory in &plan.known_players {
+                if memory.last_known_country_id == self.country.id {
+                    home += 1
+                } else {
+                    foreign += 1
+                }
+            }
+            log::debug!(target: "recruitment_census",
+                "supply day={date} buyer={} association={} channel=memory home={home} foreign={foreign}",
+                club.id, self.country.id);
+        }
         if let Some(recommender_staff_id) = memory_recommender_id {
             for memory in &plan.known_players {
                 if plan.staff_recommendations.len()
@@ -725,6 +738,9 @@ impl<'a> ClubAdviceScan<'a> {
             }
 
             let candidates = self.scout_candidates(actions);
+            log::debug!(target: "recruitment_census",
+                "supply day={} buyer={} association={} channel=network home={} foreign=0",
+                self.date, self.club.id, self.country.id, candidates.len());
             if candidates.is_empty() {
                 continue;
             }
@@ -1845,7 +1861,7 @@ impl AdviceCommit {
                                 ScoutMonitoringSource::StaffRecommendation
                             }
                         };
-                        if !club.transfer_plan.recommend(reading, rec) {
+                        if !club.transfer_plan.file_staff_tip(club.id, reading, rec) {
                             continue;
                         }
 

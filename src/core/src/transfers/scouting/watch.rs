@@ -45,6 +45,7 @@
 //! Per project convention this hangs off [`ScoutingPass`] rather than a
 //! loose function; every type is reached through a `use` at the file header.
 
+use super::watchlist::MarketKnowledge;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::transfers::pipeline::StaffRecommendations;
@@ -530,6 +531,10 @@ impl FormWatch {
             return;
         }
 
+        for club in &mut country.clubs {
+            club.transfer_plan
+                .archive_dormant_monitoring(date, MarketKnowledge::ENTRY_FRESH_DAYS);
+        }
         let performance_lookup = LeaguePerformanceLookup::build(country);
 
         // Strength of the best competition this country can offer. A player
@@ -555,6 +560,15 @@ impl FormWatch {
             &mut candidates,
         );
 
+        if log::log_enabled!(target: "recruitment_census", log::Level::Debug) {
+            let home = candidates
+                .iter()
+                .filter(|c| c.summary.country_id == country.id)
+                .count();
+            log::debug!(target: "recruitment_census",
+                "supply day={date} association={} channel=breakout home={home} foreign={}",
+                country.id, candidates.len() - home);
+        }
         if candidates.is_empty() {
             return;
         }
@@ -715,9 +729,21 @@ impl FormWatch {
         candidates: &[BreakoutCandidate],
         market_map: &MarketMap,
     ) -> Vec<WatchAction> {
+        let indexed: FxHashMap<_, _> = candidates
+            .iter()
+            .map(|c| (c.summary.player_id, c))
+            .collect();
         let mut actions: Vec<WatchAction> = Vec::new();
         for club in &country.clubs {
-            Self::evaluate_buyer(country, club, date, candidates, market_map, &mut actions);
+            Self::evaluate_buyer(
+                country,
+                club,
+                date,
+                candidates,
+                &indexed,
+                market_map,
+                &mut actions,
+            );
         }
 
         actions
@@ -797,7 +823,8 @@ impl FormWatch {
                 // need. Queue bound: the same reputation-scaled cap
                 // every other recommendation source respects.
                 if plan.staff_recommendations.len() < rec_cap {
-                    plan.recommend(
+                    plan.file_staff_tip(
+                        club.id,
                         action.reading,
                         StaffRecommendation {
                             player_id: action.player_id,
@@ -823,13 +850,14 @@ impl FormWatch {
         club: &Club,
         date: NaiveDate,
         candidates: &[BreakoutCandidate],
+        indexed: &FxHashMap<u32, &BreakoutCandidate>,
         market_map: &MarketMap,
         actions: &mut Vec<WatchAction>,
     ) {
-        if club.teams.teams.is_empty() {
+        let plan = &club.transfer_plan;
+        if !plan.initialized || club.teams.teams.is_empty() {
             return;
         }
-        let plan = &club.transfer_plan;
         let club_overall_score = club
             .teams
             .main()
@@ -842,12 +870,6 @@ impl FormWatch {
         // with one part-time scout, and holding every club to the same
         // three-a-week ceiling was itself a wall — a giant could see a
         // standout abroad and simply never have a slot to file him in.
-        if !plan.initialized
-            || plan.scout_monitoring.len()
-                >= FormWatch::breakout_watch_monitor_cap(club_overall_score)
-        {
-            return;
-        }
         let Some(scan) = BuyerScan::build(country, club, date) else {
             return;
         };
@@ -888,25 +910,61 @@ impl FormWatch {
                 .unwrap_or(plan.total_budget),
         );
 
-        let scored = Self::score_candidates(
-            club,
-            date,
-            candidates,
-            &BuyerRead {
-                scan: &scan,
-                relevance: &relevance,
-                reach: &reach,
-                suitor: &suitor,
-                market_map,
-            },
+        let read = BuyerRead {
+            scan: &scan,
+            relevance: &relevance,
+            reach: &reach,
+            suitor: &suitor,
+            market_map,
+        };
+        let open = Self::breakout_watch_monitor_cap(club_overall_score).saturating_sub(
+            plan.scout_monitoring
+                .iter()
+                .filter(|m| m.is_active_interest())
+                .count(),
         );
+        let scored = if open > 0 {
+            Self::score_candidates(club, date, candidates.iter(), &read)
+        } else {
+            // A full department can deepen a file already assigned to this scout.
+            // Looking up his own names also avoids walking the world slate again.
+            let existing = plan
+                .scout_monitoring
+                .iter()
+                .filter(|m| {
+                    m.scout_staff_id == recommender_id
+                        && m.is_active_interest()
+                        && !m.is_ready_for_meeting()
+                })
+                .filter_map(|m| indexed.get(&m.player_id).copied());
+            Self::score_candidates(club, date, existing, &read)
+        };
+        if log::log_enabled!(target: "recruitment_census", log::Level::Debug) {
+            let home = scored
+                .iter()
+                .filter(|(c, _)| c.summary.country_id == country.id)
+                .count();
+            log::debug!(target: "recruitment_census",
+                "supply day={date} buyer={} association={} channel=watch_slate home={home} foreign={}",
+                club.id, country.id, scored.len() - home);
+        }
         let slate: Vec<(u32, f32)> = scored
             .iter()
             .enumerate()
             .map(|(i, (_, score))| (i as u32, *score))
             .collect();
         let drawn = Self::drawn_names(&slate, club_overall_score);
+        let mut room = open;
         for (cand, _score) in drawn.into_iter().map(|i| &scored[i as usize]) {
+            if plan
+                .find_monitoring(recommender_id, cand.summary.player_id)
+                .is_none()
+            {
+                if room == 0 {
+                    continue;
+                }
+                room -= 1;
+            }
             actions.push(Self::watch_action(
                 club,
                 &suitor,
@@ -983,7 +1041,7 @@ impl FormWatch {
     fn score_candidates<'a>(
         club: &Club,
         date: NaiveDate,
-        candidates: &'a [BreakoutCandidate],
+        candidates: impl Iterator<Item = &'a BreakoutCandidate>,
         read: &BuyerRead<'_>,
     ) -> Vec<(&'a BreakoutCandidate, f32)> {
         let plan = &club.transfer_plan;
@@ -993,7 +1051,6 @@ impl FormWatch {
         let suitor = read.suitor;
         let market_map = read.market_map;
         let mut scored: Vec<(&BreakoutCandidate, f32)> = candidates
-            .iter()
             .filter_map(|c| {
                 let s = &c.summary;
                 // Identity gates — own player, rival, or one this club is
@@ -1135,6 +1192,7 @@ mod breakout_watch_tests {
     use crate::transfers::pipeline::{
         SellerPlausibilityContext, TransferNeedReason, TransferRequestStatus,
     };
+    use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
     use crate::transfers::squad::bands::TierBands;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
@@ -1323,6 +1381,7 @@ mod breakout_watch_tests {
                 skill_ability: ability,
                 planned_share: None,
                 observed_ceiling: ability,
+                recent_growth: 0.0,
                 observable_level: ability,
                 pathway_stage: PathwayStage::Rotation,
                 average_rating: 8.4,
@@ -1476,6 +1535,16 @@ mod breakout_watch_tests {
             affordable: bool,
             domestic: bool,
         ) -> (SimulatorData, u32, NaiveDate, bool) {
+            Self::madrid_pursuit_in(tournament, affordable, domestic, false, false)
+        }
+
+        pub(crate) fn madrid_pursuit_in(
+            tournament: bool,
+            affordable: bool,
+            domestic: bool,
+            rolled: bool,
+            quota_full: bool,
+        ) -> (SimulatorData, u32, NaiveDate, bool) {
             use crate::PlayerClubContract;
             use crate::competitions::global::GlobalCompetitions;
             use crate::continent::Continent;
@@ -1490,11 +1559,32 @@ mod breakout_watch_tests {
                 CompetitionTier::EuropaLeague,
                 CompetitionStage::QuarterFinals,
             ));
-            let mut player = Madrid::recruitment_player(tournament, &[8, 3], false);
+            let year = if rolled { 2029 } else { 2027 };
+            let mut player = Madrid::recruitment_player_in(tournament, &[8, 3], false, year);
             let player_id = player.id;
-            let date = NaiveDate::from_ymd_opt(2027, 7, 5).unwrap();
+            let mut date = NaiveDate::from_ymd_opt(year, 7, 1).unwrap();
+            while date.weekday() != Weekday::Mon {
+                date += chrono::Duration::days(1);
+            }
             let mut home = Fx::country(3_600);
             home.code = "it".into();
+            if rolled {
+                let plan = &mut home.clubs[0].transfer_plan;
+                let old = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+                for i in 0..FormWatch::breakout_watch_monitor_cap(1.0) as u32 {
+                    plan.scout_monitoring.push(ScoutPlayerMonitoring::new(
+                        i,
+                        77,
+                        900_000 + i,
+                        ScoutMonitoringSource::StaffRecommendation,
+                        old,
+                    ));
+                }
+                for _ in 0..2 {
+                    plan.reset_for_window();
+                    plan.initialized = true;
+                }
+            }
             let team = home.clubs[0].teams.main_mut().unwrap();
             let group = PlayerFieldPositionGroup::Midfielder;
             let level = TierBands::tier_starter_ca_score(team.reputation.overall_score(), group);
@@ -1516,7 +1606,7 @@ mod breakout_watch_tests {
             player.country_id = 2;
             player.contract = Some(PlayerClubContract::new(
                 22_000,
-                NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
+                NaiveDate::from_ymd_opt(year + 2, 6, 30).unwrap(),
             ));
             let mut others: Vec<_> = (9100..9108)
                 .map(|i| Fx::player(i, level.saturating_add(12)))
@@ -1560,7 +1650,7 @@ mod breakout_watch_tests {
                 4_000_000.0,
             );
             home.clubs[0].transfer_plan.transfer_requests.push(request);
-            let seen = NaiveDate::from_ymd_opt(2027, 4, 5).unwrap();
+            let seen = date - chrono::Duration::weeks(13);
             let april = [PlayerSummaryBuilder::one(
                 &seller,
                 &seller.clubs[0],
@@ -1615,6 +1705,16 @@ mod breakout_watch_tests {
                 GlobalCompetitions::new(vec![]),
             );
             let opened = date + chrono::Duration::days(21);
+            data.country_mut(1)
+                .unwrap()
+                .transfer_market
+                .transfer_window_open = true;
+            if quota_full {
+                data.country_mut(1)
+                    .unwrap()
+                    .regulations
+                    .foreign_player_limit = Some(0);
+            }
             if domestic {
                 ApproachPass::initiate_negotiations(data.country_mut(1).unwrap(), &map, opened);
             } else {
@@ -1622,6 +1722,53 @@ mod breakout_watch_tests {
             }
             (data, player_id, opened, watched)
         }
+    }
+
+    #[test]
+    fn a_full_scouting_department_can_finish_a_file_it_already_owns() {
+        let mut country = Fx::country(8_200);
+        let date = Fx::monday();
+        let club = &mut country.clubs[0];
+        let team = club.teams.main().unwrap();
+        let rep = team.reputation.overall_score();
+        let staff = team.staffs.resolve_for_transfers();
+        let scout = staff
+            .director_of_football
+            .map(|s| s.id)
+            .or_else(|| staff.scouts.first().map(|s| s.id))
+            .unwrap_or(team.staffs.head_coach().id);
+        let star = Fx::massalyga(TierBands::tier_starter_ca_score(
+            rep,
+            PlayerFieldPositionGroup::Midfielder,
+        ));
+        let cap = FormWatch::breakout_watch_monitor_cap(rep);
+        for n in 0..cap {
+            let id = if n == 0 {
+                star.player_id
+            } else {
+                900_000 + n as u32
+            };
+            club.transfer_plan
+                .scout_monitoring
+                .push(ScoutPlayerMonitoring::new(
+                    n as u32,
+                    scout,
+                    id,
+                    ScoutMonitoringSource::StaffRecommendation,
+                    date,
+                ));
+        }
+        let source = [star];
+        let index = WorldPoolIndex::build(&source);
+        let pool = WorldPool::new(&source, &index).foreign(country.id);
+        FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), date);
+        let plan = &country.clubs[0].transfer_plan;
+        assert_eq!(plan.scout_monitoring.len(), cap);
+        assert!(
+            plan.staff_recommendations
+                .iter()
+                .any(|r| r.player_id == source[0].player_id)
+        );
     }
 
     /// The Massalyga case: sustained elite output at a big club in a

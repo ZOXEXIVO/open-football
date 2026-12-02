@@ -24,6 +24,7 @@ pub struct SimulatorData {
     pub indexes: Option<SimulatorDataIndexes>,
 
     pub free_agents: FreeAgentPool,
+    pub external_registrations: super::ExternalRegistrations,
 
     /// Coaches/managers/staff between jobs. Populated on sacking and on
     /// natural contract expiry; drained when the manager market signs
@@ -106,6 +107,7 @@ impl Clone for SimulatorData {
             date: self.date,
             indexes: self.indexes.clone(),
             free_agents,
+            external_registrations: self.external_registrations.clone(),
             free_agent_staff: self.free_agent_staff.clone(),
             pending_manager_approaches: self.pending_manager_approaches.clone(),
             global_competitions: self.global_competitions.clone(),
@@ -204,6 +206,7 @@ impl SimulatorData {
             date,
             indexes: None,
             free_agents: FreeAgentPool::default(),
+            external_registrations: Default::default(),
             free_agent_staff: Vec::new(),
             pending_manager_approaches: Vec::new(),
             global_competitions,

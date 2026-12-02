@@ -57,3 +57,17 @@ A recommended player who cannot be read, at home or abroad, SHALL be dropped. He
 #### Scenario: A recommendation the club could act on
 - **WHEN** a recommendation names a player whose move the gate reads as "may be shortlisted"
 - **THEN** intake may fold it into an open request or open a new one, within the club's request cap
+
+### Requirement: Actionable foreign staff advice can lead to a permanent purchase in later seasons
+
+A club SHALL be able to discover and act on fresh staff advice about a player at a club in a covered foreign association in each season. A current, readable recommendation SHALL be able to reach a funded request, shortlist, board decision, negotiation and paid permanent registration when the participants agree and the applicable sporting, financial, window and registration conditions are satisfied. The club SHALL respect advice freshness, capacity, scout reach and the ordinary reasons for refusal.
+
+#### Scenario: A later-window recommendation completes abroad
+
+- **WHEN** two season rollovers have passed, staff identify a reachable player abroad for a funded need, the board approves, the clubs and player agree terms and registration is open
+- **THEN** the buyer can register one permanent transfer for the agreed positive fee with the correct selling and buying clubs
+
+#### Scenario: A valid reason stops the same route
+
+- **WHEN** the same candidate would occupy a required foreign registration slot and the buyer has none available
+- **THEN** the purchase cannot register and that reason is visible in the census

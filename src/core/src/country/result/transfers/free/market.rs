@@ -352,7 +352,8 @@ impl FreeAgentMarketPass {
         date: NaiveDate,
         world: &FreeAgentWorld<'a>,
     ) -> Vec<FreeAgentCandidate<'a>> {
-        let (mut candidates, expired, renewed) = Self::expiring_here(country, date);
+        let (mut candidates, expired, renewed) =
+            Self::expiring_here(country, date, world.market_map);
         Self::add_global_pool(
             country,
             world,
@@ -370,6 +371,7 @@ impl FreeAgentMarketPass {
     fn expiring_here(
         country: &mut Country,
         date: NaiveDate,
+        map: &MarketMap,
     ) -> (Vec<FreeAgentCandidate<'static>>, Vec<u32>, FxHashSet<u32>) {
         // Pass 1: Find players with expiring contracts (< 90 days) or already expired
         let mut candidates: Vec<FreeAgentCandidate<'static>> = Vec::new();
@@ -431,6 +433,7 @@ impl FreeAgentMarketPass {
                         }
 
                         let last_salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
+                        let passport = map.facts(player.country_id);
                         candidates.push(FreeAgentCandidate {
                             experience: RecruitmentExperience::read(player, date),
                             arrival: ArrivalCandidate::observed(player, date),
@@ -442,34 +445,32 @@ impl FreeAgentMarketPass {
                             // Signing decisions read the observable
                             // ceiling, never hidden biological PA.
                             potential: PotentialEstimator::observable_ceiling(player, date),
+                            recent_growth: PotentialEstimator::recent_growth(player, date),
                             age: player.age(date),
                             position_group: player.position().position_group(),
                             days_to_expiry: days_left,
-                            // In-country candidates are by definition at a
-                            // club in this country, so the country-rep gate
-                            // always passes — record `country.reputation`
-                            // directly. Same for the region gate: the
-                            // candidate sits in `country`, so the buyer's
-                            // own region is its own reference point.
-                            nationality_country_reputation: country.reputation,
-                            nationality_region: ScoutingRegion::from_country(
-                                country.continent_id,
-                                &country.code,
+                            nationality_country_reputation: passport.map_or(0, |f| f.reputation),
+                            nationality_region: passport.map_or_else(
+                                || {
+                                    ScoutingRegion::from_country(
+                                        country.continent_id,
+                                        &country.code,
+                                    )
+                                },
+                                |f| f.region,
                             ),
-                            // For in-country expiring contracts we don't
-                            // hydrate the player's true nationality here
-                            // (would need a SimulatorData lookup we don't
-                            // have). They're treated as domestic for
-                            // emergency-fill purposes — which is the
-                            // common case anyway and skews preference
-                            // mildly toward local journeymen.
-                            nationality_country_code: Cow::Owned(country.code.clone()),
-                            nationality_continent_id: country.continent_id,
-                            // Treated as domestic for the same reason: the
-                            // true passport is not reachable from inside
-                            // this borrow, and the affinity of a man
-                            // already playing here is 1.0 either way.
-                            nationality_country_id: country.id,
+                            nationality_country_code: Cow::Owned(passport.map_or_else(
+                                || {
+                                    if player.country_id == country.id {
+                                        country.code.clone()
+                                    } else {
+                                        String::new()
+                                    }
+                                },
+                                |f| f.code.clone(),
+                            )),
+                            nationality_continent_id: passport.map_or(0, |f| f.continent_id),
+                            nationality_country_id: player.country_id,
                             // Expiring contracts haven't entered the
                             // market yet — pressure is zero, the player
                             // is just transitioning. The new gates fall
@@ -548,6 +549,7 @@ impl FreeAgentMarketPass {
                 club_name: Cow::Borrowed("Free Agent"),
                 ability: fa.ability,
                 potential: fa.potential,
+                recent_growth: fa.recent_growth,
                 age: fa.age,
                 position_group: fa.position_group,
                 days_to_expiry: 0,
@@ -954,6 +956,15 @@ impl FreeAgentMarketPass {
             }
         }
 
+        if brief.request.reason == TransferNeedReason::DevelopmentSigning {
+            log::debug!(target: "recruitment_census",
+                "development_case day={} buyer={} player={} request={} route=free \
+                 age={} min={} max={} level={} ceiling={} growth={} role={role:?}",
+                market.date, buyer.club.id, best.player_id, brief.request.id, best.age,
+                brief.request.preferred_age_min, brief.request.preferred_age_max, best.arrival.level,
+                best.potential, best.recent_growth,
+            );
+        }
         let (personal_opening, _) = RecruitmentPitch::for_offer(
             market.country,
             buyer.club.id,
@@ -1331,7 +1342,9 @@ impl FreeAgentMarketPass {
             .find(|club| club.id == signing.to_club_id)
             .map(|club| club.name.clone())
             .unwrap_or_default();
-        let is_pre_contract = signing.reason.key == "pre_contract";
+        let is_pre_contract = CountryRoster::find(country, signing.player_id)
+            .and_then(|p| p.pending_pre_contract())
+            .is_some_and(|agreement| agreement.to_club_id == signing.to_club_id);
         if !is_pre_contract
             && !ClubView::can_reserve_offer_during(
                 country,
@@ -1357,7 +1370,9 @@ impl FreeAgentMarketPass {
                 &signing.reason.key,
                 date,
             );
-            if let Some(mandate) = deferred.mandate {
+            // The buyer already committed its wage and shirt on a pre-contract.
+            // A new prospect purchase still needs its acquisition appraisal.
+            if !is_pre_contract && let Some(mandate) = deferred.mandate {
                 let mut offer = TransferOffer::new(
                     CurrencyValue::new(0.0, Currency::Usd),
                     signing.to_club_id,
@@ -1491,6 +1506,37 @@ mod released_appearance_tests {
     use crate::{PlayerPositionType, SimulatorData, StaffCollection, StaffPosition, StaffStub};
     use crate::{StaffClubContract, StaffStatus};
     use rustc_hash::FxHashMap;
+
+    #[test]
+    fn a_foreign_national_available_locally_still_needs_a_foreign_slot() {
+        use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
+        let date = NaiveDate::from_ymd_opt(2028, 7, 1).unwrap();
+        let mut player = TestPlayer::new(700).country_id(71).build();
+        player.contract = None;
+        let seller = TestClub::new(10).players(vec![player]).build();
+        let buyer = TestClub::new(20).build();
+        let mut country = TestCountry::new(42)
+            .code("ml")
+            .clubs(vec![seller, buyer])
+            .build();
+        country.regulations.foreign_player_limit = Some(0);
+        let (candidates, _, _) =
+            FreeAgentMarketPass::expiring_here(&mut country, date, &MarketMap::default());
+        let candidate = candidates.iter().find(|p| p.player_id == 700).unwrap();
+        assert_eq!(
+            (candidate.nationality_country_id, candidate.last_country_id),
+            (71, 42)
+        );
+        assert!(
+            !candidate
+                .nationality_country_code
+                .eq_ignore_ascii_case("ml")
+        );
+        let quota =
+            SquadRegistrationLimits::new(country.id, &country.regulations).count(&country.clubs[1]);
+        assert!(quota.would_block(candidate.nationality_country_id));
+        assert!(!quota.would_block(country.id));
+    }
 
     #[test]
     fn first_search_after_release_keeps_the_competition_and_two_foreign_observers() {

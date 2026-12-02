@@ -1175,29 +1175,13 @@ a.fm-seasonstep-arrow:hover {
     min-width: 0;
 }
 
-.appearance-decisions-scroll,
 .scout-monitoring-table {
     overflow-x: auto;
 }
 
-.appearance-decisions-scroll:focus-visible,
 .scout-monitoring-table:focus-visible {
     outline: 2px solid #8cb9dc;
     outline-offset: -2px;
-}
-
-.fm-squad.appearance-decisions-table {
-    width: 100%;
-    min-width: 46rem;
-    overflow-wrap: anywhere;
-}
-
-.appearance-decisions-table .decision-date {
-    white-space: nowrap;
-}
-
-.appearance-decisions-table .decision-involvement {
-    width: 36%;
 }
 
 .scout-monitoring .fm-pt-table {

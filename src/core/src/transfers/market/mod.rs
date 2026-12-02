@@ -780,7 +780,7 @@ impl TransferMarket {
 
             let reason = negotiation.reason.clone();
 
-            let completed = CompletedTransfer::new(
+            let mut completed = CompletedTransfer::new(
                 negotiation.player_id,
                 player_name,
                 negotiation.selling_club_id,
@@ -793,6 +793,7 @@ impl TransferMarket {
                 transfer_type,
             )
             .with_reason(reason);
+            completed.negotiation_id = Some(negotiation_id);
 
             self.transfer_history.push(completed.clone());
 

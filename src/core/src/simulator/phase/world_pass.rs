@@ -15,6 +15,7 @@ pub struct WorldPass;
 impl WorldPass {
     pub fn run(data: &mut SimulatorData) {
         let today = data.date.date();
+        data.expire_external_registrations(today);
 
         // Order within the manager market is load-bearing — see
         // `ManagerMarketTick::run` for the dependency rationale.

@@ -20,7 +20,7 @@ use crate::club::board::mandate::{FeeEnvelope, MandatePurpose, SigningMandate};
 use crate::club::player::contract::PlayerSquadStatus;
 use crate::club::player::contract::contract::ClubLevelAnchor;
 use crate::club::staff::coach::projection::ArrivalCandidate;
-use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutMonitoringStatus;
 use crate::transfers::TransferWindowManager;
@@ -650,6 +650,50 @@ impl ApproachBuilder {
         .then_some(back)
     }
 
+    fn development_fit(
+        buyer: &ApproachBuyer<'_>,
+        target: &ApproachTarget<'_>,
+        request: Option<&TransferRequest>,
+        ctx: &ApproachContext<'_>,
+        offer: &TransferOffer,
+    ) -> bool {
+        let Some(r) = request.filter(|r| r.reason == TransferNeedReason::DevelopmentSigning) else {
+            return true;
+        };
+        let p = target.player;
+        let (level, ceiling) = target.scout.assessed.unwrap_or_else(|| {
+            (
+                AbilityEstimator::observable_level(p),
+                PotentialEstimator::observable_ceiling(p, ctx.date),
+            )
+        });
+        let age = p.age(ctx.date);
+        let growth = PotentialEstimator::recent_growth(p, ctx.date);
+        let minutes = ArrivalProjection::home_share(ctx.buy_country, buyer.club.id, p, ctx.date);
+        let placement = !ctx.is_loan
+            && (ctx.is_prospect_purchase
+                || offer
+                    .personal_terms
+                    .as_ref()
+                    .is_some_and(|terms| terms.loan_back.is_some()));
+        let supported =
+            r.supports_development(age, level, ceiling, growth, minutes > 0.25 || placement);
+        if supported {
+            let route = if ctx.is_loan {
+                "shortlist_loan"
+            } else {
+                "permanent"
+            };
+            log::debug!(target: "recruitment_census",
+                "development_case day={} buyer={} player={} request={} route={route} \
+                 age={age} min={} max={} level={level} ceiling={ceiling} growth={growth} minutes={minutes} placement={placement}",
+                ctx.date, buyer.club.id, p.id, r.id, r.preferred_age_min,
+                r.preferred_age_max,
+            );
+        }
+        supported
+    }
+
     /// The clauses, the negotiator, the reason, and the last plausibility
     /// check before a negotiation exists at all — a candidate refused here is
     /// marked unavailable and never gets a synthetic listing downstream.
@@ -704,7 +748,9 @@ impl ApproachBuilder {
         // marked unavailable here and a synthetic listing is
         // never created downstream — see Pass 2 for the
         // matching skip.
-        if !Self::passes_final_gate(buyer, target, ctx, drift) {
+        if !Self::passes_final_gate(buyer, target, ctx, drift)
+            || !Self::development_fit(buyer, target, request, ctx, &offer)
+        {
             return ApproachOutcome::Refused;
         }
 
@@ -1721,7 +1767,18 @@ impl ApproachPass {
 
             // A loan found by the borrower scan covers its immediate vacancy.
             // A separately funded acquisition still needs a player the club can own.
-            if !shortlist_matched && let Some(group) = loan_filled_group {
+            if !shortlist_matched && accepted && resolved_was_loan == Some(true) && origin.is_some()
+            {
+                if let Some(request) = plan
+                    .transfer_requests
+                    .iter_mut()
+                    .find(|r| Some(r.id) == origin)
+                {
+                    request.status = TransferRequestStatus::Fulfilled;
+                    let group = request.position.position_group();
+                    plan.clear_unmet_need(group);
+                }
+            } else if !shortlist_matched && let Some(group) = loan_filled_group {
                 plan.clear_unmet_need(group);
                 for request in plan.transfer_requests.iter_mut() {
                     if request.position.position_group() != group

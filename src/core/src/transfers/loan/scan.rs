@@ -15,7 +15,7 @@
 //! cap and the per-group dedupe carry across all four.
 
 use crate::club::player::statistics::RecruitmentExperience;
-use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::InterestStage;
@@ -37,9 +37,9 @@ use crate::transfers::loan::interest::{
 use crate::transfers::market::{
     TransferListing, TransferListingOrigin, TransferListingStatus, TransferListingType,
 };
-use crate::transfers::pipeline::TransferRequest;
 use crate::transfers::pipeline::TransferRequestStatus;
 use crate::transfers::pipeline::trace::TransferTrace;
+use crate::transfers::pipeline::{TransferNeedReason, TransferRequest};
 use crate::transfers::squad::arrival::{LoanFootballBoard, LoanPromise};
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::utils::FormattingUtils;
@@ -57,6 +57,8 @@ use crate::transfers::loan::legacy::{LegacyDomesticGate, LoanDestinationLevel};
 // Collect available loan listings (Pass 1 read)
 struct LoanListing {
     recognition: f32,
+    ceiling: u8,
+    growth: f32,
     candidate: ArrivalCandidate,
     home_share: f32,
     player_id: u32,
@@ -113,6 +115,7 @@ struct LoanScanAction {
     player_id: u32,
     selling_club_id: u32,
     offer_amount: f64,
+    request_id: Option<u32>,
     reason: TransferReason,
     /// Cold approach for a player his club never loan-listed: Pass 2
     /// fabricates a synthetic listing and tags the negotiation
@@ -220,6 +223,8 @@ impl LoanBoard {
                             .unwrap_or(false);
                 loan_listings.push(LoanListing {
                     recognition: RecruitmentExperience::read(player, date).recognition(),
+                    ceiling: PotentialEstimator::observable_ceiling(player, date),
+                    growth: PotentialEstimator::recent_growth(player, date),
                     candidate: ArrivalCandidate::observed(player, date),
                     home_share: LoanFootballBoard::home(parent_team, player),
                     player_id: listing.player_id,
@@ -453,6 +458,8 @@ impl LoanBoard {
     ) -> LoanListing {
         LoanListing {
             recognition: RecruitmentExperience::read(player, date).recognition(),
+            ceiling: PotentialEstimator::observable_ceiling(player, date),
+            growth: PotentialEstimator::recent_growth(player, date),
             candidate: ArrivalCandidate::observed(player, date),
             home_share: LoanFootballBoard::home(club.teams.main(), player),
             player_id: player.id,
@@ -500,6 +507,7 @@ type ScoredSlate<'a> = Vec<(&'a LoanListing, f32)>;
 /// One open request's slate.
 struct RequestSlate<'a> {
     group: PlayerFieldPositionGroup,
+    id: u32,
     reason: &'static str,
     candidates: ScoredSlate<'a>,
 }
@@ -678,7 +686,7 @@ impl<'a> BorrowerScan<'a> {
     /// On the `OF_LOAN_AGREEMENT_OFF` arm this is the HEAD gate stack
     /// instead, unweighted, so a census can price one model against the
     /// other in the same tree.
-    fn agreement_for(&self, l: &LoanListing) -> Option<f32> {
+    fn agreement_for(&self, l: &LoanListing, request: Option<&TransferRequest>) -> Option<f32> {
         if !LoanAgreement::needs_projection(&l.willingness, l.player_id)
             || !self.football.can_fund(
                 l.nationality_country_id,
@@ -689,9 +697,12 @@ impl<'a> BorrowerScan<'a> {
         {
             return None;
         }
+        let development = l.is_development
+            || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning);
         let minutes = self
             .football
-            .opportunity(l.candidate, l.is_development, l.home_share)?;
+            .opportunity(l.candidate, development, l.home_share)?;
+        let preference = self.request_preference(l, request, minutes.away)?;
         if LoanAgreement::disarmed() {
             let level = LoanDestinationLevel {
                 ability: l.ability,
@@ -714,7 +725,7 @@ impl<'a> BorrowerScan<'a> {
                 guard: l.guard.as_ref(),
                 borrower: self.borrower_for(l.position_group),
             })
-            .then_some(1.0);
+            .then_some(preference);
         }
         let group = l.position_group;
         let borrower = self.borrower_for(group);
@@ -737,7 +748,7 @@ impl<'a> BorrowerScan<'a> {
             count: self.borrower_depth.headcount(group),
             best_here: self.borrower_depth.best_in_group(group),
             clearly_better_ahead: self.borrower_depth.clearly_better_ahead(group, l.ability),
-            need: self.need_for(l),
+            need: self.need_for(l, request),
             slot_room: self
                 .foreign_slots
                 .room_after(l.nationality_country_id, self.pending_foreign),
@@ -775,18 +786,37 @@ impl<'a> BorrowerScan<'a> {
                 ),
             );
         }
-        LoanAgreement::price(&inputs)
+        LoanAgreement::price(&inputs).map(|score| score * preference)
     }
 
     /// How badly this club wants a body in that shirt, for one
     /// candidate. The same reading the broadcast and the cross-border
     /// scan take, so the three of them describe one borrower.
-    fn need_for(&self, l: &LoanListing) -> f32 {
+    fn request_preference(
+        &self,
+        l: &LoanListing,
+        request: Option<&TransferRequest>,
+        share: f32,
+    ) -> Option<f32> {
+        let Some(request) = request else {
+            return Some(1.0);
+        };
+        if !request.supports_development(l.age, l.ability, l.ceiling, l.growth, share > 0.25) {
+            return None;
+        }
+        if request.reason == TransferNeedReason::DevelopmentSigning {
+            log::debug!(target: "recruitment_census",
+                "development_case day={} buyer={} player={} request={} route=domestic_loan \
+                 age={} min={} max={} level={} ceiling={} growth={} minutes={share}",
+                self.date, self.club.id, l.player_id, request.id, l.age, request.preferred_age_min,
+                request.preferred_age_max, l.ability, l.ceiling, l.growth,
+            );
+        }
+        Some(request.age_preference(l.age))
+    }
+
+    fn need_for(&self, l: &LoanListing, request: Option<&TransferRequest>) -> f32 {
         let group = l.position_group;
-        let request = self
-            .open_requests
-            .iter()
-            .find(|r| r.position.position_group() == group);
         let ideal = group.ideal_squad_depth();
         let held = self.borrower_depth.headcount(group);
         BorrowerNeed {
@@ -851,10 +881,11 @@ impl<'a> BorrowerScan<'a> {
     /// claims, so clubs are scored in parallel; [`BorrowerTurn::claim`] runs
     /// the sweeps against the claims afterwards.
     fn score<'b>(&self, board: &'b LoanBoard) -> BorrowerTurn<'b> {
-        // The same listing sits in several sweeps' slates and prices the same
-        // in each, so each is priced once.
+        // The unbriefed sweeps share a price. Each written brief has its own purpose.
         let mut listed_memo: Vec<Option<Option<f32>>> = vec![None; board.listed.len()];
-        let requests = self.request_slates(&board.listed, &mut listed_memo);
+        let mut unbriefed =
+            |i: usize, l: &LoanListing| *listed_memo[i].get_or_insert_with(|| self.scored(l, None));
+        let requests = self.request_slates(&board.listed);
         let avg_ability = self.avg_ability;
         // Every club reads the loan market. How many looks it spends is
         // the scan budget — a bigger club simply has fewer, because
@@ -862,13 +893,13 @@ impl<'a> BorrowerScan<'a> {
         // opportunistic sweep for small clubs and emergencies was a
         // category gate in front of an appetite term that already prices
         // the same fact.
-        let opportunistic = self.slate(&board.listed, &mut listed_memo, |l| {
+        let opportunistic = self.slate(&board.listed, &mut unbriefed, |l| {
             l.is_development || l.ability >= avg_ability.saturating_sub(5)
         });
         // The mid-season window is a second look for everybody: the
         // shape of a season is known by then and a hole is a hole.
         let january = if self.mid_season_window {
-            self.slate(&board.listed, &mut listed_memo, |l| {
+            self.slate(&board.listed, &mut unbriefed, |l| {
                 l.is_development || l.ability >= avg_ability.saturating_sub(8)
             })
         } else {
@@ -889,12 +920,15 @@ impl<'a> BorrowerScan<'a> {
         // hard reading of it is a gate doing a price's job.
         let cold = if self.scan_unsolicited {
             let borrower_world_rep = self.borrower_world_rep;
-            let mut cold_memo: Vec<Option<Option<f32>>> = vec![None; board.unsolicited.len()];
-            self.slate(&board.unsolicited, &mut cold_memo, |l| {
-                // Approach "up": only a club below the parent
-                // borrows the player for minutes.
-                l.parent_rep > borrower_world_rep
-            })
+            self.slate(
+                &board.unsolicited,
+                |_, l| self.scored(l, None),
+                |l| {
+                    // Approach "up": only a club below the parent
+                    // borrows the player for minutes.
+                    l.parent_rep > borrower_world_rep
+                },
+            )
         } else {
             Vec::new()
         };
@@ -914,11 +948,7 @@ impl<'a> BorrowerScan<'a> {
     /// Against the club's own open requests first — a loan that answers a brief
     /// the club has already written. Emergency free-agent depth requests are
     /// excluded: those are the free-agent matcher's, never a loan's.
-    fn request_slates<'b>(
-        &self,
-        listings: &'b [LoanListing],
-        memo: &mut [Option<Option<f32>>],
-    ) -> Vec<RequestSlate<'b>> {
+    fn request_slates<'b>(&self, listings: &'b [LoanListing]) -> Vec<RequestSlate<'b>> {
         self.club
             .transfer_plan
             .transfer_requests
@@ -934,12 +964,13 @@ impl<'a> BorrowerScan<'a> {
             .filter(|r| !self.should_skip_loan(r.position.position_group(), r.min_ability, false))
             .map(|request| {
                 let pos_group = request.position.position_group();
-                // Relaxed thresholds: min_ability - 5, age_max + 3
+                // Allow the same modest playing-level slack for every brief.
                 let relaxed_min = request.min_ability.saturating_sub(5);
                 RequestSlate {
                     group: pos_group,
+                    id: request.id,
                     reason: request.reason.as_signing_reason_key(),
-                    candidates: self.slate(listings, memo, |l| {
+                    candidates: self.slate(listings, |_, l| self.scored(l, Some(request)), |l| {
                         l.position_group == pos_group
                             && l.ability >= relaxed_min
                     }),
@@ -956,7 +987,7 @@ impl<'a> BorrowerScan<'a> {
     fn slate<'b>(
         &self,
         listings: &'b [LoanListing],
-        memo: &mut [Option<Option<f32>>],
+        mut score: impl FnMut(usize, &LoanListing) -> Option<f32>,
         sweep: impl Fn(&LoanListing) -> bool,
     ) -> ScoredSlate<'b> {
         let club = self.club;
@@ -972,18 +1003,15 @@ impl<'a> BorrowerScan<'a> {
                 && !plan.is_loan_approach_barred(l.player_id, self.date)
                 && !self.active_pairs.contains(&(l.player_id, club.id))
             })
-            .filter_map(|(i, l)| {
-                let score = *memo[i].get_or_insert_with(|| self.scored(l));
-                score.map(|s| (l, s))
-            })
+            .filter_map(|(i, l)| score(i, l).map(|s| (l, s)))
             .collect()
     }
 
     /// The agreement times the club's own interest in him. Priced once per
     /// pair: the score IS the filter, and running the agreement twice emitted
     /// the trace line twice for every candidate a club looked at.
-    fn scored(&self, l: &LoanListing) -> Option<f32> {
-        let agreement = self.agreement_for(l)?;
+    fn scored(&self, l: &LoanListing, request: Option<&TransferRequest>) -> Option<f32> {
+        let agreement = self.agreement_for(l, request)?;
         self.taste
             .interest_in(&self.profile_of(l, l.asking_price * 0.8))
             .map(|score| score * agreement)
@@ -1030,6 +1058,7 @@ impl BorrowerTurn<'_> {
                 self.stage(
                     best,
                     TransferReason::key(request.reason),
+                    Some(request.id),
                     false,
                     claimed,
                     actions,
@@ -1060,6 +1089,7 @@ impl BorrowerTurn<'_> {
                 self.stage(
                     opp,
                     TransferReason::key("signing_reason_loan_opportunistic_upgrade"),
+                    None,
                     false,
                     claimed,
                     actions,
@@ -1076,6 +1106,7 @@ impl BorrowerTurn<'_> {
                 self.stage(
                     opp,
                     TransferReason::key("signing_reason_loan_midseason_reinforcement"),
+                    None,
                     false,
                     claimed,
                     actions,
@@ -1104,6 +1135,7 @@ impl BorrowerTurn<'_> {
                 self.stage(
                     tgt,
                     TransferReason::key("signing_reason_loan_development_approach"),
+                    None,
                     true,
                     claimed,
                     actions,
@@ -1135,6 +1167,7 @@ impl BorrowerTurn<'_> {
         &self,
         l: &LoanListing,
         reason: TransferReason,
+        request_id: Option<u32>,
         is_unsolicited: bool,
         claimed: &mut FxHashSet<u32>,
         actions: &mut Vec<LoanScanAction>,
@@ -1145,10 +1178,12 @@ impl BorrowerTurn<'_> {
             player_id: l.player_id,
             selling_club_id: l.club_id,
             offer_amount: FormattingUtils::round_fee(l.asking_price * 0.8),
+            is_development: l.is_development
+                || reason.key == TransferNeedReason::DevelopmentSigning.as_signing_reason_key(),
             reason,
+            request_id,
             is_unsolicited,
             seller_asking: l.asking_price,
-            is_development: l.is_development,
         });
     }
 }
@@ -1208,6 +1243,7 @@ impl LoanScanCommit {
 
                 if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                     negotiation.is_loan = true;
+                    negotiation.shortlist_request_id = action.request_id;
                     negotiation.is_unsolicited = action.is_unsolicited;
                     negotiation.reason = action.reason.clone();
                     negotiation.player_name = p_name;

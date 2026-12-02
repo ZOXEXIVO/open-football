@@ -567,7 +567,7 @@ impl MarketKnowledge {
     /// Longest a name stays on the board without being re-seen before it is
     /// dropped. Roughly a window plus the close season, the same staleness
     /// clock the investment watch uses on scouting memory.
-    const ENTRY_FRESH_DAYS: i64 = 180;
+    pub(super) const ENTRY_FRESH_DAYS: i64 = 180;
     /// Hard ceiling on one club's whole board, across every shirt. Keeps the
     /// per-club memory bounded whatever the brief asks for.
     const MAX_ENTRIES: usize = Self::WATCH_PER_ROLE * 5;

@@ -107,6 +107,7 @@ pub struct GlobalFreeAgentSummary {
     pub player_name: String,
     pub ability: u8,
     pub potential: u8,
+    pub recent_growth: f32,
     pub age: u8,
     pub position_group: PlayerFieldPositionGroup,
     /// Reputation (0–10000) of the player's nationality country.
@@ -250,6 +251,7 @@ pub(super) struct FreeAgentCandidate<'a> {
     pub club_name: Cow<'a, str>,
     pub ability: u8,
     pub potential: u8,
+    pub recent_growth: f32,
     pub age: u8,
     pub position_group: PlayerFieldPositionGroup,
     pub days_to_expiry: i64,
@@ -874,7 +876,7 @@ impl FreeAgentPass {
             from_club_id: seller.id,
             from_club_name: seller.name.clone(),
             to_club_id: buyer.id,
-            reason: TransferReason::key("pre_contract"),
+            reason: TransferReason::key(agreement.signing_reason.unwrap_or("pre_contract")),
             terms: EmergencySignedTerms {
                 pitch: agreement.pitch,
                 pitch_eligible: agreement.pitch_eligible,
@@ -2237,9 +2239,10 @@ impl EmergencyRealismGates {
     /// previous "empty net beats any keeper" carve-out let routine
     /// step-downs through and was reported as unrealistic.
     fn passes_region(candidate: &FreeAgentCandidate, buyer: &EmergencyBuyerContext) -> bool {
-        if candidate
-            .nationality_country_code
-            .eq_ignore_ascii_case(&buyer.country_code)
+        if !candidate.is_global_pool
+            || candidate
+                .nationality_country_code
+                .eq_ignore_ascii_case(&buyer.country_code)
         {
             return true;
         }
@@ -2701,6 +2704,15 @@ impl RequestCandidateGates {
         }
         let role = BuyerRoleFit::arriving(buyer.ladder, candidate.ability, candidate.age, group)
             .ok_or(FreeAgentBlockReason::SurplusOnArrival)?;
+        if !request.supports_development(
+            candidate.age,
+            candidate.arrival.level,
+            candidate.potential,
+            candidate.recent_growth,
+            role.offers_development_minutes(),
+        ) {
+            return Err(FreeAgentBlockReason::NoDevelopmentRole);
+        }
         // Sliding country-rep gate.
         let rep_drop = FreeAgentMarketCalculator::rep_drop_allowed(
             candidate.career_pressure,
@@ -2712,15 +2724,17 @@ impl RequestCandidateGates {
         }
         // Hard cross-continent gate — mirrors the Strict emergency-
         // depth cut-off so the request-driven path can't bypass it.
-        if FreeAgentMarketCalculator::cross_continent_blocked(
-            candidate.nationality_continent_id == buyer.continent_id,
-            candidate.nationality_region.league_prestige(),
-            buyer.region_prestige,
-            candidate.career_pressure,
-            0.85,
-            candidate.reference_reputation,
-            buyer.visibility.import_capacity(),
-        ) {
+        if candidate.is_global_pool
+            && FreeAgentMarketCalculator::cross_continent_blocked(
+                candidate.nationality_continent_id == buyer.continent_id,
+                candidate.nationality_region.league_prestige(),
+                buyer.region_prestige,
+                candidate.career_pressure,
+                0.85,
+                candidate.reference_reputation,
+                buyer.visibility.import_capacity(),
+            )
+        {
             return Err(FreeAgentBlockReason::CrossContinentPressureTooLow);
         }
         // Sliding region-prestige gate. At pressure 0 this collapses
@@ -2730,7 +2744,9 @@ impl RequestCandidateGates {
             candidate.career_pressure,
             candidate.reference_reputation,
         );
-        if candidate.nationality_region.league_prestige() > buyer.region_prestige + region_drop {
+        if candidate.is_global_pool
+            && candidate.nationality_region.league_prestige() > buyer.region_prestige + region_drop
+        {
             return Err(FreeAgentBlockReason::RegionPrestigeGap);
         }
         // Does this market have any reason to be looking at him at all? The
@@ -3244,6 +3260,7 @@ impl GlobalFreeAgentPool {
             player_name: player.full_name.to_string(),
             ability: player.player_attributes.current_ability,
             potential: PotentialEstimator::observable_ceiling(player, date),
+            recent_growth: PotentialEstimator::recent_growth(player, date),
             age: player.age(date),
             position_group: player.position().position_group(),
             nationality_country_reputation: nationality_rep,

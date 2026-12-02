@@ -128,6 +128,7 @@ impl TermsFixtures {
             club_name: "Free Agent".into(),
             ability,
             potential: ability,
+            recent_growth: 0.0,
             age,
             position_group: Self::GK,
             days_to_expiry: 0,
@@ -218,6 +219,22 @@ fn a_desperate_keeper_below_the_incumbent_cannot_fill_an_upgrade_request() {
         Err(FreeAgentBlockReason::BelowMinimumAbility),
         "a free man who does not improve on the incumbent is not an upgrade"
     );
+}
+
+#[test]
+fn a_free_veteran_can_cover_a_shirt_and_a_late_improver_can_take_the_development_brief() {
+    let club = TermsFixtures::club(1, &[82, 72]);
+    let project = TermsFixtures::request(TransferNeedReason::DevelopmentSigning, 80, 0);
+    let cover = TermsFixtures::request(TransferNeedReason::DepthCover, 80, 0);
+    let veteran = TermsFixtures::candidate(42, 105, 42);
+    assert_eq!(
+        TermsFixtures::evaluate(&club, &project, &veteran),
+        Err(FreeAgentBlockReason::NoDevelopmentRole)
+    );
+    assert!(TermsFixtures::evaluate(&club, &cover, &veteran).is_ok());
+    let mut late = TermsFixtures::candidate(22, 105, 22);
+    late.recent_growth = 3.0;
+    assert!(TermsFixtures::evaluate(&club, &project, &late).is_ok());
 }
 
 #[test]

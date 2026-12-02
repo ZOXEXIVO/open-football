@@ -682,6 +682,7 @@ mod tests {
             skill_ability: 120,
             planned_share: None,
             observed_ceiling: 120,
+            recent_growth: 0.0,
             observable_level: 120,
             pathway_stage: PathwayStage::Rotation,
             average_rating: 6.6,

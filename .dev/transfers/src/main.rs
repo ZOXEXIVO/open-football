@@ -103,11 +103,14 @@
 //! whole run into silence; redirect directly instead.
 
 mod guards;
+mod membership;
 #[path = "../../census/opening.rs"]
 mod opening;
 #[path = "../../census/pathways.rs"]
 mod pathways;
+mod recruitment;
 mod replacement;
+mod report;
 #[path = "../../census/run.rs"]
 mod run;
 
@@ -4889,7 +4892,7 @@ impl SquadShapeCensus {
                 Some((keepers, club.name.as_str(), club.id))
             })
             .collect();
-        crowded.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        crowded.sort_unstable_by_key(|row| Reverse(row.0));
         for (keepers, name, club_id) in crowded.into_iter().take(5) {
             let arrivals: Vec<String> = data
                 .continents
@@ -4957,6 +4960,8 @@ pub struct TransferCensus {
     /// like the player-side census: a loan that has already returned
     /// leaves no state to profile at report time.
     loan_assets: LoanAssetCensus,
+    recruitment: Option<recruitment::RecruitmentCensus>,
+    membership: Option<membership::DivisionMembership>,
     /// Clubs the source database actually carries a squad for. A club
     /// without one is generated end to end, youth included, so the
     /// placement census has nothing to measure there.
@@ -5001,6 +5006,10 @@ impl TransferCensus {
             .collect();
         let mut harness = Self {
             loan_assets: LoanAssetCensus::default(),
+            recruitment: log::log_enabled!(target: "recruitment_census", log::Level::Debug)
+                .then(|| recruitment::RecruitmentCensus::at_opening(data, database)),
+            membership: log::log_enabled!(target: "recruitment_census", log::Level::Debug)
+                .then(|| membership::DivisionMembership::at_opening(data)),
             odb_clubs,
             player_side: PlayerSideCensus::default(),
             mandates: MandateCensus::default(),
@@ -5024,11 +5033,21 @@ impl TransferCensus {
         let mut report = MarketCensus::collect(data);
         ReportPrinter::print(&mut report, data, 0);
         CorridorCensus::report(data, 0);
+        if let Some(census) = &self.membership {
+            census.report(data);
+        }
         LoanLadderCensus::report(data);
         PlacementCensus::report(data, &self.odb_clubs);
     }
 
     pub fn observe(&mut self, data: &SimulatorData, day: u32) {
+        let played = data.date.date().pred_opt().expect("played day");
+        if let Some(census) = &mut self.recruitment {
+            census.observe(data, played);
+        }
+        if let Some(census) = &mut self.membership {
+            census.observe(data, played);
+        }
         self.player_side.observe(data, day);
         self.loan_assets.observe(data, day);
         self.mandates.observe(data, day);
@@ -5042,6 +5061,9 @@ impl TransferCensus {
         let mut report = MarketCensus::collect(data);
         ReportPrinter::print(&mut report, data, day);
         CorridorCensus::report(data, day);
+        if let Some(census) = &self.membership {
+            census.report(data);
+        }
         ScoutingFunnelCensus::report(data, day);
         PursuitCensus::report(data, day);
         self.player_side.sample_idle_trail();
@@ -5122,6 +5144,9 @@ impl SimHarness {
             }
         }
         self.pathways.report();
+        if self.transfers.recruitment.is_some() {
+            self.pathways.reconcile_registrations(&self.data);
+        }
         CareerPathwayCensus::report_recruitment(&self.data);
         self.transfers.report(&self.data, days);
         eprintln!(
@@ -5890,6 +5915,12 @@ impl HarnessUsage {
             "dev_transfers [days] [--every N] [--seed S] [--parallel] [--threads N] [--guard-observers] [--help]"
         );
         println!(
+            "dev_transfers --report CAPTURE [--control CONTROL --archive ARCHIVE] [--inventory WORLD.TXT]"
+        );
+        println!(
+            "  --report   Reconcile a completed recruitment census and write its CSV reports in CAPTURE."
+        );
+        println!(
             "  --guard-observers   Observe the opening 330 days of team sheets and four years of development."
         );
         println!();
@@ -5939,6 +5970,13 @@ impl SimHarness {
     }
 
     pub fn from_arguments(args: Vec<String>) {
+        if args.first().is_some_and(|arg| arg == "--report") {
+            if let Err(error) = report::TransferCensusReport::run(&args[1..]) {
+                eprintln!("transfer census report failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         // Quiet by default: the world generator and the national-callup pass
         // emit a warn line per synthetic squad, which would bury the report.
         env_logger::Builder::from_env(Env::default().default_filter_or("error")).init();
@@ -8115,7 +8153,7 @@ impl PursuitCensus {
                 .iter()
                 .filter(|r| r.route == route && r.first_team && r.seller_division >= 7000)
                 .collect();
-            worst.sort_by(|a, b| b.gap.cmp(&a.gap));
+            worst.sort_by_key(|row| Reverse(row.gap));
             println!("\n  -- {route}: widest gaps on first-team players in divisions 7000+");
             for r in worst.iter().take(examples) {
                 println!("     {} | {}", r.gap, r.line);
@@ -8144,7 +8182,7 @@ impl PursuitCensus {
                 .iter()
                 .filter(|r| r.buyer_country == code && r.seller_division >= 7000)
                 .collect();
-            slice.sort_by(|a, b| b.gap.cmp(&a.gap));
+            slice.sort_by_key(|row| Reverse(row.gap));
             let mut per_route: BTreeMap<&str, usize> = BTreeMap::new();
             for r in &slice {
                 *per_route.entry(r.route).or_default() += 1;
@@ -8512,7 +8550,7 @@ impl PursuitCensus {
                 k, c[0], c[1], c[2], c[3], c[4]
             );
         }
-        worst.sort_by(|a, b| b.0.cmp(&a.0));
+        worst.sort_by_key(|row| Reverse(row.0));
         println!("  widest drops out of divisions 7000+:");
         for (_, line) in worst.iter().take(Self::examples()) {
             println!("    {line}");

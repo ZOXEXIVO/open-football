@@ -20,7 +20,9 @@
 pub(crate) mod bootstrap;
 mod country_info;
 mod data;
+mod external;
 mod flow;
+pub use external::{ExternalRegistration, ExternalRegistrations, ExternalSale};
 pub(crate) mod free_agents;
 mod market;
 mod national;

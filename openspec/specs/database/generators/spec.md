@@ -221,3 +221,22 @@ to his target or recorded ability SHALL still apply afterwards.
 - **WHEN** a keeper is generated at 20 with no recorded attributes
 - **THEN** the goalkeeping share used to shape his attributes is the goalkeeping maturity at his age, the same value
   his development ceilings read
+
+### Requirement: An imported club registration survives a missing employment record
+
+When the database identifies a simulated club as a player's employer and omits the main contract block, the generator SHALL supply a finite contract active on the world opening date with a positive annual wage appropriate to the player and club. The same record and opening date SHALL produce the same terms. An inferred parent contract SHALL cover any current loan. An explicit source contract SHALL keep its recorded expiration, and a genuinely unattached player SHALL enter the free-agent pool.
+
+#### Scenario: Current employment has no stated terms
+
+- **WHEN** the same Betis player is imported twice for the same opening date with no contract block
+- **THEN** both worlds open with identical wages and expiry for him at Betis, and the first expiry sweep records no departure on account of the omitted block
+
+#### Scenario: The source supplies an expiry before opening
+
+- **WHEN** a non-loaned player's recorded employment ended before opening and no later agreement exists
+- **THEN** he goes through ordinary contract expiry and can enter free agency with the natural-expiry reason
+
+#### Scenario: A free agent and a loanee both lack main terms
+
+- **WHEN** one record has no club or loan and another has a simulated owner and a current loan to a different club
+- **THEN** the first player opens unattached and the second opens only at the borrower, with employment at his parent covering the spell

@@ -870,6 +870,7 @@ mod tests {
         };
         future.stage_pre_contract(
             PreContractAgreement {
+                signing_reason: None,
                 request_id: None,
                 pitch: None,
                 pitch_eligible: None,

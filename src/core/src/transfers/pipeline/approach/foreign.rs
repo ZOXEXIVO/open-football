@@ -151,7 +151,9 @@ impl ForeignApproachPass {
             ) {
                 Resolution::Approach(neg) => resolved.push(*neg),
                 Resolution::Refused(reject) => foreign_rejected.push(reject),
-                Resolution::Skip => {}
+                Resolution::Skip => log::debug!(target: "recruitment_census",
+                    "approach day={date} buyer={} player={} request={} decision=offer_deferred",
+                    cand.buying_club_id, cand.player_id, cand.shortlist_request_id),
             }
         }
 
@@ -304,6 +306,9 @@ impl ForeignApproachPass {
         if let Some(rejection) =
             Self::registration_rejection(cand, &seller, &buyer, foreign_registration)
         {
+            log::debug!(target: "recruitment_census",
+                "approach day={} buyer={} player={} request={} decision=registration_limit",
+                tick.date, cand.buying_club_id, cand.player_id, cand.shortlist_request_id);
             return rejection;
         }
 
@@ -405,6 +410,9 @@ impl ForeignApproachPass {
                 selling_club_name,
                 assessment.diagnostics.explain()
             );
+            log::debug!(target: "recruitment_census",
+                "approach day={date} buyer={} player={} request={} decision=gate_{:?}",
+                cand.buying_club_id, cand.player_id, cand.shortlist_request_id, assessment.blocking_reason);
             return Err(Resolution::Refused(Self::reject(cand)));
         }
 

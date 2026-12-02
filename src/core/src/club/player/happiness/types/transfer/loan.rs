@@ -411,7 +411,7 @@ impl Player {
         date: NaiveDate,
     ) -> Option<LoanSpellRecord> {
         let loan = self.contract_loan.as_ref()?;
-        let parent_club_id = loan.loan_from_club_id?;
+        let parent_club_id = loan.loan_from_club_id.unwrap_or(0);
         if let Some(last) = self.statistics_history.completed_loans.last()
             && last.borrower_club_id == borrower_club_id
             && last.parent_club_id == parent_club_id

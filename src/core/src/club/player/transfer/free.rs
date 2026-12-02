@@ -49,6 +49,8 @@ pub enum FreeAgentBlockReason {
     /// He would land surplus in the buyer's squad the day he arrived —
     /// no role to offer him.
     SurplusOnArrival,
+    /// A development brief needs observed upside and a regular playing opportunity.
+    NoDevelopmentRole,
     /// Buyer country reputation too far below the player's reference
     /// reputation even with the pressure-widened allowance.
     CountryReputationGap,
@@ -103,7 +105,7 @@ impl FreeAgentBlockReason {
             FreeAgentBlockReason::BelowMinimumAbility => 4,
             FreeAgentBlockReason::OutsideAgeBand => 4,
             FreeAgentBlockReason::AboveMaximumAbility => 5,
-            FreeAgentBlockReason::SurplusOnArrival => 5,
+            FreeAgentBlockReason::SurplusOnArrival | FreeAgentBlockReason::NoDevelopmentRole => 5,
             FreeAgentBlockReason::CountryReputationGap => 6,
             FreeAgentBlockReason::CrossContinentPressureTooLow => 7,
             FreeAgentBlockReason::RegionPrestigeGap => 8,
@@ -130,6 +132,7 @@ impl FreeAgentBlockReason {
             FreeAgentBlockReason::OutsideAgeBand => "outside_age_band",
             FreeAgentBlockReason::AboveMaximumAbility => "above_maximum_ability",
             FreeAgentBlockReason::SurplusOnArrival => "surplus_on_arrival",
+            FreeAgentBlockReason::NoDevelopmentRole => "no_development_role",
             FreeAgentBlockReason::CountryReputationGap => "country_reputation_gap",
             FreeAgentBlockReason::CrossContinentPressureTooLow => {
                 "cross_continent_pressure_too_low"
@@ -370,6 +373,7 @@ impl FreeAgentStatusCategory {
             // with better men — to him that is no club needing his position.
             Some(FreeAgentBlockReason::NoMatchingRequest)
             | Some(FreeAgentBlockReason::PositionMismatch)
+            | Some(FreeAgentBlockReason::NoDevelopmentRole)
             | Some(FreeAgentBlockReason::SurplusOnArrival) => Self::NoPositionNeed,
             Some(FreeAgentBlockReason::WageReservationMismatch) => Self::WageTooHigh,
             Some(FreeAgentBlockReason::CountryReputationGap)
@@ -442,6 +446,7 @@ pub struct FreeAgentStatusExplanation {
 /// that prices and later executes it.
 #[derive(Debug, Clone)]
 pub struct PreContractAgreement {
+    pub signing_reason: Option<&'static str>,
     pub request_id: Option<u32>,
     pub pitch: Option<RecruitmentPitch>,
     pub pitch_eligible: Option<bool>,

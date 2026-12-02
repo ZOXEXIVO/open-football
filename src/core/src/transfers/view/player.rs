@@ -405,6 +405,7 @@ impl<'a> SummaryInputs<'a> {
                 .and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id))
                 .map(|entry| entry.share),
             observed_ceiling: PotentialEstimator::observable_ceiling(player, date),
+            recent_growth: PotentialEstimator::recent_growth(player, date),
             observable_level: AbilityEstimator::observable_level(player),
             pathway_stage: player.pathway_stage(),
             // Regressed, so a small-sample season does not fool the
@@ -746,22 +747,6 @@ impl CountryPlayerLookup {
                 country, club, ctx, team, player, date,
             ))
         }))
-    }
-
-    /// Indexed counterpart of [`PlayerView::find_player_in_country`]: a
-    /// verified hit, else the scan.
-    pub(in crate::transfers) fn find_player<'a>(
-        &self,
-        country: &'a Country,
-        player_id: u32,
-    ) -> Option<&'a Player> {
-        if let Some(&(club_idx, _)) = self.slot_by_player.get(&player_id)
-            && let Some(club) = country.clubs.get(club_idx as usize)
-            && let Some(player) = PlayerView::find_player_in_club(club, player_id)
-        {
-            return Some(player);
-        }
-        PlayerView::find_player_in_country(country, player_id)
     }
 }
 

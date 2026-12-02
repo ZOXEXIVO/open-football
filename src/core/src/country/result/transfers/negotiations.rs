@@ -6205,6 +6205,79 @@ mod tournament_contacts {
     }
 
     #[test]
+    fn after_two_rollovers_a_funded_foreign_tip_reaches_registration_subject_to_the_quota() {
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        for blocked in [false, true] {
+            RandomEngine::with_country_stream(1707, || {
+                let (mut data, target, opened, watched) =
+                    FormWatch::madrid_pursuit_in(true, true, false, true, blocked);
+                assert!(
+                    watched,
+                    "a recent observation must get a hearing after two rollovers"
+                );
+                let buyer = data.country(1).unwrap().clubs[0].id;
+                let country = data.country(1).unwrap();
+                let talks: Vec<_> = country
+                    .transfer_market
+                    .negotiations
+                    .values()
+                    .filter(|t| t.player_id == target && !t.is_loan)
+                    .collect();
+                if blocked {
+                    let limits = SquadRegistrationLimits::new(1, &country.regulations);
+                    assert!(
+                        limits
+                            .count(&country.clubs[0])
+                            .would_block(data.player(target).unwrap().country_id)
+                    );
+                    assert!(talks.is_empty());
+                    assert!(country.transfer_market.transfer_history.is_empty());
+                    return;
+                }
+                assert_eq!(talks.len(), 1);
+                let mut summary = TransferActivitySummary::new();
+                for days in 1..=48 {
+                    let date = opened + chrono::Duration::days(days);
+                    let outcomes = NegotiationPass::resolve_pending_negotiations(
+                        data.country_mut(1).unwrap(),
+                        date,
+                        &MarketMap::default(),
+                        &[],
+                        &mut summary,
+                    );
+                    let moves = super::super::execution::TransferExecutor::move_all(
+                        &mut data,
+                        &outcomes.deferred,
+                        date,
+                    );
+                    assert!(moves.failed.is_empty());
+                }
+                let country = data.country(1).unwrap();
+                let rows: Vec<_> = country
+                    .transfer_market
+                    .transfer_history
+                    .iter()
+                    .filter(|r| r.player_id == target)
+                    .collect();
+                assert_eq!(
+                    rows.len(),
+                    1,
+                    "talks {:?}",
+                    country
+                        .transfer_market
+                        .negotiations
+                        .values()
+                        .map(|n| (&n.phase, &n.status, &n.rejection_reason))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!((rows[0].from_club_id, rows[0].to_club_id), (300, buyer));
+                assert!(rows[0].fee.amount > 0.0 && country.clubs[0].teams.contains_player(target));
+            });
+        }
+    }
+
+    #[test]
     fn tournament_file_can_become_a_paid_foreign_approach_in_the_next_window() {
         use crate::utils::random::engine::RandomEngine;
         let _seed = RandomEngine::hold_seed_for_test(17);

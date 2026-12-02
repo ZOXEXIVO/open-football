@@ -1,7 +1,5 @@
-mod appearances;
 mod development;
 pub mod routes;
-use appearances::AppearanceDecision;
 use development::DevelopmentCareer;
 
 use crate::leagues::address::LeagueAddress;
@@ -62,7 +60,6 @@ pub struct PlayerTransfersTemplate {
     pub transfer_status: PlayerTransferStatusDto,
     pub listing: Option<PlayerListingDto>,
     pub interested_clubs: Vec<PlayerInterestedClubDto>,
-    pub appearance_decisions: Vec<AppearanceDecision>,
     pub development: Vec<DevelopmentCareer>,
     pub monitoring: Vec<PlayerMonitoringClubDto>,
     pub monitoring_count: usize,
@@ -347,7 +344,6 @@ impl PlayerTransfersPage {
             transfer_status: view.transfer_status,
             listing: view.listing,
             interested_clubs: view.interested_clubs,
-            appearance_decisions: view.appearance_decisions,
             development: view.development,
             monitoring: view.monitoring,
             monitoring_count: view.monitoring_count,
@@ -359,7 +355,6 @@ impl PlayerTransfersPage {
 }
 
 struct TransfersView {
-    appearance_decisions: Vec<AppearanceDecision>,
     development: Vec<DevelopmentCareer>,
     transfer_status: PlayerTransferStatusDto,
     listing: Option<PlayerListingDto>,
@@ -419,7 +414,6 @@ impl TransfersView {
                 i18n,
             ),
             listing: Self::listing(country, player),
-            appearance_decisions: AppearanceDecision::for_player(data, player.id, i18n),
             development: DevelopmentCareer::for_player(data, player, i18n),
             negotiations: Self::negotiations(country, data, player),
             interested_clubs: data
@@ -678,13 +672,14 @@ mod tests {
     use core::club::player::calculators::FreeAgentReleaseReason;
     use core::competitions::global::GlobalCompetitions;
     use core::continent::Continent;
+    use core::continent::competitions::{CompetitionStage, EUROPA_LEAGUE_SLUG};
     use core::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use core::shared::fullname::FullName;
     use core::shared::{Currency, CurrencyValue, Location};
     use core::transfers::deal::reason::{AbilityBand, ScoutVerdict};
     use core::transfers::gate::TransferMoveStage;
     use core::transfers::pipeline::{
-        FileObservation, FileReading, ScoutingRecommendation, ShortlistCandidate,
+        FileObservation, FileReading, InterestStage, ScoutingRecommendation, ShortlistCandidate,
         ShortlistCandidateStatus, TransferNeedReason,
     };
     use core::transfers::scouting::recruitment::ScoutMonitoringSource;
@@ -1237,8 +1232,7 @@ mod tests {
             AppearanceCompetition, AppearanceContext, AppearanceEvidence, RecruitmentExperience,
             TeamInfo,
         };
-        use core::continent::competitions::{CompetitionStage, EUROPA_LEAGUE_SLUG};
-        use core::transfers::pipeline::{AppearanceInterest, InterestStage};
+        use core::transfers::pipeline::AppearanceInterest;
         let row = |day, starts, minutes| AppearanceEvidence {
             context: Arc::new(AppearanceContext {
                 fixture_id: Some(format!("cup-{day}").into()),
@@ -1515,7 +1509,22 @@ mod tests {
                 &app,
                 format!("/{lang}/players/1-seb-nava/transfers"),
             ));
-            let appearances = |html: &str| {
+            let unmonitored = runtime.block_on(transfer_page_html(
+                &app,
+                format!("/{lang}/players/3-seb-nava/transfers"),
+            ));
+            let monitoring_title = format!(
+                "<h3 id=\"scout-monitoring-title\">{}</h3>",
+                localization.t("scout_monitoring")
+            );
+            let transfer_pages = [&html, &unmonitored];
+            for html in transfer_pages {
+                assert!(
+                    !html.contains(localization.t("appearance_decisions")),
+                    "{lang}"
+                );
+                assert!(!html.contains("appearance-decisions-"), "{lang}");
+                assert_eq!(html.matches(&monitoring_title).count(), 1, "{lang}");
                 assert!(html.contains(localization.t("development_future_first_team")));
                 assert!(
                     html.contains(
@@ -1541,13 +1550,14 @@ mod tests {
                         )
                     );
                 }
-                assert_appearance_decisions(html, &localization);
-            };
-            appearances(&html);
-            appearances(&runtime.block_on(transfer_page_html(
-                &app,
-                format!("/{lang}/players/3-seb-nava/transfers"),
-            )));
+            }
+            let [panel, empty_panel] = transfer_pages.map(|page| {
+                let (_, after_title) = page.split_once(&monitoring_title).unwrap();
+                after_title.split_once("</section>").unwrap().0
+            });
+            assert!(empty_panel.contains("<span class=\"fm-panel-count\">0</span>"));
+            assert!(empty_panel.contains(localization.t("no_scout_monitoring")));
+            assert!(!empty_panel.contains("scout-monitoring-table"));
             let interested = html.split_once("fm-pt-clubs\"").unwrap().1;
             let interested = interested.split_once("</div>").unwrap().0;
             let flag_label =
@@ -1559,13 +1569,6 @@ mod tests {
                  <span class=\"flag flag-ru fm-pt-club-flag-spaced\" {flag_label}"
             )));
             assert!(interested.contains("</span>&nbsp;No Senior Team"));
-            let panel = html
-                .split_once("scout-monitoring\"")
-                .unwrap()
-                .1
-                .split_once("</section>")
-                .unwrap()
-                .0;
             assert!(panel.contains(&format!("aria-label=\"{label}\" tabindex=\"0\"")));
             assert!(panel.contains(&format!("href=\"/{lang}/teams/amkar-perm\"")));
             assert!(panel.contains(&format!(
@@ -1647,96 +1650,31 @@ mod tests {
         assert!(!html.contains("scout-monitoring-table"));
         assert!(!html.contains("fm-pt-clubs"));
 
-        runtime
-            .block_on(world.edit(|data| {
-                data.club_mut(11)
-                    .unwrap()
-                    .transfer_plan
-                    .appearance_interest
-                    .remove(&1)
-                    .unwrap();
-            }))
-            .unwrap()
-            .unwrap();
-        let html = runtime.block_on(transfer_page_html(
-            &app,
-            "/en/players/1-seb-nava/transfers".into(),
-        ));
-        assert!(html.contains("scout-monitoring-table"));
-        assert!(!html.contains("appearance-decisions-title"));
-        assert!(!html.contains("appearance-decisions-scroll"));
-    }
-
-    fn assert_appearance_decisions(html: &str, i18n: &I18n) {
-        let title = format!(
-            "<h3 id=\"appearance-decisions-title\">{}</h3>",
-            i18n.t("appearance_decisions")
-        );
-        let (_, after_title) = html.split_once(&title).unwrap();
-        let (section, _) = after_title.split_once("</section>").unwrap();
-        let (head, body) = section.split_once("<tbody>").unwrap();
-        let (_, wrapper) = head.split_once("<div ").unwrap();
-        let (region, _) = wrapper.split_once('>').unwrap();
-        assert!(region.contains("role=\"region\""));
-        assert!(region.contains("aria-labelledby=\"appearance-decisions-title\""));
-        assert!(region.contains("tabindex=\"0\""));
-        assert!(head.contains("class=\"fm-squad appearance-decisions-table\""));
-        let headers: Vec<_> = head.split("<th ").skip(1).map(table_cell_text).collect();
-        assert_eq!(head.matches("scope=\"col\"").count(), headers.len());
-        assert_eq!(
-            headers,
-            [
-                "date",
-                "club",
-                "status",
-                "team",
-                "competition",
-                "appearance_involvement"
-            ]
-            .map(|key| i18n.t(key))
-        );
-
-        let involvement = |appearances: &str, minutes: &str| {
-            [
-                i18n.t("appearance_count").replace("{n}", appearances),
-                i18n.t("appearance_substitutes").replace("{n}", appearances),
-                i18n.t("appearance_minutes").replace("{n}", minutes),
-            ]
-            .join(" · ")
-        };
-        let season = i18n.t("appearance_side_season").replace("{season}", "2030");
-        let enquiry = format!(
-            "{} · {season} ({})",
-            involvement("1", "3"),
-            involvement("2", "11")
-        );
-        let competition = format!("{} · {}", i18n.t("europa_league"), i18n.t("quarter_finals"));
-        let expected = [
-            (14, "player_status_enquiry", enquiry),
-            (7, "watched", involvement("1", "8")),
-        ];
-        let rows: Vec<_> = body.split("<tr>").skip(1).collect();
-        assert_eq!(rows.len(), expected.len());
-        for (row, (day, stage, figures)) in rows.into_iter().zip(expected) {
-            let cells: Vec<_> = row.split("<td").skip(1).map(table_cell_text).collect();
-            assert_eq!(
-                cells,
-                [
-                    observation_date(day).to_string().as_str(),
-                    "Amkar",
-                    i18n.t(stage),
-                    "Real Madrid",
-                    &competition,
-                    &figures
-                ]
-            );
+        let snapshot = world.snapshot().unwrap();
+        let plan = &snapshot.club(11).unwrap().transfer_plan;
+        for player_id in [1, 3] {
+            let history = &plan.appearance_interest[&player_id];
+            let expected = [
+                (7, InterestStage::Watch, 8),
+                (14, InterestStage::Enquiry, 3),
+            ];
+            assert_eq!(history.len(), expected.len());
+            for (decision, (day, stage, minutes)) in history.iter().zip(expected) {
+                assert_eq!(decision.decided_on, observation_date(day));
+                assert_eq!(decision.stage, stage);
+                let appearance = &decision.evidence.example;
+                assert_eq!(appearance.context.side.name, "Real Madrid");
+                assert_eq!(appearance.context.competition_slug, EUROPA_LEAGUE_SLUG);
+                assert_eq!(
+                    appearance.context.round,
+                    Some(CompetitionStage::QuarterFinals)
+                );
+                assert_eq!(appearance.substitute_appearances(), Some(1));
+                assert_eq!(appearance.minutes, Some(minutes));
+            }
+            assert_eq!(history[1].evidence.side_total.appearances, 2);
+            assert_eq!(history[1].evidence.side_total.minutes, Some(11));
         }
-    }
-
-    fn table_cell_text(cell: &str) -> &str {
-        let (_, content) = cell.split_once('>').unwrap();
-        let (text, _) = content.split_once('<').unwrap();
-        text
     }
 
     async fn transfer_page_html(app: &axum::Router, path: String) -> String {

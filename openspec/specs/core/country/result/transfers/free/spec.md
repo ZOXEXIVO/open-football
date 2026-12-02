@@ -155,3 +155,17 @@ From the first eligible search after release, clubs following a tournament SHALL
 
 - **WHEN** a released teenager's Europa League appearances bring two offers and his agent tells the first club that the second offers more starts
 - **THEN** the first club can revise its supported role or wage within its limits, or let him choose the rival, and a private scout visit alone gives the agent no competing offer to cite
+
+### Requirement: A free signing for development needs a credible development role
+
+A club SHALL fulfill a development request with a free signing only when its assessment supports improvement and it can offer a credible role for that development. This SHALL apply when a matching player is the only available candidate and when another unresolved request covers the same position. The club SHALL weigh preferred ages gradually and carry the selected purpose into the offer and registration.
+
+#### Scenario: An experienced free agent offers only immediate cover
+
+- **WHEN** a 42-year-old is available at an affordable wage and meets the positional and playing-level requirements, but the club has no evidence or role supporting his further development
+- **THEN** the development request stays open and any signing through a genuine cover request records the cover reason
+
+#### Scenario: An out-of-range free agent has documented progress
+
+- **WHEN** a free agent outside the preferred ages has credible evidence of improvement, a viable development role and acceptable terms
+- **THEN** the club can pursue him for development and the registration carries the purpose on which the offer was made

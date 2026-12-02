@@ -444,32 +444,23 @@ The table SHALL show club groups in descending order of the club's senior first-
 - **WHEN** a player has no monitoring entries
 - **THEN** the panel SHALL show a count of zero and the localized empty-state message in place of the table
 
-### Requirement: Scouting and transfer interest decisions are readable at desktop and phone widths
+### Requirement: Player Transfers omits the appearance-based interest panel and preserves its history
 
-The player’s Transfers page SHALL display each recorded appearance-based interest decision in its own row, newest first. The six columns SHALL have headers in the page language for Date, Club, Status, Team, Competition and Involvement, in that order. The table SHALL use the header band, cell padding and row separators used by Scout Monitoring. Each date SHALL fit on one line. Names and involvement details SHALL wrap within their cells and remain readable in full.
+In every supported language, `/{lang}/players/{player_slug}/transfers` SHALL omit the entire “Scouting and transfer interest” section, including its heading, rows and focusable scroll region. Scout Monitoring SHALL continue to show and count its own monitoring entries. Interested Clubs SHALL continue to show its existing list.
 
-#### Scenario: Comparing decisions on desktop
+Viewing the page SHALL preserve the club’s dated decisions and original appearance evidence for internal recruitment use.
 
-- **WHEN** a reader opens the English Transfers page at a 1440 px viewport with a Feyenoord offer and an earlier Paris Saint-Germain watch for appearances with Spartak Moscow
-- **THEN** all six columns SHALL fit in the panel for these records, with each club, stage and fielding team aligned under its own header
-- **AND** if the offer row records one appearance, one start and 92 minutes alongside season totals of 20 appearances, 20 starts and 1851 minutes, all six figures SHALL be readable in that row
+#### Scenario: A monitored player has a watch and an enquiry on file
 
-#### Scenario: Reading the last column on a phone
+- **WHEN** a reader opens the player’s Transfers page in any supported language
+- **THEN** the page shows Scout Monitoring once, with its existing club groups, scout rows and entry count
+- **AND** the response omits the localized decisions heading, table and scroll region even though both dated decisions exist
 
-- **WHEN** the six columns need more space than the panel has at a phone width such as 320 or 390 px
-- **THEN** the reader SHALL be able to scroll horizontally from Date through Involvement by touch within the table region while the panel title and the surrounding page stay in place
-- **AND** the date SHALL remain visible at the start of the row and short involvement figures such as “Minutes 92” SHALL fit together on a line at the other end
+#### Scenario: A player has historical interest and no current monitoring
 
-#### Scenario: Keyboard access in the selected language
-
-- **WHEN** a keyboard user tabs to the overflowing table on a localized Transfers page
-- **THEN** the scroll region SHALL have a visible focus indicator and an accessible name matching the localized “Scouting and transfer interest” heading
-- **AND** the user SHALL be able to scroll to the last column and back to the first with the arrow keys
-
-#### Scenario: A player has monitoring entries but no appearance-based decisions
-
-- **WHEN** a club is monitoring a player whose interest decision history is empty
-- **THEN** the page SHALL show Scout Monitoring and omit the “Scouting and transfer interest” heading, table and scroll region
+- **WHEN** a reader opens the Transfers page for a player who has a dated interest decision and no monitoring entries
+- **THEN** Scout Monitoring shows a count of zero and its localized empty state, and the page omits the decisions panel
+- **AND** the club can still retrieve its decision after the request
 
 ### Requirement: Player news leads with the facts that distinguish the story
 
@@ -514,14 +505,16 @@ When a weekly paper publishes another enriched story about the same player in th
 - **WHEN** a reader returns to the earlier issue after the player changes clubs or accumulates more assists
 - **THEN** the earlier report SHALL still give its original tally, borrowing side and phrasing on both the player's and publishing club's News pages.
 
-### Requirement: The player pages explain appearance-led interest and manager commitments
+### Requirement: Clubs retain appearance-led interest and the player Events page explains manager commitments
 
-When verified football materially contributed to a scouting or recruitment decision shown on the player's Transfers page, that decision SHALL identify the side, known competition and involvement the club considered at the time. The Events page SHALL show agreed coaching or playing-time commitments and their reviews, with the manager, date, target, delivered evidence and outcome as available. These records SHALL remain readable after a loan return, release or move. Unknown details SHALL be omitted or described as unknown, and the explanations SHALL use the selected language.
+The simulation SHALL retain each club’s appearance-based watches, enquiries and offers with the date, stage, fielding side, known competition and involvement. Clubs SHALL continue recording new decisions under the existing rules. The evidence behind each decision SHALL remain available internally after a loan return, release or move.
+
+The Events page SHALL show agreed coaching or playing-time commitments and their reviews, with the manager, date, target, delivered evidence and outcome as available. These records SHALL remain readable after a loan return, release or move. Unknown details SHALL be omitted or described as unknown, and the explanations SHALL use the selected language.
 
 #### Scenario: Reading why a club followed a released player
 
-- **WHEN** a club with a suitable vacancy acts on two first-team substitute appearances and the user opens the free agent's Transfers page
-- **THEN** the decision names the club that fielded him and identifies the two substitute appearances as a reason for interest at the stage actually reached
+- **WHEN** a club with a suitable vacancy acts on two first-team substitute appearances and a reader opens the free agent’s Transfers page
+- **THEN** the recruiting club can still retrieve the fielding side and the two substitute appearances as evidence for the stage it reached
 
 #### Scenario: Following a manager's word across a move
 
@@ -531,16 +524,19 @@ When verified football materially contributed to a scouting or recruitment decis
 #### Scenario: An old record only identifies appearances
 
 - **WHEN** an interest decision relied on an imported record with two verified appearances and unknown minutes
-- **THEN** the explanation reports the appearances in the selected language and omits the minute total
+- **THEN** its internal evidence retains the two appearances and the minutes remain unknown
 
-### Requirement: The player's history explains continental interest and the outcome of a development signing
+### Requirement: Player history preserves continental interest evidence and explains development signings
 
-A dated item of interest SHALL show the club and stage actually reached and, when continental experience influenced it, the known tournament, round and involvement that club saw. The player pages SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
+Each dated record of continental interest SHALL retain the recruiting club, stage actually reached, and the known tournament, round and involvement that club saw.
+
+The player pages SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
 
 #### Scenario: A scout watched the first leg
 
-- **WHEN** a scout opens a file after a late substitute appearance in a Europa League quarter-final and the player starts the second leg a week later
-- **THEN** the original item still names the fielding club, tournament, round and substitute appearance the scout saw, and an enquiry or offer appears only if that later stage occurred
+- **WHEN** a scout opens a file after a late substitute appearance in a Europa League quarter-final, the Transfers page is viewed, and the player starts the second leg a week later
+- **THEN** the original watch retains the fielding side, tournament, round and substitute involvement the scout saw
+- **AND** a later enquiry or offer is recorded at its own date and stage if the club makes one
 
 #### Scenario: Following a player from purchase to return
 

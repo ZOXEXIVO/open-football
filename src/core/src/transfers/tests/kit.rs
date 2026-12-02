@@ -770,6 +770,7 @@ impl TestSummary {
             skill_ability: self.ability,
             planned_share: None,
             observed_ceiling: self.ability,
+            recent_growth: 0.0,
             observable_level: self.ability,
             pathway_stage: PathwayStage::Rotation,
             average_rating: 6.8,

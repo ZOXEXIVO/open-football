@@ -905,6 +905,9 @@ impl ShortlistPass {
                     days_left_frac,
                 );
                 let board_decision = club.board.hear(&proposal);
+                log::debug!(target: "recruitment_census",
+                    "hearing day={date} buyer={} player={} request={} decision={board_decision:?} reason={}",
+                    club.id, top.player_id, req.id, req.reason.as_signing_reason_key());
                 let veto_reason: Option<&str> = if board_decision.is_approved() {
                     None
                 } else {

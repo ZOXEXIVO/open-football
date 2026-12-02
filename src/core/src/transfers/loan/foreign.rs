@@ -43,7 +43,7 @@ use crate::transfers::market::knowledge::{ClubMarketKnowledge, PlacementReachInd
 use crate::transfers::market::{TransferListing, TransferListingOrigin, TransferListingType};
 use crate::transfers::pipeline::processor::PlayerSummary;
 use crate::transfers::pipeline::trace::{MarketSwitches, TransferTrace};
-use crate::transfers::pipeline::{TransferRequest, TransferRequestStatus};
+use crate::transfers::pipeline::{TransferNeedReason, TransferRequest, TransferRequestStatus};
 use crate::transfers::squad::arrival::{LoanFootballBoard, LoanPromise};
 use crate::transfers::{MarketAffinity, MarketAffinityInputs, MarketMap, MoveKind};
 use crate::utils::FormattingUtils;
@@ -211,6 +211,7 @@ impl ForeignBorrower<'_> {
         board: &ForeignLoanBoard<'_>,
         best: &PlayerSummary,
         reason: TransferReason,
+        request: Option<&TransferRequest>,
         from_compatriot_sweep: bool,
     ) -> ForeignLoanAction {
         let staged = ForeignLoanStance::read(&self.buyer_loan_ctx, best, self.market_map);
@@ -219,11 +220,13 @@ impl ForeignBorrower<'_> {
             player: best.clone(),
             offer_amount: FormattingUtils::round_fee(Self::asking(best) * LoanMoney::OFFER_SHARE),
             reason,
-            is_development: ForeignUnsolicitedLoanTarget::development_for(best),
+            request_id: request.map(|r| r.id),
+            is_development: ForeignUnsolicitedLoanTarget::development_for(best)
+                || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning),
             from_compatriot_sweep,
             player_importance: staged.0,
             sporting_drop: staged.1,
-            loan_verdict: self.stamped_verdict(board, best),
+            loan_verdict: self.stamped_verdict(board, best, request),
         }
     }
 
@@ -307,15 +310,43 @@ impl ForeignBorrower<'_> {
     /// and the wage his club would keep paying all travel on the
     /// summary: this country cannot reach into his club's squad to read
     /// any of them, which is the same reason `leave_pressure` travels.
-    fn agreement_for(&self, board: &ForeignLoanBoard<'_>, p: &PlayerSummary) -> Option<f32> {
+    fn agreement_for(
+        &self,
+        board: &ForeignLoanBoard<'_>,
+        p: &PlayerSummary,
+        request: Option<&TransferRequest>,
+    ) -> Option<f32> {
         if p.parent_loan.is_some_and(|parent| {
             !LoanAgreement::needs_projection(&parent.willingness, p.player_id)
         }) {
             return None;
         }
-        let minutes = self.minutes(p)?;
-        let Some((inputs, _)) = self.priced(p, board.mid_season_window, minutes) else {
-            return self.legacy_allows(p);
+        let minutes = self.minutes(p, request)?;
+        let preference = if let Some(r) = request {
+            if !r.supports_development(
+                p.age,
+                p.observable_level,
+                p.observed_ceiling,
+                p.recent_growth,
+                minutes.away > 0.25,
+            ) {
+                return None;
+            }
+            if r.reason == TransferNeedReason::DevelopmentSigning {
+                log::debug!(target: "recruitment_census",
+                    "development_case day={} buyer={} player={} request={} route=foreign_loan \
+                     age={} min={} max={} level={} ceiling={} growth={} minutes={}",
+                    self.date, self.club.id, p.player_id, r.id, p.age, r.preferred_age_min,
+                    r.preferred_age_max, p.observable_level, p.observed_ceiling, p.recent_growth,
+                    minutes.away,
+                );
+            }
+            r.age_preference(p.age)
+        } else {
+            1.0
+        };
+        let Some((inputs, _)) = self.priced(p, board.mid_season_window, minutes, request) else {
+            return self.legacy_allows(p).map(|score| score * preference);
         };
         if TransferTrace::is(p.player_id) {
             TransferTrace::line(
@@ -329,10 +360,14 @@ impl ForeignBorrower<'_> {
                 ),
             );
         }
-        LoanAgreement::price(&inputs)
+        LoanAgreement::price(&inputs).map(|score| score * preference)
     }
 
-    fn minutes(&self, p: &PlayerSummary) -> Option<PlacementMinutes> {
+    fn minutes(
+        &self,
+        p: &PlayerSummary,
+        request: Option<&TransferRequest>,
+    ) -> Option<PlacementMinutes> {
         if !self.football.can_fund(
             p.nationality_country_id,
             FormattingUtils::round_fee(ForeignBorrower::asking(p) * LoanMoney::OFFER_SHARE),
@@ -343,7 +378,8 @@ impl ForeignBorrower<'_> {
         }
         self.football.opportunity(
             ArrivalCandidate::from_market(p),
-            ForeignUnsolicitedLoanTarget::development_for(p),
+            ForeignUnsolicitedLoanTarget::development_for(p)
+                || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning),
             p.planned_share.unwrap_or(p.starter_share),
         )
     }
@@ -360,8 +396,14 @@ impl ForeignBorrower<'_> {
         &self,
         board: &ForeignLoanBoard<'_>,
         p: &PlayerSummary,
+        request: Option<&TransferRequest>,
     ) -> Option<LoanGuardVerdict> {
-        let (inputs, verdict) = self.priced(p, board.mid_season_window, self.minutes(p)?)?;
+        let (inputs, verdict) = self.priced(
+            p,
+            board.mid_season_window,
+            self.minutes(p, request)?,
+            request,
+        )?;
         let (parent, _, _, money) = LoanAgreement::terms(&inputs);
         Some(verdict?.about(parent.score, money.affordability))
     }
@@ -391,6 +433,7 @@ impl ForeignBorrower<'_> {
         p: &PlayerSummary,
         mid_season_window: bool,
         minutes: PlacementMinutes,
+        request: Option<&TransferRequest>,
     ) -> Option<(AgreementInputs, Option<LoanGuardVerdict>)> {
         if LoanAgreement::disarmed() {
             return None;
@@ -431,7 +474,7 @@ impl ForeignBorrower<'_> {
             clearly_better_ahead: self
                 .borrower_position_depth
                 .clearly_better_ahead(group, p.skill_ability),
-            need: self.need_for(p),
+            need: self.need_for(p, request),
             slot_room: self.slot_room(p),
             mid_season_window,
             candidate: p.observable_level,
@@ -460,12 +503,8 @@ impl ForeignBorrower<'_> {
 
     /// How badly this club wants a body in that shirt — the same
     /// reading the domestic scan and the seller broadcast take.
-    fn need_for(&self, p: &PlayerSummary) -> f32 {
+    fn need_for(&self, p: &PlayerSummary, request: Option<&TransferRequest>) -> f32 {
         let group = p.position_group;
-        let request = self
-            .open_requests
-            .iter()
-            .find(|r| r.position.position_group() == group);
         let ideal = group.ideal_squad_depth();
         let held = self.borrower_position_depth.headcount(group);
         BorrowerNeed {
@@ -507,6 +546,7 @@ impl MarketLoad {
 /// One open request's slate: every foreign candidate for that shirt, scored.
 struct RequestSlate<'p> {
     group: PlayerFieldPositionGroup,
+    id: u32,
     reason: &'static str,
     candidates: Vec<(&'p PlayerSummary, f32)>,
 }
@@ -562,6 +602,7 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
                     board,
                     best,
                     TransferReason::key(request.reason),
+                    borrower.open_requests.iter().find(|r| r.id == request.id),
                     false,
                 ));
                 claimed.insert(best.player_id);
@@ -583,6 +624,7 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
                     board,
                     best,
                     TransferReason::key("signing_reason_loan_foreign_prospect"),
+                    None,
                     borrower.compatriot_sweep,
                 ));
                 claimed.insert(best.player_id);
@@ -669,9 +711,9 @@ impl LoanPipeline {
         if suitor.prefers_alternative(&summary, fee)
             || fee > suitor.max_loan_fee
             || suitor
-                .minutes(&summary)
+                .minutes(&summary, None)
                 .is_none_or(|m| m.away < 0.50 || m.away <= home_share)
-            || ForeignLoanScan::scored(&suitor, &board, &summary).is_none()
+            || ForeignLoanScan::scored(&suitor, &board, &summary, None).is_none()
         {
             return false;
         }
@@ -682,6 +724,7 @@ impl LoanPipeline {
                 &board,
                 &summary,
                 TransferReason::key("signing_reason_loan_broadcast"),
+                None,
                 false,
             );
             if let Some(quoted) = quoted_fee {
@@ -739,6 +782,7 @@ struct ForeignLoanAction {
     player: PlayerSummary,
     offer_amount: f64,
     reason: TransferReason,
+    request_id: Option<u32>,
     /// Age-classified development loan — the borrower cleared the
     /// stricter minutes gate, so the offer promises a regular
     /// shirt ([`LoanPromise`]).
@@ -1317,11 +1361,12 @@ impl ForeignLoanScan {
                     // a credible one for a man of his standing at all.
                     && Self::move_is_credible(borrower, board, p)
                     })
-                    .filter_map(|p| Self::scored(borrower, board, p))
+                    .filter_map(|p| Self::scored(borrower, board, p, Some(request)))
                     .collect();
 
                 RequestSlate {
                     group: pos_group,
+                    id: request.id,
                     // Same shape as the domestic request scan — the
                     // request's "why" goes on the loan's history row.
                     reason: request.reason.as_signing_reason_key(),
@@ -1387,7 +1432,7 @@ impl ForeignLoanScan {
             // a credible one for a man of his standing at all.
             && Self::move_is_credible(borrower, board, p)
             })
-            .filter_map(|p| Self::scored(borrower, board, p))
+            .filter_map(|p| Self::scored(borrower, board, p, None))
             .collect()
     }
 
@@ -1429,8 +1474,9 @@ impl ForeignLoanScan {
         borrower: &ForeignBorrower<'_>,
         board: &ForeignLoanBoard<'_>,
         p: &'p PlayerSummary,
+        request: Option<&TransferRequest>,
     ) -> Option<(&'p PlayerSummary, f32)> {
-        let agreed = borrower.agreement_for(board, p)?;
+        let agreed = borrower.agreement_for(board, p, request)?;
         Self::foreign_interest(
             borrower,
             board,
@@ -1611,6 +1657,7 @@ impl ForeignLoanScan {
             negotiation.has_option_to_buy = coming_home;
             negotiation.is_unsolicited = is_unsolicited;
             negotiation.reason = action.reason.clone();
+            negotiation.shortlist_request_id = action.request_id;
             negotiation.selling_country_id = Some(action.player.country_id);
             negotiation.selling_continent_id = Some(action.player.continent_id);
             negotiation.selling_country_code = action.player.country_code.clone();

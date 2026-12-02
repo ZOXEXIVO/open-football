@@ -32,6 +32,8 @@ impl PlayerTransfer {
 
 #[derive(Debug, Clone)]
 pub struct CompletedTransfer {
+    /// Only a medical-stage agreement has a provisional registration to retract.
+    pub(crate) negotiation_id: Option<u32>,
     pub player_id: u32,
     pub player_name: String,
     pub from_club_id: u32,
@@ -83,6 +85,7 @@ impl CompletedTransfer {
         let season_year = Season::from_date(transfer_date).start_year;
 
         CompletedTransfer {
+            negotiation_id: None,
             player_id,
             player_name,
             from_club_id,
