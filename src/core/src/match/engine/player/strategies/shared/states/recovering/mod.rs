@@ -1,12 +1,6 @@
-use crate::PlayerFieldPositionGroup;
-use crate::r#match::defenders::states::shared::DefenderCondition;
-use crate::r#match::forwarders::states::shared::ForwardCondition;
-use crate::r#match::goalkeepers::states::shared::GoalkeeperCondition;
-use crate::r#match::midfielders::states::shared::MidfielderCondition;
 use crate::r#match::player::strategies::processor::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
-use crate::r#match::player::strategies::shared::ActivityIntensity;
 use crate::r#match::player::strategies::shared::states::CommonInjuredState;
 use nalgebra::Vector3;
 
@@ -77,24 +71,6 @@ impl StateProcessingHandler for CommonRecoveringState {
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {
-        let group = ctx
-            .player
-            .tactical_position
-            .current_position
-            .position_group();
-        match group {
-            PlayerFieldPositionGroup::Goalkeeper => {
-                GoalkeeperCondition::new(ActivityIntensity::Low).process(ctx)
-            }
-            PlayerFieldPositionGroup::Defender => {
-                DefenderCondition::new(ActivityIntensity::Low).process(ctx)
-            }
-            PlayerFieldPositionGroup::Midfielder => {
-                MidfielderCondition::new(ActivityIntensity::Low).process(ctx)
-            }
-            PlayerFieldPositionGroup::Forward => {
-                ForwardCondition::new(ActivityIntensity::Low).process(ctx)
-            }
-        }
+        CommonInjuredState::process_low_intensity_conditions(ctx);
     }
 }

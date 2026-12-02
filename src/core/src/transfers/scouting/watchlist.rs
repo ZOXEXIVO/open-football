@@ -889,31 +889,8 @@ impl MarketKnowledge {
     /// a centre-back who never scores has no breakout score and a very high
     /// standing one.
     fn discovery_score(s: &PlayerSummary) -> f32 {
-        let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs {
-            position_group: s.position_group,
-            goals: s.goals,
-            assists: s.assists,
-            appearances: s.appearances,
-            average_rating: s.average_rating,
-            age: s.age,
-            league_reputation: s.seller_ctx.league_reputation,
-            is_league_top_scorer: false,
-            scoring_rank: None,
-            recent_award_points: 0.0,
-        })
-        .score;
-        let standing = StandingSignal::compute(&StandingInputs {
-            position_group: s.position_group,
-            skill_ability: s.skill_ability,
-            age: s.age,
-            league_reputation: s.seller_ctx.league_reputation,
-            position_group_rank: s.seller_ctx.position_group_rank,
-            international_apps: s.international_apps,
-            prior_season_rating: s.career_record.prior_season_rating,
-            prior_season_appearances: s.career_record.prior_season_appearances,
-            seasons_as_regular: s.career_record.seasons_as_regular,
-        })
-        .score;
+        let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s)).score;
+        let standing = StandingSignal::compute(&StandingInputs::from_summary(s)).score;
         breakout.max(standing)
     }
 

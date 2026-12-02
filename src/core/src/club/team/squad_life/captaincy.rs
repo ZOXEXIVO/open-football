@@ -229,6 +229,33 @@ impl CaptaincyAssigner {
         file(new_captain, EpisodeKind::CaptaincyAwarded);
     }
 
+    /// Emit a captaincy happiness event. The armband changing hands always
+    /// carries the same context (dressing-room scope, the player's own
+    /// leadership attribute) and the same cooldown; only the direction and
+    /// the magnitude differ between a captain and a vice.
+    fn emit_armband_event(player: &mut Player, kind: LeadershipEventKind, magnitude: f32) {
+        let event_type = match kind {
+            LeadershipEventKind::CaptaincyAwarded => HappinessEventType::CaptaincyAwarded,
+            LeadershipEventKind::CaptaincyRemoved => HappinessEventType::CaptaincyRemoved,
+            _ => return,
+        };
+        let lctx = LeadershipEventContext::new(kind)
+            .with_leadership_attribute(player.skills.mental.leadership);
+        let happiness_ctx = HappinessEventContext::new(
+            HappinessEventCause::Other,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::DressingRoom,
+        )
+        .with_leadership_context(lctx);
+        player.happiness.add_event_with_context_and_cooldown(
+            event_type,
+            magnitude,
+            None,
+            happiness_ctx,
+            CAPTAINCY_EVENT_COOLDOWN_DAYS,
+        );
+    }
+
     /// Emit `CaptaincyRemoved` for the outgoing captain (only if still in
     /// squad) and `CaptaincyAwarded` for the incoming one.
     fn emit_handover_events(team: &mut Team, old_captain: Option<u32>, new_captain: Option<u32>) {
@@ -240,41 +267,13 @@ impl CaptaincyAssigner {
             && let Some(p) = team.players.players.iter_mut().find(|p| p.id == old_id)
         {
             let mag = CaptaincyMagnitude::removed(p);
-            let lctx = LeadershipEventContext::new(LeadershipEventKind::CaptaincyRemoved)
-                .with_leadership_attribute(p.skills.mental.leadership);
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::Other,
-                HappinessEventSeverity::from_magnitude(mag),
-                HappinessEventScope::DressingRoom,
-            )
-            .with_leadership_context(lctx);
-            p.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::CaptaincyRemoved,
-                mag,
-                None,
-                happiness_ctx,
-                CAPTAINCY_EVENT_COOLDOWN_DAYS,
-            );
+            Self::emit_armband_event(p, LeadershipEventKind::CaptaincyRemoved, mag);
         }
         if let Some(new_id) = new_captain
             && let Some(p) = team.players.players.iter_mut().find(|p| p.id == new_id)
         {
             let mag = CaptaincyMagnitude::awarded(p);
-            let lctx = LeadershipEventContext::new(LeadershipEventKind::CaptaincyAwarded)
-                .with_leadership_attribute(p.skills.mental.leadership);
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::Other,
-                HappinessEventSeverity::from_magnitude(mag),
-                HappinessEventScope::DressingRoom,
-            )
-            .with_leadership_context(lctx);
-            p.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::CaptaincyAwarded,
-                mag,
-                None,
-                happiness_ctx,
-                CAPTAINCY_EVENT_COOLDOWN_DAYS,
-            );
+            Self::emit_armband_event(p, LeadershipEventKind::CaptaincyAwarded, mag);
         }
     }
 
@@ -301,42 +300,14 @@ impl CaptaincyAssigner {
             && let Some(p) = team.players.players.iter_mut().find(|p| p.id == old_id)
         {
             let mag = CaptaincyMagnitude::removed(p) * Self::VICE_MAGNITUDE_SCALE;
-            let lctx = LeadershipEventContext::new(LeadershipEventKind::CaptaincyRemoved)
-                .with_leadership_attribute(p.skills.mental.leadership);
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::Other,
-                HappinessEventSeverity::from_magnitude(mag),
-                HappinessEventScope::DressingRoom,
-            )
-            .with_leadership_context(lctx);
-            p.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::CaptaincyRemoved,
-                mag,
-                None,
-                happiness_ctx,
-                CAPTAINCY_EVENT_COOLDOWN_DAYS,
-            );
+            Self::emit_armband_event(p, LeadershipEventKind::CaptaincyRemoved, mag);
         }
         if let Some(new_id) = new_vice
             && Some(new_id) != old_captain
             && let Some(p) = team.players.players.iter_mut().find(|p| p.id == new_id)
         {
             let mag = CaptaincyMagnitude::awarded(p) * Self::VICE_MAGNITUDE_SCALE;
-            let lctx = LeadershipEventContext::new(LeadershipEventKind::CaptaincyAwarded)
-                .with_leadership_attribute(p.skills.mental.leadership);
-            let happiness_ctx = HappinessEventContext::new(
-                HappinessEventCause::Other,
-                HappinessEventSeverity::from_magnitude(mag),
-                HappinessEventScope::DressingRoom,
-            )
-            .with_leadership_context(lctx);
-            p.happiness.add_event_with_context_and_cooldown(
-                HappinessEventType::CaptaincyAwarded,
-                mag,
-                None,
-                happiness_ctx,
-                CAPTAINCY_EVENT_COOLDOWN_DAYS,
-            );
+            Self::emit_armband_event(p, LeadershipEventKind::CaptaincyAwarded, mag);
         }
     }
 }

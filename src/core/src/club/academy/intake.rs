@@ -305,39 +305,7 @@ impl ClubAcademy {
         index: usize,
         total_players: usize,
     ) -> PlayerPositionType {
-        if total_players >= 4 && index == 0 {
-            PlayerPositionType::Goalkeeper
-        } else {
-            let position_roll = IntegerUtils::random(0, 100);
-
-            match position_roll {
-                0..=5 => PlayerPositionType::Goalkeeper,
-                6..=20 => match IntegerUtils::random(0, 5) {
-                    0 => PlayerPositionType::DefenderLeft,
-                    1 => PlayerPositionType::DefenderRight,
-                    2 | 3 => PlayerPositionType::DefenderCenter,
-                    4 => PlayerPositionType::WingbackLeft,
-                    _ => PlayerPositionType::WingbackRight,
-                },
-                21..=50 => match IntegerUtils::random(0, 3) {
-                    0 => PlayerPositionType::DefensiveMidfielder,
-                    1 => PlayerPositionType::MidfielderLeft,
-                    2 => PlayerPositionType::MidfielderRight,
-                    _ => PlayerPositionType::MidfielderCenter,
-                },
-                51..=75 => match IntegerUtils::random(0, 2) {
-                    0 => PlayerPositionType::AttackingMidfielderLeft,
-                    1 => PlayerPositionType::AttackingMidfielderRight,
-                    _ => PlayerPositionType::AttackingMidfielderCenter,
-                },
-                _ => match IntegerUtils::random(0, 3) {
-                    0 => PlayerPositionType::Striker,
-                    1 => PlayerPositionType::ForwardLeft,
-                    2 => PlayerPositionType::ForwardRight,
-                    _ => PlayerPositionType::ForwardCenter,
-                },
-            }
-        }
+        PositionAssigner::generic_position(index, total_players)
     }
 }
 

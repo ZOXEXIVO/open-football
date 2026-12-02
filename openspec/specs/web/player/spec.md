@@ -444,6 +444,33 @@ The table SHALL show club groups in descending order of the club's senior first-
 - **WHEN** a player has no monitoring entries
 - **THEN** the panel SHALL show a count of zero and the localized empty-state message in place of the table
 
+### Requirement: Scouting and transfer interest decisions are readable at desktop and phone widths
+
+The player’s Transfers page SHALL display each recorded appearance-based interest decision in its own row, newest first. The six columns SHALL have headers in the page language for Date, Club, Status, Team, Competition and Involvement, in that order. The table SHALL use the header band, cell padding and row separators used by Scout Monitoring. Each date SHALL fit on one line. Names and involvement details SHALL wrap within their cells and remain readable in full.
+
+#### Scenario: Comparing decisions on desktop
+
+- **WHEN** a reader opens the English Transfers page at a 1440 px viewport with a Feyenoord offer and an earlier Paris Saint-Germain watch for appearances with Spartak Moscow
+- **THEN** all six columns SHALL fit in the panel for these records, with each club, stage and fielding team aligned under its own header
+- **AND** if the offer row records one appearance, one start and 92 minutes alongside season totals of 20 appearances, 20 starts and 1851 minutes, all six figures SHALL be readable in that row
+
+#### Scenario: Reading the last column on a phone
+
+- **WHEN** the six columns need more space than the panel has at a phone width such as 320 or 390 px
+- **THEN** the reader SHALL be able to scroll horizontally from Date through Involvement by touch within the table region while the panel title and the surrounding page stay in place
+- **AND** the date SHALL remain visible at the start of the row and short involvement figures such as “Minutes 92” SHALL fit together on a line at the other end
+
+#### Scenario: Keyboard access in the selected language
+
+- **WHEN** a keyboard user tabs to the overflowing table on a localized Transfers page
+- **THEN** the scroll region SHALL have a visible focus indicator and an accessible name matching the localized “Scouting and transfer interest” heading
+- **AND** the user SHALL be able to scroll to the last column and back to the first with the arrow keys
+
+#### Scenario: A player has monitoring entries but no appearance-based decisions
+
+- **WHEN** a club is monitoring a player whose interest decision history is empty
+- **THEN** the page SHALL show Scout Monitoring and omit the “Scouting and transfer interest” heading, table and scroll region
+
 ### Requirement: Player news leads with the facts that distinguish the story
 
 For hat-tricks, substitute contributions, playing-time concerns, assist-led loan reports, scout sightings and sourced transfer rumours, the player News tab SHALL show a localized headline and body whose angle reflects the recorded situation. Each supported situation SHALL have at least two distinct headline/body pairs in each supported press language. Within a pair, the lead and supporting detail SHALL agree. Older stories lacking the new detail SHALL use factual wording supported by what the edition holds.

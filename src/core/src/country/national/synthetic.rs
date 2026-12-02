@@ -6,20 +6,11 @@
 
 use super::NationalTeam;
 use super::types::{NationalSelectionPolicy, NationalTeamLevel, SQUAD_SIZE, SYNTHETIC_POSITIONS};
-use crate::club::player::development::PlayerDevelopment;
-use crate::club::player::interaction::ManagerInteractionLog;
-use crate::club::player::load::PlayerLoad;
-use crate::club::player::mind::PlayerMind;
-use crate::club::player::rapport::PlayerRapport;
 use crate::shared::FullName;
-use crate::transfers::HomePull;
 use crate::utils::IntegerUtils;
 use crate::{
-    Mental, PersonAttributes, PersonBehaviour, PersonBehaviourState, Physical, Player,
-    PlayerAttributes, PlayerDecisionHistory, PlayerFoots, PlayerHappiness, PlayerMailbox,
-    PlayerPosition, PlayerPositionType, PlayerPositions, PlayerPreferredFoot, PlayerSkills,
-    PlayerStatistics, PlayerStatisticsHistory, PlayerStatus, PlayerTraining, PlayerTrainingHistory,
-    Relations, Technical,
+    Mental, PersonAttributes, Physical, Player, PlayerAttributes, PlayerPosition,
+    PlayerPositionType, PlayerPositions, PlayerSkills, Technical,
 };
 use chrono::{Datelike, NaiveDate};
 
@@ -141,84 +132,29 @@ impl NationalTeam {
 
         let position_level = (skill_factor * 20.0) as u8;
 
-        let mut player = Player {
+        let mut player = Player::skeleton(
             id,
-            full_name: FullName::with_full(
+            FullName::with_full(
                 format!("NT{}", seed_offset),
                 format!("Player{}", country_id),
                 String::new(),
             ),
-            birth_date: NaiveDate::from_ymd_opt(year, month, day)
+            NaiveDate::from_ymd_opt(year, month, day)
                 .unwrap_or(NaiveDate::from_ymd_opt(year, 1, 1).unwrap()),
             country_id,
-            nationality_continent_id: None,
-            nationality_region: None,
-            home_pull: HomePull::default(),
-            behaviour: PersonBehaviour {
-                state: PersonBehaviourState::Normal,
-            },
-            attributes: Self::synthetic_attributes(base_skill),
-            happiness: PlayerHappiness::new(),
-            statuses: PlayerStatus { statuses: vec![] },
-            skills: Self::synthetic_skills(base_skill),
-            contract: None,
-            contract_loan: None,
-            positions: PlayerPositions {
+            Self::synthetic_skills(base_skill),
+            PlayerPositions {
                 positions: vec![PlayerPosition {
                     position,
                     level: position_level,
                 }],
             },
-            preferred_foot: PlayerPreferredFoot::Right,
-            foots: PlayerFoots::from_preferred(&PlayerPreferredFoot::Right),
-            player_attributes: Self::synthetic_player_attributes(ability),
-            mailbox: PlayerMailbox::new(),
-            training: PlayerTraining::new(),
-            training_history: PlayerTrainingHistory::new(),
-            relations: Relations::new(),
-            statistics: PlayerStatistics::default(),
-            friendly_statistics: PlayerStatistics::default(),
-            international_statistics: Vec::new(),
-            friendly_source_slug: None,
-            cup_statistics: PlayerStatistics::default(),
-            cup_statistics_by_competition: Vec::new(),
-            statistics_history: PlayerStatisticsHistory::new(),
-            decision_history: PlayerDecisionHistory::new(),
-            mind: PlayerMind::new(),
-            individual_training: None,
-            languages: Vec::new(),
-            last_transfer_date: None,
-            plan: None,
-            favorite_clubs: Vec::new(),
-            sold_from: None,
-            sell_on_obligations: Vec::new(),
-            traits: Vec::new(),
-            is_force_match_selection: false,
-            rapport: PlayerRapport::new(),
-            promises: Vec::new(),
-            interactions: ManagerInteractionLog::new(),
-            pending_signing: None,
-            matchday_assignment: None,
-            generated: true,
-            retired: false,
-            international_retired: false,
-            load: PlayerLoad::new(),
-            development: PlayerDevelopment::default(),
-            pending_contract_ask: None,
-            pending_pre_contract: None,
-            last_intl_caps_paid: 0,
-            free_agent_state: None,
-            availability_market: None,
-            squad_social_view: None,
-            squad_standing_view: None,
-            transfer_request_reasons: Vec::new(),
-            transfer_request: Default::default(),
-            big_stage_inclination: 0.0,
-            // Synthetic seniors (age 22-34) are established pros, not debutants.
-            made_senior_debut: true,
-            awards_count: Default::default(),
-            release_reason: None,
-        };
+            Self::synthetic_player_attributes(ability),
+        );
+        player.attributes = Self::synthetic_attributes(base_skill);
+        player.generated = true;
+        // Synthetic seniors (age 22-34) are established pros, not debutants.
+        player.made_senior_debut = true;
         player.begin_development(now);
         player
     }

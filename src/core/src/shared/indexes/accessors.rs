@@ -291,6 +291,21 @@ pub struct StaffMonitoringRow {
 }
 
 impl SimulatorData {
+    /// UI label for a scout's monitoring row. Kept in one place so the club
+    /// dashboard and the staff workload page cannot disagree.
+    fn monitoring_status_label(status: ScoutMonitoringStatus) -> &'static str {
+        match status {
+            ScoutMonitoringStatus::Active => "active",
+            ScoutMonitoringStatus::Paused => "paused",
+            ScoutMonitoringStatus::ReportReady => "report_ready",
+            ScoutMonitoringStatus::PromotedToShortlist => "shortlisted",
+            ScoutMonitoringStatus::Negotiating => "negotiating",
+            ScoutMonitoringStatus::Signed => "signed",
+            ScoutMonitoringStatus::Lost => "lost",
+            ScoutMonitoringStatus::Rejected => "rejected",
+        }
+    }
+
     /// Get all continental competition matches (CL, EL, Conference, Copa
     /// Libertadores) for a club.
     pub fn continental_matches_for_club(&self, club_id: u32) -> Vec<ContinentalMatchRow<'_>> {
@@ -503,16 +518,7 @@ impl SimulatorData {
                 let scout_name = self
                     .staff_with_team(m.scout_staff_id)
                     .map(|(s, _)| s.display_name());
-                let status = match m.status {
-                    ScoutMonitoringStatus::Active => "active",
-                    ScoutMonitoringStatus::Paused => "paused",
-                    ScoutMonitoringStatus::ReportReady => "report_ready",
-                    ScoutMonitoringStatus::PromotedToShortlist => "shortlisted",
-                    ScoutMonitoringStatus::Negotiating => "negotiating",
-                    ScoutMonitoringStatus::Signed => "signed",
-                    ScoutMonitoringStatus::Lost => "lost",
-                    ScoutMonitoringStatus::Rejected => "rejected",
-                };
+                let status = Self::monitoring_status_label(m.status);
                 PlayerMonitoringDetail {
                     club_id: club.id,
                     club_name: club.name.clone(),
@@ -572,16 +578,7 @@ impl SimulatorData {
                                 (club_name, t.slug.clone())
                             })
                             .unwrap_or_default();
-                        let status = match m.status {
-                            ScoutMonitoringStatus::Active => "active",
-                            ScoutMonitoringStatus::Paused => "paused",
-                            ScoutMonitoringStatus::ReportReady => "report_ready",
-                            ScoutMonitoringStatus::PromotedToShortlist => "shortlisted",
-                            ScoutMonitoringStatus::Negotiating => "negotiating",
-                            ScoutMonitoringStatus::Signed => "signed",
-                            ScoutMonitoringStatus::Lost => "lost",
-                            ScoutMonitoringStatus::Rejected => "rejected",
-                        };
+                        let status = Self::monitoring_status_label(m.status);
                         // Latest meeting vote by this scout for this player, if any.
                         let latest_vote = plan
                             .recruitment_meetings

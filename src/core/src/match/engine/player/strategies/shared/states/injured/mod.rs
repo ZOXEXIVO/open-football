@@ -50,6 +50,16 @@ impl StateProcessingHandler for CommonInjuredState {
         // integrator never reads a stale sprint), while `Low` denies the
         // deep recovery a fully stationary player would otherwise bank —
         // the whole point is that the player comes back diminished.
+        Self::process_low_intensity_conditions(ctx);
+    }
+}
+
+impl CommonInjuredState {
+    /// Route condition processing to the role's own processor at `Low`
+    /// intensity. Shared with the recovering state: neither is a rest, so
+    /// both must keep the fatigue model's single entry point while denying
+    /// the recovery a stationary player would otherwise bank.
+    pub(crate) fn process_low_intensity_conditions(ctx: ConditionContext) {
         let group = ctx
             .player
             .tactical_position
@@ -70,9 +80,7 @@ impl StateProcessingHandler for CommonInjuredState {
             }
         }
     }
-}
 
-impl CommonInjuredState {
     /// Role default to rejoin in — mirrors `MatchPlayer::default_state`.
     pub(crate) fn default_state_for(group: PlayerFieldPositionGroup) -> PlayerState {
         match group {

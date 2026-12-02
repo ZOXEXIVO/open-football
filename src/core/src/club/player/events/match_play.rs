@@ -643,24 +643,7 @@ impl Player {
 
     fn record_costly_mistake(&mut self, o: &MatchOutcome<'_>) {
         let extra = (5.5 - o.effective_rating).clamp(0.0, 2.0);
-        let mut mp =
-            MatchPerformanceEventContext::new(MatchPerformanceKind::CostlyErrorUnderPressure)
-                .with_rating(o.effective_rating)
-                .with_minutes(o.stats.minutes_played)
-                .with_team_won(o.team_won)
-                .with_goal_margin(o.goal_margin())
-                .with_derby(o.is_derby)
-                .with_cup(o.is_cup)
-                .with_evidence(MatchPerformanceEvidence::LowRating);
-        if o.is_derby {
-            mp = mp.with_evidence(MatchPerformanceEvidence::DerbyFixture);
-        }
-        if o.is_cup {
-            mp = mp.with_evidence(MatchPerformanceEvidence::CupTie);
-        }
-        if self.attributes.pressure <= 7.0 {
-            mp = mp.with_evidence(MatchPerformanceEvidence::LowPressurePersonality);
-        }
+        let mp = MatchPerfContextBuilder::costly_error(self, o);
         let happiness_ctx = HappinessEventContext::new(
             HappinessEventCause::PoorFormPressure,
             HappinessEventSeverity::from_magnitude(2.0 + extra),

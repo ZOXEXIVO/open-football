@@ -35,6 +35,7 @@ use crate::PlayerFieldPositionGroup;
 use crate::PlayerStatCompetitionKind;
 use crate::club::player::statistics::PlayerStatLedgerEntry;
 use crate::club::player::transfer::{BigStagePull, BigStagePullConfig};
+use crate::transfers::pipeline::PlayerSummary;
 use std::cmp::Reverse;
 
 /// Observable career facts a standing read needs beyond the current
@@ -266,6 +267,25 @@ pub(in crate::transfers) struct StandingInputs {
     pub prior_season_appearances: u16,
     /// Completed seasons played as a regular, capped at three.
     pub seasons_as_regular: u8,
+}
+
+impl StandingInputs {
+    /// Read a target from the market summary, the only shape a foreign
+    /// buyer sees. Both discovery channels — the form watch and the
+    /// watchlist — must feed the signal identical inputs.
+    pub(in crate::transfers) fn from_summary(summary: &PlayerSummary) -> Self {
+        StandingInputs {
+            position_group: summary.position_group,
+            skill_ability: summary.skill_ability,
+            age: summary.age,
+            league_reputation: summary.seller_ctx.league_reputation,
+            position_group_rank: summary.seller_ctx.position_group_rank,
+            international_apps: summary.international_apps,
+            prior_season_rating: summary.career_record.prior_season_rating,
+            prior_season_appearances: summary.career_record.prior_season_appearances,
+            seasons_as_regular: summary.career_record.seasons_as_regular,
+        }
+    }
 }
 
 /// A scored standing read. Same 0..100 scale and the same

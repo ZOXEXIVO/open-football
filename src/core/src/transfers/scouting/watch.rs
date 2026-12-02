@@ -633,18 +633,7 @@ impl FormWatch {
             .iter()
             .chain(foreign_players.tournament_loanees(country.id))
         {
-            let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs {
-                position_group: s.position_group,
-                goals: s.goals,
-                assists: s.assists,
-                appearances: s.appearances,
-                average_rating: s.average_rating,
-                age: s.age,
-                league_reputation: s.seller_ctx.league_reputation,
-                is_league_top_scorer: false,
-                scoring_rank: None,
-                recent_award_points: 0.0,
-            });
+            let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s));
             // What a scout in the stands takes away that no scoreline
             // carries: how far above his own league's starter level he
             // plays, where he sits in his club's depth chart, how often his
@@ -652,18 +641,7 @@ impl FormWatch {
             // sample. This is the read that surfaces the defenders and
             // holding midfielders the breakout signal is structurally
             // blind to.
-            let standing = StandingSignal::compute(&StandingInputs {
-                position_group: s.position_group,
-                skill_ability: s.skill_ability,
-                age: s.age,
-                league_reputation: s.seller_ctx.league_reputation,
-                position_group_rank: s.seller_ctx.position_group_rank,
-                international_apps: s.international_apps,
-                prior_season_rating: s.career_record.prior_season_rating,
-                prior_season_appearances: s.career_record.prior_season_appearances,
-                seasons_as_regular: s.career_record.seasons_as_regular,
-            })
-            .score;
+            let standing = StandingSignal::compute(&StandingInputs::from_summary(s)).score;
 
             // A player who wants out of a league he has outgrown is himself
             // a lead — that is what an agent's phone call IS, and it is how

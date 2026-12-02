@@ -1282,10 +1282,6 @@ impl ForeignLoanScan {
         let plan = borrower.plan;
         let max_loan_fee = borrower.max_loan_fee;
         let avg_ability = borrower.avg_ability;
-        let scout_regions = &borrower.scout_regions;
-        let buyer_loan_ctx = &borrower.buyer_loan_ctx;
-        let club_region = borrower.club_region;
-        let country_id = borrower.country_id;
 
         plan.transfer_requests
             .iter()
@@ -1319,22 +1315,7 @@ impl ForeignLoanScan {
                     // go to a rep-2000 club. This prevents Serie A → Nigeria.
                     // Where a scout can see him, and whether the move is
                     // a credible one for a man of his standing at all.
-                    && HomeLoanGates::reach_ok(
-                        scout_regions.contains(&p.region) || buyer_loan_ctx.tournaments.observed(&p.experience).is_some(),
-                        p.nationality_country_id,
-                        p.nationality_region,
-                        country_id,
-                        club_region,
-                        p.home_return_wanted,
-                        ForeignUnsolicitedLoanTarget::development_for(p),
-                    )
-                    && TransferMovePlausibility::read_at(
-                        buyer_loan_ctx,
-                        p,
-                        MoveTerms::loan(true),
-                        borrower.market_reach(board, p),
-                    )
-                    .reaches(PursuitAction::FillNow.needs())
+                    && Self::move_is_credible(borrower, board, p)
                     })
                     .filter_map(|p| Self::scored(borrower, board, p))
                     .collect();
@@ -1362,9 +1343,6 @@ impl ForeignLoanScan {
         let club = borrower.club;
         let plan = borrower.plan;
         let max_loan_fee = borrower.max_loan_fee;
-        let scout_regions = &borrower.scout_regions;
-        let buyer_loan_ctx = &borrower.buyer_loan_ctx;
-        let club_region = borrower.club_region;
         let country_id = borrower.country_id;
         let scan_pool: &[&'p PlayerSummary] = if borrower.ordinary_foreign_scan {
             &board.loans
@@ -1407,25 +1385,41 @@ impl ForeignLoanScan {
             // into a far smaller ecosystem than his club's.
             // Where a scout can see him, and whether the move is
             // a credible one for a man of his standing at all.
-            && HomeLoanGates::reach_ok(
-                scout_regions.contains(&p.region) || buyer_loan_ctx.tournaments.observed(&p.experience).is_some(),
-                p.nationality_country_id,
-                p.nationality_region,
-                country_id,
-                club_region,
-                p.home_return_wanted,
-                ForeignUnsolicitedLoanTarget::development_for(p),
-            )
-            && TransferMovePlausibility::read_at(
-                buyer_loan_ctx,
-                p,
-                MoveTerms::loan(true),
-                borrower.market_reach(board, p),
-            )
-            .reaches(PursuitAction::FillNow.needs())
+            && Self::move_is_credible(borrower, board, p)
             })
             .filter_map(|p| Self::scored(borrower, board, p))
             .collect()
+    }
+
+    /// Whether a foreign target is both visible to the borrower's scouting
+    /// network and a credible move for a man of his standing. Shared by the
+    /// request-driven and the proactive development scans so the two can
+    /// never disagree about who is reachable.
+    fn move_is_credible(
+        borrower: &ForeignBorrower<'_>,
+        board: &ForeignLoanBoard<'_>,
+        p: &PlayerSummary,
+    ) -> bool {
+        HomeLoanGates::reach_ok(
+            borrower.scout_regions.contains(&p.region)
+                || borrower
+                    .buyer_loan_ctx
+                    .tournaments
+                    .observed(&p.experience)
+                    .is_some(),
+            p.nationality_country_id,
+            p.nationality_region,
+            borrower.country_id,
+            borrower.club_region,
+            p.home_return_wanted,
+            ForeignUnsolicitedLoanTarget::development_for(p),
+        ) && TransferMovePlausibility::read_at(
+            &borrower.buyer_loan_ctx,
+            p,
+            MoveTerms::loan(true),
+            borrower.market_reach(board, p),
+        )
+        .reaches(PursuitAction::FillNow.needs())
     }
 
     /// What the three sides would agree on — the parent's willingness, the

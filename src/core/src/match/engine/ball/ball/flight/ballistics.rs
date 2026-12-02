@@ -460,6 +460,30 @@ impl Ball {
         (velocity.x * velocity.x + velocity.y * velocity.y + vertical * vertical).sqrt()
     }
 
+    /// Apply the turf bounce to a ball's velocity and spin. The caller has
+    /// already pinned the ball to the ground; this covers the vertical
+    /// reflection, the surface kick, the spin the turf keeps, and the
+    /// horizontal speed cap that stops a bounce from adding energy.
+    fn bounce_on_turf(velocity: &mut Vector3<f32>, spin: &mut Vector3<f32>) {
+        velocity.z = -velocity.z * BOUNCE_COEFFICIENT;
+        let incoming = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
+        let (kick, retained) = SpinModel::bounce_kick(*spin, *velocity);
+        velocity.x += kick.x;
+        velocity.y += kick.y;
+        *spin *= retained;
+        let after = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
+        if after > incoming && after > 1.0e-6 {
+            let scale = incoming / after;
+            velocity.x *= scale;
+            velocity.y *= scale;
+        }
+        velocity.x *= 0.95;
+        velocity.y *= 0.95;
+        if velocity.z.abs() < 0.012 {
+            velocity.z = 0.0;
+        }
+    }
+
     /// Where a ball in flight first comes down where a man can play it.
     ///
     /// The same flight [`Ball::update_velocity`] runs — drag, gravity and
@@ -487,23 +511,7 @@ impl Ball {
                 }
                 bounced = true;
                 p.z = 0.0;
-                v.z = -v.z * BOUNCE_COEFFICIENT;
-                let incoming = (v.x * v.x + v.y * v.y).sqrt();
-                let (kick, retained) = SpinModel::bounce_kick(s, v);
-                v.x += kick.x;
-                v.y += kick.y;
-                s *= retained;
-                let after = (v.x * v.x + v.y * v.y).sqrt();
-                if after > incoming && after > 1.0e-6 {
-                    let scale = incoming / after;
-                    v.x *= scale;
-                    v.y *= scale;
-                }
-                v.x *= 0.95;
-                v.y *= 0.95;
-                if v.z.abs() < 0.012 {
-                    v.z = 0.0;
-                }
+                Self::bounce_on_turf(&mut v, &mut s);
             }
             if p.z <= 0.1 && v.z <= 0.0 {
                 break;
@@ -585,23 +593,7 @@ impl Ball {
             // to fix.
             if p.z <= 0.0 && v.z < 0.0 {
                 p.z = 0.0;
-                v.z = -v.z * BOUNCE_COEFFICIENT;
-                let incoming = (v.x * v.x + v.y * v.y).sqrt();
-                let (kick, retained) = SpinModel::bounce_kick(s, v);
-                v.x += kick.x;
-                v.y += kick.y;
-                s *= retained;
-                let after = (v.x * v.x + v.y * v.y).sqrt();
-                if after > incoming && after > 1.0e-6 {
-                    let scale = incoming / after;
-                    v.x *= scale;
-                    v.y *= scale;
-                }
-                v.x *= 0.95;
-                v.y *= 0.95;
-                if v.z.abs() < 0.012 {
-                    v.z = 0.0;
-                }
+                Self::bounce_on_turf(&mut v, &mut s);
             }
             let rolling = p.z <= 0.1 && v.z <= 0.0;
             if rolling {

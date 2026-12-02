@@ -1459,6 +1459,7 @@ mod tests {
             workers: crate::WorkerRegistry::empty(),
             ai: crate::AiConfig::new(),
         };
+        let world = state.world.clone();
         let app = routes::PlayerTransfersRoutes::create()
             .merge(crate::player::events::routes::PlayerEventsRoutes::create())
             .merge(TeamTransfersRoutes::router())
@@ -1540,43 +1541,7 @@ mod tests {
                         )
                     );
                 }
-                let panel = html
-                    .split_once(localization.t("appearance_decisions"))
-                    .unwrap()
-                    .1
-                    .split_once("</section>")
-                    .unwrap()
-                    .0;
-                let rows: Vec<_> = panel
-                    .split("<tbody>")
-                    .nth(1)
-                    .unwrap()
-                    .split("<tr>")
-                    .skip(1)
-                    .collect();
-                assert_eq!(rows.len(), 2);
-                for row in &rows {
-                    assert!(
-                        row.contains("Real Madrid")
-                            && row.contains(localization.t("europa_league"))
-                    );
-                    assert!(row.contains(localization.t("quarter_finals")));
-                    assert!(
-                        !row.contains(&localization.t("appearance_minutes").replace("{n}", "90"))
-                    );
-                }
-                assert!(rows[0].contains(localization.t("player_status_enquiry")));
-                assert!(
-                    rows[0].contains(&localization.t("appearance_substitutes").replace("{n}", "2"))
-                );
-                assert!(rows[1].contains(localization.t("watched")));
-                assert!(
-                    rows[1].contains(&localization.t("appearance_minutes").replace("{n}", "8"))
-                );
-                assert!(
-                    !rows[1]
-                        .contains(&localization.t("appearance_substitutes").replace("{n}", "2"))
-                );
+                assert_appearance_decisions(html, &localization);
             };
             appearances(&html);
             appearances(&runtime.block_on(transfer_page_html(
@@ -1681,6 +1646,97 @@ mod tests {
         assert!(html.contains("No scouts currently watching this player"));
         assert!(!html.contains("scout-monitoring-table"));
         assert!(!html.contains("fm-pt-clubs"));
+
+        runtime
+            .block_on(world.edit(|data| {
+                data.club_mut(11)
+                    .unwrap()
+                    .transfer_plan
+                    .appearance_interest
+                    .remove(&1)
+                    .unwrap();
+            }))
+            .unwrap()
+            .unwrap();
+        let html = runtime.block_on(transfer_page_html(
+            &app,
+            "/en/players/1-seb-nava/transfers".into(),
+        ));
+        assert!(html.contains("scout-monitoring-table"));
+        assert!(!html.contains("appearance-decisions-title"));
+        assert!(!html.contains("appearance-decisions-scroll"));
+    }
+
+    fn assert_appearance_decisions(html: &str, i18n: &I18n) {
+        let title = format!(
+            "<h3 id=\"appearance-decisions-title\">{}</h3>",
+            i18n.t("appearance_decisions")
+        );
+        let (_, after_title) = html.split_once(&title).unwrap();
+        let (section, _) = after_title.split_once("</section>").unwrap();
+        let (head, body) = section.split_once("<tbody>").unwrap();
+        let (_, wrapper) = head.split_once("<div ").unwrap();
+        let (region, _) = wrapper.split_once('>').unwrap();
+        assert!(region.contains("role=\"region\""));
+        assert!(region.contains("aria-labelledby=\"appearance-decisions-title\""));
+        assert!(region.contains("tabindex=\"0\""));
+        assert!(head.contains("class=\"fm-squad appearance-decisions-table\""));
+        let headers: Vec<_> = head.split("<th ").skip(1).map(table_cell_text).collect();
+        assert_eq!(head.matches("scope=\"col\"").count(), headers.len());
+        assert_eq!(
+            headers,
+            [
+                "date",
+                "club",
+                "status",
+                "team",
+                "competition",
+                "appearance_involvement"
+            ]
+            .map(|key| i18n.t(key))
+        );
+
+        let involvement = |appearances: &str, minutes: &str| {
+            [
+                i18n.t("appearance_count").replace("{n}", appearances),
+                i18n.t("appearance_substitutes").replace("{n}", appearances),
+                i18n.t("appearance_minutes").replace("{n}", minutes),
+            ]
+            .join(" · ")
+        };
+        let season = i18n.t("appearance_side_season").replace("{season}", "2030");
+        let enquiry = format!(
+            "{} · {season} ({})",
+            involvement("1", "3"),
+            involvement("2", "11")
+        );
+        let competition = format!("{} · {}", i18n.t("europa_league"), i18n.t("quarter_finals"));
+        let expected = [
+            (14, "player_status_enquiry", enquiry),
+            (7, "watched", involvement("1", "8")),
+        ];
+        let rows: Vec<_> = body.split("<tr>").skip(1).collect();
+        assert_eq!(rows.len(), expected.len());
+        for (row, (day, stage, figures)) in rows.into_iter().zip(expected) {
+            let cells: Vec<_> = row.split("<td").skip(1).map(table_cell_text).collect();
+            assert_eq!(
+                cells,
+                [
+                    observation_date(day).to_string().as_str(),
+                    "Amkar",
+                    i18n.t(stage),
+                    "Real Madrid",
+                    &competition,
+                    &figures
+                ]
+            );
+        }
+    }
+
+    fn table_cell_text(cell: &str) -> &str {
+        let (_, content) = cell.split_once('>').unwrap();
+        let (text, _) = content.split_once('<').unwrap();
+        text
     }
 
     async fn transfer_page_html(app: &axum::Router, path: String) -> String {

@@ -40,6 +40,7 @@ use crate::Player;
 use crate::PlayerPositionType;
 use crate::r#match::MatchPlayer;
 use crate::utils::DateUtils;
+use crate::{Mental, PersonAttributes, PlayerAttributes};
 use chrono::NaiveDate;
 use std::cmp::Ordering;
 
@@ -157,59 +158,66 @@ pub struct LeadershipCandidate {
 }
 
 impl LeadershipCandidate {
+    /// Build the shared signal block. Both the persisted and in-match views
+    /// carry the same mental / attribute / player-attribute groups, so the
+    /// field list lives here once.
+    fn from_signals(
+        id: u32,
+        age: u8,
+        position: PlayerPositionType,
+        mental: &Mental,
+        attributes: &PersonAttributes,
+        player_attributes: &PlayerAttributes,
+    ) -> Self {
+        LeadershipCandidate {
+            id,
+            age,
+            position,
+            leadership: mental.leadership,
+            teamwork: mental.teamwork,
+            determination: mental.determination,
+            composure: mental.composure,
+            professionalism: attributes.professionalism,
+            loyalty: attributes.loyalty,
+            pressure: attributes.pressure,
+            consistency: attributes.consistency,
+            important_matches: attributes.important_matches,
+            temperament: attributes.temperament,
+            sportsmanship: attributes.sportsmanship,
+            dirtiness: attributes.dirtiness,
+            controversy: attributes.controversy,
+            reputation: player_attributes.current_reputation as f32,
+            experience: player_attributes.international_apps as f32,
+            condition_pct: player_attributes.condition_percentage() as f32,
+            jadedness: player_attributes.jadedness.max(0) as f32,
+        }
+    }
+
     /// Build a candidate from a persisted `Player` evaluated at `date`
     /// (club / national selection, post-match roster lookups).
     pub fn from_player_at(player: &Player, date: NaiveDate) -> Self {
-        LeadershipCandidate {
-            id: player.id,
-            age: DateUtils::age(player.birth_date, date),
-            position: player.position(),
-            leadership: player.skills.mental.leadership,
-            teamwork: player.skills.mental.teamwork,
-            determination: player.skills.mental.determination,
-            composure: player.skills.mental.composure,
-            professionalism: player.attributes.professionalism,
-            loyalty: player.attributes.loyalty,
-            pressure: player.attributes.pressure,
-            consistency: player.attributes.consistency,
-            important_matches: player.attributes.important_matches,
-            temperament: player.attributes.temperament,
-            sportsmanship: player.attributes.sportsmanship,
-            dirtiness: player.attributes.dirtiness,
-            controversy: player.attributes.controversy,
-            reputation: player.player_attributes.current_reputation as f32,
-            experience: player.player_attributes.international_apps as f32,
-            condition_pct: player.player_attributes.condition_percentage() as f32,
-            jadedness: player.player_attributes.jadedness.max(0) as f32,
-        }
+        Self::from_signals(
+            player.id,
+            DateUtils::age(player.birth_date, date),
+            player.position(),
+            &player.skills.mental,
+            &player.attributes,
+            &player.player_attributes,
+        )
     }
 
     /// Build a candidate from a selected `MatchPlayer` evaluated at `date`.
     /// Used by the squad builders, which only carry the match-side player
     /// view.
     pub fn from_match_player_at(player: &MatchPlayer, date: NaiveDate) -> Self {
-        LeadershipCandidate {
-            id: player.id,
-            age: DateUtils::age(player.birth_date, date),
-            position: player.tactical_position.current_position,
-            leadership: player.skills.mental.leadership,
-            teamwork: player.skills.mental.teamwork,
-            determination: player.skills.mental.determination,
-            composure: player.skills.mental.composure,
-            professionalism: player.attributes.professionalism,
-            loyalty: player.attributes.loyalty,
-            pressure: player.attributes.pressure,
-            consistency: player.attributes.consistency,
-            important_matches: player.attributes.important_matches,
-            temperament: player.attributes.temperament,
-            sportsmanship: player.attributes.sportsmanship,
-            dirtiness: player.attributes.dirtiness,
-            controversy: player.attributes.controversy,
-            reputation: player.player_attributes.current_reputation as f32,
-            experience: player.player_attributes.international_apps as f32,
-            condition_pct: player.player_attributes.condition_percentage() as f32,
-            jadedness: player.player_attributes.jadedness.max(0) as f32,
-        }
+        Self::from_signals(
+            player.id,
+            DateUtils::age(player.birth_date, date),
+            player.tactical_position.current_position,
+            &player.skills.mental,
+            &player.attributes,
+            &player.player_attributes,
+        )
     }
 
     /// Normalise a 0..20 attribute to a 0..1 factor. Associated rather than

@@ -35,7 +35,7 @@ pub struct PenaltyShootoutKick {
     pub sudden_death: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchResultRaw {
     pub score: Option<Score>,
     /// Fixture facts fixed before kickoff, including the round of a continental tie.
@@ -149,39 +149,6 @@ pub struct MatchResultRaw {
     pub penalty_misses: Vec<u32>,
 }
 
-impl Clone for MatchResultRaw {
-    fn clone(&self) -> Self {
-        MatchResultRaw {
-            score: self.score.clone(),
-            fixture: self.fixture,
-            position_data: self.position_data.clone(),
-            recording_artifacts: self.recording_artifacts.clone(),
-            left_team_players: self.left_team_players.clone(),
-            right_team_players: self.right_team_players.clone(),
-            match_time_ms: self.match_time_ms,
-            additional_time_ms: self.additional_time_ms,
-            player_stats: self.player_stats.clone(),
-            substitutions: self.substitutions.clone(),
-            chances: self.chances.clone(),
-            physical_snapshots: self.physical_snapshots.clone(),
-            penalty_shootout: self.penalty_shootout.clone(),
-            player_of_the_match_id: self.player_of_the_match_id,
-            starting_home_tactic: self.starting_home_tactic,
-            starting_away_tactic: self.starting_away_tactic,
-            final_home_tactic: self.final_home_tactic,
-            final_away_tactic: self.final_away_tactic,
-            coach_home: self.coach_home.clone(),
-            coach_away: self.coach_away.clone(),
-            tally: self.tally.clone(),
-            weather: self.weather,
-            pitch: self.pitch,
-            standard_of_football: self.standard_of_football,
-            penalty_saves: self.penalty_saves.clone(),
-            penalty_misses: self.penalty_misses.clone(),
-        }
-    }
-}
-
 impl MatchResultRaw {
     /// Recover a stint when the team sheet survived without an individual line.
     pub(crate) fn minutes_from_sheet(&self, team: u32, player: u32, starter: bool) -> Option<u16> {
@@ -244,34 +211,10 @@ impl MatchResultRaw {
     }
 
     pub fn copy_without_data_positions(&self) -> Self {
-        MatchResultRaw {
-            score: self.score.clone(),
-            fixture: self.fixture,
-            position_data: ResultMatchPositionData::empty(),
-            recording_artifacts: None,
-            left_team_players: self.left_team_players.clone(),
-            right_team_players: self.right_team_players.clone(),
-            match_time_ms: self.match_time_ms,
-            additional_time_ms: self.additional_time_ms,
-            player_stats: self.player_stats.clone(),
-            substitutions: self.substitutions.clone(),
-            chances: self.chances.clone(),
-            physical_snapshots: self.physical_snapshots.clone(),
-            penalty_shootout: self.penalty_shootout.clone(),
-            player_of_the_match_id: self.player_of_the_match_id,
-            starting_home_tactic: self.starting_home_tactic,
-            starting_away_tactic: self.starting_away_tactic,
-            final_home_tactic: self.final_home_tactic,
-            final_away_tactic: self.final_away_tactic,
-            coach_home: self.coach_home.clone(),
-            coach_away: self.coach_away.clone(),
-            tally: self.tally.clone(),
-            weather: self.weather,
-            pitch: self.pitch,
-            standard_of_football: self.standard_of_football,
-            penalty_saves: self.penalty_saves.clone(),
-            penalty_misses: self.penalty_misses.clone(),
-        }
+        let mut copy = self.clone();
+        copy.position_data = ResultMatchPositionData::empty();
+        copy.recording_artifacts = None;
+        copy
     }
 
     /// Every goal in the order it was scored: when, on the match clock, and

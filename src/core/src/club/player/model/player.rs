@@ -30,8 +30,8 @@ use crate::club::player::transfer::processing::TransferDesireContext;
 use crate::club::player::transfer::request::TransferRequestStanding;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::{
-    PersonBehaviour, PlayerAttributes, PlayerClubContract, PlayerMailbox, PlayerResult,
-    PlayerSkills, PlayerTraining,
+    PersonBehaviour, PersonBehaviourState, PlayerAttributes, PlayerClubContract, PlayerMailbox,
+    PlayerResult, PlayerSkills, PlayerTraining,
 };
 use crate::context::GlobalContext;
 use crate::shared::fullname::FullName;
@@ -448,6 +448,90 @@ pub struct Player {
     /// player has actually left for the pool. `None` for a natural expiry.
     /// Read via [`Player::release_reason`]; set via [`Player::set_release_reason`].
     pub(crate) release_reason: Option<FreeAgentReleaseReason>,
+}
+
+impl Player {
+    /// A fresh-career player with every career field at its default and the
+    /// supplied identity, ability and role set. Both runtime generators and
+    /// the database builder start from here so a new `Player` field is
+    /// initialised in exactly one place.
+    pub(crate) fn skeleton(
+        id: u32,
+        full_name: FullName,
+        birth_date: NaiveDate,
+        country_id: u32,
+        skills: PlayerSkills,
+        positions: PlayerPositions,
+        player_attributes: PlayerAttributes,
+    ) -> Self {
+        Player {
+            id,
+            full_name,
+            birth_date,
+            country_id,
+            nationality_continent_id: None,
+            nationality_region: None,
+            home_pull: HomePull::default(),
+            behaviour: PersonBehaviour {
+                state: PersonBehaviourState::Normal,
+            },
+            attributes: PersonAttributes::default(),
+            happiness: PlayerHappiness::new(),
+            statuses: PlayerStatus { statuses: vec![] },
+            skills,
+            contract: None,
+            contract_loan: None,
+            positions,
+            preferred_foot: PlayerPreferredFoot::Right,
+            foots: PlayerFoots::from_preferred(&PlayerPreferredFoot::Right),
+            player_attributes,
+            mailbox: PlayerMailbox::new(),
+            training: PlayerTraining::new(),
+            training_history: PlayerTrainingHistory::new(),
+            relations: Relations::new(),
+            statistics: PlayerStatistics::default(),
+            friendly_statistics: PlayerStatistics::default(),
+            international_statistics: Vec::new(),
+            friendly_source_slug: None,
+            cup_statistics: PlayerStatistics::default(),
+            cup_statistics_by_competition: Vec::new(),
+            statistics_history: PlayerStatisticsHistory::new(),
+            decision_history: PlayerDecisionHistory::new(),
+            mind: PlayerMind::new(),
+            individual_training: None,
+            languages: Vec::new(),
+            last_transfer_date: None,
+            plan: None,
+            favorite_clubs: Vec::new(),
+            sold_from: None,
+            sell_on_obligations: Vec::new(),
+            traits: Vec::new(),
+            is_force_match_selection: false,
+            rapport: PlayerRapport::new(),
+            promises: Vec::new(),
+            interactions: ManagerInteractionLog::new(),
+            pending_signing: None,
+            matchday_assignment: None,
+            generated: false,
+            retired: false,
+            international_retired: false,
+            load: PlayerLoad::new(),
+            development: PlayerDevelopment::default(),
+            pending_contract_ask: None,
+            pending_pre_contract: None,
+            last_intl_caps_paid: 0,
+            free_agent_state: None,
+            availability_market: None,
+            squad_social_view: None,
+            squad_standing_view: None,
+            transfer_request_reasons: Vec::new(),
+            transfer_request: Default::default(),
+            big_stage_inclination: 0.0,
+            made_senior_debut: false,
+            awards_count: Default::default(),
+            release_reason: None,
+        }
+    }
 }
 
 /// Why a player has an active transfer request. The set is bounded so

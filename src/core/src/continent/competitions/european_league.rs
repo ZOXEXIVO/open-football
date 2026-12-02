@@ -1,10 +1,10 @@
+use super::group_stage::GroupStageFormat;
 use super::{
     CompetitionStage, CompetitionTier, ContinentalFixture, ContinentalMatch, ContinentalMatchday,
-    ContinentalMatchweek, GroupTable, KnockoutTie,
+    GroupTable, KnockoutTie,
 };
 use crate::Club;
 use crate::continent::ContinentalRankings;
-use crate::league::Season;
 use crate::league::simulation::matchday::MatchdayCommitments;
 use crate::r#match::{Match, MatchResult};
 use chrono::{Datelike, NaiveDate, Weekday};
@@ -109,127 +109,27 @@ impl<P: EuropeanLeagueProfile> EuropeanLeague<P> {
         self.participating_clubs = clubs[..count].to_vec();
         self.season_year = date.year() as u16;
 
-        let num_groups = (count / 4).clamp(1, 8);
-        self.groups = (0..num_groups)
-            .map(|g| {
-                let team_ids: Vec<u32> = (0..4)
-                    .filter_map(|i| {
-                        let idx = g + i * num_groups;
-                        self.participating_clubs.get(idx).copied()
-                    })
-                    .collect();
-                GroupTable::new(&team_ids)
-            })
-            .collect();
-
+        self.groups = GroupStageFormat::draw_groups(&self.participating_clubs);
         self.matches.clear();
-        let season = Season::new(self.season_year);
-
-        for (group_idx, group) in self.groups.iter().enumerate() {
-            let teams: Vec<u32> = group.rows.iter().map(|r| r.team_id).collect();
-            if teams.len() < 4 {
-                continue;
-            }
-
-            // Round-robin: 6 matches per group (each pair plays home & away)
-            let fixtures = [
-                (0, 1, 2, 3, 0), // MD1: 0v1, 2v3
-                (2, 0, 3, 1, 1), // MD2: 2v0, 3v1
-                (0, 3, 1, 2, 2), // MD3: 0v3, 1v2
-                (3, 0, 2, 1, 3), // MD4: 3v0, 2v1 (reverse)
-                (1, 0, 3, 2, 4), // MD5: 1v0, 3v2
-                (0, 2, 1, 3, 5), // MD6: 0v2, 1v3
-            ];
-
-            for (h1, a1, h2, a2, md) in fixtures {
-                self.matches.push(ContinentalMatch {
-                    home_team: teams[h1],
-                    away_team: teams[a1],
-                    date: ContinentalMatchweek::day(
-                        &season,
-                        ContinentalMatchweek::LEAGUE_PHASE[md],
-                        P::MATCH_WEEKDAYS,
-                        group_idx,
-                    ),
-                    stage: CompetitionStage::GroupStage,
-                    match_id: String::new(),
-                    result: None,
-                });
-                self.matches.push(ContinentalMatch {
-                    home_team: teams[h2],
-                    away_team: teams[a2],
-                    date: ContinentalMatchweek::day(
-                        &season,
-                        ContinentalMatchweek::LEAGUE_PHASE[md],
-                        P::MATCH_WEEKDAYS,
-                        group_idx,
-                    ),
-                    stage: CompetitionStage::GroupStage,
-                    match_id: String::new(),
-                    result: None,
-                });
-            }
-        }
+        GroupStageFormat::schedule_group_matches(
+            &mut self.matches,
+            &self.groups,
+            self.season_year,
+            P::MATCH_WEEKDAYS,
+        );
 
         self.current_stage = CompetitionStage::GroupStage;
     }
 
     /// Generate knockout round fixtures after group stage completes.
     pub fn generate_knockout_fixtures(&mut self) {
-        let mut winners = Vec::new();
-        let mut runners_up = Vec::new();
-
-        for group in &self.groups {
-            if group.rows.len() >= 2 {
-                let (w, r) = group.qualifiers();
-                winners.push(w);
-                runners_up.push(r);
-            }
-        }
-
-        // Draw: winner i vs runner-up (i+1) % n.
-        self.knockout_round.clear();
-        let num_ties = winners.len().min(runners_up.len());
-        for (i, &winner) in winners.iter().enumerate().take(num_ties) {
-            let r_idx = (i + 1) % runners_up.len();
-            self.knockout_round
-                .push(KnockoutTie::new(winner, runners_up[r_idx]));
-        }
-
-        let season = Season::new(self.season_year);
-
-        for (i, tie) in self.knockout_round.iter().enumerate() {
-            let leg1_date = ContinentalMatchweek::leg(
-                &season,
-                &ContinentalMatchweek::ROUND_OF_16_FIRST_LEGS,
-                P::MATCH_WEEKDAYS,
-                i,
-            );
-            let leg2_date = ContinentalMatchweek::leg(
-                &season,
-                &ContinentalMatchweek::ROUND_OF_16_SECOND_LEGS,
-                P::MATCH_WEEKDAYS,
-                i,
-            );
-
-            self.matches.push(ContinentalMatch {
-                home_team: tie.home_team,
-                away_team: tie.away_team,
-                date: leg1_date,
-                stage: CompetitionStage::RoundOf16,
-                match_id: String::new(),
-                result: None,
-            });
-            self.matches.push(ContinentalMatch {
-                home_team: tie.away_team,
-                away_team: tie.home_team,
-                date: leg2_date,
-                stage: CompetitionStage::RoundOf16,
-                match_id: String::new(),
-                result: None,
-            });
-        }
-
+        self.knockout_round = GroupStageFormat::knockout_ties(&self.groups);
+        GroupStageFormat::schedule_round_of_16(
+            &mut self.matches,
+            &self.knockout_round,
+            self.season_year,
+            P::MATCH_WEEKDAYS,
+        );
         self.current_stage = CompetitionStage::RoundOf16;
 
         info!(

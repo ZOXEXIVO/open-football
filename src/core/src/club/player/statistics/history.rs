@@ -68,6 +68,24 @@ pub struct PlayerStatisticsHistoryItem {
 }
 
 impl PlayerStatisticsHistoryItem {
+    /// Fold another row for the same (season, club, loan) spell into this
+    /// one: statistics add up, while the identity metadata is filled from
+    /// the other row only when this one is missing it.
+    fn absorb(&mut self, other: &PlayerStatisticsHistoryItem) {
+        self.statistics.merge_from(&other.statistics);
+        if self.transfer_fee.is_none() {
+            self.transfer_fee = other.transfer_fee;
+        }
+        self.seq_id = self.seq_id.max(other.seq_id);
+        if self.team_reputation == 0 && other.team_reputation > 0 {
+            self.team_reputation = other.team_reputation;
+        }
+        if self.league_name.is_empty() && !other.league_name.is_empty() {
+            self.league_name = other.league_name.clone();
+            self.league_slug = other.league_slug.clone();
+        }
+    }
+
     /// Freeze one live season spell into the history archive. Subs are
     /// folded into `played` so the frozen row keeps the old contract that
     /// every appearance is one game, wherever the row is written.
@@ -2586,18 +2604,7 @@ impl PlayerStatisticsHistory {
                 .iter_mut()
                 .find(|m| m.team_slug == entry.team_slug && m.is_loan == entry.is_loan)
             {
-                target.statistics.merge_from(&entry.statistics);
-                if target.transfer_fee.is_none() {
-                    target.transfer_fee = entry.transfer_fee;
-                }
-                target.seq_id = target.seq_id.max(entry.seq_id);
-                if target.team_reputation == 0 && entry.team_reputation > 0 {
-                    target.team_reputation = entry.team_reputation;
-                }
-                if target.league_name.is_empty() && !entry.league_name.is_empty() {
-                    target.league_name = entry.league_name;
-                    target.league_slug = entry.league_slug;
-                }
+                target.absorb(&entry);
             } else {
                 merged.push(entry);
             }
@@ -2662,18 +2669,7 @@ impl PlayerStatisticsHistory {
                     && m.team_slug == entry.team_slug
                     && m.is_loan == entry.is_loan
             }) {
-                target.statistics.merge_from(&entry.statistics);
-                if target.transfer_fee.is_none() {
-                    target.transfer_fee = entry.transfer_fee;
-                }
-                target.seq_id = target.seq_id.max(entry.seq_id);
-                if target.team_reputation == 0 && entry.team_reputation > 0 {
-                    target.team_reputation = entry.team_reputation;
-                }
-                if target.league_name.is_empty() && !entry.league_name.is_empty() {
-                    target.league_name = entry.league_name;
-                    target.league_slug = entry.league_slug;
-                }
+                target.absorb(&entry);
             } else {
                 merged.push(entry);
             }

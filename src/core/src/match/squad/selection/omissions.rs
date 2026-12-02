@@ -413,14 +413,10 @@ impl<'a> OmissionBuilder<'a> {
         morale < 40.0 && relationship < 0.0
     }
 
-    /// Map the coach engine's dominant decision reason into a
-    /// [`SelectionOmissionReason`], or `None` when memory isn't wired
-    /// in / the read doesn't yield a strong-enough negative signal.
-    fn coach_memory_reason(&self, omitted: &Player) -> Option<SelectionOmissionReason> {
-        let coach = self.coach?;
-        let slot = RoleReading::best_natural_position(omitted, self.tactics)?;
-        let natural_role_fit = (SlotFit::position_fit_score(omitted, slot) / 20.0).clamp(0.0, 1.0);
-        let coach_ctx = CoachSelectionContext {
+    /// The match context a coach-memory read needs, built once so the
+    /// omission paths cannot drift from the selection lenses.
+    fn coach_selection_context(&self, natural_role_fit: f32) -> CoachSelectionContext<'_> {
+        CoachSelectionContext {
             date: self.date,
             match_importance: self.match_importance,
             is_friendly: self.is_friendly,
@@ -432,7 +428,17 @@ impl<'a> OmissionBuilder<'a> {
             is_continental: matches!(self.competition, SelectionCompetition::ContinentalCup),
             natural_role_fit,
             is_succession_heir: self.succession_heirs,
-        };
+        }
+    }
+
+    /// Map the coach engine's dominant decision reason into a
+    /// [`SelectionOmissionReason`], or `None` when memory isn't wired
+    /// in / the read doesn't yield a strong-enough negative signal.
+    fn coach_memory_reason(&self, omitted: &Player) -> Option<SelectionOmissionReason> {
+        let coach = self.coach?;
+        let slot = RoleReading::best_natural_position(omitted, self.tactics)?;
+        let natural_role_fit = (SlotFit::position_fit_score(omitted, slot) / 20.0).clamp(0.0, 1.0);
+        let coach_ctx = self.coach_selection_context(natural_role_fit);
         let assessment = coach.assess_player_for_selection(omitted, &coach_ctx);
         // Only surface a coach-memory reason when the coach's
         // selection_confidence is actually negative on the player —

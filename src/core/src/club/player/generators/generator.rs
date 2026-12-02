@@ -1,21 +1,13 @@
 use crate::Goalkeeping;
-use crate::club::player::development::PlayerDevelopment;
-use crate::club::player::interaction::ManagerInteractionLog;
 use crate::club::player::language::{Language, PlayerLanguage};
-use crate::club::player::load::PlayerLoad;
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
-use crate::club::player::mind::PlayerMind;
-use crate::club::player::rapport::PlayerRapport;
 use crate::shared::{FullName, PersonIdOrder};
-use crate::transfers::HomePull;
 use crate::utils::IntegerUtils;
 use crate::utils::random::engine::RandomEngine;
 use crate::{
-    Mental, PeopleNameGeneratorData, PersonAttributes, PersonBehaviour, PersonBehaviourState,
-    Physical, Player, PlayerAttributes, PlayerClubContract, PlayerDecisionHistory, PlayerFoots,
-    PlayerHappiness, PlayerMailbox, PlayerPosition, PlayerPositionType, PlayerPositions,
-    PlayerPreferredFoot, PlayerSkills, PlayerStatistics, PlayerStatisticsHistory, PlayerStatus,
-    PlayerTraining, PlayerTrainingHistory, PositionWeights, Relations, Technical,
+    Mental, PeopleNameGeneratorData, PersonAttributes, Physical, Player, PlayerAttributes,
+    PlayerClubContract, PlayerFoots, PlayerPosition, PlayerPositionType, PlayerPositions,
+    PlayerPreferredFoot, PlayerSkills, PositionWeights, Technical,
 };
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
@@ -1065,78 +1057,22 @@ impl PlayerGenerator {
             contract,
         } = profile;
 
-        let mut player = Player {
-            id: PlayerIdSequence::next(),
+        let mut player = Player::skeleton(
+            PlayerIdSequence::next(),
             full_name,
             birth_date,
             country_id,
-            nationality_continent_id: None,
-            nationality_region: None,
-            home_pull: HomePull::default(),
-            behaviour: PersonBehaviour {
-                state: PersonBehaviourState::Normal,
-            },
-            attributes: PersonAttributes::default(),
-            happiness: PlayerHappiness::new(),
-            statuses: PlayerStatus { statuses: vec![] },
             skills,
-            contract: Some(contract),
-            contract_loan: None,
             positions,
-            preferred_foot,
-            foots,
-            player_attributes: PlayerAttributes::default(),
-            mailbox: PlayerMailbox::new(),
-            training: PlayerTraining::new(),
-            training_history: PlayerTrainingHistory::new(),
-            relations: Relations::new(),
-            statistics: PlayerStatistics::default(),
-            friendly_statistics: PlayerStatistics::default(),
-            international_statistics: Vec::new(),
-            friendly_source_slug: None,
-            cup_statistics: PlayerStatistics::default(),
-            cup_statistics_by_competition: Vec::new(),
-            statistics_history: PlayerStatisticsHistory::new(),
-            decision_history: PlayerDecisionHistory::new(),
-            mind: PlayerMind::new(),
-            individual_training: None,
-            languages: Vec::new(),
-            last_transfer_date: None,
-            plan: None,
-            favorite_clubs: Vec::new(),
-            sold_from: None,
-            sell_on_obligations: Vec::new(),
-            traits: Vec::new(), // academy youth start with no traits; grow via training
-            is_force_match_selection: false,
-            rapport: PlayerRapport::new(),
-            promises: Vec::new(),
-            interactions: ManagerInteractionLog::new(),
-            pending_signing: None,
-            matchday_assignment: None,
-            generated: true,
-            retired: false,
-            international_retired: false,
-            load: PlayerLoad::new(),
-            development: PlayerDevelopment::default(),
-            pending_contract_ask: None,
-            pending_pre_contract: None,
-            last_intl_caps_paid: 0,
-            free_agent_state: None,
-            availability_market: None,
-            squad_social_view: None,
-            squad_standing_view: None,
-            transfer_request_reasons: Vec::new(),
-            transfer_request: Default::default(),
-            big_stage_inclination: 0.0,
-            // Academy youth (~age 14) have not made a senior appearance yet —
-            // their genuine debut fires later when they break into the seniors.
-            made_senior_debut: false,
-            awards_count: Default::default(),
-            release_reason: None,
-        };
+            PlayerAttributes::default(),
+        );
         player.attributes = Self::generate_person_attributes();
         player.player_attributes =
             Self::generate_player_attributes(rep_factor, current_ability, potential_ability);
+        player.contract = Some(contract);
+        player.preferred_foot = preferred_foot;
+        player.foots = foots;
+        player.generated = true;
         player.languages = Self::generate_languages(country_code);
         player.begin_development(now);
         player

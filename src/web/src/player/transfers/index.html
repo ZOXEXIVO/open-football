@@ -106,18 +106,35 @@
 
     {% if !appearance_decisions.is_empty() %}
     <section class="fm-panel fm-pt-section">
-        <div class="fm-panel-head"><h3>{{ i18n.t("appearance_decisions") }}</h3></div>
-        <table class="fm-table">
-            <thead><tr>
-                <th scope="col">{{ i18n.t("date") }}</th><th scope="col">{{ i18n.t("club") }}</th>
-                <th scope="col">{{ i18n.t("status") }}</th><th scope="col">{{ i18n.t("team") }}</th>
-                <th scope="col">{{ i18n.t("competition") }}</th><th scope="col">{{ i18n.t("appearance_involvement") }}</th>
-            </tr></thead>
-            <tbody>{% for row in appearance_decisions %}<tr>
-                <td>{{ row.date }}</td><td>{{ row.club }}</td><td>{{ i18n.t(row.stage) }}</td>
-                <td>{{ row.fielded }}</td><td>{{ row.competition }}</td><td>{{ row.involvement }}</td>
-            </tr>{% endfor %}</tbody>
-        </table>
+        <div class="fm-panel-head">
+            <h3 id="appearance-decisions-title">{{ i18n.t("appearance_decisions") }}</h3>
+        </div>
+        <div class="appearance-decisions-scroll" role="region" aria-labelledby="appearance-decisions-title" tabindex="0">
+            <table class="fm-squad appearance-decisions-table">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ i18n.t("date") }}</th>
+                        <th scope="col">{{ i18n.t("club") }}</th>
+                        <th scope="col">{{ i18n.t("status") }}</th>
+                        <th scope="col">{{ i18n.t("team") }}</th>
+                        <th scope="col">{{ i18n.t("competition") }}</th>
+                        <th scope="col" class="decision-involvement">{{ i18n.t("appearance_involvement") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in appearance_decisions %}
+                    <tr>
+                        <td class="decision-date">{{ row.date }}</td>
+                        <td>{{ row.club }}</td>
+                        <td>{{ i18n.t(row.stage) }}</td>
+                        <td>{{ row.fielded }}</td>
+                        <td>{{ row.competition }}</td>
+                        <td>{{ row.involvement }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     </section>
     {% endif %}
 

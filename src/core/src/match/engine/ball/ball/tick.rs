@@ -227,13 +227,13 @@ impl Ball {
         }
     }
 
-    pub fn update(
-        &mut self,
-        context: &mut MatchContext,
-        players: &[MatchPlayer],
-        tick_context: &GameTickContext,
-        events: &mut EventCollection,
-    ) {
+    /// The bookkeeping both tick paths owe the diagnostics before anything
+    /// touches the ball: close the previous tick's trace, adopt the new
+    /// tick number, clear a completed set piece and feed the goal-kick
+    /// census.
+    fn begin_tick(&mut self, context: &MatchContext, players: &[MatchPlayer]) {
+        #[cfg(not(feature = "match-logs"))]
+        let _ = players;
         #[cfg(feature = "match-logs")]
         self.trace_tick(self.current_tick_cached, players);
         self.current_tick_cached = context.current_tick();
@@ -246,6 +246,37 @@ impl Ball {
             players,
             self.current_tick_cached,
         );
+    }
+
+    /// A vertical speed above the one this ball's own physics produced last
+    /// tick was put there by a kick — see `settled_vz`. Sampled before
+    /// `update_velocity` so the bounce it applies is not mistaken for one.
+    fn note_flight_launch(&mut self, players: &[MatchPlayer]) {
+        #[cfg(not(feature = "match-logs"))]
+        let _ = players;
+        #[cfg(feature = "match-logs")]
+        if self.velocity.z > self.settled_vz + 1.0e-5 && self.velocity.z > 0.0 {
+            let striker = self
+                .current_owner
+                .or(self.previous_owner)
+                .and_then(|id| players.iter().find(|p| p.id == id))
+                .map(|p| p.state.compact_id() as usize);
+            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_launch(
+                self.velocity.z,
+                self.position.z,
+                striker,
+            );
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        context: &mut MatchContext,
+        players: &[MatchPlayer],
+        tick_context: &GameTickContext,
+        events: &mut EventCollection,
+    ) {
+        self.begin_tick(context, players);
         #[cfg(feature = "match-logs")]
         let owner_at_entry = self.current_owner;
         #[cfg(feature = "match-logs")]
@@ -297,21 +328,7 @@ impl Ball {
         // physics produced last tick was put there by a kick — see
         // `settled_vz`. Sampled before `update_velocity` so the bounce
         // it applies is not mistaken for one.
-        #[cfg(feature = "match-logs")]
-        {
-            if self.velocity.z > self.settled_vz + 1.0e-5 && self.velocity.z > 0.0 {
-                let striker = self
-                    .current_owner
-                    .or(self.previous_owner)
-                    .and_then(|id| players.iter().find(|p| p.id == id))
-                    .map(|p| p.state.compact_id() as usize);
-                crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_launch(
-                    self.velocity.z,
-                    self.position.z,
-                    striker,
-                );
-            }
-        }
+        self.note_flight_launch(players);
 
         // ── A ball that is OUT OF PLAY ────────────────────────────────
         //
@@ -903,18 +920,7 @@ impl Ball {
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) {
-        #[cfg(feature = "match-logs")]
-        self.trace_tick(self.current_tick_cached, players);
-        self.current_tick_cached = context.current_tick();
-        self.settle_set_piece_kicker();
-        #[cfg(feature = "match-logs")]
-        goal_kick_diag::GoalKickCensus::follow(
-            &mut self.goal_kick_track,
-            self.held_in_hands,
-            self.cached_shot_target.as_ref(),
-            players,
-            self.current_tick_cached,
-        );
+        self.begin_tick(context, players);
         // See `Ball::update`. `update_light` carries no `StageProbe` at
         // all, so before this the light tick — about half of them — was
         // outside every relocation census there was.
@@ -934,18 +940,7 @@ impl Ball {
         }
 
         #[cfg(feature = "match-logs")]
-        if self.velocity.z > self.settled_vz + 1.0e-5 && self.velocity.z > 0.0 {
-            let striker = self
-                .current_owner
-                .or(self.previous_owner)
-                .and_then(|id| players.iter().find(|p| p.id == id))
-                .map(|p| p.state.compact_id() as usize);
-            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_launch(
-                self.velocity.z,
-                self.position.z,
-                striker,
-            );
-        }
+        self.note_flight_launch(players);
 
         // Out of play — same skip as the full update above, and it has to
         // be here too or the ball waits for its taker on alternate ticks

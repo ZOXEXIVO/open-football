@@ -606,20 +606,6 @@ impl PlayerTrainingResult {
         }
 
         player.happiness.adjust_morale(morale_change * 3.0);
-
-        if !positive
-            && outcome.primary_reason == TrainingEventReason::PoorAttitude
-            && morale_change.abs() > 0.4
-        {
-            player.behaviour.state = match player.behaviour.state {
-                PersonBehaviourState::Good => PersonBehaviourState::Normal,
-                PersonBehaviourState::Normal => PersonBehaviourState::Poor,
-                other => other,
-            };
-        }
-        if positive && morale_change >= 0.4 {
-            player.behaviour.try_increase();
-        }
     }
 
     /// Cooldown window (days) before another visible training event of

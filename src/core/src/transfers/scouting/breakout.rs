@@ -29,6 +29,7 @@
 
 use rustc_hash::FxHashMap;
 
+use crate::transfers::pipeline::PlayerSummary;
 use crate::{Country, Player, PlayerFieldPositionGroup};
 
 /// Observable, season-to-date performance signals for one player. Built by
@@ -59,6 +60,27 @@ pub(in crate::transfers) struct BreakoutInputs {
     /// POTY / top-scorer / golden glove / Team of the Season / recent
     /// monthly POM). 0 when none or unknown.
     pub recent_award_points: f32,
+}
+
+impl BreakoutInputs {
+    /// Read a target exactly as a scout abroad can see him: season output
+    /// and rating travel, but the per-country scoring chart, awards and
+    /// personality reads do not. Both the form-watch and the watchlist
+    /// discovery channels must make this same read.
+    pub(in crate::transfers) fn from_summary(summary: &PlayerSummary) -> Self {
+        BreakoutInputs {
+            position_group: summary.position_group,
+            goals: summary.goals,
+            assists: summary.assists,
+            appearances: summary.appearances,
+            average_rating: summary.average_rating,
+            age: summary.age,
+            league_reputation: summary.seller_ctx.league_reputation,
+            is_league_top_scorer: false,
+            scoring_rank: None,
+            recent_award_points: 0.0,
+        }
+    }
 }
 
 /// Breakout verdict — a single discoverability score the pipeline reads.

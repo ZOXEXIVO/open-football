@@ -1,16 +1,10 @@
-use crate::club::player::development::PlayerDevelopment;
-use crate::club::player::interaction::ManagerInteractionLog;
 use crate::club::player::language::PlayerLanguage;
-use crate::club::player::load::PlayerLoad;
-use crate::club::player::mind::PlayerMind;
-use crate::club::player::rapport::PlayerRapport;
 use crate::club::player::traits::PlayerTrait;
 use crate::club::{
     PersonBehaviour, PlayerAttributes, PlayerClubContract, PlayerMailbox, PlayerSkills,
     PlayerTraining,
 };
 use crate::shared::fullname::FullName;
-use crate::transfers::HomePull;
 use crate::{
     PersonAttributes, Player, PlayerDecisionHistory, PlayerFoots, PlayerHappiness, PlayerPositions,
     PlayerPreferredFoot, PlayerStatistics, PlayerStatisticsHistory, PlayerStatus,
@@ -219,70 +213,38 @@ impl PlayerBuilder {
         let foots = self
             .foots
             .unwrap_or_else(|| PlayerFoots::from_preferred(&preferred_foot));
-        Ok(Player {
-            id: self.id.ok_or("id is required")?,
-            full_name: self.full_name.ok_or("full_name is required")?,
-            birth_date: self.birth_date.ok_or("birth_date is required")?,
-            country_id: self.country_id.ok_or("country_id is required")?,
-            nationality_continent_id: None,
-            nationality_region: None,
-            home_pull: HomePull::default(),
-            behaviour: self.behaviour.unwrap_or_default(),
-            attributes: self.attributes.ok_or("attributes is required")?,
-            happiness: self.happiness.unwrap_or_default(),
-            statuses: self.statuses.unwrap_or_default(),
+        let mut player = Player::skeleton(
+            self.id.ok_or("id is required")?,
+            self.full_name.ok_or("full_name is required")?,
+            self.birth_date.ok_or("birth_date is required")?,
+            self.country_id.ok_or("country_id is required")?,
             skills,
-            contract: self.contract.unwrap_or(None),
-            contract_loan: self.contract_loan.unwrap_or(None),
-            individual_training: None,
             positions,
-            preferred_foot,
-            foots,
             player_attributes,
-            mailbox: self.mailbox.unwrap_or_default(),
-            training: self.training.unwrap_or_default(),
-            training_history: self.training_history.unwrap_or_default(),
-            relations: self.relations.unwrap_or_default(),
-            statistics: self.statistics.unwrap_or_default(),
-            friendly_statistics: self.friendly_statistics.unwrap_or_default(),
-            international_statistics: Vec::new(),
-            friendly_source_slug: None,
-            cup_statistics: self.cup_statistics.unwrap_or_default(),
-            cup_statistics_by_competition: Vec::new(),
-            statistics_history: self.statistics_history.unwrap_or_default(),
-            decision_history: self.decision_history.unwrap_or_default(),
-            mind: PlayerMind::new(),
-            languages: self.languages.unwrap_or_default(),
-            last_transfer_date: self.last_transfer_date,
-            plan: None,
-            favorite_clubs: self.favorite_clubs.unwrap_or_default(),
-            sold_from: None,
-            sell_on_obligations: Vec::new(),
-            traits,
-            is_force_match_selection: false,
-            rapport: PlayerRapport::new(),
-            promises: Vec::new(),
-            interactions: ManagerInteractionLog::new(),
-            pending_signing: None,
-            matchday_assignment: None,
-            generated: self.generated.unwrap_or(false),
-            retired: false,
-            international_retired: false,
-            load: PlayerLoad::new(),
-            development: PlayerDevelopment::default(),
-            pending_contract_ask: None,
-            pending_pre_contract: None,
-            last_intl_caps_paid: 0,
-            free_agent_state: None,
-            availability_market: None,
-            squad_social_view: None,
-            squad_standing_view: None,
-            transfer_request_reasons: Vec::new(),
-            transfer_request: Default::default(),
-            big_stage_inclination: 0.0,
-            made_senior_debut: self.made_senior_debut.unwrap_or(false),
-            awards_count: Default::default(),
-            release_reason: None,
-        })
+        );
+        player.behaviour = self.behaviour.unwrap_or_default();
+        player.attributes = self.attributes.ok_or("attributes is required")?;
+        player.happiness = self.happiness.unwrap_or_default();
+        player.statuses = self.statuses.unwrap_or_default();
+        player.contract = self.contract.unwrap_or(None);
+        player.contract_loan = self.contract_loan.unwrap_or(None);
+        player.preferred_foot = preferred_foot;
+        player.foots = foots;
+        player.mailbox = self.mailbox.unwrap_or_default();
+        player.training = self.training.unwrap_or_default();
+        player.training_history = self.training_history.unwrap_or_default();
+        player.relations = self.relations.unwrap_or_default();
+        player.statistics = self.statistics.unwrap_or_default();
+        player.friendly_statistics = self.friendly_statistics.unwrap_or_default();
+        player.cup_statistics = self.cup_statistics.unwrap_or_default();
+        player.statistics_history = self.statistics_history.unwrap_or_default();
+        player.decision_history = self.decision_history.unwrap_or_default();
+        player.languages = self.languages.unwrap_or_default();
+        player.last_transfer_date = self.last_transfer_date;
+        player.favorite_clubs = self.favorite_clubs.unwrap_or_default();
+        player.traits = traits;
+        player.generated = self.generated.unwrap_or(false);
+        player.made_senior_debut = self.made_senior_debut.unwrap_or(false);
+        Ok(player)
     }
 }

@@ -2830,6 +2830,26 @@ impl NegotiationPass {
         }
     }
 
+    /// Refuse an approach because the selling club treats the player as a
+    /// core asset: record the reason, return him to the listing pool and
+    /// let the buyer's shortlist move on.
+    fn reject_as_player_too_important(
+        country: &mut Country,
+        neg_id: u32,
+        neg_data: &NegotiationData,
+    ) {
+        if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+            negotiation.reject_with_reason(NegotiationRejectionReason::PlayerTooImportant);
+        }
+        NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
+        ApproachPass::on_negotiation_resolved(
+            country,
+            neg_data.buying_club_id,
+            neg_data.player_id,
+            false,
+        );
+    }
+
     /// A club does not talk about lending a man it would not lend, whatever
     /// the money or the buyer: what a windfall or a bigger stage buys is a
     /// sale. A parent abroad answered at the scan that staged the approach.
@@ -2853,16 +2873,7 @@ impl NegotiationPass {
         if !refused {
             return false;
         }
-        if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-            negotiation.reject_with_reason(NegotiationRejectionReason::PlayerTooImportant);
-        }
-        NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
-        ApproachPass::on_negotiation_resolved(
-            country,
-            neg_data.buying_club_id,
-            neg_data.player_id,
-            false,
-        );
+        Self::reject_as_player_too_important(country, neg_id, neg_data);
         true
     }
 
@@ -2902,16 +2913,7 @@ impl NegotiationPass {
                 && !development_loan_listed
                 && player.is_transfer_protected(date, current_window)
             {
-                if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-                    negotiation.reject_with_reason(NegotiationRejectionReason::PlayerTooImportant);
-                }
-                NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
-                ApproachPass::on_negotiation_resolved(
-                    country,
-                    neg_data.buying_club_id,
-                    neg_data.player_id,
-                    false,
-                );
+                Self::reject_as_player_too_important(country, neg_id, neg_data);
                 return true;
             }
         }

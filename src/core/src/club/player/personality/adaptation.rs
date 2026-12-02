@@ -1081,6 +1081,38 @@ impl Player {
         }
     }
 
+    /// Stage `ContinentalAmbitionSatisfied` for the desire the club just
+    /// delivered. The signing and qualification paths differ only in the
+    /// desire kind, the magnitude and the cooldown; the event context and
+    /// the follow-up are identical.
+    fn emit_continental_satisfaction(
+        &mut self,
+        libertadores: bool,
+        magnitude: f32,
+        cooldown_days: u16,
+    ) {
+        let desire_ctx = CareerDesireEventContext::new(if libertadores {
+            CareerDesireKind::CopaLibertadoresAmbition
+        } else {
+            CareerDesireKind::EuropeanCompetitionAmbition
+        })
+        .with_evidence(CareerDesireEvidence::HighAmbition);
+        let happiness_ctx = HappinessEventContext::new(
+            HappinessEventCause::ReputationAdmiration,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::Personal,
+        )
+        .with_career_desire_context(desire_ctx)
+        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
+        self.happiness.add_event_with_context_and_cooldown(
+            HappinessEventType::ContinentalAmbitionSatisfied,
+            magnitude,
+            None,
+            happiness_ctx,
+            cooldown_days,
+        );
+    }
+
     /// Stage `ContinentalAmbitionSatisfied` when a player who carried a
     /// recent European or Libertadores desire mood signs for a club at
     /// a credible continental tier. Reads `pending_signing` flags
@@ -1112,25 +1144,9 @@ impl Player {
             return;
         }
         let cfg = HappinessConfig::default();
-        let mag = cfg.catalog.continental_ambition_satisfied;
-        let mut desire_ctx = if pending.had_libertadores_desire {
-            CareerDesireEventContext::new(CareerDesireKind::CopaLibertadoresAmbition)
-        } else {
-            CareerDesireEventContext::new(CareerDesireKind::EuropeanCompetitionAmbition)
-        };
-        desire_ctx = desire_ctx.with_evidence(CareerDesireEvidence::HighAmbition);
-        let happiness_ctx = HappinessEventContext::new(
-            HappinessEventCause::ReputationAdmiration,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Personal,
-        )
-        .with_career_desire_context(desire_ctx)
-        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
-        self.happiness.add_event_with_context_and_cooldown(
-            HappinessEventType::ContinentalAmbitionSatisfied,
-            mag,
-            None,
-            happiness_ctx,
+        self.emit_continental_satisfaction(
+            pending.had_libertadores_desire,
+            cfg.catalog.continental_ambition_satisfied,
             120,
         );
     }
@@ -1151,25 +1167,9 @@ impl Player {
             return;
         }
         let cfg = HappinessConfig::default();
-        let mag = cfg.catalog.continental_ambition_satisfied;
-        let mut desire_ctx = if libertadores {
-            CareerDesireEventContext::new(CareerDesireKind::CopaLibertadoresAmbition)
-        } else {
-            CareerDesireEventContext::new(CareerDesireKind::EuropeanCompetitionAmbition)
-        };
-        desire_ctx = desire_ctx.with_evidence(CareerDesireEvidence::HighAmbition);
-        let happiness_ctx = HappinessEventContext::new(
-            HappinessEventCause::ReputationAdmiration,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Personal,
-        )
-        .with_career_desire_context(desire_ctx)
-        .with_follow_up(HappinessEventFollowUp::LikelyToSettle);
-        self.happiness.add_event_with_context_and_cooldown(
-            HappinessEventType::ContinentalAmbitionSatisfied,
-            mag,
-            None,
-            happiness_ctx,
+        self.emit_continental_satisfaction(
+            libertadores,
+            cfg.catalog.continental_ambition_satisfied,
             365,
         );
     }
@@ -2203,6 +2203,58 @@ struct EnvCandidate {
     cooldown_days: u16,
 }
 
+impl EnvCandidate {
+    /// The first-tick and weekly training-standard stories are the same
+    /// event with different gates, priorities and cooldowns.
+    fn training_standard_frustration(magnitude: f32, priority: u8, cooldown_days: u16) -> Self {
+        let context = HappinessEventContext::new(
+            HappinessEventCause::TrainingFriction,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::TrainingGround,
+        )
+        .with_evidence(HappinessEventEvidence::TrainingLevelGap)
+        .with_evidence(HappinessEventEvidence::TrainingStandardsMismatch)
+        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
+        EnvCandidate {
+            event_type: HappinessEventType::TrainingStandardFrustration,
+            magnitude,
+            context,
+            role: EnvRole::Flavor,
+            priority,
+            cooldown_days,
+        }
+    }
+
+    /// The fan-expectation story: the first-tick path only cites a low
+    /// pressure personality when the player actually has one, while the
+    /// weekly path has already gated on it.
+    fn fan_expectation_burden(
+        magnitude: f32,
+        low_pressure_personality: bool,
+        priority: u8,
+        cooldown_days: u16,
+    ) -> Self {
+        let mut context = HappinessEventContext::new(
+            HappinessEventCause::MediaPressure,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::Media,
+        )
+        .with_evidence(HappinessEventEvidence::HighFeePressure)
+        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
+        if low_pressure_personality {
+            context = context.with_evidence(HappinessEventEvidence::LowPressurePersonality);
+        }
+        EnvCandidate {
+            event_type: HappinessEventType::FanExpectationBurden,
+            magnitude,
+            context,
+            role: EnvRole::Flavor,
+            priority,
+            cooldown_days,
+        }
+    }
+}
+
 /// Snapshot of the player's social-integration signals — used by
 /// `SeniorMentorSupport` and the weekly adaptation score so we don't
 /// pretend a defaulted `AdaptationSquadContext` is realistic.
@@ -2299,7 +2351,7 @@ impl Player {
         if profile.is_star_at_weak_club() {
             pool.push_some(profile.too_good_for_level_candidate());
             pool.push_some(profile.step_down_embarrassment_candidate());
-            pool.push_some(profile.training_standard_frustration_candidate());
+            pool.push_some(profile.training_standard_frustration_first_tick_candidate());
             pool.push_some(profile.fan_expectation_burden_first_tick_candidate());
             pool.push_some(profile.dressing_room_status_shock_candidate());
         }
@@ -2702,7 +2754,7 @@ impl TransferEnvironmentProfile {
         })
     }
 
-    fn training_standard_frustration_candidate(&self) -> Option<EnvCandidate> {
+    fn training_standard_frustration_first_tick_candidate(&self) -> Option<EnvCandidate> {
         let setup_gap = (self.source_league_rep as i32) - (self.dest_league_rep as i32) >= 2500;
         if !setup_gap {
             return None;
@@ -2714,23 +2766,11 @@ impl TransferEnvironmentProfile {
         } else {
             1.0
         };
-        let mag = base * mul;
-        let ctx = HappinessEventContext::new(
-            HappinessEventCause::TrainingFriction,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::TrainingGround,
-        )
-        .with_evidence(HappinessEventEvidence::TrainingLevelGap)
-        .with_evidence(HappinessEventEvidence::TrainingStandardsMismatch)
-        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
-        Some(EnvCandidate {
-            event_type: HappinessEventType::TrainingStandardFrustration,
-            magnitude: mag,
-            context: ctx,
-            role: EnvRole::Flavor,
-            priority: 45,
-            cooldown_days: 45,
-        })
+        Some(EnvCandidate::training_standard_frustration(
+            base * mul,
+            45,
+            45,
+        ))
     }
 
     /// First-tick variant of `FanExpectationBurden`: no form data
@@ -2751,25 +2791,12 @@ impl TransferEnvironmentProfile {
         let cfg = HappinessConfig::default();
         let base = cfg.catalog.fan_expectation_burden;
         let mul = if self.pressure <= 8.0 { 1.30 } else { 1.0 };
-        let mag = base * mul;
-        let mut ctx = HappinessEventContext::new(
-            HappinessEventCause::MediaPressure,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Media,
-        )
-        .with_evidence(HappinessEventEvidence::HighFeePressure)
-        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
-        if self.pressure <= 8.0 {
-            ctx = ctx.with_evidence(HappinessEventEvidence::LowPressurePersonality);
-        }
-        Some(EnvCandidate {
-            event_type: HappinessEventType::FanExpectationBurden,
-            magnitude: mag,
-            context: ctx,
-            role: EnvRole::Flavor,
-            priority: 40,
-            cooldown_days: 45,
-        })
+        Some(EnvCandidate::fan_expectation_burden(
+            base * mul,
+            self.pressure <= 8.0,
+            40,
+            45,
+        ))
     }
 
     /// Signed directly from the destination's sworn rival — the room is
@@ -3042,23 +3069,11 @@ impl WeeklyEnvSignals {
             return None;
         }
         let cfg = HappinessConfig::default();
-        let mag = cfg.catalog.training_standard_frustration;
-        let ctx = HappinessEventContext::new(
-            HappinessEventCause::TrainingFriction,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::TrainingGround,
-        )
-        .with_evidence(HappinessEventEvidence::TrainingLevelGap)
-        .with_evidence(HappinessEventEvidence::TrainingStandardsMismatch)
-        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
-        Some(EnvCandidate {
-            event_type: HappinessEventType::TrainingStandardFrustration,
-            magnitude: mag,
-            context: ctx,
-            role: EnvRole::Flavor,
-            priority: 35,
-            cooldown_days: 30,
-        })
+        Some(EnvCandidate::training_standard_frustration(
+            cfg.catalog.training_standard_frustration,
+            35,
+            30,
+        ))
     }
 
     /// `FanExpectationBurden` (weekly). Requires a real form sample
@@ -3074,23 +3089,12 @@ impl WeeklyEnvSignals {
             return None;
         }
         let cfg = HappinessConfig::default();
-        let mag = cfg.catalog.fan_expectation_burden;
-        let ctx = HappinessEventContext::new(
-            HappinessEventCause::MediaPressure,
-            HappinessEventSeverity::from_magnitude(mag),
-            HappinessEventScope::Media,
-        )
-        .with_evidence(HappinessEventEvidence::HighFeePressure)
-        .with_evidence(HappinessEventEvidence::LowPressurePersonality)
-        .with_follow_up(HappinessEventFollowUp::PressureBuilding);
-        Some(EnvCandidate {
-            event_type: HappinessEventType::FanExpectationBurden,
-            magnitude: mag,
-            context: ctx,
-            role: EnvRole::Flavor,
-            priority: 30,
-            cooldown_days: 30,
-        })
+        Some(EnvCandidate::fan_expectation_burden(
+            cfg.catalog.fan_expectation_burden,
+            true,
+            30,
+            30,
+        ))
     }
 }
 

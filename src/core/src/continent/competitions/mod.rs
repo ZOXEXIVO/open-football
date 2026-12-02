@@ -1,6 +1,7 @@
 mod copa_libertadores;
 mod european_league;
 mod fixture;
+mod group_stage;
 mod qualification;
 mod super_cup;
 mod types;

@@ -314,6 +314,25 @@ impl SelectionScoringContext<'_> {
         }
     }
 
+    /// The starter at `idx` if a swap pass may replace him: not the keeper,
+    /// and not a manager-pinned pick. Both swap passes share this gate.
+    fn swappable_starter<'a>(
+        &self,
+        squad: &[MatchPlayer],
+        idx: usize,
+        player_by_id: &FxHashMap<u32, &'a Player>,
+    ) -> Option<(&'a Player, PlayerPositionType)> {
+        let slot = squad[idx].tactical_position.current_position;
+        if slot == PlayerPositionType::Goalkeeper {
+            return None;
+        }
+        let current = *player_by_id.get(&squad[idx].id)?;
+        if self.engine.honor_force_selection && current.is_force_match_selection {
+            return None;
+        }
+        Some((current, slot))
+    }
+
     /// Post-assignment cohesion swap pass. The DP scores each slot
     /// independently, so a slightly lower-rated candidate that knits the unit
     /// together better (a settled centre-back pairing, a fullback who trusts the
@@ -338,17 +357,10 @@ impl SelectionScoringContext<'_> {
             let mut swapped = false;
 
             for idx in 0..squad.len() {
-                let slot = squad[idx].tactical_position.current_position;
-                if slot == PlayerPositionType::Goalkeeper {
-                    continue;
-                }
-                let Some(current) = player_by_id.get(&squad[idx].id).copied() else {
+                let Some((current, slot)) = self.swappable_starter(squad, idx, &player_by_id)
+                else {
                     continue;
                 };
-                // Never swap out a manager-pinned starter.
-                if self.engine.honor_force_selection && current.is_force_match_selection {
-                    continue;
-                }
 
                 let group = slot.position_group();
 
@@ -441,16 +453,9 @@ impl SelectionScoringContext<'_> {
         let baseline = LineupBalanceScorer::score(squad, &player_by_id, objective);
 
         for idx in 0..squad.len() {
-            let slot = squad[idx].tactical_position.current_position;
-            if slot == PlayerPositionType::Goalkeeper {
-                continue;
-            }
-            let Some(current) = player_by_id.get(&squad[idx].id).copied() else {
+            let Some((current, slot)) = self.swappable_starter(squad, idx, &player_by_id) else {
                 continue;
             };
-            if self.engine.honor_force_selection && current.is_force_match_selection {
-                continue;
-            }
 
             let group = slot.position_group();
             let current_base = self.starting_slot_score(current, slot, available);
@@ -1015,6 +1020,24 @@ impl SelectionScoringContext<'_> {
         }
     }
 
+    /// The match context a coach-memory read needs. Built in one place so
+    /// the starting-XI and bench lenses cannot drift apart.
+    fn coach_selection_context(&self, natural_role_fit: f32) -> CoachSelectionContext<'_> {
+        CoachSelectionContext {
+            date: self.date,
+            match_importance: self.match_importance,
+            is_friendly: self.is_friendly,
+            is_cup: matches!(
+                self.competition,
+                SelectionCompetition::DomesticCup { .. } | SelectionCompetition::ContinentalCup
+            ),
+            is_derby: self.game_model.map(|m| m.is_derby()).unwrap_or(false),
+            is_continental: matches!(self.competition, SelectionCompetition::ContinentalCup),
+            natural_role_fit,
+            is_succession_heir: self.succession_heirs,
+        }
+    }
+
     /// Memory-aware coach lens layered on top of the slot score.
     /// Returns 0.0 when no coach engine is wired in (legacy callers /
     /// tests) so the existing scoring is unchanged. Otherwise returns
@@ -1026,19 +1049,7 @@ impl SelectionScoringContext<'_> {
             return 0.0;
         };
         let natural_role_fit = (SlotFit::position_fit_score(player, slot) / 20.0).clamp(0.0, 1.0);
-        let coach_ctx = CoachSelectionContext {
-            date: self.date,
-            match_importance: self.match_importance,
-            is_friendly: self.is_friendly,
-            is_cup: matches!(
-                self.competition,
-                SelectionCompetition::DomesticCup { .. } | SelectionCompetition::ContinentalCup
-            ),
-            is_derby: self.game_model.map(|m| m.is_derby()).unwrap_or(false),
-            is_continental: matches!(self.competition, SelectionCompetition::ContinentalCup),
-            natural_role_fit,
-            is_succession_heir: self.succession_heirs,
-        };
+        let coach_ctx = self.coach_selection_context(natural_role_fit);
         coach.score_starting_slot(player, &coach_ctx).adjustment
     }
 
@@ -1049,19 +1060,7 @@ impl SelectionScoringContext<'_> {
         };
         let slot = SlotFit::best_tactical_position(player, self.tactics);
         let natural_role_fit = (SlotFit::position_fit_score(player, slot) / 20.0).clamp(0.0, 1.0);
-        let coach_ctx = CoachSelectionContext {
-            date: self.date,
-            match_importance: self.match_importance,
-            is_friendly: self.is_friendly,
-            is_cup: matches!(
-                self.competition,
-                SelectionCompetition::DomesticCup { .. } | SelectionCompetition::ContinentalCup
-            ),
-            is_derby: self.game_model.map(|m| m.is_derby()).unwrap_or(false),
-            is_continental: matches!(self.competition, SelectionCompetition::ContinentalCup),
-            natural_role_fit,
-            is_succession_heir: self.succession_heirs,
-        };
+        let coach_ctx = self.coach_selection_context(natural_role_fit);
         coach.score_bench_role(player, &coach_ctx).adjustment
     }
 

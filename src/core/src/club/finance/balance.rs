@@ -338,6 +338,13 @@ impl ClubFinances {
             }
             budget.amount -= amount;
         }
+        self.book_purchase_cash(amount, contract_years);
+        true
+    }
+
+    /// Common buying-side ledger entries: the committed fee, the immediate
+    /// cash outflow and the monthly amortization schedule.
+    fn book_purchase_cash(&mut self, amount: f64, contract_years: u8) {
         self.season_fees.committed += amount;
         self.balance.push_cash_outflow(amount as i64);
         self.season_fees.paid += amount;
@@ -350,7 +357,6 @@ impl ClubFinances {
                 months_remaining: months,
             });
         }
-        true
     }
 
     /// Binding-obligation variant of [`Self::register_transfer_purchase`].
@@ -370,18 +376,7 @@ impl ClubFinances {
         if let Some(ref mut budget) = self.transfer_budget {
             budget.amount = (budget.amount - amount).max(0.0);
         }
-        self.season_fees.committed += amount;
-        self.balance.push_cash_outflow(amount as i64);
-        self.season_fees.paid += amount;
-        let years = contract_years.max(1) as u32;
-        let months = years * 12;
-        let monthly = (amount as i64) / months as i64;
-        if monthly > 0 {
-            self.transfer_obligations.push(TransferObligation {
-                monthly_amount: monthly,
-                months_remaining: months,
-            });
-        }
+        self.book_purchase_cash(amount, contract_years);
     }
 
     /// Set `amount` aside from the transfer budget the moment a permanent
