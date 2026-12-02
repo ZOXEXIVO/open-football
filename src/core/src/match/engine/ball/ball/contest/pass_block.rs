@@ -49,7 +49,7 @@ use crate::r#match::events::EventCollection;
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchPlayerLite, PassOriginRestart, PlayerSide};
@@ -308,11 +308,11 @@ impl PassBlock {
         let tech = EffSkillCtx::technical(minute);
         let mental = EffSkillCtx::mental(minute);
         let expl = EffSkillCtx::explosive(minute);
-        (effective_skill(player, player.skills.mental.bravery, mental) * 0.24
-            + effective_skill(player, player.skills.mental.anticipation, mental) * 0.26
-            + effective_skill(player, player.skills.mental.positioning, mental) * 0.22
-            + effective_skill(player, player.skills.physical.agility, expl) * 0.14
-            + effective_skill(player, player.skills.technical.tackling, tech) * 0.14)
+        (EffectiveSkill::apply(player, player.skills.mental.bravery, mental) * 0.24
+            + EffectiveSkill::apply(player, player.skills.mental.anticipation, mental) * 0.26
+            + EffectiveSkill::apply(player, player.skills.mental.positioning, mental) * 0.22
+            + EffectiveSkill::apply(player, player.skills.physical.agility, expl) * 0.14
+            + EffectiveSkill::apply(player, player.skills.technical.tackling, tech) * 0.14)
             / 20.0
     }
 
@@ -326,12 +326,12 @@ impl PassBlock {
         let tech = EffSkillCtx::technical(minute);
         let mental = EffSkillCtx::mental(minute);
         let s = &striker.skills;
-        ((effective_skill(striker, s.technical.crossing, tech) * 0.38
-            + effective_skill(striker, s.technical.technique, tech) * 0.20
-            + effective_skill(striker, s.mental.vision, mental) * 0.16
-            + effective_skill(striker, s.mental.decisions, mental) * 0.10
-            + effective_skill(striker, s.mental.composure, mental) * 0.08
-            + effective_skill(striker, s.mental.concentration, mental) * 0.08)
+        ((EffectiveSkill::apply(striker, s.technical.crossing, tech) * 0.38
+            + EffectiveSkill::apply(striker, s.technical.technique, tech) * 0.20
+            + EffectiveSkill::apply(striker, s.mental.vision, mental) * 0.16
+            + EffectiveSkill::apply(striker, s.mental.decisions, mental) * 0.10
+            + EffectiveSkill::apply(striker, s.mental.composure, mental) * 0.08
+            + EffectiveSkill::apply(striker, s.mental.concentration, mental) * 0.08)
             / 20.0)
             .clamp(0.0, 1.0)
     }

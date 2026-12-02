@@ -1,7 +1,7 @@
 use super::activity_intensity::ActivityIntensity;
 use crate::r#match::MatchPlayer;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext, effective_skill,
+    ActionContext, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use nalgebra::Vector3;
@@ -314,7 +314,7 @@ impl MovementEffort {
     /// and what keeps arrivals crisp; `agility` owns that multiplier, so
     /// change-of-direction is its kinematic channel while straight-line
     /// burst belongs to `acceleration`. The attribute is read through
-    /// [`effective_skill`] in the explosive band, so a drained player
+    /// [`EffectiveSkill::apply`] in the explosive band, so a drained player
     /// loses burst before he loses top speed, and elite stamina keeps
     /// burst alive late — the same fatigue law every duel already reads.
     ///
@@ -375,7 +375,7 @@ impl MovementEffort {
     /// integrator enforces — a re-derived copy goes stale (see the history
     /// on [`Self::carrier_ceiling`]).
     pub fn accel_budget(player: &MatchPlayer, minute: u32, speeding_up: bool) -> f32 {
-        let accel_eff = effective_skill(
+        let accel_eff = EffectiveSkill::apply(
             player,
             player.skills.physical.acceleration,
             ActionContext::explosive(minute),

@@ -7,6 +7,8 @@
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::ownership::reception_diag;
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::too_far::TooFar;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
 use crate::r#match::engine::ball::ball::{
     Ball, GRAVITY_PER_TICK, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
@@ -685,7 +687,7 @@ impl Ball {
             #[cfg(feature = "match-logs")]
             {
                 reception_diag::OWNER_TOO_FAR.fetch_add(1, Ordering::Relaxed);
-                reception_diag::too_far::note(
+                TooFar::note(
                     gap_sq.sqrt(),
                     self.held_in_hands,
                     self.cached_shot_target.is_some(),

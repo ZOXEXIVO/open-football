@@ -119,16 +119,16 @@ impl PlayerDistanceClosure {
             // to MAX_PLAYERS are in bounds; the kernel never reads/writes
             // past index MAX_PLAYERS-1.
             unsafe {
-                compute_dist_matrix_avx2(&xs, &ys, n, &mut self.dist_matrix);
+                DistanceKernels::compute_dist_matrix_avx2(&xs, &ys, n, &mut self.dist_matrix);
             }
         } else if CpuFeatures::neon_available() {
             // Safety: NEON is mandatory on AArch64. 4-wide loads stay
             // within MAX_PLAYERS for the same reason as the AVX2 path.
             unsafe {
-                compute_dist_matrix_neon(&xs, &ys, n, &mut self.dist_matrix);
+                DistanceKernels::compute_dist_matrix_neon(&xs, &ys, n, &mut self.dist_matrix);
             }
         } else {
-            compute_dist_matrix_scalar(&xs, &ys, n, &mut self.dist_matrix);
+            DistanceKernels::compute_dist_matrix_scalar(&xs, &ys, n, &mut self.dist_matrix);
         }
 
         // Per-player neighbor lists — scalar fan-out reading distances
@@ -257,159 +257,165 @@ impl Ord for PlayerDistanceItem {
 // FMA). Lanes past `n` may be written with garbage; consumers never
 // query slot indices ≥ n.
 
-#[inline]
-fn compute_dist_matrix_scalar(
-    xs: &[f32; MAX_PLAYERS],
-    ys: &[f32; MAX_PLAYERS],
-    n: usize,
-    matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
-) {
-    for i in 0..n {
-        let xi = xs[i];
-        let yi = ys[i];
-        let row_base = i * MAX_PLAYERS;
-        for j in (i + 1)..n {
-            let dx = xi - xs[j];
-            let dy = yi - ys[j];
-            let distance = (dx * dx + dy * dy).sqrt();
-            matrix[row_base + j] = distance;
-            matrix[j * MAX_PLAYERS + i] = distance;
+/// The distance-matrix kernels. One layout, three implementations chosen at
+/// runtime; all produce the same values lane-by-lane.
+struct DistanceKernels;
+
+impl DistanceKernels {
+    #[inline]
+    fn compute_dist_matrix_scalar(
+        xs: &[f32; MAX_PLAYERS],
+        ys: &[f32; MAX_PLAYERS],
+        n: usize,
+        matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
+    ) {
+        for i in 0..n {
+            let xi = xs[i];
+            let yi = ys[i];
+            let row_base = i * MAX_PLAYERS;
+            for j in (i + 1)..n {
+                let dx = xi - xs[j];
+                let dy = yi - ys[j];
+                let distance = (dx * dx + dy * dy).sqrt();
+                matrix[row_base + j] = distance;
+                matrix[j * MAX_PLAYERS + i] = distance;
+            }
         }
     }
-}
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn compute_dist_matrix_avx2(
-    xs: &[f32; MAX_PLAYERS],
-    ys: &[f32; MAX_PLAYERS],
-    n: usize,
-    matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
-) {
-    use std::arch::x86_64::*;
-    unsafe {
-        for i in 0..n {
-            let xi = _mm256_set1_ps(xs[i]);
-            let yi = _mm256_set1_ps(ys[i]);
-            let row_base = i * MAX_PLAYERS;
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn compute_dist_matrix_avx2(
+        xs: &[f32; MAX_PLAYERS],
+        ys: &[f32; MAX_PLAYERS],
+        n: usize,
+        matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
+    ) {
+        use std::arch::x86_64::*;
+        unsafe {
+            for i in 0..n {
+                let xi = _mm256_set1_ps(xs[i]);
+                let yi = _mm256_set1_ps(ys[i]);
+                let row_base = i * MAX_PLAYERS;
 
-            let mut j = i + 1;
-            // 8-wide chunks. Bound on n (not MAX_PLAYERS) so we don't
-            // waste lanes computing distances we'll never use.
-            while j + 8 <= n {
-                let xj = _mm256_loadu_ps(xs.as_ptr().add(j));
-                let yj = _mm256_loadu_ps(ys.as_ptr().add(j));
-                let dx = _mm256_sub_ps(xi, xj);
-                let dy = _mm256_sub_ps(yi, yj);
-                let dx2 = _mm256_mul_ps(dx, dx);
-                let dy2 = _mm256_mul_ps(dy, dy);
-                let d2 = _mm256_add_ps(dx2, dy2);
-                let d = _mm256_sqrt_ps(d2);
+                let mut j = i + 1;
+                // 8-wide chunks. Bound on n (not MAX_PLAYERS) so we don't
+                // waste lanes computing distances we'll never use.
+                while j + 8 <= n {
+                    let xj = _mm256_loadu_ps(xs.as_ptr().add(j));
+                    let yj = _mm256_loadu_ps(ys.as_ptr().add(j));
+                    let dx = _mm256_sub_ps(xi, xj);
+                    let dy = _mm256_sub_ps(yi, yj);
+                    let dx2 = _mm256_mul_ps(dx, dx);
+                    let dy2 = _mm256_mul_ps(dy, dy);
+                    let d2 = _mm256_add_ps(dx2, dy2);
+                    let d = _mm256_sqrt_ps(d2);
 
-                // Row store: contiguous.
-                _mm256_storeu_ps(matrix.as_mut_ptr().add(row_base + j), d);
+                    // Row store: contiguous.
+                    _mm256_storeu_ps(matrix.as_mut_ptr().add(row_base + j), d);
 
-                // Column mirror: AVX2 has no f32 scatter — write 8 lanes
-                // back via a stack buffer, scalar scatter to column i.
-                let mut tmp = [0.0f32; 8];
-                _mm256_storeu_ps(tmp.as_mut_ptr(), d);
-                for (k, &distance) in tmp.iter().enumerate() {
-                    *matrix.get_unchecked_mut((j + k) * MAX_PLAYERS + i) = distance;
+                    // Column mirror: AVX2 has no f32 scatter — write 8 lanes
+                    // back via a stack buffer, scalar scatter to column i.
+                    let mut tmp = [0.0f32; 8];
+                    _mm256_storeu_ps(tmp.as_mut_ptr(), d);
+                    for (k, &distance) in tmp.iter().enumerate() {
+                        *matrix.get_unchecked_mut((j + k) * MAX_PLAYERS + i) = distance;
+                    }
+
+                    j += 8;
                 }
 
-                j += 8;
-            }
-
-            // Scalar tail (<8 elements). For n=22 this runs at most 7
-            // times per i, decreasing as i grows.
-            while j < n {
-                let dx = xs[i] - xs[j];
-                let dy = ys[i] - ys[j];
-                let distance = (dx * dx + dy * dy).sqrt();
-                *matrix.get_unchecked_mut(row_base + j) = distance;
-                *matrix.get_unchecked_mut(j * MAX_PLAYERS + i) = distance;
-                j += 1;
+                // Scalar tail (<8 elements). For n=22 this runs at most 7
+                // times per i, decreasing as i grows.
+                while j < n {
+                    let dx = xs[i] - xs[j];
+                    let dy = ys[i] - ys[j];
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    *matrix.get_unchecked_mut(row_base + j) = distance;
+                    *matrix.get_unchecked_mut(j * MAX_PLAYERS + i) = distance;
+                    j += 1;
+                }
             }
         }
     }
-}
 
-#[cfg(not(target_arch = "x86_64"))]
-#[inline]
-unsafe fn compute_dist_matrix_avx2(
-    _xs: &[f32; MAX_PLAYERS],
-    _ys: &[f32; MAX_PLAYERS],
-    _n: usize,
-    _matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
-) {
-    // Never called on non-x86_64; `avx2_available` returns false. Stub
-    // exists so the call site doesn't need its own cfg gate.
-    unreachable!("compute_dist_matrix_avx2 called on non-x86_64 target");
-}
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline]
+    unsafe fn compute_dist_matrix_avx2(
+        _xs: &[f32; MAX_PLAYERS],
+        _ys: &[f32; MAX_PLAYERS],
+        _n: usize,
+        _matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
+    ) {
+        // Never called on non-x86_64; `avx2_available` returns false. Stub
+        // exists so the call site doesn't need its own cfg gate.
+        unreachable!("compute_dist_matrix_avx2 called on non-x86_64 target");
+    }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn compute_dist_matrix_neon(
-    xs: &[f32; MAX_PLAYERS],
-    ys: &[f32; MAX_PLAYERS],
-    n: usize,
-    matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
-) {
-    use std::arch::aarch64::*;
-    unsafe {
-        for i in 0..n {
-            let xi = vdupq_n_f32(xs[i]);
-            let yi = vdupq_n_f32(ys[i]);
-            let row_base = i * MAX_PLAYERS;
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    unsafe fn compute_dist_matrix_neon(
+        xs: &[f32; MAX_PLAYERS],
+        ys: &[f32; MAX_PLAYERS],
+        n: usize,
+        matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
+    ) {
+        use std::arch::aarch64::*;
+        unsafe {
+            for i in 0..n {
+                let xi = vdupq_n_f32(xs[i]);
+                let yi = vdupq_n_f32(ys[i]);
+                let row_base = i * MAX_PLAYERS;
 
-            let mut j = i + 1;
-            // 4-wide chunks (NEON is 128-bit). Bound on n so we don't
-            // waste lanes computing distances we'll never use.
-            while j + 4 <= n {
-                let xj = vld1q_f32(xs.as_ptr().add(j));
-                let yj = vld1q_f32(ys.as_ptr().add(j));
-                let dx = vsubq_f32(xi, xj);
-                let dy = vsubq_f32(yi, yj);
-                let dx2 = vmulq_f32(dx, dx);
-                let dy2 = vmulq_f32(dy, dy);
-                let d2 = vaddq_f32(dx2, dy2);
-                let d = vsqrtq_f32(d2);
+                let mut j = i + 1;
+                // 4-wide chunks (NEON is 128-bit). Bound on n so we don't
+                // waste lanes computing distances we'll never use.
+                while j + 4 <= n {
+                    let xj = vld1q_f32(xs.as_ptr().add(j));
+                    let yj = vld1q_f32(ys.as_ptr().add(j));
+                    let dx = vsubq_f32(xi, xj);
+                    let dy = vsubq_f32(yi, yj);
+                    let dx2 = vmulq_f32(dx, dx);
+                    let dy2 = vmulq_f32(dy, dy);
+                    let d2 = vaddq_f32(dx2, dy2);
+                    let d = vsqrtq_f32(d2);
 
-                // Row store: contiguous.
-                vst1q_f32(matrix.as_mut_ptr().add(row_base + j), d);
+                    // Row store: contiguous.
+                    vst1q_f32(matrix.as_mut_ptr().add(row_base + j), d);
 
-                // Column mirror: scalar scatter to column i.
-                let mut tmp = [0.0f32; 4];
-                vst1q_f32(tmp.as_mut_ptr(), d);
-                for (k, &distance) in tmp.iter().enumerate() {
-                    *matrix.get_unchecked_mut((j + k) * MAX_PLAYERS + i) = distance;
+                    // Column mirror: scalar scatter to column i.
+                    let mut tmp = [0.0f32; 4];
+                    vst1q_f32(tmp.as_mut_ptr(), d);
+                    for (k, &distance) in tmp.iter().enumerate() {
+                        *matrix.get_unchecked_mut((j + k) * MAX_PLAYERS + i) = distance;
+                    }
+
+                    j += 4;
                 }
 
-                j += 4;
-            }
-
-            // Scalar tail (<4 elements).
-            while j < n {
-                let dx = xs[i] - xs[j];
-                let dy = ys[i] - ys[j];
-                let distance = (dx * dx + dy * dy).sqrt();
-                *matrix.get_unchecked_mut(row_base + j) = distance;
-                *matrix.get_unchecked_mut(j * MAX_PLAYERS + i) = distance;
-                j += 1;
+                // Scalar tail (<4 elements).
+                while j < n {
+                    let dx = xs[i] - xs[j];
+                    let dy = ys[i] - ys[j];
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    *matrix.get_unchecked_mut(row_base + j) = distance;
+                    *matrix.get_unchecked_mut(j * MAX_PLAYERS + i) = distance;
+                    j += 1;
+                }
             }
         }
     }
-}
 
-#[cfg(not(target_arch = "aarch64"))]
-#[inline]
-unsafe fn compute_dist_matrix_neon(
-    _xs: &[f32; MAX_PLAYERS],
-    _ys: &[f32; MAX_PLAYERS],
-    _n: usize,
-    _matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
-) {
-    unreachable!("compute_dist_matrix_neon called on non-aarch64 target");
+    #[cfg(not(target_arch = "aarch64"))]
+    #[inline]
+    unsafe fn compute_dist_matrix_neon(
+        _xs: &[f32; MAX_PLAYERS],
+        _ys: &[f32; MAX_PLAYERS],
+        _n: usize,
+        _matrix: &mut [f32; MAX_PLAYERS * MAX_PLAYERS],
+    ) {
+        unreachable!("compute_dist_matrix_neon called on non-aarch64 target");
+    }
 }
 
 #[cfg(test)]
@@ -439,8 +445,8 @@ mod avx_tests {
             let (xs, ys) = fill_positions(n, n as u32 + 1);
             let mut m_scalar = [0.0f32; MAX_PLAYERS * MAX_PLAYERS];
             let mut m_avx = [0.0f32; MAX_PLAYERS * MAX_PLAYERS];
-            compute_dist_matrix_scalar(&xs, &ys, n, &mut m_scalar);
-            unsafe { compute_dist_matrix_avx2(&xs, &ys, n, &mut m_avx) };
+            DistanceKernels::compute_dist_matrix_scalar(&xs, &ys, n, &mut m_scalar);
+            unsafe { DistanceKernels::compute_dist_matrix_avx2(&xs, &ys, n, &mut m_avx) };
 
             // Only the in-range (i,j) cells are part of the contract.
             for i in 0..n {
@@ -490,8 +496,8 @@ mod avx_tests {
             let (xs, ys) = fill_positions(n, n as u32 + 1);
             let mut m_scalar = [0.0f32; MAX_PLAYERS * MAX_PLAYERS];
             let mut m_neon = [0.0f32; MAX_PLAYERS * MAX_PLAYERS];
-            compute_dist_matrix_scalar(&xs, &ys, n, &mut m_scalar);
-            unsafe { compute_dist_matrix_neon(&xs, &ys, n, &mut m_neon) };
+            DistanceKernels::compute_dist_matrix_scalar(&xs, &ys, n, &mut m_scalar);
+            unsafe { DistanceKernels::compute_dist_matrix_neon(&xs, &ys, n, &mut m_neon) };
 
             for i in 0..n {
                 for j in 0..n {

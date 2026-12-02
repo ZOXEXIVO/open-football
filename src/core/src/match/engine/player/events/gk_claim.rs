@@ -43,6 +43,7 @@
 /// `match-logs` only; the dev harness prints them.
 #[cfg(feature = "match-logs")]
 pub mod gk_claim_diag {
+    pub struct GkClaimDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Non-shot opponent balls a keeper gathered.
@@ -63,42 +64,42 @@ pub mod gk_claim_diag {
     /// keeper's own side.
     pub static FLAP_DROPPED: AtomicU64 = AtomicU64::new(0);
 
-    pub fn reset() {
-        for c in [
-            &GATHERS,
-            &COMMAND_MOMENTS,
-            &CLAIMS,
-            &FLAPS,
-            &FLAP_SHOTS_SEEN,
-            &FLAP_TO_SHOT,
-            &FLAP_DROPPED,
-        ] {
-            c.store(0, Ordering::Relaxed);
+    impl GkClaimDiag {
+        pub fn reset() {
+            for c in [
+                &GATHERS,
+                &COMMAND_MOMENTS,
+                &CLAIMS,
+                &FLAPS,
+                &FLAP_SHOTS_SEEN,
+                &FLAP_TO_SHOT,
+                &FLAP_DROPPED,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-    }
-
-    /// `(gathers, command moments, claims decided, flaps)`.
-    pub fn snapshot() -> (u64, u64, u64, u64) {
-        (
-            GATHERS.load(Ordering::Relaxed),
-            COMMAND_MOMENTS.load(Ordering::Relaxed),
-            CLAIMS.load(Ordering::Relaxed),
-            FLAPS.load(Ordering::Relaxed),
-        )
-    }
-
-    /// `(shots seen while pending, charged, dropped)`.
-    pub fn resolution() -> (u64, u64, u64) {
-        (
-            FLAP_SHOTS_SEEN.load(Ordering::Relaxed),
-            FLAP_TO_SHOT.load(Ordering::Relaxed),
-            FLAP_DROPPED.load(Ordering::Relaxed),
-        )
+        /// `(gathers, command moments, claims decided, flaps)`.
+        pub fn snapshot() -> (u64, u64, u64, u64) {
+            (
+                GATHERS.load(Ordering::Relaxed),
+                COMMAND_MOMENTS.load(Ordering::Relaxed),
+                CLAIMS.load(Ordering::Relaxed),
+                FLAPS.load(Ordering::Relaxed),
+            )
+        }
+        /// `(shots seen while pending, charged, dropped)`.
+        pub fn resolution() -> (u64, u64, u64) {
+            (
+                FLAP_SHOTS_SEEN.load(Ordering::Relaxed),
+                FLAP_TO_SHOT.load(Ordering::Relaxed),
+                FLAP_DROPPED.load(Ordering::Relaxed),
+            )
+        }
     }
 }
 
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
     GoalkeeperSkillInputs, GoalkeeperSkillProfile,
@@ -223,11 +224,11 @@ impl GkClaimContest {
         // drops balls his reach says he should hold.
         let craft = sc::gk_claim_cross(keeper, minute);
         let mental_ctx = EffSkillCtx::mental(minute);
-        let composure = (effective_skill(keeper, keeper.skills.mental.composure, mental_ctx)
+        let composure = (EffectiveSkill::apply(keeper, keeper.skills.mental.composure, mental_ctx)
             / 20.0)
             .clamp(0.0, 1.0);
         let concentration =
-            (effective_skill(keeper, keeper.skills.mental.concentration, mental_ctx) / 20.0)
+            (EffectiveSkill::apply(keeper, keeper.skills.mental.concentration, mental_ctx) / 20.0)
                 .clamp(0.0, 1.0);
         let skill = (craft * 0.62 + composure * 0.20 + concentration * 0.18).clamp(0.0, 1.0);
 

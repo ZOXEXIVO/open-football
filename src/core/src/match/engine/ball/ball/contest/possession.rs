@@ -2,7 +2,7 @@ use crate::r#match::engine::ball::ball::{ASSIST_WINDOW_TICKS, Ball};
 use crate::r#match::engine::ball::events::BallEvent;
 use crate::r#match::engine::psychology::LapseFamily;
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::passing::CrossType;
@@ -340,7 +340,7 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             self.last_giveaway_family = Some(family);
-            lapse_diag::note_stamp(family);
+            LapseDiag::note_stamp(family);
         }
         #[cfg(not(feature = "match-logs"))]
         let _ = family;

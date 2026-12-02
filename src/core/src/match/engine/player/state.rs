@@ -12,6 +12,8 @@ use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::player::diagnostics::keeper_census::ClaimEnd;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::StateCensus;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::ChallengeKind;
@@ -779,7 +781,7 @@ impl PlayerMatchState {
                 let dy = player.position.y - context.field_size.height as f32 / 2.0;
                 let d = (dx * dx + dy * dy).sqrt();
                 crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::QUEUED_SHOT_LOST
-                        [crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::band_for_distance(d)]
+                        [TimeBandDiag::band_for_distance(d)]
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             player.pending_shot_reason = None;

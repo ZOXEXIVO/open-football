@@ -24,7 +24,7 @@
 use crate::PlayerSkills;
 use crate::club::player::builder::PlayerBuilder;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext, effective_skill,
+    ActionContext, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
     GoalkeeperSkillInputs, GoalkeeperSkillProfile,
@@ -486,8 +486,8 @@ fn effective_skill_applies_to_all_three_categories() {
         ActionContext::mental(80),
         ActionContext::explosive(80),
     ] {
-        let f = effective_skill(&fresh, 15.0, cat);
-        let t = effective_skill(&tired, 15.0, cat);
+        let f = EffectiveSkill::apply(&fresh, 15.0, cat);
+        let t = EffectiveSkill::apply(&tired, 15.0, cat);
         assert!(
             f > t,
             "category {:?}: fresh {f} should exceed tired {t}",

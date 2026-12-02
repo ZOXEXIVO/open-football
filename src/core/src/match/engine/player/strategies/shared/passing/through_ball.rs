@@ -49,7 +49,7 @@
 use crate::club::player::PlayerTrait;
 use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::midfielders::states::shared::Opportunity;
-use crate::r#match::player::strategies::players::ops::skill::traits_bias::passing_bias;
+use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 use crate::r#match::{MatchPlayerLite, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 
@@ -200,7 +200,7 @@ impl ThroughBall {
             + (s.technical.technique / 20.0) * 0.25
             + (s.mental.vision / 20.0) * 0.30)
             .clamp(0.0, 1.0);
-        let bias = passing_bias(ctx.player);
+        let bias = TraitBias::passing(ctx.player);
         let appetite =
             (licence + bias.through_ball_bonus + bias.risky_central_pass_bonus).clamp(0.0, 1.0);
         let corridor = Self::CORRIDOR * (1.0 - strike * Self::CORRIDOR_RELIEF);

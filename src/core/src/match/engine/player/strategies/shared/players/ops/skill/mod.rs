@@ -4,7 +4,7 @@
 //! attributes and turns them into a 0..1 ability, after the four
 //! corrections that make a 5/20 finisher behave like one:
 //!
-//! * [`effective_skill`] — the foundation. Fatigue, late-game mental
+//! * [`EffectiveSkill`] — the foundation. Fatigue, late-game mental
 //!   drain, stamina mitigation, and settledness, per skill category.
 //! * [`skill_composites`] — named blends (`passing_execution`,
 //!   `gk_shot_stopping`, …) so a decision site never averages raw

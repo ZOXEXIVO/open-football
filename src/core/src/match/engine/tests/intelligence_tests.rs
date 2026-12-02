@@ -19,10 +19,10 @@ use crate::r#match::player::strategies::players::ops::dribble_duel::{
     DribbleDuelResolver, DuelContext,
 };
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext, effective_skill,
+    ActionContext, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
-use crate::r#match::player::strategies::players::ops::traits_bias::{movement_bias, passing_bias};
+use crate::r#match::player::strategies::players::ops::traits_bias::TraitBias;
 use crate::r#match::{MatchPlayer, RatingContext};
 use crate::shared::fullname::FullName;
 use crate::{
@@ -174,8 +174,8 @@ fn fatigue_affects_explosive_more_than_technical() {
         2800,
         vec![],
     );
-    let tech = effective_skill(&player, 15.0, ActionContext::technical(80));
-    let expl = effective_skill(&player, 15.0, ActionContext::explosive(80));
+    let tech = EffectiveSkill::apply(&player, 15.0, ActionContext::technical(80));
+    let expl = EffectiveSkill::apply(&player, 15.0, ActionContext::explosive(80));
     assert!(expl < tech);
 }
 
@@ -189,7 +189,7 @@ fn runs_with_ball_often_does_not_remove_attempts() {
         9000,
         vec![PlayerTrait::RunsWithBallRarely],
     );
-    let m = movement_bias(&rare);
+    let m = TraitBias::movement(&rare);
     assert!(m.forward_run_cap_delta < 0.0);
 }
 
@@ -207,8 +207,8 @@ fn hugs_line_keeps_winger_wider_than_cuts_inside() {
         9000,
         vec![PlayerTrait::CutsInsideFromBothWings],
     );
-    let h = movement_bias(&hugs);
-    let c = movement_bias(&cuts);
+    let h = TraitBias::movement(&hugs);
+    let c = TraitBias::movement(&cuts);
     // Higher (positive) touchline_offset_units = stays wider.
     assert!(h.touchline_offset_units > c.touchline_offset_units);
 }
@@ -263,8 +263,8 @@ fn playmaker_attempts_more_progressive_passes_via_bias() {
         9000,
         vec![],
     );
-    let pb = passing_bias(&playmaker);
-    let plain_pb = passing_bias(&plain);
+    let pb = TraitBias::passing(&playmaker);
+    let plain_pb = TraitBias::passing(&plain);
     assert!(pb.through_ball_bonus > plain_pb.through_ball_bonus);
     assert!(pb.ask_for_ball_bonus > plain_pb.ask_for_ball_bonus);
 }

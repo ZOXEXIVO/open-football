@@ -143,7 +143,7 @@ impl MatchField {
 
         let size = MatchFieldSize::new(width, height);
         let (players_on_field, substitutes) =
-            setup_player_on_field(left_team_squad, right_team_squad);
+            Self::setup_player_on_field(left_team_squad, right_team_squad);
 
         MatchField {
             size,
@@ -638,69 +638,71 @@ impl MatchField {
     }
 }
 
-fn setup_player_on_field(
-    left_team_squad: MatchSquad,
-    right_team_squad: MatchSquad,
-) -> (Vec<MatchPlayer>, Vec<MatchPlayer>) {
-    let setup_squad = |squad: MatchSquad, side: PlayerSide| {
-        let mut players = Vec::with_capacity(squad.main_squad.len());
-        let mut subs = Vec::with_capacity(squad.substitutes.len());
+impl MatchField {
+    fn setup_player_on_field(
+        left_team_squad: MatchSquad,
+        right_team_squad: MatchSquad,
+    ) -> (Vec<MatchPlayer>, Vec<MatchPlayer>) {
+        let setup_squad = |squad: MatchSquad, side: PlayerSide| {
+            let mut players = Vec::with_capacity(squad.main_squad.len());
+            let mut subs = Vec::with_capacity(squad.substitutes.len());
 
-        for mut player in squad.main_squad {
-            player.side = Some(side);
-            player.tactical_position.regenerate_waypoints(Some(side));
-            player.rebuild_waypoint_cache();
-            if let Some(position) =
-                FormationVariant::slot(player.tactical_position.current_position, side)
-            {
-                player.position = position;
-                player.start_position = position;
-                players.push(player);
+            for mut player in squad.main_squad {
+                player.side = Some(side);
+                player.tactical_position.regenerate_waypoints(Some(side));
+                player.rebuild_waypoint_cache();
+                if let Some(position) =
+                    FormationVariant::slot(player.tactical_position.current_position, side)
+                {
+                    player.position = position;
+                    player.start_position = position;
+                    players.push(player);
+                }
             }
-        }
 
-        for mut player in squad.substitutes {
-            player.side = Some(side);
-            player.tactical_position.regenerate_waypoints(Some(side));
-            player.rebuild_waypoint_cache();
-            // Bench players are stashed at the same off-pitch sentinel as
-            // sent-off players — NOT at an on-pitch coordinate. They are
-            // part of the live position store (`PlayerFieldData` chains
-            // `field.substitutes`), so an on-pitch position here (the old
-            // (1.0, 1.0) — the pitch corner) made every distance-based
-            // roster scan see up to 14 phantom players stacked at that
-            // corner: the loose-ball "am I closest" veto could pick a
-            // bench player and nobody would chase a ball rolling there.
-            // Far off-pitch, they can never win a distance comparison.
-            //
-            // And they get no touchline stand either, so the recorder never
-            // draws them: a substitute becomes visible when he is brought on
-            // and not a moment before. See [`TouchlineStand`].
-            player.position = Vector3::new(-500.0, -500.0, 0.0);
-            subs.push(player);
-        }
+            for mut player in squad.substitutes {
+                player.side = Some(side);
+                player.tactical_position.regenerate_waypoints(Some(side));
+                player.rebuild_waypoint_cache();
+                // Bench players are stashed at the same off-pitch sentinel as
+                // sent-off players — NOT at an on-pitch coordinate. They are
+                // part of the live position store (`PlayerFieldData` chains
+                // `field.substitutes`), so an on-pitch position here (the old
+                // (1.0, 1.0) — the pitch corner) made every distance-based
+                // roster scan see up to 14 phantom players stacked at that
+                // corner: the loose-ball "am I closest" veto could pick a
+                // bench player and nobody would chase a ball rolling there.
+                // Far off-pitch, they can never win a distance comparison.
+                //
+                // And they get no touchline stand either, so the recorder never
+                // draws them: a substitute becomes visible when he is brought on
+                // and not a moment before. See [`TouchlineStand`].
+                player.position = Vector3::new(-500.0, -500.0, 0.0);
+                subs.push(player);
+            }
 
-        (players, subs)
-    };
+            (players, subs)
+        };
 
-    let left_main_len = left_team_squad.main_squad.len();
-    let right_main_len = right_team_squad.main_squad.len();
-    let left_sub_len = left_team_squad.substitutes.len();
-    let right_sub_len = right_team_squad.substitutes.len();
+        let left_main_len = left_team_squad.main_squad.len();
+        let right_main_len = right_team_squad.main_squad.len();
+        let left_sub_len = left_team_squad.substitutes.len();
+        let right_sub_len = right_team_squad.substitutes.len();
 
-    let (mut left_players, mut left_subs) = setup_squad(left_team_squad, PlayerSide::Left);
-    let (right_players, right_subs) = setup_squad(right_team_squad, PlayerSide::Right);
+        let (mut left_players, mut left_subs) = setup_squad(left_team_squad, PlayerSide::Left);
+        let (right_players, right_subs) = setup_squad(right_team_squad, PlayerSide::Right);
 
-    // Preallocate combined buffers and extend in place — the previous
-    // `[a, b].concat()` round-tripped through a temporary array AND
-    // allocated a fresh Vec for each output.
-    let mut players = Vec::with_capacity(left_main_len + right_main_len);
-    players.append(&mut left_players);
-    players.extend(right_players);
+        // Preallocate combined buffers and extend in place — the previous
+        // `[a, b].concat()` round-tripped through a temporary array AND
+        // allocated a fresh Vec for each output.
+        let mut players = Vec::with_capacity(left_main_len + right_main_len);
+        players.append(&mut left_players);
+        players.extend(right_players);
 
-    let mut substitutes = Vec::with_capacity(left_sub_len + right_sub_len);
-    substitutes.append(&mut left_subs);
-    substitutes.extend(right_subs);
+        let mut substitutes = Vec::with_capacity(left_sub_len + right_sub_len);
+        substitutes.append(&mut left_subs);
+        substitutes.extend(right_subs);
 
-    (players, substitutes)
+        (players, substitutes)
+    }
 }

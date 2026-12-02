@@ -488,89 +488,91 @@ impl SubstitutionBreak {
     }
 }
 
-/// One tick of the substitution window, or `false` when there is none.
-///
-/// Mirrors [`advance_goal_celebration`](super::super::arena::goal::advance_goal_celebration)
-/// down to the take/put-back, and for the same reason: while it is open the
-/// window owns the tick, and the caller only needs to know whether it still
-/// does.
-pub fn advance_substitution_break(field: &mut MatchField, context: &mut MatchContext) -> bool {
-    let Some(mut window) = context.substitution_break.take() else {
-        return false;
-    };
-    if window.advance(field, context) {
-        context.substitution_break = Some(window);
-        return true;
-    }
-    close(field, context, window);
-    true
-}
-
-/// Force any pending window closed immediately.
-///
-/// The whistle for half time can go while two men are still walking. Play
-/// must never resume — nor a period end — with a substitution half drawn, and
-/// a period boundary re-forms both sides anyway, so whatever ground the
-/// walkers had left is ground nobody was going to see.
-pub fn finish_substitution_break(field: &mut MatchField, context: &mut MatchContext) {
-    if let Some(window) = context.substitution_break.take() {
-        close(field, context, window);
-    }
-}
-
-/// Land the walkers, wave play on, and hand the waiting restart back the
-/// patience the window spent for it.
-fn close(field: &mut MatchField, context: &mut MatchContext, window: SubstitutionBreak) {
-    window.land(field);
-    // What the change actually cost, which is the figure the replay sizes its
-    // shot from. Capped at the window's own length: a half-time whistle can
-    // close a window early through `finish_substitution_break`, and a shot
-    // held for longer than the footage behind it is a camera pointed at a
-    // pitch nobody is standing on.
-    let spent_ms = context
-        .total_match_time
-        .saturating_sub(window.opened_at_ms)
-        .min(window.resume_at_ms.saturating_sub(window.opened_at_ms));
-
-    // **Play resumes when the beats are done.** Ordinarily that is exactly
-    // when `dead_ball_until_ms` was armed for and this changes nothing; it is
-    // here for the early close above. Only if the pause is still this
-    // window's, though: a goal celebration owns the same field and must never
-    // have its own window cut short by a substitution's tidy-up. The two
-    // cannot overlap, and this is what keeps that true even if they ever do.
-    if context.dead_ball_until_ms == window.resume_at_ms {
-        context.dead_ball_until_ms = context.total_match_time;
+impl SubstitutionBreak {
+    /// One tick of the substitution window, or `false` when there is none.
+    ///
+    /// Mirrors [`advance_goal_celebration`](super::super::arena::goal::advance_goal_celebration)
+    /// down to the take/put-back, and for the same reason: while it is open the
+    /// window owns the tick, and the caller only needs to know whether it still
+    /// does.
+    pub fn advance_window(field: &mut MatchField, context: &mut MatchContext) -> bool {
+        let Some(mut window) = context.substitution_break.take() else {
+            return false;
+        };
+        if window.advance(field, context) {
+            context.substitution_break = Some(window);
+            return true;
+        }
+        Self::close(field, context, window);
+        true
     }
 
-    // **How long it actually took**, stamped on the ledger so the replay can
-    // hold its shot for exactly as long as the change lasted rather than
-    // guessing at a constant. Written here because it is not knowable when
-    // the swap is recorded — the window had not been walked yet.
-    for change in window.changes() {
-        if let Some(record) = context
-            .substitutions
-            .iter_mut()
-            .find(|r| r.player_in_id == change.player_in_id)
-        {
-            record.break_ms = spent_ms;
+    /// Force any pending window closed immediately.
+    ///
+    /// The whistle for half time can go while two men are still walking. Play
+    /// must never resume — nor a period end — with a substitution half drawn, and
+    /// a period boundary re-forms both sides anyway, so whatever ground the
+    /// walkers had left is ground nobody was going to see.
+    pub fn finish_window(field: &mut MatchField, context: &mut MatchContext) {
+        if let Some(window) = context.substitution_break.take() {
+            Self::close(field, context, window);
         }
     }
 
-    // ⚠ **The restart the substitution interrupted has been waiting all this
-    // time.**
-    //
-    // `AwaitedRestart` bounds how long it holds for its taker
-    // (`patience_ticks`, counted from `awarded_tick`) and falls back to
-    // teleporting him onto the ball when the bound expires — the one teleport
-    // the whole walked-restart mechanism exists to remove. Ten seconds is
-    // 1 000 ticks, which blows every patience in that file, so the ticks the
-    // substitution spent are given back rather than charged to a man who was
-    // standing still under orders.
-    let spent = spent_ms / MATCH_TIME_INCREMENT_MS;
-    if let Some(restart) = field.ball.awaiting_restart.as_mut() {
-        restart.awarded_tick = restart.awarded_tick.saturating_add(spent);
-        if let Some(settled) = restart.settled_tick.as_mut() {
-            *settled = settled.saturating_add(spent);
+    /// Land the walkers, wave play on, and hand the waiting restart back the
+    /// patience the window spent for it.
+    fn close(field: &mut MatchField, context: &mut MatchContext, window: SubstitutionBreak) {
+        window.land(field);
+        // What the change actually cost, which is the figure the replay sizes its
+        // shot from. Capped at the window's own length: a half-time whistle can
+        // close a window early through `finish_substitution_break`, and a shot
+        // held for longer than the footage behind it is a camera pointed at a
+        // pitch nobody is standing on.
+        let spent_ms = context
+            .total_match_time
+            .saturating_sub(window.opened_at_ms)
+            .min(window.resume_at_ms.saturating_sub(window.opened_at_ms));
+
+        // **Play resumes when the beats are done.** Ordinarily that is exactly
+        // when `dead_ball_until_ms` was armed for and this changes nothing; it is
+        // here for the early close above. Only if the pause is still this
+        // window's, though: a goal celebration owns the same field and must never
+        // have its own window cut short by a substitution's tidy-up. The two
+        // cannot overlap, and this is what keeps that true even if they ever do.
+        if context.dead_ball_until_ms == window.resume_at_ms {
+            context.dead_ball_until_ms = context.total_match_time;
+        }
+
+        // **How long it actually took**, stamped on the ledger so the replay can
+        // hold its shot for exactly as long as the change lasted rather than
+        // guessing at a constant. Written here because it is not knowable when
+        // the swap is recorded — the window had not been walked yet.
+        for change in window.changes() {
+            if let Some(record) = context
+                .substitutions
+                .iter_mut()
+                .find(|r| r.player_in_id == change.player_in_id)
+            {
+                record.break_ms = spent_ms;
+            }
+        }
+
+        // ⚠ **The restart the substitution interrupted has been waiting all this
+        // time.**
+        //
+        // `AwaitedRestart` bounds how long it holds for its taker
+        // (`patience_ticks`, counted from `awarded_tick`) and falls back to
+        // teleporting him onto the ball when the bound expires — the one teleport
+        // the whole walked-restart mechanism exists to remove. Ten seconds is
+        // 1 000 ticks, which blows every patience in that file, so the ticks the
+        // substitution spent are given back rather than charged to a man who was
+        // standing still under orders.
+        let spent = spent_ms / MATCH_TIME_INCREMENT_MS;
+        if let Some(restart) = field.ball.awaiting_restart.as_mut() {
+            restart.awarded_tick = restart.awarded_tick.saturating_add(spent);
+            if let Some(settled) = restart.settled_tick.as_mut() {
+                *settled = settled.saturating_add(spent);
+            }
         }
     }
 }

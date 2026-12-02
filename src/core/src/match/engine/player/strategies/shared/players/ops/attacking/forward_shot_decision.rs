@@ -1,10 +1,12 @@
+#[cfg(feature = "match-logs")]
+use self::time_band_diag::TimeBandDiag;
 use crate::r#match::MatchPlayerLite;
 use crate::r#match::PlayerSide;
 use crate::r#match::StateProcessingContext;
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::engine::player::strategies::shared::players::ops::skill::shot_skill::ShotSkillProfile;
 use crate::r#match::engine::psychology::Psychology;
-use crate::r#match::engine::set_pieces::{FreeKickBand, score_free_kick_choices};
+use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
@@ -15,6 +17,7 @@ use std::sync::atomic::Ordering;
 
 #[cfg(feature = "match-logs")]
 pub mod helper_diag {
+    pub struct HelperDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
     pub static CALLS: AtomicU64 = AtomicU64::new(0);
     pub static HOLD_HARDGATE: AtomicU64 = AtomicU64::new(0);
@@ -27,21 +30,23 @@ pub mod helper_diag {
     pub static ROLL_PASSED: AtomicU64 = AtomicU64::new(0);
     pub static SUM_XG_X1000: AtomicU64 = AtomicU64::new(0);
     pub static SUM_WILLINGNESS_X1000: AtomicU64 = AtomicU64::new(0);
-    pub fn reset() {
-        for c in [
-            &CALLS,
-            &HOLD_HARDGATE,
-            &HOLD_FAR,
-            &HOLD_XG,
-            &HOLD_INSIDE_SIX_XG,
-            &HOLD_NO_CLEAR,
-            &PASS_DEFERRAL,
-            &REACHED_ROLL,
-            &ROLL_PASSED,
-            &SUM_XG_X1000,
-            &SUM_WILLINGNESS_X1000,
-        ] {
-            c.store(0, Ordering::Relaxed);
+    impl HelperDiag {
+        pub fn reset() {
+            for c in [
+                &CALLS,
+                &HOLD_HARDGATE,
+                &HOLD_FAR,
+                &HOLD_XG,
+                &HOLD_INSIDE_SIX_XG,
+                &HOLD_NO_CLEAR,
+                &PASS_DEFERRAL,
+                &REACHED_ROLL,
+                &ROLL_PASSED,
+                &SUM_XG_X1000,
+                &SUM_WILLINGNESS_X1000,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -56,6 +61,7 @@ pub mod helper_diag {
 ///   * `MID_CUTBACK`        — wide/advanced midfielder laid the cutback.
 #[cfg(feature = "match-logs")]
 pub mod mid_run_diag {
+    pub struct MidRunDiag;
     use crate::r#match::goalkeepers::states::state::GoalkeeperState;
     use crate::r#match::player::strategies::passing::{CrossModel, CrossType};
     use std::cmp::Reverse;
@@ -2434,9 +2440,6 @@ pub mod mid_run_diag {
                 },
             )
         }
-    }
-
-    impl DefenceDiag {
         pub fn note_shape(depth_spread: f32, max_lateral_gap: f32) {
             DEF_SAMPLES.fetch_add(1, Ordering::Relaxed);
             DEF_DEPTH_SPREAD_X100.fetch_add((depth_spread * 100.0) as u64, Ordering::Relaxed);
@@ -4196,9 +4199,6 @@ pub mod mid_run_diag {
                 CROSS_DIED_ARMED.load(Ordering::Relaxed),
             )
         }
-    }
-
-    impl CrossDiag {
         /// Record a delivery against its type.
         pub fn note(cross_type: CrossType) {
             CROSS_BY_TYPE[cross_type.diag_index()].fetch_add(1, Ordering::Relaxed);
@@ -4240,67 +4240,69 @@ pub mod mid_run_diag {
         }
     }
 
-    pub fn reset() {
-        CrossDiag::reset();
-        WideDiag::reset();
-        PlanDiag::reset();
-        DefenceDiag::reset();
-        DuelDiag::reset();
-        BoxBallDiag::reset();
-        BoxPassDiag::reset();
-        KeeperOrgDiag::reset();
-        RecoveryDiag::reset();
-        ChaseDiag::reset();
-        ClearDiag::reset();
-        EvasionDiag::reset();
-        BoxSlotDiag::reset();
-        SetPieceDiag::reset();
-        for c in [
-            &RUNNER_BOX_TICKS,
-            &FWD_CUTBACK,
-            &MID_CUTBACK,
-            &MID_INRANGE_TICKS,
-            &MID_SHOOT_FIRED,
-            &DEF_CORNER_HEADER,
-            &CORNERS_AWARDED,
-            &DEF_CORNER_ATTACK_TICKS,
-            &CORNER_CROSS_SENT,
-            &CORNER_CROSS_TO_CB,
-            &DEF_CORNER_HEAD_CHANCE,
-            &CORNER_CONTEST_SEEN,
-            &CORNER_CONTEST_FIRED,
-            &CORNER_CONTEST_WON,
-            &BLOCK_CORNER_FIRED,
-            &SAVE_PARRY_FIRED,
-            &HEADED_BEHIND_FIRED,
-            &PASS_BLOCK_BEHIND_FIRED,
-            &PENALTY_AWARDED,
-            &DIRECT_FK_AWARDED,
-        ] {
-            c.store(0, Ordering::Relaxed);
+    impl MidRunDiag {
+        pub fn reset() {
+            CrossDiag::reset();
+            WideDiag::reset();
+            PlanDiag::reset();
+            DefenceDiag::reset();
+            DuelDiag::reset();
+            BoxBallDiag::reset();
+            BoxPassDiag::reset();
+            KeeperOrgDiag::reset();
+            RecoveryDiag::reset();
+            ChaseDiag::reset();
+            ClearDiag::reset();
+            EvasionDiag::reset();
+            BoxSlotDiag::reset();
+            SetPieceDiag::reset();
+            for c in [
+                &RUNNER_BOX_TICKS,
+                &FWD_CUTBACK,
+                &MID_CUTBACK,
+                &MID_INRANGE_TICKS,
+                &MID_SHOOT_FIRED,
+                &DEF_CORNER_HEADER,
+                &CORNERS_AWARDED,
+                &DEF_CORNER_ATTACK_TICKS,
+                &CORNER_CROSS_SENT,
+                &CORNER_CROSS_TO_CB,
+                &DEF_CORNER_HEAD_CHANCE,
+                &CORNER_CONTEST_SEEN,
+                &CORNER_CONTEST_FIRED,
+                &CORNER_CONTEST_WON,
+                &BLOCK_CORNER_FIRED,
+                &SAVE_PARRY_FIRED,
+                &HEADED_BEHIND_FIRED,
+                &PASS_BLOCK_BEHIND_FIRED,
+                &PENALTY_AWARDED,
+                &DIRECT_FK_AWARDED,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-    }
-    pub fn snapshot() -> [u64; 18] {
-        [
-            RUNNER_BOX_TICKS.load(Ordering::Relaxed),
-            FWD_CUTBACK.load(Ordering::Relaxed),
-            MID_CUTBACK.load(Ordering::Relaxed),
-            MID_INRANGE_TICKS.load(Ordering::Relaxed),
-            MID_SHOOT_FIRED.load(Ordering::Relaxed),
-            DEF_CORNER_HEADER.load(Ordering::Relaxed),
-            CORNERS_AWARDED.load(Ordering::Relaxed),
-            DEF_CORNER_ATTACK_TICKS.load(Ordering::Relaxed),
-            CORNER_CROSS_SENT.load(Ordering::Relaxed),
-            CORNER_CROSS_TO_CB.load(Ordering::Relaxed),
-            DEF_CORNER_HEAD_CHANCE.load(Ordering::Relaxed),
-            CORNER_CONTEST_SEEN.load(Ordering::Relaxed),
-            CORNER_CONTEST_FIRED.load(Ordering::Relaxed),
-            CORNER_CONTEST_WON.load(Ordering::Relaxed),
-            BLOCK_CORNER_FIRED.load(Ordering::Relaxed),
-            SAVE_PARRY_FIRED.load(Ordering::Relaxed),
-            HEADED_BEHIND_FIRED.load(Ordering::Relaxed),
-            PASS_BLOCK_BEHIND_FIRED.load(Ordering::Relaxed),
-        ]
+        pub fn snapshot() -> [u64; 18] {
+            [
+                RUNNER_BOX_TICKS.load(Ordering::Relaxed),
+                FWD_CUTBACK.load(Ordering::Relaxed),
+                MID_CUTBACK.load(Ordering::Relaxed),
+                MID_INRANGE_TICKS.load(Ordering::Relaxed),
+                MID_SHOOT_FIRED.load(Ordering::Relaxed),
+                DEF_CORNER_HEADER.load(Ordering::Relaxed),
+                CORNERS_AWARDED.load(Ordering::Relaxed),
+                DEF_CORNER_ATTACK_TICKS.load(Ordering::Relaxed),
+                CORNER_CROSS_SENT.load(Ordering::Relaxed),
+                CORNER_CROSS_TO_CB.load(Ordering::Relaxed),
+                DEF_CORNER_HEAD_CHANCE.load(Ordering::Relaxed),
+                CORNER_CONTEST_SEEN.load(Ordering::Relaxed),
+                CORNER_CONTEST_FIRED.load(Ordering::Relaxed),
+                CORNER_CONTEST_WON.load(Ordering::Relaxed),
+                BLOCK_CORNER_FIRED.load(Ordering::Relaxed),
+                SAVE_PARRY_FIRED.load(Ordering::Relaxed),
+                HEADED_BEHIND_FIRED.load(Ordering::Relaxed),
+                PASS_BLOCK_BEHIND_FIRED.load(Ordering::Relaxed),
+            ]
+        }
     }
 
     // ── Shape census ──────────────────────────────────────────────────
@@ -5071,9 +5073,6 @@ pub mod mid_run_diag {
                 SPAN_SAMPLES_DEF.load(Ordering::Relaxed) as f32 / all,
             )
         }
-    }
-
-    impl ShapeCensus {
         pub fn note(state_id: u16, anchor_lag: f32, axis_lag: f32, moving: bool) {
             let i = state_id as usize;
             if i >= STATE_SLOTS {
@@ -5133,6 +5132,7 @@ pub mod mid_run_diag {
 /// identifiable instead of guessed.
 #[cfg(feature = "match-logs")]
 pub mod time_band_diag {
+    pub struct TimeBandDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub const BANDS: usize = 6;
@@ -5164,14 +5164,16 @@ pub mod time_band_diag {
     /// different places than forwards" — the aggregate mix cannot.
     pub static SHOTS_BY_POS_DIST: [[AtomicU64; BANDS]; 4] =
         [const { [const { AtomicU64::new(0) }; BANDS] }; 4];
-    pub fn pos_dist_snapshot() -> [[u64; BANDS]; 4] {
-        let mut out = [[0u64; BANDS]; 4];
-        for g in 0..4 {
-            for b in 0..BANDS {
-                out[g][b] = SHOTS_BY_POS_DIST[g][b].load(Ordering::Relaxed);
+    impl TimeBandDiag {
+        pub fn pos_dist_snapshot() -> [[u64; BANDS]; 4] {
+            let mut out = [[0u64; BANDS]; 4];
+            for g in 0..4 {
+                for b in 0..BANDS {
+                    out[g][b] = SHOTS_BY_POS_DIST[g][b].load(Ordering::Relaxed);
+                }
             }
+            out
         }
-        out
     }
     pub static XG_X1000_BY_DIST: [AtomicU64; BANDS] = [const { AtomicU64::new(0) }; BANDS];
     /// On-target shots and GOALS by the same band. The mix above says
@@ -5222,22 +5224,24 @@ pub mod time_band_diag {
         "MID_BAILOUT",
         "other",
     ];
-    #[inline]
-    pub fn tag_index(tag: &str) -> usize {
-        match tag {
-            "FWD_RUN_PRIO05_CLEAR" => 0,
-            "FWD_RUN_PRIO06_BOX" => 1,
-            "FWD_RUN_POINT_BLANK" => 2,
-            "FWD_RUN_ANTI_OSCILLATION" => 3,
-            "FWD_FINISHING" => 4,
-            "FWD_RIB_SHOT" => 5,
-            "FWD_SHOOTING_LASTMILE" => 6,
-            t if t.starts_with("FWD_DRIB") || t.starts_with("FWD_STAND") => 7,
-            "MID_SHOOT" => 8,
-            "AM_RUN_ANTI_OSC_FWD" => 9,
-            "MID_PASS_FWD" => 10,
-            "AM_PASS_BAILOUT_FWD" => 11,
-            _ => 12,
+    impl TimeBandDiag {
+        #[inline]
+        pub fn tag_index(tag: &str) -> usize {
+            match tag {
+                "FWD_RUN_PRIO05_CLEAR" => 0,
+                "FWD_RUN_PRIO06_BOX" => 1,
+                "FWD_RUN_POINT_BLANK" => 2,
+                "FWD_RUN_ANTI_OSCILLATION" => 3,
+                "FWD_FINISHING" => 4,
+                "FWD_RIB_SHOT" => 5,
+                "FWD_SHOOTING_LASTMILE" => 6,
+                t if t.starts_with("FWD_DRIB") || t.starts_with("FWD_STAND") => 7,
+                "MID_SHOOT" => 8,
+                "AM_RUN_ANTI_OSC_FWD" => 9,
+                "MID_PASS_FWD" => 10,
+                "AM_PASS_BAILOUT_FWD" => 11,
+                _ => 12,
+            }
         }
     }
     /// EMITTED shots in the 6-11m band (48-88u), bucketed by the reason
@@ -5272,60 +5276,61 @@ pub mod time_band_diag {
         "helper MID",
         "other",
     ];
-    #[inline]
-    pub fn emit_tag_index(r: &str) -> usize {
-        if r.contains("HEAD") {
-            0
-        } else if r.contains("SNAPSHOT") {
-            1
-        } else if r == "MID_CLEAR_CHANCE" {
-            2
-        } else if r.contains("FINISH") {
-            3
-        } else if r.contains("DISTANCE") {
-            4
-        } else if r.starts_with("MID_SHOOTING") {
-            5
-        } else if r.starts_with("FWD_SHOOTING") {
-            6
-        } else if r.starts_with("FWD_") {
-            7
-        } else if r.starts_with("MID_") || r.starts_with("AM_") {
-            8
-        } else {
-            9
+    impl TimeBandDiag {
+        #[inline]
+        pub fn emit_tag_index(r: &str) -> usize {
+            if r.contains("HEAD") {
+                0
+            } else if r.contains("SNAPSHOT") {
+                1
+            } else if r == "MID_CLEAR_CHANCE" {
+                2
+            } else if r.contains("FINISH") {
+                3
+            } else if r.contains("DISTANCE") {
+                4
+            } else if r.starts_with("MID_SHOOTING") {
+                5
+            } else if r.starts_with("FWD_SHOOTING") {
+                6
+            } else if r.starts_with("FWD_") {
+                7
+            } else if r.starts_with("MID_") || r.starts_with("AM_") {
+                8
+            } else {
+                9
+            }
         }
-    }
-    pub fn emit_tag_snapshot() -> [u64; ETAGS] {
-        let mut out = [0u64; ETAGS];
-        for i in 0..ETAGS {
-            out[i] = EMITTED_MID_BAND[i].load(Ordering::Relaxed);
+        pub fn emit_tag_snapshot() -> [u64; ETAGS] {
+            let mut out = [0u64; ETAGS];
+            for i in 0..ETAGS {
+                out[i] = EMITTED_MID_BAND[i].load(Ordering::Relaxed);
+            }
+            out
         }
-        out
-    }
-    /// Reason breakdown for shots struck from inside six metres.
-    pub fn close_tag_snapshot() -> [u64; ETAGS] {
-        let mut out = [0u64; ETAGS];
-        for i in 0..ETAGS {
-            out[i] = EMITTED_CLOSE_BAND[i].load(Ordering::Relaxed);
+        /// Reason breakdown for shots struck from inside six metres.
+        pub fn close_tag_snapshot() -> [u64; ETAGS] {
+            let mut out = [0u64; ETAGS];
+            for i in 0..ETAGS {
+                out[i] = EMITTED_CLOSE_BAND[i].load(Ordering::Relaxed);
+            }
+            out
         }
-        out
-    }
-    /// Reason breakdown for shots struck from the edge of the area.
-    pub fn edge_tag_snapshot() -> [u64; ETAGS] {
-        let mut out = [0u64; ETAGS];
-        for i in 0..ETAGS {
-            out[i] = EMITTED_EDGE_BAND[i].load(Ordering::Relaxed);
+        /// Reason breakdown for shots struck from the edge of the area.
+        pub fn edge_tag_snapshot() -> [u64; ETAGS] {
+            let mut out = [0u64; ETAGS];
+            for i in 0..ETAGS {
+                out[i] = EMITTED_EDGE_BAND[i].load(Ordering::Relaxed);
+            }
+            out
         }
-        out
-    }
-
-    pub fn tag_snapshot() -> [u64; TAGS] {
-        let mut out = [0u64; TAGS];
-        for i in 0..TAGS {
-            out[i] = APPROVED_BY_TAG[i].load(Ordering::Relaxed);
+        pub fn tag_snapshot() -> [u64; TAGS] {
+            let mut out = [0u64; TAGS];
+            for i in 0..TAGS {
+                out[i] = APPROVED_BY_TAG[i].load(Ordering::Relaxed);
+            }
+            out
         }
-        out
     }
     /// Ticks the ball was OWNED by a player, bucketed by that owner's
     /// distance to the goal he is attacking. This is possession
@@ -5363,82 +5368,80 @@ pub mod time_band_diag {
     pub static REJECT_BY_DIST: [[AtomicU64; BANDS]; REASONS] =
         [const { [const { AtomicU64::new(0) }; BANDS] }; REASONS];
 
-    #[inline]
-    pub fn record_reject(reason: usize, distance: f32) {
-        REJECT_BY_DIST[reason][band_for_distance(distance)].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn reject_snapshot() -> [[u64; BANDS]; REASONS] {
-        let mut out = [[0u64; BANDS]; REASONS];
-        for r in 0..REASONS {
-            for b in 0..BANDS {
-                out[r][b] = REJECT_BY_DIST[r][b].load(Ordering::Relaxed);
-            }
+    impl TimeBandDiag {
+        #[inline]
+        pub fn record_reject(reason: usize, distance: f32) {
+            REJECT_BY_DIST[reason][Self::band_for_distance(distance)]
+                .fetch_add(1, Ordering::Relaxed);
         }
-        out
-    }
-
-    /// Record one sample of the willingness factor vector.
-    #[inline]
-    pub fn record_will_factors(band: usize, f: [f32; WFACTORS]) {
-        for (i, v) in f.iter().enumerate() {
-            // x1e6: willingness values run ~1e-4, so a x1000 scale
-            // truncated them to zero and made weak-team factor tables
-            // unreadable.
-            WILL_FACTOR_SUM[i][band].fetch_add((v * 1_000_000.0) as u64, Ordering::Relaxed);
-        }
-    }
-
-    /// Mean of each factor per band (divide by the band's roll count).
-    pub fn will_factor_snapshot() -> [[u64; BANDS]; WFACTORS] {
-        let mut out = [[0u64; BANDS]; WFACTORS];
-        for i in 0..WFACTORS {
-            for b in 0..BANDS {
-                out[i][b] = WILL_FACTOR_SUM[i][b].load(Ordering::Relaxed);
-            }
-        }
-        out
-    }
-
-    /// Distance band for a goal-distance in field units.
-    #[inline]
-    pub fn band_for_distance(units: f32) -> usize {
-        if units < 48.0 {
-            0
-        } else if units < 88.0 {
-            1
-        } else if units < 132.0 {
-            2
-        } else if units < 176.0 {
-            3
-        } else if units < 240.0 {
-            4
-        } else {
-            5
-        }
-    }
-
-    /// [shots, xg, rolls, calls, possession, approved, queued_lost,
-    /// on_target, goals] per band.
-    pub fn distance_snapshot() -> [[u64; BANDS]; 9] {
-        let load = |arr: &[AtomicU64; BANDS]| {
-            let mut out = [0u64; BANDS];
-            for (o, a) in out.iter_mut().zip(arr.iter()) {
-                *o = a.load(Ordering::Relaxed);
+        pub fn reject_snapshot() -> [[u64; BANDS]; REASONS] {
+            let mut out = [[0u64; BANDS]; REASONS];
+            for r in 0..REASONS {
+                for b in 0..BANDS {
+                    out[r][b] = REJECT_BY_DIST[r][b].load(Ordering::Relaxed);
+                }
             }
             out
-        };
-        [
-            load(&SHOTS_BY_DIST),
-            load(&XG_X1000_BY_DIST),
-            load(&ROLLS_BY_DIST),
-            load(&CALLS_BY_DIST),
-            load(&POSSESSION_TICKS_BY_DIST),
-            load(&APPROVED_BY_DIST),
-            load(&QUEUED_SHOT_LOST),
-            load(&ON_TARGET_BY_DIST),
-            load(&GOALS_BY_DIST),
-        ]
+        }
+        /// Record one sample of the willingness factor vector.
+        #[inline]
+        pub fn record_will_factors(band: usize, f: [f32; WFACTORS]) {
+            for (i, v) in f.iter().enumerate() {
+                // x1e6: willingness values run ~1e-4, so a x1000 scale
+                // truncated them to zero and made weak-team factor tables
+                // unreadable.
+                WILL_FACTOR_SUM[i][band].fetch_add((v * 1_000_000.0) as u64, Ordering::Relaxed);
+            }
+        }
+        /// Mean of each factor per band (divide by the band's roll count).
+        pub fn will_factor_snapshot() -> [[u64; BANDS]; WFACTORS] {
+            let mut out = [[0u64; BANDS]; WFACTORS];
+            for i in 0..WFACTORS {
+                for b in 0..BANDS {
+                    out[i][b] = WILL_FACTOR_SUM[i][b].load(Ordering::Relaxed);
+                }
+            }
+            out
+        }
+        /// Distance band for a goal-distance in field units.
+        #[inline]
+        pub fn band_for_distance(units: f32) -> usize {
+            if units < 48.0 {
+                0
+            } else if units < 88.0 {
+                1
+            } else if units < 132.0 {
+                2
+            } else if units < 176.0 {
+                3
+            } else if units < 240.0 {
+                4
+            } else {
+                5
+            }
+        }
+        /// [shots, xg, rolls, calls, possession, approved, queued_lost,
+        /// on_target, goals] per band.
+        pub fn distance_snapshot() -> [[u64; BANDS]; 9] {
+            let load = |arr: &[AtomicU64; BANDS]| {
+                let mut out = [0u64; BANDS];
+                for (o, a) in out.iter_mut().zip(arr.iter()) {
+                    *o = a.load(Ordering::Relaxed);
+                }
+                out
+            };
+            [
+                load(&SHOTS_BY_DIST),
+                load(&XG_X1000_BY_DIST),
+                load(&ROLLS_BY_DIST),
+                load(&CALLS_BY_DIST),
+                load(&POSSESSION_TICKS_BY_DIST),
+                load(&APPROVED_BY_DIST),
+                load(&QUEUED_SHOT_LOST),
+                load(&ON_TARGET_BY_DIST),
+                load(&GOALS_BY_DIST),
+            ]
+        }
     }
     /// Condition samples per band per position group (0=GK 1=DEF 2=MID
     /// 3=FWD): summed condition (0..10000) and sample count. Sampled at
@@ -5457,102 +5460,100 @@ pub mod time_band_diag {
     /// drain/recovery retuning analytic instead of trial-and-error.
     pub static VELOCITY_BAND_TICKS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-    pub fn band_for_minute(minute: u32) -> usize {
-        ((minute / 15) as usize).min(BANDS - 1)
-    }
-
-    pub fn reset() {
-        for a in APPROVED_BY_TAG
-            .iter()
-            .chain(EMITTED_MID_BAND.iter())
-            .chain(EMITTED_CLOSE_BAND.iter())
-        {
-            a.store(0, Ordering::Relaxed);
+    impl TimeBandDiag {
+        pub fn band_for_minute(minute: u32) -> usize {
+            ((minute / 15) as usize).min(BANDS - 1)
         }
-        for arr in WILL_FACTOR_SUM
-            .iter()
-            .chain(REJECT_BY_DIST.iter())
-            .chain(SHOTS_BY_POS_DIST.iter())
-        {
-            for a in arr.iter() {
+        pub fn reset() {
+            for a in APPROVED_BY_TAG
+                .iter()
+                .chain(EMITTED_MID_BAND.iter())
+                .chain(EMITTED_CLOSE_BAND.iter())
+            {
+                a.store(0, Ordering::Relaxed);
+            }
+            for arr in WILL_FACTOR_SUM
+                .iter()
+                .chain(REJECT_BY_DIST.iter())
+                .chain(SHOTS_BY_POS_DIST.iter())
+            {
+                for a in arr.iter() {
+                    a.store(0, Ordering::Relaxed);
+                }
+            }
+            for arr in [
+                &SHOTS_BY_BAND,
+                &ON_TARGET_BY_BAND,
+                &XG_X1000_BY_BAND,
+                &GOALS_BY_BAND,
+                &ROLL_REACHED_BY_BAND,
+                &SHOTS_BY_DIST,
+                &XG_X1000_BY_DIST,
+                &ROLLS_BY_DIST,
+                &CALLS_BY_DIST,
+                &APPROVED_BY_DIST,
+                &QUEUED_SHOT_LOST,
+                &ON_TARGET_BY_DIST,
+                &GOALS_BY_DIST,
+                &POSSESSION_TICKS_BY_DIST,
+            ] {
+                for a in arr.iter() {
+                    a.store(0, Ordering::Relaxed);
+                }
+            }
+            for band in 0..BANDS {
+                for g in 0..4 {
+                    COND_SUM_BY_BAND_GROUP[band][g].store(0, Ordering::Relaxed);
+                    COND_N_BY_BAND_GROUP[band][g].store(0, Ordering::Relaxed);
+                }
+            }
+            for a in VELOCITY_BAND_TICKS.iter() {
                 a.store(0, Ordering::Relaxed);
             }
         }
-        for arr in [
-            &SHOTS_BY_BAND,
-            &ON_TARGET_BY_BAND,
-            &XG_X1000_BY_BAND,
-            &GOALS_BY_BAND,
-            &ROLL_REACHED_BY_BAND,
-            &SHOTS_BY_DIST,
-            &XG_X1000_BY_DIST,
-            &ROLLS_BY_DIST,
-            &CALLS_BY_DIST,
-            &APPROVED_BY_DIST,
-            &QUEUED_SHOT_LOST,
-            &ON_TARGET_BY_DIST,
-            &GOALS_BY_DIST,
-            &POSSESSION_TICKS_BY_DIST,
-        ] {
-            for a in arr.iter() {
-                a.store(0, Ordering::Relaxed);
-            }
-        }
-        for band in 0..BANDS {
-            for g in 0..4 {
-                COND_SUM_BY_BAND_GROUP[band][g].store(0, Ordering::Relaxed);
-                COND_N_BY_BAND_GROUP[band][g].store(0, Ordering::Relaxed);
-            }
-        }
-        for a in VELOCITY_BAND_TICKS.iter() {
-            a.store(0, Ordering::Relaxed);
-        }
-    }
-
-    pub fn velocity_band_snapshot() -> [u64; 5] {
-        let mut out = [0u64; 5];
-        for (o, a) in out.iter_mut().zip(VELOCITY_BAND_TICKS.iter()) {
-            *o = a.load(Ordering::Relaxed);
-        }
-        out
-    }
-
-    /// (avg_condition_pct, n) per band per group.
-    pub fn condition_snapshot() -> [[(f64, u64); 4]; BANDS] {
-        let mut out = [[(0.0, 0u64); 4]; BANDS];
-        for band in 0..BANDS {
-            for g in 0..4 {
-                let n = COND_N_BY_BAND_GROUP[band][g].load(Ordering::Relaxed);
-                let sum = COND_SUM_BY_BAND_GROUP[band][g].load(Ordering::Relaxed);
-                out[band][g] = (
-                    if n > 0 {
-                        sum as f64 / n as f64 / 100.0
-                    } else {
-                        0.0
-                    },
-                    n,
-                );
-            }
-        }
-        out
-    }
-
-    /// [shots, on_target, xg_x1000, goals, roll_reached] per band.
-    pub fn snapshot() -> [[u64; BANDS]; 5] {
-        let load = |arr: &[AtomicU64; BANDS]| {
-            let mut out = [0u64; BANDS];
-            for (o, a) in out.iter_mut().zip(arr.iter()) {
+        pub fn velocity_band_snapshot() -> [u64; 5] {
+            let mut out = [0u64; 5];
+            for (o, a) in out.iter_mut().zip(VELOCITY_BAND_TICKS.iter()) {
                 *o = a.load(Ordering::Relaxed);
             }
             out
-        };
-        [
-            load(&SHOTS_BY_BAND),
-            load(&ON_TARGET_BY_BAND),
-            load(&XG_X1000_BY_BAND),
-            load(&GOALS_BY_BAND),
-            load(&ROLL_REACHED_BY_BAND),
-        ]
+        }
+        /// (avg_condition_pct, n) per band per group.
+        pub fn condition_snapshot() -> [[(f64, u64); 4]; BANDS] {
+            let mut out = [[(0.0, 0u64); 4]; BANDS];
+            for band in 0..BANDS {
+                for g in 0..4 {
+                    let n = COND_N_BY_BAND_GROUP[band][g].load(Ordering::Relaxed);
+                    let sum = COND_SUM_BY_BAND_GROUP[band][g].load(Ordering::Relaxed);
+                    out[band][g] = (
+                        if n > 0 {
+                            sum as f64 / n as f64 / 100.0
+                        } else {
+                            0.0
+                        },
+                        n,
+                    );
+                }
+            }
+            out
+        }
+        /// [shots, on_target, xg_x1000, goals, roll_reached] per band.
+        pub fn snapshot() -> [[u64; BANDS]; 5] {
+            let load = |arr: &[AtomicU64; BANDS]| {
+                let mut out = [0u64; BANDS];
+                for (o, a) in out.iter_mut().zip(arr.iter()) {
+                    *o = a.load(Ordering::Relaxed);
+                }
+                out
+            };
+            [
+                load(&SHOTS_BY_BAND),
+                load(&ON_TARGET_BY_BAND),
+                load(&XG_X1000_BY_BAND),
+                load(&GOALS_BY_BAND),
+                load(&ROLL_REACHED_BY_BAND),
+            ]
+        }
     }
 }
 
@@ -6529,7 +6530,7 @@ impl FreeKickResolver {
     ///
     /// The choice is drawn ONCE per set piece, the same way
     /// [`evaluate_forward_shot_decision`] draws its appetite threshold:
-    /// the distribution [`score_free_kick_choices`] returns is sampled
+    /// the distribution [`SetPieces::score_free_kick_choices`] returns is sampled
     /// with a spread hashed from the match, the taker and the tick he was
     /// handed the dead ball. Deterministic for as long as he
     /// stands over it — asking again next tick can never turn a whipped
@@ -6553,7 +6554,7 @@ impl FreeKickResolver {
             )
         };
 
-        let scores = score_free_kick_choices(
+        let scores = SetPieces::score_free_kick_choices(
             FreeKickBand::from_distance(ctx.ball().distance_to_opponent_goal()),
             Self::goal_angle(ctx),
             // Only a direct free kick reaches this decision.
@@ -6770,7 +6771,7 @@ impl<'a> ForwardShot<'a> {
             #[cfg(feature = "match-logs")]
             helper_diag::HOLD_NO_CLEAR.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
-            time_band_diag::record_reject(3, distance);
+            TimeBandDiag::record_reject(3, distance);
             return None;
         }
 
@@ -6835,7 +6836,7 @@ impl<'a> ForwardShot<'a> {
 
         let distance = ctx.ball().distance_to_opponent_goal();
         #[cfg(feature = "match-logs")]
-        time_band_diag::CALLS_BY_DIST[time_band_diag::band_for_distance(distance)]
+        time_band_diag::CALLS_BY_DIST[TimeBandDiag::band_for_distance(distance)]
             .fetch_add(1, Ordering::Relaxed);
         // Anything beyond the absolute long-range cap is hopeless even
         // for elite long-shooters — keep the ball.
@@ -6843,7 +6844,7 @@ impl<'a> ForwardShot<'a> {
             #[cfg(feature = "match-logs")]
             helper_diag::HOLD_FAR.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
-            time_band_diag::record_reject(0, distance);
+            TimeBandDiag::record_reject(0, distance);
             return None;
         }
         Some(distance)
@@ -7205,9 +7206,9 @@ impl<'a> ForwardShot<'a> {
         {
             use std::sync::atomic::Ordering;
             helper_diag::REACHED_ROLL.fetch_add(1, Ordering::Relaxed);
-            let dband = time_band_diag::band_for_distance(self.distance);
+            let dband = TimeBandDiag::band_for_distance(self.distance);
             time_band_diag::ROLLS_BY_DIST[dband].fetch_add(1, Ordering::Relaxed);
-            time_band_diag::record_will_factors(
+            TimeBandDiag::record_will_factors(
                 dband,
                 [
                     appetite.urge,
@@ -7242,7 +7243,7 @@ impl<'a> ForwardShot<'a> {
             helper_diag::SUM_XG_X1000.fetch_add((xg_for_diag * 1000.0) as u64, Ordering::Relaxed);
             helper_diag::SUM_WILLINGNESS_X1000
                 .fetch_add((appetite.value * 1000.0) as u64, Ordering::Relaxed);
-            let band = time_band_diag::band_for_minute(sc::minute_from_ms(
+            let band = TimeBandDiag::band_for_minute(sc::minute_from_ms(
                 self.ctx.context.total_match_time,
             ));
             time_band_diag::ROLL_REACHED_BY_BAND[band].fetch_add(1, Ordering::Relaxed);
@@ -7252,11 +7253,11 @@ impl<'a> ForwardShot<'a> {
             #[cfg(feature = "match-logs")]
             helper_diag::ROLL_PASSED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
-            time_band_diag::APPROVED_BY_DIST[time_band_diag::band_for_distance(self.distance)]
+            time_band_diag::APPROVED_BY_DIST[TimeBandDiag::band_for_distance(self.distance)]
                 .fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
             if self.distance > 176.0 {
-                time_band_diag::APPROVED_BY_TAG[time_band_diag::tag_index(self.tag)]
+                time_band_diag::APPROVED_BY_TAG[TimeBandDiag::tag_index(self.tag)]
                     .fetch_add(1, Ordering::Relaxed);
             }
             return ShotDecision::Shoot { reason: self.tag };
@@ -7274,7 +7275,7 @@ impl<'a> ForwardShot<'a> {
             #[cfg(feature = "match-logs")]
             helper_diag::PASS_DEFERRAL.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
-            time_band_diag::record_reject(4, self.distance);
+            TimeBandDiag::record_reject(4, self.distance);
             return ShotDecision::Pass;
         }
 
@@ -7304,7 +7305,7 @@ impl<'a> ForwardShot<'a> {
             #[cfg(feature = "match-logs")]
             helper_diag::PASS_DEFERRAL.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
-            time_band_diag::record_reject(4, self.distance);
+            TimeBandDiag::record_reject(4, self.distance);
             return ShotDecision::Pass;
         }
 

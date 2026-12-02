@@ -10,24 +10,6 @@ use crate::{PlayerAttributes, PlayerPositionType, PlayerSkills};
 use nalgebra::Vector3;
 use std::sync::OnceLock;
 
-/// Zero-valued fallback returned by [`PlayerOperationsImpl::skills`] /
-/// [`PlayerOperationsImpl::attributes`] when the requested `player_id`
-/// is no longer present in `MatchContext::players` — typically because
-/// the player was substituted off but a stale id is still being chased
-/// by another AI strategy's spatial-grid query or remembered target.
-/// Using a default instead of panicking keeps the simulation running;
-/// downstream calculations against a zero-skilled player produce a
-/// degraded-but-bounded result (e.g. tackle skill 0/20 = 0.0).
-fn fallback_skills() -> &'static PlayerSkills {
-    static FALLBACK: OnceLock<PlayerSkills> = OnceLock::new();
-    FALLBACK.get_or_init(PlayerSkills::default)
-}
-
-fn fallback_attributes() -> &'static PlayerAttributes {
-    static FALLBACK: OnceLock<PlayerAttributes> = OnceLock::new();
-    FALLBACK.get_or_init(PlayerAttributes::default)
-}
-
 /// What a player can see of the opposition goal from where he is
 /// standing. See [`PlayerOperationsImpl::goal_sight`].
 #[derive(Debug, Clone, Copy)]
@@ -181,10 +163,28 @@ impl<'p> PlayerOperationsImpl<'p> {
         }
     }
 
+    /// Zero-valued fallback returned by [`Self::skills`] /
+    /// [`Self::attributes`] when the requested `player_id` is no longer
+    /// present in `MatchContext::players` — typically because the player was
+    /// substituted off but a stale id is still being chased by another AI
+    /// strategy's spatial-grid query or remembered target. Using a default
+    /// instead of panicking keeps the simulation running; downstream
+    /// calculations against a zero-skilled player produce a
+    /// degraded-but-bounded result (e.g. tackle skill 0/20 = 0.0).
+    fn fallback_skills() -> &'static PlayerSkills {
+        static FALLBACK: OnceLock<PlayerSkills> = OnceLock::new();
+        FALLBACK.get_or_init(PlayerSkills::default)
+    }
+
+    fn fallback_attributes() -> &'static PlayerAttributes {
+        static FALLBACK: OnceLock<PlayerAttributes> = OnceLock::new();
+        FALLBACK.get_or_init(PlayerAttributes::default)
+    }
+
     /// Returns this player's skills. If `player_id` is no longer in the
     /// match context (subbed off, stale grid hit, AI memory pointing at a
     /// gone player), returns a static zero-valued default instead of
-    /// panicking. See [`fallback_skills`].
+    /// panicking. See [`Self::fallback_skills`].
     pub fn skills(&self, player_id: u32) -> &PlayerSkills {
         match self.ctx.context.players.by_id(player_id) {
             Some(player) => &player.skills,
@@ -193,14 +193,14 @@ impl<'p> PlayerOperationsImpl<'p> {
                     "skills() lookup for unknown player_id={} — falling back to default",
                     player_id
                 );
-                fallback_skills()
+                Self::fallback_skills()
             }
         }
     }
 
     /// Returns this player's attributes. If `player_id` is no longer in
     /// the match context, returns a static default instead of panicking.
-    /// See [`fallback_attributes`].
+    /// See [`Self::fallback_attributes`].
     pub fn attributes(&self, player_id: u32) -> &PlayerAttributes {
         match self.ctx.context.players.by_id(player_id) {
             Some(player) => &player.player_attributes,
@@ -209,7 +209,7 @@ impl<'p> PlayerOperationsImpl<'p> {
                     "attributes() lookup for unknown player_id={} — falling back to default",
                     player_id
                 );
-                fallback_attributes()
+                Self::fallback_attributes()
             }
         }
     }

@@ -1,7 +1,7 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::MidfielderState;
-use crate::r#match::midfielders::states::shared::onball_diag::{self, Exit};
+use crate::r#match::midfielders::states::shared::onball_diag::{Exit, OnBallDiag};
 use crate::r#match::midfielders::states::shared::{
     ActivityIntensity, CarryHeading, LaneAhead, MidfieldPlay, MidfieldRole, MidfielderCondition,
     MidfielderRead, Opportunity, TakeOn, U_PER_M,
@@ -440,7 +440,7 @@ impl StateProcessingHandler for MidfielderRunningState {
             return Some(result);
         }
 
-        onball_diag::record(Exit::NoDecision);
+        OnBallDiag::record(Exit::NoDecision);
         None
     }
 
@@ -538,7 +538,7 @@ impl MidfielderRunningState {
                     && ctx.player().shooting().expected_xg() >= 0.20
                     && Opportunity::draw(ctx, SNAPSHOT_SALT) < SNAPSHOT_RATE
                 {
-                    onball_diag::record(Exit::SnapshotShot);
+                    OnBallDiag::record(Exit::SnapshotShot);
                     return Some(
                         StateChangeResult::with_midfielder_state(MidfielderState::Shooting)
                             .with_shot_reason("MID_SNAPSHOT_PRESSED"),
@@ -561,7 +561,7 @@ impl MidfielderRunningState {
         if ctx.player().pressure().is_under_heavy_pressure()
             && ctx.ball().distance_to_own_goal() < ctx.context.field_size.width as f32 * 0.18
         {
-            onball_diag::record(Exit::EmergencyClear);
+            OnBallDiag::record(Exit::EmergencyClear);
             return Some(StateChangeResult::with_midfielder_state(
                 MidfielderState::Passing,
             ));
@@ -834,7 +834,7 @@ impl MidfielderRunningState {
                     .then(|| self.find_square_ball(ctx, distance_to_goal))
                     .flatten()
                 {
-                    onball_diag::record(Exit::ShootLayoff);
+                    OnBallDiag::record(Exit::ShootLayoff);
                     return Some(StateChangeResult::with_midfielder_state_and_event(
                         MidfielderRead::released(ctx),
                         Event::PlayerEvent(PlayerEvent::PassTo(
@@ -851,7 +851,7 @@ impl MidfielderRunningState {
                     use std::sync::atomic::Ordering;
                     crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_SHOOT_FIRED.fetch_add(1, Ordering::Relaxed);
                 }
-                onball_diag::record(Exit::ShootClearChance);
+                OnBallDiag::record(Exit::ShootClearChance);
                 return Some(
                     StateChangeResult::with_midfielder_state(MidfielderState::Shooting)
                         .with_shot_reason("MID_CLEAR_CHANCE"),
@@ -888,7 +888,7 @@ impl MidfielderRunningState {
                 } else {
                     MidfielderState::Shooting
                 };
-                onball_diag::record(Exit::ShootHelper);
+                OnBallDiag::record(Exit::ShootHelper);
                 return Some(
                     StateChangeResult::with_midfielder_state(state).with_shot_reason(reason),
                 );
@@ -897,7 +897,7 @@ impl MidfielderRunningState {
                 // Helper judged a teammate the better option — lay
                 // it off (the playmaker's creative choice).
                 if let Some((target, _)) = self.find_best_pass_option(ctx) {
-                    onball_diag::record(Exit::ShootLayoff);
+                    OnBallDiag::record(Exit::ShootLayoff);
                     return Some(StateChangeResult::with_midfielder_state_and_event(
                         MidfielderRead::released(ctx),
                         Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1033,7 +1033,7 @@ impl MidfielderRunningState {
                 < 2;
             let forward_tolerance = 0.30 + ctx.team().risk_appetite() * 0.55;
             if forward_component < forward_tolerance && target_in_space {
-                onball_diag::record(Exit::PatientRecycle);
+                OnBallDiag::record(Exit::PatientRecycle);
                 return Some(StateChangeResult::with_midfielder_state_and_event(
                     MidfielderRead::released(ctx),
                     Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1074,7 +1074,7 @@ impl MidfielderRunningState {
                 let dist = (target_teammate.position - ctx.player.position).magnitude();
                 // Only pass if target is far enough away to escape congestion
                 if dist > 40.0 {
-                    onball_diag::record(Exit::CongestionPass);
+                    OnBallDiag::record(Exit::CongestionPass);
                     return Some(StateChangeResult::with_midfielder_state_and_event(
                         MidfielderRead::released(ctx),
                         Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1107,7 +1107,7 @@ impl MidfielderRunningState {
                     da.partial_cmp(&db).unwrap_or(Ordering::Equal)
                 })
             {
-                onball_diag::record(Exit::CongestionPass);
+                OnBallDiag::record(Exit::CongestionPass);
                 return Some(StateChangeResult::with_midfielder_state_and_event(
                     MidfielderRead::released(ctx),
                     Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1159,7 +1159,7 @@ impl MidfielderRunningState {
             && ctx.ball().has_stable_possession()
             && let Some(ball) = ThroughBall::find(ctx, role.creation)
         {
-            onball_diag::record(Exit::ThroughBall);
+            OnBallDiag::record(Exit::ThroughBall);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1201,9 +1201,9 @@ impl MidfielderRunningState {
         // The one thing worth waiting for is his first touch.
         if settled && lane.has_man_to_beat() && goal_dist < field_width * 0.88 {
             let go = TakeOn::decide(ctx, lane, mid_profile);
-            onball_diag::record_ahead(lane.occupancy, go);
+            OnBallDiag::record_ahead(lane.occupancy, go);
             if go {
-                onball_diag::record(Exit::Dribble);
+                OnBallDiag::record(Exit::Dribble);
                 return Some(StateChangeResult::with_midfielder_state(
                     MidfielderState::Dribbling,
                 ));
@@ -1221,7 +1221,7 @@ impl MidfielderRunningState {
             && self.is_counter_attack_opportunity(ctx)
             && let Some(forward_target) = self.find_counter_attack_pass(ctx)
         {
-            onball_diag::record(Exit::CounterPass);
+            OnBallDiag::record(Exit::CounterPass);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1253,7 +1253,7 @@ impl MidfielderRunningState {
             && ctx.ball().has_stable_possession()
             && let Some(return_target) = self.find_one_two_return(ctx)
         {
-            onball_diag::record(Exit::OneTwo);
+            OnBallDiag::record(Exit::OneTwo);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1276,7 +1276,7 @@ impl MidfielderRunningState {
             && ctx.ball().has_stable_possession()
             && let Some(release_target) = self.find_draw_and_release_pass(ctx)
         {
-            onball_diag::record(Exit::DrawRelease);
+            OnBallDiag::record(Exit::DrawRelease);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1318,7 +1318,7 @@ impl MidfielderRunningState {
                     use std::sync::atomic::Ordering;
                     crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_CUTBACK.fetch_add(1, Ordering::Relaxed);
                 }
-                onball_diag::record(Exit::Cutback);
+                OnBallDiag::record(Exit::Cutback);
                 return Some(StateChangeResult::with_midfielder_state_and_event(
                     MidfielderRead::released(ctx),
                     Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1360,7 +1360,7 @@ impl MidfielderRunningState {
                 Some(FlankAction::ReleaseOutside { target }) => {
                     #[cfg(feature = "match-logs")]
                     crate::mid_run_diag::WideDiag::note(4);
-                    onball_diag::record(Exit::FlankRelease);
+                    OnBallDiag::record(Exit::FlankRelease);
                     return Some(StateChangeResult::with_midfielder_state_and_event(
                         MidfielderRead::released(ctx),
                         Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1373,7 +1373,7 @@ impl MidfielderRunningState {
                     ));
                 }
                 Some(FlankAction::Deliver) => {
-                    onball_diag::record(Exit::Cross);
+                    OnBallDiag::record(Exit::Cross);
                     return Some(StateChangeResult::with_midfielder_state(
                         MidfielderState::Crossing,
                     ));
@@ -1487,7 +1487,7 @@ impl MidfielderRunningState {
             )
         };
         if goal_dist > POINT_BLANK_DISTANCE && goal_dist < field_width * 0.85 && carry_urge > bar {
-            onball_diag::record(Exit::Carry);
+            OnBallDiag::record(Exit::Carry);
             return CarryOutcome { stop: true, outlet };
         }
         CarryOutcome {
@@ -1535,7 +1535,7 @@ impl MidfielderRunningState {
             && ctx.ball().has_stable_possession()
             && let Some((target, _)) = self.find_best_pass_option(ctx)
         {
-            onball_diag::record(Exit::ShouldPass);
+            OnBallDiag::record(Exit::ShouldPass);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1632,7 +1632,7 @@ impl MidfielderRunningState {
             });
 
             if overloaded && far_man_free && mid_profile.allows_switch_play() {
-                onball_diag::record(Exit::Switch);
+                OnBallDiag::record(Exit::Switch);
                 return Some(StateChangeResult::with_midfielder_state(
                     MidfielderState::SwitchingPlay,
                 ));
@@ -1653,7 +1653,7 @@ impl MidfielderRunningState {
             && ctx.ball().has_stable_possession()
             && let Some(safe_target) = self.find_safe_backward_pass(ctx)
         {
-            onball_diag::record(Exit::TempoBackPass);
+            OnBallDiag::record(Exit::TempoBackPass);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1672,7 +1672,7 @@ impl MidfielderRunningState {
             && self.should_pass(ctx, mid_profile, lane)
             && let Some((target_teammate, _reason)) = self.find_best_pass_option(ctx)
         {
-            onball_diag::record(Exit::ShouldPass);
+            OnBallDiag::record(Exit::ShouldPass);
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderRead::released(ctx),
                 Event::PlayerEvent(PlayerEvent::PassTo(
@@ -1714,7 +1714,7 @@ impl MidfielderRunningState {
             self.should_retain_possession(ctx),
         );
         if forced {
-            onball_diag::record(Exit::AntiOscillation);
+            OnBallDiag::record(Exit::AntiOscillation);
             #[cfg(feature = "match-logs")]
             MidfielderCensus::note_forced_release(ctx);
             // Prefer passing first
@@ -1775,7 +1775,7 @@ impl MidfielderRunningState {
             }
         }
 
-        onball_diag::record(Exit::NoDecision);
+        OnBallDiag::record(Exit::NoDecision);
         None
     }
 

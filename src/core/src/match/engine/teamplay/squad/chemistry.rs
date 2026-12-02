@@ -10,6 +10,7 @@
 //!  - duplicate pressing penalty -8..-15%
 //!  - poor chemistry: 6..10% chance both target same attacking space
 
+use crate::PlayerFieldPositionGroup;
 use crate::r#match::MatchPlayer;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -85,97 +86,149 @@ pub struct ChemistryInputs {
     pub either_is_new: bool,
 }
 
-/// Compute the initial chemistry score for a pair of teammates (0..1).
-///
-/// Approximations from spec:
-///   adjacent roles: 0.45 base
-///   same-side fullback-winger: +0.15
-///   CB pair: +0.12
-///   CM pair: +0.10
-///   striker-AM: +0.08
-///   both high teamwork: +0.08
-///   both low teamwork: -0.08
-///   either is new (low adaptability): -0.05
-pub fn initial_chemistry(inputs: ChemistryInputs) -> f32 {
-    let adjacent = is_adjacent_roles(inputs.role_a, inputs.role_b);
-    let mut score: f32 = if adjacent { 0.45 } else { 0.30 };
+/// Namespace for the chemistry priors: how a pair's roles, lanes and
+/// temperaments turn into a starting score and the bonuses it unlocks.
+pub struct Chemistry;
 
-    let same_lane = inputs.lane_a == inputs.lane_b;
-    if same_lane && is_fullback_winger(inputs.role_a, inputs.role_b) {
-        score += 0.15;
+impl Chemistry {
+    /// Compute the initial chemistry score for a pair of teammates (0..1).
+    ///
+    /// Approximations from spec:
+    ///   adjacent roles: 0.45 base
+    ///   same-side fullback-winger: +0.15
+    ///   CB pair: +0.12
+    ///   CM pair: +0.10
+    ///   striker-AM: +0.08
+    ///   both high teamwork: +0.08
+    ///   both low teamwork: -0.08
+    ///   either is new (low adaptability): -0.05
+    pub fn initial(inputs: ChemistryInputs) -> f32 {
+        let adjacent = Self::is_adjacent_roles(inputs.role_a, inputs.role_b);
+        let mut score: f32 = if adjacent { 0.45 } else { 0.30 };
+
+        let same_lane = inputs.lane_a == inputs.lane_b;
+        if same_lane && Self::is_fullback_winger(inputs.role_a, inputs.role_b) {
+            score += 0.15;
+        }
+        if Self::is_pair(inputs.role_a, inputs.role_b, Role::CenterBack) {
+            score += 0.12;
+        }
+        if Self::is_pair(inputs.role_a, inputs.role_b, Role::CentralMid) {
+            score += 0.10;
+        }
+        if Self::is_striker_am(inputs.role_a, inputs.role_b) {
+            score += 0.08;
+        }
+
+        let tw_a = (inputs.teamwork_a_0_20 / 20.0).clamp(0.0, 1.0);
+        let tw_b = (inputs.teamwork_b_0_20 / 20.0).clamp(0.0, 1.0);
+        if tw_a >= 0.70 && tw_b >= 0.70 {
+            score += 0.08;
+        }
+        if tw_a <= 0.30 && tw_b <= 0.30 {
+            score -= 0.08;
+        }
+
+        if inputs.either_is_new {
+            score -= 0.05;
+        }
+
+        score.clamp(0.0, 1.0)
     }
-    if is_pair(inputs.role_a, inputs.role_b, Role::CenterBack) {
-        score += 0.12;
-    }
-    if is_pair(inputs.role_a, inputs.role_b, Role::CentralMid) {
-        score += 0.10;
-    }
-    if is_striker_am(inputs.role_a, inputs.role_b) {
-        score += 0.08;
-    }
 
-    let tw_a = (inputs.teamwork_a_0_20 / 20.0).clamp(0.0, 1.0);
-    let tw_b = (inputs.teamwork_b_0_20 / 20.0).clamp(0.0, 1.0);
-    if tw_a >= 0.70 && tw_b >= 0.70 {
-        score += 0.08;
-    }
-    if tw_a <= 0.30 && tw_b <= 0.30 {
-        score -= 0.08;
+    /// Map a player's tactical position into a chemistry `Role`.
+    /// Conservative bucketing — anything mid/forward leaning collapses
+    /// into the broader Striker/Winger families to keep the role pair
+    /// inputs stable.
+    pub fn role_from_position(pos: PlayerFieldPositionGroup) -> Role {
+        match pos {
+            PlayerFieldPositionGroup::Goalkeeper => Role::Goalkeeper,
+            PlayerFieldPositionGroup::Defender => Role::CenterBack,
+            PlayerFieldPositionGroup::Midfielder => Role::CentralMid,
+            PlayerFieldPositionGroup::Forward => Role::Striker,
+        }
     }
 
-    if inputs.either_is_new {
-        score -= 0.05;
+    /// Pick the lane from an in-game x/y position. We look at lateral
+    /// y-coordinate against the pitch height: left third, centre third,
+    /// right third.
+    pub fn lane_from_y(y: f32, field_height: f32) -> Lane {
+        if y < field_height * 0.33 {
+            Lane::Left
+        } else if y > field_height * 0.67 {
+            Lane::Right
+        } else {
+            Lane::Center
+        }
     }
 
-    score.clamp(0.0, 1.0)
-}
+    /// Modifiers a chemistry score applies to specific pair-level events.
+    pub fn modifiers(chem: f32) -> ChemistryModifiers {
+        let chem = chem.clamp(0.0, 1.0);
+        let mut m = ChemistryModifiers::default();
+        if chem > 0.65 {
+            m.one_touch_pass_bonus = 0.04;
+            m.give_and_go_selection_bonus = 0.08;
+            m.defensive_handoff_bonus = 0.06;
+            m.offside_line_sync_bonus = 0.04;
+            // Duplicate pressing reduced by 8-15% scaled by how far above 0.65.
+            let above = (chem - 0.65) / 0.35;
+            m.duplicate_pressing_penalty = -(0.08 + above * 0.07).min(0.15);
+        } else if chem < 0.35 {
+            // Poor chemistry — increased same-space attack chance.
+            let below = (0.35 - chem) / 0.35;
+            m.same_space_attack_chance = (0.06 + below * 0.04).min(0.10);
+        }
+        m
+    }
 
-fn is_pair(a: Role, b: Role, target: Role) -> bool {
-    a == target && b == target
-}
+    fn is_pair(a: Role, b: Role, target: Role) -> bool {
+        a == target && b == target
+    }
 
-fn is_fullback_winger(a: Role, b: Role) -> bool {
-    matches!(
-        (a, b),
-        (Role::FullBack, Role::Winger) | (Role::Winger, Role::FullBack)
-    )
-}
+    fn is_fullback_winger(a: Role, b: Role) -> bool {
+        matches!(
+            (a, b),
+            (Role::FullBack, Role::Winger) | (Role::Winger, Role::FullBack)
+        )
+    }
 
-fn is_striker_am(a: Role, b: Role) -> bool {
-    matches!(
-        (a, b),
-        (Role::Striker, Role::AttackingMid) | (Role::AttackingMid, Role::Striker)
-    )
-}
+    fn is_striker_am(a: Role, b: Role) -> bool {
+        matches!(
+            (a, b),
+            (Role::Striker, Role::AttackingMid) | (Role::AttackingMid, Role::Striker)
+        )
+    }
 
-fn is_adjacent_roles(a: Role, b: Role) -> bool {
-    use Role::*;
-    let pair = (a, b);
-    matches!(
-        pair,
-        (Goalkeeper, CenterBack)
-            | (CenterBack, Goalkeeper)
-            | (CenterBack, CenterBack)
-            | (CenterBack, FullBack)
-            | (FullBack, CenterBack)
-            | (CenterBack, DefensiveMid)
-            | (DefensiveMid, CenterBack)
-            | (FullBack, DefensiveMid)
-            | (DefensiveMid, FullBack)
-            | (FullBack, Winger)
-            | (Winger, FullBack)
-            | (DefensiveMid, CentralMid)
-            | (CentralMid, DefensiveMid)
-            | (CentralMid, CentralMid)
-            | (CentralMid, AttackingMid)
-            | (AttackingMid, CentralMid)
-            | (AttackingMid, Striker)
-            | (Striker, AttackingMid)
-            | (Winger, Striker)
-            | (Striker, Winger)
-            | (Winger, AttackingMid)
-            | (AttackingMid, Winger)
-    )
+    fn is_adjacent_roles(a: Role, b: Role) -> bool {
+        use Role::*;
+        let pair = (a, b);
+        matches!(
+            pair,
+            (Goalkeeper, CenterBack)
+                | (CenterBack, Goalkeeper)
+                | (CenterBack, CenterBack)
+                | (CenterBack, FullBack)
+                | (FullBack, CenterBack)
+                | (CenterBack, DefensiveMid)
+                | (DefensiveMid, CenterBack)
+                | (FullBack, DefensiveMid)
+                | (DefensiveMid, FullBack)
+                | (FullBack, Winger)
+                | (Winger, FullBack)
+                | (DefensiveMid, CentralMid)
+                | (CentralMid, DefensiveMid)
+                | (CentralMid, CentralMid)
+                | (CentralMid, AttackingMid)
+                | (AttackingMid, CentralMid)
+                | (AttackingMid, Striker)
+                | (Striker, AttackingMid)
+                | (Winger, Striker)
+                | (Striker, Winger)
+                | (Winger, AttackingMid)
+                | (AttackingMid, Winger)
+        )
+    }
 }
 
 /// Pair-keyed chemistry cache. Key is the (min, max) of the two player
@@ -185,49 +238,24 @@ pub struct ChemistryMap {
     pairs: HashMap<(u32, u32), f32, PairKeyState>,
 }
 
-fn pair_key(a: u32, b: u32) -> (u32, u32) {
-    if a <= b { (a, b) } else { (b, a) }
-}
-
-/// Map a player's tactical position into a chemistry `Role`.
-/// Conservative bucketing — anything mid/forward leaning collapses
-/// into the broader Striker/Winger families to keep the role pair
-/// inputs stable.
-pub fn role_from_position(pos: crate::PlayerFieldPositionGroup) -> Role {
-    match pos {
-        crate::PlayerFieldPositionGroup::Goalkeeper => Role::Goalkeeper,
-        crate::PlayerFieldPositionGroup::Defender => Role::CenterBack,
-        crate::PlayerFieldPositionGroup::Midfielder => Role::CentralMid,
-        crate::PlayerFieldPositionGroup::Forward => Role::Striker,
-    }
-}
-
-/// Pick the lane from an in-game x/y position. We look at lateral
-/// y-coordinate against the pitch height: left third, centre third,
-/// right third.
-pub fn lane_from_y(y: f32, field_height: f32) -> Lane {
-    if y < field_height * 0.33 {
-        Lane::Left
-    } else if y > field_height * 0.67 {
-        Lane::Right
-    } else {
-        Lane::Center
-    }
-}
-
 impl ChemistryMap {
+    fn pair_key(a: u32, b: u32) -> (u32, u32) {
+        if a <= b { (a, b) } else { (b, a) }
+    }
+
     pub fn set(&mut self, a: u32, b: u32, score: f32) {
         if a == b {
             return;
         }
-        self.pairs.insert(pair_key(a, b), score.clamp(0.0, 1.0));
+        self.pairs
+            .insert(Self::pair_key(a, b), score.clamp(0.0, 1.0));
     }
 
     pub fn get(&self, a: u32, b: u32) -> Option<f32> {
         if a == b {
             return Some(1.0);
         }
-        self.pairs.get(&pair_key(a, b)).copied()
+        self.pairs.get(&Self::pair_key(a, b)).copied()
     }
 
     /// Get or compute the chemistry. Uses the supplied `compute` closure
@@ -236,7 +264,7 @@ impl ChemistryMap {
         if a == b {
             return 1.0;
         }
-        let key = pair_key(a, b);
+        let key = Self::pair_key(a, b);
         if let Some(&v) = self.pairs.get(&key) {
             return v;
         }
@@ -273,13 +301,13 @@ impl ChemistryMap {
 
     fn initial(a: &MatchPlayer, b: &MatchPlayer, field_height: f32) -> f32 {
         let role = |p: &MatchPlayer| {
-            role_from_position(p.tactical_position.current_position.position_group())
+            Chemistry::role_from_position(p.tactical_position.current_position.position_group())
         };
-        initial_chemistry(ChemistryInputs {
+        Chemistry::initial(ChemistryInputs {
             role_a: role(a),
-            lane_a: lane_from_y(a.start_position.y, field_height),
+            lane_a: Chemistry::lane_from_y(a.start_position.y, field_height),
             role_b: role(b),
-            lane_b: lane_from_y(b.start_position.y, field_height),
+            lane_b: Chemistry::lane_from_y(b.start_position.y, field_height),
             teamwork_a_0_20: a.skills.mental.teamwork,
             teamwork_b_0_20: b.skills.mental.teamwork,
             either_is_new: !a.has_started_with(b.id) || !b.has_started_with(a.id),
@@ -336,25 +364,6 @@ pub struct ChemistryModifiers {
     pub same_space_attack_chance: f32,
 }
 
-pub fn chemistry_modifiers(chem: f32) -> ChemistryModifiers {
-    let chem = chem.clamp(0.0, 1.0);
-    let mut m = ChemistryModifiers::default();
-    if chem > 0.65 {
-        m.one_touch_pass_bonus = 0.04;
-        m.give_and_go_selection_bonus = 0.08;
-        m.defensive_handoff_bonus = 0.06;
-        m.offside_line_sync_bonus = 0.04;
-        // Duplicate pressing reduced by 8-15% scaled by how far above 0.65.
-        let above = (chem - 0.65) / 0.35;
-        m.duplicate_pressing_penalty = -(0.08 + above * 0.07).min(0.15);
-    } else if chem < 0.35 {
-        // Poor chemistry — increased same-space attack chance.
-        let below = (0.35 - chem) / 0.35;
-        m.same_space_attack_chance = (0.06 + below * 0.04).min(0.10);
-    }
-    m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,13 +382,13 @@ mod tests {
 
     #[test]
     fn cb_pair_higher_chemistry_than_arbitrary() {
-        let cb_pair = initial_chemistry(inputs(
+        let cb_pair = Chemistry::initial(inputs(
             Role::CenterBack,
             Lane::Center,
             Role::CenterBack,
             Lane::Center,
         ));
-        let gk_striker = initial_chemistry(inputs(
+        let gk_striker = Chemistry::initial(inputs(
             Role::Goalkeeper,
             Lane::Center,
             Role::Striker,
@@ -391,8 +400,8 @@ mod tests {
     #[test]
     fn fullback_winger_same_side_high() {
         let same_side =
-            initial_chemistry(inputs(Role::FullBack, Lane::Left, Role::Winger, Lane::Left));
-        let opposite = initial_chemistry(inputs(
+            Chemistry::initial(inputs(Role::FullBack, Lane::Left, Role::Winger, Lane::Left));
+        let opposite = Chemistry::initial(inputs(
             Role::FullBack,
             Lane::Left,
             Role::Winger,
@@ -403,13 +412,13 @@ mod tests {
 
     #[test]
     fn striker_am_pair_gets_bonus() {
-        let pair = initial_chemistry(inputs(
+        let pair = Chemistry::initial(inputs(
             Role::AttackingMid,
             Lane::Center,
             Role::Striker,
             Lane::Center,
         ));
-        let other = initial_chemistry(inputs(
+        let other = Chemistry::initial(inputs(
             Role::DefensiveMid,
             Lane::Center,
             Role::Striker,
@@ -426,7 +435,7 @@ mod tests {
         let mut lo = hi;
         lo.teamwork_a_0_20 = 4.0;
         lo.teamwork_b_0_20 = 4.0;
-        assert!(initial_chemistry(hi) > initial_chemistry(lo));
+        assert!(Chemistry::initial(hi) > Chemistry::initial(lo));
     }
 
     #[test]
@@ -437,9 +446,9 @@ mod tests {
             Role::CentralMid,
             Lane::Center,
         );
-        let baseline = initial_chemistry(x);
+        let baseline = Chemistry::initial(x);
         x.either_is_new = true;
-        assert!(initial_chemistry(x) < baseline);
+        assert!(Chemistry::initial(x) < baseline);
     }
 
     #[test]
@@ -448,7 +457,7 @@ mod tests {
         let mut x = inputs(Role::FullBack, Lane::Left, Role::Winger, Lane::Left);
         x.teamwork_a_0_20 = 20.0;
         x.teamwork_b_0_20 = 20.0;
-        let s = initial_chemistry(x);
+        let s = Chemistry::initial(x);
         assert!((0.0..=1.0).contains(&s));
     }
 
@@ -486,7 +495,7 @@ mod tests {
 
     #[test]
     fn chemistry_modifiers_high_helps_one_touch() {
-        let m = chemistry_modifiers(0.85);
+        let m = Chemistry::modifiers(0.85);
         assert!(m.one_touch_pass_bonus > 0.0);
         assert!(m.give_and_go_selection_bonus > 0.0);
         assert!(m.duplicate_pressing_penalty < 0.0);
@@ -494,14 +503,14 @@ mod tests {
 
     #[test]
     fn chemistry_modifiers_low_increases_same_space() {
-        let m = chemistry_modifiers(0.20);
+        let m = Chemistry::modifiers(0.20);
         assert!(m.same_space_attack_chance > 0.0);
         assert_eq!(m.one_touch_pass_bonus, 0.0);
     }
 
     #[test]
     fn chemistry_modifiers_neutral_zone_is_neutral() {
-        let m = chemistry_modifiers(0.50);
+        let m = Chemistry::modifiers(0.50);
         assert_eq!(m.one_touch_pass_bonus, 0.0);
         assert_eq!(m.same_space_attack_chance, 0.0);
     }

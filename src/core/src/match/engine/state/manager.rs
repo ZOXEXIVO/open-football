@@ -1,5 +1,5 @@
 use crate::r#match::engine::flow::field::ResetReason;
-use crate::r#match::engine::goal::assign_kickoff;
+use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::{MatchContext, MatchField, MatchState, Score, TeamsTactics};
 
 pub struct StateManager {
@@ -128,7 +128,7 @@ impl StateManager {
         };
         context.period_kickoff_team = Some(team);
         let side = field.side_of(team);
-        assign_kickoff(field, side, None);
+        GoalSequence::assign_kickoff(field, side, None);
     }
 
     fn play_rest_time(field: &mut MatchField) {

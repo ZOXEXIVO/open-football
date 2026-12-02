@@ -4,6 +4,7 @@
 //! than with the tick.
 
 use crate::r#match::engine::engine::*;
+use crate::r#match::engine::set_pieces::SetPieces;
 use std::cmp::Ordering;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
@@ -84,7 +85,7 @@ impl<'a> Shootout<'a> {
                 let t = &p.skills.technical;
                 let m = &p.skills.mental;
                 let pressure = p.attributes.pressure;
-                let score = score_penalty_taker(
+                let score = SetPieces::score_penalty_taker(
                     t.penalty_taking,
                     t.finishing,
                     m.composure,
@@ -143,7 +144,7 @@ impl<'a> Shootout<'a> {
             let t = &p.skills.technical;
             let m = &p.skills.mental;
             let pressure = p.attributes.pressure;
-            score_penalty_taker(
+            SetPieces::score_penalty_taker(
                 t.penalty_taking,
                 t.finishing,
                 m.composure,
@@ -168,7 +169,7 @@ impl<'a> Shootout<'a> {
                     let g = &p.skills.goalkeeping;
                     let m = &p.skills.mental;
                     let pressure = p.attributes.pressure;
-                    score_keeper_save(
+                    SetPieces::score_keeper_save(
                         g.reflexes,
                         p.skills.physical.agility,
                         g.handling,
@@ -210,7 +211,7 @@ impl<'a> Shootout<'a> {
         let taker = Self::taker_score_of(self.field, taker_id);
         let keeper = Self::keeper_score_of(self.field, gk_id);
         let pressure = (0.35 + Self::round_pressure(round_idx, sudden_death)).clamp(0.0, 1.0);
-        penalty_conversion_prob(taker, keeper, pressure, true)
+        SetPieces::penalty_conversion_prob(taker, keeper, pressure, true)
     }
 
     fn next_home_taker(&mut self) -> Option<u32> {

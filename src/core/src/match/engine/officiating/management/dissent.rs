@@ -3,7 +3,7 @@
 
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::officiating::referee::RefereeProfile;
-use crate::r#match::player::strategies::players::ops::skill::traits_bias::personality_bias;
+use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 
 pub struct Dissent;
 
@@ -18,7 +18,7 @@ impl Dissent {
     pub fn caution_chance(player: &MatchPlayer, referee: &RefereeProfile) -> f32 {
         let temper = 1.0 - (player.attributes.temperament / 20.0).clamp(0.0, 1.0);
         let aggression = (player.skills.mental.aggression / 20.0).clamp(0.0, 1.0);
-        let argues = personality_bias(player).yellow_after_protest_chance;
+        let argues = TraitBias::personality(player).yellow_after_protest_chance;
         (Self::BASE * temper * aggression * (0.5 + referee.card_happiness) + argues).clamp(0.0, 0.2)
     }
 }

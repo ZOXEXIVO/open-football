@@ -10,8 +10,10 @@ use crate::r#match::engine::engine::phase_prof::PhaseProf;
 #[cfg(feature = "match-stub")]
 use crate::r#match::engine::engine::run::stub::StubMatch;
 use crate::r#match::engine::engine::*;
+use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::result::{DeadTime, PeriodKind, PlayingTime};
 use crate::r#match::engine::teamplay::standard::MatchStandard;
+use crate::r#match::engine::touchline::SubstitutionBreak;
 
 /// Stable-play interval between team tactical refreshes.
 const BASE_TACTICAL_INTERVAL_TICKS: u32 = 25;
@@ -445,10 +447,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             // short of the restart instant. A substitution window that is
             // still open lands its walkers for the same reason.
             if context.goal_celebration.is_some() {
-                advance_goal_celebration(field, context);
+                GoalSequence::advance(field, context);
             }
             if context.substitution_break.is_some() {
-                advance_substitution_break(field, context);
+                SubstitutionBreak::advance_window(field, context);
             }
 
             state.begin_tick();
@@ -485,8 +487,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         } else {
             DeadTime::Substitution
         }));
-        let playing_out =
-            advance_goal_celebration(field, context) | advance_substitution_break(field, context);
+        let playing_out = GoalSequence::advance(field, context)
+            | SubstitutionBreak::advance_window(field, context);
         if playing_out
             && state.track_positions
             && context.total_match_time >= state.next_position_record_ms
@@ -521,9 +523,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // every 5 sim-seconds, match-logs builds only.
         #[cfg(feature = "match-logs")]
         {
-            use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag;
+            use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::{self, TimeBandDiag};
             use std::sync::atomic::Ordering;
-            let band = time_band_diag::band_for_minute((context.total_match_time / 60_000) as u32);
+            let band = TimeBandDiag::band_for_minute((context.total_match_time / 60_000) as u32);
             for p in field.players.iter().filter(|p| !p.off_pitch) {
                 let group = match p.tactical_position.current_position.position_group() {
                     crate::PlayerFieldPositionGroup::Goalkeeper => 0,
@@ -840,8 +842,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // men are still walking across the touchline. Settle both before the
         // period boundary runs its own resets, so nothing downstream sees a
         // half-processed goal or a substitute standing in the run-off.
-        finish_goal_celebration(field, context);
-        finish_substitution_break(field, context);
+        GoalSequence::finish(field, context);
+        SubstitutionBreak::finish_window(field, context);
     }
 }
 

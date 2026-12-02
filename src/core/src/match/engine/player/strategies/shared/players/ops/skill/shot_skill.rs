@@ -1,7 +1,7 @@
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::set_pieces::PENALTY_EXECUTION_REFERENCE;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffActionContext, effective_skill,
+    ActionContext as EffActionContext, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
@@ -144,18 +144,18 @@ impl ShotSkillReads {
         let expl = EffActionContext::explosive(inputs.minute);
         let s = &player.skills;
 
-        let finishing_eff = effective_skill(player, s.technical.finishing, tech);
-        let technique_eff = effective_skill(player, s.technical.technique, tech);
-        let first_touch_eff = effective_skill(player, s.technical.first_touch, tech);
-        let long_shots_eff = effective_skill(player, s.technical.long_shots, tech);
-        let composure_eff = effective_skill(player, s.mental.composure, mental);
-        let decisions_eff = effective_skill(player, s.mental.decisions, mental);
-        let concentration_eff = effective_skill(player, s.mental.concentration, mental);
-        let balance_eff = effective_skill(player, s.physical.balance, tech);
-        let agility_eff = effective_skill(player, s.physical.agility, expl);
-        let strength_eff = effective_skill(player, s.physical.strength, expl);
-        let stamina_eff = effective_skill(player, s.physical.stamina, expl);
-        let nat_fit_eff = effective_skill(player, s.physical.natural_fitness, expl);
+        let finishing_eff = EffectiveSkill::apply(player, s.technical.finishing, tech);
+        let technique_eff = EffectiveSkill::apply(player, s.technical.technique, tech);
+        let first_touch_eff = EffectiveSkill::apply(player, s.technical.first_touch, tech);
+        let long_shots_eff = EffectiveSkill::apply(player, s.technical.long_shots, tech);
+        let composure_eff = EffectiveSkill::apply(player, s.mental.composure, mental);
+        let decisions_eff = EffectiveSkill::apply(player, s.mental.decisions, mental);
+        let concentration_eff = EffectiveSkill::apply(player, s.mental.concentration, mental);
+        let balance_eff = EffectiveSkill::apply(player, s.physical.balance, tech);
+        let agility_eff = EffectiveSkill::apply(player, s.physical.agility, expl);
+        let strength_eff = EffectiveSkill::apply(player, s.physical.strength, expl);
+        let stamina_eff = EffectiveSkill::apply(player, s.physical.stamina, expl);
+        let nat_fit_eff = EffectiveSkill::apply(player, s.physical.natural_fitness, expl);
 
         Self {
             finishing01: ShotSkillProfile::norm01(finishing_eff),

@@ -41,8 +41,7 @@ pub(crate) use state::{MatchState, StateManager};
 pub use teamplay::adherence::Adherence;
 pub use teamplay::attack::{AttackPlan, AttackRefreshInputs, BoxSlot};
 pub use teamplay::chemistry::{
-    ChemistryInputs, ChemistryMap, ChemistryModifiers, Lane, Role, TacticalFamiliarity,
-    chemistry_modifiers, initial_chemistry,
+    Chemistry, ChemistryInputs, ChemistryMap, ChemistryModifiers, Lane, Role, TacticalFamiliarity,
 };
 pub use teamplay::coach::{
     ChangeMoment, CoachCard, CoachRead, CoachRecord, GamePlan, MatchCoach, Occasion, Outlook,
@@ -83,7 +82,6 @@ pub(crate) use flow::result::{
 #[cfg(feature = "match-logs")]
 pub use flow::result::{LedgerState, TeamCensusTally};
 pub use flow::rng::MatchRng;
-pub use flow::touchline::changeover::{advance_substitution_break, finish_substitution_break};
 pub use flow::touchline::{Bench, SubstitutionBreak, TouchlineStand};
 pub use flow::{celebration, context, environment, field, goal, result, rng, touchline};
 
@@ -97,10 +95,7 @@ pub use officiating::management::{
 pub use officiating::referee::{ContactLocation, FoulCallContext, RefereeProfile};
 pub use officiating::set_pieces::{
     CornerRoutine, CornerScores, FreeKickBand, FreeKickChoice, FreeKickChoiceScores,
-    ROUTINE_REPEAT_XG_THRESHOLD, SetPieceHistory, TakerScore, ThrowRoutine,
-    penalty_conversion_prob, pick_corner_routine, pick_taker, pick_throw_routine,
-    score_corner_routines, score_corner_taker, score_free_kick_choices, score_free_kick_taker,
-    score_keeper_save, score_penalty_taker, wall_block_prob, wall_size_for,
+    ROUTINE_REPEAT_XG_THRESHOLD, SetPieceHistory, SetPieces, TakerScore, ThrowRoutine,
 };
 pub use officiating::{corner_shape, kickoff_shape, management, referee, set_pieces};
 

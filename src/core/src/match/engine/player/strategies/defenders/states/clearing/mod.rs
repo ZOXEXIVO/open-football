@@ -4,7 +4,7 @@ use crate::r#match::defenders::states::shared::{
 };
 use crate::r#match::engine::ball::ball::{Ball, KICKABLE_DISTANCE};
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily};
 use crate::r#match::player::PlayerSide;
 use crate::r#match::player::events::PlayerEvent;
@@ -73,7 +73,7 @@ impl StateProcessingHandler for DefenderClearingState {
                 ctx.context.psychology.get(ctx.player.id),
             );
         #[cfg(feature = "match-logs")]
-        lapse_diag::note(LapseFamily::Clearance, poor_clearance);
+        LapseDiag::note(LapseFamily::Clearance, poor_clearance);
 
         // NB "hook it behind for a corner" — the largest real-world
         // corner source — was implemented here and REMOVED, because this

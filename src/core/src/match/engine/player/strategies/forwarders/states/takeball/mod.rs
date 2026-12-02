@@ -2,7 +2,7 @@ use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::forwarders::states::shared::{
     ActivityIntensity, ForwardCondition, ForwardRead,
 };
-use crate::r#match::player::strategies::shared::states::LooseBallChase;
+use crate::r#match::player::strategies::shared::states::{LooseBallChase, LooseBallSeparation};
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
@@ -49,73 +49,17 @@ impl StateProcessingHandler for ForwardTakeBallState {
         // `LooseBallChase::aim` for the measurement.
         let (target, mut arrive_velocity) = LooseBallChase::aim(ctx);
 
-        // Add separation force to prevent player stacking
-        // Reduce separation when approaching ball, but keep minimum to prevent clustering
-        const SEPARATION_RADIUS: f32 = 25.0;
-        const SEPARATION_WEIGHT: f32 = 0.5;
-        const BALL_CLAIM_DISTANCE: f32 = 15.0;
-        const NO_SEPARATION_DISTANCE: f32 = 5.0; // Completely disable separation within this distance
-
-        let distance_to_ball = (ctx.player.position - target).magnitude();
-
-        let separation_factor = if distance_to_ball < NO_SEPARATION_DISTANCE {
-            0.0 // No separation at all — let the player reach the ball
-        } else if distance_to_ball < BALL_CLAIM_DISTANCE {
-            let ratio = (distance_to_ball - NO_SEPARATION_DISTANCE)
-                / (BALL_CLAIM_DISTANCE - NO_SEPARATION_DISTANCE);
-            ratio * 0.3 // Gentle ramp from 0 to 0.3
-        } else {
-            1.0
-        };
-
-        let mut separation_force = Vector3::zeros();
-        let mut neighbor_count = 0;
-
-        // Check all nearby players (teammates and opponents)
-        let players_view = ctx.players();
-        let teammates_view = players_view.teammates();
-        let opponents_view = players_view.opponents();
-        let all_players = teammates_view
-            .all()
-            .chain(opponents_view.all())
-            .filter(|p| p.id != ctx.player.id);
-
-        for other_player in all_players {
-            let to_player = ctx.player.position - other_player.position;
-            let distance = to_player.magnitude();
-
-            if distance > 0.0 && distance < SEPARATION_RADIUS {
-                // Repulsive force inversely proportional to distance
-                let repulsion_strength = (SEPARATION_RADIUS - distance) / SEPARATION_RADIUS;
-                separation_force += to_player.normalize() * repulsion_strength;
-                neighbor_count += 1;
-            }
-        }
-
-        if neighbor_count > 0 {
-            // Average and scale the separation force
-            separation_force /= neighbor_count as f32;
-            separation_force = separation_force
-                * ctx.player.max_speed_with_condition_cached()
-                * SEPARATION_WEIGHT
-                * separation_factor;
-
-            // ⚠ SEPARATION MUST NEVER SLOW THE RACE — see `LooseBallChase`.
-            // Without this an opponent standing between this player and the
-            // ball repels him **away from the ball** at up to 0.5 of top
-            // speed, and a rival who started further away wins it.
-            separation_force =
-                LooseBallChase::keep_non_opposing(separation_force, target - ctx.player.position);
-
-            // Blend arrive and separation velocities
-            arrive_velocity += separation_force;
-
-            // Limit to max speed
-            let magnitude = arrive_velocity.magnitude();
-            if magnitude > ctx.player.max_speed_with_condition_cached() {
-                arrive_velocity *= ctx.player.max_speed_with_condition_cached() / magnitude;
-            }
-        }
+        // Add separation force to prevent player stacking, ramped down as
+        // he closes on the ball. Shared with every other `TakeBall` state;
+        // see `LooseBallChase::apply_separation`.
+        const SEPARATION: LooseBallSeparation = LooseBallSeparation::new(0.5, 15.0);
+        LooseBallChase::apply_separation(
+            ctx,
+            target,
+            &mut arrive_velocity,
+            SEPARATION,
+            ctx.player.max_speed_with_condition_cached(),
+        );
 
         Some(arrive_velocity)
     }

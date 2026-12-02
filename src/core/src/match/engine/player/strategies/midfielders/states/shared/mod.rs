@@ -100,6 +100,7 @@ impl Opportunity {
 /// Compiled out entirely without `match-logs`; see [`record`].
 #[cfg(feature = "match-logs")]
 pub mod onball_diag {
+    pub struct OnBallDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// One slot per exit of the on-ball tree, in evaluation order.
@@ -169,45 +170,44 @@ pub mod onball_diag {
     /// Ticks the take-on was geometrically available AND allowed.
     pub static DRIBBLE_ALLOWED: AtomicU64 = AtomicU64::new(0);
 
-    pub fn record(exit: Exit) {
-        EXIT_TICKS[exit as usize].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_ahead(n: usize, allowed: bool) {
-        AHEAD_BUCKETS[n.min(3)].fetch_add(1, Ordering::Relaxed);
-        if n > 0 {
-            if allowed {
-                DRIBBLE_ALLOWED.fetch_add(1, Ordering::Relaxed);
-            } else {
-                DRIBBLE_SKILL_REFUSED.fetch_add(1, Ordering::Relaxed);
+    impl OnBallDiag {
+        pub fn record(exit: Exit) {
+            EXIT_TICKS[exit as usize].fetch_add(1, Ordering::Relaxed);
+        }
+        pub fn record_ahead(n: usize, allowed: bool) {
+            AHEAD_BUCKETS[n.min(3)].fetch_add(1, Ordering::Relaxed);
+            if n > 0 {
+                if allowed {
+                    DRIBBLE_ALLOWED.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    DRIBBLE_SKILL_REFUSED.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
-    }
-
-    pub fn reset() {
-        for c in EXIT_TICKS.iter().chain(AHEAD_BUCKETS.iter()) {
-            c.store(0, Ordering::Relaxed);
+        pub fn reset() {
+            for c in EXIT_TICKS.iter().chain(AHEAD_BUCKETS.iter()) {
+                c.store(0, Ordering::Relaxed);
+            }
+            DRIBBLE_SKILL_REFUSED.store(0, Ordering::Relaxed);
+            DRIBBLE_ALLOWED.store(0, Ordering::Relaxed);
         }
-        DRIBBLE_SKILL_REFUSED.store(0, Ordering::Relaxed);
-        DRIBBLE_ALLOWED.store(0, Ordering::Relaxed);
-    }
-
-    /// `(per-exit tick counts, ahead-bucket counts, skill-refused, allowed)`.
-    pub fn snapshot() -> ([u64; EXITS], [u64; 4], u64, u64) {
-        let mut exits = [0u64; EXITS];
-        for (i, slot) in EXIT_TICKS.iter().enumerate() {
-            exits[i] = slot.load(Ordering::Relaxed);
+        /// `(per-exit tick counts, ahead-bucket counts, skill-refused, allowed)`.
+        pub fn snapshot() -> ([u64; EXITS], [u64; 4], u64, u64) {
+            let mut exits = [0u64; EXITS];
+            for (i, slot) in EXIT_TICKS.iter().enumerate() {
+                exits[i] = slot.load(Ordering::Relaxed);
+            }
+            let mut ahead = [0u64; 4];
+            for (i, slot) in AHEAD_BUCKETS.iter().enumerate() {
+                ahead[i] = slot.load(Ordering::Relaxed);
+            }
+            (
+                exits,
+                ahead,
+                DRIBBLE_SKILL_REFUSED.load(Ordering::Relaxed),
+                DRIBBLE_ALLOWED.load(Ordering::Relaxed),
+            )
         }
-        let mut ahead = [0u64; 4];
-        for (i, slot) in AHEAD_BUCKETS.iter().enumerate() {
-            ahead[i] = slot.load(Ordering::Relaxed);
-        }
-        (
-            exits,
-            ahead,
-            DRIBBLE_SKILL_REFUSED.load(Ordering::Relaxed),
-            DRIBBLE_ALLOWED.load(Ordering::Relaxed),
-        )
     }
 }
 
@@ -215,6 +215,7 @@ pub mod onball_diag {
 #[cfg(not(feature = "match-logs"))]
 #[allow(dead_code)]
 pub mod onball_diag {
+    pub struct OnBallDiag;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Exit {
         SnapshotShot,
@@ -241,10 +242,13 @@ pub mod onball_diag {
         ThroughBall,
     }
 
-    #[inline(always)]
-    pub fn record(_exit: Exit) {}
-    #[inline(always)]
-    pub fn record_ahead(_n: usize, _allowed: bool) {}
+    impl OnBallDiag {
+        #[inline(always)]
+        pub fn record(_exit: Exit) {}
+
+        #[inline(always)]
+        pub fn record_ahead(_n: usize, _allowed: bool) {}
+    }
 }
 
 /// Midfielder-specific activity intensity configuration

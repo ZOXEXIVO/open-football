@@ -19,21 +19,13 @@ use crate::r#match::PlayerSide;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::context::SubstitutionRecord;
 use crate::r#match::engine::events::dispatcher::EventCollection;
-use crate::r#match::engine::goal::{
-    advance_goal_celebration, finish_goal_celebration, handle_goal_reset,
-};
+
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::player::events::players::save_accounting_stats;
-use crate::r#match::engine::set_pieces::{
-    penalty_conversion_prob, score_keeper_save, score_penalty_taker,
-};
 use crate::r#match::engine::substitutions::Substitutions;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::teamplay::census::TeamCensusInputs;
 use crate::r#match::engine::teamplay::possession::TeamPossession;
-use crate::r#match::engine::touchline::changeover::{
-    advance_substitution_break, finish_substitution_break,
-};
 use crate::r#match::events::EventDispatcher;
 use crate::r#match::field::MatchField;
 #[cfg(feature = "match-logs")]

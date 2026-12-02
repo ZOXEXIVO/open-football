@@ -34,7 +34,7 @@ use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, Rest
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::substitutions::Substitutions;
-use crate::r#match::engine::touchline::{Bench, SubstitutionBreak, advance_substitution_break};
+use crate::r#match::engine::touchline::{Bench, SubstitutionBreak};
 use crate::r#match::result::ResultMatchPositionData;
 use crate::r#match::squad::squad::MatchSquad;
 use crate::r#match::{MatchContext, MatchField, MatchPlayer, MatchPlayerCollection, MatchRng};
@@ -194,7 +194,7 @@ fn play_out_the_window(
     let mut guard = 0;
     while context.substitution_break.is_some() {
         context.total_match_time += TICK_MS;
-        advance_substitution_break(field, context);
+        SubstitutionBreak::advance_window(field, context);
         let now = context.total_match_time;
         if now.is_multiple_of(30) {
             FootballEngine::<840, 545>::write_match_positions(field, now, &mut recording);
@@ -518,7 +518,7 @@ fn nobody_moves_while_the_picture_is_on_the_men_coming_on() {
     // got, pan and all, not a single man's share of one.
     while context.total_match_time + TICK_MS < opened_at + SubstitutionBreak::portrait_ms(staged) {
         context.total_match_time += TICK_MS;
-        advance_substitution_break(&mut field, &mut context);
+        SubstitutionBreak::advance_window(&mut field, &mut context);
         let at = field
             .departed
             .iter()

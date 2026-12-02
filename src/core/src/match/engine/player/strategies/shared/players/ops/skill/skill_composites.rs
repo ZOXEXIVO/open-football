@@ -29,7 +29,7 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::player::strategies::shared::players::ops::effective_skill::{
-    ActionContext, SkillBands, SkillCategory, effective_skill,
+    ActionContext, EffectiveSkill, SkillBands, SkillCategory,
 };
 
 /// Category shorthands for the `SkillBands`-based reads below. Each
@@ -68,7 +68,7 @@ impl SkillComposite {
     where
         F: FnOnce(&MatchPlayer) -> f32,
     {
-        effective_skill(player, accessor(player), ctx)
+        EffectiveSkill::apply(player, accessor(player), ctx)
     }
 
     /// Derive minute from a `MatchContext`-style total time in milliseconds.

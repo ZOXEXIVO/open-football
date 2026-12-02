@@ -1,5 +1,5 @@
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily};
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::MidfielderState;
@@ -196,7 +196,7 @@ impl MidfielderTacklingState {
 
         let committed_foul = rng.random::<f32>() < foul_chance;
         #[cfg(feature = "match-logs")]
-        lapse_diag::note(LapseFamily::Challenge, committed_foul);
+        LapseDiag::note(LapseFamily::Challenge, committed_foul);
 
         // Violent 0.10 → 0.02, Reckless gated at 0.35 — most failed
         // contact is a plain foul, not a card-worthy lunge.

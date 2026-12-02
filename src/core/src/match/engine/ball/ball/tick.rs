@@ -714,7 +714,8 @@ impl Ball {
         }
         if owner_at_entry.is_some() {
             dbd::OWNERSHIP_LOST.fetch_add(1, Ordering::Relaxed);
-            dbd::SPELL_LENGTH[dbd::spell_bucket(spell_at_entry)].fetch_add(1, Ordering::Relaxed);
+            dbd::SPELL_LENGTH[dbd::DeadBallDiag::spell_bucket(spell_at_entry)]
+                .fetch_add(1, Ordering::Relaxed);
         }
         if self.current_owner.is_some() {
             dbd::OWNERSHIP_GAINED.fetch_add(1, Ordering::Relaxed);
@@ -758,9 +759,9 @@ impl Ball {
                 .find(|p| p.id == now_id)
                 .is_some_and(|p| p.team_id != was.team_id);
             if stolen {
-                d::keeper_ball_note(if held_at_entry { 9 } else { 8 });
+                d::ReceptionDiag::keeper_ball_note(if held_at_entry { 9 } else { 8 });
                 if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = was.state {
-                    d::keeper_robbed_state(gk as usize);
+                    d::ReceptionDiag::keeper_robbed_state(gk as usize);
                 }
             }
         }
@@ -774,7 +775,7 @@ impl Ball {
         // the Laws or the physics can explain it and something in the
         // engine cleared the flag. Must read zero.
         if held_at_entry && !self.held_in_hands && owner_at_entry == self.current_owner {
-            d::keeper_ball_note(12);
+            d::ReceptionDiag::keeper_ball_note(12);
         }
         let area = context.penalty_area(keeper.side == Some(PlayerSide::Left));
         let in_area = (area.min.x..=area.max.x).contains(&self.position.x)
@@ -796,14 +797,14 @@ impl Ball {
         }
 
         if self.held_in_hands {
-            d::keeper_ball_note(4);
+            d::ReceptionDiag::keeper_ball_note(4);
             if opponents_in_area > 0 {
-                d::keeper_ball_note(5);
+                d::ReceptionDiag::keeper_ball_note(5);
             }
             if closest {
-                d::keeper_ball_note(6);
+                d::ReceptionDiag::keeper_ball_note(6);
             }
-            d::keeper_ball_add(7, opponents_in_area);
+            d::ReceptionDiag::keeper_ball_add(7, opponents_in_area);
             // 50 engine ticks to the second.
             let phase = if self.ownership_duration < 50 {
                 14
@@ -812,10 +813,10 @@ impl Ball {
             } else {
                 18
             };
-            d::keeper_ball_note(phase);
-            d::keeper_ball_add(phase + 1, opponents_in_area);
+            d::ReceptionDiag::keeper_ball_note(phase);
+            d::ReceptionDiag::keeper_ball_add(phase + 1, opponents_in_area);
             if !held_at_entry || owner_at_entry != self.current_owner {
-                d::keeper_ball_note(11);
+                d::ReceptionDiag::keeper_ball_note(11);
             }
             return;
         }
@@ -825,23 +826,23 @@ impl Ball {
         let legal = in_area
             && !self.awaiting_touch_after_release_by(keeper.id)
             && !self.is_backpass_to(keeper.id, keeper.team_id);
-        d::keeper_ball_note(0);
+        d::ReceptionDiag::keeper_ball_note(0);
         if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = keeper.state {
-            d::keeper_feet_state(gk as usize);
+            d::ReceptionDiag::keeper_feet_state(gk as usize);
         }
         if closest {
-            d::keeper_ball_note(1);
+            d::ReceptionDiag::keeper_ball_note(1);
         }
         if legal {
-            d::keeper_ball_note(2);
+            d::ReceptionDiag::keeper_ball_note(2);
             if closest {
-                d::keeper_ball_note(3);
+                d::ReceptionDiag::keeper_ball_note(3);
             }
         }
         if held_at_entry || owner_at_entry != self.current_owner {
-            d::keeper_ball_note(10);
+            d::ReceptionDiag::keeper_ball_note(10);
             if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = keeper.state {
-                d::keeper_feet_start_state(gk as usize);
+                d::ReceptionDiag::keeper_feet_start_state(gk as usize);
             }
         }
     }

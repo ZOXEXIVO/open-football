@@ -5038,8 +5038,8 @@ impl MixedQualityHarness {
         );
         println!();
 
-        core::save_accounting_stats::reset();
-        core::gk_claim_diag::reset();
+        core::save_accounting_stats::SaveAccountingStats::reset();
+        core::gk_claim_diag::GkClaimDiag::reset();
 
         let senior_slot_id = 100 + slot.slot_index(1) as u32;
         let youth_slot_id = 200 + slot.slot_index(2) as u32;
@@ -5195,8 +5195,8 @@ impl MixedQualityHarness {
             youth.failed_claims_shot as f32 / youth.apps(),
             youth.failed_claims_goal as f32 / youth.apps(),
         );
-        let (gathers, moments, claims, flaps) = core::gk_claim_diag::snapshot();
-        let (flap_shots_seen, flap_charged, flap_dropped) = core::gk_claim_diag::resolution();
+        let (gathers, moments, claims, flaps) = core::gk_claim_diag::GkClaimDiag::snapshot();
+        let (flap_shots_seen, flap_charged, flap_dropped) = core::gk_claim_diag::GkClaimDiag::resolution();
         let matches = (senior.apps() + youth.apps()).max(1.0);
         println!(
             "  claim contest (both keepers): {:.2} gathers/m, {:.2} command moments/m, \
@@ -5512,7 +5512,7 @@ impl AssuranceHarness {
         let census: Vec<(u64, u64)> = [false, true]
             .into_iter()
             .map(|second| {
-                core::gk_claim_diag::reset();
+                core::gk_claim_diag::GkClaimDiag::reset();
                 for (a, b, mind_a, mind_b) in &drawn {
                     let mind = if second { *mind_b } else { *mind_a };
                     let (mut a, mut b) = (a.clone(), b.clone());
@@ -5525,7 +5525,7 @@ impl AssuranceHarness {
                         FootballEngine::<840, 545>::play(home, away, false, false, false);
                     });
                 }
-                let (_, _, claims, flaps) = core::gk_claim_diag::snapshot();
+                let (_, _, claims, flaps) = core::gk_claim_diag::GkClaimDiag::snapshot();
                 (claims, flaps)
             })
             .collect();
@@ -5561,7 +5561,7 @@ impl AssuranceHarness {
         let arms: Vec<(Vec<(u64, u64, u64, u64)>, [u64; core::lapse_diag::PHASES])> = [false, true]
             .into_iter()
             .map(|second| {
-                core::lapse_diag::reset();
+                core::lapse_diag::LapseDiag::reset();
                 for (a, b, mind_a, mind_b) in drawn {
                     let mind = if second { *mind_b } else { *mind_a };
                     let (mut a, mut b) = (a.clone(), b.clone());
@@ -5577,9 +5577,9 @@ impl AssuranceHarness {
                 (
                     LapseFamily::ALL
                         .iter()
-                        .map(|f| core::lapse_diag::snapshot(*f))
+                        .map(|f| core::lapse_diag::LapseDiag::snapshot(*f))
                         .collect(),
-                    core::lapse_diag::errors_by_phase(),
+                    core::lapse_diag::LapseDiag::errors_by_phase(),
                 )
             })
             .collect();
@@ -5978,7 +5978,7 @@ impl SubstitutionCensus {
                             s.team_id,
                             (s.match_time_ms / 60_000) as u32,
                             n,
-                            matches!(s.reason, core::r#match::engine::SubstitutionReason::Discretionary),
+                            matches!(s.reason, core::r#match::engine::flow::result::SubstitutionReason::Discretionary),
                         )
                     })
                     .collect();
@@ -5988,7 +5988,7 @@ impl SubstitutionCensus {
                     if let Some(&on_at) = came_on.get(&s.player_out_id) {
                         recycled.push((
                             s.match_time_ms.saturating_sub(on_at) / 60_000,
-                            matches!(s.reason, core::r#match::engine::SubstitutionReason::Discretionary),
+                            matches!(s.reason, core::r#match::engine::flow::result::SubstitutionReason::Discretionary),
                         ));
                     }
                     came_on.insert(s.player_in_id, s.match_time_ms);
@@ -7391,7 +7391,7 @@ impl TeamCensusReport {
             ("TRAILING", &[LedgerState::TrailingByOne, LedgerState::TrailingByTwo]),
         ];
         for (label, states) in rows {
-            let mut l = core::r#match::engine::StateLedger::default();
+            let mut l = core::r#match::engine::flow::result::StateLedger::default();
             for &state in states {
                 l.absorb(&census.pooled(state));
             }
@@ -7425,7 +7425,7 @@ impl TeamCensusReport {
             "side", "poss%", "PPDA", "press m", "line m", "block L", "width", "pass/pos", "sec/pos", "direct m/s", "counters"
         );
         for (side, label) in ["home", "away"].iter().enumerate() {
-            let mut l = core::r#match::engine::StateLedger::default();
+            let mut l = core::r#match::engine::flow::result::StateLedger::default();
             for ledger in &census.ledger[side] {
                 l.absorb(ledger);
             }
@@ -7456,7 +7456,7 @@ impl TeamCensusReport {
         for (side, label) in ["home", "away"].iter().enumerate() {
             let pos = &census.possessions[side];
             let total = pos.possessions.max(1) as f64;
-            let ended: Vec<String> = core::r#match::engine::PossessionEnd::NAMES
+            let ended: Vec<String> = core::r#match::engine::flow::result::PossessionEnd::NAMES
                 .iter()
                 .zip(pos.ended.iter())
                 .map(|(name, &n)| format!("{name} {:.1}%", n as f64 * 100.0 / total))
@@ -8468,13 +8468,13 @@ impl LevelSweep {
         // has to be zeroed BEFORE the level runs for `box%` to be this
         // level's mix rather than the sweep's running one. Same for the
         // set-piece counters behind the corner columns.
-        core::time_band_diag::reset();
-        core::mid_run_diag::reset();
+        core::time_band_diag::TimeBandDiag::reset();
+        core::mid_run_diag::MidRunDiag::reset();
         // The accuracy chain is what the on-target column is made of,
         // and on-target is the only column with a real slope left in it
         // — so it has to be this level's, not the sweep's running total.
-        core::shot_accuracy_diag::reset();
-        core::reception_diag::reset();
+        core::shot_accuracy_diag::ShotAccuracyDiag::reset();
+        core::reception_diag::ReceptionDiag::reset();
 
         let outcomes: Vec<(u8, u8, TeamStats, TeamStats, (u32, u32))> = (0..n_matches)
             .into_par_iter()
@@ -8499,7 +8499,7 @@ impl LevelSweep {
         // box moved 85% -> 31% across the level range while goals moved
         // far less, so a flat goals column with a sliding `box%` is an
         // engine that has swapped one kind of football for another.
-        let [dshots, ..] = core::time_band_diag::distance_snapshot();
+        let [dshots, ..] = core::time_band_diag::TimeBandDiag::distance_snapshot();
         let all_shots: u64 = dshots.iter().sum();
         let box_shot_share = if all_shots > 0 {
             (dshots[0] + dshots[1] + dshots[2]) as f32 / all_shots as f32
@@ -8507,25 +8507,25 @@ impl LevelSweep {
             0.0
         };
 
-        let sa = core::shot_accuracy_diag::snapshot();
-        let fate = core::reception_diag::fate_census();
+        let sa = core::shot_accuracy_diag::ShotAccuracyDiag::snapshot();
+        let fate = core::reception_diag::ReceptionDiag::fate_census();
         let fate_struck = fate[0].max(1) as f32;
         let struck = sa[0].max(1) as f32;
         let mut row = LevelRow {
             level,
             matches: outcomes.len() as u32,
             box_shot_share,
-            mean_execution: core::shot_accuracy_diag::mean_execution(),
-            mean_edge: core::shot_accuracy_diag::mean_edge(),
-            mean_condition: core::shot_accuracy_diag::mean_condition_drag(),
+            mean_execution: core::shot_accuracy_diag::ShotAccuracyDiag::mean_execution(),
+            mean_edge: core::shot_accuracy_diag::ShotAccuracyDiag::mean_edge(),
+            mean_condition: core::shot_accuracy_diag::ShotAccuracyDiag::mean_condition_drag(),
             wide_share: sa[1] as f32 / struck,
             over_share: sa[2] as f32 / struck,
             miskick_share: sa[3] as f32 / struck,
             aim_on_frame: sa[5] as f32 / struck,
             aim_shots: sa[0],
-            mean_force: core::shot_accuracy_diag::mean_force(),
-            lane_defenders: core::shot_accuracy_diag::mean_lane_defenders(),
-            deflected_share: core::shot_accuracy_diag::deflected_share(),
+            mean_force: core::shot_accuracy_diag::ShotAccuracyDiag::mean_force(),
+            lane_defenders: core::shot_accuracy_diag::ShotAccuracyDiag::mean_lane_defenders(),
+            deflected_share: core::shot_accuracy_diag::ShotAccuracyDiag::deflected_share(),
             fate_struck: fate[0],
             fate_reached: (fate[1] + fate[2]) as f32 / fate_struck,
             fate_claimed_def: fate[4] as f32 / fate_struck,
@@ -8584,6 +8584,7 @@ impl LevelSweep {
 }
 
 fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
+    use core::mid_onball_diag::OnBallDiag;
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
 
     let n_threads = rayon::current_num_threads();
@@ -8627,13 +8628,13 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // accumulate across all matches (including across threads — the
     // counters are AtomicU64) so we see which gate is suppressing shots
     // at population scale, not match-to-match noise.
-    core::shot_gate_stats::reset();
-    core::tackle_stats::reset();
+    core::shot_gate_stats::ShotGateStats::reset();
+    core::tackle_stats::TackleStats::reset();
     core::mid_run_diag::BoxEpisodeDiag::reset();
-    core::save_accounting_stats::reset();
-    core::key_pass_diag::reset();
-    core::assist_diag::reset();
-    core::reception_diag::reset();
+    core::save_accounting_stats::SaveAccountingStats::reset();
+    core::key_pass_diag::KeyPassDiag::reset();
+    core::assist_diag::AssistDiagnostics::reset();
+    core::reception_diag::ReceptionDiag::reset();
     core::flight_diag::FlightDiag::reset();
     core::strike_diag::StrikeCensus::reset();
     core::arrival_diag::ArrivalCensus::reset();
@@ -8647,13 +8648,13 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     core::teleport::PlayerTeleportCensus::reset();
     BlockDiag::reset();
     core::lane_diag::LaneDiag::reset();
-    core::helper_diag::reset();
-    core::mid_run_diag::reset();
-    core::mid_onball_diag::reset();
-    core::stuck_exit_stats::reset();
-    core::chase_diag::reset();
-    core::dead_ball_diag::reset();
-    core::time_band_diag::reset();
+    core::helper_diag::HelperDiag::reset();
+    core::mid_run_diag::MidRunDiag::reset();
+    OnBallDiag::reset();
+    core::stuck_exit_stats::StuckExitStats::reset();
+    core::chase_diag::ChaseDiag::reset();
+    core::dead_ball_diag::DeadBallDiag::reset();
+    core::time_band_diag::TimeBandDiag::reset();
     core::r#match::engine::TransitionGraph::reset();
     {
         use std::sync::atomic::Ordering;
@@ -8867,7 +8868,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // being the population lever — these three forced-miss rolls are —
     // so this breaks the rate down into the terms that actually set it.
     {
-        let sa = core::shot_accuracy_diag::snapshot();
+        let sa = core::shot_accuracy_diag::ShotAccuracyDiag::snapshot();
         let struck = sa[0].max(1) as f32;
         println!(
             "  off-target causes  : wide {:.1}%  over-bar {:.1}%  miskick {:.1}%  \
@@ -8891,11 +8892,11 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         // the thing it sets.
         println!(
             "  mean execution     : {:.4}   ← set POPULATION_EXECUTION to this",
-            core::shot_accuracy_diag::mean_execution()
+            core::shot_accuracy_diag::ShotAccuracyDiag::mean_execution()
         );
         // …and whether the man who struck it makes any difference. If
         // these three are the same number, finishing is decorative.
-        let bf = core::shot_accuracy_diag::finishing_snapshot();
+        let bf = core::shot_accuracy_diag::ShotAccuracyDiag::finishing_snapshot();
         if bf[0][0] > 0 && bf[2][0] > 0 {
             let pct = |t: usize| bf[t][1] as f32 / bf[t][0].max(1) as f32 * 100.0;
             println!(
@@ -8921,7 +8922,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         // so a header executing on the same number as a foot shot means
         // the type is not reaching the profile at all.
         {
-            let st = core::shot_accuracy_diag::shot_type_snapshot();
+            let st = core::shot_accuracy_diag::ShotAccuracyDiag::shot_type_snapshot();
             let total: u64 = st.iter().map(|r| r[0]).sum();
             if total > 0 {
                 println!();
@@ -9715,7 +9716,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // the lever that's wrong — real-football columns are near-flat with
     // a slight late rise.
     {
-        let bands = core::time_band_diag::snapshot();
+        let bands = core::time_band_diag::TimeBandDiag::snapshot();
         let [shots_b, on_target_b, xg_b, goals_b, rolls_b] = bands;
         println!();
         println!("--- PRODUCTION BY 15-MIN BAND (volume vs quality vs conversion) ---");
@@ -9754,7 +9755,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             dlost,
             dot,
             dgoals,
-        ] = core::time_band_diag::distance_snapshot();
+        ] = core::time_band_diag::TimeBandDiag::distance_snapshot();
         let rolltotal: u64 = drolls.iter().sum();
         let calltotal: u64 = dcalls.iter().sum();
         let posstotal: u64 = dposs.iter().sum();
@@ -9817,7 +9818,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             "  goals with a live strike behind them: {dgtotal}              (any shortfall against the scoreline is deflections and scrambles)"
         );
 
-        let pd = core::time_band_diag::pos_dist_snapshot();
+        let pd = core::time_band_diag::TimeBandDiag::pos_dist_snapshot();
         println!();
         println!("  shot distance mix BY POSITION (row = share of that line's shots):");
         println!(
@@ -9836,7 +9837,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             println!();
         }
 
-        let et = core::time_band_diag::emit_tag_snapshot();
+        let et = core::time_band_diag::TimeBandDiag::emit_tag_snapshot();
         let ettotal: u64 = et.iter().sum();
         println!();
         println!("  6-11m EMITTED shots by reason (the close-range over-supply):");
@@ -9852,7 +9853,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         }
 
         {
-            let (held, total, gathers) = core::reception_diag::hold_snapshot();
+            let (held, total, gathers) = core::reception_diag::ReceptionDiag::hold_snapshot();
             println!();
             println!(
                 "  ball in the keepers gloves: {:.1}% of all ticks   (real ~3-6%)",
@@ -9863,7 +9864,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 gathers as f64 / n_matches as f64,
                 held as f64 / gathers.max(1) as f64 / 50.0
             );
-            let src = core::reception_diag::gather_source_snapshot();
+            let src = core::reception_diag::ReceptionDiag::gather_source_snapshot();
             println!(
                 "    by state: catching {:.1}  picking-up {:.1}  diving {:.1}  other {:.1} per match",
                 src[0] as f64 / n_matches as f64,
@@ -9876,7 +9877,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         {
             // Where the keeper's possession actually lives, and how it
             // ends. See `reception_diag::KEEPER_BALL`.
-            let k = core::reception_diag::keeper_ball_snapshot();
+            let k = core::reception_diag::ReceptionDiag::keeper_ball_snapshot();
             let m = n_matches as f64;
             let feet = k[0] as f64;
             let hands = k[4] as f64;
@@ -9919,7 +9920,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 k[10] as f64 / m,
                 k[12] as f64 / m
             );
-            let by_state = core::reception_diag::keeper_feet_state_snapshot();
+            let by_state = core::reception_diag::ReceptionDiag::keeper_feet_state_snapshot();
             let mut rows: Vec<(String, u64)> = by_state
                 .iter()
                 .enumerate()
@@ -9932,7 +9933,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 .map(|(n, c)| format!("{} {:.0}", n, *c as f64 / m))
                 .collect();
             println!("  ticks at his feet by state: {}", line.join("   "));
-            let robbed = core::reception_diag::keeper_robbed_state_snapshot();
+            let robbed = core::reception_diag::ReceptionDiag::keeper_robbed_state_snapshot();
             let mut rrows: Vec<(String, u64)> = robbed
                 .iter()
                 .enumerate()
@@ -9945,7 +9946,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 .map(|(n, c)| format!("{} {:.2}", n, *c as f64 / m))
                 .collect();
             println!("  robbed off his feet in state: {}", rline.join("   "));
-            let starts = core::reception_diag::keeper_feet_start_snapshot();
+            let starts = core::reception_diag::ReceptionDiag::keeper_feet_start_snapshot();
             let mut srows: Vec<(String, u64)> = starts
                 .iter()
                 .enumerate()
@@ -9963,7 +9964,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             );
         }
 
-        let ct = core::time_band_diag::close_tag_snapshot();
+        let ct = core::time_band_diag::TimeBandDiag::close_tag_snapshot();
         let cttotal: u64 = ct.iter().sum();
         println!();
         println!("  <6m EMITTED shots by reason (carried in, or arriving onto it?):");
@@ -9978,7 +9979,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             }
         }
 
-        let et = core::time_band_diag::edge_tag_snapshot();
+        let et = core::time_band_diag::TimeBandDiag::edge_tag_snapshot();
         let ettotal: u64 = et.iter().sum();
         println!();
         println!("  11-16.5m EMITTED shots by reason (the band the shot bar cannot reach):");
@@ -9993,7 +9994,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             }
         }
 
-        let tg = core::time_band_diag::tag_snapshot();
+        let tg = core::time_band_diag::TimeBandDiag::tag_snapshot();
         let tgtotal: u64 = tg.iter().sum();
         println!();
         println!("  long-range (>22m) APPROVALS by call-site tag:");
@@ -10008,7 +10009,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             }
         }
 
-        let rj = core::time_band_diag::reject_snapshot();
+        let rj = core::time_band_diag::TimeBandDiag::reject_snapshot();
         let rnames = ["far", "min_xg", "six_xg", "no_clear", "pass_def"];
         println!();
         println!("  shot-decision REJECTIONS by distance band (% of calls in band):");
@@ -10027,7 +10028,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             println!();
         }
 
-        let wf = core::time_band_diag::will_factor_snapshot();
+        let wf = core::time_band_diag::TimeBandDiag::will_factor_snapshot();
         // These MUST track `record_will_factors`' slot order in
         // `forward_shot_decision.rs`. They did not: the labels still named
         // a willingness model that was replaced (xg_boost / body_ctl /
@@ -10074,7 +10075,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             (dshots[3] + dshots[4] + dshots[5]) as f64 / dtotal.max(1) as f64 * 100.0,
         );
 
-        let cond = core::time_band_diag::condition_snapshot();
+        let cond = core::time_band_diag::TimeBandDiag::condition_snapshot();
         println!();
         println!("  avg condition%% by band (GK / DEF / MID / FWD):");
         for (i, row) in cond.iter().enumerate() {
@@ -10088,7 +10089,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 row[3].0,
             );
         }
-        let vbands = core::time_band_diag::velocity_band_snapshot();
+        let vbands = core::time_band_diag::TimeBandDiag::velocity_band_snapshot();
         let vtotal: u64 = vbands.iter().sum();
         println!();
         println!("  outfield velocity-band occupancy (condition-processor ticks):");
@@ -10457,7 +10458,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         // scoring team won the ball and finished without passing" — it
         // used to be silently credited to whoever conceded possession.
         let (goals, empty, opponent, scorer_only, stale, credited, delay_sum) =
-            core::assist_diag::snapshot();
+            core::assist_diag::AssistDiagnostics::snapshot();
         let pct = |x: u64| {
             if goals == 0 {
                 0.0
@@ -10480,7 +10481,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             delay_sum as f32 / credited.max(1) as f32 / 100.0,
             core::r#match::engine::ball::ball::ASSIST_WINDOW_TICKS as f32 / 100.0,
         );
-        let (opp_has_teammate, opp_age) = core::assist_diag::opponent_chain_detail();
+        let (opp_has_teammate, opp_age) = core::assist_diag::AssistDiagnostics::opponent_chain_detail();
         println!(
             "  opponent-chain detail: {} of {} still had a teammate pass deeper in the ring \
              ({:.1}%); blocking opponent pass was {:.2}s old on average",
@@ -10773,7 +10774,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         let d = &vol_by_pos[1];
         let m = &vol_by_pos[2];
         let f = &vol_by_pos[3];
-        let tackle_flow = core::tackle_stats::snapshot();
+        let tackle_flow = core::tackle_stats::TackleStats::snapshot();
         let per_role = |v: &RatingVolumeAgg, n: u64| -> f32 {
             if v.samples == 0 {
                 0.0
@@ -10906,7 +10907,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         // shot", so the second case is a possession-model property, not a
         // stat bug, and no divisor may compensate for it.
         {
-            let (shots, no_link, wrong_receiver, stale, credited) = core::key_pass_diag::snapshot();
+            let (shots, no_link, wrong_receiver, stale, credited) = core::key_pass_diag::KeyPassDiag::snapshot();
             let pct = |x: u64| {
                 if shots == 0 {
                     0.0
@@ -10931,7 +10932,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             // not the key-pass tagging — is what caps key passes and
             // assists.
             {
-                let supply = core::key_pass_diag::supply_snapshot();
+                let supply = core::key_pass_diag::KeyPassDiag::supply_snapshot();
                 let total: u64 = supply.iter().sum::<u64>().max(1);
                 let names = core::r#match::engine::ball::ball::PossessionSource::NAMES;
                 let mut parts: Vec<String> = Vec::new();
@@ -10952,7 +10953,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
             // beyond that band is a completed pass the receiver never
             // actually got — it reads as accuracy and plays as a loose ball.
             {
-                let (bands, too_far) = core::reception_diag::snapshot();
+                let (bands, too_far) = core::reception_diag::ReceptionDiag::snapshot();
                 let total: u64 = bands.iter().sum::<u64>().max(1);
                 let names = core::reception_diag::BAND_NAMES;
                 let mut parts: Vec<String> = Vec::new();
@@ -10984,7 +10985,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 );
                 {
                     use core::reception_diag::too_far;
-                    let (bands, in_hands, during_shot, stopped) = too_far::snapshot();
+                    let (bands, in_hands, during_shot, stopped) = too_far::TooFar::snapshot();
                     let tot = bands.iter().sum::<u64>().max(1);
                     let mix: Vec<String> = too_far::BAND_NAMES
                         .iter()
@@ -11001,7 +11002,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                         stopped as f32 / tot as f32 * 100.0,
                     );
                 }
-                let (sw, so, sc_, snt, grj, clamped) = core::reception_diag::shot_fate_snapshot();
+                let (sw, so, sc_, snt, grj, clamped) = core::reception_diag::ReceptionDiag::shot_fate_snapshot();
                 println!(
                     "  shot fate: wide {}, over the bar {}, claimed mid-flight {}, \
                      no projected target {}, goal REJECTED at the line {}   \
@@ -11013,7 +11014,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     // `shot fate` line above is a set of per-site flags
                     // that between them catch ~0.5% of shots; this is
                     // the census, and it must sum to STRUCK.
-                    let c = core::reception_diag::fate_census();
+                    let c = core::reception_diag::ReceptionDiag::fate_census();
                     let (struck, goal, gk, out, cdef, catt, stopped, timeout) =
                         (c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
                     let (live_ticks, struck_d, reached_d) = (c[8], c[9], c[10]);
@@ -11244,7 +11245,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 // state with no way to act on possession — see
                 // `dead_ball_diag`. Ticks here are FULL ticks (~20 ms).
                 {
-                    let (rows, un_ticks, un_eps, longest) = core::dead_ball_diag::snapshot();
+                    let (rows, un_ticks, un_eps, longest) = core::dead_ball_diag::DeadBallDiag::snapshot();
                     let mut label = std::collections::HashMap::new();
                     for st in core::r#match::engine::player::state::PlayerState::all() {
                         label.insert(st.compact_id(), format!("{}", st));
@@ -11262,7 +11263,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                         // the tick they claim it reads 0-1. The two need
                         // opposite fixes, and the row alone cannot tell
                         // them apart.
-                        let d = core::dead_ball_diag::dwell_for_state(*id);
+                        let d = core::dead_ball_diag::DeadBallDiag::dwell_for_state(*id);
                         let dt: u64 = d.iter().sum::<u64>().max(1);
                         println!(
                             "      {:>28}  {:>6.1}s  {:>4} episodes   dwell {:.0}/{:.0}/{:.0}/{:.0}/{:.0}%",
@@ -11296,7 +11297,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     // collects one tick per ownership grant and reads
                     // 0-1; a state that holds the ball and does nothing
                     // reads high. The two need opposite fixes.
-                    let (all_dwell, tb_dwell, tb_dist) = core::dead_ball_diag::dwell_snapshot();
+                    let (all_dwell, tb_dwell, tb_dist) = core::dead_ball_diag::DeadBallDiag::dwell_snapshot();
                     let dsum: u64 = all_dwell.iter().sum::<u64>().max(1);
                     let tsum: u64 = tb_dwell.iter().sum::<u64>().max(1);
                     let pct = |v: &[u64; 5], t: u64| {
@@ -11324,7 +11325,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                         tb_dist * 0.125,
                     );
                     let (gained, lost, self_reclaim, spells) =
-                        core::dead_ball_diag::churn_snapshot();
+                        core::dead_ball_diag::DeadBallDiag::churn_snapshot();
                     let ssum: u64 = spells.iter().sum::<u64>().max(1);
                     let spell_str = spells
                         .iter()
@@ -11347,7 +11348,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     println!("      spell length (full ticks): {}", spell_str);
                     {
                         let (buckets, thirds, mean, engagers) =
-                            core::dead_ball_diag::carrier_pressure_snapshot();
+                            core::dead_ball_diag::DeadBallDiag::carrier_pressure_snapshot();
                         let tot: u64 = buckets.iter().sum::<u64>().max(1);
                         let row = |v: &[u64], t: u64| {
                             v.iter()
@@ -11380,7 +11381,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     }
                     {
                         let (n, ccap, hcap, cspd, hspd, outpaced, tiers) =
-                            core::dead_ball_diag::chase_speed_snapshot();
+                            core::dead_ball_diag::DeadBallDiag::chase_speed_snapshot();
                         let tt: u64 = tiers.iter().sum::<u64>().max(1);
                         let trow = tiers
                             .iter()
@@ -11446,7 +11447,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                         );
                     }
                     {
-                        let (fo, yi, fl) = core::chase_diag::snapshot();
+                        let (fo, yi, fl) = core::chase_diag::ChaseDiag::snapshot();
                         println!(
                             "      chase designation: {:.0} forces/match, {:.0} yields/match ({:.0}% of forces during a delivery in flight)",
                             fo as f64 / n_matches as f64,
@@ -11456,7 +11457,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     }
                     {
                         let (tv, cross, zones, inflight) =
-                            core::dead_ball_diag::stall_churn_snapshot();
+                            core::dead_ball_diag::DeadBallDiag::stall_churn_snapshot();
                         let zt: u64 = zones.iter().sum::<u64>().max(1);
                         let zrow = zones
                             .iter()
@@ -11479,7 +11480,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                         println!("      stall zone: {}", zrow);
                     }
                     {
-                        let (ex, sp) = core::stuck_exit_stats::snapshot();
+                        let (ex, sp) = core::stuck_exit_stats::StuckExitStats::snapshot();
                         let t: u64 = ex.iter().sum::<u64>().max(1);
                         let row = ex
                             .iter()
@@ -11498,7 +11499,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                             t, sp, row
                         );
                     }
-                    let (tb_ticks, tb_spells) = core::dead_ball_diag::takeball_ownership_snapshot();
+                    let (tb_ticks, tb_spells) = core::dead_ball_diag::DeadBallDiag::takeball_ownership_snapshot();
                     println!(
                         "      TakeBall held the ball {:.1}s/match over {:.0} spells — {:.1} full ticks each (1-2 = a pass-through, not a dwell)",
                         tb_ticks as f64 * 0.02 / n_matches as f64,
@@ -11947,7 +11948,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 }
 
                 let (emitted, superseded, dead, out_of_reach) =
-                    core::reception_diag::pass_outcome_snapshot();
+                    core::reception_diag::ReceptionDiag::pass_outcome_snapshot();
                 println!(
                     "  pass outcomes: emitted {} — superseded while unresolved {:.1}%, \
                      died on a dead ball {:.1}%; rejected as out of reach {} ({:.2}/match)",
@@ -11969,7 +11970,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     overrun_short,
                     overrun_miss,
                     overrun_age,
-                ) = core::reception_diag::credit_route_snapshot();
+                ) = core::reception_diag::ReceptionDiag::credit_route_snapshot();
                 let credited = (target + control).max(1);
                 println!(
                     "  pass credit route: intended receiver {:.1}% (rolls a first touch), \
@@ -12005,7 +12006,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     overrun_age,
                 );
                 let (ball_aim, man_aim, man_ball, speed, angle, airborne) =
-                    core::reception_diag::overrun_geometry();
+                    core::reception_diag::ReceptionDiag::overrun_geometry();
                 println!(
                     "    geometry at the trip: ball is {:.1}u ({:.1} m) from the aim point, the \
                      RECEIVER is {:.1}u ({:.1} m) from it, and {:.1}u apart from the ball; ball \
@@ -12414,7 +12415,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // and how many cutbacks were played to them. If MID goal share is low
     // but RUNNER_BOX_TICKS is high, the runners arrive but aren't being fed
     // (distribution problem); if both are low, the runs aren't happening.
-    let mr = core::mid_run_diag::snapshot();
+    let mr = core::mid_run_diag::MidRunDiag::snapshot();
     println!();
     println!("--- MID BOX-RUN / CUTBACK ---");
     println!(
@@ -15052,8 +15053,8 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // pass-emitting branches produced it, and how much of the possession
     // never reaches the carry / dribble / shoot branches at all.
     {
-        use core::mid_onball_diag as onball_diag;
-        let (exits, ahead, skill_refused, allowed) = onball_diag::snapshot();
+        use core::mid_onball_diag::{self as onball_diag, OnBallDiag};
+        let (exits, ahead, skill_refused, allowed) = OnBallDiag::snapshot();
         let total: u64 = exits.iter().sum();
         println!();
         println!("--- MIDFIELDER ON-BALL DECISION CENSUS (ticks with the ball) ---");
@@ -15844,7 +15845,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // observe how often the team is in tempo-management mode when a
     // forward has the ball in range. Print it separately so the
     // waterfall drops reflect the real gate chain.
-    let s = core::shot_gate_stats::snapshot();
+    let s = core::shot_gate_stats::ShotGateStats::snapshot();
 
     // Helper-diagnostic counters: written by `evaluate_forward_shot_decision`
     // every time a forward state asks "should this be a shot?". `helper_diag`
@@ -15940,7 +15941,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // (dice rolled), successes (TacklingBall emitted). The success→stat
     // mapping is 1:1 so the sum of role successes should match the
     // tackles/team column in the AGGREGATE block above.
-    let t = core::tackle_stats::snapshot();
+    let t = core::tackle_stats::TackleStats::snapshot();
     println!();
     println!("--- TACKLE FLOW per role (cumulative, all matches) ---");
     let roles = ["DEF", "MID", "FWD", "GK"];
@@ -15973,7 +15974,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     // Save-accounting forensics: the saves vs on-target invariant must
     // hold (saves <= on_target). When it doesn't, this table tells us
     // which credit site is dropping on_target while still crediting save.
-    let sa = core::save_accounting_stats::snapshot();
+    let sa = core::save_accounting_stats::SaveAccountingStats::snapshot();
     println!();
     println!("--- SAVE ACCOUNTING per credit site (cumulative) ---");
     println!(
@@ -16199,7 +16200,7 @@ fn run_trace(matches: usize, level: u8) {
     use core::motion_diag;
     use std::collections::HashMap;
 
-    motion_diag::reset();
+    motion_diag::MotionDiagnostics::reset();
     core::r#match::engine::TransitionGraph::reset();
 
     let mut names: HashMap<u32, String> = HashMap::new();
@@ -16214,7 +16215,7 @@ fn run_trace(matches: usize, level: u8) {
         eprintln!("  trace: match {}/{} played", m + 1, matches);
     }
 
-    let snap = motion_diag::snapshot();
+    let snap = motion_diag::MotionDiagnostics::snapshot();
     let secs_per_window = motion_diag::WINDOW_TICKS as f64 / 100.0;
 
     println!();
@@ -16365,7 +16366,7 @@ fn run_trace(matches: usize, level: u8) {
     // Each row is one sampled tick: where the player was, how fast and
     // which way he was going, and where the ball was relative to him.
     {
-        let eps = motion_diag::episodes();
+        let eps = motion_diag::MotionDiagnostics::episodes();
         let states = core::r#match::engine::player::state::PlayerState::all();
         // Only dump the worst few states — otherwise this buries the report.
         // Ranked by the COUNT of fast reversals, not the rate: a state
@@ -16506,7 +16507,7 @@ impl StateCensusReport {
     /// Entries per 100 matches of every state entered less than once a match,
     /// which is what deciding whether a state earns its keep needs.
     fn print_rare_entries(matches: usize) {
-        let snap = core::motion_diag::snapshot();
+        let snap = core::motion_diag::MotionDiagnostics::snapshot();
         let mut entries: std::collections::BTreeMap<u16, u64> = Default::default();
         for ((_, to, _), edge) in &snap.edges {
             *entries.entry(*to).or_insert(0) += edge.n;
@@ -17548,8 +17549,8 @@ impl ReelCensus {
         );
         println!(
             "  selector: PER_TEAM={}  MIN_XG={:.3}",
-            core::r#match::engine::HighlightSelector::PER_TEAM,
-            core::r#match::engine::HighlightSelector::MIN_XG,
+            core::r#match::engine::flow::result::HighlightSelector::PER_TEAM,
+            core::r#match::engine::flow::result::HighlightSelector::MIN_XG,
         );
         println!();
 

@@ -1,3 +1,5 @@
+#[cfg(feature = "match-logs")]
+use self::shot_accuracy_diag::ShotAccuracyDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::PlayerTrait;
 use crate::r#match::engine::ball::ball::AwaitedRestart;
@@ -32,12 +34,12 @@ use crate::r#match::engine::officiating::referee::{
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
 use crate::r#match::engine::player::injury::{InjuryCause, InjuryGrade, InjuryRisk, MatchInjury};
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{
     ActionLapse, LapseFamily, NegativeEvent, PositiveEvent, PsychState,
 };
 use crate::r#match::engine::result::DeadTime;
-use crate::r#match::engine::set_pieces::{FreeKickBand, wall_block_prob, wall_size_for};
+use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
 use crate::r#match::engine::zones::MatchZone;
 use crate::r#match::engine::zones::Progression;
 use crate::r#match::events::{Event, EventCollection};
@@ -65,10 +67,12 @@ use crate::r#match::player::strategies::players::ops::dead_ball_strike::{
     DeadBallStrike, FreeKickShot, PenaltyKick,
 };
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 #[cfg(feature = "match-logs")]
-use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag;
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::{
+    self, TimeBandDiag,
+};
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
     GoalkeeperSkillInputs, GoalkeeperSkillProfile,
 };
@@ -114,6 +118,7 @@ use std::sync::atomic::Ordering;
 /// instead. Every counter is per shot struck.
 #[cfg(feature = "match-logs")]
 pub mod shot_accuracy_diag {
+    pub struct ShotAccuracyDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Shots that reached the aiming code.
@@ -196,76 +201,71 @@ pub mod shot_accuracy_diag {
     /// the net.
     pub static FORCE_SUM: AtomicU64 = AtomicU64::new(0);
 
-    /// Mean launch force over every shot.
-    pub fn mean_force() -> f32 {
-        let shots = SHOTS.load(Ordering::Relaxed);
-        if shots == 0 {
-            return 0.0;
+    impl ShotAccuracyDiag {
+        /// Mean launch force over every shot.
+        pub fn mean_force() -> f32 {
+            let shots = SHOTS.load(Ordering::Relaxed);
+            if shots == 0 {
+                return 0.0;
+            }
+            FORCE_SUM.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0
         }
-        FORCE_SUM.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0
-    }
-
-    /// Record one off-target shot's lane scan and whether it deflected.
-    #[inline]
-    pub fn note_lane(defenders_in_lane: u32, deflected: bool) {
-        LANE_SCANS.fetch_add(1, Ordering::Relaxed);
-        LANE_SUM.fetch_add(defenders_in_lane as u64, Ordering::Relaxed);
-        if deflected {
-            DEFLECTED.fetch_add(1, Ordering::Relaxed);
+        /// Record one off-target shot's lane scan and whether it deflected.
+        #[inline]
+        pub fn note_lane(defenders_in_lane: u32, deflected: bool) {
+            LANE_SCANS.fetch_add(1, Ordering::Relaxed);
+            LANE_SUM.fetch_add(defenders_in_lane as u64, Ordering::Relaxed);
+            if deflected {
+                DEFLECTED.fetch_add(1, Ordering::Relaxed);
+            }
         }
-    }
-
-    /// Mean defenders in the lane of an off-target shot.
-    pub fn mean_lane_defenders() -> f32 {
-        let scans = LANE_SCANS.load(Ordering::Relaxed);
-        if scans == 0 {
-            return 0.0;
+        /// Mean defenders in the lane of an off-target shot.
+        pub fn mean_lane_defenders() -> f32 {
+            let scans = LANE_SCANS.load(Ordering::Relaxed);
+            if scans == 0 {
+                return 0.0;
+            }
+            LANE_SUM.load(Ordering::Relaxed) as f32 / scans as f32
         }
-        LANE_SUM.load(Ordering::Relaxed) as f32 / scans as f32
-    }
-
-    /// Share of ALL shots struck that were rescued onto the frame by a
-    /// deflection.
-    pub fn deflected_share() -> f32 {
-        let shots = SHOTS.load(Ordering::Relaxed);
-        if shots == 0 {
-            return 0.0;
+        /// Share of ALL shots struck that were rescued onto the frame by a
+        /// deflection.
+        pub fn deflected_share() -> f32 {
+            let shots = SHOTS.load(Ordering::Relaxed);
+            if shots == 0 {
+                return 0.0;
+            }
+            DEFLECTED.load(Ordering::Relaxed) as f32 / shots as f32
         }
-        DEFLECTED.load(Ordering::Relaxed) as f32 / shots as f32
-    }
-
-    /// Record one shot's accuracy edge and the fatigue half of it.
-    #[inline]
-    pub fn note_edge(edge: f32, condition_drag: f32) {
-        EDGE_SUM.fetch_add(
-            ((edge + SIGNED_OFFSET) * 1000.0).max(0.0) as u64,
-            Ordering::Relaxed,
-        );
-        CONDITION_SUM.fetch_add(
-            ((condition_drag + SIGNED_OFFSET) * 1000.0).max(0.0) as u64,
-            Ordering::Relaxed,
-        );
-    }
-
-    /// Mean total accuracy edge over every shot — positive is a miss
-    /// penalty, and it should be near zero for a population the centring
-    /// constant describes.
-    pub fn mean_edge() -> f32 {
-        mean_of(&EDGE_SUM)
-    }
-
-    /// …and the fatigue half of it on its own.
-    pub fn mean_condition_drag() -> f32 {
-        mean_of(&CONDITION_SUM)
-    }
-
-    /// Mean of a signed sum, undoing the offset.
-    fn mean_of(sum: &AtomicU64) -> f32 {
-        let shots = SHOTS.load(Ordering::Relaxed);
-        if shots == 0 {
-            return 0.0;
+        /// Record one shot's accuracy edge and the fatigue half of it.
+        #[inline]
+        pub fn note_edge(edge: f32, condition_drag: f32) {
+            EDGE_SUM.fetch_add(
+                ((edge + SIGNED_OFFSET) * 1000.0).max(0.0) as u64,
+                Ordering::Relaxed,
+            );
+            CONDITION_SUM.fetch_add(
+                ((condition_drag + SIGNED_OFFSET) * 1000.0).max(0.0) as u64,
+                Ordering::Relaxed,
+            );
         }
-        sum.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0 - SIGNED_OFFSET
+        /// Mean total accuracy edge over every shot — positive is a miss
+        /// penalty, and it should be near zero for a population the centring
+        /// constant describes.
+        pub fn mean_edge() -> f32 {
+            Self::mean_of(&EDGE_SUM)
+        }
+        /// …and the fatigue half of it on its own.
+        pub fn mean_condition_drag() -> f32 {
+            Self::mean_of(&CONDITION_SUM)
+        }
+        /// Mean of a signed sum, undoing the offset.
+        fn mean_of(sum: &AtomicU64) -> f32 {
+            let shots = SHOTS.load(Ordering::Relaxed);
+            if shots == 0 {
+                return 0.0;
+            }
+            sum.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0 - SIGNED_OFFSET
+        }
     }
 
     /// **The same accounting, split by what KIND of shot it was.**
@@ -300,134 +300,130 @@ pub mod shot_accuracy_diag {
         "direct free kick",
     ];
 
-    pub fn note_shot_type(slot: usize, on_frame: bool, execution_skill: f32) {
-        if slot >= SHOT_TYPES {
-            return;
-        }
-        BY_SHOT_TYPE[slot][0].fetch_add(1, Ordering::Relaxed);
-        if on_frame {
-            BY_SHOT_TYPE[slot][1].fetch_add(1, Ordering::Relaxed);
-        }
-        BY_SHOT_TYPE[slot][2].fetch_add(
-            (execution_skill.clamp(0.0, 1.0) * 1000.0) as u64,
-            Ordering::Relaxed,
-        );
-    }
-
-    /// `[[struck, on frame, Σ execution ×1000]; ShotType]`.
-    pub fn shot_type_snapshot() -> [[u64; 3]; SHOT_TYPES] {
-        let mut out = [[0u64; 3]; SHOT_TYPES];
-        for (t, row) in out.iter_mut().enumerate() {
-            for (i, slot) in row.iter_mut().enumerate() {
-                *slot = BY_SHOT_TYPE[t][i].load(Ordering::Relaxed);
+    impl ShotAccuracyDiag {
+        pub fn note_shot_type(slot: usize, on_frame: bool, execution_skill: f32) {
+            if slot >= SHOT_TYPES {
+                return;
             }
-        }
-        out
-    }
-
-    /// Which tier a `finishing` attribute (1-20) falls in.
-    pub fn finishing_tier(finishing: f32) -> usize {
-        if finishing <= 8.0 {
-            0
-        } else if finishing >= 14.0 {
-            2
-        } else {
-            1
-        }
-    }
-
-    pub fn note_finishing(tier: usize, on_frame: bool) {
-        if tier < 3 {
-            BY_FINISHING[tier][0].fetch_add(1, Ordering::Relaxed);
+            BY_SHOT_TYPE[slot][0].fetch_add(1, Ordering::Relaxed);
             if on_frame {
-                BY_FINISHING[tier][1].fetch_add(1, Ordering::Relaxed);
+                BY_SHOT_TYPE[slot][1].fetch_add(1, Ordering::Relaxed);
+            }
+            BY_SHOT_TYPE[slot][2].fetch_add(
+                (execution_skill.clamp(0.0, 1.0) * 1000.0) as u64,
+                Ordering::Relaxed,
+            );
+        }
+        /// `[[struck, on frame, Σ execution ×1000]; ShotType]`.
+        pub fn shot_type_snapshot() -> [[u64; 3]; SHOT_TYPES] {
+            let mut out = [[0u64; 3]; SHOT_TYPES];
+            for (t, row) in out.iter_mut().enumerate() {
+                for (i, slot) in row.iter_mut().enumerate() {
+                    *slot = BY_SHOT_TYPE[t][i].load(Ordering::Relaxed);
+                }
+            }
+            out
+        }
+        /// Which tier a `finishing` attribute (1-20) falls in.
+        pub fn finishing_tier(finishing: f32) -> usize {
+            if finishing <= 8.0 {
+                0
+            } else if finishing >= 14.0 {
+                2
+            } else {
+                1
             }
         }
-    }
-
-    /// `[[struck, on frame]; poor / ordinary / elite]`.
-    pub fn finishing_snapshot() -> [[u64; 2]; 3] {
-        let mut out = [[0u64; 2]; 3];
-        for (t, row) in out.iter_mut().enumerate() {
-            for (i, slot) in row.iter_mut().enumerate() {
-                *slot = BY_FINISHING[t][i].load(Ordering::Relaxed);
+        pub fn note_finishing(tier: usize, on_frame: bool) {
+            if tier < 3 {
+                BY_FINISHING[tier][0].fetch_add(1, Ordering::Relaxed);
+                if on_frame {
+                    BY_FINISHING[tier][1].fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
-        out
-    }
-
-    /// Zero every counter. `dev_match levels` calls it before each level
-    /// so the accuracy columns describe THAT division rather than the
-    /// sweep's running total — the same reason `time_band_diag` is reset
-    /// there.
-    ///
-    /// ⚠ The three running SUMS have to be in here with the counts they
-    /// are divided by. `EXECUTION_SUM` was not, so any mean read after a
-    /// reset divided a stale total by a fresh shot count — invisible
-    /// while nothing reset this module, which was the case until the
-    /// level sweep started reading it.
-    pub fn reset() {
-        for c in [
-            &SHOTS,
-            &WIDE_FIRED,
-            &OVER_FIRED,
-            &MISKICK_FIRED,
-            &AIM_INSIDE_POSTS,
-            &AIM_ON_FRAME,
-            &EXECUTION_SUM,
-            &EDGE_SUM,
-            &CONDITION_SUM,
-            &LANE_SCANS,
-            &LANE_SUM,
-            &DEFLECTED,
-            &FORCE_SUM,
-        ] {
-            c.store(0, Ordering::Relaxed);
+        /// `[[struck, on frame]; poor / ordinary / elite]`.
+        pub fn finishing_snapshot() -> [[u64; 2]; 3] {
+            let mut out = [[0u64; 2]; 3];
+            for (t, row) in out.iter_mut().enumerate() {
+                for (i, slot) in row.iter_mut().enumerate() {
+                    *slot = BY_FINISHING[t][i].load(Ordering::Relaxed);
+                }
+            }
+            out
         }
-        for row in BY_FINISHING.iter() {
-            for c in row.iter() {
+        /// Zero every counter. `dev_match levels` calls it before each level
+        /// so the accuracy columns describe THAT division rather than the
+        /// sweep's running total — the same reason `time_band_diag` is reset
+        /// there.
+        ///
+        /// ⚠ The three running SUMS have to be in here with the counts they
+        /// are divided by. `EXECUTION_SUM` was not, so any mean read after a
+        /// reset divided a stale total by a fresh shot count — invisible
+        /// while nothing reset this module, which was the case until the
+        /// level sweep started reading it.
+        pub fn reset() {
+            for c in [
+                &SHOTS,
+                &WIDE_FIRED,
+                &OVER_FIRED,
+                &MISKICK_FIRED,
+                &AIM_INSIDE_POSTS,
+                &AIM_ON_FRAME,
+                &EXECUTION_SUM,
+                &EDGE_SUM,
+                &CONDITION_SUM,
+                &LANE_SCANS,
+                &LANE_SUM,
+                &DEFLECTED,
+                &FORCE_SUM,
+            ] {
                 c.store(0, Ordering::Relaxed);
             }
-        }
-        for row in BY_SHOT_TYPE.iter() {
-            for c in row.iter() {
-                c.store(0, Ordering::Relaxed);
+            for row in BY_FINISHING.iter() {
+                for c in row.iter() {
+                    c.store(0, Ordering::Relaxed);
+                }
+            }
+            for row in BY_SHOT_TYPE.iter() {
+                for c in row.iter() {
+                    c.store(0, Ordering::Relaxed);
+                }
             }
         }
-    }
-
-    pub fn snapshot() -> [u64; 6] {
-        [
-            SHOTS.load(Ordering::Relaxed),
-            WIDE_FIRED.load(Ordering::Relaxed),
-            OVER_FIRED.load(Ordering::Relaxed),
-            MISKICK_FIRED.load(Ordering::Relaxed),
-            AIM_INSIDE_POSTS.load(Ordering::Relaxed),
-            AIM_ON_FRAME.load(Ordering::Relaxed),
-        ]
-    }
-
-    /// Mean `execution_skill` over every shot that reached the aiming
-    /// code — **the number `POPULATION_EXECUTION` has to equal**, and
-    /// therefore the one thing in this module that is a maintenance
-    /// instrument rather than a report.
-    ///
-    /// The constant centres both forced-miss rolls, so the whole
-    /// population's on-target rate is untouched only while the two
-    /// agree. `EXECUTION_SUM` existed for this and nothing printed it,
-    /// which is how the constant came to sit 0.07 above the blend it
-    /// is supposed to track — worth about three points of on-target
-    /// rate charged to every shooter in the game.
-    pub fn mean_execution() -> f32 {
-        let shots = SHOTS.load(Ordering::Relaxed);
-        if shots == 0 {
-            return 0.0;
+        pub fn snapshot() -> [u64; 6] {
+            [
+                SHOTS.load(Ordering::Relaxed),
+                WIDE_FIRED.load(Ordering::Relaxed),
+                OVER_FIRED.load(Ordering::Relaxed),
+                MISKICK_FIRED.load(Ordering::Relaxed),
+                AIM_INSIDE_POSTS.load(Ordering::Relaxed),
+                AIM_ON_FRAME.load(Ordering::Relaxed),
+            ]
         }
-        EXECUTION_SUM.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0
+        /// Mean `execution_skill` over every shot that reached the aiming
+        /// code — **the number `POPULATION_EXECUTION` has to equal**, and
+        /// therefore the one thing in this module that is a maintenance
+        /// instrument rather than a report.
+        ///
+        /// The constant centres both forced-miss rolls, so the whole
+        /// population's on-target rate is untouched only while the two
+        /// agree. `EXECUTION_SUM` existed for this and nothing printed it,
+        /// which is how the constant came to sit 0.07 above the blend it
+        /// is supposed to track — worth about three points of on-target
+        /// rate charged to every shooter in the game.
+        pub fn mean_execution() -> f32 {
+            let shots = SHOTS.load(Ordering::Relaxed);
+            if shots == 0 {
+                return 0.0;
+            }
+            EXECUTION_SUM.load(Ordering::Relaxed) as f32 / shots as f32 / 1000.0
+        }
     }
 }
 
 pub mod key_pass_diag {
+    pub struct KeyPassDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub static SHOTS: AtomicU64 = AtomicU64::new(0);
@@ -446,38 +442,40 @@ pub mod key_pass_diag {
         AtomicU64::new(0),
     ];
 
-    pub fn reset() {
-        for c in [&SHOTS, &NO_LINK, &WRONG_RECEIVER, &STALE_WINDOW, &CREDITED] {
-            c.store(0, Ordering::Relaxed);
+    impl KeyPassDiag {
+        pub fn reset() {
+            for c in [&SHOTS, &NO_LINK, &WRONG_RECEIVER, &STALE_WINDOW, &CREDITED] {
+                c.store(0, Ordering::Relaxed);
+            }
+            for c in SUPPLY.iter() {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-        for c in SUPPLY.iter() {
-            c.store(0, Ordering::Relaxed);
+        /// Shot counts per `PossessionSource`, in `PossessionSource::NAMES` order.
+        pub fn supply_snapshot()
+        -> [u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT] {
+            let mut out = [0u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT];
+            for (i, c) in SUPPLY.iter().enumerate() {
+                out[i] = c.load(Ordering::Relaxed);
+            }
+            out
         }
-    }
-
-    /// Shot counts per `PossessionSource`, in `PossessionSource::NAMES` order.
-    pub fn supply_snapshot() -> [u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT] {
-        let mut out = [0u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT];
-        for (i, c) in SUPPLY.iter().enumerate() {
-            out[i] = c.load(Ordering::Relaxed);
+        /// `(shots, no_link, wrong_receiver, stale_window, credited)`
+        pub fn snapshot() -> (u64, u64, u64, u64, u64) {
+            (
+                SHOTS.load(Ordering::Relaxed),
+                NO_LINK.load(Ordering::Relaxed),
+                WRONG_RECEIVER.load(Ordering::Relaxed),
+                STALE_WINDOW.load(Ordering::Relaxed),
+                CREDITED.load(Ordering::Relaxed),
+            )
         }
-        out
-    }
-
-    /// `(shots, no_link, wrong_receiver, stale_window, credited)`
-    pub fn snapshot() -> (u64, u64, u64, u64, u64) {
-        (
-            SHOTS.load(Ordering::Relaxed),
-            NO_LINK.load(Ordering::Relaxed),
-            WRONG_RECEIVER.load(Ordering::Relaxed),
-            STALE_WINDOW.load(Ordering::Relaxed),
-            CREDITED.load(Ordering::Relaxed),
-        )
     }
 }
 
 #[cfg(feature = "match-logs")]
 pub mod save_accounting_stats {
+    pub struct SaveAccountingStats;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Index meaning: 0=parry 1=catch 2=clear 3=body.
@@ -532,29 +530,31 @@ pub mod save_accounting_stats {
     /// Dropped at delivery: keeper and shooter were team-mates.
     pub static PENDING_LOST_SAME_TEAM: AtomicU64 = AtomicU64::new(0);
 
-    pub fn reset() {
-        for arr in [
-            &SAVES_CREDITED,
-            &SHOTS_FACED_INC,
-            &ON_TARGET_PAIRED,
-            &SHOOTER_MISSING,
-            &PREVIOUS_OWNER_NONE,
-        ] {
-            for a in arr.iter() {
-                a.store(0, Ordering::Relaxed);
+    impl SaveAccountingStats {
+        pub fn reset() {
+            for arr in [
+                &SAVES_CREDITED,
+                &SHOTS_FACED_INC,
+                &ON_TARGET_PAIRED,
+                &SHOOTER_MISSING,
+                &PREVIOUS_OWNER_NONE,
+            ] {
+                for a in arr.iter() {
+                    a.store(0, Ordering::Relaxed);
+                }
             }
+            ON_TARGET_FROM_GOAL.store(0, Ordering::Relaxed);
         }
-        ON_TARGET_FROM_GOAL.store(0, Ordering::Relaxed);
-    }
-
-    pub fn snapshot() -> Snapshot {
-        let read = |arr: &[AtomicU64; 4]| std::array::from_fn(|i| arr[i].load(Ordering::Relaxed));
-        Snapshot {
-            saves: read(&SAVES_CREDITED),
-            on_target: read(&ON_TARGET_PAIRED),
-            shooter_missing: read(&SHOOTER_MISSING),
-            prev_owner_none: read(&PREVIOUS_OWNER_NONE),
-            on_target_goal: ON_TARGET_FROM_GOAL.load(Ordering::Relaxed),
+        pub fn snapshot() -> Snapshot {
+            let read =
+                |arr: &[AtomicU64; 4]| std::array::from_fn(|i| arr[i].load(Ordering::Relaxed));
+            Snapshot {
+                saves: read(&SAVES_CREDITED),
+                on_target: read(&ON_TARGET_PAIRED),
+                shooter_missing: read(&SHOOTER_MISSING),
+                prev_owner_none: read(&PREVIOUS_OWNER_NONE),
+                on_target_goal: ON_TARGET_FROM_GOAL.load(Ordering::Relaxed),
+            }
         }
     }
 
@@ -724,22 +724,26 @@ impl PassSkills {
         // range visibly separates: a skill-1 player now lands at 0.05
         // (raw) rather than being lifted to the same 0.10 as a skill-2.
         // Flair was already unfloored.
-        let passing = (effective_skill(player, player.skills.technical.passing, tech) / 20.0)
+        let passing = (EffectiveSkill::apply(player, player.skills.technical.passing, tech) / 20.0)
             .clamp(0.02, 1.0);
-        let technique = (effective_skill(player, player.skills.technical.technique, tech) / 20.0)
-            .clamp(0.02, 1.0);
-        let vision =
-            (effective_skill(player, player.skills.mental.vision, mental) / 20.0).clamp(0.02, 1.0);
-        let composure = (effective_skill(player, player.skills.mental.composure, mental) / 20.0)
-            .clamp(0.02, 1.0);
-        let concentration = (effective_skill(player, player.skills.mental.concentration, mental)
+        let technique = (EffectiveSkill::apply(player, player.skills.technical.technique, tech)
             / 20.0)
             .clamp(0.02, 1.0);
-        let flair =
-            (effective_skill(player, player.skills.mental.flair, mental) / 20.0).clamp(0.0, 1.0);
-        let long_shots = (effective_skill(player, player.skills.technical.long_shots, tech) / 20.0)
+        let vision = (EffectiveSkill::apply(player, player.skills.mental.vision, mental) / 20.0)
             .clamp(0.02, 1.0);
-        let crossing = (effective_skill(player, player.skills.technical.crossing, tech) / 20.0)
+        let composure = (EffectiveSkill::apply(player, player.skills.mental.composure, mental)
+            / 20.0)
+            .clamp(0.02, 1.0);
+        let concentration =
+            (EffectiveSkill::apply(player, player.skills.mental.concentration, mental) / 20.0)
+                .clamp(0.02, 1.0);
+        let flair = (EffectiveSkill::apply(player, player.skills.mental.flair, mental) / 20.0)
+            .clamp(0.0, 1.0);
+        let long_shots = (EffectiveSkill::apply(player, player.skills.technical.long_shots, tech)
+            / 20.0)
+            .clamp(0.02, 1.0);
+        let crossing = (EffectiveSkill::apply(player, player.skills.technical.crossing, tech)
+            / 20.0)
             .clamp(0.02, 1.0);
         // Availability factor — independent of `effective_skill`'s
         // condition handling. Captures chronic fitness (long-term shape)
@@ -1216,7 +1220,7 @@ impl FoulResolver {
             .unwrap_or(center_y);
         let is_wide_angle = (shooter_y - center_y).abs() > field_h * 0.18;
 
-        let wall_size = wall_size_for(band, is_wide_angle).clamp(2, 8);
+        let wall_size = SetPieces::wall_size_for(band, is_wide_angle).clamp(2, 8);
         // The men actually standing on the line between ball and goal at
         // the restraining distance — not whoever happens to be nearest.
         let goal_x = match shooter_side {
@@ -1275,7 +1279,7 @@ impl FoulResolver {
             .map(|p| 1.0 - (p.skills.technical.finishing / 20.0).clamp(0.0, 1.0))
             .unwrap_or(0.5);
 
-        let p = wall_block_prob(avg_positioning, avg_bravery, taker_error, band);
+        let p = SetPieces::wall_block_prob(avg_positioning, avg_bravery, taker_error, band);
         if !context.rng.bernoulli(p) {
             return None;
         }
@@ -2498,7 +2502,7 @@ impl PlayerEventDispatcher {
         field.ball.giveaway_charged = true;
         field.ball.pending_error_to_shot_player_id = Some(keeper_id);
         #[cfg(feature = "match-logs")]
-        lapse_diag::note_charge(LapseFamily::Save, (tick / 6_000) as u32);
+        LapseDiag::note_charge(LapseFamily::Save, (tick / 6_000) as u32);
         context.psychology.record_negative(
             keeper_id,
             NegativeEvent::ErrorLeadingToShot,
@@ -2600,7 +2604,7 @@ impl PlayerEventDispatcher {
             {
                 save_accounting_stats::ON_TARGET_FROM_GOAL.fetch_add(1, Ordering::Relaxed);
                 let band =
-                    time_band_diag::band_for_minute(sc::minute_from_ms(context.total_match_time));
+                    TimeBandDiag::band_for_minute(sc::minute_from_ms(context.total_match_time));
                 time_band_diag::GOALS_BY_BAND[band].fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -4019,7 +4023,7 @@ impl PlayerEventDispatcher {
             let snatched = rng.random_range(0.0f32..1.0) < lapse;
             #[cfg(feature = "match-logs")]
             if press01 > 0.0 {
-                lapse_diag::note(LapseFamily::Pass, snatched);
+                LapseDiag::note(LapseFamily::Pass, snatched);
             }
             if snatched {
                 target_error_x += rng.random_range(-Self::SNATCH_THROW..Self::SNATCH_THROW);
@@ -5065,7 +5069,7 @@ impl PlayerEventDispatcher {
         field.ball.pending_error_to_shot_player_id = Some(giver_id);
         #[cfg(feature = "match-logs")]
         if let Some(family) = field.ball.last_giveaway_family {
-            lapse_diag::note_charge(family, (now_tick / 6_000) as u32);
+            LapseDiag::note_charge(family, (now_tick / 6_000) as u32);
         }
         context
             .psychology
@@ -6079,7 +6083,7 @@ impl PlayerEventDispatcher {
             (execution_skill * 1000.0).max(0.0) as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        shot_accuracy_diag::note_edge(accuracy_edge, low_condition_penalty * CONDITION_DRAG);
+        ShotAccuracyDiag::note_edge(accuracy_edge, low_condition_penalty * CONDITION_DRAG);
         shot_accuracy_diag::FORCE_SUM.fetch_add(
             (shoot_event_model.force as f32 * 1000.0).max(0.0) as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -6207,7 +6211,7 @@ impl PlayerEventDispatcher {
         };
         #[cfg(feature = "match-logs")]
         if placement.dead_ball.is_none() {
-            lapse_diag::note(
+            LapseDiag::note(
                 LapseFamily::Finish,
                 placement.forced_wide || placement.miskicked || shot_goes_over_bar,
             );
@@ -6234,14 +6238,14 @@ impl PlayerEventDispatcher {
         }
         // …and the same outcome split by the man who struck it. See
         // `shot_accuracy_diag::BY_FINISHING`.
-        shot_accuracy_diag::note_finishing(
-            shot_accuracy_diag::finishing_tier(finishing_skill * 20.0),
+        ShotAccuracyDiag::note_finishing(
+            ShotAccuracyDiag::finishing_tier(finishing_skill * 20.0),
             on_frame,
         );
         // …and by what KIND of shot it was, which is the axis the
         // taxonomy exists for and the one nothing measured. See
         // `shot_accuracy_diag::BY_SHOT_TYPE`.
-        shot_accuracy_diag::note_shot_type(
+        ShotAccuracyDiag::note_shot_type(
             match setup.shot_type {
                 ShotType::FootOpenPlay => 0,
                 ShotType::Header => 1,
@@ -6460,7 +6464,7 @@ impl PlayerEventDispatcher {
         let deflected = was_offtarget && rng.random_range(0.0f32..1.0) < deflection_chance;
         #[cfg(feature = "match-logs")]
         if was_offtarget {
-            shot_accuracy_diag::note_lane(defenders_in_lane, deflected);
+            ShotAccuracyDiag::note_lane(defenders_in_lane, deflected);
         }
         // Save the pre-deflection trajectory: when a deflection fires, the
         // GK shouldn't track the new trajectory in mid-flight — real
@@ -6824,14 +6828,14 @@ impl PlayerEventDispatcher {
             use std::sync::atomic::Ordering;
             let minute = setup.minute;
             let horizontal_distance = setup.horizontal_distance;
-            let band = time_band_diag::band_for_minute(minute);
+            let band = TimeBandDiag::band_for_minute(minute);
             time_band_diag::SHOTS_BY_BAND[band].fetch_add(1, Ordering::Relaxed);
             if on_target {
                 time_band_diag::ON_TARGET_BY_BAND[band].fetch_add(1, Ordering::Relaxed);
             }
             time_band_diag::XG_X1000_BY_BAND[band]
                 .fetch_add((xg * 1000.0) as u64, Ordering::Relaxed);
-            let dband = time_band_diag::band_for_distance(horizontal_distance);
+            let dband = TimeBandDiag::band_for_distance(horizontal_distance);
             time_band_diag::SHOTS_BY_DIST[dband].fetch_add(1, Ordering::Relaxed);
             if on_target {
                 time_band_diag::ON_TARGET_BY_DIST[dband].fetch_add(1, Ordering::Relaxed);
@@ -6847,17 +6851,17 @@ impl PlayerEventDispatcher {
             }
             if dband == 1 {
                 time_band_diag::EMITTED_MID_BAND
-                    [time_band_diag::emit_tag_index(shoot_event_model.reason)]
+                    [TimeBandDiag::emit_tag_index(shoot_event_model.reason)]
                 .fetch_add(1, Ordering::Relaxed);
             }
             if dband == 0 {
                 time_band_diag::EMITTED_CLOSE_BAND
-                    [time_band_diag::emit_tag_index(shoot_event_model.reason)]
+                    [TimeBandDiag::emit_tag_index(shoot_event_model.reason)]
                 .fetch_add(1, Ordering::Relaxed);
             }
             if dband == 2 {
                 time_band_diag::EMITTED_EDGE_BAND
-                    [time_band_diag::emit_tag_index(shoot_event_model.reason)]
+                    [TimeBandDiag::emit_tag_index(shoot_event_model.reason)]
                 .fetch_add(1, Ordering::Relaxed);
             }
             time_band_diag::XG_X1000_BY_DIST[dband]
@@ -9432,7 +9436,7 @@ impl PlayerEventDispatcher {
     }
 
     fn pick_penalty_taker(field: &MatchField, victim_side: PlayerSide) -> Option<u32> {
-        use crate::r#match::engine::set_pieces::{TakerScore, score_penalty_taker};
+        use crate::r#match::engine::set_pieces::{SetPieces, TakerScore};
         field
             .players
             .iter()
@@ -9444,7 +9448,7 @@ impl PlayerEventDispatcher {
             })
             .map(|p| TakerScore {
                 player_id: p.id,
-                score: score_penalty_taker(
+                score: SetPieces::score_penalty_taker(
                     p.skills.technical.penalty_taking,
                     p.skills.technical.finishing,
                     p.skills.mental.composure,
@@ -9466,7 +9470,7 @@ impl PlayerEventDispatcher {
         victim_side: PlayerSide,
         restart_pos: Vector3<f32>,
     ) -> Option<u32> {
-        use crate::r#match::engine::set_pieces::{TakerScore, score_free_kick_taker};
+        use crate::r#match::engine::set_pieces::{SetPieces, TakerScore};
         field
             .players
             .iter()
@@ -9483,7 +9487,7 @@ impl PlayerEventDispatcher {
                 // Distance penalty: a player 200u away isn't realistically
                 // walking over to take a quick free kick.
                 let dist_penalty = (dist / 200.0).clamp(0.0, 1.0) * 0.20;
-                let base = score_free_kick_taker(
+                let base = SetPieces::score_free_kick_taker(
                     p.skills.technical.free_kicks,
                     p.skills.technical.technique,
                     p.skills.technical.long_shots,

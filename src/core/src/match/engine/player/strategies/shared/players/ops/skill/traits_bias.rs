@@ -64,98 +64,103 @@ pub struct PersonalityBias {
     pub own_card_risk_delta: f32,
 }
 
-pub fn movement_bias(player: &MatchPlayer) -> MovementBias {
-    let mut b = MovementBias::default();
-    if player.has_trait(PlayerTrait::HugsLine) {
-        b.touchline_offset_units += 18.0;
-        b.cut_inside_delta -= 0.20;
-        b.cross_delta += 0.12;
-    }
-    if player.has_trait(PlayerTrait::CutsInsideFromBothWings) {
-        b.touchline_offset_units -= 22.0;
-        b.cut_inside_delta += 0.18;
-        b.cross_delta -= 0.08;
-    }
-    if player.has_trait(PlayerTrait::GetsIntoOppositionArea) {
-        b.box_arrival_bonus += 0.16;
-        b.late_run_bonus += 0.10;
-    }
-    if player.has_trait(PlayerTrait::ArrivesLateInOppositionArea) {
-        b.late_run_bonus += 0.18;
-    }
-    if player.has_trait(PlayerTrait::StaysBack) {
-        b.forward_run_cap_delta -= 0.22;
-        b.rest_defense_bonus += 0.18;
-    }
-    if player.has_trait(PlayerTrait::RunsWithBallRarely) {
-        b.forward_run_cap_delta -= 0.06;
-    }
-    b
-}
+/// The trait table: which `PlayerTrait`s nudge which decision inputs.
+pub struct TraitBias;
 
-pub fn passing_bias(player: &MatchPlayer) -> PassingBias {
-    let mut b = PassingBias::default();
-    if player.has_trait(PlayerTrait::Playmaker) {
-        b.ask_for_ball_bonus += 0.12;
-        b.tempo_control_bonus += 0.10;
-        // Risky central pass bonus scales smoothly with vision —
-        // a vision-12 playmaker still attempts these, just less than
-        // a vision-17 one. Sigmoid pivot at 13/20 preserves intent.
-        b.risky_central_pass_bonus +=
-            0.08 * SkillCurve::new(player.skills.mental.vision, 13.0, 0.6).probability();
+impl TraitBias {
+    pub fn movement(player: &MatchPlayer) -> MovementBias {
+        let mut b = MovementBias::default();
+        if player.has_trait(PlayerTrait::HugsLine) {
+            b.touchline_offset_units += 18.0;
+            b.cut_inside_delta -= 0.20;
+            b.cross_delta += 0.12;
+        }
+        if player.has_trait(PlayerTrait::CutsInsideFromBothWings) {
+            b.touchline_offset_units -= 22.0;
+            b.cut_inside_delta += 0.18;
+            b.cross_delta -= 0.08;
+        }
+        if player.has_trait(PlayerTrait::GetsIntoOppositionArea) {
+            b.box_arrival_bonus += 0.16;
+            b.late_run_bonus += 0.10;
+        }
+        if player.has_trait(PlayerTrait::ArrivesLateInOppositionArea) {
+            b.late_run_bonus += 0.18;
+        }
+        if player.has_trait(PlayerTrait::StaysBack) {
+            b.forward_run_cap_delta -= 0.22;
+            b.rest_defense_bonus += 0.18;
+        }
+        if player.has_trait(PlayerTrait::RunsWithBallRarely) {
+            b.forward_run_cap_delta -= 0.06;
+        }
+        b
     }
-    if player.has_trait(PlayerTrait::TriesThroughBalls)
-        || player.has_trait(PlayerTrait::KillerBallOften)
-    {
-        b.through_ball_bonus += 0.14;
-        b.turnover_tolerance += 0.08;
-    }
-    if player.has_trait(PlayerTrait::PlaysShortPasses) {
-        b.short_pass_bonus += 0.12;
-        b.long_pass_bonus -= 0.10;
-    }
-    if player.has_trait(PlayerTrait::PlaysLongPasses) {
-        b.long_pass_bonus += 0.14;
-        b.short_pass_bonus -= 0.06;
-    }
-    if player.has_trait(PlayerTrait::LikesToSwitchPlay) {
-        b.switch_pass_bonus += 0.18;
-    }
-    if player.has_trait(PlayerTrait::LooksForPassRatherThanAttemptShot) {
-        b.ask_for_ball_bonus += 0.06;
-    }
-    b
-}
 
-pub fn defending_bias(player: &MatchPlayer) -> DefendingBias {
-    let mut b = DefendingBias::default();
-    if player.has_trait(PlayerTrait::MarkTightly) {
-        b.marking_distance_offset -= 2.5;
-        b.foul_risk_delta += 0.03;
-        b.interception_risk_delta += 0.04;
+    pub fn passing(player: &MatchPlayer) -> PassingBias {
+        let mut b = PassingBias::default();
+        if player.has_trait(PlayerTrait::Playmaker) {
+            b.ask_for_ball_bonus += 0.12;
+            b.tempo_control_bonus += 0.10;
+            // Risky central pass bonus scales smoothly with vision —
+            // a vision-12 playmaker still attempts these, just less than
+            // a vision-17 one. Sigmoid pivot at 13/20 preserves intent.
+            b.risky_central_pass_bonus +=
+                0.08 * SkillCurve::new(player.skills.mental.vision, 13.0, 0.6).probability();
+        }
+        if player.has_trait(PlayerTrait::TriesThroughBalls)
+            || player.has_trait(PlayerTrait::KillerBallOften)
+        {
+            b.through_ball_bonus += 0.14;
+            b.turnover_tolerance += 0.08;
+        }
+        if player.has_trait(PlayerTrait::PlaysShortPasses) {
+            b.short_pass_bonus += 0.12;
+            b.long_pass_bonus -= 0.10;
+        }
+        if player.has_trait(PlayerTrait::PlaysLongPasses) {
+            b.long_pass_bonus += 0.14;
+            b.short_pass_bonus -= 0.06;
+        }
+        if player.has_trait(PlayerTrait::LikesToSwitchPlay) {
+            b.switch_pass_bonus += 0.18;
+        }
+        if player.has_trait(PlayerTrait::LooksForPassRatherThanAttemptShot) {
+            b.ask_for_ball_bonus += 0.06;
+        }
+        b
     }
-    if player.has_trait(PlayerTrait::StaysOnFeet) {
-        b.tackle_attempt_threshold_delta += 0.10;
-        b.block_intercept_preference += 0.08;
-    }
-    if player.has_trait(PlayerTrait::DivesIntoTackles) {
-        b.tackle_attempt_threshold_delta -= 0.12;
-        b.clean_tackle_bonus += 0.04;
-        b.foul_risk_delta += 0.08;
-    }
-    b
-}
 
-pub fn personality_bias(player: &MatchPlayer) -> PersonalityBias {
-    let mut b = PersonalityBias::default();
-    if player.has_trait(PlayerTrait::Argues) {
-        b.yellow_after_protest_chance += 0.03;
+    pub fn defending(player: &MatchPlayer) -> DefendingBias {
+        let mut b = DefendingBias::default();
+        if player.has_trait(PlayerTrait::MarkTightly) {
+            b.marking_distance_offset -= 2.5;
+            b.foul_risk_delta += 0.03;
+            b.interception_risk_delta += 0.04;
+        }
+        if player.has_trait(PlayerTrait::StaysOnFeet) {
+            b.tackle_attempt_threshold_delta += 0.10;
+            b.block_intercept_preference += 0.08;
+        }
+        if player.has_trait(PlayerTrait::DivesIntoTackles) {
+            b.tackle_attempt_threshold_delta -= 0.12;
+            b.clean_tackle_bonus += 0.04;
+            b.foul_risk_delta += 0.08;
+        }
+        b
     }
-    if player.has_trait(PlayerTrait::WindsUpOpponents) {
-        b.opponent_aggression_chance += 0.02;
-        b.own_card_risk_delta += 0.02;
+
+    pub fn personality(player: &MatchPlayer) -> PersonalityBias {
+        let mut b = PersonalityBias::default();
+        if player.has_trait(PlayerTrait::Argues) {
+            b.yellow_after_protest_chance += 0.03;
+        }
+        if player.has_trait(PlayerTrait::WindsUpOpponents) {
+            b.opponent_aggression_chance += 0.02;
+            b.own_card_risk_delta += 0.02;
+        }
+        b
     }
-    b
 }
 
 #[cfg(test)]
@@ -196,7 +201,7 @@ mod tests {
     #[test]
     fn hugs_line_increases_touchline_offset_and_cross() {
         let p = make(vec![PlayerTrait::HugsLine]);
-        let m = movement_bias(&p);
+        let m = TraitBias::movement(&p);
         assert!(m.touchline_offset_units > 10.0);
         assert!(m.cross_delta > 0.0);
         assert!(m.cut_inside_delta < 0.0);
@@ -205,7 +210,7 @@ mod tests {
     #[test]
     fn cuts_inside_pulls_toward_central_lane() {
         let p = make(vec![PlayerTrait::CutsInsideFromBothWings]);
-        let m = movement_bias(&p);
+        let m = TraitBias::movement(&p);
         assert!(m.touchline_offset_units < -10.0);
         assert!(m.cut_inside_delta > 0.0);
     }
@@ -213,7 +218,7 @@ mod tests {
     #[test]
     fn playmaker_asks_for_ball_more() {
         let p = make(vec![PlayerTrait::Playmaker]);
-        let pb = passing_bias(&p);
+        let pb = TraitBias::passing(&p);
         assert!(pb.ask_for_ball_bonus > 0.0);
         assert!(pb.tempo_control_bonus > 0.0);
         assert!(pb.risky_central_pass_bonus > 0.0); // vision >= 13
@@ -222,7 +227,7 @@ mod tests {
     #[test]
     fn dives_into_tackles_raises_foul_and_attempt_rate() {
         let p = make(vec![PlayerTrait::DivesIntoTackles]);
-        let d = defending_bias(&p);
+        let d = TraitBias::defending(&p);
         assert!(d.foul_risk_delta > 0.0);
         assert!(d.tackle_attempt_threshold_delta < 0.0);
     }

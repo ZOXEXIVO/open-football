@@ -25,7 +25,7 @@ use crate::r#match::player::diagnostics::keeper_census::{KeeperCensus, SaveSettl
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
     GoalkeeperSkillInputs, GoalkeeperSkillProfile,
@@ -1109,20 +1109,21 @@ impl SaveSkills {
         let tech_ctx = EffSkillCtx::technical(minute);
         let mental_ctx = EffSkillCtx::mental(minute);
         let expl_ctx = EffSkillCtx::explosive(minute);
-        let handling = effective_skill(keeper, keeper.skills.goalkeeping.handling, tech_ctx);
-        let reflexes = effective_skill(keeper, keeper.skills.goalkeeping.reflexes, tech_ctx);
-        let agility = effective_skill(keeper, keeper.skills.physical.agility, expl_ctx);
+        let handling = EffectiveSkill::apply(keeper, keeper.skills.goalkeeping.handling, tech_ctx);
+        let reflexes = EffectiveSkill::apply(keeper, keeper.skills.goalkeeping.reflexes, tech_ctx);
+        let agility = EffectiveSkill::apply(keeper, keeper.skills.physical.agility, expl_ctx);
         // Concentration acts on the catch / parry split — focused
         // keepers catch cleaner, distracted ones parry into danger.
-        let concentration = effective_skill(keeper, keeper.skills.mental.concentration, mental_ctx);
+        let concentration =
+            EffectiveSkill::apply(keeper, keeper.skills.mental.concentration, mental_ctx);
         // …and the two that decide what an UNHELD ball does. `punching` had
         // no path to the save outcome at all — it reached only
         // `GoalkeeperSkillProfile::parry_control` and the punch decision in
         // `GoalkeeperPunchingState`, neither of which runs on an ordinary
         // shot — so the attribute a keeper is bought for when he cannot
         // hold anything did nothing on the shots he could not hold.
-        let punching = effective_skill(keeper, keeper.skills.goalkeeping.punching, tech_ctx);
-        let strength = effective_skill(keeper, keeper.skills.physical.strength, expl_ctx);
+        let punching = EffectiveSkill::apply(keeper, keeper.skills.goalkeeping.punching, tech_ctx);
+        let strength = EffectiveSkill::apply(keeper, keeper.skills.physical.strength, expl_ctx);
         Self {
             scaled_handling: ((handling - 1.0) / 19.0).clamp(0.0, 1.0),
             scaled_reflexes: ((reflexes - 1.0) / 19.0).clamp(0.0, 1.0),

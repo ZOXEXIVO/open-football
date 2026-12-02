@@ -22,7 +22,7 @@ use crate::club::player::{PlayerPosition, PlayerPositions};
 use crate::club::team::tactics::MatchTacticType;
 use crate::r#match::engine::context::MatchEngineConfig;
 use crate::r#match::engine::engine::FootballEngine;
-use crate::r#match::engine::goal::assign_kickoff;
+use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::kickoff_shape::KickoffShape;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
@@ -147,7 +147,7 @@ fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> MatchSquad {
 /// arm is the one a goal against the away team reaches.
 fn set_kickoff(side: PlayerSide) -> MatchField {
     let mut field = MatchField::new(WIDTH, HEIGHT, squad(1, 100), squad(2, 200));
-    assign_kickoff(&mut field, side, None);
+    GoalSequence::assign_kickoff(&mut field, side, None);
     field
 }
 
@@ -245,7 +245,7 @@ fn a_lone_striker_rolls_the_kick_off_to_his_partner() {
     let players = MatchPlayerCollection::from_squads(&home, &away);
     let mut field = MatchField::new(WIDTH, HEIGHT, home, away);
     let context = MatchContext::new(&field, players, Score::new(1, 2), false, false);
-    assign_kickoff(&mut field, PlayerSide::Left, None);
+    GoalSequence::assign_kickoff(&mut field, PlayerSide::Left, None);
 
     let taker = field.ball.kickoff_taker.expect("somebody takes it");
     let partner = field.ball.kickoff_partner.expect("somebody receives it");

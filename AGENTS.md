@@ -18,14 +18,17 @@ Every crate root forbids the line cap outside test builds, so no `allow` or
 
 Set any other lint aside for one item, with `expect` and a reason.
 
-Module-level functions and legacy directory names are not build errors; the
-architecture test catches them.
+Module-level functions are build errors too: `core`'s build script runs the
+shared scanner in `build/function_structure.rs` on every build (a few seconds
+of parsing when a source changes). Legacy directory names are caught by the
+architecture test.
 
 ## Module layout and naming
 
-These rules are normative for every crate in the repository. The architecture
-test (`cargo test -p core --test function_structure`) enforces the
-directory-name rules and the ban on module-level functions.
+These rules are normative for every crate in the repository. The shared
+function-structure scanner (`core`'s build script and `cargo test -p core
+--test function_structure`) enforces the ban on module-level functions; the
+architecture test also enforces the directory-name rules.
 
 - A domain module is named after the domain (`club`, `country`, `league`,
   `transfers`, …). Its aggregate lives at the module root or in `model/`;

@@ -1,7 +1,7 @@
 use crate::PlayerPositionType;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::engine::shot_gate_stats;
-use crate::r#match::engine::engine::stuck_exit_stats;
+use crate::r#match::engine::engine::stuck_exit_stats::StuckExitStats;
 use crate::r#match::engine::psychology::Psychology;
 use crate::r#match::events::Event;
 use crate::r#match::forwarders::states::ForwardState;
@@ -101,7 +101,7 @@ impl StateProcessingHandler for ForwardRunningState {
         }
 
         // Continue running with ball briefly while looking for an opening
-        stuck_exit_stats::note(4, ctx.in_state_time, ctx.player.velocity.norm());
+        StuckExitStats::note(4, ctx.in_state_time, ctx.player.velocity.norm());
         None
     }
 
@@ -401,7 +401,7 @@ impl ForwardRunningState {
                     // actually does. Going backwards out of the area
                     // is separately prevented by
                     // `PassEvaluator::retreat_penalty`.
-                    stuck_exit_stats::note(1, ctx.in_state_time, ctx.player.velocity.norm());
+                    StuckExitStats::note(1, ctx.in_state_time, ctx.player.velocity.norm());
                     if Self::on_the_ball(ctx) > Self::POINT_BLANK_PATIENCE {
                         #[cfg(feature = "match-logs")]
                         {
@@ -594,7 +594,7 @@ impl ForwardRunningState {
                 return step_result!(StateChangeResult::with_forward_state(ForwardState::Passing));
             }
             if Self::on_the_ball(ctx) <= Self::HOLD_PATIENCE {
-                stuck_exit_stats::note(2, ctx.in_state_time, ctx.player.velocity.norm());
+                StuckExitStats::note(2, ctx.in_state_time, ctx.player.velocity.norm());
                 return Some(ForwardStep::Hold);
             }
             #[cfg(feature = "match-logs")]
@@ -673,7 +673,7 @@ impl ForwardRunningState {
             let carry_quality =
                 dribbling * 0.35 + composure * 0.25 + determination * 0.2 + pace * 0.2;
             if carry_quality > 0.55 {
-                stuck_exit_stats::note(3, ctx.in_state_time, ctx.player.velocity.norm());
+                StuckExitStats::note(3, ctx.in_state_time, ctx.player.velocity.norm());
                 return None;
             }
         }

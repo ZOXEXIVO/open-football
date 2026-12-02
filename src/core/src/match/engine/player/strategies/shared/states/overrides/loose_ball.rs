@@ -800,4 +800,106 @@ impl LooseBallChase {
             separation
         }
     }
+
+    /// Add the loose-ball separation force to `arrive_velocity`.
+    ///
+    /// All four `TakeBall` states used to carry their own copy of this
+    /// block — same radius, same pair iteration, same reciprocal-mass
+    /// falloff — differing only in the weight, the distance at which
+    /// separation is fully on, and which speed ceiling caps the result
+    /// (a keeper's chase ceiling is urgency-scaled). Anything that fixes
+    /// the stacking force now fixes it for all four.
+    ///
+    /// The ramp across `NO_SEPARATION_DISTANCE..claim_distance` is kept
+    /// deliberately discontinuous: smoothing it was measured against the
+    /// defender chase and did not reduce its reversal rate, while it did
+    /// change how tightly chasers converge on a loose ball.
+    pub fn apply_separation(
+        ctx: &StateProcessingContext,
+        target: Vector3<f32>,
+        arrive_velocity: &mut Vector3<f32>,
+        separation: LooseBallSeparation,
+        max_speed: f32,
+    ) {
+        let distance_to_ball = (ctx.player.position - target).magnitude();
+        let separation_factor = if distance_to_ball < LooseBallSeparation::NO_SEPARATION_DISTANCE {
+            0.0 // No separation at all — let the player reach the ball
+        } else if distance_to_ball < separation.claim_distance {
+            let linear_factor = (distance_to_ball - LooseBallSeparation::NO_SEPARATION_DISTANCE)
+                / (separation.claim_distance - LooseBallSeparation::NO_SEPARATION_DISTANCE);
+            linear_factor * 0.3 // Gentle ramp from 0 to 0.3
+        } else {
+            1.0
+        };
+
+        let mut separation_force = Vector3::zeros();
+        let mut neighbor_count = 0;
+
+        // Check all nearby players (teammates and opponents)
+        let players_view = ctx.players();
+        let teammates_view = players_view.teammates();
+        let opponents_view = players_view.opponents();
+        let all_players = teammates_view
+            .all()
+            .chain(opponents_view.all())
+            .filter(|p| p.id != ctx.player.id);
+
+        for other_player in all_players {
+            let to_player = ctx.player.position - other_player.position;
+            let distance = to_player.magnitude();
+
+            if distance > 0.0 && distance < LooseBallSeparation::RADIUS {
+                // Repulsive force inversely proportional to distance
+                let repulsion_strength =
+                    (LooseBallSeparation::RADIUS - distance) / LooseBallSeparation::RADIUS;
+                separation_force += to_player.normalize() * repulsion_strength;
+                neighbor_count += 1;
+            }
+        }
+
+        if neighbor_count == 0 {
+            return;
+        }
+
+        // Average and scale the separation force
+        separation_force /= neighbor_count as f32;
+        separation_force = separation_force * max_speed * separation.weight * separation_factor;
+
+        // ⚠ SEPARATION MUST NEVER SLOW THE RACE — see `keep_non_opposing`.
+        separation_force = Self::keep_non_opposing(separation_force, target - ctx.player.position);
+
+        // Blend arrive and separation velocities
+        *arrive_velocity += separation_force;
+
+        // Limit to max speed
+        let magnitude = arrive_velocity.magnitude();
+        if magnitude > max_speed {
+            *arrive_velocity *= max_speed / magnitude;
+        }
+    }
+}
+
+/// Per-state tuning of the loose-ball separation force.
+#[derive(Debug, Clone, Copy)]
+pub struct LooseBallSeparation {
+    /// Force as a fraction of top speed at full strength.
+    pub weight: f32,
+    /// Distance from the aim point at which separation is fully on. Inside
+    /// it the force ramps down to nothing at
+    /// [`Self::NO_SEPARATION_DISTANCE`], so a chaser can claim the ball.
+    pub claim_distance: f32,
+}
+
+impl LooseBallSeparation {
+    /// Players inside this radius push each other apart.
+    pub const RADIUS: f32 = 25.0;
+    /// Separation is fully disabled inside this distance from the ball.
+    pub const NO_SEPARATION_DISTANCE: f32 = 5.0;
+
+    pub const fn new(weight: f32, claim_distance: f32) -> Self {
+        Self {
+            weight,
+            claim_distance,
+        }
+    }
 }

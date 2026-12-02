@@ -186,6 +186,7 @@ impl ActionLapse {
 /// harness prints them.
 #[cfg(feature = "match-logs")]
 pub mod lapse_diag {
+    pub struct LapseDiag;
     use super::LapseFamily;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -203,51 +204,51 @@ pub mod lapse_diag {
     /// anything after the 90th minute.
     pub static ERRORS_BY_PHASE: [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
 
-    pub fn note(family: LapseFamily, failed: bool) {
-        OPPORTUNITIES[family.index()].fetch_add(1, Ordering::Relaxed);
-        if failed {
-            FAILURES[family.index()].fetch_add(1, Ordering::Relaxed);
+    impl LapseDiag {
+        pub fn note(family: LapseFamily, failed: bool) {
+            OPPORTUNITIES[family.index()].fetch_add(1, Ordering::Relaxed);
+            if failed {
+                FAILURES[family.index()].fetch_add(1, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn note_stamp(family: LapseFamily) {
-        STAMPED[family.index()].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn note_charge(family: LapseFamily, minute: u32) {
-        CHARGED[family.index()].fetch_add(1, Ordering::Relaxed);
-        ERRORS_BY_PHASE[((minute / 15) as usize).min(PHASES - 1)].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn reset() {
-        for set in [&OPPORTUNITIES, &FAILURES, &STAMPED, &CHARGED] {
-            for c in set.iter() {
+        pub fn note_stamp(family: LapseFamily) {
+            STAMPED[family.index()].fetch_add(1, Ordering::Relaxed);
+        }
+        pub fn note_charge(family: LapseFamily, minute: u32) {
+            CHARGED[family.index()].fetch_add(1, Ordering::Relaxed);
+            ERRORS_BY_PHASE[((minute / 15) as usize).min(PHASES - 1)]
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        pub fn reset() {
+            for set in [&OPPORTUNITIES, &FAILURES, &STAMPED, &CHARGED] {
+                for c in set.iter() {
+                    c.store(0, Ordering::Relaxed);
+                }
+            }
+            for c in ERRORS_BY_PHASE.iter() {
                 c.store(0, Ordering::Relaxed);
             }
         }
-        for c in ERRORS_BY_PHASE.iter() {
-            c.store(0, Ordering::Relaxed);
+        /// `(opportunities, failures, stamped, charged)` for one family.
+        pub fn snapshot(family: LapseFamily) -> (u64, u64, u64, u64) {
+            let i = family.index();
+            (
+                OPPORTUNITIES[i].load(Ordering::Relaxed),
+                FAILURES[i].load(Ordering::Relaxed),
+                STAMPED[i].load(Ordering::Relaxed),
+                CHARGED[i].load(Ordering::Relaxed),
+            )
         }
-    }
-
-    /// `(opportunities, failures, stamped, charged)` for one family.
-    pub fn snapshot(family: LapseFamily) -> (u64, u64, u64, u64) {
-        let i = family.index();
-        (
-            OPPORTUNITIES[i].load(Ordering::Relaxed),
-            FAILURES[i].load(Ordering::Relaxed),
-            STAMPED[i].load(Ordering::Relaxed),
-            CHARGED[i].load(Ordering::Relaxed),
-        )
-    }
-
-    pub fn errors_by_phase() -> [u64; PHASES] {
-        std::array::from_fn(|i| ERRORS_BY_PHASE[i].load(Ordering::Relaxed))
+        pub fn errors_by_phase() -> [u64; PHASES] {
+            std::array::from_fn(|i| ERRORS_BY_PHASE[i].load(Ordering::Relaxed))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "match-logs")]
+    use super::lapse_diag::LapseDiag;
     use super::*;
     use crate::RoleLevels;
     use crate::club::player::mind::KickoffMind;
@@ -342,18 +343,18 @@ mod tests {
     #[test]
     fn the_lapse_counters_count() {
         for family in LapseFamily::ALL {
-            let before = lapse_diag::snapshot(family);
-            lapse_diag::note(family, true);
-            lapse_diag::note(family, false);
-            lapse_diag::note_stamp(family);
-            lapse_diag::note_charge(family, 95);
-            let after = lapse_diag::snapshot(family);
+            let before = LapseDiag::snapshot(family);
+            LapseDiag::note(family, true);
+            LapseDiag::note(family, false);
+            LapseDiag::note_stamp(family);
+            LapseDiag::note_charge(family, 95);
+            let after = LapseDiag::snapshot(family);
             assert!(after.0 >= before.0 + 2, "{}", family.label());
             assert!(after.1 > before.1, "{}", family.label());
             assert!(after.2 > before.2, "{}", family.label());
             assert!(after.3 > before.3, "{}", family.label());
         }
-        assert!(lapse_diag::errors_by_phase()[lapse_diag::PHASES - 1] >= LapseFamily::COUNT as u64);
+        assert!(LapseDiag::errors_by_phase()[lapse_diag::PHASES - 1] >= LapseFamily::COUNT as u64);
     }
 
     #[test]

@@ -21,6 +21,7 @@
 /// names the branch without a replay dump.
 #[cfg(feature = "match-logs")]
 pub mod stuck_exit_stats {
+    pub struct StuckExitStats;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub const EXITS: usize = 5;
@@ -39,46 +40,50 @@ pub mod stuck_exit_stats {
     pub static SPEED_X100: AtomicU64 = AtomicU64::new(0);
     pub static SAMPLES: AtomicU64 = AtomicU64::new(0);
 
-    /// Only counts while the carrier is deep enough into the state to be
-    /// what the stuck table is measuring.
-    pub fn note(slot: usize, in_state_time: u64, speed: f32) {
-        if in_state_time <= 250 {
-            return;
+    impl StuckExitStats {
+        /// Only counts while the carrier is deep enough into the state to be
+        /// what the stuck table is measuring.
+        pub fn note(slot: usize, in_state_time: u64, speed: f32) {
+            if in_state_time <= 250 {
+                return;
+            }
+            EXIT[slot].fetch_add(1, Ordering::Relaxed);
+            SPEED_X100.fetch_add((speed * 100.0) as u64, Ordering::Relaxed);
+            SAMPLES.fetch_add(1, Ordering::Relaxed);
         }
-        EXIT[slot].fetch_add(1, Ordering::Relaxed);
-        SPEED_X100.fetch_add((speed * 100.0) as u64, Ordering::Relaxed);
-        SAMPLES.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn reset() {
-        for c in EXIT.iter() {
-            c.store(0, Ordering::Relaxed);
+        pub fn reset() {
+            for c in EXIT.iter() {
+                c.store(0, Ordering::Relaxed);
+            }
+            SPEED_X100.store(0, Ordering::Relaxed);
+            SAMPLES.store(0, Ordering::Relaxed);
         }
-        SPEED_X100.store(0, Ordering::Relaxed);
-        SAMPLES.store(0, Ordering::Relaxed);
-    }
-
-    /// `(per-exit counts, mean speed in units/tick)`.
-    pub fn snapshot() -> ([u64; EXITS], f32) {
-        let mut out = [0u64; EXITS];
-        for (i, c) in EXIT.iter().enumerate() {
-            out[i] = c.load(Ordering::Relaxed);
+        /// `(per-exit counts, mean speed in units/tick)`.
+        pub fn snapshot() -> ([u64; EXITS], f32) {
+            let mut out = [0u64; EXITS];
+            for (i, c) in EXIT.iter().enumerate() {
+                out[i] = c.load(Ordering::Relaxed);
+            }
+            let n = SAMPLES.load(Ordering::Relaxed).max(1);
+            (
+                out,
+                SPEED_X100.load(Ordering::Relaxed) as f32 / n as f32 / 100.0,
+            )
         }
-        let n = SAMPLES.load(Ordering::Relaxed).max(1);
-        (
-            out,
-            SPEED_X100.load(Ordering::Relaxed) as f32 / n as f32 / 100.0,
-        )
     }
 }
 
 #[cfg(not(feature = "match-logs"))]
 pub mod stuck_exit_stats {
-    #[inline(always)]
-    pub fn note(_slot: usize, _in_state_time: u64, _speed: f32) {}
+    pub struct StuckExitStats;
+    impl StuckExitStats {
+        #[inline(always)]
+        pub fn note(_slot: usize, _in_state_time: u64, _speed: f32) {}
+    }
 }
 
 pub mod shot_gate_stats {
+    pub struct ShotGateStats;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub static HAS_BALL_IN_RANGE: AtomicU64 = AtomicU64::new(0);
@@ -94,40 +99,41 @@ pub mod shot_gate_stats {
     pub static HELPER_PASS: AtomicU64 = AtomicU64::new(0);
     pub static HELPER_HOLD: AtomicU64 = AtomicU64::new(0);
 
-    pub fn reset() {
-        for c in [
-            &HAS_BALL_IN_RANGE,
-            &PASSED_CAN_SHOOT,
-            &PASSED_SETTLED,
-            &PASSED_NOT_POSSESSION,
-            &PASSED_NOT_DEFER,
-            &PASSED_MAX_DIST,
-            &PASSED_CLEAR_SHOT,
-            &PASSED_WILLINGNESS,
-            &FIRED,
-            &HELPER_SHOOT,
-            &HELPER_PASS,
-            &HELPER_HOLD,
-        ] {
-            c.store(0, Ordering::Relaxed);
+    impl ShotGateStats {
+        pub fn reset() {
+            for c in [
+                &HAS_BALL_IN_RANGE,
+                &PASSED_CAN_SHOOT,
+                &PASSED_SETTLED,
+                &PASSED_NOT_POSSESSION,
+                &PASSED_NOT_DEFER,
+                &PASSED_MAX_DIST,
+                &PASSED_CLEAR_SHOT,
+                &PASSED_WILLINGNESS,
+                &FIRED,
+                &HELPER_SHOOT,
+                &HELPER_PASS,
+                &HELPER_HOLD,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn snapshot() -> [u64; 12] {
-        [
-            HAS_BALL_IN_RANGE.load(Ordering::Relaxed),
-            PASSED_CAN_SHOOT.load(Ordering::Relaxed),
-            PASSED_SETTLED.load(Ordering::Relaxed),
-            PASSED_NOT_POSSESSION.load(Ordering::Relaxed),
-            PASSED_NOT_DEFER.load(Ordering::Relaxed),
-            PASSED_MAX_DIST.load(Ordering::Relaxed),
-            PASSED_CLEAR_SHOT.load(Ordering::Relaxed),
-            PASSED_WILLINGNESS.load(Ordering::Relaxed),
-            FIRED.load(Ordering::Relaxed),
-            HELPER_SHOOT.load(Ordering::Relaxed),
-            HELPER_PASS.load(Ordering::Relaxed),
-            HELPER_HOLD.load(Ordering::Relaxed),
-        ]
+        pub fn snapshot() -> [u64; 12] {
+            [
+                HAS_BALL_IN_RANGE.load(Ordering::Relaxed),
+                PASSED_CAN_SHOOT.load(Ordering::Relaxed),
+                PASSED_SETTLED.load(Ordering::Relaxed),
+                PASSED_NOT_POSSESSION.load(Ordering::Relaxed),
+                PASSED_NOT_DEFER.load(Ordering::Relaxed),
+                PASSED_MAX_DIST.load(Ordering::Relaxed),
+                PASSED_CLEAR_SHOT.load(Ordering::Relaxed),
+                PASSED_WILLINGNESS.load(Ordering::Relaxed),
+                FIRED.load(Ordering::Relaxed),
+                HELPER_SHOOT.load(Ordering::Relaxed),
+                HELPER_PASS.load(Ordering::Relaxed),
+                HELPER_HOLD.load(Ordering::Relaxed),
+            ]
+        }
     }
 }
 
@@ -142,6 +148,7 @@ pub mod shot_gate_stats {
 // ───────────────────────────────────────────────────────────────────────────
 #[cfg(feature = "match-logs")]
 pub mod tackle_stats {
+    pub struct TackleStats;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub static DEF_TICKS_IN_STATE: AtomicU64 = AtomicU64::new(0);
@@ -159,39 +166,40 @@ pub mod tackle_stats {
     pub static FWD_SUCCESSES: AtomicU64 = AtomicU64::new(0);
     pub static GK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
 
-    pub fn reset() {
-        for c in [
-            &DEF_TICKS_IN_STATE,
-            &MID_TICKS_IN_STATE,
-            &FWD_TICKS_IN_STATE,
-            &GK_TICKS_IN_STATE,
-            &DEF_ATTEMPTS,
-            &MID_ATTEMPTS,
-            &FWD_ATTEMPTS,
-            &GK_ATTEMPTS,
-            &DEF_SUCCESSES,
-            &MID_SUCCESSES,
-            &FWD_SUCCESSES,
-            &GK_SUCCESSES,
-        ] {
-            c.store(0, Ordering::Relaxed);
+    impl TackleStats {
+        pub fn reset() {
+            for c in [
+                &DEF_TICKS_IN_STATE,
+                &MID_TICKS_IN_STATE,
+                &FWD_TICKS_IN_STATE,
+                &GK_TICKS_IN_STATE,
+                &DEF_ATTEMPTS,
+                &MID_ATTEMPTS,
+                &FWD_ATTEMPTS,
+                &GK_ATTEMPTS,
+                &DEF_SUCCESSES,
+                &MID_SUCCESSES,
+                &FWD_SUCCESSES,
+                &GK_SUCCESSES,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn snapshot() -> [u64; 12] {
-        [
-            DEF_TICKS_IN_STATE.load(Ordering::Relaxed),
-            MID_TICKS_IN_STATE.load(Ordering::Relaxed),
-            FWD_TICKS_IN_STATE.load(Ordering::Relaxed),
-            GK_TICKS_IN_STATE.load(Ordering::Relaxed),
-            DEF_ATTEMPTS.load(Ordering::Relaxed),
-            MID_ATTEMPTS.load(Ordering::Relaxed),
-            FWD_ATTEMPTS.load(Ordering::Relaxed),
-            GK_ATTEMPTS.load(Ordering::Relaxed),
-            DEF_SUCCESSES.load(Ordering::Relaxed),
-            MID_SUCCESSES.load(Ordering::Relaxed),
-            FWD_SUCCESSES.load(Ordering::Relaxed),
-            GK_SUCCESSES.load(Ordering::Relaxed),
-        ]
+        pub fn snapshot() -> [u64; 12] {
+            [
+                DEF_TICKS_IN_STATE.load(Ordering::Relaxed),
+                MID_TICKS_IN_STATE.load(Ordering::Relaxed),
+                FWD_TICKS_IN_STATE.load(Ordering::Relaxed),
+                GK_TICKS_IN_STATE.load(Ordering::Relaxed),
+                DEF_ATTEMPTS.load(Ordering::Relaxed),
+                MID_ATTEMPTS.load(Ordering::Relaxed),
+                FWD_ATTEMPTS.load(Ordering::Relaxed),
+                GK_ATTEMPTS.load(Ordering::Relaxed),
+                DEF_SUCCESSES.load(Ordering::Relaxed),
+                MID_SUCCESSES.load(Ordering::Relaxed),
+                FWD_SUCCESSES.load(Ordering::Relaxed),
+                GK_SUCCESSES.load(Ordering::Relaxed),
+            ]
+        }
     }
 }

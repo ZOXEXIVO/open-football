@@ -12,7 +12,7 @@
 //! produce the same plan. Holding them there belongs to `SetPieceHold`.
 
 use crate::r#match::engine::goal::GOAL_WIDTH;
-use crate::r#match::engine::set_pieces::{FreeKickBand, wall_size_for};
+use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
 use crate::r#match::{MatchPlayer, PassOriginRestart, PlayerSide};
 use nalgebra::Vector3;
 
@@ -231,7 +231,7 @@ impl RestartShape {
         let wall_size = if band == FreeKickBand::Far || distance <= 0.0 {
             0
         } else {
-            wall_size_for(band, wide) as usize
+            SetPieces::wall_size_for(band, wide) as usize
         };
         // The wall takes the near side of the goal: its outermost man stands
         // on the line from the ball to the near post and the rest extend

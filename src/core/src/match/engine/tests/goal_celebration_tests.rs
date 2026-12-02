@@ -21,9 +21,7 @@ use crate::club::player::{PlayerPosition, PlayerPositions};
 use crate::club::team::tactics::MatchTacticType;
 use crate::r#match::ball::events::GoalSide;
 use crate::r#match::engine::ball::ball::net::GoalNet;
-use crate::r#match::engine::goal::{
-    advance_goal_celebration, finish_goal_celebration, handle_goal_reset,
-};
+use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::kickoff_shape::KickoffShape;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::rng::MatchRng;
@@ -269,7 +267,7 @@ fn after_the_change_of_ends_an_own_goal_is_still_one_and_a_goal_still_a_goal() {
 fn the_restart_lands_at_the_end_of_the_dead_ball_window_not_the_start() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let restart_at = context.dead_ball_until_ms;
     let window = restart_at - KICKOFF_MS;
@@ -292,7 +290,7 @@ fn the_restart_lands_at_the_end_of_the_dead_ball_window_not_the_start() {
     // put everything back and shown nothing.
     while context.total_match_time < restart_at - 10 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
         if context.total_match_time == KICKOFF_MS + 20_000 {
             assert!(
                 field.ball.in_net.is_some(),
@@ -303,7 +301,7 @@ fn the_restart_lands_at_the_end_of_the_dead_ball_window_not_the_start() {
 
     // …and on the tick the window closes, everything snaps to the kickoff.
     context.total_match_time = restart_at;
-    advance_goal_celebration(&mut field, &mut context);
+    GoalSequence::advance(&mut field, &mut context);
     assert!(context.goal_celebration.is_none(), "the goal is over");
     assert!(field.ball.in_net.is_none(), "the ball is out of the net");
     assert!(
@@ -350,12 +348,12 @@ fn the_restart_lands_at_the_end_of_the_dead_ball_window_not_the_start() {
 fn the_ball_is_left_in_the_net_long_enough_to_be_worth_watching() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let mut behind_the_line_ms = 0u64;
     for _ in 0..600 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
         if field.ball.position.x < 0.0 {
             behind_the_line_ms += 10;
         }
@@ -370,13 +368,13 @@ fn the_ball_is_left_in_the_net_long_enough_to_be_worth_watching() {
 fn somebody_goes_and_fetches_the_ball_out_of_the_goal() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let restart_at = context.dead_ball_until_ms;
     let mut carried_back = false;
     while context.total_match_time < restart_at - 10 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
         // Once he has it, the ball travels with him back toward the middle.
         if field.ball.current_owner.is_some() && field.ball.position.x > 200.0 {
             carried_back = true;
@@ -393,7 +391,7 @@ fn somebody_goes_and_fetches_the_ball_out_of_the_goal() {
 fn the_scorer_wheels_away_and_his_team_mates_chase_him() {
     let (mut field, mut context) = kickoff();
     let scorer = score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let scorer_start = field
         .players
@@ -405,7 +403,7 @@ fn the_scorer_wheels_away_and_his_team_mates_chase_him() {
     // Five seconds of celebration.
     for _ in 0..500 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
     }
 
     let scorer_now = field.players.iter().find(|p| p.id == scorer).unwrap();
@@ -459,7 +457,7 @@ fn the_scorer_wheels_away_and_his_team_mates_chase_him() {
 fn the_beaten_keeper_does_not_stroll_off_the_instant_it_goes_in() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let keeper = field
         .players
@@ -473,7 +471,7 @@ fn the_beaten_keeper_does_not_stroll_off_the_instant_it_goes_in() {
     // Three seconds. He has not gone anywhere.
     for _ in 0..300 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
     }
     let now = field.players.iter().find(|p| p.id == keeper.0).unwrap();
     assert!(
@@ -487,7 +485,7 @@ fn the_beaten_keeper_does_not_stroll_off_the_instant_it_goes_in() {
     let restart_at = context.dead_ball_until_ms;
     while context.total_match_time < restart_at - 10 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
     }
     let later = field.players.iter().find(|p| p.id == keeper.0).unwrap();
     assert!(
@@ -531,12 +529,12 @@ fn the_celebration_does_not_touch_the_match_rng() {
     score_at_the_home_end(&mut field, &mut context);
     // The one legitimate draw of the whole post-goal path: the length of
     // the dead-ball window.
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let restart_at = context.dead_ball_until_ms;
     while context.total_match_time <= restart_at {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
     }
     let after: Vec<u32> = (0..16).map(|_| context.rng.unit_f32().to_bits()).collect();
 
@@ -556,11 +554,11 @@ fn the_celebration_does_not_touch_the_match_rng() {
 fn a_goal_at_the_whistle_still_restarts_cleanly() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
     assert!(context.goal_celebration.is_some());
 
     // Half time arrives with the ball still in the net.
-    finish_goal_celebration(&mut field, &mut context);
+    GoalSequence::finish(&mut field, &mut context);
 
     assert!(context.goal_celebration.is_none());
     assert!(
@@ -585,7 +583,7 @@ fn a_goal_at_the_whistle_still_restarts_cleanly() {
 fn the_ball_is_picked_out_of_the_net_rather_than_snapping_into_his_hands() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
-    handle_goal_reset(&mut field, &mut context);
+    GoalSequence::handle_reset(&mut field, &mut context);
 
     let restart_at = context.dead_ball_until_ms;
     let mut previous = field.ball.position;
@@ -593,7 +591,7 @@ fn the_ball_is_picked_out_of_the_net_rather_than_snapping_into_his_hands() {
     let mut owned_ticks = 0u32;
     while context.total_match_time < restart_at - 10 {
         context.total_match_time += 10;
-        advance_goal_celebration(&mut field, &mut context);
+        GoalSequence::advance(&mut field, &mut context);
         // Only once somebody has it. Before that the ball is running on its
         // own physics inside the netting, and it arrives there at the pace
         // the shot was struck at — which is movement, not relocation.

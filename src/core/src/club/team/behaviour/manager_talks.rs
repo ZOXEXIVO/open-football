@@ -433,158 +433,14 @@ impl TeamBehaviour {
         let current_date = ctx.simulation.date.date();
 
         // Collect complaint candidates with priority score for sorting
-        let mut candidates: Vec<(u32, ManagerTalkType, u32)> = Vec::new();
-
-        for player in &players.players {
-            if player.player_attributes.is_injured {
-                continue;
-            }
-
-            // Manager-pinned players don't initiate loan / playing-time
-            // grievances — being a guaranteed starter is exactly what these
-            // talks would be asking for.
-            if player.is_force_match_selection {
-                continue;
-            }
-
-            let age = DateUtils::age(player.birth_date, current_date);
-            if age < 16 {
-                continue;
-            }
-
-            // Already has a transfer request or loan status.
-            //
-            // The homesick youngster no longer needs an exception here:
-            // `pursue_loan_home` writes his wants and stamps no `Req` at
-            // all (`processing.rs`, fix (a)), so he arrives at this loop
-            // clean and reaches the home route below.
-            //
-            // A man who has had his answer and is waiting for the window
-            // to act on it does not go back to be told again.
-            if player.statuses.has(PlayerStatusType::Req)
-                || player.statuses.has(PlayerStatusType::Loa)
-                || player.waits_on_the_window()
-            {
-                continue;
-            }
-
-            // Skip players already on loan from another club
-            if player.is_on_loan() {
-                continue;
-            }
-
-            let ability = player.player_attributes.current_ability;
-
-            // A player the club is moving on — not needed, or already put
-            // up for sale — does not lobby the manager for minutes or a
-            // loan; the market owns him, and his own transfer request (the
-            // transfer-desire pass) is the channel left to him.
-            let squad_status = player.contract.as_ref().map(|c| &c.squad_status);
-            if player.is_being_moved_on() {
-                continue;
-            }
-
-            // Match-opportunity gate — every playing-time grievance is
-            // judged on the official fixtures the club has actually played
-            // since the player joined, never on calendar days. The gate is
-            // `None` while there are zero eligible matches, during the hard
-            // grace window, or below the status-specific sample.
-            let cfg = PlayingTimeFrustrationConfig::default();
-            let opp = player.playing_time_opportunity(current_date);
-            let loan_min = player
-                .contract_loan
-                .as_ref()
-                .and_then(|c| c.loan_min_appearances);
-            let gate = opp.can_judge(squad_status, &cfg, loan_min);
-
-            // ── Check 1: what his own plan says ──
-            //
-            // One channel, and it is his. The arc he is living out
-            // already knows what he wants and how loudly — its rung IS
-            // the goal's rung — so the talk is simply the moment he
-            // takes it to the manager.
-            let plan = player.mind.career.plan_view(MindClock::day(current_date));
-            if let (Some(arc), Some(stage)) = (plan.arc, plan.stage) {
-                let talk = match arc {
-                    CareerArc::ProveOnLoan if stage.is_asking() => {
-                        Some(ManagerTalkType::LoanRequest)
-                    }
-                    // He has outgrown the place. That is a conversation
-                    // about leaving, not about the team sheet.
-                    CareerArc::StepUp if stage.is_asking() => {
-                        Some(ManagerTalkType::TransferDiscussion)
-                    }
-                    // He came home with a record and the club has not
-                    // acted on it. He does not ask for another loan —
-                    // that is the one answer he has already given.
-                    CareerArc::ClaimMyPlace | CareerArc::BreakThroughHere
-                        if plan.deadline_pressure >= Self::PLAN_TALK_PRESSURE =>
-                    {
-                        Some(ManagerTalkType::PlayingTimeRequest)
-                    }
-                    CareerArc::StepDownToPlay if stage.is_asking() => {
-                        Some(ManagerTalkType::PlayingTimeRequest)
-                    }
-                    _ => None,
-                };
-                if let Some(talk) = talk {
-                    let topic = talk.topic();
-                    if !player.interactions.topic_on_cooldown(topic, current_date) {
-                        // He pushes with what he holds it at, and the
-                        // deadline he gave himself sharpens it.
-                        let push = plan.strength.max(plan.deadline_pressure);
-                        let priority = (push * 100.0) as u32 + age as u32 * 10;
-                        candidates.push((player.id, talk, priority));
-                        continue;
-                    }
-                }
-            }
-
-            // ── Check 2: Playing time complaints ──
-            // Only skilled players complain.
-            if ability < 60 {
-                continue;
-            }
-
-            // No eligible matches / still in grace / below sample → the
-            // player has no playing-time grievance to raise yet.
-            let Some(frustration_mult) = gate else {
-                continue;
-            };
-
-            let playing_time_factor =
-                ComplaintPlayingTime::deficit(player, &opp, &cfg, current_date) * frustration_mult;
-
-            if playing_time_factor <= cfg.complaint_threshold {
-                // A young player normally asks for a development LOAN, not a
-                // permanent exit. But a settled long-term backup — at the
-                // club a couple of seasons already, old enough that another
-                // loan back to the same bench won't unstick him — needs a
-                // PERMANENT move to actually start somewhere. Without this a
-                // perpetual #2 (e.g. a young keeper behind an entrenched
-                // starter) loans out and returns to the bench indefinitely,
-                // never settling anywhere he plays. The talk can still be
-                // resolved by giving him minutes; only a genuine, unfixable
-                // block escalates to Req → a permanent move.
-                let settled_long_term_backup = age >= 21 && opp.days_since_join >= 540;
-                let talk_type = if age < 23 && !settled_long_term_backup {
-                    ManagerTalkType::LoanRequest
-                } else {
-                    ManagerTalkType::PlayingTimeRequest
-                };
-                // The queue is sorted by time served, so the same two men
-                // would head it every week until one was refused.
-                if player
-                    .interactions
-                    .topic_on_cooldown(talk_type.topic(), current_date)
-                {
-                    continue;
-                }
-
-                let priority = opp.eligible_official_matches_since_join as u32 + 50;
-                candidates.push((player.id, talk_type, priority));
-            }
-        }
+        let mut candidates: Vec<(u32, ManagerTalkType, u32)> = players
+            .players
+            .iter()
+            .filter_map(|player| {
+                Self::playing_time_complaint(player, current_date)
+                    .map(|(talk, priority)| (player.id, talk, priority))
+            })
+            .collect();
 
         // Sort by priority descending (most urgent first)
         candidates.sort_by_key(|c| Reverse(c.2));
@@ -597,6 +453,157 @@ impl TeamBehaviour {
                 result.manager_talks.push(talk_result);
             }
         }
+    }
+
+    /// One player's playing-time / loan grievance for this week, if any:
+    /// the talk he would raise and the urgency that ranks him in the queue.
+    fn playing_time_complaint(
+        player: &Player,
+        current_date: NaiveDate,
+    ) -> Option<(ManagerTalkType, u32)> {
+        if player.player_attributes.is_injured {
+            return None;
+        }
+
+        // Manager-pinned players don't initiate loan / playing-time
+        // grievances — being a guaranteed starter is exactly what these
+        // talks would be asking for.
+        if player.is_force_match_selection {
+            return None;
+        }
+
+        let age = DateUtils::age(player.birth_date, current_date);
+        if age < 16 {
+            return None;
+        }
+
+        // Already has a transfer request or loan status.
+        //
+        // The homesick youngster no longer needs an exception here:
+        // `pursue_loan_home` writes his wants and stamps no `Req` at all
+        // (`processing.rs`, fix (a)), so he arrives at this loop clean and
+        // reaches the home route below.
+        //
+        // A man who has had his answer and is waiting for the window to act
+        // on it does not go back to be told again.
+        if player.statuses.has(PlayerStatusType::Req)
+            || player.statuses.has(PlayerStatusType::Loa)
+            || player.waits_on_the_window()
+        {
+            return None;
+        }
+
+        // Skip players already on loan from another club
+        if player.is_on_loan() {
+            return None;
+        }
+
+        let ability = player.player_attributes.current_ability;
+
+        // A player the club is moving on — not needed, or already put up
+        // for sale — does not lobby the manager for minutes or a loan; the
+        // market owns him, and his own transfer request (the
+        // transfer-desire pass) is the channel left to him.
+        let squad_status = player.contract.as_ref().map(|c| &c.squad_status);
+        if player.is_being_moved_on() {
+            return None;
+        }
+
+        // Match-opportunity gate — every playing-time grievance is judged
+        // on the official fixtures the club has actually played since the
+        // player joined, never on calendar days. The gate is `None` while
+        // there are zero eligible matches, during the hard grace window,
+        // or below the status-specific sample.
+        let cfg = PlayingTimeFrustrationConfig::default();
+        let opp = player.playing_time_opportunity(current_date);
+        let loan_min = player
+            .contract_loan
+            .as_ref()
+            .and_then(|c| c.loan_min_appearances);
+        let gate = opp.can_judge(squad_status, &cfg, loan_min);
+
+        // ── Check 1: what his own plan says ──
+        //
+        // One channel, and it is his. The arc he is living out already
+        // knows what he wants and how loudly — its rung IS the goal's rung
+        // — so the talk is simply the moment he takes it to the manager.
+        let plan = player.mind.career.plan_view(MindClock::day(current_date));
+        if let (Some(arc), Some(stage)) = (plan.arc, plan.stage) {
+            let talk = match arc {
+                CareerArc::ProveOnLoan if stage.is_asking() => Some(ManagerTalkType::LoanRequest),
+                // He has outgrown the place. That is a conversation about
+                // leaving, not about the team sheet.
+                CareerArc::StepUp if stage.is_asking() => Some(ManagerTalkType::TransferDiscussion),
+                // He came home with a record and the club has not acted on
+                // it. He does not ask for another loan — that is the one
+                // answer he has already given.
+                CareerArc::ClaimMyPlace | CareerArc::BreakThroughHere
+                    if plan.deadline_pressure >= Self::PLAN_TALK_PRESSURE =>
+                {
+                    Some(ManagerTalkType::PlayingTimeRequest)
+                }
+                CareerArc::StepDownToPlay if stage.is_asking() => {
+                    Some(ManagerTalkType::PlayingTimeRequest)
+                }
+                _ => None,
+            };
+            if let Some(talk) = talk
+                && !player
+                    .interactions
+                    .topic_on_cooldown(talk.topic(), current_date)
+            {
+                // He pushes with what he holds it at, and the deadline he
+                // gave himself sharpens it.
+                let push = plan.strength.max(plan.deadline_pressure);
+                let priority = (push * 100.0) as u32 + age as u32 * 10;
+                return Some((talk, priority));
+            }
+        }
+
+        // ── Check 2: Playing time complaints ──
+        // Only skilled players complain.
+        if ability < 60 {
+            return None;
+        }
+
+        // No eligible matches / still in grace / below sample → the player
+        // has no playing-time grievance to raise yet.
+        let frustration_mult = gate?;
+
+        let playing_time_factor =
+            ComplaintPlayingTime::deficit(player, &opp, &cfg, current_date) * frustration_mult;
+
+        if playing_time_factor <= cfg.complaint_threshold {
+            // A young player normally asks for a development LOAN, not a
+            // permanent exit. But a settled long-term backup — at the club
+            // a couple of seasons already, old enough that another loan
+            // back to the same bench won't unstick him — needs a PERMANENT
+            // move to actually start somewhere. Without this a perpetual
+            // #2 (e.g. a young keeper behind an entrenched starter) loans
+            // out and returns to the bench indefinitely, never settling
+            // anywhere he plays. The talk can still be resolved by giving
+            // him minutes; only a genuine, unfixable block escalates to
+            // Req → a permanent move.
+            let settled_long_term_backup = age >= 21 && opp.days_since_join >= 540;
+            let talk_type = if age < 23 && !settled_long_term_backup {
+                ManagerTalkType::LoanRequest
+            } else {
+                ManagerTalkType::PlayingTimeRequest
+            };
+            // The queue is sorted by time served, so the same two men
+            // would head it every week until one was refused.
+            if player
+                .interactions
+                .topic_on_cooldown(talk_type.topic(), current_date)
+            {
+                return None;
+            }
+
+            let priority = opp.eligible_official_matches_since_join as u32 + 50;
+            return Some((talk_type, priority));
+        }
+
+        None
     }
 
     /// Head coach reviews the squad for genuinely surplus players whose

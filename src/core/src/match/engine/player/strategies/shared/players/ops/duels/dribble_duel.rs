@@ -12,7 +12,7 @@
 use crate::club::player::traits::PlayerTrait;
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::player::strategies::shared::players::ops::effective_skill::{
-    ActionContext, effective_skill,
+    ActionContext, EffectiveSkill,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,14 +139,14 @@ impl DribbleDuelResolver {
         let mental_ctx = ActionContext::mental(ctx.minute);
         let expl_ctx = ActionContext::explosive(ctx.minute);
         let s = &attacker.skills;
-        let dribbling = effective_skill(attacker, s.technical.dribbling, tech_ctx);
-        let technique = effective_skill(attacker, s.technical.technique, tech_ctx);
-        let flair = effective_skill(attacker, s.mental.flair, mental_ctx);
-        let agility = effective_skill(attacker, s.physical.agility, expl_ctx);
-        let acceleration = effective_skill(attacker, s.physical.acceleration, expl_ctx);
-        let balance = effective_skill(attacker, s.physical.balance, tech_ctx);
-        let composure = effective_skill(attacker, s.mental.composure, mental_ctx);
-        let decisions = effective_skill(attacker, s.mental.decisions, mental_ctx);
+        let dribbling = EffectiveSkill::apply(attacker, s.technical.dribbling, tech_ctx);
+        let technique = EffectiveSkill::apply(attacker, s.technical.technique, tech_ctx);
+        let flair = EffectiveSkill::apply(attacker, s.mental.flair, mental_ctx);
+        let agility = EffectiveSkill::apply(attacker, s.physical.agility, expl_ctx);
+        let acceleration = EffectiveSkill::apply(attacker, s.physical.acceleration, expl_ctx);
+        let balance = EffectiveSkill::apply(attacker, s.physical.balance, tech_ctx);
+        let composure = EffectiveSkill::apply(attacker, s.mental.composure, mental_ctx);
+        let decisions = EffectiveSkill::apply(attacker, s.mental.decisions, mental_ctx);
 
         let base = dribbling * 0.26
             + technique * 0.18
@@ -182,14 +182,14 @@ impl DribbleDuelResolver {
         let mental_ctx = ActionContext::mental(ctx.minute);
         let expl_ctx = ActionContext::explosive(ctx.minute);
         let s = &defender.skills;
-        let tackling = effective_skill(defender, s.technical.tackling, tech_ctx);
-        let positioning = effective_skill(defender, s.mental.positioning, mental_ctx);
-        let anticipation = effective_skill(defender, s.mental.anticipation, mental_ctx);
-        let marking = effective_skill(defender, s.technical.marking, tech_ctx);
-        let strength = effective_skill(defender, s.physical.strength, expl_ctx);
-        let balance = effective_skill(defender, s.physical.balance, tech_ctx);
-        let agility = effective_skill(defender, s.physical.agility, expl_ctx);
-        let concentration = effective_skill(defender, s.mental.concentration, mental_ctx);
+        let tackling = EffectiveSkill::apply(defender, s.technical.tackling, tech_ctx);
+        let positioning = EffectiveSkill::apply(defender, s.mental.positioning, mental_ctx);
+        let anticipation = EffectiveSkill::apply(defender, s.mental.anticipation, mental_ctx);
+        let marking = EffectiveSkill::apply(defender, s.technical.marking, tech_ctx);
+        let strength = EffectiveSkill::apply(defender, s.physical.strength, expl_ctx);
+        let balance = EffectiveSkill::apply(defender, s.physical.balance, tech_ctx);
+        let agility = EffectiveSkill::apply(defender, s.physical.agility, expl_ctx);
+        let concentration = EffectiveSkill::apply(defender, s.mental.concentration, mental_ctx);
 
         let base = tackling * 0.22
             + positioning * 0.18

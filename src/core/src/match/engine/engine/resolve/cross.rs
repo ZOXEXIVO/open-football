@@ -17,7 +17,7 @@ use crate::r#match::engine::engine::*;
 use crate::r#match::engine::events::EventCollection;
 use crate::r#match::engine::player::events::players::PlayerEventDispatcher;
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily};
 use crate::r#match::goalkeepers::states::shared::KeeperAerialClaim;
 #[cfg(feature = "match-logs")]
@@ -254,7 +254,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let swing = context.rng.unit_f32();
         #[cfg(feature = "match-logs")]
         if heading_it.is_some() {
-            lapse_diag::note(LapseFamily::Clearance, miscued);
+            LapseDiag::note(LapseFamily::Clearance, miscued);
         }
         let Some(d) = heading_it.filter(|_| miscued) else {
             return (clear_range, 0.0);

@@ -1522,7 +1522,7 @@ impl MatchPlayer {
             // Dwell = how long the player actually stayed. The graph
             // dedups edges, so only this number tells a real hand-off
             // apart from a per-tick oscillation.
-            motion_diag::record_transition(
+            motion_diag::MotionDiagnostics::record_transition(
                 self.id,
                 _from,
                 state,
@@ -1943,7 +1943,7 @@ impl MatchPlayer {
         // at a crawl is a player settling onto a target.
         let fast = speed > motion_diag::REVERSAL_FAST_SPEED_U
             && prev_speed > motion_diag::REVERSAL_FAST_SPEED_U;
-        motion_diag::note_tick(state, reversed && same_state, fast);
+        motion_diag::MotionDiagnostics::note_tick(state, reversed && same_state, fast);
 
         // Keep the last few ticks so a reversal can be shown in context.
         t.ring[t.ring_idx] = (pos, vel);
@@ -1957,7 +1957,9 @@ impl MatchPlayer {
                     samples.push(s);
                 }
             }
-            motion_diag::capture_reversal(state, t_ms, id, samples, ball_pos, ball_vel);
+            motion_diag::MotionDiagnostics::capture_reversal(
+                state, t_ms, id, samples, ball_pos, ball_vel,
+            );
         }
         if reversed {
             t.win_reversals += 1;
@@ -1973,7 +1975,7 @@ impl MatchPlayer {
 
         if t.win_ticks >= motion_diag::WINDOW_TICKS {
             let net = (pos - t.win_start).norm();
-            motion_diag::record_window(
+            motion_diag::MotionDiagnostics::record_window(
                 id,
                 group,
                 t_ms,

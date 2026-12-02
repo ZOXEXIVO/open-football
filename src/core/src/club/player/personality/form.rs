@@ -13,7 +13,7 @@
 //!
 //! So the wobble is applied where the performance is produced. The draw
 //! below stamps a multiplier onto [`crate::MatchPlayer`] at kickoff and
-//! [`effective_skill`](crate::r#match::engine) folds it into every
+//! [`EffectiveSkill::apply`](crate::r#match::engine) folds it into every
 //! skill-mediated action — a duel, a first touch, a save, a finish. On a
 //! bad day the teenager genuinely misplaces passes; on a good day he
 //! genuinely doesn't. The rating then does what it always does: read the

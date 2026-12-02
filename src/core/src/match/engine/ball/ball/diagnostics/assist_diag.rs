@@ -28,39 +28,45 @@ pub static CREDITED: AtomicU64 = AtomicU64::new(0);
 /// the harness can print the mean delay and size the window.
 pub static CREDITED_DELAY_TICKS: AtomicU64 = AtomicU64::new(0);
 
-pub fn reset() {
-    for c in [
-        &GOALS,
-        &EMPTY_CHAIN,
-        &OPPONENT_CHAIN,
-        &OPPONENT_CHAIN_HAS_TEAMMATE,
-        &OPPONENT_CHAIN_AGE,
-        &SCORER_ONLY,
-        &STALE,
-        &CREDITED,
-        &CREDITED_DELAY_TICKS,
-    ] {
-        c.store(0, Ordering::Relaxed);
+/// Reading and resetting the assist counters. The counters themselves stay
+/// module statics so the resolver can bump them without a handle.
+pub struct AssistDiagnostics;
+
+impl AssistDiagnostics {
+    pub fn reset() {
+        for c in [
+            &GOALS,
+            &EMPTY_CHAIN,
+            &OPPONENT_CHAIN,
+            &OPPONENT_CHAIN_HAS_TEAMMATE,
+            &OPPONENT_CHAIN_AGE,
+            &SCORER_ONLY,
+            &STALE,
+            &CREDITED,
+            &CREDITED_DELAY_TICKS,
+        ] {
+            c.store(0, Ordering::Relaxed);
+        }
     }
-}
 
-/// `(goals, empty, opponent, scorer_only, stale, credited, delay_sum)`
-pub fn snapshot() -> (u64, u64, u64, u64, u64, u64, u64) {
-    (
-        GOALS.load(Ordering::Relaxed),
-        EMPTY_CHAIN.load(Ordering::Relaxed),
-        OPPONENT_CHAIN.load(Ordering::Relaxed),
-        SCORER_ONLY.load(Ordering::Relaxed),
-        STALE.load(Ordering::Relaxed),
-        CREDITED.load(Ordering::Relaxed),
-        CREDITED_DELAY_TICKS.load(Ordering::Relaxed),
-    )
-}
+    /// `(goals, empty, opponent, scorer_only, stale, credited, delay_sum)`
+    pub fn snapshot() -> (u64, u64, u64, u64, u64, u64, u64) {
+        (
+            GOALS.load(Ordering::Relaxed),
+            EMPTY_CHAIN.load(Ordering::Relaxed),
+            OPPONENT_CHAIN.load(Ordering::Relaxed),
+            SCORER_ONLY.load(Ordering::Relaxed),
+            STALE.load(Ordering::Relaxed),
+            CREDITED.load(Ordering::Relaxed),
+            CREDITED_DELAY_TICKS.load(Ordering::Relaxed),
+        )
+    }
 
-/// `(opponent_chain_with_teammate_deeper, opponent_entry_age_sum)`
-pub fn opponent_chain_detail() -> (u64, u64) {
-    (
-        OPPONENT_CHAIN_HAS_TEAMMATE.load(Ordering::Relaxed),
-        OPPONENT_CHAIN_AGE.load(Ordering::Relaxed),
-    )
+    /// `(opponent_chain_with_teammate_deeper, opponent_entry_age_sum)`
+    pub fn opponent_chain_detail() -> (u64, u64) {
+        (
+            OPPONENT_CHAIN_HAS_TEAMMATE.load(Ordering::Relaxed),
+            OPPONENT_CHAIN_AGE.load(Ordering::Relaxed),
+        )
+    }
 }

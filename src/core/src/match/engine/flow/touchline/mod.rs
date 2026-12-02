@@ -51,6 +51,4 @@ pub mod bench;
 pub mod changeover;
 
 pub use bench::{Bench, TouchlineStand};
-pub use changeover::{
-    Changeover, SubstitutionBreak, advance_substitution_break, finish_substitution_break,
-};
+pub use changeover::{Changeover, SubstitutionBreak};

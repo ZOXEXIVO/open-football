@@ -21,14 +21,14 @@ use crate::r#match::engine::ball::ball::runoff::ExitAxis;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, CornerWalk, RestartQuiet, RunOff};
 use crate::r#match::engine::corner_shape::{CornerShape, CornerShapeHold};
 use crate::r#match::engine::goal::GOAL_WIDTH;
-use crate::r#match::engine::set_pieces::{
-    pick_corner_routine, score_corner_routines, score_corner_taker,
-};
+use crate::r#match::engine::set_pieces::SetPieces;
 use crate::r#match::events::EventCollection;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{EndlineCensus, RestartCensus};
+#[cfg(feature = "match-logs")]
+use crate::time_band_diag::TimeBandDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 
@@ -197,8 +197,7 @@ impl Ball {
                     // hit from. See `GOALS_BY_DIST`.
                     #[cfg(feature = "match-logs")]
                     if !own_goal && self.last_shot_struck_dist > 0.0 {
-                        let band =
-                            crate::time_band_diag::band_for_distance(self.last_shot_struck_dist);
+                        let band = TimeBandDiag::band_for_distance(self.last_shot_struck_dist);
                         crate::time_band_diag::GOALS_BY_DIST[band]
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -633,7 +632,7 @@ impl Ball {
         // which made it the one attribute a player could max out for
         // no in-match effect whatsoever.
         let score_taker = |p: &MatchPlayer| {
-            score_corner_taker(
+            SetPieces::score_corner_taker(
                 p.skills.technical.corners,
                 p.skills.technical.crossing,
                 p.skills.technical.technique,
@@ -982,7 +981,7 @@ impl Ball {
             })
             .unwrap_or(0.5);
 
-        let scores = score_corner_routines(
+        let scores = SetPieces::score_corner_routines(
             sc::n(taker.skills.technical.corners),
             sc::n(taker.skills.technical.crossing),
             aerial_advantage,
@@ -993,7 +992,7 @@ impl Ball {
         );
         // One draw, at the award. `pick_corner_routine` samples the five
         // scores rather than maximising over them; see its note.
-        pick_corner_routine(
+        SetPieces::pick_corner_routine(
             &scores,
             &context.set_piece_history,
             is_home_attacking,

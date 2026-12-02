@@ -247,6 +247,55 @@ impl SquadSelector {
         )
     }
 
+    /// The gates every entry path into a selection pool shares: fit to play,
+    /// cleared by the fixture's eligibility rules, and not pinned to the Main
+    /// team when this is not it.
+    fn is_selectable(player: &Player, ctx: &SelectionContext, is_main_team: bool) -> bool {
+        PlayerAvailability::is_available(player, ctx.is_friendly)
+            && Self::eligible_under_rules(player, ctx)
+            && (is_main_team || !player.is_force_match_selection)
+    }
+
+    /// Empty pool + membership set, pre-sized for the roster and the loan
+    /// pool about to be offered.
+    fn new_available_pool<'a>(estimated: usize) -> (Vec<&'a Player>, FxHashSet<u32>) {
+        (
+            Vec::with_capacity(estimated),
+            FxHashSet::with_capacity_and_hasher(estimated, Default::default()),
+        )
+    }
+
+    /// Push a player into the pool when [`Self::is_selectable`] passes and
+    /// he is not already there. Returns whether he was added.
+    fn push_if_selectable<'a>(
+        available: &mut Vec<&'a Player>,
+        available_ids: &mut FxHashSet<u32>,
+        player: &'a Player,
+        ctx: &SelectionContext,
+        is_main_team: bool,
+    ) -> bool {
+        if Self::is_selectable(player, ctx, is_main_team) && available_ids.insert(player.id) {
+            available.push(player);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Fill the pool from the team's own roster — the first entry path in
+    /// every selection mode.
+    fn fill_from_roster<'a>(
+        available: &mut Vec<&'a Player>,
+        available_ids: &mut FxHashSet<u32>,
+        team: &'a Team,
+        ctx: &SelectionContext,
+        is_main_team: bool,
+    ) {
+        for &player in team.players.players().iter() {
+            Self::push_if_selectable(available, available_ids, player, ctx, is_main_team);
+        }
+    }
+
     /// A side that cannot name eleven with a goalkeeper among them takes
     /// back the men it was withholding.
     fn readmit_withheld<'a>(
@@ -401,23 +450,9 @@ impl SquadSelector {
         // to the senior XI, so non-Main squads must drop them from every
         // entry path — both their own roster (a B-team player flagged for
         // the first team) and the cross-team reserve pool.
-        //
-        // Track membership in a side `FxHashSet<u32>` so reserve / keeper-
-        // fallback duplicate checks are O(1) instead of O(n) per probe.
-        let team_player_count = team.players.players().len();
-        let estimated = team_player_count + reserve_players.len();
-        let mut available: Vec<&Player> = Vec::with_capacity(estimated);
-        let mut available_ids: FxHashSet<u32> =
-            FxHashSet::with_capacity_and_hasher(estimated, Default::default());
-        for &p in team.players.players().iter() {
-            if PlayerAvailability::is_available(p, ctx.is_friendly)
-                && Self::eligible_under_rules(p, ctx)
-                && (is_main_team || !p.is_force_match_selection)
-                && available_ids.insert(p.id)
-            {
-                available.push(p);
-            }
-        }
+        let estimated = team.players.players().len() + reserve_players.len();
+        let (mut available, mut available_ids) = Self::new_available_pool(estimated);
+        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx, is_main_team);
 
         // Registration, not selection: a side in an age-limited competition
         // cannot name a senior in it, however short of bodies it is and
@@ -426,18 +461,10 @@ impl SquadSelector {
         // registration decision, kept by the passes that build it.
         let registration_cap = team.team_type.registration_age_cap();
         for &rp in reserve_players {
-            if !is_main_team && rp.is_force_match_selection {
-                continue;
-            }
             if registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap) {
                 continue;
             }
-            if PlayerAvailability::is_available(rp, ctx.is_friendly)
-                && Self::eligible_under_rules(rp, ctx)
-                && available_ids.insert(rp.id)
-            {
-                available.push(rp);
-            }
+            Self::push_if_selectable(&mut available, &mut available_ids, rp, ctx, is_main_team);
         }
 
         Self::recover_fallback_keepers(team, ctx, is_main_team, &mut available, &mut available_ids);
@@ -776,20 +803,9 @@ impl SquadSelector {
         ctx: &SelectionContext,
         is_main_team: bool,
     ) -> (Vec<&'a Player>, Vec<u32>) {
-        let team_player_count = team.players.players().len();
-        let estimated = team_player_count + reserve_players.len();
-        let mut available: Vec<&Player> = Vec::with_capacity(estimated);
-        let mut available_ids: FxHashSet<u32> =
-            FxHashSet::with_capacity_and_hasher(estimated, Default::default());
-        for &p in team.players.players().iter() {
-            if PlayerAvailability::is_available(p, ctx.is_friendly)
-                && Self::eligible_under_rules(p, ctx)
-                && (is_main_team || !p.is_force_match_selection)
-                && available_ids.insert(p.id)
-            {
-                available.push(p);
-            }
-        }
+        let estimated = team.players.players().len() + reserve_players.len();
+        let (mut available, mut available_ids) = Self::new_available_pool(estimated);
+        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx, is_main_team);
 
         // Development guests join the pool unconditionally — the shortfall
         // gate below exists so a full roster isn't diluted by borrowed
@@ -804,17 +820,16 @@ impl SquadSelector {
                 if !ctx.development_guest_ids.contains(&rp.id) {
                     continue;
                 }
-                if !is_main_team && rp.is_force_match_selection {
-                    continue;
-                }
                 if registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap) {
                     continue;
                 }
-                if PlayerAvailability::is_available(rp, ctx.is_friendly)
-                    && Self::eligible_under_rules(rp, ctx)
-                    && available_ids.insert(rp.id)
-                {
-                    available.push(rp);
+                if Self::push_if_selectable(
+                    &mut available,
+                    &mut available_ids,
+                    rp,
+                    ctx,
+                    is_main_team,
+                ) {
                     guest_ids.push(rp.id);
                 }
             }
@@ -859,14 +874,8 @@ impl SquadSelector {
         let mut supplements: Vec<&Player> = reserve_players
             .iter()
             .filter(|&&rp| {
-                if !is_main_team && rp.is_force_match_selection {
-                    return false;
-                }
-                if registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap) {
-                    return false;
-                }
-                PlayerAvailability::is_available(rp, ctx.is_friendly)
-                    && Self::eligible_under_rules(rp, ctx)
+                !registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap)
+                    && Self::is_selectable(rp, ctx, is_main_team)
                     && !available_ids.contains(&rp.id)
             })
             .copied()

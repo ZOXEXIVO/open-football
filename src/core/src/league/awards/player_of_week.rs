@@ -29,6 +29,8 @@ use crate::r#match::MatchResult;
 use crate::r#match::engine::result::PlayerMatchEndStats;
 use std::cmp::Ordering;
 
+use super::appearances::AppearanceWalk;
+
 /// One historical award entry. The denormalised name/club fields let the
 /// UI render past awards without re-resolving entities that may have moved
 /// or retired since the week the award was given.
@@ -191,42 +193,17 @@ impl PlayerOfTheWeekSelector {
         I: IntoIterator<Item = &'a MatchResult>,
     {
         let mut out: FxHashMap<u32, WeeklyAggregate> = FxHashMap::default();
-        for m in matches {
-            if m.friendly {
-                continue;
-            }
-            let Some(details) = m.details.as_ref() else {
-                continue;
-            };
-            let home_id = m.home_team_id;
-            let home_goals = m.score.home_team.get();
-            let away_goals = m.score.away_team.get();
-            let motm = details.player_of_the_match_id;
-
-            for side in [&details.left_team_players, &details.right_team_players] {
-                let is_home = side.team_id == home_id;
-                let (scored, conceded) = if is_home {
-                    (home_goals, away_goals)
-                } else {
-                    (away_goals, home_goals)
-                };
-                let team_won = scored > conceded;
-
-                for (pid, is_starter) in side
-                    .main
-                    .iter()
-                    .map(|id| (*id, true))
-                    .chain(side.substitutes_used.iter().map(|id| (*id, false)))
-                {
-                    let Some(stats) = details.player_stats.get(&pid) else {
-                        continue;
-                    };
-                    let is_motm = motm == Some(pid);
-                    let agg = out.entry(pid).or_default();
-                    Self::fold_one_appearance(agg, stats, is_motm, team_won, is_starter, conceded);
-                }
-            }
-        }
+        AppearanceWalk::for_each(matches, |appearance| {
+            let agg = out.entry(appearance.player_id).or_default();
+            Self::fold_one_appearance(
+                agg,
+                appearance.stats,
+                appearance.is_motm,
+                appearance.team_won,
+                appearance.is_starter,
+                appearance.goals_against,
+            );
+        });
 
         // Apply multi-match bonus and finalise.
         for agg in out.values_mut() {

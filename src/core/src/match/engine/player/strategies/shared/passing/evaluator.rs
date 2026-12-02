@@ -5,9 +5,9 @@ use crate::r#match::PassOriginRestart;
 use crate::r#match::engine::ball::ball::contest::interception::InterceptionContest;
 use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
 use crate::r#match::engine::ball::ball::{Ball, CONTROL_DISTANCE, OffsideLine, ThrowIn};
-use crate::r#match::engine::chemistry::chemistry_modifiers;
+use crate::r#match::engine::chemistry::Chemistry;
 use crate::r#match::engine::psychology::Psychology;
-use crate::r#match::engine::set_pieces::{ThrowRoutine, pick_throw_routine};
+use crate::r#match::engine::set_pieces::{SetPieces, ThrowRoutine};
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::skills::SkillCurve;
@@ -884,7 +884,7 @@ impl PassEvaluator {
             .context
             .chemistry
             .get(passer.id, receiver.id)
-            .map(|chem| chemistry_modifiers(chem).one_touch_pass_bonus)
+            .map(|chem| Chemistry::modifiers(chem).one_touch_pass_bonus)
             .unwrap_or(0.0);
         // …and then the ball has to get there. The lane is the one term
         // here that is a probability in its own right, priced by the
@@ -1251,7 +1251,8 @@ impl PassEvaluator {
             };
             late && mine < theirs
         };
-        let routine = pick_throw_routine(long_throws, in_attacking_third, aerial, chasing_late);
+        let routine =
+            SetPieces::pick_throw_routine(long_throws, in_attacking_third, aerial, chasing_late);
         match routine {
             ThrowRoutine::LongBox => {
                 #[cfg(feature = "match-logs")]

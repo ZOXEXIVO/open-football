@@ -96,6 +96,7 @@ pub trait StateProcessingHandler {
 
 #[cfg(feature = "match-logs")]
 pub mod chase_diag {
+    pub struct ChaseDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Times the dispatcher forced a player into TakeBall, and times it
@@ -107,18 +108,19 @@ pub mod chase_diag {
     /// Of the forces, how many happened while a delivery was in flight.
     pub static FORCE_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 
-    pub fn reset() {
-        for c in [&FORCE, &YIELD, &FORCE_IN_FLIGHT] {
-            c.store(0, Ordering::Relaxed);
+    impl ChaseDiag {
+        pub fn reset() {
+            for c in [&FORCE, &YIELD, &FORCE_IN_FLIGHT] {
+                c.store(0, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn snapshot() -> (u64, u64, u64) {
-        (
-            FORCE.load(Ordering::Relaxed),
-            YIELD.load(Ordering::Relaxed),
-            FORCE_IN_FLIGHT.load(Ordering::Relaxed),
-        )
+        pub fn snapshot() -> (u64, u64, u64) {
+            (
+                FORCE.load(Ordering::Relaxed),
+                YIELD.load(Ordering::Relaxed),
+                FORCE_IN_FLIGHT.load(Ordering::Relaxed),
+            )
+        }
     }
 }
 

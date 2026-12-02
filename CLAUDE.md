@@ -47,10 +47,11 @@ layout and naming rules.
 - A complex phase is extracted into a named method on the owning type or a
   dedicated component type (`WeeklyAwardsTick::run`, `CountryClubFanout`), not
   into a longer function.
-- Module-level `fn` items are forbidden in production code. The only
-  exceptions are `main`, build scripts, wasm/C entry points that the runtime
-  requires to be free, and `#[cfg(test)]` code. Every helper, algorithm, or
-  orchestrator must live as a method on a logical struct (e.g.
+- Module-level `fn` items are forbidden in production code; `core`'s build
+  script fails the build on a new one. The only exceptions are `main`, build
+  scripts, wasm/C entry points that the runtime requires to be free, and
+  `#[cfg(test)]` code. Every helper, algorithm, or orchestrator must live as a
+  method on a logical struct (e.g.
   `PlayerOfTheWeekSelector::aggregate(...)`, `WeeklyAwardsTick::run(...)`),
   not as a bare `fn` at module scope. Group functions by purpose under a
   named type so callers pull a single namespace and the unit test surface

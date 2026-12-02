@@ -4,16 +4,14 @@ use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
 use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::engine::officiating::management::{CounterAttackThreat, ProfessionalFoul};
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily, PsychState};
 use crate::r#match::player::events::FoulSeverity;
 use crate::r#match::player::strategies::players::ops::defender_skill::{
     DefenderSkillInputs, DefenderSkillProfile,
 };
 use crate::r#match::player::strategies::players::ops::midfielder_skill::MidfielderSkillProfile;
-use crate::r#match::player::strategies::players::ops::skill::traits_bias::{
-    defending_bias, personality_bias,
-};
+use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{
     MATCH_TIME_INCREMENT_MS, MatchContext, MatchPlayer, MatchPlayerLite, MatchRng, PlayerSide,
@@ -561,8 +559,8 @@ impl TackleDecision {
     /// one who stays on his feet less, and one who winds opponents up
     /// carries the needle into every duel.
     pub fn trait_temper(player: &MatchPlayer) -> f32 {
-        let diving_in = defending_bias(player).tackle_attempt_threshold_delta;
-        let needle = personality_bias(player).own_card_risk_delta;
+        let diving_in = TraitBias::defending(player).tackle_attempt_threshold_delta;
+        let needle = TraitBias::personality(player).own_card_risk_delta;
         (1.0 - diving_in * 2.5 + needle * 5.0).clamp(0.5, 1.6)
     }
 
@@ -994,7 +992,7 @@ impl BlockChallenge {
 
         let committed_foul = rng.random::<f32>() < foul_chance;
         #[cfg(feature = "match-logs")]
-        lapse_diag::note(LapseFamily::Challenge, committed_foul);
+        LapseDiag::note(LapseFamily::Challenge, committed_foul);
 
         let box_severity = if self.in_own_box { 0.30 } else { 1.0 };
         let severity = if !committed_foul {

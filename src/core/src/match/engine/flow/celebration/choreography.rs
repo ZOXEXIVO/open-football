@@ -225,7 +225,8 @@ impl GoalCelebration {
         // `can_take_kickoff` is the one test, asked here and again inside
         // `assign_kickoff`, so the two cannot disagree and strand a player
         // off his spot with somebody else on the ball.
-        let keep = taker.filter(|id| goal::can_take_kickoff(field, kickoff_side, *id));
+        let keep =
+            taker.filter(|id| goal::GoalSequence::can_take_kickoff(field, kickoff_side, *id));
         field.reset_players_positions(ResetReason::Restart { keep });
         for player in field.players.iter_mut() {
             // Nobody restarts mid-leap.
@@ -233,7 +234,7 @@ impl GoalCelebration {
             player.vertical_speed = 0.0;
         }
         field.ball.reset();
-        goal::assign_kickoff(field, kickoff_side, keep);
+        goal::GoalSequence::assign_kickoff(field, kickoff_side, keep);
     }
 
     /// Where the celebration happens: infield of the corner flag nearest to

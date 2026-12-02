@@ -199,8 +199,8 @@ impl KeeperReleaseSpace {
         #[cfg(feature = "match-logs")]
         {
             use crate::r#match::engine::ball::ball::ownership::reception_diag as d;
-            d::keeper_ball_note(20);
-            d::keeper_ball_add(21, (velocity.magnitude() * 1000.0) as u64);
+            d::ReceptionDiag::keeper_ball_note(20);
+            d::ReceptionDiag::keeper_ball_add(21, (velocity.magnitude() * 1000.0) as u64);
         }
         Some((velocity, effort))
     }

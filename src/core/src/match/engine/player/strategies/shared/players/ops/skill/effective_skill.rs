@@ -96,100 +96,6 @@ const FRESH_CONDITION: f32 = 0.80;
 /// within ~0.02 multiplier units across all three categories.
 const PENALTY_EXPONENT: f32 = 1.20;
 
-#[inline]
-fn max_penalty(category: SkillCategory) -> f32 {
-    match category {
-        SkillCategory::Technical => MAX_PENALTY_TECHNICAL,
-        SkillCategory::Mental => MAX_PENALTY_MENTAL,
-        SkillCategory::Explosive => MAX_PENALTY_EXPLOSIVE,
-    }
-}
-
-/// Internal: smooth fatigue multiplier per category. Returned value is
-/// the **effective fraction** of the base skill (1.00 = no penalty,
-/// ~0.68 = explosive at 0% condition). The legacy stepwise bands lived
-/// here; the curve below hits the same anchor values without the cliffs
-/// between bands that produced visible state-change artefacts.
-fn band_multipliers(condition_pct: f32, category: SkillCategory) -> f32 {
-    let p = condition_pct.clamp(0.0, 1.0);
-    if p >= FRESH_CONDITION {
-        return 1.00;
-    }
-    // Deficit in [0, 1]: 0 at the freshness threshold, 1 at zero condition.
-    let deficit = ((FRESH_CONDITION - p) / FRESH_CONDITION).clamp(0.0, 1.0);
-    let curve = deficit.powf(PENALTY_EXPONENT);
-    (1.0 - max_penalty(category) * curve).clamp(0.40, 1.00)
-}
-
-/// Compute the per-player fatigue-mitigation score in [0.0, 1.0]. Players
-/// with elite stamina and natural_fitness recover up to ~35% of the
-/// penalty when fresh, tapering to ~20% at the in-match condition floor.
-fn mitigation_score(player: &MatchPlayer) -> f32 {
-    let stamina = (player.skills.physical.stamina / 20.0).clamp(0.0, 1.0);
-    let nat_fit = (player.skills.physical.natural_fitness / 20.0).clamp(0.0, 1.0);
-    (stamina * 0.55 + nat_fit * 0.45).clamp(0.0, 1.0)
-}
-
-/// Effective mitigation cap as a function of remaining condition. Elite
-/// stamina helps you stay sharp through the first hour, but once
-/// condition is truly broken the legs go regardless — the cap tapers
-/// from 35% (fresh) to ~19% (zero condition) so a max-stamina player at
-/// the 15% floor still loses meaningful explosive output. Without this
-/// taper, a high-stamina player at 20% condition would still execute
-/// near a fresh-player level, which contradicts the spec's "elite
-/// stamina mitigates but does not nullify extreme fatigue" requirement.
-#[inline]
-fn mitigation_cap(condition_pct: f32) -> f32 {
-    let p = condition_pct.clamp(0.0, 1.0);
-    0.35 * (0.55 + 0.45 * p)
-}
-
-/// Late-game mental compounding penalty. After the 70th minute, low
-/// condition additionally degrades decision / concentration / composure.
-/// Returns a multiplier ≤ 1.0 (1.0 = no extra penalty).
-fn late_game_mental_extra(player: &MatchPlayer, ctx: ActionContext) -> f32 {
-    if !matches!(ctx.category, SkillCategory::Mental) {
-        return 1.0;
-    }
-    if ctx.minute < 70 {
-        return 1.0;
-    }
-    let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-    if cond_pct >= 0.45 {
-        return 1.0;
-    }
-    // Linear penalty in [3%, 10%] as condition drops 0.45 -> 0.0.
-    let raw_penalty = 0.03 + (0.45 - cond_pct) / 0.45 * 0.07;
-    // **Who holds his head in the last twenty minutes.**
-    //
-    // This whole term is the engine's only time-dependent mental
-    // channel, and `determination` used to own all 40% of its mitigation
-    // on its own. That is the wrong attribute for it. Determination is
-    // EFFORT — he keeps chasing, keeps closing, keeps going — and it
-    // already has a channel of its own for exactly that in
-    // `sc::resilience`. What this term models is ATTENTION: the last
-    // stretch of a match is where a man stops watching his runner, mis-
-    // reads a bouncing ball, plays somebody onside. The attribute that
-    // names that is `concentration`, and it had no time-dependent
-    // channel anywhere in the engine — it was a 4-18% blend weight
-    // inside a dozen composites and nothing else, so a 6/20 and an 18/20
-    // faded at exactly the same rate.
-    //
-    // Total mitigation weight is UNCHANGED at 0.40, so at the population
-    // mean (where the two attributes are equal) this is bit-for-bit the
-    // old number and no calibration moves. It only redistributes: 3:1 to
-    // the attribute that means it, 1:4 left with determination because a
-    // stubborn player genuinely does grind through the fog.
-    let sharp = (player.skills.mental.concentration / 20.0).clamp(0.0, 1.0);
-    let det = (player.skills.mental.determination / 20.0).clamp(0.0, 1.0);
-    let mitigation = if LateGameAttention::armed() {
-        sharp * 0.30 + det * 0.10
-    } else {
-        det * 0.40
-    };
-    1.0 - raw_penalty * (1.0 - mitigation)
-}
-
 /// **Who is still watching his man in the 85th minute.**
 ///
 /// `OF_LATE_ATTENTION_OFF=1` gives the whole 40% mitigation back to
@@ -248,67 +154,167 @@ impl EntrySettling {
     }
 }
 
-/// Apply the full fatigue model to a base skill value (1–20 scale).
-/// Returned value stays in 1–20 space so callers can treat the result
-/// like any other skill read.
-///
-/// Also folds in `crowd_arousal` — the home-advantage multiplier
-/// stamped at match start (±~1.5% at a default crowd, scaling with
-/// crowd intensity) — the substitute settling factor (a sub's first
-/// minutes on the pitch run below full tempo), and the pre-match
-/// `settledness` stamp (transfer settling × match-readiness rustiness,
-/// see `Player::match_performance_settledness`). Living here means all
-/// of them shift every skill-mediated action (duels, passing, saves,
-/// finishing) by the same small continuous factor instead of dialling
-/// one outcome.
-#[inline]
-pub fn effective_skill(player: &MatchPlayer, base: f32, ctx: ActionContext) -> f32 {
-    if let Some(bands) = player.current_skill_bands(ctx.minute) {
-        let v = bands.apply(base, ctx.category);
-        debug_assert_eq!(
-            v.to_bits(),
-            effective_skill_direct(player, base, ctx).to_bits(),
-            "skill-bands memo mismatch: player={}",
-            player.id
-        );
-        return v;
+/// The fatigue-aware skill model: the one place a raw 1–20 attribute is
+/// turned into what the man can actually do in his current condition.
+pub struct EffectiveSkill;
+
+impl EffectiveSkill {
+    /// Apply the full fatigue model to a base skill value (1–20 scale).
+    /// Returned value stays in 1–20 space so callers can treat the result
+    /// like any other skill read.
+    ///
+    /// Also folds in `crowd_arousal` — the home-advantage multiplier
+    /// stamped at match start (±~1.5% at a default crowd, scaling with
+    /// crowd intensity) — the substitute settling factor (a sub's first
+    /// minutes on the pitch run below full tempo), and the pre-match
+    /// `settledness` stamp (transfer settling × match-readiness rustiness,
+    /// see `Player::match_performance_settledness`). Living here means all
+    /// of them shift every skill-mediated action (duels, passing, saves,
+    /// finishing) by the same small continuous factor instead of dialling
+    /// one outcome.
+    #[inline]
+    pub fn apply(player: &MatchPlayer, base: f32, ctx: ActionContext) -> f32 {
+        if let Some(bands) = player.current_skill_bands(ctx.minute) {
+            let v = bands.apply(base, ctx.category);
+            debug_assert_eq!(
+                v.to_bits(),
+                Self::direct(player, base, ctx).to_bits(),
+                "skill-bands memo mismatch: player={}",
+                player.id
+            );
+            return v;
+        }
+        Self::direct(player, base, ctx)
     }
-    effective_skill_direct(player, base, ctx)
-}
 
-/// The fatigue model for one read, from scratch — what a player whose
-/// memo is not current costs (the match-start copies in
-/// `MatchContext::players` never have one).
-fn effective_skill_direct(player: &MatchPlayer, base: f32, ctx: ActionContext) -> f32 {
-    let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-    let band = band_multipliers(cond_pct, ctx.category);
-    // Mitigate the penalty: elite stamina recovers a fraction of the
-    // lost band, with the cap tapered by condition so deep exhaustion
-    // cannot be cancelled by fitness alone.
-    let mitigation = mitigation_score(player);
-    let cap = mitigation_cap(cond_pct);
-    let recovered = 1.0 - (1.0 - band) * (1.0 - mitigation * cap);
-    let extra = late_game_mental_extra(player, ctx);
-    let settling = EntrySettling::factor(player, ctx.minute);
-    (base
-        * recovered
-        * extra
-        * player.crowd_arousal
-        * settling
-        * player.settledness
-        * player.matchday_form
-        * player.injury_handicap())
-    .clamp(1.0, 20.0)
-}
+    /// Convenience: read a skill from the player and apply the fatigue model.
+    /// `accessor` returns the raw skill in 1–20 space.
+    #[inline]
+    pub fn read<F>(player: &MatchPlayer, ctx: ActionContext, accessor: F) -> f32
+    where
+        F: FnOnce(&MatchPlayer) -> f32,
+    {
+        Self::apply(player, accessor(player), ctx)
+    }
 
-/// Convenience: read a skill from the player and apply the fatigue model.
-/// `accessor` returns the raw skill in 1–20 space.
-#[inline]
-pub fn read_effective<F>(player: &MatchPlayer, ctx: ActionContext, accessor: F) -> f32
-where
-    F: FnOnce(&MatchPlayer) -> f32,
-{
-    effective_skill(player, accessor(player), ctx)
+    /// The fatigue model for one read, from scratch — what a player whose
+    /// memo is not current costs (the match-start copies in
+    /// `MatchContext::players` never have one).
+    fn direct(player: &MatchPlayer, base: f32, ctx: ActionContext) -> f32 {
+        let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
+        let band = Self::band_multipliers(cond_pct, ctx.category);
+        // Mitigate the penalty: elite stamina recovers a fraction of the
+        // lost band, with the cap tapered by condition so deep exhaustion
+        // cannot be cancelled by fitness alone.
+        let mitigation = Self::mitigation_score(player);
+        let cap = Self::mitigation_cap(cond_pct);
+        let recovered = 1.0 - (1.0 - band) * (1.0 - mitigation * cap);
+        let extra = Self::late_game_mental_extra(player, ctx);
+        let settling = EntrySettling::factor(player, ctx.minute);
+        (base
+            * recovered
+            * extra
+            * player.crowd_arousal
+            * settling
+            * player.settledness
+            * player.matchday_form
+            * player.injury_handicap())
+        .clamp(1.0, 20.0)
+    }
+
+    #[inline]
+    fn max_penalty(category: SkillCategory) -> f32 {
+        match category {
+            SkillCategory::Technical => MAX_PENALTY_TECHNICAL,
+            SkillCategory::Mental => MAX_PENALTY_MENTAL,
+            SkillCategory::Explosive => MAX_PENALTY_EXPLOSIVE,
+        }
+    }
+
+    /// Internal: smooth fatigue multiplier per category. Returned value is
+    /// the **effective fraction** of the base skill (1.00 = no penalty,
+    /// ~0.68 = explosive at 0% condition). The legacy stepwise bands lived
+    /// here; the curve below hits the same anchor values without the cliffs
+    /// between bands that produced visible state-change artefacts.
+    fn band_multipliers(condition_pct: f32, category: SkillCategory) -> f32 {
+        let p = condition_pct.clamp(0.0, 1.0);
+        if p >= FRESH_CONDITION {
+            return 1.00;
+        }
+        // Deficit in [0, 1]: 0 at the freshness threshold, 1 at zero condition.
+        let deficit = ((FRESH_CONDITION - p) / FRESH_CONDITION).clamp(0.0, 1.0);
+        let curve = deficit.powf(PENALTY_EXPONENT);
+        (1.0 - Self::max_penalty(category) * curve).clamp(0.40, 1.00)
+    }
+
+    /// Compute the per-player fatigue-mitigation score in [0.0, 1.0]. Players
+    /// with elite stamina and natural_fitness recover up to ~35% of the
+    /// penalty when fresh, tapering to ~20% at the in-match condition floor.
+    fn mitigation_score(player: &MatchPlayer) -> f32 {
+        let stamina = (player.skills.physical.stamina / 20.0).clamp(0.0, 1.0);
+        let nat_fit = (player.skills.physical.natural_fitness / 20.0).clamp(0.0, 1.0);
+        (stamina * 0.55 + nat_fit * 0.45).clamp(0.0, 1.0)
+    }
+
+    /// Effective mitigation cap as a function of remaining condition. Elite
+    /// stamina helps you stay sharp through the first hour, but once
+    /// condition is truly broken the legs go regardless — the cap tapers
+    /// from 35% (fresh) to ~19% (zero condition) so a max-stamina player at
+    /// the 15% floor still loses meaningful explosive output. Without this
+    /// taper, a high-stamina player at 20% condition would still execute
+    /// near a fresh-player level, which contradicts the spec's "elite
+    /// stamina mitigates but does not nullify extreme fatigue" requirement.
+    #[inline]
+    fn mitigation_cap(condition_pct: f32) -> f32 {
+        let p = condition_pct.clamp(0.0, 1.0);
+        0.35 * (0.55 + 0.45 * p)
+    }
+
+    /// Late-game mental compounding penalty. After the 70th minute, low
+    /// condition additionally degrades decision / concentration / composure.
+    /// Returns a multiplier ≤ 1.0 (1.0 = no extra penalty).
+    fn late_game_mental_extra(player: &MatchPlayer, ctx: ActionContext) -> f32 {
+        if !matches!(ctx.category, SkillCategory::Mental) {
+            return 1.0;
+        }
+        if ctx.minute < 70 {
+            return 1.0;
+        }
+        let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
+        if cond_pct >= 0.45 {
+            return 1.0;
+        }
+        // Linear penalty in [3%, 10%] as condition drops 0.45 -> 0.0.
+        let raw_penalty = 0.03 + (0.45 - cond_pct) / 0.45 * 0.07;
+        // **Who holds his head in the last twenty minutes.**
+        //
+        // This whole term is the engine's only time-dependent mental
+        // channel, and `determination` used to own all 40% of its mitigation
+        // on its own. That is the wrong attribute for it. Determination is
+        // EFFORT — he keeps chasing, keeps closing, keeps going — and it
+        // already has a channel of its own for exactly that in
+        // `sc::resilience`. What this term models is ATTENTION: the last
+        // stretch of a match is where a man stops watching his runner, mis-
+        // reads a bouncing ball, plays somebody onside. The attribute that
+        // names that is `concentration`, and it had no time-dependent
+        // channel anywhere in the engine — it was a 4-18% blend weight
+        // inside a dozen composites and nothing else, so a 6/20 and an 18/20
+        // faded at exactly the same rate.
+        //
+        // Total mitigation weight is UNCHANGED at 0.40, so at the population
+        // mean (where the two attributes are equal) this is bit-for-bit the
+        // old number and no calibration moves. It only redistributes: 3:1 to
+        // the attribute that means it, 1:4 left with determination because a
+        // stubborn player genuinely does grind through the fog.
+        let sharp = (player.skills.mental.concentration / 20.0).clamp(0.0, 1.0);
+        let det = (player.skills.mental.determination / 20.0).clamp(0.0, 1.0);
+        let mitigation = if LateGameAttention::armed() {
+            sharp * 0.30 + det * 0.10
+        } else {
+            det * 0.40
+        };
+        1.0 - raw_penalty * (1.0 - mitigation)
+    }
 }
 
 /// Pre-factored fatigue scalars for a single `(player, minute)`.
@@ -368,19 +374,19 @@ impl SkillBands {
     /// late-game extra + crowd, once for this `(player, minute)`.
     pub fn priced(player: &MatchPlayer, minute: u32) -> Self {
         let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-        let mitigation = mitigation_score(player);
-        let cap = mitigation_cap(cond_pct);
+        let mitigation = EffectiveSkill::mitigation_score(player);
+        let cap = EffectiveSkill::mitigation_cap(cond_pct);
         // Same expression as `effective_skill_direct`'s `recovered`, per
         // category.
         let recover = |category: SkillCategory| -> f32 {
-            let band = band_multipliers(cond_pct, category);
+            let band = EffectiveSkill::band_multipliers(cond_pct, category);
             1.0 - (1.0 - band) * (1.0 - mitigation * cap)
         };
         SkillBands {
             recovered_technical: recover(SkillCategory::Technical),
             recovered_mental: recover(SkillCategory::Mental),
             recovered_explosive: recover(SkillCategory::Explosive),
-            extra_mental: late_game_mental_extra(
+            extra_mental: EffectiveSkill::late_game_mental_extra(
                 player,
                 ActionContext {
                     minute,
@@ -396,7 +402,7 @@ impl SkillBands {
     }
 
     /// Effective skill for `base` in the given category. Bit-identical to
-    /// `effective_skill(player, base, ActionContext { minute, category })`.
+    /// `EffectiveSkill::apply(player, base, ActionContext { minute, category })`.
     #[inline]
     pub fn apply(&self, base: f32, category: SkillCategory) -> f32 {
         let (recovered, extra) = match category {
@@ -471,7 +477,7 @@ mod tests {
     #[test]
     fn fresh_player_has_no_penalty() {
         let p = build_player(9000, 14.0, 14.0);
-        let eff = effective_skill(&p, 15.0, ActionContext::technical(45));
+        let eff = EffectiveSkill::apply(&p, 15.0, ActionContext::technical(45));
         assert!((eff - 15.0).abs() < 0.01);
     }
 
@@ -512,9 +518,9 @@ mod tests {
                                 category: cat,
                             };
                             for &base in &bases {
-                                let reference = effective_skill_direct(&p, base, ctx);
+                                let reference = EffectiveSkill::direct(&p, base, ctx);
                                 let factored = bands.apply(base, cat);
-                                let memoized = effective_skill(&p, base, ctx);
+                                let memoized = EffectiveSkill::apply(&p, base, ctx);
                                 assert_eq!(
                                     reference.to_bits(),
                                     factored.to_bits(),
@@ -539,8 +545,8 @@ mod tests {
     #[test]
     fn exhausted_player_loses_explosive_more_than_technical() {
         let p = build_player(2500, 10.0, 10.0);
-        let tech = effective_skill(&p, 15.0, ActionContext::technical(80));
-        let expl = effective_skill(&p, 15.0, ActionContext::explosive(80));
+        let tech = EffectiveSkill::apply(&p, 15.0, ActionContext::technical(80));
+        let expl = EffectiveSkill::apply(&p, 15.0, ActionContext::explosive(80));
         assert!(expl < tech);
         assert!(tech < 15.0);
     }
@@ -549,16 +555,16 @@ mod tests {
     fn elite_stamina_mitigates_fatigue() {
         let weak = build_player(3500, 8.0, 8.0);
         let elite = build_player(3500, 19.0, 18.0);
-        let weak_skill = effective_skill(&weak, 15.0, ActionContext::technical(85));
-        let elite_skill = effective_skill(&elite, 15.0, ActionContext::technical(85));
+        let weak_skill = EffectiveSkill::apply(&weak, 15.0, ActionContext::technical(85));
+        let elite_skill = EffectiveSkill::apply(&elite, 15.0, ActionContext::technical(85));
         assert!(elite_skill > weak_skill);
     }
 
     #[test]
     fn late_game_mental_extra_only_after_70() {
         let p = build_player(3000, 12.0, 12.0);
-        let early = effective_skill(&p, 15.0, ActionContext::mental(50));
-        let late = effective_skill(&p, 15.0, ActionContext::mental(85));
+        let early = EffectiveSkill::apply(&p, 15.0, ActionContext::mental(50));
+        let late = EffectiveSkill::apply(&p, 15.0, ActionContext::mental(85));
         assert!(late < early);
     }
 
@@ -572,7 +578,7 @@ mod tests {
             let mut p = build_player(3000, 12.0, 12.0);
             p.skills.mental.concentration = conc;
             p.skills.mental.determination = det;
-            effective_skill(&p, 15.0, ActionContext::mental(85))
+            EffectiveSkill::apply(&p, 15.0, ActionContext::mental(85))
         };
         let sharp = hold_at_85(18.0, 6.0);
         let stubborn = hold_at_85(6.0, 18.0);
@@ -588,8 +594,8 @@ mod tests {
         let mut alert = build_player(3000, 12.0, 12.0);
         alert.skills.mental.concentration = 18.0;
         assert_eq!(
-            effective_skill(&vague, 15.0, ActionContext::mental(50)).to_bits(),
-            effective_skill(&alert, 15.0, ActionContext::mental(50)).to_bits(),
+            EffectiveSkill::apply(&vague, 15.0, ActionContext::mental(50)).to_bits(),
+            EffectiveSkill::apply(&alert, 15.0, ActionContext::mental(50)).to_bits(),
         );
     }
 
@@ -605,8 +611,8 @@ mod tests {
         let category = ActionContext::explosive(45);
 
         for &boundary in &[0.65f32, 0.45, 0.30] {
-            let above = effective_skill(&make(boundary + 0.005), 15.0, category);
-            let below = effective_skill(&make(boundary - 0.005), 15.0, category);
+            let above = EffectiveSkill::apply(&make(boundary + 0.005), 15.0, category);
+            let below = EffectiveSkill::apply(&make(boundary - 0.005), 15.0, category);
             let jump = (above - below).abs();
             // Even at the steepest point the cliff must stay tiny —
             // anything > 0.10 effective skill units across 1% condition
@@ -626,9 +632,9 @@ mod tests {
         // ordering is: mental ≥ technical ≥ explosive multiplier. Tested
         // before minute 70 so the late-game mental extra doesn't fire.
         let p = build_player(3000, 12.0, 12.0);
-        let tech = effective_skill(&p, 15.0, ActionContext::technical(45));
-        let mental = effective_skill(&p, 15.0, ActionContext::mental(45));
-        let expl = effective_skill(&p, 15.0, ActionContext::explosive(45));
+        let tech = EffectiveSkill::apply(&p, 15.0, ActionContext::technical(45));
+        let mental = EffectiveSkill::apply(&p, 15.0, ActionContext::mental(45));
+        let expl = EffectiveSkill::apply(&p, 15.0, ActionContext::explosive(45));
         assert!(mental >= tech - 1e-3);
         assert!(tech >= expl - 1e-3);
     }
@@ -640,8 +646,8 @@ mod tests {
         // taper prevents elite fitness from nullifying broken legs.
         let elite_broken = build_player(1500, 19.0, 18.0);
         let elite_fresh = build_player(9500, 19.0, 18.0);
-        let broken = effective_skill(&elite_broken, 15.0, ActionContext::explosive(85));
-        let fresh = effective_skill(&elite_fresh, 15.0, ActionContext::explosive(85));
+        let broken = EffectiveSkill::apply(&elite_broken, 15.0, ActionContext::explosive(85));
+        let fresh = EffectiveSkill::apply(&elite_fresh, 15.0, ActionContext::explosive(85));
         // Broken-legs elite must lose at least 10% explosive vs fresh.
         assert!(
             fresh - broken >= 1.50,
@@ -650,7 +656,7 @@ mod tests {
         // But the elite must still outperform a weak-stamina player
         // at the same shattered condition.
         let weak_broken = build_player(1500, 6.0, 6.0);
-        let weak = effective_skill(&weak_broken, 15.0, ActionContext::explosive(85));
+        let weak = EffectiveSkill::apply(&weak_broken, 15.0, ActionContext::explosive(85));
         assert!(broken > weak);
     }
 
@@ -659,7 +665,7 @@ mod tests {
         // The taper only kicks in below the freshness threshold. A
         // fully-fresh elite player must still take zero penalty.
         let elite = build_player(9800, 19.0, 18.0);
-        let s = effective_skill(&elite, 15.0, ActionContext::explosive(20));
+        let s = EffectiveSkill::apply(&elite, 15.0, ActionContext::explosive(20));
         assert!((s - 15.0).abs() < 1e-3);
     }
 
@@ -681,9 +687,9 @@ mod tests {
         ];
         for &(cond, exp_t, exp_m, exp_e) in probes {
             let p = make(cond);
-            let t = effective_skill(&p, 10.0, ActionContext::technical(20)) / 10.0;
-            let m = effective_skill(&p, 10.0, ActionContext::mental(20)) / 10.0;
-            let e = effective_skill(&p, 10.0, ActionContext::explosive(20)) / 10.0;
+            let t = EffectiveSkill::apply(&p, 10.0, ActionContext::technical(20)) / 10.0;
+            let m = EffectiveSkill::apply(&p, 10.0, ActionContext::mental(20)) / 10.0;
+            let e = EffectiveSkill::apply(&p, 10.0, ActionContext::explosive(20)) / 10.0;
             assert!(
                 (t - exp_t).abs() < 0.04,
                 "tech at {cond}: got {t}, want {exp_t}"

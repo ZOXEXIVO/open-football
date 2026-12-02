@@ -48,7 +48,7 @@ use crate::r#match::engine::ball::ball::block_diag::CrossPriceCensus;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::contest::pass_block::PassBlock;
 use crate::r#match::midfielders::states::shared::{LaneAhead, Opportunity};
-use crate::r#match::player::strategies::players::ops::skill::traits_bias::movement_bias;
+use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 #[cfg(feature = "match-logs")]
@@ -491,8 +491,9 @@ impl FlankPlay {
         // outside goes outside — and how open the inside has to look is
         // his own: a man who cuts inside takes a tighter lane, one who
         // hugs the line wants a wide one before he leaves it.
-        let inside_bar =
-            (Self::INSIDE_LANE_OPEN - movement_bias(ctx.player).cut_inside_delta).clamp(0.2, 0.9);
+        let inside_bar = (Self::INSIDE_LANE_OPEN
+            - TraitBias::movement(ctx.player).cut_inside_delta)
+            .clamp(0.2, 0.9);
         if lane_openness > inside_bar {
             return None;
         }

@@ -1,7 +1,7 @@
 use crate::Tactics;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::POSSESSION_CENSUS;
-use crate::r#match::player::strategies::players::ops::skill::traits_bias::movement_bias;
+use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 use crate::r#match::player::strategies::shared::players::ops::box_movement::BoxMovement;
 use crate::r#match::{
     AttackPlan, BoxSlot, DefensiveDuty, DefensivePlan, Flank, GamePhase, MatchCoach, MatchContext,
@@ -368,7 +368,8 @@ impl<'b> TeamOperationsImpl<'b> {
             // Where on that flank is his own: on the paint, or a stride
             // inside it looking to come in.
             let anchor = WidePlan::width_anchor(block, flank, field_height, hug);
-            let toward_line = movement_bias(self.ctx.player).touchline_offset_units * flank.sign();
+            let toward_line =
+                TraitBias::movement(self.ctx.player).touchline_offset_units * flank.sign();
             return Some(Vector3::new(
                 anchor.x,
                 (anchor.y + toward_line).clamp(10.0, field_height - 10.0),

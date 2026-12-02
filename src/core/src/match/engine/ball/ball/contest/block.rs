@@ -23,7 +23,7 @@ use crate::r#match::events::EventCollection;
 use crate::r#match::player::diagnostics::defender_census::{DeflectionKind, TakeRule};
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchRng, PassOriginRestart, PlayerSide};
@@ -404,11 +404,13 @@ impl Ball {
         let block_tech = EffSkillCtx::technical(block_minute);
         let block_mental = EffSkillCtx::mental(block_minute);
         let block_expl = EffSkillCtx::explosive(block_minute);
-        let bravery = effective_skill(player, player.skills.mental.bravery, block_mental);
-        let positioning = effective_skill(player, player.skills.mental.positioning, block_mental);
-        let anticipation = effective_skill(player, player.skills.mental.anticipation, block_mental);
-        let agility = effective_skill(player, player.skills.physical.agility, block_expl);
-        let tackling = effective_skill(player, player.skills.technical.tackling, block_tech);
+        let bravery = EffectiveSkill::apply(player, player.skills.mental.bravery, block_mental);
+        let positioning =
+            EffectiveSkill::apply(player, player.skills.mental.positioning, block_mental);
+        let anticipation =
+            EffectiveSkill::apply(player, player.skills.mental.anticipation, block_mental);
+        let agility = EffectiveSkill::apply(player, player.skills.physical.agility, block_expl);
+        let tackling = EffectiveSkill::apply(player, player.skills.technical.tackling, block_tech);
         let skill_factor = (bravery * 0.25
             + positioning * 0.25
             + anticipation * 0.25

@@ -4,6 +4,8 @@
 //! anchor advances naturally during normal play; only a genuinely
 //! stuck region trips the safety net and force-kicks the ball clear.
 
+#[cfg(feature = "match-logs")]
+use self::dead_ball_diag::DeadBallDiag;
 use crate::r#match::engine::ball::ball::Ball;
 use crate::r#match::{MatchPlayer, PlayerSide};
 use nalgebra::Vector3;
@@ -29,6 +31,7 @@ use nalgebra::Vector3;
 /// comment claims.
 #[cfg(feature = "match-logs")]
 pub mod dead_ball_diag {
+    pub struct DeadBallDiag;
     use crate::r#match::ActivityIntensity;
     use std::cmp::Reverse;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -313,44 +316,45 @@ pub mod dead_ball_diag {
     pub static MOTION_KEEPER_TICKS: AtomicU64 = AtomicU64::new(0);
     pub static MOTION_KEEPER_DISTANCE_X1000: AtomicU64 = AtomicU64::new(0);
 
-    /// `(samples, mean carrier cap, mean chaser cap, mean carrier speed,
-    ///   mean chaser speed, share outpaced, tier counts)`
-    pub fn chase_speed_snapshot() -> (u64, f32, f32, f32, f32, f32, [u64; 5]) {
-        let n = CHASE_SAMPLES.load(Ordering::Relaxed);
-        let d = n.max(1) as f32 * 1000.0;
-        let mut tiers = [0u64; 5];
-        for (i, t) in tiers.iter_mut().enumerate() {
-            *t = CHASE_TIER[i].load(Ordering::Relaxed);
+    impl DeadBallDiag {
+        /// `(samples, mean carrier cap, mean chaser cap, mean carrier speed,
+        ///   mean chaser speed, share outpaced, tier counts)`
+        pub fn chase_speed_snapshot() -> (u64, f32, f32, f32, f32, f32, [u64; 5]) {
+            let n = CHASE_SAMPLES.load(Ordering::Relaxed);
+            let d = n.max(1) as f32 * 1000.0;
+            let mut tiers = [0u64; 5];
+            for (i, t) in tiers.iter_mut().enumerate() {
+                *t = CHASE_TIER[i].load(Ordering::Relaxed);
+            }
+            (
+                n,
+                CHASE_CARRIER_CAP_X1000.load(Ordering::Relaxed) as f32 / d,
+                CHASE_CHASER_CAP_X1000.load(Ordering::Relaxed) as f32 / d,
+                CHASE_CARRIER_SPD_X1000.load(Ordering::Relaxed) as f32 / d,
+                CHASE_CHASER_SPD_X1000.load(Ordering::Relaxed) as f32 / d,
+                CHASE_OUTPACED.load(Ordering::Relaxed) as f32 / n.max(1) as f32,
+                tiers,
+            )
         }
-        (
-            n,
-            CHASE_CARRIER_CAP_X1000.load(Ordering::Relaxed) as f32 / d,
-            CHASE_CHASER_CAP_X1000.load(Ordering::Relaxed) as f32 / d,
-            CHASE_CARRIER_SPD_X1000.load(Ordering::Relaxed) as f32 / d,
-            CHASE_CHASER_SPD_X1000.load(Ordering::Relaxed) as f32 / d,
-            CHASE_OUTPACED.load(Ordering::Relaxed) as f32 / n.max(1) as f32,
-            tiers,
-        )
-    }
-
-    /// `(bucket counts, by-third counts, mean nearest in metres, mean
-    /// engagers within 10 m)`.
-    pub fn carrier_pressure_snapshot() -> ([u64; 5], [u64; 15], f32, f32) {
-        let mut buckets = [0u64; 5];
-        for i in 0..5 {
-            buckets[i] = CARRIER_PRESSURE[i].load(Ordering::Relaxed);
+        /// `(bucket counts, by-third counts, mean nearest in metres, mean
+        /// engagers within 10 m)`.
+        pub fn carrier_pressure_snapshot() -> ([u64; 5], [u64; 15], f32, f32) {
+            let mut buckets = [0u64; 5];
+            for i in 0..5 {
+                buckets[i] = CARRIER_PRESSURE[i].load(Ordering::Relaxed);
+            }
+            let mut thirds = [0u64; 15];
+            for i in 0..15 {
+                thirds[i] = CARRIER_PRESSURE_BY_THIRD[i].load(Ordering::Relaxed);
+            }
+            let n = CARRIER_SAMPLES.load(Ordering::Relaxed).max(1);
+            (
+                buckets,
+                thirds,
+                CARRIER_NEAREST_X10.load(Ordering::Relaxed) as f32 / n as f32 / 10.0 * 0.125,
+                CARRIER_ENGAGERS.load(Ordering::Relaxed) as f32 / n as f32,
+            )
         }
-        let mut thirds = [0u64; 15];
-        for i in 0..15 {
-            thirds[i] = CARRIER_PRESSURE_BY_THIRD[i].load(Ordering::Relaxed);
-        }
-        let n = CARRIER_SAMPLES.load(Ordering::Relaxed).max(1);
-        (
-            buckets,
-            thirds,
-            CARRIER_NEAREST_X10.load(Ordering::Relaxed) as f32 / n as f32 / 10.0 * 0.125,
-            CARRIER_ENGAGERS.load(Ordering::Relaxed) as f32 / n as f32,
-        )
     }
 
     /// What actually happens INSIDE a stall.
@@ -373,19 +377,21 @@ pub mod dead_ball_diag {
     /// pass or set-piece delivery in progress).
     pub static STALL_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 
-    /// `(turnovers during stalls, of which cross-team, zone histogram,
-    /// in-flight ticks)`.
-    pub fn stall_churn_snapshot() -> (u64, u64, [u64; 4], u64) {
-        let mut zones = [0u64; 4];
-        for i in 0..4 {
-            zones[i] = STALL_ZONE[i].load(Ordering::Relaxed);
+    impl DeadBallDiag {
+        /// `(turnovers during stalls, of which cross-team, zone histogram,
+        /// in-flight ticks)`.
+        pub fn stall_churn_snapshot() -> (u64, u64, [u64; 4], u64) {
+            let mut zones = [0u64; 4];
+            for i in 0..4 {
+                zones[i] = STALL_ZONE[i].load(Ordering::Relaxed);
+            }
+            (
+                STALL_TURNOVERS.load(Ordering::Relaxed),
+                STALL_TURNOVERS_CROSS_TEAM.load(Ordering::Relaxed),
+                zones,
+                STALL_IN_FLIGHT.load(Ordering::Relaxed),
+            )
         }
-        (
-            STALL_TURNOVERS.load(Ordering::Relaxed),
-            STALL_TURNOVERS_CROSS_TEAM.load(Ordering::Relaxed),
-            zones,
-            STALL_IN_FLIGHT.load(Ordering::Relaxed),
-        )
     }
 
     /// Ownership churn. A stall whose owner is always freshly-entered
@@ -400,159 +406,160 @@ pub mod dead_ball_diag {
     /// 1 / 2-5 / 6-25 / 26-100 / 100+.
     pub static SPELL_LENGTH: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-    #[inline]
-    pub fn spell_bucket(ticks: u32) -> usize {
-        match ticks {
-            0..=1 => 0,
-            2..=5 => 1,
-            6..=25 => 2,
-            26..=100 => 3,
-            _ => 4,
+    impl DeadBallDiag {
+        #[inline]
+        pub fn spell_bucket(ticks: u32) -> usize {
+            match ticks {
+                0..=1 => 0,
+                2..=5 => 1,
+                6..=25 => 2,
+                26..=100 => 3,
+                _ => 4,
+            }
         }
     }
 
     pub const SPELL_LABELS: [&str; 5] = ["1", "2-5", "6-25", "26-100", "100+"];
 
-    /// Dwell split for one state id, as percentages of its stuck ticks.
-    pub fn dwell_for_state(state: u16) -> [u64; 5] {
-        let mut out = [0u64; 5];
-        let base = state as usize * 5;
-        for i in 0..5 {
-            out[i] = STUCK_DWELL_BY_STATE[base + i].load(Ordering::Relaxed);
+    impl DeadBallDiag {
+        /// Dwell split for one state id, as percentages of its stuck ticks.
+        pub fn dwell_for_state(state: u16) -> [u64; 5] {
+            let mut out = [0u64; 5];
+            let base = state as usize * 5;
+            for i in 0..5 {
+                out[i] = STUCK_DWELL_BY_STATE[base + i].load(Ordering::Relaxed);
+            }
+            out
         }
-        out
-    }
-
-    /// `(ticks a TakeBall state owned the ball, distinct spells)`.
-    pub fn takeball_ownership_snapshot() -> (u64, u64) {
-        (
-            TAKEBALL_OWN_TICKS.load(Ordering::Relaxed),
-            TAKEBALL_OWN_SPELLS.load(Ordering::Relaxed),
-        )
-    }
-
-    /// `(gained, lost, self-reclaims, spell-length histogram)`.
-    pub fn churn_snapshot() -> (u64, u64, u64, [u64; 5]) {
-        let mut spells = [0u64; 5];
-        for i in 0..5 {
-            spells[i] = SPELL_LENGTH[i].load(Ordering::Relaxed);
+        /// `(ticks a TakeBall state owned the ball, distinct spells)`.
+        pub fn takeball_ownership_snapshot() -> (u64, u64) {
+            (
+                TAKEBALL_OWN_TICKS.load(Ordering::Relaxed),
+                TAKEBALL_OWN_SPELLS.load(Ordering::Relaxed),
+            )
         }
-        (
-            OWNERSHIP_GAINED.load(Ordering::Relaxed),
-            OWNERSHIP_LOST.load(Ordering::Relaxed),
-            OWNERSHIP_RECLAIMED_SELF.load(Ordering::Relaxed),
-            spells,
-        )
-    }
-
-    #[inline]
-    pub fn dwell_bucket(in_state_time: u64) -> usize {
-        match in_state_time {
-            0..=1 => 0,
-            2..=10 => 1,
-            11..=50 => 2,
-            51..=250 => 3,
-            _ => 4,
+        /// `(gained, lost, self-reclaims, spell-length histogram)`.
+        pub fn churn_snapshot() -> (u64, u64, u64, [u64; 5]) {
+            let mut spells = [0u64; 5];
+            for i in 0..5 {
+                spells[i] = SPELL_LENGTH[i].load(Ordering::Relaxed);
+            }
+            (
+                OWNERSHIP_GAINED.load(Ordering::Relaxed),
+                OWNERSHIP_LOST.load(Ordering::Relaxed),
+                OWNERSHIP_RECLAIMED_SELF.load(Ordering::Relaxed),
+                spells,
+            )
+        }
+        #[inline]
+        pub fn dwell_bucket(in_state_time: u64) -> usize {
+            match in_state_time {
+                0..=1 => 0,
+                2..=10 => 1,
+                11..=50 => 2,
+                51..=250 => 3,
+                _ => 4,
+            }
         }
     }
 
     pub const DWELL_LABELS: [&str; 5] = ["0-1", "2-10", "11-50", "51-250", "250+"];
 
-    pub fn reset() {
-        for c in STUCK_TICKS_BY_STATE
-            .iter()
-            .chain(STUCK_EPISODES_BY_STATE.iter())
-            .chain(STUCK_DWELL_BY_STATE.iter())
-        {
-            c.store(0, Ordering::Relaxed);
-        }
-        for c in OWNER_DWELL
-            .iter()
-            .chain(TAKEBALL_DWELL.iter())
-            .chain(SPELL_LENGTH.iter())
-            .chain(STALL_ZONE.iter())
-            .chain(CARRIER_PRESSURE.iter())
-            .chain(CARRIER_PRESSURE_BY_THIRD.iter())
-            .chain(CHASE_TIER.iter())
-            .chain(MOTION_TIER.iter())
-            .chain(MOTION_LINE_TICKS.iter())
-            .chain(MOTION_LINE_DISTANCE_X1000.iter())
-        {
-            c.store(0, Ordering::Relaxed);
-        }
-        for c in [
-            &STALL_TURNOVERS,
-            &STALL_TURNOVERS_CROSS_TEAM,
-            &STALL_IN_FLIGHT,
-            &CARRIER_NEAREST_X10,
-            &CARRIER_SAMPLES,
-            &CARRIER_ENGAGERS,
-            &CHASE_SAMPLES,
-            &MOTION_TICKS,
-            &MOTION_DISTANCE_X1000,
-            &MOTION_STILL,
-            &MOTION_AT_CEILING,
-            &MOTION_CEILING_X1000,
-            &MOTION_TOPSPEED_X1000,
-            &MOTION_TOPSPEED_SQ,
-            &MOTION_KEEPER_TICKS,
-            &MOTION_KEEPER_DISTANCE_X1000,
-            &CHASE_CARRIER_CAP_X1000,
-            &CHASE_CHASER_CAP_X1000,
-            &CHASE_CARRIER_SPD_X1000,
-            &CHASE_CHASER_SPD_X1000,
-            &CHASE_OUTPACED,
-            &STUCK_TICKS_UNOWNED,
-            &STUCK_EPISODES_UNOWNED,
-            &LONGEST_STUCK,
-            &TAKEBALL_OWNER_DIST_X10,
-            &TAKEBALL_SAMPLES,
-            &OWNERSHIP_GAINED,
-            &OWNERSHIP_LOST,
-            &OWNERSHIP_RECLAIMED_SELF,
-            &TAKEBALL_OWN_TICKS,
-            &TAKEBALL_OWN_SPELLS,
-        ] {
-            c.store(0, Ordering::Relaxed);
-        }
-    }
-
-    /// `(owner dwell histogram, TakeBall dwell histogram, mean owner→ball
-    /// distance in units while a TakeBall state held a stuck ball)`.
-    pub fn dwell_snapshot() -> ([u64; 5], [u64; 5], f32) {
-        let mut all = [0u64; 5];
-        let mut tb = [0u64; 5];
-        for i in 0..5 {
-            all[i] = OWNER_DWELL[i].load(Ordering::Relaxed);
-            tb[i] = TAKEBALL_DWELL[i].load(Ordering::Relaxed);
-        }
-        let n = TAKEBALL_SAMPLES.load(Ordering::Relaxed).max(1);
-        let mean = TAKEBALL_OWNER_DIST_X10.load(Ordering::Relaxed) as f32 / n as f32 / 10.0;
-        (all, tb, mean)
-    }
-
-    /// `(rows of (compact_id, ticks, episodes), unowned ticks, unowned
-    /// episodes, longest stall in ticks)`. Rows are only the states that
-    /// actually stalled, so the caller can print a short table.
-    pub fn snapshot() -> (Vec<(u16, u64, u64)>, u64, u64, u64) {
-        let mut rows = Vec::new();
-        for id in 0..STATES {
-            let t = STUCK_TICKS_BY_STATE[id].load(Ordering::Relaxed);
-            if t > 0 {
-                rows.push((
-                    id as u16,
-                    t,
-                    STUCK_EPISODES_BY_STATE[id].load(Ordering::Relaxed),
-                ));
+    impl DeadBallDiag {
+        pub fn reset() {
+            for c in STUCK_TICKS_BY_STATE
+                .iter()
+                .chain(STUCK_EPISODES_BY_STATE.iter())
+                .chain(STUCK_DWELL_BY_STATE.iter())
+            {
+                c.store(0, Ordering::Relaxed);
+            }
+            for c in OWNER_DWELL
+                .iter()
+                .chain(TAKEBALL_DWELL.iter())
+                .chain(SPELL_LENGTH.iter())
+                .chain(STALL_ZONE.iter())
+                .chain(CARRIER_PRESSURE.iter())
+                .chain(CARRIER_PRESSURE_BY_THIRD.iter())
+                .chain(CHASE_TIER.iter())
+                .chain(MOTION_TIER.iter())
+                .chain(MOTION_LINE_TICKS.iter())
+                .chain(MOTION_LINE_DISTANCE_X1000.iter())
+            {
+                c.store(0, Ordering::Relaxed);
+            }
+            for c in [
+                &STALL_TURNOVERS,
+                &STALL_TURNOVERS_CROSS_TEAM,
+                &STALL_IN_FLIGHT,
+                &CARRIER_NEAREST_X10,
+                &CARRIER_SAMPLES,
+                &CARRIER_ENGAGERS,
+                &CHASE_SAMPLES,
+                &MOTION_TICKS,
+                &MOTION_DISTANCE_X1000,
+                &MOTION_STILL,
+                &MOTION_AT_CEILING,
+                &MOTION_CEILING_X1000,
+                &MOTION_TOPSPEED_X1000,
+                &MOTION_TOPSPEED_SQ,
+                &MOTION_KEEPER_TICKS,
+                &MOTION_KEEPER_DISTANCE_X1000,
+                &CHASE_CARRIER_CAP_X1000,
+                &CHASE_CHASER_CAP_X1000,
+                &CHASE_CARRIER_SPD_X1000,
+                &CHASE_CHASER_SPD_X1000,
+                &CHASE_OUTPACED,
+                &STUCK_TICKS_UNOWNED,
+                &STUCK_EPISODES_UNOWNED,
+                &LONGEST_STUCK,
+                &TAKEBALL_OWNER_DIST_X10,
+                &TAKEBALL_SAMPLES,
+                &OWNERSHIP_GAINED,
+                &OWNERSHIP_LOST,
+                &OWNERSHIP_RECLAIMED_SELF,
+                &TAKEBALL_OWN_TICKS,
+                &TAKEBALL_OWN_SPELLS,
+            ] {
+                c.store(0, Ordering::Relaxed);
             }
         }
-        rows.sort_by_key(|row| Reverse(row.1));
-        (
-            rows,
-            STUCK_TICKS_UNOWNED.load(Ordering::Relaxed),
-            STUCK_EPISODES_UNOWNED.load(Ordering::Relaxed),
-            LONGEST_STUCK.load(Ordering::Relaxed),
-        )
+        /// `(owner dwell histogram, TakeBall dwell histogram, mean owner→ball
+        /// distance in units while a TakeBall state held a stuck ball)`.
+        pub fn dwell_snapshot() -> ([u64; 5], [u64; 5], f32) {
+            let mut all = [0u64; 5];
+            let mut tb = [0u64; 5];
+            for i in 0..5 {
+                all[i] = OWNER_DWELL[i].load(Ordering::Relaxed);
+                tb[i] = TAKEBALL_DWELL[i].load(Ordering::Relaxed);
+            }
+            let n = TAKEBALL_SAMPLES.load(Ordering::Relaxed).max(1);
+            let mean = TAKEBALL_OWNER_DIST_X10.load(Ordering::Relaxed) as f32 / n as f32 / 10.0;
+            (all, tb, mean)
+        }
+        /// `(rows of (compact_id, ticks, episodes), unowned ticks, unowned
+        /// episodes, longest stall in ticks)`. Rows are only the states that
+        /// actually stalled, so the caller can print a short table.
+        pub fn snapshot() -> (Vec<(u16, u64, u64)>, u64, u64, u64) {
+            let mut rows = Vec::new();
+            for id in 0..STATES {
+                let t = STUCK_TICKS_BY_STATE[id].load(Ordering::Relaxed);
+                if t > 0 {
+                    rows.push((
+                        id as u16,
+                        t,
+                        STUCK_EPISODES_BY_STATE[id].load(Ordering::Relaxed),
+                    ));
+                }
+            }
+            rows.sort_by_key(|row| Reverse(row.1));
+            (
+                rows,
+                STUCK_TICKS_UNOWNED.load(Ordering::Relaxed),
+                STUCK_EPISODES_UNOWNED.load(Ordering::Relaxed),
+                LONGEST_STUCK.load(Ordering::Relaxed),
+            )
+        }
     }
 }
 
@@ -612,7 +619,7 @@ impl Ball {
             .current_owner
             .and_then(|id| players.iter().find(|p| p.id == id));
         if let Some(p) = owner {
-            let d = dead_ball_diag::dwell_bucket(p.in_state_time);
+            let d = DeadBallDiag::dwell_bucket(p.in_state_time);
             dead_ball_diag::OWNER_DWELL[d].fetch_add(1, Ordering::Relaxed);
             if p.state.is_take_ball() {
                 dead_ball_diag::TAKEBALL_DWELL[d].fetch_add(1, Ordering::Relaxed);
@@ -654,7 +661,7 @@ impl Ball {
             Some(b) => {
                 dead_ball_diag::STUCK_TICKS_BY_STATE[b].fetch_add(1, Ordering::Relaxed);
                 if let Some(p) = owner {
-                    let d = dead_ball_diag::dwell_bucket(p.in_state_time);
+                    let d = DeadBallDiag::dwell_bucket(p.in_state_time);
                     dead_ball_diag::STUCK_DWELL_BY_STATE[b * 5 + d].fetch_add(1, Ordering::Relaxed);
                 }
                 if first {

@@ -11,6 +11,11 @@ use std::cmp::Ordering;
 use std::env::var;
 use std::sync::OnceLock;
 
+/// Pure set-piece intelligence: taker ranking, penalty conversion, wall
+/// sizing and routine selection. Callers fold the returned probabilities or
+/// scores into their own random rolls.
+pub struct SetPieces;
+
 /// Distance band of a direct free kick from goal, in field units (where
 /// 1u = 0.125 m). A direct free kick is never inside the area, so the
 /// nearest band starts at its edge.
@@ -60,55 +65,59 @@ pub struct TakerScore {
     pub score: f32,
 }
 
-/// Score for picking a penalty taker. Higher = better.
-///
-/// `penalty_taking*0.38 + finishing*0.18 + composure*0.18 + pressure_attr*0.14
-/// + technique*0.07 + confidence*0.05`
-///
-/// All skill inputs in 0–20 scale; `confidence_state` in -1..+1.
-pub fn score_penalty_taker(
-    penalty_taking_0_20: f32,
-    finishing_0_20: f32,
-    composure_0_20: f32,
-    pressure_attr_0_20: f32,
-    technique_0_20: f32,
-    confidence_state: f32,
-) -> f32 {
-    let pt = (penalty_taking_0_20 / 20.0).clamp(0.0, 1.0);
-    let fin = (finishing_0_20 / 20.0).clamp(0.0, 1.0);
-    let comp = (composure_0_20 / 20.0).clamp(0.0, 1.0);
-    let pres = (pressure_attr_0_20 / 20.0).clamp(0.0, 1.0);
-    let tech = (technique_0_20 / 20.0).clamp(0.0, 1.0);
-    let conf = ((confidence_state + 1.0) / 2.0).clamp(0.0, 1.0);
-    pt * 0.38 + fin * 0.18 + comp * 0.18 + pres * 0.14 + tech * 0.07 + conf * 0.05
+impl SetPieces {
+    /// Score for picking a penalty taker. Higher = better.
+    ///
+    /// `penalty_taking*0.38 + finishing*0.18 + composure*0.18 + pressure_attr*0.14
+    /// + technique*0.07 + confidence*0.05`
+    ///
+    /// All skill inputs in 0–20 scale; `confidence_state` in -1..+1.
+    pub fn score_penalty_taker(
+        penalty_taking_0_20: f32,
+        finishing_0_20: f32,
+        composure_0_20: f32,
+        pressure_attr_0_20: f32,
+        technique_0_20: f32,
+        confidence_state: f32,
+    ) -> f32 {
+        let pt = (penalty_taking_0_20 / 20.0).clamp(0.0, 1.0);
+        let fin = (finishing_0_20 / 20.0).clamp(0.0, 1.0);
+        let comp = (composure_0_20 / 20.0).clamp(0.0, 1.0);
+        let pres = (pressure_attr_0_20 / 20.0).clamp(0.0, 1.0);
+        let tech = (technique_0_20 / 20.0).clamp(0.0, 1.0);
+        let conf = ((confidence_state + 1.0) / 2.0).clamp(0.0, 1.0);
+        pt * 0.38 + fin * 0.18 + comp * 0.18 + pres * 0.14 + tech * 0.07 + conf * 0.05
+    }
 }
 
-/// Score for picking a direct free-kick taker. Higher = better.
-///
-/// `free_kicks*0.34 + technique*0.18 + long_shots*0.12 + crossing*0.12
-/// + vision*0.10 + composure*0.08 + pressure*0.06`.
-pub fn score_free_kick_taker(
-    free_kicks_0_20: f32,
-    technique_0_20: f32,
-    long_shots_0_20: f32,
-    crossing_0_20: f32,
-    vision_0_20: f32,
-    composure_0_20: f32,
-    pressure_attr_0_20: f32,
-) -> f32 {
-    let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
-    n(free_kicks_0_20) * 0.34
-        + n(technique_0_20) * 0.18
-        + n(long_shots_0_20) * 0.12
-        + n(crossing_0_20) * 0.12
-        + n(vision_0_20) * 0.10
-        + n(composure_0_20) * 0.08
-        + n(pressure_attr_0_20) * 0.06
+impl SetPieces {
+    /// Score for picking a direct free-kick taker. Higher = better.
+    ///
+    /// `free_kicks*0.34 + technique*0.18 + long_shots*0.12 + crossing*0.12
+    /// + vision*0.10 + composure*0.08 + pressure*0.06`.
+    pub fn score_free_kick_taker(
+        free_kicks_0_20: f32,
+        technique_0_20: f32,
+        long_shots_0_20: f32,
+        crossing_0_20: f32,
+        vision_0_20: f32,
+        composure_0_20: f32,
+        pressure_attr_0_20: f32,
+    ) -> f32 {
+        let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
+        n(free_kicks_0_20) * 0.34
+            + n(technique_0_20) * 0.18
+            + n(long_shots_0_20) * 0.12
+            + n(crossing_0_20) * 0.12
+            + n(vision_0_20) * 0.10
+            + n(composure_0_20) * 0.08
+            + n(pressure_attr_0_20) * 0.06
+    }
 }
 
 /// Population mean of `skill_composites::penalty_execution` among the
 /// players actually *selected* as penalty takers by
-/// [`score_penalty_taker`]. Same role as [`CORNER_DELIVERY_REFERENCE`]:
+/// [`SetPieces::score_penalty_taker`]. Same role as [`CORNER_DELIVERY_REFERENCE`]:
 /// the penalty xG scale is centred on it so reading the taker's own
 /// composite redistributes conversion between good and bad takers
 /// instead of moving the league-wide penalty conversion rate (real:
@@ -119,124 +128,134 @@ pub fn score_free_kick_taker(
 /// run to settle — 59 samples over 250 matches.
 pub const PENALTY_EXECUTION_REFERENCE: f32 = 0.669;
 
-/// Score for picking a corner taker.
-///
-/// `corners*0.45 + crossing*0.30 + technique*0.15 + vision*0.10`.
-pub fn score_corner_taker(
-    corners_0_20: f32,
-    crossing_0_20: f32,
-    technique_0_20: f32,
-    vision_0_20: f32,
-) -> f32 {
-    let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
-    n(corners_0_20) * 0.45
-        + n(crossing_0_20) * 0.30
-        + n(technique_0_20) * 0.15
-        + n(vision_0_20) * 0.10
+impl SetPieces {
+    /// Score for picking a corner taker.
+    ///
+    /// `corners*0.45 + crossing*0.30 + technique*0.15 + vision*0.10`.
+    pub fn score_corner_taker(
+        corners_0_20: f32,
+        crossing_0_20: f32,
+        technique_0_20: f32,
+        vision_0_20: f32,
+    ) -> f32 {
+        let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
+        n(corners_0_20) * 0.45
+            + n(crossing_0_20) * 0.30
+            + n(technique_0_20) * 0.15
+            + n(vision_0_20) * 0.10
+    }
 }
 
-/// Penalty conversion probability.
-///
-/// Base 0.76 ± taker/keeper skill deltas, ± pressure. Clamped to 0.58–0.90
-/// per spec (real-world penalties: 70–82% goals; 10–18% saves; 7–14% off
-/// target — this returns *goal* probability, callers split off-target/save).
-///
-/// Inputs are scores already on 0..1 scale (use `score_penalty_taker` and
-/// `score_keeper_save` to compute them).
-pub fn penalty_conversion_prob(
-    taker_score: f32,
-    keeper_score: f32,
-    match_pressure_0_1: f32,
-    is_shootout: bool,
-) -> f32 {
-    let base = 0.76;
-    // The 0.5-centered baseline — taker_score above 0.5 boosts conversion,
-    // keeper_score above 0.5 reduces it.
-    let taker_delta = (taker_score - 0.5) * 2.0; // -1..+1
-    let keeper_delta = (keeper_score - 0.5) * 2.0;
-    let pressure = match_pressure_0_1.clamp(0.0, 1.0);
-    let shootout_pressure = if is_shootout { 1.0 } else { 0.0 };
+impl SetPieces {
+    /// Penalty conversion probability.
+    ///
+    /// Base 0.76 ± taker/keeper skill deltas, ± pressure. Clamped to 0.58–0.90
+    /// per spec (real-world penalties: 70–82% goals; 10–18% saves; 7–14% off
+    /// target — this returns *goal* probability, callers split off-target/save).
+    ///
+    /// Inputs are scores already on 0..1 scale (use `score_penalty_taker` and
+    /// `score_keeper_save` to compute them).
+    pub fn penalty_conversion_prob(
+        taker_score: f32,
+        keeper_score: f32,
+        match_pressure_0_1: f32,
+        is_shootout: bool,
+    ) -> f32 {
+        let base = 0.76;
+        // The 0.5-centered baseline — taker_score above 0.5 boosts conversion,
+        // keeper_score above 0.5 reduces it.
+        let taker_delta = (taker_score - 0.5) * 2.0; // -1..+1
+        let keeper_delta = (keeper_score - 0.5) * 2.0;
+        let pressure = match_pressure_0_1.clamp(0.0, 1.0);
+        let shootout_pressure = if is_shootout { 1.0 } else { 0.0 };
 
-    let raw = base + taker_delta * 0.16
-        - keeper_delta * 0.10
-        - pressure * 0.04
-        - shootout_pressure * 0.03;
-    raw.clamp(0.58, 0.90)
+        let raw = base + taker_delta * 0.16
+            - keeper_delta * 0.10
+            - pressure * 0.04
+            - shootout_pressure * 0.03;
+        raw.clamp(0.58, 0.90)
+    }
 }
 
-/// Goalkeeper save score (0..1).
-///
-/// `reflexes*0.34 + agility*0.22 + handling*0.14 + anticipation*0.12
-/// + pressure*0.10 + concentration*0.08`. All 0–20 inputs.
-pub fn score_keeper_save(
-    reflexes_0_20: f32,
-    agility_0_20: f32,
-    handling_0_20: f32,
-    anticipation_0_20: f32,
-    pressure_attr_0_20: f32,
-    concentration_0_20: f32,
-) -> f32 {
-    let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
-    n(reflexes_0_20) * 0.34
-        + n(agility_0_20) * 0.22
-        + n(handling_0_20) * 0.14
-        + n(anticipation_0_20) * 0.12
-        + n(pressure_attr_0_20) * 0.10
-        + n(concentration_0_20) * 0.08
+impl SetPieces {
+    /// Goalkeeper save score (0..1).
+    ///
+    /// `reflexes*0.34 + agility*0.22 + handling*0.14 + anticipation*0.12
+    /// + pressure*0.10 + concentration*0.08`. All 0–20 inputs.
+    pub fn score_keeper_save(
+        reflexes_0_20: f32,
+        agility_0_20: f32,
+        handling_0_20: f32,
+        anticipation_0_20: f32,
+        pressure_attr_0_20: f32,
+        concentration_0_20: f32,
+    ) -> f32 {
+        let n = |x: f32| (x / 20.0).clamp(0.0, 1.0);
+        n(reflexes_0_20) * 0.34
+            + n(agility_0_20) * 0.22
+            + n(handling_0_20) * 0.14
+            + n(anticipation_0_20) * 0.12
+            + n(pressure_attr_0_20) * 0.10
+            + n(concentration_0_20) * 0.08
+    }
 }
 
-/// Wall size for a direct free kick, by [`FreeKickBand`]. Increases
-/// close-in, drops by one at a wide angle (callers pass `is_wide_angle`
-/// when the ball is more than 18% of the pitch's height off its middle),
-/// and is never fewer than two.
-///
-///   close (up to 160u, 20 m):     6, 5 wide
-///   mid   (160–200u, 20–25 m):    5, 4 wide
-///   long  (200–256u, 25–32 m):    4, 3 wide
-///   far   (beyond 256u, 32 m):    2, a token wall the restart shape
-///                                 does not line up
-pub fn wall_size_for(band: FreeKickBand, is_wide_angle: bool) -> u8 {
-    let base: u8 = match band {
-        FreeKickBand::Close => 6,
-        FreeKickBand::Mid => 5,
-        FreeKickBand::Long => 4,
-        FreeKickBand::Far => 2,
-    };
-    let adj = if is_wide_angle && band != FreeKickBand::Far {
-        base.saturating_sub(1)
-    } else {
-        base
-    };
-    adj.max(2)
+impl SetPieces {
+    /// Wall size for a direct free kick, by [`FreeKickBand`]. Increases
+    /// close-in, drops by one at a wide angle (callers pass `is_wide_angle`
+    /// when the ball is more than 18% of the pitch's height off its middle),
+    /// and is never fewer than two.
+    ///
+    ///   close (up to 160u, 20 m):     6, 5 wide
+    ///   mid   (160–200u, 20–25 m):    5, 4 wide
+    ///   long  (200–256u, 25–32 m):    4, 3 wide
+    ///   far   (beyond 256u, 32 m):    2, a token wall the restart shape
+    ///                                 does not line up
+    pub fn wall_size_for(band: FreeKickBand, is_wide_angle: bool) -> u8 {
+        let base: u8 = match band {
+            FreeKickBand::Close => 6,
+            FreeKickBand::Mid => 5,
+            FreeKickBand::Long => 4,
+            FreeKickBand::Far => 2,
+        };
+        let adj = if is_wide_angle && band != FreeKickBand::Far {
+            base.saturating_sub(1)
+        } else {
+            base
+        };
+        adj.max(2)
+    }
 }
 
 /// An ordinary player's attribute read against the standard of his match:
 /// where the wall's skill terms are centred.
 const ORDINARY: f32 = 0.65;
 
-/// Probability that the wall blocks/deflects a direct free-kick shot.
-///
-/// A wall and a taker of the match's own standard stop a little over one
-/// direct free kick in five, more from the edge of the area and fewer from
-/// range; the wall's positioning and bravery and the taker's error move it
-/// either side of that. Every skill input is 0..1 and read against the
-/// standard of the match.
-pub fn wall_block_prob(
-    wall_positioning_0_1: f32,
-    wall_bravery_0_1: f32,
-    taker_error_0_1: f32,
-    band: FreeKickBand,
-) -> f32 {
-    let base = match band {
-        FreeKickBand::Close => 0.26,
-        FreeKickBand::Mid => 0.22,
-        FreeKickBand::Long => 0.16,
-        FreeKickBand::Far => 0.06,
-    };
-    let edge = (wall_positioning_0_1.clamp(0.0, 1.0) - ORDINARY) * 0.20
-        + (wall_bravery_0_1.clamp(0.0, 1.0) - ORDINARY) * 0.12
-        + (taker_error_0_1.clamp(0.0, 1.0) - (1.0 - ORDINARY)) * 0.24;
-    (base + edge).clamp(0.04, 0.34)
+impl SetPieces {
+    /// Probability that the wall blocks/deflects a direct free-kick shot.
+    ///
+    /// A wall and a taker of the match's own standard stop a little over one
+    /// direct free kick in five, more from the edge of the area and fewer from
+    /// range; the wall's positioning and bravery and the taker's error move it
+    /// either side of that. Every skill input is 0..1 and read against the
+    /// standard of the match.
+    pub fn wall_block_prob(
+        wall_positioning_0_1: f32,
+        wall_bravery_0_1: f32,
+        taker_error_0_1: f32,
+        band: FreeKickBand,
+    ) -> f32 {
+        let base = match band {
+            FreeKickBand::Close => 0.26,
+            FreeKickBand::Mid => 0.22,
+            FreeKickBand::Long => 0.16,
+            FreeKickBand::Far => 0.06,
+        };
+        let edge = (wall_positioning_0_1.clamp(0.0, 1.0) - ORDINARY) * 0.20
+            + (wall_bravery_0_1.clamp(0.0, 1.0) - ORDINARY) * 0.12
+            + (taker_error_0_1.clamp(0.0, 1.0) - (1.0 - ORDINARY)) * 0.24;
+        (base + edge).clamp(0.04, 0.34)
+    }
 }
 
 /// Score a free-kick choice for the given context. Returns weighted scores
@@ -276,83 +295,86 @@ const SHOT_ANGLE_FULL: f32 = 0.384;
 /// …and how often he shoots from the D: the rest are worked.
 const SHOT_PEAK: f32 = 0.85;
 
-pub fn score_free_kick_choices(
-    band: FreeKickBand,
-    goal_angle: f32,
-    is_indirect: bool,
-    taker_free_kicks_0_1: f32,
-    taker_crossing_0_1: f32,
-    target_aerial_advantage_0_1: f32,
-    chasing_late: bool,
-    protecting_lead_late: bool,
-    env: &MatchEnvironment,
-) -> FreeKickChoiceScores {
-    let fk = taker_free_kicks_0_1.clamp(0.0, 1.0);
-    let crossing = taker_crossing_0_1.clamp(0.0, 1.0);
+impl SetPieces {
+    pub fn score_free_kick_choices(
+        band: FreeKickBand,
+        goal_angle: f32,
+        is_indirect: bool,
+        taker_free_kicks_0_1: f32,
+        taker_crossing_0_1: f32,
+        target_aerial_advantage_0_1: f32,
+        chasing_late: bool,
+        protecting_lead_late: bool,
+        env: &MatchEnvironment,
+    ) -> FreeKickChoiceScores {
+        let fk = taker_free_kicks_0_1.clamp(0.0, 1.0);
+        let crossing = taker_crossing_0_1.clamp(0.0, 1.0);
 
-    // Whether to shoot is how much of the goal he can see, which covers
-    // distance and width with one number; a good free-kick taker shoots
-    // more of them and a poor one fewer.
-    let sight =
-        ((goal_angle - SHOT_ANGLE_NONE) / (SHOT_ANGLE_FULL - SHOT_ANGLE_NONE)).clamp(0.0, 1.0);
-    let mut shot = SHOT_PEAK * sight * sight * (3.0 - 2.0 * sight) * (0.7 + 0.6 * fk);
-    // …and the rest splits by distance between a ball into the box, a
-    // short routine and keeping it.
-    let (delivery, short, recycle) = match band {
-        FreeKickBand::Close => (0.58, 0.26, 0.16),
-        FreeKickBand::Mid => (0.59, 0.29, 0.12),
-        FreeKickBand::Long => (0.57, 0.31, 0.12),
-        FreeKickBand::Far => (0.40, 0.40, 0.20),
-    };
-    let rest = (1.0 - shot).max(0.0);
-    let (mut delivery, mut short, mut recycle) = (delivery * rest, short * rest, recycle * rest);
-    // Strong crossing biases toward box delivery.
-    delivery += (crossing - 0.5).max(0.0) * 0.10;
+        // Whether to shoot is how much of the goal he can see, which covers
+        // distance and width with one number; a good free-kick taker shoots
+        // more of them and a poor one fewer.
+        let sight =
+            ((goal_angle - SHOT_ANGLE_NONE) / (SHOT_ANGLE_FULL - SHOT_ANGLE_NONE)).clamp(0.0, 1.0);
+        let mut shot = SHOT_PEAK * sight * sight * (3.0 - 2.0 * sight) * (0.7 + 0.6 * fk);
+        // …and the rest splits by distance between a ball into the box, a
+        // short routine and keeping it.
+        let (delivery, short, recycle) = match band {
+            FreeKickBand::Close => (0.58, 0.26, 0.16),
+            FreeKickBand::Mid => (0.59, 0.29, 0.12),
+            FreeKickBand::Long => (0.57, 0.31, 0.12),
+            FreeKickBand::Far => (0.40, 0.40, 0.20),
+        };
+        let rest = (1.0 - shot).max(0.0);
+        let (mut delivery, mut short, mut recycle) =
+            (delivery * rest, short * rest, recycle * rest);
+        // Strong crossing biases toward box delivery.
+        delivery += (crossing - 0.5).max(0.0) * 0.10;
 
-    // Aerial advantage on targets pushes toward delivery.
-    delivery += (target_aerial_advantage_0_1 - 0.5).max(0.0) * 0.20;
-    // Poor aerial targets push toward short routines.
-    if target_aerial_advantage_0_1 < 0.4 {
-        short += 0.12;
-    }
+        // Aerial advantage on targets pushes toward delivery.
+        delivery += (target_aerial_advantage_0_1 - 0.5).max(0.0) * 0.20;
+        // Poor aerial targets push toward short routines.
+        if target_aerial_advantage_0_1 < 0.4 {
+            short += 0.12;
+        }
 
-    // Match state.
-    if chasing_late {
-        delivery += 0.08;
-        recycle -= 0.06;
-    }
-    if protecting_lead_late {
-        short += 0.06;
-        recycle += 0.10;
-        shot -= 0.05;
-    }
+        // Match state.
+        if chasing_late {
+            delivery += 0.08;
+            recycle -= 0.06;
+        }
+        if protecting_lead_late {
+            short += 0.06;
+            recycle += 0.10;
+            shot -= 0.05;
+        }
 
-    // Wind suppresses long deliveries and shifts to short.
-    if env.weather == Weather::Wind {
-        delivery -= 0.10;
-        short += 0.07;
-        shot -= 0.03;
-    }
+        // Wind suppresses long deliveries and shifts to short.
+        if env.weather == Weather::Wind {
+            delivery -= 0.10;
+            short += 0.07;
+            shot -= 0.03;
+        }
 
-    // Heavy rain / muddy pitch makes short routines safer.
-    if env.weather == Weather::HeavyRain || env.pitch == Pitch::Muddy {
-        short += 0.05;
-        delivery -= 0.03;
-    }
+        // Heavy rain / muddy pitch makes short routines safer.
+        if env.weather == Weather::HeavyRain || env.pitch == Pitch::Muddy {
+            short += 0.05;
+            delivery -= 0.03;
+        }
 
-    // Indirect FKs cannot be shot directly at goal — applied last so any
-    // skill/state bonuses to shot are zeroed out, redistributed to delivery.
-    if is_indirect {
-        delivery += shot;
-        shot = 0.0;
-    }
+        // Indirect FKs cannot be shot directly at goal — applied last so any
+        // skill/state bonuses to shot are zeroed out, redistributed to delivery.
+        if is_indirect {
+            delivery += shot;
+            shot = 0.0;
+        }
 
-    // Clamp non-negative; caller normalises if needed.
-    FreeKickChoiceScores {
-        direct_shot: shot.max(0.0),
-        box_delivery: delivery.max(0.0),
-        short_routine: short.max(0.0),
-        recycle: recycle.max(0.0),
+        // Clamp non-negative; caller normalises if needed.
+        FreeKickChoiceScores {
+            direct_shot: shot.max(0.0),
+            box_delivery: delivery.max(0.0),
+            short_routine: short.max(0.0),
+            recycle: recycle.max(0.0),
+        }
     }
 }
 
@@ -422,7 +444,7 @@ impl CornerScores {
 /// **A corner routine is drawn from the five, not maximised over them.**
 ///
 /// `OF_CORNER_MIX_OFF=1` restores the pre-2026-08-26 argmax exactly. The
-/// A/B control for the channel — see [`pick_corner_routine`].
+/// A/B control for the channel — see [`SetPieces::pick_corner_routine`].
 pub struct CornerRoutineMix;
 
 impl CornerRoutineMix {
@@ -437,149 +459,153 @@ impl CornerRoutineMix {
     }
 }
 
-/// Score the five corner routines.
-///
-/// Inputs:
-/// - taker_corners_0_20 — taker's corners attribute
-/// - taker_crossing_0_20 — taker's crossing attribute
-/// - target_aerial_advantage_0_1 — average attacking-target aerial advantage
-///   (heading + jumping + strength avg of attackers minus defenders, normalised)
-/// - opponent_gk_aerial_score_0_1 — GK command_of_area+aerial_reach combined
-///   (0..1, higher = better at claiming crosses)
-/// - chasing_late, protecting_lead — match state
-/// - env — for wind effects
-pub fn score_corner_routines(
-    taker_corners_0_1: f32,
-    taker_crossing_0_1: f32,
-    target_aerial_advantage_0_1: f32,
-    opponent_gk_aerial_score_0_1: f32,
-    chasing_late: bool,
-    protecting_lead: bool,
-    env: &MatchEnvironment,
-) -> CornerScores {
-    let corners = taker_corners_0_1.clamp(0.0, 1.0);
-    let crossing = taker_crossing_0_1.clamp(0.0, 1.0);
+impl SetPieces {
+    /// Score the five corner routines.
+    ///
+    /// Inputs:
+    /// - taker_corners_0_20 — taker's corners attribute
+    /// - taker_crossing_0_20 — taker's crossing attribute
+    /// - target_aerial_advantage_0_1 — average attacking-target aerial advantage
+    ///   (heading + jumping + strength avg of attackers minus defenders, normalised)
+    /// - opponent_gk_aerial_score_0_1 — GK command_of_area+aerial_reach combined
+    ///   (0..1, higher = better at claiming crosses)
+    /// - chasing_late, protecting_lead — match state
+    /// - env — for wind effects
+    pub fn score_corner_routines(
+        taker_corners_0_1: f32,
+        taker_crossing_0_1: f32,
+        target_aerial_advantage_0_1: f32,
+        opponent_gk_aerial_score_0_1: f32,
+        chasing_late: bool,
+        protecting_lead: bool,
+        env: &MatchEnvironment,
+    ) -> CornerScores {
+        let corners = taker_corners_0_1.clamp(0.0, 1.0);
+        let crossing = taker_crossing_0_1.clamp(0.0, 1.0);
 
-    // Per-spec base probabilities.
-    let mut near = 0.22_f32;
-    let mut spot = 0.32_f32;
-    let mut far = 0.22_f32;
-    let mut short = 0.14_f32;
-    let mut edge = 0.10_f32;
+        // Per-spec base probabilities.
+        let mut near = 0.22_f32;
+        let mut spot = 0.32_f32;
+        let mut far = 0.22_f32;
+        let mut short = 0.14_f32;
+        let mut edge = 0.10_f32;
 
-    let elite_corners = corners >= 0.75 || crossing >= 0.75;
-    if elite_corners {
-        spot += 0.05;
-        far += 0.03;
-    }
+        let elite_corners = corners >= 0.75 || crossing >= 0.75;
+        if elite_corners {
+            spot += 0.05;
+            far += 0.03;
+        }
 
-    let poor_aerial = target_aerial_advantage_0_1 < 0.40;
-    if poor_aerial {
-        short += 0.07;
-        edge += 0.05;
-        near -= 0.04;
-        spot -= 0.04;
-        far -= 0.04;
-    }
+        let poor_aerial = target_aerial_advantage_0_1 < 0.40;
+        if poor_aerial {
+            short += 0.07;
+            edge += 0.05;
+            near -= 0.04;
+            spot -= 0.04;
+            far -= 0.04;
+        }
 
-    // Strong opponent GK in the air — short/edge becomes more attractive.
-    if opponent_gk_aerial_score_0_1 >= 0.75 {
-        short += 0.06;
-        edge += 0.04;
-        spot -= 0.05;
-        far -= 0.05;
-    }
+        // Strong opponent GK in the air — short/edge becomes more attractive.
+        if opponent_gk_aerial_score_0_1 >= 0.75 {
+            short += 0.06;
+            edge += 0.04;
+            spot -= 0.05;
+            far -= 0.05;
+        }
 
-    if chasing_late {
-        near += 0.03;
-        spot += 0.04;
-        far += 0.01;
-        short -= 0.04;
-        edge -= 0.04;
-    }
-    if protecting_lead {
-        short += 0.06;
-        edge += 0.04;
-        spot -= 0.04;
-        far -= 0.04;
-        near -= 0.02;
-    }
+        if chasing_late {
+            near += 0.03;
+            spot += 0.04;
+            far += 0.01;
+            short -= 0.04;
+            edge -= 0.04;
+        }
+        if protecting_lead {
+            short += 0.06;
+            edge += 0.04;
+            spot -= 0.04;
+            far -= 0.04;
+            near -= 0.02;
+        }
 
-    if env.weather == Weather::Wind {
-        short += 0.06;
-        near += 0.06;
-        far -= 0.10;
-        spot -= 0.02;
-    }
-    if env.weather == Weather::HeavyRain {
-        short += 0.04;
-        spot -= 0.02;
-        far -= 0.02;
-    }
+        if env.weather == Weather::Wind {
+            short += 0.06;
+            near += 0.06;
+            far -= 0.10;
+            spot -= 0.02;
+        }
+        if env.weather == Weather::HeavyRain {
+            short += 0.04;
+            spot -= 0.02;
+            far -= 0.02;
+        }
 
-    CornerScores {
-        near_post: near.max(0.0),
-        penalty_spot: spot.max(0.0),
-        far_post: far.max(0.0),
-        short: short.max(0.0),
-        edge_cutback: edge.max(0.0),
+        CornerScores {
+            near_post: near.max(0.0),
+            penalty_spot: spot.max(0.0),
+            far_post: far.max(0.0),
+            short: short.max(0.0),
+            edge_cutback: edge.max(0.0),
+        }
     }
 }
 
-/// Pick a throw-in routine — a ball hurled into the box, or the square
-/// one that the overwhelming majority of throw-ins are.
-///
-/// # Two skill cliffs, removed
-///
-/// This was `lt >= 0.70` (long_throws 14/20) with a `lt >= 0.55` (11/20)
-/// relaxation when chasing, over a boolean "is there anybody in there".
-/// Both bars were absolute reads on the raw attribute, which is what
-/// [`crate::r#match::engine::teamplay::standard::MatchStandard`] exists
-/// to stop: the generator's mean is 8.2 at level 8 and 15.1 at level 20,
-/// so the same bar meant "nobody in this league takes long throws" at one
-/// end of the pyramid and "everybody does" at the other. And a bar is a
-/// cliff — 13.9 never threw one, 14.0 always did.
-///
-/// The reach question now belongs to
-/// [`ThrowIn::can_reach_box`](crate::r#match::engine::ball::ball::ThrowIn::can_reach_box),
-/// which asks it as geometry. What is left here is the CHOICE, and it is
-/// continuous: how much of a weapon this throw is (his range against the
-/// division), how good the target in there is, and whether the game state
-/// says throw it anyway.
-///
-/// `aerial_advantage_0_1` is the best attacking aerial composite in the
-/// box.
-pub fn pick_throw_routine(
-    long_throws_0_20: f32,
-    in_attacking_third: bool,
-    aerial_advantage_0_1: f32,
-    chasing_late: bool,
-) -> ThrowRoutine {
-    if !in_attacking_third {
-        return ThrowRoutine::ShortRecycle;
-    }
-    if !ThrowAppetite::armed() {
-        // The pre-2026-08-26 pair of cliffs, restored exactly.
-        let lt = (long_throws_0_20 / 20.0).clamp(0.0, 1.0);
-        let have_target = aerial_advantage_0_1 >= 0.55;
-        if lt >= 0.70 && have_target {
-            return ThrowRoutine::LongBox;
+impl SetPieces {
+    /// Pick a throw-in routine — a ball hurled into the box, or the square
+    /// one that the overwhelming majority of throw-ins are.
+    ///
+    /// # Two skill cliffs, removed
+    ///
+    /// This was `lt >= 0.70` (long_throws 14/20) with a `lt >= 0.55` (11/20)
+    /// relaxation when chasing, over a boolean "is there anybody in there".
+    /// Both bars were absolute reads on the raw attribute, which is what
+    /// [`crate::r#match::engine::teamplay::standard::MatchStandard`] exists
+    /// to stop: the generator's mean is 8.2 at level 8 and 15.1 at level 20,
+    /// so the same bar meant "nobody in this league takes long throws" at one
+    /// end of the pyramid and "everybody does" at the other. And a bar is a
+    /// cliff — 13.9 never threw one, 14.0 always did.
+    ///
+    /// The reach question now belongs to
+    /// [`ThrowIn::can_reach_box`](crate::r#match::engine::ball::ball::ThrowIn::can_reach_box),
+    /// which asks it as geometry. What is left here is the CHOICE, and it is
+    /// continuous: how much of a weapon this throw is (his range against the
+    /// division), how good the target in there is, and whether the game state
+    /// says throw it anyway.
+    ///
+    /// `aerial_advantage_0_1` is the best attacking aerial composite in the
+    /// box.
+    pub fn pick_throw_routine(
+        long_throws_0_20: f32,
+        in_attacking_third: bool,
+        aerial_advantage_0_1: f32,
+        chasing_late: bool,
+    ) -> ThrowRoutine {
+        if !in_attacking_third {
+            return ThrowRoutine::ShortRecycle;
         }
-        if chasing_late && lt >= 0.55 {
-            return ThrowRoutine::LongBox;
+        if !ThrowAppetite::armed() {
+            // The pre-2026-08-26 pair of cliffs, restored exactly.
+            let lt = (long_throws_0_20 / 20.0).clamp(0.0, 1.0);
+            let have_target = aerial_advantage_0_1 >= 0.55;
+            if lt >= 0.70 && have_target {
+                return ThrowRoutine::LongBox;
+            }
+            if chasing_late && lt >= 0.55 {
+                return ThrowRoutine::LongBox;
+            }
+            return ThrowRoutine::ShortRecycle;
         }
-        return ThrowRoutine::ShortRecycle;
-    }
-    let weapon = ThrowAppetite::weapon(long_throws_0_20);
-    let target = ThrowAppetite::target(aerial_advantage_0_1);
-    if weapon * target >= ThrowAppetite::bar(chasing_late) {
-        ThrowRoutine::LongBox
-    } else {
-        ThrowRoutine::ShortRecycle
+        let weapon = ThrowAppetite::weapon(long_throws_0_20);
+        let target = ThrowAppetite::target(aerial_advantage_0_1);
+        if weapon * target >= ThrowAppetite::bar(chasing_late) {
+            ThrowRoutine::LongBox
+        } else {
+            ThrowRoutine::ShortRecycle
+        }
     }
 }
 
-/// The three continuous reads behind [`pick_throw_routine`]: how much of
+/// The three continuous reads behind [`SetPieces::pick_throw_routine`]: how much of
 /// a weapon this throw is, how much of a target is standing in there, and
 /// the bar the product has to clear.
 ///
@@ -690,107 +716,111 @@ impl SetPieceHistory {
     }
 }
 
-/// Pick a corner routine, blocking the recent-history repeat per
-/// `SetPieceHistory::should_block_corner_repeat`.
-///
-/// # Why this is a draw and not an argmax
-///
-/// [`score_corner_routines`] returns a **distribution** — five per-spec
-/// base probabilities (0.22 / 0.32 / 0.22 / 0.14 / 0.10) with skill and
-/// context bumps of ±0.03-0.07 laid over them. Taking the maximum of a
-/// distribution throws the distribution away: the bumps are far too
-/// small to reorder the bases, so the answer is "penalty spot" in
-/// essentially every state of the world, and the two floor routines can
-/// never be reached at all.
-///
-/// Measured over `stats 300 14 14` before this change: near 2%, spot
-/// **82%**, far 15%, short 1%, **edge 0%**. Real corners run roughly
-/// near 15-20 / spot 25-30 / far 20 / short 15-20 / edge 10, and a side
-/// that takes the same corner eighty-two times out of a hundred is not
-/// one anybody has watched. Worse, the whole model above it was inert:
-/// an elite dead-ball taker, a gale, a 3-0 lead and a keeper who
-/// commands his box all moved the scores and none of them could move the
-/// ROUTINE.
-///
-/// Sampling the vector restores the bases as the mix and lets each bump
-/// do exactly what it is sized to do — a few points of share. Same
-/// construction as [`FreeKickResolver::decide`], for the same reason,
-/// and drawn ONCE per set piece by the caller (the award), never per
-/// tick.
-///
-/// The repeat-blocker keeps its meaning: a routine that has just failed
-/// twice running is removed from the draw rather than demoted by one
-/// place.
-///
-/// `roll` is a uniform sample in `[0, 1)` — the caller's own draw, per
-/// this module's no-RNG contract.
-///
-/// [`FreeKickResolver::decide`]: crate::r#match::player::strategies::players::ops::forward_shot_decision
-pub fn pick_corner_routine(
-    scores: &CornerScores,
-    history: &SetPieceHistory,
-    is_home: bool,
-    roll: f32,
-) -> CornerRoutine {
-    if !CornerRoutineMix::armed() {
-        let winner = scores.winner();
-        if !history.should_block_corner_repeat(is_home, winner) {
-            return winner;
+impl SetPieces {
+    /// Pick a corner routine, blocking the recent-history repeat per
+    /// `SetPieceHistory::should_block_corner_repeat`.
+    ///
+    /// # Why this is a draw and not an argmax
+    ///
+    /// [`SetPieces::score_corner_routines`] returns a **distribution** — five per-spec
+    /// base probabilities (0.22 / 0.32 / 0.22 / 0.14 / 0.10) with skill and
+    /// context bumps of ±0.03-0.07 laid over them. Taking the maximum of a
+    /// distribution throws the distribution away: the bumps are far too
+    /// small to reorder the bases, so the answer is "penalty spot" in
+    /// essentially every state of the world, and the two floor routines can
+    /// never be reached at all.
+    ///
+    /// Measured over `stats 300 14 14` before this change: near 2%, spot
+    /// **82%**, far 15%, short 1%, **edge 0%**. Real corners run roughly
+    /// near 15-20 / spot 25-30 / far 20 / short 15-20 / edge 10, and a side
+    /// that takes the same corner eighty-two times out of a hundred is not
+    /// one anybody has watched. Worse, the whole model above it was inert:
+    /// an elite dead-ball taker, a gale, a 3-0 lead and a keeper who
+    /// commands his box all moved the scores and none of them could move the
+    /// ROUTINE.
+    ///
+    /// Sampling the vector restores the bases as the mix and lets each bump
+    /// do exactly what it is sized to do — a few points of share. Same
+    /// construction as [`FreeKickResolver::decide`], for the same reason,
+    /// and drawn ONCE per set piece by the caller (the award), never per
+    /// tick.
+    ///
+    /// The repeat-blocker keeps its meaning: a routine that has just failed
+    /// twice running is removed from the draw rather than demoted by one
+    /// place.
+    ///
+    /// `roll` is a uniform sample in `[0, 1)` — the caller's own draw, per
+    /// this module's no-RNG contract.
+    ///
+    /// [`FreeKickResolver::decide`]: crate::r#match::player::strategies::players::ops::forward_shot_decision
+    pub fn pick_corner_routine(
+        scores: &CornerScores,
+        history: &SetPieceHistory,
+        is_home: bool,
+        roll: f32,
+    ) -> CornerRoutine {
+        if !CornerRoutineMix::armed() {
+            let winner = scores.winner();
+            if !history.should_block_corner_repeat(is_home, winner) {
+                return winner;
+            }
+            return scores
+                .weighted()
+                .iter()
+                .filter(|(r, _)| *r != winner)
+                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
+                .map(|(r, _)| *r)
+                .unwrap_or(winner);
         }
-        return scores
-            .weighted()
-            .iter()
-            .filter(|(r, _)| *r != winner)
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
-            .map(|(r, _)| *r)
-            .unwrap_or(winner);
-    }
 
-    let mut weights = scores.weighted();
-    for (routine, w) in weights.iter_mut() {
-        if history.should_block_corner_repeat(is_home, *routine) {
-            *w = 0.0;
+        let mut weights = scores.weighted();
+        for (routine, w) in weights.iter_mut() {
+            if history.should_block_corner_repeat(is_home, *routine) {
+                *w = 0.0;
+            }
+            *w = w.max(0.0);
         }
-        *w = w.max(0.0);
-    }
-    let total: f32 = weights.iter().map(|(_, w)| *w).sum();
-    if total <= 0.0 {
-        return scores.winner();
-    }
-    // `roll` is [0, 1); pinning the top of the range off the last
-    // bucket's edge keeps the cursor inside the vector for a caller that
-    // hands over an inclusive 1.0.
-    let mut cursor = roll.clamp(0.0, 0.999_999) * total;
-    let mut last = scores.winner();
-    for (routine, w) in weights {
-        if w <= 0.0 {
-            continue;
+        let total: f32 = weights.iter().map(|(_, w)| *w).sum();
+        if total <= 0.0 {
+            return scores.winner();
         }
-        last = routine;
-        cursor -= w;
-        if cursor < 0.0 {
-            return routine;
+        // `roll` is [0, 1); pinning the top of the range off the last
+        // bucket's edge keeps the cursor inside the vector for a caller that
+        // hands over an inclusive 1.0.
+        let mut cursor = roll.clamp(0.0, 0.999_999) * total;
+        let mut last = scores.winner();
+        for (routine, w) in weights {
+            if w <= 0.0 {
+                continue;
+            }
+            last = routine;
+            cursor -= w;
+            if cursor < 0.0 {
+                return routine;
+            }
         }
+        last
     }
-    last
 }
 
-/// Picks an explicit taker if they are still on the field; otherwise
-/// returns the candidate with the highest score from `candidates`.
-pub fn pick_taker(
-    explicit_id: Option<u32>,
-    on_field_ids: &[u32],
-    candidates: &[TakerScore],
-) -> Option<u32> {
-    if let Some(eid) = explicit_id
-        && on_field_ids.contains(&eid)
-    {
-        return Some(eid);
+impl SetPieces {
+    /// Picks an explicit taker if they are still on the field; otherwise
+    /// returns the candidate with the highest score from `candidates`.
+    pub fn pick_taker(
+        explicit_id: Option<u32>,
+        on_field_ids: &[u32],
+        candidates: &[TakerScore],
+    ) -> Option<u32> {
+        if let Some(eid) = explicit_id
+            && on_field_ids.contains(&eid)
+        {
+            return Some(eid);
+        }
+        candidates
+            .iter()
+            .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(Ordering::Equal))
+            .map(|t| t.player_id)
     }
-    candidates
-        .iter()
-        .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(Ordering::Equal))
-        .map(|t| t.player_id)
 }
 
 #[cfg(test)]
@@ -808,73 +838,76 @@ mod tests {
 
     #[test]
     fn high_skilled_penalty_taker_outscores_low() {
-        let high = score_penalty_taker(18.0, 17.0, 16.0, 15.0, 17.0, 0.3);
-        let low = score_penalty_taker(8.0, 9.0, 10.0, 8.0, 10.0, -0.2);
+        let high = SetPieces::score_penalty_taker(18.0, 17.0, 16.0, 15.0, 17.0, 0.3);
+        let low = SetPieces::score_penalty_taker(8.0, 9.0, 10.0, 8.0, 10.0, -0.2);
         assert!(high > low);
         assert!(high <= 1.0 && low >= 0.0);
     }
 
     #[test]
     fn high_skilled_fk_taker_outscores_low() {
-        let high = score_free_kick_taker(18.0, 17.0, 16.0, 16.0, 15.0, 16.0, 14.0);
-        let low = score_free_kick_taker(8.0, 9.0, 8.0, 9.0, 10.0, 10.0, 10.0);
+        let high = SetPieces::score_free_kick_taker(18.0, 17.0, 16.0, 16.0, 15.0, 16.0, 14.0);
+        let low = SetPieces::score_free_kick_taker(8.0, 9.0, 8.0, 9.0, 10.0, 10.0, 10.0);
         assert!(high > low);
     }
 
     #[test]
     fn penalty_prob_clamped_into_band() {
         // Even an elite taker vs a very weak keeper shouldn't break 0.90.
-        let taker = score_penalty_taker(20.0, 20.0, 20.0, 20.0, 20.0, 1.0);
-        let keeper = score_keeper_save(2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
-        let p = penalty_conversion_prob(taker, keeper, 0.0, false);
+        let taker = SetPieces::score_penalty_taker(20.0, 20.0, 20.0, 20.0, 20.0, 1.0);
+        let keeper = SetPieces::score_keeper_save(2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
+        let p = SetPieces::penalty_conversion_prob(taker, keeper, 0.0, false);
         assert!((0.58..=0.90).contains(&p));
         assert!(p > 0.80);
 
         // Worst case still floors at 0.58.
-        let taker_low = score_penalty_taker(2.0, 2.0, 2.0, 2.0, 2.0, -1.0);
-        let keeper_high = score_keeper_save(20.0, 20.0, 20.0, 20.0, 20.0, 20.0);
-        let p_low = penalty_conversion_prob(taker_low, keeper_high, 1.0, true);
+        let taker_low = SetPieces::score_penalty_taker(2.0, 2.0, 2.0, 2.0, 2.0, -1.0);
+        let keeper_high = SetPieces::score_keeper_save(20.0, 20.0, 20.0, 20.0, 20.0, 20.0);
+        let p_low = SetPieces::penalty_conversion_prob(taker_low, keeper_high, 1.0, true);
         assert!((0.58..=0.90).contains(&p_low));
     }
 
     #[test]
     fn shootout_pressure_lowers_conversion() {
-        let taker = score_penalty_taker(15.0, 15.0, 15.0, 15.0, 15.0, 0.0);
-        let keeper = score_keeper_save(15.0, 15.0, 15.0, 15.0, 15.0, 15.0);
-        let normal = penalty_conversion_prob(taker, keeper, 0.5, false);
-        let shootout = penalty_conversion_prob(taker, keeper, 0.5, true);
+        let taker = SetPieces::score_penalty_taker(15.0, 15.0, 15.0, 15.0, 15.0, 0.0);
+        let keeper = SetPieces::score_keeper_save(15.0, 15.0, 15.0, 15.0, 15.0, 15.0);
+        let normal = SetPieces::penalty_conversion_prob(taker, keeper, 0.5, false);
+        let shootout = SetPieces::penalty_conversion_prob(taker, keeper, 0.5, true);
         assert!(shootout <= normal);
     }
 
     #[test]
     fn wall_size_scales_with_distance() {
         assert!(
-            wall_size_for(FreeKickBand::Close, false) >= wall_size_for(FreeKickBand::Mid, false)
+            SetPieces::wall_size_for(FreeKickBand::Close, false)
+                >= SetPieces::wall_size_for(FreeKickBand::Mid, false)
         );
         assert!(
-            wall_size_for(FreeKickBand::Mid, false) >= wall_size_for(FreeKickBand::Long, false)
+            SetPieces::wall_size_for(FreeKickBand::Mid, false)
+                >= SetPieces::wall_size_for(FreeKickBand::Long, false)
         );
         assert!(
-            wall_size_for(FreeKickBand::Long, false) >= wall_size_for(FreeKickBand::Far, false)
+            SetPieces::wall_size_for(FreeKickBand::Long, false)
+                >= SetPieces::wall_size_for(FreeKickBand::Far, false)
         );
     }
 
     #[test]
     fn wide_angle_reduces_wall_size_except_far() {
-        let close_centre = wall_size_for(FreeKickBand::Close, false);
-        let close_wide = wall_size_for(FreeKickBand::Close, true);
+        let close_centre = SetPieces::wall_size_for(FreeKickBand::Close, false);
+        let close_wide = SetPieces::wall_size_for(FreeKickBand::Close, true);
         assert!(close_wide < close_centre);
         // Far band already at minimum, no further reduction.
         assert_eq!(
-            wall_size_for(FreeKickBand::Far, false),
-            wall_size_for(FreeKickBand::Far, true)
+            SetPieces::wall_size_for(FreeKickBand::Far, false),
+            SetPieces::wall_size_for(FreeKickBand::Far, true)
         );
     }
 
     #[test]
     fn wall_block_prob_clamped() {
-        let p_low = wall_block_prob(0.0, 0.0, 0.0, FreeKickBand::Far);
-        let p_high = wall_block_prob(1.0, 1.0, 1.0, FreeKickBand::Close);
+        let p_low = SetPieces::wall_block_prob(0.0, 0.0, 0.0, FreeKickBand::Far);
+        let p_high = SetPieces::wall_block_prob(1.0, 1.0, 1.0, FreeKickBand::Close);
         assert!((0.04..=0.34).contains(&p_low));
         assert!((0.04..=0.34).contains(&p_high));
         assert!(p_high > p_low);
@@ -883,7 +916,7 @@ mod tests {
     #[test]
     fn indirect_fk_never_chooses_direct_shot() {
         let env = MatchEnvironment::default();
-        let scores = score_free_kick_choices(
+        let scores = SetPieces::score_free_kick_choices(
             FreeKickBand::Close,
             0.40,
             true,
@@ -901,7 +934,7 @@ mod tests {
     #[test]
     fn long_distance_fk_avoids_direct_shot() {
         let env = MatchEnvironment::default();
-        let scores = score_free_kick_choices(
+        let scores = SetPieces::score_free_kick_choices(
             FreeKickBand::Far,
             0.12,
             false,
@@ -922,7 +955,7 @@ mod tests {
             weather: crate::r#match::engine::environment::Weather::Wind,
             ..Default::default()
         };
-        let calm_scores = score_free_kick_choices(
+        let calm_scores = SetPieces::score_free_kick_choices(
             FreeKickBand::Long,
             0.22,
             false,
@@ -933,7 +966,7 @@ mod tests {
             false,
             &calm,
         );
-        let windy_scores = score_free_kick_choices(
+        let windy_scores = SetPieces::score_free_kick_choices(
             FreeKickBand::Long,
             0.22,
             false,
@@ -962,25 +995,32 @@ mod tests {
         ];
         // Explicit taker on field — wins regardless of score.
         let on_field = vec![1, 2, 3];
-        assert_eq!(pick_taker(Some(1), &on_field, &candidates), Some(1));
+        assert_eq!(
+            SetPieces::pick_taker(Some(1), &on_field, &candidates),
+            Some(1)
+        );
         // Explicit taker off field — falls back to highest score.
         let on_field = vec![2, 3];
-        assert_eq!(pick_taker(Some(1), &on_field, &candidates), Some(2));
+        assert_eq!(
+            SetPieces::pick_taker(Some(1), &on_field, &candidates),
+            Some(2)
+        );
         // No explicit — highest score.
-        assert_eq!(pick_taker(None, &on_field, &candidates), Some(2));
+        assert_eq!(SetPieces::pick_taker(None, &on_field, &candidates), Some(2));
     }
 
     #[test]
     fn pick_taker_handles_empty() {
-        assert_eq!(pick_taker(None, &[1], &[]), None);
-        assert_eq!(pick_taker(Some(1), &[2], &[]), None);
+        assert_eq!(SetPieces::pick_taker(None, &[1], &[]), None);
+        assert_eq!(SetPieces::pick_taker(Some(1), &[2], &[]), None);
     }
 
     #[test]
     fn corner_short_increases_against_strong_gk() {
         let env = MatchEnvironment::default();
-        let weak_gk = score_corner_routines(0.75, 0.75, 0.55, 0.30, false, false, &env);
-        let strong_gk = score_corner_routines(0.75, 0.75, 0.55, 0.85, false, false, &env);
+        let weak_gk = SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.30, false, false, &env);
+        let strong_gk =
+            SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.85, false, false, &env);
         assert!(strong_gk.short > weak_gk.short);
         assert!(strong_gk.penalty_spot < weak_gk.penalty_spot);
     }
@@ -988,8 +1028,9 @@ mod tests {
     #[test]
     fn corner_short_increases_with_poor_aerial_targets() {
         let env = MatchEnvironment::default();
-        let aerial = score_corner_routines(0.75, 0.75, 0.85, 0.50, false, false, &env);
-        let no_aerial = score_corner_routines(0.75, 0.75, 0.20, 0.50, false, false, &env);
+        let aerial = SetPieces::score_corner_routines(0.75, 0.75, 0.85, 0.50, false, false, &env);
+        let no_aerial =
+            SetPieces::score_corner_routines(0.75, 0.75, 0.20, 0.50, false, false, &env);
         assert!(no_aerial.short > aerial.short);
     }
 
@@ -1000,8 +1041,10 @@ mod tests {
             weather: crate::r#match::engine::environment::Weather::Wind,
             ..Default::default()
         };
-        let calm_scores = score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &calm);
-        let wind_scores = score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &windy);
+        let calm_scores =
+            SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &calm);
+        let wind_scores =
+            SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &windy);
         assert!(wind_scores.short > calm_scores.short);
         assert!(wind_scores.near_post > calm_scores.near_post);
         assert!(wind_scores.far_post < calm_scores.far_post);
@@ -1010,8 +1053,9 @@ mod tests {
     #[test]
     fn corner_protecting_lead_pushes_short_recycle() {
         let env = MatchEnvironment::default();
-        let neutral = score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &env);
-        let protecting = score_corner_routines(0.75, 0.75, 0.55, 0.50, false, true, &env);
+        let neutral = SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &env);
+        let protecting =
+            SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.50, false, true, &env);
         assert!(protecting.short > neutral.short);
         assert!(protecting.penalty_spot < neutral.penalty_spot);
     }
@@ -1020,22 +1064,22 @@ mod tests {
     fn long_throw_needs_the_third_the_arm_and_a_target() {
         // Off the attacking third — never long, whoever is throwing.
         assert_eq!(
-            pick_throw_routine(20.0, false, 0.80, true),
+            SetPieces::pick_throw_routine(20.0, false, 0.80, true),
             ThrowRoutine::ShortRecycle
         );
         // A specialist with a real target in there throws it.
         assert_eq!(
-            pick_throw_routine(18.0, true, 0.70, false),
+            SetPieces::pick_throw_routine(18.0, true, 0.70, false),
             ThrowRoutine::LongBox
         );
         // Same arm, nobody worth aiming at — recycle.
         assert_eq!(
-            pick_throw_routine(18.0, true, 0.20, false),
+            SetPieces::pick_throw_routine(18.0, true, 0.20, false),
             ThrowRoutine::ShortRecycle
         );
         // Ordinary thrower, good target — recycle.
         assert_eq!(
-            pick_throw_routine(8.0, true, 0.70, false),
+            SetPieces::pick_throw_routine(8.0, true, 0.70, false),
             ThrowRoutine::ShortRecycle
         );
     }
@@ -1047,18 +1091,18 @@ mod tests {
     fn the_same_arm_reads_the_target() {
         // 14.5/20 is inside the band, so the target decides it.
         assert_eq!(
-            pick_throw_routine(14.5, true, 0.75, false),
+            SetPieces::pick_throw_routine(14.5, true, 0.75, false),
             ThrowRoutine::LongBox,
             "elite target"
         );
         assert_eq!(
-            pick_throw_routine(14.5, true, 0.50, false),
+            SetPieces::pick_throw_routine(14.5, true, 0.50, false),
             ThrowRoutine::ShortRecycle,
             "ordinary target"
         );
         // 14.0 is just under the bar.
         assert_eq!(
-            pick_throw_routine(14.0, true, 0.75, false),
+            SetPieces::pick_throw_routine(14.0, true, 0.75, false),
             ThrowRoutine::ShortRecycle
         );
     }
@@ -1069,8 +1113,8 @@ mod tests {
     fn long_throw_appetite_is_monotone_in_the_attribute() {
         let mut seen_long = false;
         for lt in 1..=40 {
-            let long =
-                pick_throw_routine(lt as f32 * 0.5, true, 0.70, false) == ThrowRoutine::LongBox;
+            let long = SetPieces::pick_throw_routine(lt as f32 * 0.5, true, 0.70, false)
+                == ThrowRoutine::LongBox;
             if seen_long {
                 assert!(
                     long,
@@ -1088,16 +1132,16 @@ mod tests {
     #[test]
     fn chasing_late_lowers_the_bar_without_inventing_an_arm() {
         assert_eq!(
-            pick_throw_routine(14.0, true, 0.60, false),
+            SetPieces::pick_throw_routine(14.0, true, 0.60, false),
             ThrowRoutine::ShortRecycle
         );
         assert_eq!(
-            pick_throw_routine(14.0, true, 0.60, true),
+            SetPieces::pick_throw_routine(14.0, true, 0.60, true),
             ThrowRoutine::LongBox
         );
         // A man who cannot throw it that far still cannot when chasing.
         assert_eq!(
-            pick_throw_routine(3.0, true, 0.60, true),
+            SetPieces::pick_throw_routine(3.0, true, 0.60, true),
             ThrowRoutine::ShortRecycle
         );
     }
@@ -1153,16 +1197,18 @@ mod tests {
         for i in 0..200 {
             let roll = i as f32 / 200.0;
             assert_ne!(
-                pick_corner_routine(&scores, &hist, true, roll),
+                SetPieces::pick_corner_routine(&scores, &hist, true, roll),
                 CornerRoutine::PenaltySpot,
                 "roll={roll}"
             );
         }
         // …and the away side is unaffected by the home side's history.
-        assert!((0..200).any(
-            |i| pick_corner_routine(&scores, &hist, false, i as f32 / 200.0)
-                == CornerRoutine::PenaltySpot
-        ));
+        assert!((0..200).any(|i| SetPieces::pick_corner_routine(
+            &scores,
+            &hist,
+            false,
+            i as f32 / 200.0
+        ) == CornerRoutine::PenaltySpot));
     }
 
     /// The point of the change: every routine with weight must be
@@ -1174,7 +1220,12 @@ mod tests {
         let scores = spread_scores();
         let mut seen = HashSet::new();
         for i in 0..1000 {
-            seen.insert(pick_corner_routine(&scores, &hist, true, i as f32 / 1000.0));
+            seen.insert(SetPieces::pick_corner_routine(
+                &scores,
+                &hist,
+                true,
+                i as f32 / 1000.0,
+            ));
         }
         assert_eq!(seen.len(), 5, "unreachable routines: {seen:?}");
     }
@@ -1190,7 +1241,7 @@ mod tests {
         let n = 10_000;
         let spot = (0..n)
             .filter(|i| {
-                pick_corner_routine(&scores, &hist, true, *i as f32 / n as f32)
+                SetPieces::pick_corner_routine(&scores, &hist, true, *i as f32 / n as f32)
                     == CornerRoutine::PenaltySpot
             })
             .count() as f32

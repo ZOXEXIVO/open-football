@@ -8,8 +8,9 @@ use super::NationalTeam;
 use crate::club::player::mind::{ActorRef, EpisodeKind};
 use crate::continent::Continent;
 use crate::{
-    HappinessEventCause, HappinessEventContext, HappinessEventScope, HappinessEventSeverity,
-    HappinessEventType, NationalTeamEventContext, NationalTeamEventKind, PlayerStatusType,
+    Country, HappinessEventCause, HappinessEventContext, HappinessEventScope,
+    HappinessEventSeverity, HappinessEventType, NationalSquadPlayer, NationalTeamEventContext,
+    NationalTeamEventKind, Player, PlayerStatusType,
 };
 use chrono::NaiveDate;
 use rayon::iter::ParallelIterator;
@@ -17,6 +18,44 @@ use rayon::prelude::IntoParallelRefMutIterator;
 use rustc_hash::FxHashSet;
 
 impl NationalTeam {
+    /// Every squad member's id across the world, read through `squad`.
+    fn squad_ids(
+        continents: &[Continent],
+        squad: impl for<'a> Fn(&'a Country) -> &'a [NationalSquadPlayer],
+    ) -> FxHashSet<u32> {
+        let mut ids = FxHashSet::default();
+        for continent in continents {
+            for country in continent.countries.iter() {
+                for pick in squad(country) {
+                    ids.insert(pick.player_id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Run `visit` for every club player in the world, in parallel by
+    /// country. `club_id` travels with the player because the memory
+    /// episode needs somewhere to file the moment.
+    fn for_each_world_player(
+        continents: &mut [Continent],
+        visit: impl Fn(&mut Player, u32) + Sync + Send,
+    ) {
+        continents
+            .par_iter_mut()
+            .flat_map(|continent| continent.countries.par_iter_mut())
+            .for_each(|country| {
+                for club in country.clubs.iter_mut() {
+                    let club_id = club.id;
+                    for team in club.teams.iter_mut() {
+                        for player in team.players.iter_mut() {
+                            visit(player, club_id);
+                        }
+                    }
+                }
+            });
+    }
+
     /// Apply / release `PlayerStatusType::Int` across every club in
     /// every continent, based on each country's current squad.
     ///
@@ -29,116 +68,100 @@ impl NationalTeam {
         continents: &mut [Continent],
         date: NaiveDate,
     ) {
-        let mut called_up: FxHashSet<u32> = FxHashSet::default();
-        for continent in continents.iter() {
-            for country in continent.countries.iter() {
-                for sp in &country.national_team.squad {
-                    called_up.insert(sp.player_id);
+        let called_up = Self::squad_ids(continents, |country| &country.national_team.squad);
+
+        Self::for_each_world_player(continents, |player, club_id| {
+            let is_called_up = called_up.contains(&player.id);
+            let was_in = player.statuses.has(PlayerStatusType::Int);
+
+            if is_called_up {
+                player.statuses.add(date, PlayerStatusType::Int);
+                if !was_in {
+                    Self::record_callup(player, date, club_id);
                 }
+            } else if was_in {
+                player.statuses.remove(PlayerStatusType::Int);
+                Self::record_drop(player, date, club_id);
             }
+        });
+    }
+
+    /// A fresh call-up's happiness event and memory episode.
+    fn record_callup(player: &mut Player, date: NaiveDate, club_id: u32) {
+        let caps = player.player_attributes.international_apps;
+        let mag = if caps == 0 {
+            10.0
+        } else if caps < 10 {
+            6.0
+        } else {
+            3.0
+        };
+        let kind = if caps == 0 {
+            NationalTeamEventKind::FirstCallup
+        } else {
+            NationalTeamEventKind::Recall
+        };
+        let nctx = NationalTeamEventContext::new(kind).with_previous_caps(caps);
+        let happiness_ctx = HappinessEventContext::new(
+            HappinessEventCause::Other,
+            HappinessEventSeverity::from_magnitude(mag),
+            HappinessEventScope::Personal,
+        )
+        .with_national_team_context(nctx);
+        player.happiness.add_event_with_context(
+            HappinessEventType::NationalTeamCallup,
+            mag,
+            None,
+            happiness_ctx,
+        );
+        // A first cap is a flashbulb night in anybody's career; a recall
+        // after months out is a lesser but real one. Filed with no actor --
+        // the country picked him, and the country is not somebody he has a
+        // standing account with.
+        let mctx = player.mind_context(date, Some(club_id));
+        player.mind.remember(
+            if caps == 0 {
+                EpisodeKind::FirstCap
+            } else {
+                EpisodeKind::MajorTournamentSquad
+            },
+            ActorRef::NONE,
+            &mctx,
+        );
+    }
+
+    /// Being dropped after a run of caps: happiness event, plus the memory
+    /// a player carries into club decisions when he had a real international
+    /// record to lose.
+    fn record_drop(player: &mut Player, date: NaiveDate, club_id: u32) {
+        let caps = player.player_attributes.international_apps;
+        let mag = if caps >= 20 {
+            -6.0
+        } else if caps >= 5 {
+            -4.0
+        } else {
+            -2.0
+        };
+        let nctx = NationalTeamEventContext::new(NationalTeamEventKind::DroppedDueToCompetition)
+            .with_previous_caps(caps);
+        let happiness_ctx = HappinessEventContext::new(
+            HappinessEventCause::Other,
+            HappinessEventSeverity::from_magnitude(mag),
+            HappinessEventScope::Personal,
+        )
+        .with_national_team_context(nctx);
+        player.happiness.add_event_with_context(
+            HappinessEventType::NationalTeamDropped,
+            mag,
+            None,
+            happiness_ctx,
+        );
+        if caps >= 5 {
+            let mctx = player.mind_context(date, Some(club_id));
+            player
+                .mind
+                .remember(EpisodeKind::NationalSnub, ActorRef::NONE, &mctx);
         }
-
-        continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .for_each(|country| {
-                for club in country.clubs.iter_mut() {
-                    let club_id = club.id;
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            let is_called_up = called_up.contains(&player.id);
-                            let was_in = player.statuses.has(PlayerStatusType::Int);
-
-                            if is_called_up {
-                                player.statuses.add(date, PlayerStatusType::Int);
-                                if !was_in {
-                                    let caps = player.player_attributes.international_apps;
-                                    let mag = if caps == 0 {
-                                        10.0
-                                    } else if caps < 10 {
-                                        6.0
-                                    } else {
-                                        3.0
-                                    };
-                                    let kind = if caps == 0 {
-                                        NationalTeamEventKind::FirstCallup
-                                    } else {
-                                        NationalTeamEventKind::Recall
-                                    };
-                                    let nctx = NationalTeamEventContext::new(kind)
-                                        .with_previous_caps(caps);
-                                    let happiness_ctx = HappinessEventContext::new(
-                                        HappinessEventCause::Other,
-                                        HappinessEventSeverity::from_magnitude(mag),
-                                        HappinessEventScope::Personal,
-                                    )
-                                    .with_national_team_context(nctx);
-                                    player.happiness.add_event_with_context(
-                                        HappinessEventType::NationalTeamCallup,
-                                        mag,
-                                        None,
-                                        happiness_ctx,
-                                    );
-                                    // A first cap is a flashbulb night in
-                                    // anybody's career; a recall after
-                                    // months out is a lesser but real one.
-                                    // Filed with no actor -- the country
-                                    // picked him, and the country is not
-                                    // somebody he has a standing account
-                                    // with.
-                                    let mctx = player.mind_context(date, Some(club_id));
-                                    player.mind.remember(
-                                        if caps == 0 {
-                                            EpisodeKind::FirstCap
-                                        } else {
-                                            EpisodeKind::MajorTournamentSquad
-                                        },
-                                        ActorRef::NONE,
-                                        &mctx,
-                                    );
-                                }
-                            } else if was_in {
-                                player.statuses.remove(PlayerStatusType::Int);
-                                let caps = player.player_attributes.international_apps;
-                                let mag = if caps >= 20 {
-                                    -6.0
-                                } else if caps >= 5 {
-                                    -4.0
-                                } else {
-                                    -2.0
-                                };
-                                let nctx = NationalTeamEventContext::new(
-                                    NationalTeamEventKind::DroppedDueToCompetition,
-                                )
-                                .with_previous_caps(caps);
-                                let happiness_ctx = HappinessEventContext::new(
-                                    HappinessEventCause::Other,
-                                    HappinessEventSeverity::from_magnitude(mag),
-                                    HappinessEventScope::Personal,
-                                )
-                                .with_national_team_context(nctx);
-                                player.happiness.add_event_with_context(
-                                    HappinessEventType::NationalTeamDropped,
-                                    mag,
-                                    None,
-                                    happiness_ctx,
-                                );
-                                // Losing an international place is a
-                                // thing a player carries into every club
-                                // decision he makes for the next year.
-                                if caps >= 5 {
-                                    let mctx = player.mind_context(date, Some(club_id));
-                                    player.mind.remember(
-                                        EpisodeKind::NationalSnub,
-                                        ActorRef::NONE,
-                                        &mctx,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            });
     }
 
     /// Apply / release `PlayerStatusType::IntU21` across every club based
@@ -151,88 +174,40 @@ impl NationalTeam {
         continents: &mut [Continent],
         date: NaiveDate,
     ) {
-        let mut called_up: FxHashSet<u32> = FxHashSet::default();
-        for continent in continents.iter() {
-            for country in continent.countries.iter() {
-                for sp in &country.u21_national_team.squad {
-                    called_up.insert(sp.player_id);
-                }
-            }
-        }
+        let called_up = Self::squad_ids(continents, |country| &country.u21_national_team.squad);
 
-        continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .for_each(|country| {
-                for club in country.clubs.iter_mut() {
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            let is_called_up = called_up.contains(&player.id);
-                            let was_in = player.statuses.has(PlayerStatusType::IntU21);
-                            if is_called_up && !was_in {
-                                player.statuses.add(date, PlayerStatusType::IntU21);
-                            } else if !is_called_up && was_in {
-                                player.statuses.remove(PlayerStatusType::IntU21);
-                            }
-                        }
-                    }
-                }
-            });
+        Self::for_each_world_player(continents, |player, _| {
+            let is_called_up = called_up.contains(&player.id);
+            let was_in = player.statuses.has(PlayerStatusType::IntU21);
+            if is_called_up && !was_in {
+                player.statuses.add(date, PlayerStatusType::IntU21);
+            } else if !is_called_up && was_in {
+                player.statuses.remove(PlayerStatusType::IntU21);
+            }
+        });
     }
 
     /// World-wide release of `PlayerStatusType::IntU21` for U21-selected
     /// players. Removes only the U21 status — a player who is also a
     /// senior international keeps their `Int` flag untouched.
     pub(crate) fn release_u21_callup_statuses_across_world(continents: &mut [Continent]) {
-        let mut released_ids: FxHashSet<u32> = FxHashSet::default();
-        for continent in continents.iter() {
-            for country in continent.countries.iter() {
-                for sp in &country.u21_national_team.squad {
-                    released_ids.insert(sp.player_id);
-                }
-            }
-        }
+        let released_ids = Self::squad_ids(continents, |country| &country.u21_national_team.squad);
 
-        continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .for_each(|country| {
-                for club in country.clubs.iter_mut() {
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            if released_ids.contains(&player.id) {
-                                player.statuses.remove(PlayerStatusType::IntU21);
-                            }
-                        }
-                    }
-                }
-            });
+        Self::for_each_world_player(continents, |player, _| {
+            if released_ids.contains(&player.id) {
+                player.statuses.remove(PlayerStatusType::IntU21);
+            }
+        });
     }
 
     /// World-wide variant of `release_callup_statuses_across_continent`.
     pub(crate) fn release_callup_statuses_across_world(continents: &mut [Continent]) {
-        let mut released_ids: FxHashSet<u32> = FxHashSet::default();
-        for continent in continents.iter() {
-            for country in continent.countries.iter() {
-                for sp in &country.national_team.squad {
-                    released_ids.insert(sp.player_id);
-                }
-            }
-        }
+        let released_ids = Self::squad_ids(continents, |country| &country.national_team.squad);
 
-        continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .for_each(|country| {
-                for club in country.clubs.iter_mut() {
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            if released_ids.contains(&player.id) {
-                                player.statuses.remove(PlayerStatusType::Int);
-                            }
-                        }
-                    }
-                }
-            });
+        Self::for_each_world_player(continents, |player, _| {
+            if released_ids.contains(&player.id) {
+                player.statuses.remove(PlayerStatusType::Int);
+            }
+        });
     }
 }

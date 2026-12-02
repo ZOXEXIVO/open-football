@@ -18,7 +18,7 @@ use crate::r#match::engine::result::{DeadTime, PlayingTime, Score};
 use crate::r#match::engine::substitutions::Substitutions;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext, effective_skill,
+    ActionContext, EffectiveSkill,
 };
 use crate::r#match::shared_states::SetPieceHold;
 use crate::r#match::{
@@ -100,12 +100,12 @@ fn a_hurt_player_plays_worse_for_the_rest_of_the_match() {
     let (mut field, context) = kickoff();
     let id = home_player(&field, PlayerPositionType::MidfielderLeft);
     let ctx = ActionContext::technical(60);
-    let fit = effective_skill(field.get_player(id).unwrap(), 15.0, ctx);
+    let fit = EffectiveSkill::apply(field.get_player(id).unwrap(), 15.0, ctx);
 
     let player = field.get_player_mut(id).unwrap();
     player.on_injury(InjuryGrade::Hurt, context.total_match_time);
     player.refresh_skill_reads(60);
-    let hurt = effective_skill(player, 15.0, ctx);
+    let hurt = EffectiveSkill::apply(player, 15.0, ctx);
 
     assert!(hurt < fit * 0.95, "fit {fit}, hurt {hurt}");
 }

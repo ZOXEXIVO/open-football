@@ -225,26 +225,28 @@ mod recorder {
     const SEEN_WORDS: usize = EDGE_BITS.div_ceil(64);
     static SEEN_BITS: [AtomicU64; SEEN_WORDS] = [const { AtomicU64::new(0) }; SEEN_WORDS];
 
-    /// compact_id → dense 0..DENSE_STATES, `None` for an id outside the
-    /// known bands (future-proofing: those take the slow Mutex path).
-    fn dense_state(compact_id: u16) -> Option<usize> {
-        if compact_id == 0 {
-            return Some(0);
+    impl TransitionGraph {
+        /// compact_id → dense 0..DENSE_STATES, `None` for an id outside the
+        /// known bands (future-proofing: those take the slow Mutex path).
+        fn dense_state(compact_id: u16) -> Option<usize> {
+            if compact_id == 0 {
+                return Some(0);
+            }
+            let band = compact_id / 100;
+            let offset = compact_id % 100;
+            if (1..=4).contains(&band) && offset < BAND_WIDTH {
+                Some(1 + (band as usize - 1) * BAND_WIDTH as usize + offset as usize)
+            } else {
+                None
+            }
         }
-        let band = compact_id / 100;
-        let offset = compact_id % 100;
-        if (1..=4).contains(&band) && offset < BAND_WIDTH {
-            Some(1 + (band as usize - 1) * BAND_WIDTH as usize + offset as usize)
-        } else {
-            None
-        }
-    }
 
-    fn edge_bit(key: (u16, u16, TransitionSource)) -> Option<usize> {
-        let from = dense_state(key.0)?;
-        let to = dense_state(key.1)?;
-        let src = key.2 as usize;
-        Some((from * DENSE_STATES + to) * NUM_SOURCES + src)
+        fn edge_bit(key: (u16, u16, TransitionSource)) -> Option<usize> {
+            let from = Self::dense_state(key.0)?;
+            let to = Self::dense_state(key.1)?;
+            let src = key.2 as usize;
+            Some((from * DENSE_STATES + to) * NUM_SOURCES + src)
+        }
     }
 
     impl TransitionGraph {
@@ -255,7 +257,7 @@ mod recorder {
         pub fn record(from: PlayerState, to: PlayerState, source: TransitionSource) {
             let edge = GraphEdge { from, to, source };
             let key = edge.key();
-            if let Some(bit) = edge_bit(key) {
+            if let Some(bit) = Self::edge_bit(key) {
                 let word = &SEEN_BITS[bit / 64];
                 let mask = 1u64 << (bit % 64);
                 // Dominant path: edge already seen — one relaxed load.

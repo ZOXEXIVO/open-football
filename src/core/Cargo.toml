@@ -53,5 +53,10 @@ serde_json = "1.0.154"
 # The function-structure architecture test parses production sources.
 syn = { version = "2", features = ["full"] }
 
+[build-dependencies]
+# The build-time function-structure gate parses production sources (see
+# build.rs and build/function_structure.rs).
+syn = { version = "2", features = ["full"] }
+
 [lints]
 workspace = true

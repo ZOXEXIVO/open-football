@@ -2,6 +2,8 @@
 //! safety nets, the standing-ball notification dance, and the per-tick
 //! ownership claim that decides who is on the ball.
 
+#[cfg(feature = "match-logs")]
+use self::reception_diag::ReceptionDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::flight::motion::Carrier;
@@ -12,7 +14,7 @@ use crate::r#match::engine::ball::ball::{
 };
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::lapse::lapse_diag;
+use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily, PsychState};
 use crate::r#match::events::EventCollection;
 use crate::r#match::player::events::{FoulCommitted, FoulSource, PlayerEvent};
@@ -41,6 +43,7 @@ use crate::r#match::player::diagnostics::defender_census::{
 /// as a completed pass and then immediately released as a loose ball.
 #[cfg(feature = "match-logs")]
 pub mod reception_diag {
+    pub struct ReceptionDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub const BANDS: usize = 5;
@@ -111,19 +114,21 @@ pub mod reception_diag {
     /// used the landing cache rather than the roll.
     pub static OVERRUN_AIRBORNE: AtomicU64 = AtomicU64::new(0);
 
-    /// `(ball→aim, man→aim, man→ball, speed)`, each a mean in game units.
-    pub fn overrun_geometry() -> (f32, f32, f32, f32, f32, f32) {
-        let n = (DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) * 100) as f32;
-        (
-            OVERRUN_BALL_AIM_X100.load(Ordering::Relaxed) as f32 / n,
-            OVERRUN_MAN_AIM_X100.load(Ordering::Relaxed) as f32 / n,
-            OVERRUN_MAN_BALL_X100.load(Ordering::Relaxed) as f32 / n,
-            OVERRUN_SPEED_X100.load(Ordering::Relaxed) as f32 / n,
-            OVERRUN_ANGLE_X100.load(Ordering::Relaxed) as f32 / n,
-            OVERRUN_AIRBORNE.load(Ordering::Relaxed) as f32
-                / DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) as f32
-                * 100.0,
-        )
+    impl ReceptionDiag {
+        /// `(ball→aim, man→aim, man→ball, speed)`, each a mean in game units.
+        pub fn overrun_geometry() -> (f32, f32, f32, f32, f32, f32) {
+            let n = (DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) * 100) as f32;
+            (
+                OVERRUN_BALL_AIM_X100.load(Ordering::Relaxed) as f32 / n,
+                OVERRUN_MAN_AIM_X100.load(Ordering::Relaxed) as f32 / n,
+                OVERRUN_MAN_BALL_X100.load(Ordering::Relaxed) as f32 / n,
+                OVERRUN_SPEED_X100.load(Ordering::Relaxed) as f32 / n,
+                OVERRUN_ANGLE_X100.load(Ordering::Relaxed) as f32 / n,
+                OVERRUN_AIRBORNE.load(Ordering::Relaxed) as f32
+                    / DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) as f32
+                    * 100.0,
+            )
+        }
     }
     pub static CREDIT_TARGET: AtomicU64 = AtomicU64::new(0);
     pub static CREDIT_CONTROL: AtomicU64 = AtomicU64::new(0);
@@ -139,23 +144,25 @@ pub mod reception_diag {
     /// receiver was actually asked to cover, in game units.
     pub static ARRIVAL_ERROR_X100: AtomicU64 = AtomicU64::new(0);
 
-    /// `(target, control, rolls, spilled, stretch_engaged, mean_error_u, overrun)`
-    pub fn credit_route_snapshot() -> (u64, u64, u64, u64, u64, f32, u64, u64, f32, f32) {
-        let rolls = TOUCH_ROLLS.load(Ordering::Relaxed);
-        (
-            CREDIT_TARGET.load(Ordering::Relaxed),
-            CREDIT_CONTROL.load(Ordering::Relaxed),
-            rolls,
-            TOUCH_SPILLED.load(Ordering::Relaxed),
-            STRETCH_ENGAGED.load(Ordering::Relaxed),
-            ARRIVAL_ERROR_X100.load(Ordering::Relaxed) as f32 / (rolls.max(1) * 100) as f32,
-            DELIVERY_OVERRUN.load(Ordering::Relaxed),
-            OVERRUN_SHORT.load(Ordering::Relaxed),
-            OVERRUN_MISS_X100.load(Ordering::Relaxed) as f32
-                / (DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) * 100) as f32,
-            OVERRUN_AGE.load(Ordering::Relaxed) as f32
-                / DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) as f32,
-        )
+    impl ReceptionDiag {
+        /// `(target, control, rolls, spilled, stretch_engaged, mean_error_u, overrun)`
+        pub fn credit_route_snapshot() -> (u64, u64, u64, u64, u64, f32, u64, u64, f32, f32) {
+            let rolls = TOUCH_ROLLS.load(Ordering::Relaxed);
+            (
+                CREDIT_TARGET.load(Ordering::Relaxed),
+                CREDIT_CONTROL.load(Ordering::Relaxed),
+                rolls,
+                TOUCH_SPILLED.load(Ordering::Relaxed),
+                STRETCH_ENGAGED.load(Ordering::Relaxed),
+                ARRIVAL_ERROR_X100.load(Ordering::Relaxed) as f32 / (rolls.max(1) * 100) as f32,
+                DELIVERY_OVERRUN.load(Ordering::Relaxed),
+                OVERRUN_SHORT.load(Ordering::Relaxed),
+                OVERRUN_MISS_X100.load(Ordering::Relaxed) as f32
+                    / (DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) * 100) as f32,
+                OVERRUN_AGE.load(Ordering::Relaxed) as f32
+                    / DELIVERY_OVERRUN.load(Ordering::Relaxed).max(1) as f32,
+            )
+        }
     }
 
     /// Attribution for the `OWNER_TOO_FAR` drops, so the granting site can
@@ -169,6 +176,7 @@ pub mod reception_diag {
     /// the cutoff are a reach that is marginally too generous, while drops
     /// at 60u+ are a restart or hand-off that never moved anybody.
     pub mod too_far {
+        pub struct TooFar;
         use super::{AtomicU64, Ordering};
 
         pub const BANDS: usize = 4;
@@ -186,31 +194,32 @@ pub mod reception_diag {
         /// leaves it sitting in mid-pitch.
         pub static BALL_ALREADY_STOPPED: AtomicU64 = AtomicU64::new(0);
 
-        pub fn note(distance: f32, in_hands: bool, during_shot: bool, speed: f32) {
-            let band = BAND_EDGES.iter().position(|&e| distance < e).unwrap_or(0);
-            AT_DISTANCE[band].fetch_add(1, Ordering::Relaxed);
-            if in_hands {
-                IN_HANDS.fetch_add(1, Ordering::Relaxed);
+        impl TooFar {
+            pub fn note(distance: f32, in_hands: bool, during_shot: bool, speed: f32) {
+                let band = BAND_EDGES.iter().position(|&e| distance < e).unwrap_or(0);
+                AT_DISTANCE[band].fetch_add(1, Ordering::Relaxed);
+                if in_hands {
+                    IN_HANDS.fetch_add(1, Ordering::Relaxed);
+                }
+                if during_shot {
+                    DURING_SHOT.fetch_add(1, Ordering::Relaxed);
+                }
+                if speed < 0.05 {
+                    BALL_ALREADY_STOPPED.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            if during_shot {
-                DURING_SHOT.fetch_add(1, Ordering::Relaxed);
+            pub fn snapshot() -> ([u64; BANDS], u64, u64, u64) {
+                let mut bands = [0u64; BANDS];
+                for (i, b) in AT_DISTANCE.iter().enumerate() {
+                    bands[i] = b.load(Ordering::Relaxed);
+                }
+                (
+                    bands,
+                    IN_HANDS.load(Ordering::Relaxed),
+                    DURING_SHOT.load(Ordering::Relaxed),
+                    BALL_ALREADY_STOPPED.load(Ordering::Relaxed),
+                )
             }
-            if speed < 0.05 {
-                BALL_ALREADY_STOPPED.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        pub fn snapshot() -> ([u64; BANDS], u64, u64, u64) {
-            let mut bands = [0u64; BANDS];
-            for (i, b) in AT_DISTANCE.iter().enumerate() {
-                bands[i] = b.load(Ordering::Relaxed);
-            }
-            (
-                bands,
-                IN_HANDS.load(Ordering::Relaxed),
-                DURING_SHOT.load(Ordering::Relaxed),
-                BALL_ALREADY_STOPPED.load(Ordering::Relaxed),
-            )
         }
     }
 
@@ -231,17 +240,18 @@ pub mod reception_diag {
     /// Gathers split by the state that emitted `CaughtBall`:
     /// 0 catching, 1 picking up, 2 diving, 3 anything else.
     pub static GATHER_SOURCE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-    pub fn gather_source_snapshot() -> [u64; 4] {
-        std::array::from_fn(|i| GATHER_SOURCE[i].load(Ordering::Relaxed))
-    }
-
-    /// `(held, total, gathers)`
-    pub fn hold_snapshot() -> (u64, u64, u64) {
-        (
-            HELD_TICKS.load(Ordering::Relaxed),
-            TOTAL_TICKS.load(Ordering::Relaxed),
-            GATHERS.load(Ordering::Relaxed),
-        )
+    impl ReceptionDiag {
+        pub fn gather_source_snapshot() -> [u64; 4] {
+            std::array::from_fn(|i| GATHER_SOURCE[i].load(Ordering::Relaxed))
+        }
+        /// `(held, total, gathers)`
+        pub fn hold_snapshot() -> (u64, u64, u64) {
+            (
+                HELD_TICKS.load(Ordering::Relaxed),
+                TOTAL_TICKS.load(Ordering::Relaxed),
+                GATHERS.load(Ordering::Relaxed),
+            )
+        }
     }
 
     /// ── KEEPER POSSESSION census ─────────────────────────
@@ -279,18 +289,18 @@ pub mod reception_diag {
     ///     `KeeperReleaseSpace`.
     pub static KEEPER_BALL: [AtomicU64; 22] = [const { AtomicU64::new(0) }; 22];
 
-    #[inline]
-    pub fn keeper_ball_note(slot: usize) {
-        KEEPER_BALL[slot].fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[inline]
-    pub fn keeper_ball_add(slot: usize, n: u64) {
-        KEEPER_BALL[slot].fetch_add(n, Ordering::Relaxed);
-    }
-
-    pub fn keeper_ball_snapshot() -> [u64; 22] {
-        std::array::from_fn(|i| KEEPER_BALL[i].load(Ordering::Relaxed))
+    impl ReceptionDiag {
+        #[inline]
+        pub fn keeper_ball_note(slot: usize) {
+            KEEPER_BALL[slot].fetch_add(1, Ordering::Relaxed);
+        }
+        #[inline]
+        pub fn keeper_ball_add(slot: usize, n: u64) {
+            KEEPER_BALL[slot].fetch_add(n, Ordering::Relaxed);
+        }
+        pub fn keeper_ball_snapshot() -> [u64; 22] {
+            std::array::from_fn(|i| KEEPER_BALL[i].load(Ordering::Relaxed))
+        }
     }
 
     /// Foot-possession ticks split by the keeper state he was in, indexed
@@ -299,15 +309,16 @@ pub mod reception_diag {
     /// branch for an opponent arriving is the one that loses it.
     pub static KEEPER_FEET_BY_STATE: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
 
-    #[inline]
-    pub fn keeper_feet_state(slot: usize) {
-        if slot < 24 {
-            KEEPER_FEET_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+    impl ReceptionDiag {
+        #[inline]
+        pub fn keeper_feet_state(slot: usize) {
+            if slot < 24 {
+                KEEPER_FEET_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn keeper_feet_state_snapshot() -> [u64; 24] {
-        std::array::from_fn(|i| KEEPER_FEET_BY_STATE[i].load(Ordering::Relaxed))
+        pub fn keeper_feet_state_snapshot() -> [u64; 24] {
+            std::array::from_fn(|i| KEEPER_FEET_BY_STATE[i].load(Ordering::Relaxed))
+        }
     }
 
     /// The keeper state he was in when an opponent took the ball off his
@@ -315,15 +326,16 @@ pub mod reception_diag {
     /// a different question from "which state holds it longest".
     pub static KEEPER_ROBBED_BY_STATE: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
 
-    #[inline]
-    pub fn keeper_robbed_state(slot: usize) {
-        if slot < 24 {
-            KEEPER_ROBBED_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+    impl ReceptionDiag {
+        #[inline]
+        pub fn keeper_robbed_state(slot: usize) {
+            if slot < 24 {
+                KEEPER_ROBBED_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn keeper_robbed_state_snapshot() -> [u64; 24] {
-        std::array::from_fn(|i| KEEPER_ROBBED_BY_STATE[i].load(Ordering::Relaxed))
+        pub fn keeper_robbed_state_snapshot() -> [u64; 24] {
+            std::array::from_fn(|i| KEEPER_ROBBED_BY_STATE[i].load(Ordering::Relaxed))
+        }
     }
 
     /// The keeper state he was in on the tick a FOOT possession began —
@@ -333,15 +345,16 @@ pub mod reception_diag {
     /// second is the one that names the granting site.
     pub static KEEPER_FEET_START_BY_STATE: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
 
-    #[inline]
-    pub fn keeper_feet_start_state(slot: usize) {
-        if slot < 24 {
-            KEEPER_FEET_START_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+    impl ReceptionDiag {
+        #[inline]
+        pub fn keeper_feet_start_state(slot: usize) {
+            if slot < 24 {
+                KEEPER_FEET_START_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+            }
         }
-    }
-
-    pub fn keeper_feet_start_snapshot() -> [u64; 24] {
-        std::array::from_fn(|i| KEEPER_FEET_START_BY_STATE[i].load(Ordering::Relaxed))
+        pub fn keeper_feet_start_snapshot() -> [u64; 24] {
+            std::array::from_fn(|i| KEEPER_FEET_START_BY_STATE[i].load(Ordering::Relaxed))
+        }
     }
 
     // ── Shot fate ────────────────────────────────────────────────────
@@ -423,110 +436,106 @@ pub mod reception_diag {
     /// the leak is distance-selective.
     pub static FATE_REACHED_DIST_X100: AtomicU64 = AtomicU64::new(0);
 
-    pub fn fate_census() -> [u64; 11] {
-        [
-            FATE_STRUCK.load(Ordering::Relaxed),
-            FATE_GOAL.load(Ordering::Relaxed),
-            FATE_GK.load(Ordering::Relaxed),
-            FATE_OUT.load(Ordering::Relaxed),
-            FATE_CLAIMED_DEF.load(Ordering::Relaxed),
-            FATE_CLAIMED_ATT.load(Ordering::Relaxed),
-            FATE_STOPPED.load(Ordering::Relaxed),
-            FATE_TIMEOUT.load(Ordering::Relaxed),
-            FATE_LIVE_TICKS.load(Ordering::Relaxed),
-            FATE_STRUCK_DIST_X100.load(Ordering::Relaxed),
-            FATE_REACHED_DIST_X100.load(Ordering::Relaxed),
-        ]
-    }
-
-    pub fn shot_fate_snapshot() -> (u64, u64, u64, u64, u64, u64) {
-        (
-            SHOT_WIDE.load(Ordering::Relaxed),
-            SHOT_OVER.load(Ordering::Relaxed),
-            SHOT_CLAIMED.load(Ordering::Relaxed),
-            SHOT_NO_TARGET.load(Ordering::Relaxed),
-            GOAL_REJECTED.load(Ordering::Relaxed),
-            ENDLINE_CLAMPED_IN_MOUTH.load(Ordering::Relaxed),
-        )
-    }
-
-    pub fn band_for(distance: f32) -> usize {
-        BAND_EDGES
-            .iter()
-            .position(|&e| distance < e)
-            .unwrap_or(BANDS - 1)
-    }
-
-    pub fn record(distance: f32) {
-        AT_DISTANCE[band_for(distance)].fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn reset() {
-        for c in AT_DISTANCE.iter() {
-            c.store(0, Ordering::Relaxed);
+    impl ReceptionDiag {
+        pub fn fate_census() -> [u64; 11] {
+            [
+                FATE_STRUCK.load(Ordering::Relaxed),
+                FATE_GOAL.load(Ordering::Relaxed),
+                FATE_GK.load(Ordering::Relaxed),
+                FATE_OUT.load(Ordering::Relaxed),
+                FATE_CLAIMED_DEF.load(Ordering::Relaxed),
+                FATE_CLAIMED_ATT.load(Ordering::Relaxed),
+                FATE_STOPPED.load(Ordering::Relaxed),
+                FATE_TIMEOUT.load(Ordering::Relaxed),
+                FATE_LIVE_TICKS.load(Ordering::Relaxed),
+                FATE_STRUCK_DIST_X100.load(Ordering::Relaxed),
+                FATE_REACHED_DIST_X100.load(Ordering::Relaxed),
+            ]
         }
-        for c in [
-            &OWNER_TOO_FAR,
-            &EMITTED,
-            &SUPERSEDED,
-            &DIED_DEAD_BALL,
-            &OUT_OF_REACH,
-            &SHOT_WIDE,
-            &SHOT_OVER,
-            &SHOT_CLAIMED,
-            &SECURE_OUT_OF_REACH,
-            &SHOT_NO_TARGET,
-            &GOAL_REJECTED,
-            &ENDLINE_CLAMPED_IN_MOUTH,
-            &FATE_STRUCK,
-            &FATE_GOAL,
-            &FATE_GK,
-            &FATE_OUT,
-            &FATE_CLAIMED_DEF,
-            &FATE_CLAIMED_ATT,
-            &FATE_STOPPED,
-            &FATE_TIMEOUT,
-            &FATE_LIVE_TICKS,
-            &FATE_STRUCK_DIST_X100,
-            &FATE_REACHED_DIST_X100,
-            &DELIVERY_OVERRUN,
-            &OVERRUN_SHORT,
-            &OVERRUN_MISS_X100,
-            &OVERRUN_AGE,
-            &OVERRUN_BALL_AIM_X100,
-            &OVERRUN_MAN_AIM_X100,
-            &OVERRUN_MAN_BALL_X100,
-            &OVERRUN_SPEED_X100,
-            &OVERRUN_ANGLE_X100,
-            &OVERRUN_AIRBORNE,
-            &CREDIT_TARGET,
-            &CREDIT_CONTROL,
-            &TOUCH_ROLLS,
-            &TOUCH_SPILLED,
-            &STRETCH_ENGAGED,
-            &ARRIVAL_ERROR_X100,
-        ] {
-            c.store(0, Ordering::Relaxed);
+        pub fn shot_fate_snapshot() -> (u64, u64, u64, u64, u64, u64) {
+            (
+                SHOT_WIDE.load(Ordering::Relaxed),
+                SHOT_OVER.load(Ordering::Relaxed),
+                SHOT_CLAIMED.load(Ordering::Relaxed),
+                SHOT_NO_TARGET.load(Ordering::Relaxed),
+                GOAL_REJECTED.load(Ordering::Relaxed),
+                ENDLINE_CLAMPED_IN_MOUTH.load(Ordering::Relaxed),
+            )
         }
-    }
-
-    /// `(per-band reception counts, owner-too-far drops)`
-    pub fn snapshot() -> ([u64; BANDS], u64) {
-        let mut out = [0u64; BANDS];
-        for (i, c) in AT_DISTANCE.iter().enumerate() {
-            out[i] = c.load(Ordering::Relaxed);
+        pub fn band_for(distance: f32) -> usize {
+            BAND_EDGES
+                .iter()
+                .position(|&e| distance < e)
+                .unwrap_or(BANDS - 1)
         }
-        (out, OWNER_TOO_FAR.load(Ordering::Relaxed))
-    }
-
-    /// `(emitted, superseded, died_dead_ball, out_of_reach)`
-    pub fn pass_outcome_snapshot() -> (u64, u64, u64, u64) {
-        (
-            EMITTED.load(Ordering::Relaxed),
-            SUPERSEDED.load(Ordering::Relaxed),
-            DIED_DEAD_BALL.load(Ordering::Relaxed),
-            OUT_OF_REACH.load(Ordering::Relaxed),
-        )
+        pub fn record(distance: f32) {
+            AT_DISTANCE[Self::band_for(distance)].fetch_add(1, Ordering::Relaxed);
+        }
+        pub fn reset() {
+            for c in AT_DISTANCE.iter() {
+                c.store(0, Ordering::Relaxed);
+            }
+            for c in [
+                &OWNER_TOO_FAR,
+                &EMITTED,
+                &SUPERSEDED,
+                &DIED_DEAD_BALL,
+                &OUT_OF_REACH,
+                &SHOT_WIDE,
+                &SHOT_OVER,
+                &SHOT_CLAIMED,
+                &SECURE_OUT_OF_REACH,
+                &SHOT_NO_TARGET,
+                &GOAL_REJECTED,
+                &ENDLINE_CLAMPED_IN_MOUTH,
+                &FATE_STRUCK,
+                &FATE_GOAL,
+                &FATE_GK,
+                &FATE_OUT,
+                &FATE_CLAIMED_DEF,
+                &FATE_CLAIMED_ATT,
+                &FATE_STOPPED,
+                &FATE_TIMEOUT,
+                &FATE_LIVE_TICKS,
+                &FATE_STRUCK_DIST_X100,
+                &FATE_REACHED_DIST_X100,
+                &DELIVERY_OVERRUN,
+                &OVERRUN_SHORT,
+                &OVERRUN_MISS_X100,
+                &OVERRUN_AGE,
+                &OVERRUN_BALL_AIM_X100,
+                &OVERRUN_MAN_AIM_X100,
+                &OVERRUN_MAN_BALL_X100,
+                &OVERRUN_SPEED_X100,
+                &OVERRUN_ANGLE_X100,
+                &OVERRUN_AIRBORNE,
+                &CREDIT_TARGET,
+                &CREDIT_CONTROL,
+                &TOUCH_ROLLS,
+                &TOUCH_SPILLED,
+                &STRETCH_ENGAGED,
+                &ARRIVAL_ERROR_X100,
+            ] {
+                c.store(0, Ordering::Relaxed);
+            }
+        }
+        /// `(per-band reception counts, owner-too-far drops)`
+        pub fn snapshot() -> ([u64; BANDS], u64) {
+            let mut out = [0u64; BANDS];
+            for (i, c) in AT_DISTANCE.iter().enumerate() {
+                out[i] = c.load(Ordering::Relaxed);
+            }
+            (out, OWNER_TOO_FAR.load(Ordering::Relaxed))
+        }
+        /// `(emitted, superseded, died_dead_ball, out_of_reach)`
+        pub fn pass_outcome_snapshot() -> (u64, u64, u64, u64) {
+            (
+                EMITTED.load(Ordering::Relaxed),
+                SUPERSEDED.load(Ordering::Relaxed),
+                DIED_DEAD_BALL.load(Ordering::Relaxed),
+                OUT_OF_REACH.load(Ordering::Relaxed),
+            )
+        }
     }
 }
 
@@ -740,7 +749,7 @@ impl Ball {
             if roll < p_miscontrol + p_heavy {
                 reception_diag::TOUCH_SPILLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            lapse_diag::note(LapseFamily::Touch, roll < p_miscontrol + p_heavy);
+            LapseDiag::note(LapseFamily::Touch, roll < p_miscontrol + p_heavy);
         }
         if roll < p_miscontrol {
             FirstTouchOutcome::Miscontrol
@@ -1331,7 +1340,7 @@ impl Ball {
         // shutting the game off to defensive pressure entirely.
         self.claim_cooldown = self.claim_cooldown.max(150);
         #[cfg(feature = "match-logs")]
-        reception_diag::record(
+        ReceptionDiag::record(
             ((target_player.position.x - self.position.x).powi(2)
                 + (target_player.position.y - self.position.y).powi(2))
             .sqrt(),
@@ -2054,7 +2063,7 @@ impl Ball {
         {
             StrikeCensus::note_grant(GrantPath::RECEIVER, self.position.z);
             self.open_arrival(GrantPath::RECEIVER, target_player.position);
-            reception_diag::record(
+            ReceptionDiag::record(
                 (target_player.position.x - self.position.x)
                     .hypot(target_player.position.y - self.position.y),
             );

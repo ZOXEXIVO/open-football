@@ -155,33 +155,39 @@ pub struct ReversalEpisode {
 static EPISODES: Mutex<Option<BTreeMap<u16, Vec<ReversalEpisode>>>> = Mutex::new(None);
 const MAX_EPISODES_PER_STATE: usize = 6;
 
-/// Record a fast in-state reversal with its surrounding ticks.
-pub fn capture_reversal(
-    state: PlayerState,
-    t_ms: u64,
-    player_id: u32,
-    samples: Vec<(Vector3<f32>, Vector3<f32>)>,
-    ball_pos: Vector3<f32>,
-    ball_vel: Vector3<f32>,
-) {
-    let mut guard = EPISODES.lock().unwrap();
-    let map = guard.get_or_insert_with(BTreeMap::new);
-    let slot = map.entry(state.compact_id()).or_default();
-    if slot.len() >= MAX_EPISODES_PER_STATE {
-        return;
-    }
-    slot.push(ReversalEpisode {
-        t_ms,
-        player_id,
-        samples,
-        ball_pos,
-        ball_vel,
-    });
-}
+/// Recording and reading the motion trace: reversals, per-state counters,
+/// and the rolled-up per-player snapshot.
+pub struct MotionDiagnostics;
 
-/// Copy out the captured episodes.
-pub fn episodes() -> BTreeMap<u16, Vec<ReversalEpisode>> {
-    EPISODES.lock().unwrap().clone().unwrap_or_default()
+impl MotionDiagnostics {
+    /// Record a fast in-state reversal with its surrounding ticks.
+    pub fn capture_reversal(
+        state: PlayerState,
+        t_ms: u64,
+        player_id: u32,
+        samples: Vec<(Vector3<f32>, Vector3<f32>)>,
+        ball_pos: Vector3<f32>,
+        ball_vel: Vector3<f32>,
+    ) {
+        let mut guard = EPISODES.lock().unwrap();
+        let map = guard.get_or_insert_with(BTreeMap::new);
+        let slot = map.entry(state.compact_id()).or_default();
+        if slot.len() >= MAX_EPISODES_PER_STATE {
+            return;
+        }
+        slot.push(ReversalEpisode {
+            t_ms,
+            player_id,
+            samples,
+            ball_pos,
+            ball_vel,
+        });
+    }
+
+    /// Copy out the captured episodes.
+    pub fn episodes() -> BTreeMap<u16, Vec<ReversalEpisode>> {
+        EPISODES.lock().unwrap().clone().unwrap_or_default()
+    }
 }
 
 /// Rolled-up motion behaviour for one player across the run.
@@ -850,11 +856,11 @@ impl Default for PossessionCensus {
 /// per-player table can only hint at.
 const REV_SLOTS: usize = 512;
 #[allow(clippy::declare_interior_mutable_const)]
-const REV_ZERO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static REV_BY_STATE: [std::sync::atomic::AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
+const REV_ZERO: AtomicU64 = AtomicU64::new(0);
+pub static REV_BY_STATE: [AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
 /// Ticks spent in each state, so a reversal count can be read as a rate
 /// rather than as "this state is simply occupied a lot".
-pub static TICKS_BY_STATE: [std::sync::atomic::AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
+pub static TICKS_BY_STATE: [AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
 
 /// Of the in-state reversals, those taken at real running speed.
 ///
@@ -866,7 +872,7 @@ pub static TICKS_BY_STATE: [std::sync::atomic::AtomicU64; REV_SLOTS] = [REV_ZERO
 /// own counter: without the split, a state that merely dithers at
 /// walking pace and one that genuinely whips at a sprint are the same
 /// number, and there is no way to tell which is worth chasing.
-pub static REV_FAST_BY_STATE: [std::sync::atomic::AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
+pub static REV_FAST_BY_STATE: [AtomicU64; REV_SLOTS] = [REV_ZERO; REV_SLOTS];
 
 /// Speed above which a reversal is a visible change of direction rather
 /// than settling jitter. Half of a slow player's top speed (0.36 u/tick).
@@ -880,161 +886,163 @@ pub const REVERSAL_FAST_SPEED_U: f32 = 0.18;
 /// number there is no way to tell a steering bug in a chase state from a
 /// chaser correctly tracking a jittery ball, and both look identical in
 /// the per-state reversal table.
-pub static BALL_REVERSALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static BALL_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static BALL_REVERSALS: AtomicU64 = AtomicU64::new(0);
+pub static BALL_TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// Sample the ball's own direction stability for one tick.
-#[inline]
-pub fn note_ball(velocity: Vector3<f32>, prev: Vector3<f32>) {
-    BALL_TICKS.fetch_add(1, Ordering::Relaxed);
-    // Same test the player sampler uses, on the ball's own 2D travel.
-    let flat = Vector3::new(velocity.x, velocity.y, 0.0);
-    let flat_prev = Vector3::new(prev.x, prev.y, 0.0);
-    if flat.norm() > REVERSAL_MIN_SPEED_U
-        && flat_prev.norm() > REVERSAL_MIN_SPEED_U
-        && flat.dot(&flat_prev) < 0.0
-    {
-        BALL_REVERSALS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// Record one sampled tick in `state`, and whether it reversed direction.
-#[inline]
-pub fn note_tick(state: PlayerState, reversed_in_state: bool, fast: bool) {
-    let slot = state.compact_id() as usize;
-    if slot >= REV_SLOTS {
-        return;
-    }
-    TICKS_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
-    if reversed_in_state {
-        REV_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
-        if fast {
-            REV_FAST_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+impl MotionDiagnostics {
+    /// Sample the ball's own direction stability for one tick.
+    #[inline]
+    pub fn note_ball(velocity: Vector3<f32>, prev: Vector3<f32>) {
+        BALL_TICKS.fetch_add(1, Ordering::Relaxed);
+        // Same test the player sampler uses, on the ball's own 2D travel.
+        let flat = Vector3::new(velocity.x, velocity.y, 0.0);
+        let flat_prev = Vector3::new(prev.x, prev.y, 0.0);
+        if flat.norm() > REVERSAL_MIN_SPEED_U
+            && flat_prev.norm() > REVERSAL_MIN_SPEED_U
+            && flat.dot(&flat_prev) < 0.0
+        {
+            BALL_REVERSALS.fetch_add(1, Ordering::Relaxed);
         }
     }
-}
 
-/// Drop everything recorded so far. Call between measurement batches.
-pub fn reset() {
-    *STORE.lock().unwrap() = Some(Snapshot::default());
-    *EPISODES.lock().unwrap() = Some(BTreeMap::new());
-    BALL_REVERSALS.store(0, Ordering::Relaxed);
-    BALL_TICKS.store(0, Ordering::Relaxed);
-    for i in 0..REV_SLOTS {
-        REV_BY_STATE[i].store(0, Ordering::Relaxed);
-        REV_FAST_BY_STATE[i].store(0, Ordering::Relaxed);
-        TICKS_BY_STATE[i].store(0, Ordering::Relaxed);
-    }
-    StateCensus::reset();
-}
-
-/// Copy out the accumulated trace.
-pub fn snapshot() -> Snapshot {
-    STORE.lock().unwrap().clone().unwrap_or_default()
-}
-
-/// Close one motion window for a player.
-#[allow(clippy::too_many_arguments)]
-pub fn record_window(
-    player_id: u32,
-    group: u8,
-    t_ms: u64,
-    state: PlayerState,
-    path_u: f32,
-    net_u: f32,
-    reversals: u32,
-    reversals_in_state: u32,
-    state_changes: u32,
-    still: u32,
-    ticks: u32,
-) {
-    let path_m = path_u * M_PER_UNIT;
-    let net_m = net_u * M_PER_UNIT;
-    let twitch = path_m >= TWITCH_PATH_M && net_m < TWITCH_NET_M;
-
-    let mut guard = STORE.lock().unwrap();
-    let store = guard.get_or_insert_with(Snapshot::default);
-    let e = store.players.entry(player_id).or_default();
-    e.group = group;
-    e.windows += 1;
-    e.path_u += path_u as f64;
-    e.net_u += net_u as f64;
-    e.reversals += reversals as u64;
-    e.reversals_in_state += reversals_in_state as u64;
-    e.state_changes += state_changes as u64;
-    e.still_ticks += still as u64;
-    e.ticks += ticks as u64;
-    if twitch {
-        e.twitch_windows += 1;
-        // Keep the most extreme episode: most ground burnt for least
-        // progress. Gives a timestamp to scrub to in the replay viewer.
-        let score = path_m - net_m;
-        let better = e.worst.map(|(_, p, n, _)| score > p - n).unwrap_or(true);
-        if better {
-            e.worst = Some((t_ms, path_m, net_m, state));
+    /// Record one sampled tick in `state`, and whether it reversed direction.
+    #[inline]
+    pub fn note_tick(state: PlayerState, reversed_in_state: bool, fast: bool) {
+        let slot = state.compact_id() as usize;
+        if slot >= REV_SLOTS {
+            return;
+        }
+        TICKS_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+        if reversed_in_state {
+            REV_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+            if fast {
+                REV_FAST_BY_STATE[slot].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
-}
 
-/// Record one state transition with the dwell it is leaving behind.
-pub fn record_transition(
-    player_id: u32,
-    from: PlayerState,
-    to: PlayerState,
-    dwell_ai_ticks: u64,
-    source: TransitionSource,
-    prev_state: Option<PlayerState>,
-    chain: &mut TransitionChain,
-) {
-    let mut guard = STORE.lock().unwrap();
-    let store = guard.get_or_insert_with(Snapshot::default);
-
-    let p = store.players.entry(player_id).or_default();
-    p.transitions += 1;
-    if dwell_ai_ticks <= 1 {
-        p.instant_exits += 1;
+    /// Drop everything recorded so far. Call between measurement batches.
+    pub fn reset() {
+        *STORE.lock().unwrap() = Some(Snapshot::default());
+        *EPISODES.lock().unwrap() = Some(BTreeMap::new());
+        BALL_REVERSALS.store(0, Ordering::Relaxed);
+        BALL_TICKS.store(0, Ordering::Relaxed);
+        for i in 0..REV_SLOTS {
+            REV_BY_STATE[i].store(0, Ordering::Relaxed);
+            REV_FAST_BY_STATE[i].store(0, Ordering::Relaxed);
+            TICKS_BY_STATE[i].store(0, Ordering::Relaxed);
+        }
+        StateCensus::reset();
     }
 
-    if from.compact_id() == to.compact_id() {
-        p.self_transitions += 1;
-        let e = store
-            .self_edges
-            .entry((from.compact_id(), source))
-            .or_insert((0, from));
-        e.0 += 1;
-        return;
+    /// Copy out the accumulated trace.
+    pub fn snapshot() -> Snapshot {
+        STORE.lock().unwrap().clone().unwrap_or_default()
     }
 
-    // Dwell only means something for a state actually left.
-    let d = store
-        .dwell
-        .entry(from.compact_id())
-        .or_insert_with(|| (StateDwell::default(), from));
-    d.0.exits += 1;
-    d.0.dwell_sum += dwell_ai_ticks;
-    if dwell_ai_ticks <= 1 {
-        d.0.le1 += 1;
-    }
-    if dwell_ai_ticks <= 3 {
-        d.0.le3 += 1;
-    }
-    d.0.max = d.0.max.max(dwell_ai_ticks);
+    /// Close one motion window for a player.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_window(
+        player_id: u32,
+        group: u8,
+        t_ms: u64,
+        state: PlayerState,
+        path_u: f32,
+        net_u: f32,
+        reversals: u32,
+        reversals_in_state: u32,
+        state_changes: u32,
+        still: u32,
+        ticks: u32,
+    ) {
+        let path_m = path_u * M_PER_UNIT;
+        let net_m = net_u * M_PER_UNIT;
+        let twitch = path_m >= TWITCH_PATH_M && net_m < TWITCH_NET_M;
 
-    let bounced = prev_state.map(|s| s.compact_id()) == Some(to.compact_id());
-    store
-        .edges
-        .entry((from.compact_id(), to.compact_id(), source))
-        .or_default()
-        .note(dwell_ai_ticks, bounced);
-    if let Some(cycle) = chain.push(from.compact_id(), to.compact_id(), dwell_ai_ticks) {
-        *store.three_cycles.entry(cycle).or_insert(0) += 1;
+        let mut guard = STORE.lock().unwrap();
+        let store = guard.get_or_insert_with(Snapshot::default);
+        let e = store.players.entry(player_id).or_default();
+        e.group = group;
+        e.windows += 1;
+        e.path_u += path_u as f64;
+        e.net_u += net_u as f64;
+        e.reversals += reversals as u64;
+        e.reversals_in_state += reversals_in_state as u64;
+        e.state_changes += state_changes as u64;
+        e.still_ticks += still as u64;
+        e.ticks += ticks as u64;
+        if twitch {
+            e.twitch_windows += 1;
+            // Keep the most extreme episode: most ground burnt for least
+            // progress. Gives a timestamp to scrub to in the replay viewer.
+            let score = path_m - net_m;
+            let better = e.worst.map(|(_, p, n, _)| score > p - n).unwrap_or(true);
+            if better {
+                e.worst = Some((t_ms, path_m, net_m, state));
+            }
+        }
     }
 
-    if bounced {
-        store.players.entry(player_id).or_default().ping_pongs += 1;
-        let key = (to.compact_id(), from.compact_id(), source);
-        let e = store.ping_pong.entry(key).or_insert((0, to, from));
-        e.0 += 1;
+    /// Record one state transition with the dwell it is leaving behind.
+    pub fn record_transition(
+        player_id: u32,
+        from: PlayerState,
+        to: PlayerState,
+        dwell_ai_ticks: u64,
+        source: TransitionSource,
+        prev_state: Option<PlayerState>,
+        chain: &mut TransitionChain,
+    ) {
+        let mut guard = STORE.lock().unwrap();
+        let store = guard.get_or_insert_with(Snapshot::default);
+
+        let p = store.players.entry(player_id).or_default();
+        p.transitions += 1;
+        if dwell_ai_ticks <= 1 {
+            p.instant_exits += 1;
+        }
+
+        if from.compact_id() == to.compact_id() {
+            p.self_transitions += 1;
+            let e = store
+                .self_edges
+                .entry((from.compact_id(), source))
+                .or_insert((0, from));
+            e.0 += 1;
+            return;
+        }
+
+        // Dwell only means something for a state actually left.
+        let d = store
+            .dwell
+            .entry(from.compact_id())
+            .or_insert_with(|| (StateDwell::default(), from));
+        d.0.exits += 1;
+        d.0.dwell_sum += dwell_ai_ticks;
+        if dwell_ai_ticks <= 1 {
+            d.0.le1 += 1;
+        }
+        if dwell_ai_ticks <= 3 {
+            d.0.le3 += 1;
+        }
+        d.0.max = d.0.max.max(dwell_ai_ticks);
+
+        let bounced = prev_state.map(|s| s.compact_id()) == Some(to.compact_id());
+        store
+            .edges
+            .entry((from.compact_id(), to.compact_id(), source))
+            .or_default()
+            .note(dwell_ai_ticks, bounced);
+        if let Some(cycle) = chain.push(from.compact_id(), to.compact_id(), dwell_ai_ticks) {
+            *store.three_cycles.entry(cycle).or_insert(0) += 1;
+        }
+
+        if bounced {
+            store.players.entry(player_id).or_default().ping_pongs += 1;
+            let key = (to.compact_id(), from.compact_id(), source);
+            let e = store.ping_pong.entry(key).or_insert((0, to, from));
+            e.0 += 1;
+        }
     }
 }
 

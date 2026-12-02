@@ -6,20 +6,14 @@
 
 #![cfg(test)]
 
-use crate::r#match::engine::chemistry::{
-    ChemistryInputs, ChemistryMap, Lane, Role, chemistry_modifiers, initial_chemistry,
-};
+use crate::r#match::engine::chemistry::{Chemistry, ChemistryInputs, ChemistryMap, Lane, Role};
 use crate::r#match::engine::environment::{MatchEnvironment, Pitch, Weather};
 use crate::r#match::engine::management::{TimeWasting, TimeWastingRestart};
 use crate::r#match::engine::psychology::{
     ActionLapse, NegativeEvent, PositiveEvent, PsychState, Psychology, PsychologyState,
 };
 use crate::r#match::engine::referee::{ContactLocation, FoulCallContext, RefereeProfile};
-use crate::r#match::engine::set_pieces::{
-    CornerRoutine, FreeKickBand, SetPieceHistory, penalty_conversion_prob, pick_corner_routine,
-    score_corner_routines, score_free_kick_choices, score_keeper_save, score_penalty_taker,
-    wall_block_prob, wall_size_for,
-};
+use crate::r#match::engine::set_pieces::{CornerRoutine, FreeKickBand, SetPieceHistory, SetPieces};
 
 #[test]
 fn rainy_match_drops_first_touch_and_gk_handling() {
@@ -91,18 +85,21 @@ fn advantage_window_grows_with_patience_and_violent_blocks_advantage() {
 
 #[test]
 fn elite_taker_vs_weak_keeper_floors_within_band() {
-    let taker = score_penalty_taker(20.0, 20.0, 20.0, 20.0, 20.0, 1.0);
-    let keeper = score_keeper_save(2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
-    let p = penalty_conversion_prob(taker, keeper, 0.0, false);
+    let taker = SetPieces::score_penalty_taker(20.0, 20.0, 20.0, 20.0, 20.0, 1.0);
+    let keeper = SetPieces::score_keeper_save(2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
+    let p = SetPieces::penalty_conversion_prob(taker, keeper, 0.0, false);
     assert!((0.58..=0.90).contains(&p));
     assert!(p > 0.80);
 }
 
 #[test]
 fn wall_size_decreases_with_distance_band() {
-    assert!(wall_size_for(FreeKickBand::Close, false) > wall_size_for(FreeKickBand::Far, false));
-    let p_close = wall_block_prob(0.6, 0.7, 0.4, FreeKickBand::Close);
-    let p_far = wall_block_prob(0.6, 0.7, 0.4, FreeKickBand::Far);
+    assert!(
+        SetPieces::wall_size_for(FreeKickBand::Close, false)
+            > SetPieces::wall_size_for(FreeKickBand::Far, false)
+    );
+    let p_close = SetPieces::wall_block_prob(0.6, 0.7, 0.4, FreeKickBand::Close);
+    let p_far = SetPieces::wall_block_prob(0.6, 0.7, 0.4, FreeKickBand::Far);
     assert!(p_close > p_far);
     assert!((0.04..=0.34).contains(&p_close));
     assert!((0.04..=0.34).contains(&p_far));
@@ -112,7 +109,7 @@ fn wall_size_decreases_with_distance_band() {
 fn fk_indirect_zero_shot_and_distance_zero_shot() {
     let env = MatchEnvironment::default();
     // Indirect — never a shot.
-    let s = score_free_kick_choices(
+    let s = SetPieces::score_free_kick_choices(
         FreeKickBand::Close,
         0.40,
         true,
@@ -125,7 +122,7 @@ fn fk_indirect_zero_shot_and_distance_zero_shot() {
     );
     assert_eq!(s.direct_shot, 0.0);
     // Far distance — also no shot.
-    let s = score_free_kick_choices(
+    let s = SetPieces::score_free_kick_choices(
         FreeKickBand::Far,
         0.12,
         false,
@@ -145,11 +142,11 @@ fn corner_winner_blocked_after_consecutive_failures() {
     hist.record_corner(true, CornerRoutine::PenaltySpot, 0.02);
     hist.record_corner(true, CornerRoutine::PenaltySpot, 0.04);
     let env = MatchEnvironment::default();
-    let scores = score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &env);
+    let scores = SetPieces::score_corner_routines(0.75, 0.75, 0.55, 0.50, false, false, &env);
     // PenaltySpot carries the largest share per spec base probs, but two
     // failed reps in a row → out of the draw at every roll.
     for i in 0..100 {
-        let pick = pick_corner_routine(&scores, &hist, true, i as f32 / 100.0);
+        let pick = SetPieces::pick_corner_routine(&scores, &hist, true, i as f32 / 100.0);
         assert_ne!(
             pick,
             CornerRoutine::PenaltySpot,
@@ -207,9 +204,9 @@ fn chemistry_high_pair_passes_one_touch_better() {
         teamwork_b_0_20: 18.0,
         either_is_new: false,
     };
-    let chem = initial_chemistry(pair);
+    let chem = Chemistry::initial(pair);
     assert!(chem > 0.65);
-    let m = chemistry_modifiers(chem);
+    let m = Chemistry::modifiers(chem);
     assert!(m.one_touch_pass_bonus > 0.0);
     assert!(m.give_and_go_selection_bonus > 0.0);
 }

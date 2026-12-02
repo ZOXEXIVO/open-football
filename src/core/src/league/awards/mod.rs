@@ -1,3 +1,4 @@
+mod appearances;
 pub mod player_of_week;
 mod season_awards;
 

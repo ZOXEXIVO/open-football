@@ -17,9 +17,12 @@ use crate::r#match::engine::ball::ball::teleport as tc;
 use crate::r#match::engine::engine::diagnostics::teleport_probe::TeleportProbe;
 use crate::r#match::engine::engine::phase_prof::PhaseProf;
 use crate::r#match::engine::engine::*;
+use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::player::events::players::FoulResolver;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
 use std::time::Instant;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
@@ -109,7 +112,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let (ball_pos, ball_vel) = (field.ball.position, field.ball.velocity);
         #[cfg(feature = "match-logs")]
         {
-            motion_diag::note_ball(ball_vel, tick_ctx.positions.ball.velocity);
+            motion_diag::MotionDiagnostics::note_ball(ball_vel, tick_ctx.positions.ball.velocity);
         }
 
         // Read before the loop borrows `field.players` — the man fetching a
@@ -152,7 +155,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             if Self::is_a_goal_worth_keeping(field) {
                 match_data.mark_goal(context.total_match_time);
             }
-            handle_goal_reset(field, context);
+            GoalSequence::handle_reset(field, context);
             #[cfg(feature = "match-logs")]
             relocation.at(field, tc::STAGE_L_GOAL_RESET);
             // Dispatch is where free kicks, penalties and offsides are
@@ -242,7 +245,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             let dx = owner.position.x - goal_x;
             let dy = owner.position.y - context.field_size.height as f32 / 2.0;
             let d = (dx * dx + dy * dy).sqrt();
-            let band = crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::band_for_distance(d);
+            let band = TimeBandDiag::band_for_distance(d);
             crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::POSSESSION_TICKS_BY_DIST[band]
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -338,7 +341,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         if Self::is_a_goal_worth_keeping(field) {
             match_data.mark_goal(context.total_match_time);
         }
-        handle_goal_reset(field, context);
+        GoalSequence::handle_reset(field, context);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_GOAL_RESET);
         // ⚠ DRAIN AFTER DISPATCH TOO, NOT ONLY AFTER `play_ball`.

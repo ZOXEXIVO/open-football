@@ -61,7 +61,7 @@ use crate::r#match::engine::ball::ball::{Ball, BallRoll};
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, effective_skill,
+    ActionContext as EffSkillCtx, EffectiveSkill,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
@@ -691,7 +691,7 @@ impl Ball {
 
         // How much pace he takes off it. See `KeeperBody::HANDS_CUSHION`.
         let minute = sc::minute_from_ms(context.total_match_time);
-        let handling = effective_skill(
+        let handling = EffectiveSkill::apply(
             keeper,
             keeper.skills.goalkeeping.handling,
             EffSkillCtx::technical(minute),

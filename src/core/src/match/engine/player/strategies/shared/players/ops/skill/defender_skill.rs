@@ -1,6 +1,6 @@
 use crate::r#match::engine::psychology::ActionLapse;
 #[cfg(feature = "match-logs")]
-use crate::r#match::engine::psychology::{LapseFamily, lapse::lapse_diag};
+use crate::r#match::engine::psychology::{LapseFamily, lapse::lapse_diag::LapseDiag};
 use crate::r#match::player::strategies::players::ops::effective_skill::{
     SkillBands, SkillCategory,
 };
@@ -468,7 +468,7 @@ impl DefenderSkillProfile {
         let late = roll < per_window;
         #[cfg(feature = "match-logs")]
         if tick.is_multiple_of(window) {
-            lapse_diag::note(LapseFamily::Mark, late);
+            LapseDiag::note(LapseFamily::Mark, late);
         }
         late
     }

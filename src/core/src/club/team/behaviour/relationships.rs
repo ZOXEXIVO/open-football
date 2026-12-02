@@ -14,17 +14,12 @@ impl TeamBehaviour {
         players: &PlayerCollection,
         result: &mut TeamBehaviourResult,
     ) {
-        for i in 0..players.players.len() {
-            for j in i + 1..players.players.len() {
-                result
-                    .players
-                    .relationship_result
-                    .extend(Self::reputation_pair_changes(
-                        &players.players[i],
-                        &players.players[j],
-                    ));
-            }
-        }
+        Self::for_each_pair(&players.players, |player_i, player_j| {
+            result
+                .players
+                .relationship_result
+                .extend(Self::reputation_pair_changes(player_i, player_j));
+        });
     }
 
     /// Reputation dynamics for one pair: similar reputations command mutual
@@ -169,83 +164,68 @@ impl TeamBehaviour {
     ) {
         let current_date = ctx.simulation.date.date();
 
-        for i in 0..players.players.len() {
-            for j in i + 1..players.players.len() {
-                let player_i = &players.players[i];
-                let player_j = &players.players[j];
+        Self::for_each_pair(&players.players, |player_i, player_j| {
+            let age_i = player_i.age(current_date);
+            let age_j = player_j.age(current_date);
 
-                let age_i = player_i.age(current_date);
-                let age_j = player_j.age(current_date);
-
-                let age_diff = (age_i as i32 - age_j as i32).abs();
-                if age_diff < 5 {
-                    continue;
-                }
-
-                let (veteran, youth) = if age_i > age_j {
-                    (player_i, player_j)
-                } else {
-                    (player_j, player_i)
-                };
-                let (vet_age, youth_age) = if age_i > age_j {
-                    (age_i, age_j)
-                } else {
-                    (age_j, age_i)
-                };
-
-                // Veteran must be 28+ and youth must be under 24
-                if vet_age < 28 || youth_age > 23 {
-                    continue;
-                }
-
-                // Mentorship potential factors:
-                // - Veteran's leadership and experience
-                // - Veteran's reputation (experienced, respected players mentor better)
-                // - Youth's adaptability (how well they receive mentorship)
-                // - Position compatibility (same position = more relevant)
-                let leadership_factor = (veteran.skills.mental.leadership / 20.0).clamp(0.0, 1.0);
-                let rep_factor =
-                    (veteran.player_attributes.current_reputation as f32 / 10000.0).clamp(0.0, 1.0);
-                let adaptability_factor = (youth.attributes.adaptability / 20.0).clamp(0.0, 1.0);
-
-                let same_position = veteran.position() == youth.position();
-                let position_bonus = if same_position { 1.5 } else { 1.0 };
-
-                // Professionalism of the veteran matters
-                let professionalism_factor =
-                    (veteran.attributes.professionalism / 20.0).clamp(0.0, 1.0);
-
-                let mentorship_strength = leadership_factor
-                    * (0.3 + rep_factor * 0.4 + professionalism_factor * 0.3)
-                    * adaptability_factor
-                    * position_bonus
-                    * 0.12;
-
-                if mentorship_strength > 0.015 {
-                    // Youth admires and learns from veteran
-                    result
-                        .players
-                        .relationship_result
-                        .push(PlayerRelationshipChangeResult {
-                            from_player_id: youth.id,
-                            to_player_id: veteran.id,
-                            relationship_change: mentorship_strength,
-                            change_type: ChangeType::MentorshipBond,
-                        });
-
-                    // Veteran gains satisfaction from mentoring (slightly less)
-                    result
-                        .players
-                        .relationship_result
-                        .push(PlayerRelationshipChangeResult {
-                            from_player_id: veteran.id,
-                            to_player_id: youth.id,
-                            relationship_change: mentorship_strength * 0.6,
-                            change_type: ChangeType::MentorshipBond,
-                        });
-                }
+            let age_diff = (age_i as i32 - age_j as i32).abs();
+            if age_diff < 5 {
+                return;
             }
-        }
+
+            let (veteran, youth, vet_age, youth_age) = if age_i > age_j {
+                (player_i, player_j, age_i, age_j)
+            } else {
+                (player_j, player_i, age_j, age_i)
+            };
+
+            // Veteran must be 28+ and youth must be under 24
+            if vet_age < 28 || youth_age > 23 {
+                return;
+            }
+
+            // Mentorship potential factors:
+            // - Veteran's leadership and experience
+            // - Veteran's reputation (experienced, respected players mentor better)
+            // - Youth's adaptability (how well they receive mentorship)
+            // - Position compatibility (same position = more relevant)
+            let leadership_factor = (veteran.skills.mental.leadership / 20.0).clamp(0.0, 1.0);
+            let rep_factor =
+                (veteran.player_attributes.current_reputation as f32 / 10000.0).clamp(0.0, 1.0);
+            let adaptability_factor = (youth.attributes.adaptability / 20.0).clamp(0.0, 1.0);
+
+            let same_position = veteran.position() == youth.position();
+            let position_bonus = if same_position { 1.5 } else { 1.0 };
+
+            // Professionalism of the veteran matters
+            let professionalism_factor =
+                (veteran.attributes.professionalism / 20.0).clamp(0.0, 1.0);
+
+            let mentorship_strength = leadership_factor
+                * (0.3 + rep_factor * 0.4 + professionalism_factor * 0.3)
+                * adaptability_factor
+                * position_bonus
+                * 0.12;
+
+            if mentorship_strength > 0.015 {
+                // Youth admires and learns from veteran
+                Self::push_change(
+                    result,
+                    youth.id,
+                    veteran.id,
+                    mentorship_strength,
+                    ChangeType::MentorshipBond,
+                );
+                // Veteran gains satisfaction from mentoring (slightly less)
+                Self::push_change(
+                    result,
+                    veteran.id,
+                    youth.id,
+                    mentorship_strength * 0.6,
+                    ChangeType::MentorshipBond,
+                );
+            }
+        });
     }
 
     pub(super) fn process_contract_satisfaction(
@@ -253,39 +233,30 @@ impl TeamBehaviour {
         result: &mut TeamBehaviourResult,
         _ctx: &GlobalContext<'_>,
     ) {
-        for i in 0..players.players.len() {
-            for j in i + 1..players.players.len() {
-                let player_i = &players.players[i];
-                let player_j = &players.players[j];
+        Self::for_each_pair(&players.players, |player_i, player_j| {
+            let (jealousy_i_to_j, jealousy_j_to_i) =
+                Self::calculate_contract_jealousy(player_i, player_j);
 
-                let (jealousy_i_to_j, jealousy_j_to_i) =
-                    Self::calculate_contract_jealousy(player_i, player_j);
-
-                if jealousy_i_to_j.abs() > 0.02 {
-                    result
-                        .players
-                        .relationship_result
-                        .push(PlayerRelationshipChangeResult {
-                            from_player_id: player_i.id,
-                            to_player_id: player_j.id,
-                            relationship_change: jealousy_i_to_j,
-                            change_type: ChangeType::PersonalConflict,
-                        });
-                }
-
-                if jealousy_j_to_i.abs() > 0.02 {
-                    result
-                        .players
-                        .relationship_result
-                        .push(PlayerRelationshipChangeResult {
-                            from_player_id: player_j.id,
-                            to_player_id: player_i.id,
-                            relationship_change: jealousy_j_to_i,
-                            change_type: ChangeType::PersonalConflict,
-                        });
-                }
+            if jealousy_i_to_j.abs() > 0.02 {
+                Self::push_change(
+                    result,
+                    player_i.id,
+                    player_j.id,
+                    jealousy_i_to_j,
+                    ChangeType::PersonalConflict,
+                );
             }
-        }
+
+            if jealousy_j_to_i.abs() > 0.02 {
+                Self::push_change(
+                    result,
+                    player_j.id,
+                    player_i.id,
+                    jealousy_j_to_i,
+                    ChangeType::PersonalConflict,
+                );
+            }
+        });
     }
 
     pub(super) fn process_injury_sympathy(
@@ -303,15 +274,13 @@ impl TeamBehaviour {
                     let sympathy = Self::calculate_injury_sympathy(injured_player, other_player);
 
                     if sympathy > 0.01 {
-                        result
-                            .players
-                            .relationship_result
-                            .push(PlayerRelationshipChangeResult {
-                                from_player_id: other_player.id,
-                                to_player_id: injured_player.id,
-                                relationship_change: sympathy,
-                                change_type: ChangeType::PersonalSupport,
-                            });
+                        Self::push_change(
+                            result,
+                            other_player.id,
+                            injured_player.id,
+                            sympathy,
+                            ChangeType::PersonalSupport,
+                        );
                     }
                 }
             }
@@ -333,36 +302,20 @@ impl TeamBehaviour {
         }
 
         for (_, country_players) in country_groups {
-            if country_players.len() > 1 {
-                for i in 0..country_players.len() {
-                    for j in i + 1..country_players.len() {
-                        let bond_strength = Self::calculate_national_team_bond(
-                            country_players[i],
-                            country_players[j],
-                        );
+            Self::for_each_pair(&country_players, |first, second| {
+                let (player_i, player_j) = (*first, *second);
+                let bond_strength = Self::calculate_national_team_bond(player_i, player_j);
 
-                        if bond_strength > 0.01 {
-                            result.players.relationship_result.push(
-                                PlayerRelationshipChangeResult {
-                                    from_player_id: country_players[i].id,
-                                    to_player_id: country_players[j].id,
-                                    relationship_change: bond_strength,
-                                    change_type: ChangeType::TrainingBonding,
-                                },
-                            );
-
-                            result.players.relationship_result.push(
-                                PlayerRelationshipChangeResult {
-                                    from_player_id: country_players[j].id,
-                                    to_player_id: country_players[i].id,
-                                    relationship_change: bond_strength,
-                                    change_type: ChangeType::TrainingBonding,
-                                },
-                            );
-                        }
-                    }
+                if bond_strength > 0.01 {
+                    Self::push_mutual_change(
+                        result,
+                        player_i.id,
+                        player_j.id,
+                        bond_strength,
+                        ChangeType::TrainingBonding,
+                    );
                 }
-            }
+            });
         }
     }
 }
