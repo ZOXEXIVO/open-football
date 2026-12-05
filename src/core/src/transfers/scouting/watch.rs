@@ -50,7 +50,6 @@ use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::transfers::pipeline::StaffRecommendations;
 use crate::transfers::scouting::ScoutingPass;
-use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::view::player::PlayerView;
 use crate::transfers::view::world::ForeignPool;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -330,15 +329,7 @@ impl DomesticBrowse<'_> {
             experience,
         );
 
-        let estimated_potential = skill_ability
-            + ScoutJudgement::estimate_growth_potential(
-                age,
-                player.skills.mental.determination,
-                player.skills.mental.work_rate,
-                player.skills.mental.composure,
-                player.skills.mental.anticipation,
-                skill_ability,
-            );
+        let estimated_potential = summary.observed_ceiling;
 
         if TransferTrace::is(player.id) {
             TransferTrace::line(
@@ -471,14 +462,14 @@ impl FormWatch {
     const PULL_DISCOVERY_RELIEF: f32 = 25.0;
 
     /// New monitoring files this club may open in one pass.
-    pub(in crate::transfers) fn breakout_watch_per_pass(rep_score: f32) -> usize {
+    pub(crate) fn breakout_watch_per_pass(rep_score: f32) -> usize {
         Self::BREAKOUT_WATCH_PER_PASS
             + (rep_score.clamp(0.0, 1.0) * Self::BREAKOUT_WATCH_PER_PASS_REACH).round() as usize
     }
 
     /// Total active monitoring rows this club carries before the watch stops
     /// adding.
-    pub(in crate::transfers) fn breakout_watch_monitor_cap(rep_score: f32) -> usize {
+    pub(crate) fn breakout_watch_monitor_cap(rep_score: f32) -> usize {
         Self::BREAKOUT_WATCH_MONITOR_CAP
             + (rep_score.clamp(0.0, 1.0) * Self::BREAKOUT_WATCH_MONITOR_CAP_REACH).round() as usize
     }
@@ -695,15 +686,7 @@ impl FormWatch {
             if breakout.score.max(standing).max(selection) < bar {
                 continue;
             }
-            let estimated_potential = s.skill_ability
-                + ScoutJudgement::estimate_growth_potential(
-                    s.age,
-                    s.determination,
-                    s.work_rate,
-                    s.composure,
-                    s.anticipation,
-                    s.skill_ability,
-                );
+            let estimated_potential = s.observed_ceiling;
             candidates.push(BreakoutCandidate {
                 summary: s.clone(),
                 estimated_potential,
@@ -786,7 +769,7 @@ impl FormWatch {
                         risk_flags: Vec::new(),
                         is_match: false,
                     },
-                    action.observed,
+                    action.observed.clone(),
                     date,
                 ) {
                     continue;
@@ -798,6 +781,7 @@ impl FormWatch {
                 // walk — and for a domestic find it is simply the same
                 // institutional memory every scouting pass keeps.
                 plan.remember_known_player(KnownPlayerMemory {
+                    evidence: action.observed,
                     player_id: action.player_id,
                     last_known_club_id: action.player_club_id,
                     last_known_country_id: action.player_country_id,
@@ -1206,6 +1190,8 @@ mod breakout_watch_tests {
     use crate::{PathwayStage, PlayerPreferredFoot, SimulatorData};
     use chrono::NaiveTime;
 
+    use crate::club::player::statistics::TestDisplay;
+
     /// Fixtures for the cross-border breakout watch. The buying country
     /// holds one well-run club; the candidates are hand-built foreign
     /// market summaries — exactly what the shared world snapshot carries.
@@ -1224,7 +1210,7 @@ mod breakout_watch_tests {
                 potential_ability: ability,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Home".into(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(1999, 1, 1).unwrap())
@@ -1239,7 +1225,9 @@ mod breakout_watch_tests {
                 })
                 .player_attributes(attrs)
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::monday(), ability);
+            player
         }
 
         fn scout(id: u32) -> crate::Staff {
@@ -1378,6 +1366,7 @@ mod breakout_watch_tests {
                 estimated_value: 20_000_000.0,
                 is_listed: false,
                 is_loan_listed: false,
+                public_roles: None,
                 skill_ability: ability,
                 planned_share: None,
                 observed_ceiling: ability,
@@ -1388,13 +1377,7 @@ mod breakout_watch_tests {
                 goals: 23,
                 assists: 3,
                 appearances: 23,
-                determination: 14.0,
-                work_rate: 14.0,
-                composure: 16.0,
-                anticipation: 15.0,
-                technical_avg: 16.0,
-                mental_avg: 15.0,
-                physical_avg: 13.0,
+                negotiating_ambition: 14.0,
                 current_reputation: 5_500,
                 home_reputation: 6_000,
                 world_reputation: 3_000,
@@ -1602,6 +1585,11 @@ mod breakout_watch_tests {
                 .build();
             player.skills = athlete.skills;
             player.positions = athlete.positions;
+            TestDisplay::preseason(
+                &mut player,
+                NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
+                level,
+            );
             player.player_attributes = athlete.player_attributes;
             player.country_id = 2;
             player.contract = Some(PlayerClubContract::new(

@@ -14,7 +14,10 @@ use crate::club::player::calculators::{
 use crate::club::player::happiness::{PlayingTimeFrustrationConfig, PlayingTimeOpportunityContext};
 use crate::club::player::interaction::{InteractionTone, InteractionTopic};
 use crate::club::player::mind::{CareerArc, MindClock};
+use crate::club::player::model::assurance::{AssuranceObservation, TalkReading};
 use crate::club::staff::CoachPlayerBond;
+use crate::club::staff::CoachProfile;
+use crate::club::staff::perception::FootballObserver;
 use crate::club::team::behaviour::{
     ContractTermination, ManagerTalkResult, ManagerTalkType, PraiseGrounds, TeamBehaviourResult,
 };
@@ -32,7 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 
 impl Player {
-    fn talk_success_chance(&self, manager: &Staff) -> f32 {
+    fn talk_success_chance(&self, manager: &Staff, personal_promise_trust: f32) -> f32 {
         let player = self;
         let man_management = manager.staff_attributes.mental.man_management as f32;
         let motivating = manager.staff_attributes.mental.motivating as f32;
@@ -54,7 +57,7 @@ impl Player {
         // fighting uphill.
         let rapport_score = player.rapport.score(manager.id) as f32;
         let rapport_chance = (rapport_score / 400.0).clamp(-0.125, 0.25);
-        let promise_chance = player.happiness.factors.promise_trust / 100.0;
+        let promise_chance = personal_promise_trust / 100.0;
         let credibility_chance = player.happiness.factors.coach_credibility / 120.0;
 
         (0.5 + man_management / 40.0 + motivating / 60.0 - temperament / 60.0
@@ -93,7 +96,8 @@ impl TeamBehaviour {
         // Max 4 talks per week, +1 emergency slot for influential players.
         for (player_id, talk_type, _) in candidates.iter().take(5) {
             if let Some(player) = players.find(*player_id) {
-                let talk_result = Self::conduct_manager_talk(manager, player, talk_type.clone());
+                let talk_result =
+                    Self::conduct_manager_talk(manager, player, talk_type.clone(), today);
                 result.manager_talks.push(talk_result);
             }
         }
@@ -289,8 +293,19 @@ impl TeamBehaviour {
         manager: &Staff,
         player: &Player,
         talk_type: ManagerTalkType,
+        today: Option<NaiveDate>,
     ) -> ManagerTalkResult {
-        let success_chance = player.talk_success_chance(manager);
+        let kind = match talk_type {
+            ManagerTalkType::PlayingTimeTalk | ManagerTalkType::PlayingTimeRequest => {
+                Some(ManagerPromiseKind::PlayingTime)
+            }
+            ManagerTalkType::TransferDiscussion => Some(ManagerPromiseKind::TransferPermission),
+            _ => None,
+        };
+        let personal_trust = player.personal_promise_trust(manager.id, kind, today);
+        let credibility =
+            kind.map(|kind| player.promise_credibility_for(kind, Some(manager.id), today));
+        let success_chance = player.talk_success_chance(manager, personal_trust);
         let success = RandomEngine::gen_f32() < success_chance;
 
         // For transfer discussion, the talk going well doesn't guarantee the
@@ -311,23 +326,29 @@ impl TeamBehaviour {
         // chart. The picker prefers honesty when the manager has high
         // man_management; weak coaches lie.
         let topic = talk_type.topic();
+        if let (Some(date), Some(reader)) = (today, AssuranceObservation::reader()) {
+            reader.talk_draw(
+                player,
+                manager,
+                date,
+                TalkReading {
+                    topic,
+                    chance: success_chance,
+                    accepted: actual_success,
+                    personal_trust,
+                    credibility,
+                },
+            );
+        }
         let tone = manager.pick_tone_for(&talk_type, player);
-        let credibility =
-            player.promise_credibility(ManagerPromiseKind::PlayingTime, Some(manager.id));
         let man_management = manager.staff_attributes.mental.man_management as f32;
         let discipline = manager.staff_attributes.mental.discipline as f32;
 
         // Honest framing if the talk is a "you'll play more" / "we'll sort it
         // out" promise but the squad situation makes that hard to deliver,
         // AND the manager is honest enough to admit it.
-        let promise_topic = matches!(
-            topic,
-            InteractionTopic::PlayingTime
-                | InteractionTopic::TransferRequest
-                | InteractionTopic::ContractStatus
-        );
         let honest_framing =
-            promise_topic && credibility < 50 && (man_management + discipline) / 2.0 >= 12.0;
+            credibility.is_some_and(|c| c < 50) && (man_management + discipline) / 2.0 >= 12.0;
 
         let (mut morale_change, mut relationship_change) =
             Self::manager_talk_base_outcome(&talk_type, actual_success);
@@ -335,7 +356,7 @@ impl TeamBehaviour {
         // Credibility scaling for promise-bearing successful talks. A promise
         // the player half-believed lifts morale less; a not-credible promise
         // barely helps and primes a hard fall when it breaks.
-        if actual_success && promise_topic {
+        if actual_success && let Some(credibility) = credibility {
             let cred_factor = 0.4 + (credibility as f32 / 100.0) * 0.8; // 0.4..1.2
             morale_change *= cred_factor;
             // Honest framing softens the lift but improves rapport — the
@@ -371,7 +392,7 @@ impl TeamBehaviour {
         morale_change *= rapport_mult;
 
         debug!(
-            "Manager talk: {} with player {} - type {:?}, tone {:?}, honest {}, success: {}, cred {}",
+            "Manager talk: {} with player {} - type {:?}, tone {:?}, honest {}, success: {}, cred {:?}",
             manager.full_name,
             player.full_name,
             talk_type,
@@ -448,8 +469,12 @@ impl TeamBehaviour {
         // Max 2 complaints per week
         for (player_id, talk_type, _) in candidates.iter().take(2) {
             if let Some(player) = players.find(*player_id) {
-                let talk_result =
-                    Self::conduct_loan_or_playing_time_talk(manager, player, talk_type.clone());
+                let talk_result = Self::conduct_loan_or_playing_time_talk(
+                    manager,
+                    player,
+                    talk_type.clone(),
+                    current_date,
+                );
                 result.manager_talks.push(talk_result);
             }
         }
@@ -633,8 +658,14 @@ impl TeamBehaviour {
         // (this team's roster). For the main team that is the first-team
         // squad; a reserve / youth coach measures his own deadwood against
         // his own squad's level. Built once and shared across candidates.
-        let asset_ctx = SquadAssetContext::for_squad(players);
-        let squad_avg_ability = asset_ctx.squad_avg_ability();
+        let profile = CoachProfile::from_staff(staffs.head_coach());
+        let observer = FootballObserver::Staff {
+            profile: &profile,
+            club: ctx.club.as_ref().map(|c| c.id),
+            team: ctx.team.as_ref().map(|t| t.id),
+        };
+        let asset_ctx = SquadAssetContext::assess_squad(players, None, observer, date);
+        let squad_avg_ability = asset_ctx.squad_avg_level();
         // The squad this coach manages. Below the first team, a "key
         // player" label is standing inside THIS dressing room, not a
         // first-team promise, so it must not shield a player from the
@@ -711,6 +742,7 @@ impl TeamBehaviour {
             let release_ctx = ReleaseEligibilityContext {
                 date,
                 squad_avg_ability,
+                observed_level: asset_ctx.observed_level(player),
                 market_value,
                 annual_wage_bill,
                 asset_class: asset_ctx.classify_in_squad(player, date, squad_tier),
@@ -827,6 +859,7 @@ impl TeamBehaviour {
         manager: &Staff,
         player: &Player,
         talk_type: ManagerTalkType,
+        date: NaiveDate,
     ) -> ManagerTalkResult {
         let man_management = manager.staff_attributes.mental.man_management as f32;
         let motivating = manager.staff_attributes.mental.motivating as f32;
@@ -857,7 +890,12 @@ impl TeamBehaviour {
             // negotiation; a player who doesn't fights uphill.
             let rapport_score = player.rapport.score(manager.id) as f32;
             let rapport_chance = (rapport_score / 400.0).clamp(-0.125, 0.25);
-            let promise_chance = player.happiness.factors.promise_trust / 100.0;
+            let personal_promise_trust = player.personal_promise_trust(
+                manager.id,
+                Some(ManagerPromiseKind::LoanDevelopment),
+                Some(date),
+            );
+            let promise_chance = personal_promise_trust / 100.0;
             let credibility_chance = player.happiness.factors.coach_credibility / 120.0;
 
             // Base: 50% chance. Player conviction pushes it up, loyalty pulls it down.
@@ -873,6 +911,20 @@ impl TeamBehaviour {
                 .clamp(0.10, 0.95);
 
             let success = RandomEngine::gen_f32() < success_chance;
+            if let Some(reader) = AssuranceObservation::reader() {
+                reader.talk_draw(
+                    player,
+                    manager,
+                    date,
+                    TalkReading {
+                        topic: talk_type.topic(),
+                        chance: success_chance,
+                        accepted: success,
+                        personal_trust: personal_promise_trust,
+                        credibility: None,
+                    },
+                );
+            }
 
             let (mut morale_change, rel_change) = if success {
                 (5.0, 0.2) // Player happy — loan agreed
@@ -906,7 +958,7 @@ impl TeamBehaviour {
             }
         } else {
             // Standard playing time talk — use existing logic
-            Self::conduct_manager_talk(manager, player, talk_type)
+            Self::conduct_manager_talk(manager, player, talk_type, Some(date))
         }
     }
 }
@@ -1445,6 +1497,7 @@ mod coach_termination_tests {
     use crate::PlayerSquadStatus;
     use crate::club::StaffStub;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::staff::{StaffClubContract, StaffPosition, StaffStatus};
     use crate::club::team::squad::SquadAssetClass;
     use crate::context::SimulationContext;
@@ -1469,6 +1522,7 @@ mod coach_termination_tests {
         fn ctx(market_value: f64, asset_class: SquadAssetClass) -> ReleaseEligibilityContext {
             ReleaseEligibilityContext {
                 date: Self::date(),
+                observed_level: None,
                 squad_avg_ability: 100,
                 market_value,
                 annual_wage_bill: 1_200_000,
@@ -1509,7 +1563,7 @@ mod coach_termination_tests {
                 potential_ability: ability,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), "Player".to_string()))
                 .birth_date(NaiveDate::from_ymd_opt(birth_year, 1, 1).unwrap())
@@ -1525,7 +1579,9 @@ mod coach_termination_tests {
                 .player_attributes(attrs)
                 .contract(contract)
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::date(), ability);
+            player
         }
 
         /// A staff collection holding only a head coach (Manager seat) — the

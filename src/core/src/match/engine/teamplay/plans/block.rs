@@ -36,7 +36,7 @@ use nalgebra::Vector3;
 /// measures ~58 m. The plan is therefore sized so the thing the reference
 /// actually describes comes out right.
 /// (Sized against the OBSERVED span, not the planned one — see below.)
-pub(in crate::r#match::engine::teamplay::plans) const LENGTH_COMPACT: f32 = 220.0;
+pub(super) const LENGTH_COMPACT: f32 = 220.0;
 const LENGTH_STRETCHED: f32 = 330.0;
 
 /// Block width at minimum and maximum `team_width_target`. 300u = 37.5 m
@@ -51,7 +51,7 @@ const LENGTH_STRETCHED: f32 = 330.0;
 /// `CrossModel::is_in_wide_position` needs the outer 20% of the pitch
 /// before anyone will cross, so a side that never reaches the flank never
 /// crosses from open play (~2-3 a match against a real ~30).
-pub(in crate::r#match::engine::teamplay::plans) const WIDTH_NARROW: f32 = 300.0;
+pub(super) const WIDTH_NARROW: f32 = 300.0;
 const WIDTH_WIDE: f32 = 450.0;
 
 /// How far goal-side of the ball the DEEPEST line sits, before the phase
@@ -102,20 +102,20 @@ const PITCH_MARGIN: f32 = 14.0;
 ///
 /// A real team's shape is limited by how fast its players run, so this is
 /// the constraint restored rather than a smoothing filter bolted on.
-pub(in crate::r#match::engine::teamplay::plans) const BLOCK_SPEED: f32 = 0.9;
+pub(super) const BLOCK_SPEED: f32 = 0.9;
 
 /// A jump larger than this is a restart, not movement — kickoff, the
 /// half-time swap, a goal reset, a set piece on the far side. Snap
 /// instead of walking the block across the pitch.
 const BLOCK_SNAP: f32 = 240.0;
 
-pub(in crate::r#match::engine::teamplay::plans) struct ShapeBuilder<'a> {
-    pub(in crate::r#match::engine::teamplay::plans) field: &'a MatchField,
-    pub(in crate::r#match::engine::teamplay::plans) team_id: u32,
-    pub(in crate::r#match::engine::teamplay::plans) tactical: &'a TeamTacticalState,
+pub(super) struct ShapeBuilder<'a> {
+    pub(super) field: &'a MatchField,
+    pub(super) team_id: u32,
+    pub(super) tactical: &'a TeamTacticalState,
     /// How far the block may move this refresh — `BLOCK_SPEED` scaled by
     /// however many ticks have elapsed since the last one.
-    pub(in crate::r#match::engine::teamplay::plans) max_step: f32,
+    pub(super) max_step: f32,
 }
 
 /// The formation's own kickoff extent along the attack axis and across it.
@@ -149,7 +149,7 @@ impl ShapeBuilder<'_> {
         previous + delta.signum() * max_step
     }
 
-    pub(in crate::r#match::engine::teamplay::plans) fn build(&self, shape: &mut TeamShape) {
+    pub(super) fn build(&self, shape: &mut TeamShape) {
         let field_width = self.field.size.width as f32;
         let field_height = self.field.size.height as f32;
 

@@ -15,11 +15,11 @@
 //! used, because the hazard here is not a compile error, it is silently swapping
 //! one reputation score for another.
 
+use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::StaffRecommendations;
-use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::squad::bands::TierBands;
-use crate::transfers::view::player::PlayerView;
 use chrono::Duration;
 use chrono::NaiveDate;
 use rayon::prelude::*;
@@ -49,7 +49,7 @@ use crate::transfers::scouting::exposure::{
     FreeAgentBuyerContext, FreeAgentRecommendationSignals, OpportunisticFreeAgentScout,
 };
 use crate::transfers::scouting::recruitment::ScoutMonitoringSource;
-use crate::transfers::value::PlayerValuationCalculator;
+use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::player::CountryPlayerLookup;
 use crate::transfers::view::world::WorldPool;
 use crate::utils::IntegerUtils;
@@ -72,7 +72,6 @@ struct AdviceTick {
     /// True inside a country's mid-season window — loan-listed targets score
     /// higher in January than they do in summer.
     is_january: bool,
-    price_level: f32,
     current_window: Option<(NaiveDate, NaiveDate)>,
 }
 
@@ -152,8 +151,7 @@ struct ClubSnapshotContext {
     parent_club_reputation: ReputationLevel,
     parent_club_score: f32,
     parent_league_reputation: u16,
-    seller_league_rep: u16,
-    seller_club_rep: u16,
+    fees: ScoutingFees,
 }
 
 /// Every sellable player in the country, as the recommendation pass reads him.
@@ -168,7 +166,6 @@ impl SnapshotPass {
         performance_lookup: &LeaguePerformanceLookup,
     ) -> Vec<PlayerSnapshot> {
         let date = tick.date;
-        let price_level = tick.price_level;
         let current_window = tick.current_window;
         // Snapshot pass (PARALLEL): pure per-player reads (valuation,
         // breakout score) — clubs fan out, ordered flatten keeps the
@@ -180,14 +177,7 @@ impl SnapshotPass {
                 .clubs
                 .par_iter()
                 .map(|club| {
-                    Self::club_snapshots(
-                        country,
-                        club,
-                        date,
-                        price_level,
-                        current_window,
-                        performance_lookup,
-                    )
+                    Self::club_snapshots(country, club, date, current_window, performance_lookup)
                 })
                 .collect::<Vec<Vec<PlayerSnapshot>>>()
                 .into_iter()
@@ -204,7 +194,6 @@ impl SnapshotPass {
         country: &Country,
         club: &Club,
         date: NaiveDate,
-        price_level: f32,
         current_window: Option<(NaiveDate, NaiveDate)>,
         performance_lookup: &LeaguePerformanceLookup,
     ) -> Vec<PlayerSnapshot> {
@@ -225,16 +214,14 @@ impl SnapshotPass {
         // Pull the seller's full market context once per club —
         // every player's snapshot value should reflect the league
         // and club they're actually playing for, not a flat 0/0.
-        let (seller_league_rep, seller_club_rep) =
-            PlayerValuationCalculator::seller_context(country, club);
+        let fees = ScoutingFees::of(country, club);
         let context = ClubSnapshotContext {
             club_id: club.id,
             club_in_debt,
             parent_club_reputation,
             parent_club_score,
             parent_league_reputation,
-            seller_league_rep,
-            seller_club_rep,
+            fees,
         };
 
         let mut snapshots: Vec<PlayerSnapshot> = Vec::new();
@@ -247,7 +234,6 @@ impl SnapshotPass {
                     player,
                     &context,
                     date,
-                    price_level,
                     current_window,
                     performance_lookup,
                 ));
@@ -262,21 +248,15 @@ impl SnapshotPass {
         player: &Player,
         club: &ClubSnapshotContext,
         date: NaiveDate,
-        price_level: f32,
         current_window: Option<(NaiveDate, NaiveDate)>,
         performance_lookup: &LeaguePerformanceLookup,
     ) -> PlayerSnapshot {
-        let value = PlayerValuationCalculator::calculate_value_with_price_level(
-            player,
-            date,
-            price_level,
-            club.seller_league_rep,
-            club.seller_club_rep,
-        );
+        let performance = AbilityEstimator::on(player, date);
+        let value = club.fees.fee(player, date, performance);
         let contract_months = Self::contract_months(player, date);
-        let skill_ability = PlayerView::position_evaluation_ability(player);
+        let skill_ability = performance.for_shirt().map_or(0, |r| r.level.round() as u8);
         let player_age = player.age(date);
-        let estimated_potential = Self::estimated_potential(player, player_age, skill_ability);
+        let estimated_potential = PotentialEstimator::estimate(performance).estimated_potential;
         let appearances = player.statistics.total_games();
         let average_rating = player
             .statistics
@@ -304,7 +284,7 @@ impl SnapshotPass {
             ability: skill_ability,
             estimated_potential,
             age: player_age,
-            estimated_value: value.amount,
+            estimated_value: value,
             contract_months_remaining: contract_months,
             club_in_debt: club.club_in_debt,
             parent_club_reputation: club.parent_club_reputation,
@@ -337,19 +317,6 @@ impl SnapshotPass {
                 days / 30
             })
             .unwrap_or(0)
-    }
-
-    /// The observable growth estimate added to current ability.
-    fn estimated_potential(player: &Player, player_age: u8, skill_ability: u8) -> u8 {
-        skill_ability
-            + ScoutJudgement::estimate_growth_potential(
-                player_age,
-                player.skills.mental.determination,
-                player.skills.mental.work_rate,
-                player.skills.mental.composure,
-                player.skills.mental.anticipation,
-                skill_ability,
-            )
     }
 
     /// The player's durable market-availability state, as two numbers the
@@ -442,7 +409,7 @@ impl<'a> ClubAdviceScan<'a> {
         let resolved = team.staffs.resolve_for_transfers();
 
         let avg_ability = {
-            let avg = team.players.current_ability_avg();
+            let avg = AbilityEstimator::squad_level(&team.players, date);
             if avg == 0 { 50 } else { avg }
         };
 
@@ -1046,7 +1013,7 @@ impl<'a> ClubAdviceScan<'a> {
         self.team.players.players.iter().any(|p| {
             p.position().position_group() == group
                 && p.age(date) >= 30
-                && p.player_attributes.current_ability + 5 >= baseline
+                && AbilityEstimator::level_on(p, date) + 5 >= baseline
         })
     }
 
@@ -1180,7 +1147,7 @@ impl<'a> ClubAdviceScan<'a> {
             let mut m: FxHashMap<PlayerFieldPositionGroup, u8> = FxHashMap::default();
             for p in team.players.players.iter() {
                 let g = p.position().position_group();
-                let ca = p.player_attributes.current_ability;
+                let ca = AbilityEstimator::level_on(p, self.date);
                 m.entry(g)
                     .and_modify(|v| {
                         if ca > *v {
@@ -1901,10 +1868,10 @@ impl AdviceCommit {
 }
 
 /// The pass itself: snapshot, scan, commit.
-pub(in crate::transfers::pipeline) struct StaffAdvicePass;
+pub(crate) struct StaffAdvicePass;
 
 impl StaffAdvicePass {
-    pub(in crate::transfers::pipeline) fn run(
+    pub(crate) fn run(
         country: &mut Country,
         world: WorldPool<'_>,
         market_map: &MarketMap,
@@ -1920,7 +1887,6 @@ impl StaffAdvicePass {
         let tick = AdviceTick {
             date,
             is_january: MarketCadence::is_mid_season_window_for(&country.code, date),
-            price_level: country.settings.pricing.price_level,
             current_window: window_mgr.current_window_dates(country.id, date),
         };
 

@@ -23,7 +23,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // ───────────────────────────────────────────────────────────────────────
 
     /// Record positions every 30ms (every 3rd tick) instead of every 10ms.
-    pub(in crate::r#match::engine::engine) const POSITION_RECORD_INTERVAL_MS: u64 = 30;
+    pub(crate) const POSITION_RECORD_INTERVAL_MS: u64 = 30;
 
     #[inline]
     pub fn write_match_positions(
@@ -114,7 +114,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // Ball & player dispatchers
     // ───────────────────────────────────────────────────────────────────────
 
-    pub(in crate::r#match::engine::engine) fn play_ball(
+    pub(crate) fn play_ball(
         field: &mut MatchField,
         context: &mut MatchContext,
         tick_context: &GameTickContext,
@@ -125,7 +125,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             .update(context, &field.players, tick_context, events);
     }
 
-    pub(in crate::r#match::engine::engine) fn play_players(
+    pub(crate) fn play_players(
         field: &mut MatchField,
         context: &mut MatchContext,
         tick_context: &GameTickContext,
@@ -210,7 +210,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// window the GK missed half their decisions and never closed on
     /// the intercept. This fills in those ticks without re-evaluating
     /// 20 outfielders for zero behavioural gain.
-    pub(in crate::r#match::engine::engine) fn play_goalkeepers(
+    pub(crate) fn play_goalkeepers(
         field: &mut MatchField,
         context: &mut MatchContext,
         tick_context: &GameTickContext,

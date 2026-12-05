@@ -91,7 +91,7 @@ impl DeputyCompetition {
     }
 
     /// Whether the declaration still stands for this order on this day.
-    fn stands(&self, number_one: u32, deputy: u32, today: NaiveDate) -> bool {
+    pub(super) fn stands(&self, number_one: u32, deputy: u32, today: NaiveDate) -> bool {
         self.number_one == number_one
             && self.deputy == deputy
             && Self::season_of(self.declared_on) == Self::season_of(today)

@@ -29,7 +29,7 @@ impl DutyAssigner<'_> {
     /// attempt a challenge — see [`Self::NOT_READY_SURCHARGE`]. Passed
     /// for the PRESS nomination only: marking a man and holding a zone
     /// are jobs a defender on a tackle cooldown does perfectly well.
-    pub(in crate::r#match::engine::teamplay::plans) fn nearest_free(
+    pub(super) fn nearest_free(
         &self,
         unit: &[(u32, Vector3<f32>, bool, bool)],
         taken: &[bool; MAX_UNIT],
@@ -120,11 +120,7 @@ impl DutyAssigner<'_> {
     /// the spine, a run AT the goal multiplies it, and being a plausible
     /// next receiver matters because marking is about the pass that is
     /// coming, not the one that already happened.
-    pub(in crate::r#match::engine::teamplay::plans) fn threat_score(
-        &self,
-        opp: &MatchPlayer,
-        own_goal: Vector3<f32>,
-    ) -> f32 {
+    pub(super) fn threat_score(&self, opp: &MatchPlayer, own_goal: Vector3<f32>) -> f32 {
         let to_goal = (opp.position - own_goal).magnitude();
         // 0 at 60 m out, 1 on the goal line.
         let mut score = (1.0 - to_goal / 480.0).clamp(0.0, 1.0);
@@ -154,11 +150,7 @@ impl DutyAssigner<'_> {
         score
     }
 
-    pub(in crate::r#match::engine::teamplay::plans) fn push(
-        plan: &mut DefensivePlan,
-        player_id: u32,
-        duty: DefensiveDuty,
-    ) {
+    pub(super) fn push(plan: &mut DefensivePlan, player_id: u32, duty: DefensiveDuty) {
         if plan.len < MAX_UNIT {
             plan.duties[plan.len] = (player_id, duty);
             plan.len += 1;

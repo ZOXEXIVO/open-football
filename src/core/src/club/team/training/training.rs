@@ -1,5 +1,9 @@
 use crate::club::player::development::SessionWork;
 use crate::club::player::language::Language;
+use crate::club::player::training::observation::{
+    TrainingAvailability, TrainingDay, TrainingObservation, TrainingObserver, TrainingOpportunity,
+    TrainingPlace,
+};
 use crate::club::player::training::result::PlayerTrainingResult;
 use crate::club::staff::CoachPlayerBond;
 use crate::transfers::deal::coaching::CoachingBlock;
@@ -155,10 +159,20 @@ impl TeamTraining {
             phase,
             &Self::get_coach_philosophy(coach),
         );
+        if let Some(reader) = TrainingObservation::reader() {
+            let day = TrainingDay {
+                congested: WeeklyTrainingPlan::is_congested(fixtures_this_week),
+                match_day: next_match_date == Some(today) || prev_match_date == Some(today),
+                after_match: prev_match_date == today.pred_opt(),
+            };
+            for player in team.players.iter() {
+                Self::observe_plan(reader, player, team, &sessions, today, day);
+            }
+        }
 
-        for session in &sessions {
+        for (ordinal, session) in sessions.iter().enumerate() {
             let session_results =
-                Self::execute_training_session(team, session, date, facility_quality);
+                Self::execute_training_session(team, session, ordinal, date, facility_quality);
             result.player_results.extend(session_results);
         }
 
@@ -174,6 +188,7 @@ impl TeamTraining {
     fn execute_training_session(
         team: &Team,
         session: &TrainingSession,
+        ordinal: usize,
         date: NaiveDateTime,
         facility_quality: f32,
     ) -> Vec<PlayerTrainingResult> {
@@ -208,6 +223,17 @@ impl TeamTraining {
                     .training_coach_for(&team.team_type, player.position().position_group())
             });
             let mut r = PlayerTraining::train(player, coach, session, date, facility_quality);
+            let place = TrainingPlace {
+                club: Some(team.club_id),
+                team: Some(team.id),
+            };
+            if let Some(report) = &mut r.report {
+                report.place = place;
+                report.ordinal = ordinal;
+            }
+            if let Some(attribution) = &mut r.attribution {
+                attribution.place = place;
+            }
             r.effects.work.scale_quality(chem_factor);
             // Coach-player bond gates absorption per polish task #4 —
             // spec multiplier `0.90 + training_receptiveness * 0.20`
@@ -287,22 +313,9 @@ impl TeamTraining {
                     participants.push(player);
                 }
             }
-        } else if !session.focus_positions.is_empty() {
-            // Select players based on focus positions
-            for player in team.players.iter() {
-                if Self::can_participate(player, session) {
-                    for position in &session.focus_positions {
-                        if player.positions.has_position(*position) {
-                            participants.push(player);
-                            break;
-                        }
-                    }
-                }
-            }
         } else {
-            // All available players participate
             for player in team.players.iter() {
-                if Self::can_participate(player, session) {
+                if Self::can_participate(player, session) && session.targets(player) {
                     participants.push(player);
                 }
             }
@@ -312,13 +325,17 @@ impl TeamTraining {
     }
 
     fn can_participate(player: &Player, session: &TrainingSession) -> bool {
+        Self::availability(player, session) == TrainingAvailability::Eligible
+    }
+
+    fn availability(player: &Player, session: &TrainingSession) -> TrainingAvailability {
         // Suspension costs matches, not development — banned players
         // still train with the squad.
         if player.player_attributes.is_injured {
-            return false;
+            return TrainingAvailability::Injury;
         }
         if player.player_attributes.condition_percentage() <= 30 {
-            return false;
+            return TrainingAvailability::LowCondition;
         }
         // Returning-from-injury (Lmp) players only join light /
         // rehabilitation sessions. Throwing them straight into a
@@ -327,9 +344,51 @@ impl TeamTraining {
         if player.player_attributes.is_in_recovery()
             && !session.session_type.is_recovery_compatible()
         {
-            return false;
+            return TrainingAvailability::Recovery;
         }
-        true
+        TrainingAvailability::Eligible
+    }
+
+    fn observe_plan(
+        reader: &dyn TrainingObserver,
+        player: &Player,
+        team: &Team,
+        sessions: &[TrainingSession],
+        date: NaiveDate,
+        day: TrainingDay,
+    ) {
+        let place = TrainingPlace {
+            club: Some(team.club_id),
+            team: Some(team.id),
+        };
+        let mut planned = false;
+        for session in sessions.iter().filter(|s| s.targets(player)) {
+            planned = true;
+            reader.planned(
+                player,
+                TrainingOpportunity {
+                    date,
+                    place,
+                    day,
+                    session: Some(&session.session_type),
+                    status: Self::availability(player, session),
+                    count: 1,
+                },
+            );
+        }
+        if !planned {
+            reader.planned(
+                player,
+                TrainingOpportunity {
+                    date,
+                    place,
+                    day,
+                    session: None,
+                    status: TrainingAvailability::NoSession,
+                    count: 1,
+                },
+            );
+        }
     }
 
     fn apply_team_cohesion_effects(
@@ -855,7 +914,7 @@ impl TeamTraining {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum TrainingType {
     // Physical Training
     #[default]
@@ -904,6 +963,20 @@ pub struct TrainingSession {
     pub duration_minutes: u16,
     pub focus_positions: Vec<PlayerPositionType>,
     pub participants: Vec<u32>, // Player IDs
+}
+
+impl TrainingSession {
+    fn targets(&self, player: &Player) -> bool {
+        if !self.participants.is_empty() {
+            self.participants.contains(&player.id)
+        } else {
+            self.focus_positions.is_empty()
+                || self
+                    .focus_positions
+                    .iter()
+                    .any(|&p| player.positions.has_position(p))
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2086,46 +2159,11 @@ mod unit_week_tests {
     /// scoring weights above the mean.
     #[test]
     fn every_position_every_relied_on_attribute() {
-        use PlayerPositionType::*;
         let coach = StaffStub::build();
         let fixtures = saturdays(2);
         let mut missing = Vec::new();
-        for position in [
-            Goalkeeper,
-            Sweeper,
-            DefenderLeft,
-            DefenderCenter,
-            DefenderRight,
-            DefensiveMidfielder,
-            WingbackLeft,
-            WingbackRight,
-            MidfielderLeft,
-            MidfielderCenter,
-            MidfielderRight,
-            AttackingMidfielderLeft,
-            AttackingMidfielderCenter,
-            AttackingMidfielderRight,
-            ForwardLeft,
-            ForwardCenter,
-            ForwardRight,
-            Striker,
-        ] {
-            let player = PlayerBuilder::new()
-                .id(1)
-                .full_name(FullName::new("Unit".to_string(), "Week".to_string()))
-                .birth_date(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap())
-                .country_id(1)
-                .attributes(PersonAttributes::default())
-                .skills(PlayerSkills::flat_for_ability(100))
-                .positions(PlayerPositions {
-                    positions: vec![PlayerPosition {
-                        position,
-                        level: 20,
-                    }],
-                })
-                .player_attributes(PlayerAttributes::default())
-                .build()
-                .unwrap();
+        for position in PlayerPositionType::ALL {
+            let player = unit_player(position);
             let sessions = attended(
                 position,
                 &fixtures,
@@ -2166,6 +2204,55 @@ mod unit_week_tests {
                 "
 "
             )
+        );
+    }
+
+    fn unit_player(position: PlayerPositionType) -> Player {
+        PlayerBuilder::new()
+            .id(1)
+            .full_name(FullName::new("Unit".to_string(), "Week".to_string()))
+            .birth_date(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap())
+            .country_id(1)
+            .attributes(PersonAttributes::default())
+            .skills(PlayerSkills::flat_for_ability(100))
+            .positions(PlayerPositions {
+                positions: vec![PlayerPosition {
+                    position,
+                    level: 20,
+                }],
+            })
+            .player_attributes(PlayerAttributes::default())
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_secondary_position_qualifies_for_the_drill_and_injury_keeps_the_planned_place_visible() {
+        use PlayerPositionType::{DefenderCenter, MidfielderCenterRight};
+        let mut player = unit_player(DefenderCenter);
+        player.positions.positions.push(PlayerPosition {
+            position: MidfielderCenterRight,
+            level: 19,
+        });
+        player.player_attributes.condition = 10000;
+        let session = TrainingSession {
+            session_type: TrainingType::Passing,
+            duration_minutes: 60,
+            intensity: TrainingIntensity::Moderate,
+            focus_positions: vec![MidfielderCenterRight],
+            participants: vec![],
+        };
+        assert_eq!(player.position(), DefenderCenter);
+        assert!(session.targets(&player));
+        assert_eq!(
+            TeamTraining::availability(&player, &session),
+            TrainingAvailability::Eligible
+        );
+        player.player_attributes.is_injured = true;
+        assert!(session.targets(&player));
+        assert_eq!(
+            TeamTraining::availability(&player, &session),
+            TrainingAvailability::Injury
         );
     }
 }

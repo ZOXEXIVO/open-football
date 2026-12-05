@@ -142,7 +142,7 @@ impl TeamTacticalState {
     /// so possession-style and counter-attack sides resolve their
     /// transitions on different timescales. Pure — all state mutations
     /// happen in `refresh`.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_phase(
+    pub(super) fn compute_phase(
         in_possession: bool,
         ball_zone: BallZone,
         ticks_since_turnover: u32,

@@ -1,5 +1,6 @@
+use super::market_growth::MarketGrowth;
 use crate::club::player::statistics::FootballRecord;
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::RoleAssessment;
 use crate::{Person, Player, PlayerPositionType, PlayerSquadStatus, PlayerStatusType};
 use chrono::NaiveDate;
 
@@ -14,8 +15,55 @@ impl PlayerValueCalculator {
         club_reputation: u16,
     ) -> f64 {
         let base_value = Self::determine_base_value(player);
+        let potential = MarketGrowth::ceiling(player, now);
+        let upside = Self::potential_factor(
+            player.age(now),
+            player.player_attributes.current_ability,
+            potential,
+        );
+        Self::with_context(
+            player,
+            now,
+            price_level,
+            league_reputation,
+            club_reputation,
+            base_value * upside,
+        )
+    }
+
+    pub(crate) fn scouting_estimate(
+        player: &Player,
+        date: NaiveDate,
+        price_level: f32,
+        league: u16,
+        club: u16,
+        performance: RoleAssessment,
+    ) -> f64 {
+        let Some(known) = performance.for_shirt() else {
+            // With no assessed football the recorded contract is the only individual price anchor.
+            return player.contract.as_ref().map_or(0.0, |deal| {
+                let years = (deal.expiration - date).num_days().max(0) as f64 / 365.0;
+                f64::from(deal.salary) * years.min(4.0)
+            });
+        };
+        let level = known.level.clamp(1.0, 200.0);
+        let ceiling = performance
+            .projection()
+            .map_or(0, |r| r.level.round() as u8);
+        let upside = Self::potential_factor(player.age(date), level.round() as u8, ceiling);
+        let base = 80_000_000.0 * (f64::from(level) / 200.0).powi(4);
+        Self::with_context(player, date, price_level, league, club, base * upside)
+    }
+
+    fn with_context(
+        player: &Player,
+        now: NaiveDate,
+        price_level: f32,
+        league_reputation: u16,
+        club_reputation: u16,
+        base_value: f64,
+    ) -> f64 {
         let age_factor = Self::determine_age_factor(player, now);
-        let potential_factor = Self::determine_potential_factor(player, now);
         let status_factor = Self::determine_status_factor(player);
         let squad_role_factor = Self::determine_squad_role_factor(player);
         let contract_factor = Self::determine_contract_factor(player, now);
@@ -29,7 +77,6 @@ impl PlayerValueCalculator {
 
         let value = base_value
             * age_factor
-            * potential_factor
             * status_factor
             * squad_role_factor
             * contract_factor
@@ -130,15 +177,9 @@ impl PlayerValueCalculator {
     /// factor is small. Without this, the steep `determine_age_factor` curve
     /// (e.g. 0.40 at age 18) silently capped elite young prospects far
     /// below realistic transfer fees.
-    fn determine_potential_factor(player: &Player, date: NaiveDate) -> f64 {
-        let age = player.age(date);
-        let current = player.player_attributes.current_ability as f64;
-        // Market value is the WORLD's belief about the player — priced
-        // off the observable ceiling, never the hidden biological PA. A
-        // gem whose upside isn't visible yet is genuinely cheap; that's
-        // where smart buyers profit.
-        let potential = PotentialEstimator::observable_ceiling(player, date) as f64;
-
+    fn potential_factor(age: u8, level: u8, ceiling: u8) -> f64 {
+        let current = f64::from(level);
+        let potential = f64::from(ceiling);
         if age > 28 || current >= potential {
             return 1.0;
         }

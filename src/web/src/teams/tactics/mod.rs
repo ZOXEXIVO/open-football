@@ -9,6 +9,7 @@ use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
 use core::MatchHistoryItem;
 use core::Player;
 use core::PlayerPositionType;
@@ -16,6 +17,8 @@ use core::SimulatorData;
 use core::Tactics;
 use core::Team;
 use core::TeamType;
+use core::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment};
+use core::r#match::squad::selection::TacticalDuty;
 use serde::Deserialize;
 use std::borrow::Cow;
 
@@ -111,7 +114,7 @@ impl TeamTacticsPage {
         let league = team.league_id.and_then(|id| data.league(id));
 
         let last_match = LastMatchLookup::find(team);
-        let lineup = TacticsLineupBuilder::build(team, last_match);
+        let lineup = TacticsLineupBuilder::build(team, last_match, data.date.date(), &i18n);
         let recent_used_shapes = RecentShapesView::build(team, data, &i18n);
 
         let current_path = format!("/{}/teams/{}/tactics", route_params.lang, team.slug);
@@ -224,7 +227,12 @@ impl TacticsLineupBuilder {
     /// team's persistent plan and a best-available pick when no usable
     /// history exists. Recorded starters who have left the club fall
     /// through to the best-available filler for that slot.
-    fn build(team: &Team, last_match: Option<&MatchHistoryItem>) -> TacticsLineup {
+    fn build(
+        team: &Team,
+        last_match: Option<&MatchHistoryItem>,
+        date: NaiveDate,
+        i18n: &I18n,
+    ) -> TacticsLineup {
         let tactics: Cow<'_, Tactics> = match last_match.and_then(|m| m.tactic_used) {
             Some(tac) => Cow::Owned(Tactics::new(tac)),
             None => team.tactics(),
@@ -233,6 +241,12 @@ impl TacticsLineupBuilder {
         let formation_positions = tactics.positions();
 
         let players = team.players();
+        let profile = CoachProfile::from_staff(team.staffs.head_coach());
+        let observer = FootballObserver::Staff {
+            profile: &profile,
+            club: Some(team.club_id),
+            team: Some(team.id),
+        };
         let mut recorded_pool: Vec<(u32, PlayerPositionType)> = last_match
             .map(|m| m.starting_eleven.clone())
             .unwrap_or_default();
@@ -240,11 +254,39 @@ impl TacticsLineupBuilder {
         let mut out: Vec<FormationPlayer> = Vec::new();
 
         for required_pos in formation_positions.iter() {
-            let chosen = Self::take_recorded(&mut recorded_pool, required_pos, &players, &used)
-                .or_else(|| Self::pick_best(required_pos, &players, &used));
+            let recorded = Self::take_recorded(&mut recorded_pool, required_pos, &players, &used);
+            let chosen = recorded.or_else(|| {
+                Self::pick_best(
+                    required_pos,
+                    &players,
+                    &used,
+                    &recorded_pool,
+                    observer,
+                    date,
+                )
+            });
             if let Some(player) = chosen {
+                let score = if recorded.is_some() {
+                    last_match
+                        .and_then(|m| {
+                            player.public_appearances(date).find(|a| {
+                                a.context.fixture_id.as_deref() == Some(m.match_id.as_ref())
+                                    && !m.match_id.is_empty()
+                            })
+                        })
+                        .and_then(|a| a.performance?.rating)
+                        .map(|rating| format!("{rating:.1}"))
+                } else {
+                    Self::fit(player, *required_pos, observer, date).map(|level| {
+                        format!("{} {:.1}", i18n.t("assessment_estimate"), level / 20.0)
+                    })
+                };
                 used.push(player.id);
-                out.push(FormationPlayer::from_pick(player, required_pos));
+                out.push(FormationPlayer::from_pick(
+                    player,
+                    required_pos,
+                    score.unwrap_or_else(|| i18n.t("unknown").to_string()),
+                ));
             }
         }
 
@@ -269,35 +311,50 @@ impl TacticsLineupBuilder {
             .copied()
     }
 
+    fn fit(
+        player: &Player,
+        slot: PlayerPositionType,
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
+    ) -> Option<f32> {
+        RoleAssessment::read(player, slot, TacticalDuty::Support, observer, date)
+            .for_shirt()
+            .map(|r| r.level)
+    }
+
     fn pick_best<'a>(
         slot: &PlayerPositionType,
         players: &[&'a Player],
         used: &[u32],
+        remaining_starters: &[(u32, PlayerPositionType)],
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
     ) -> Option<&'a Player> {
         let is_gk_slot = *slot == PlayerPositionType::Goalkeeper;
         players
             .iter()
-            .filter(|p| !used.contains(&p.id))
+            .filter(|p| {
+                !used.contains(&p.id) && !remaining_starters.iter().any(|(id, _)| *id == p.id)
+            })
             .filter(|p| p.is_ready_for_match())
             .filter(|p| p.positions.is_goalkeeper() == is_gk_slot)
             .max_by_key(|p| {
                 let pos_level = p.positions.get_level(*slot) as i32;
-                let ability = p.player_attributes.current_ability as i32;
-                pos_level * 10 + ability
+                let level = Self::fit(p, *slot, observer, date).map_or(0, |v| v.round() as i32);
+                (pos_level * 10 + level, std::cmp::Reverse(p.id))
             })
             .copied()
     }
 }
 
 impl FormationPlayer {
-    fn from_pick(player: &Player, slot: &PlayerPositionType) -> Self {
-        let ca = player.player_attributes.current_ability as f32 / 20.0;
+    fn from_pick(player: &Player, slot: &PlayerPositionType, rating: String) -> Self {
         FormationPlayer {
             player_id: player.id,
             slug: player.slug(),
             last_name: player.full_name.display_last_name().to_string(),
             is_generated: player.is_generated(),
-            rating: format!("{:.1}", ca.min(10.0)),
+            rating,
             css_class: PositionCss::slot_class(slot).to_string(),
         }
     }

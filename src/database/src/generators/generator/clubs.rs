@@ -1,8 +1,9 @@
 use crate::DatabaseEntity;
 use crate::generators::player::OdbPositionCode;
+use crate::generators::world_start::WorldStart;
 use crate::generators::{PlayerGenerator, StaffGenerator};
 use crate::loaders::{ClubEntity, ClubTeamEntity, OdbPlayer, PlayersOdb};
-use chrono::{Datelike, Utc};
+use chrono::Datelike;
 use core::club::academy::ClubAcademy;
 use core::club::board::vision::VisionYouthFocus;
 use core::context::NaiveTime;
@@ -39,7 +40,7 @@ impl DatabaseGenerator {
             player_generator,
             staff_generator,
             odb: data.players_odb.as_ref(),
-            now_year: Utc::now().date_naive().year(),
+            now_year: WorldStart::utc_today().year(),
         };
 
         // Parallelise club construction: each club hydrates or generates 25-200
@@ -206,7 +207,7 @@ impl ClubFactory<'_, '_> {
             sponsor_market,
             SponsorPerformance::MidTable,
         )
-        .generate_initial_portfolio(Utc::now().date_naive());
+        .generate_initial_portfolio(WorldStart::utc_today());
 
         Club {
             id: club.id,

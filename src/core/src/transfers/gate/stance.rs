@@ -21,6 +21,7 @@ use crate::club::player::happiness::processing::PlayingTimeFrustrationConfig;
 use crate::club::player::language::{Language, LanguageProfile};
 use crate::club::player::mind::{MindClock, MindSituation};
 use crate::club::player::statistics::StuckCareerScan;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
 use crate::transfers::gate::appraisal::{OfferKind, OfferView, PlayerStance};
@@ -170,7 +171,7 @@ impl PlayerStanceBuilder {
         // at now. Paired with what he is actually paid, this is what turns
         // "a 50 % cut" into "back to fair value" for the legacy earner and
         // into "a raise" for the underpaid starter.
-        let fair_wage_at_current = ContractValuation::evaluate(
+        let fair_wage_at_current = ContractValuation::from_performance(
             player,
             &ValuationContext {
                 age: situation.age,
@@ -189,6 +190,7 @@ impl PlayerStanceBuilder {
                     .unwrap_or(0),
                 has_market_interest: inputs.available,
             },
+            AbilityEstimator::level_on(player, date),
         )
         .expected_wage;
 
@@ -679,6 +681,7 @@ mod tests {
             estimated_value: 8_000_000.0,
             is_listed: false,
             is_loan_listed: true,
+            public_roles: None,
             skill_ability: 120,
             planned_share: None,
             observed_ceiling: 120,
@@ -689,13 +692,7 @@ mod tests {
             goals: 1,
             assists: 0,
             appearances: 8,
-            determination: 12.0,
-            work_rate: 12.0,
-            composure: 12.0,
-            anticipation: 12.0,
-            technical_avg: 12.0,
-            mental_avg: 12.0,
-            physical_avg: 12.0,
+            negotiating_ambition: 12.0,
             current_reputation: 3000,
             home_reputation: 3000,
             world_reputation: 3000,

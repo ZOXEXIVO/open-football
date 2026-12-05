@@ -235,6 +235,7 @@ impl IntakeScan<'_> {
                     kind: RecommendationProcessKind::AddToShortlist {
                         shortlist_request_id: req.id,
                         candidate: ShortlistCandidate {
+                            basis: None,
                             player_id: rec.player_id,
                             // Same /200 ability scale as the
                             // scouting and market shortlist
@@ -266,6 +267,7 @@ impl IntakeScan<'_> {
                     request_id: req.id,
                     allocation: req.budget_allocation,
                     candidate: ShortlistCandidate {
+                        basis: None,
                         player_id: rec.player_id,
                         score: rec.assessed_ability as f32 / 200.0 + rec.confidence * 0.1,
                         estimated_fee: rec.estimated_fee,
@@ -353,6 +355,7 @@ impl IntakeScan<'_> {
             reading,
             kind: RecommendationProcessKind::CreateRequest {
                 candidate: ShortlistCandidate {
+                    basis: None,
                     player_id: rec.player_id,
                     // Same /200 scale as every other insertion
                     // path (see the AddToShortlist twin above).
@@ -443,10 +446,10 @@ impl IntakeCommit {
 }
 
 /// The pass itself: scan every club, then commit.
-pub(in crate::transfers::pipeline) struct RecommendationIntake;
+pub(crate) struct RecommendationIntake;
 
 impl RecommendationIntake {
-    pub(in crate::transfers::pipeline) fn run(
+    pub(crate) fn run(
         country: &mut Country,
         world: WorldPool<'_>,
         market_map: &MarketMap,
@@ -510,6 +513,7 @@ mod readable_intake_tests {
 
         fn memory(player_id: u32) -> KnownPlayerMemory {
             KnownPlayerMemory {
+                evidence: None,
                 player_id,
                 last_known_club_id: 70,
                 last_known_country_id: 2,

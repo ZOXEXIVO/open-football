@@ -1,7 +1,9 @@
-use super::{PlayerStatistics, TeamInfo};
+use super::{MatchPerformance, PlayerStatistics, TeamInfo};
 use crate::continent::competitions::CompetitionStage;
-use crate::{Player, TeamType};
-use chrono::NaiveDate;
+use crate::r#match::MatchResultRaw;
+use crate::r#match::PlayerMatchEndStats;
+use crate::{NationalTeamLevel, Player, PlayerPositionType, TeamType};
+use chrono::{Datelike, NaiveDate};
 use std::sync::Arc;
 
 /// The facts that every entrant on one side of a fixture shares. A historical
@@ -11,7 +13,10 @@ pub struct AppearanceContext {
     pub fixture_id: Option<Arc<str>>,
     pub date: Option<NaiveDate>,
     pub season: u16,
+    /// Opening draw of the domestic cup, independent of the fielding team's league calendar.
+    pub cup_edition: Option<u16>,
     pub club_id: Option<u32>,
+    pub national_side: Option<NationalAppearanceSide>,
     pub team_id: Option<u32>,
     pub team_type: Option<TeamType>,
     pub side: TeamInfo,
@@ -24,9 +29,17 @@ pub struct AppearanceContext {
     pub standard: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NationalAppearanceSide {
+    pub country: u32,
+    pub opponent: u32,
+    pub level: NationalTeamLevel,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceCompetition {
+    Friendly,
     League,
     DomesticCup,
     ContinentalCup,
@@ -37,6 +50,7 @@ pub enum AppearanceCompetition {
 impl From<AppearanceCompetition> for super::PlayerStatCompetitionKind {
     fn from(competition: AppearanceCompetition) -> Self {
         match competition {
+            AppearanceCompetition::Friendly => Self::Friendly,
             AppearanceCompetition::League => Self::League,
             AppearanceCompetition::DomesticCup => Self::DomesticCup,
             AppearanceCompetition::ContinentalCup => Self::ContinentalCup,
@@ -48,6 +62,8 @@ impl From<AppearanceCompetition> for super::PlayerStatCompetitionKind {
 #[derive(Clone, Debug)]
 pub struct AppearanceEvidence {
     pub context: Arc<AppearanceContext>,
+    pub position: Option<PlayerPositionType>,
+    pub performance: Option<MatchPerformance>,
     pub appearances: u16,
     pub starts: Option<u16>,
     pub minutes: Option<u32>,
@@ -55,6 +71,18 @@ pub struct AppearanceEvidence {
 }
 
 impl AppearanceEvidence {
+    fn senior_club(&self) -> bool {
+        self.context.competition != Some(AppearanceCompetition::Friendly)
+            && !self.context.team_type.is_some_and(|kind| kind.is_youth())
+    }
+
+    fn available_on(&self, as_of: NaiveDate) -> bool {
+        self.context.date.map_or_else(
+            || i32::from(self.context.season) < as_of.year(),
+            |date| date <= as_of,
+        )
+    }
+
     pub fn substitute_appearances(&self) -> Option<u16> {
         self.starts
             .and_then(|starts| self.appearances.checked_sub(starts))
@@ -66,8 +94,67 @@ impl PlayerStatistics {
         self.appearances.as_deref().map_or(&[], Vec::as_slice)
     }
 
-    pub fn add_appearance_evidence(&mut self, evidence: AppearanceEvidence) {
-        Arc::make_mut(self.appearances.get_or_insert_with(Default::default)).push(evidence);
+    pub fn add_appearance_evidence(&mut self, evidence: AppearanceEvidence) -> bool {
+        let rows = Arc::make_mut(self.appearances.get_or_insert_with(Default::default));
+        if let Some(key) = &evidence.context.fixture_id
+            && let Some(previous) = rows.iter_mut().rev().find(|r| {
+                r.context.fixture_id.as_ref() == Some(key)
+                    && r.context.competition_slug == evidence.context.competition_slug
+            })
+        {
+            *previous = evidence;
+            false
+        } else {
+            rows.push(evidence);
+            true
+        }
+    }
+
+    fn revise_performance(
+        &mut self,
+        fixture: &str,
+        competition: &str,
+        line: &PlayerMatchEndStats,
+        mut performance: MatchPerformance,
+    ) -> bool {
+        let Some(index) = self.appearance_evidence().iter().rposition(|r| {
+            r.context.fixture_id.as_deref() == Some(fixture)
+                && r.context.competition_slug == competition
+        }) else {
+            return false;
+        };
+        let record = &self.appearance_evidence()[index];
+        if let Some(prior) = record.performance
+            && line.match_rating == line.raw_match_rating
+            && prior.engine_rating == Some(line.raw_match_rating)
+        {
+            performance.rating = prior.rating;
+        }
+        if record.performance == Some(performance)
+            && record.minutes == Some(u32::from(line.minutes_played))
+        {
+            return true;
+        }
+        let starter = record.starts == Some(1);
+        if let Some(previous) = record.performance.and_then(|p| p.rating)
+            && let Some(minutes) = record.minutes.filter(|m| *m > 0)
+        {
+            let weight = (minutes as f32 / 90.0).clamp(if starter { 0.65 } else { 0.20 }, 1.0);
+            self.rating_sum -= previous;
+            self.rating_points -= previous * weight;
+            self.rating_weight = (self.rating_weight - weight).max(0.0);
+            self.rating_matches = self.rating_matches.saturating_sub(1);
+            self.average_rating = self.weighted_average_rating();
+        }
+        self.record_match_rating(
+            performance.rating.unwrap_or_default(),
+            line.minutes_played,
+            starter,
+        );
+        let row = &mut Arc::make_mut(self.appearances.as_mut().expect("located appearance"))[index];
+        row.performance = Some(performance);
+        row.minutes = Some(u32::from(line.minutes_played));
+        true
     }
 
     /// The first recorded appearance identifies the spell a stat slice belongs to.
@@ -94,6 +181,56 @@ impl PlayerStatistics {
 }
 
 impl Player {
+    pub(crate) fn revise_club_performance(
+        &mut self,
+        fixture: &str,
+        competition: &str,
+        line: &PlayerMatchEndStats,
+        raw: &MatchResultRaw,
+    ) {
+        let performance = MatchPerformance::from_result(line, raw, self.id);
+        let revise = |s: &mut PlayerStatistics| {
+            s.revise_performance(fixture, competition, line, performance)
+        };
+        if revise(&mut self.statistics) || revise(&mut self.friendly_statistics) {
+            return;
+        }
+        if self
+            .cup_statistics_by_competition
+            .iter_mut()
+            .any(|c| revise(&mut c.statistics))
+        {
+            self.recompute_cup_statistics();
+            return;
+        }
+        let history = &mut self.statistics_history;
+        if history
+            .current_secondary
+            .iter_mut()
+            .any(|s| revise(&mut s.statistics))
+            || history
+                .current
+                .iter_mut()
+                .any(|s| revise(&mut s.statistics))
+        {
+            return;
+        }
+        let has_fixture = |s: &PlayerStatistics| {
+            s.appearance_evidence().iter().any(|r| {
+                r.context.fixture_id.as_deref() == Some(fixture)
+                    && r.context.competition_slug == competition
+            })
+        };
+        if let Some(slice) = history
+            .season_ledger
+            .find_mut(|s| has_fixture(&s.statistics))
+        {
+            revise(&mut slice.statistics);
+        }
+        if let Some(slice) = history.items.find_mut(|s| has_fixture(&s.statistics)) {
+            revise(&mut slice.statistics);
+        }
+    }
     /// Prior selections at a comparable standard. Experience in a lower
     /// domestic league gives a player a footing for his first continental
     /// outing without making that selection routine.
@@ -124,11 +261,42 @@ impl Player {
     /// Canonical competition slices in all spells. The rolled-up cup tally
     /// and the legacy copies of frozen seasons describe the same appearances.
     pub fn career_appearance_evidence(&self) -> impl Iterator<Item = &AppearanceEvidence> {
+        self.club_appearances(false).filter(|e| e.senior_club())
+    }
+
+    /// Includes the separate youth, friendly and international records a coach
+    /// can consult. The official senior club history has its own narrower remit.
+    pub fn public_appearances(
+        &self,
+        as_of: NaiveDate,
+    ) -> impl Iterator<Item = &AppearanceEvidence> {
+        self.public_appearance_sources()
+            .flat_map(|records| records.iter())
+            .filter(move |e| e.available_on(as_of))
+    }
+
+    pub(crate) fn public_appearance_sources(
+        &self,
+    ) -> impl Iterator<Item = &Arc<Vec<AppearanceEvidence>>> {
+        self.club_stat_slices(true)
+            .chain(std::iter::once(&self.friendly_statistics))
+            .chain(self.international_statistics.iter().map(|s| &s.statistics))
+            .filter_map(|slice| slice.appearances.as_ref())
+    }
+
+    fn club_appearances(
+        &self,
+        include_friendly: bool,
+    ) -> impl Iterator<Item = &AppearanceEvidence> {
+        self.club_stat_slices(include_friendly)
+            .flat_map(PlayerStatistics::appearance_evidence)
+    }
+
+    fn club_stat_slices(&self, include_friendly: bool) -> impl Iterator<Item = &PlayerStatistics> {
         let history = &self.statistics_history;
-        let frozen = history
-            .season_ledger
-            .iter()
-            .filter(|row| row.competition_kind.counts_toward_career_history());
+        let frozen = history.season_ledger.iter().filter(move |row| {
+            include_friendly || row.competition_kind.counts_toward_career_history()
+        });
         std::iter::once(&self.statistics)
             .chain(
                 self.cup_statistics_by_competition
@@ -145,6 +313,5 @@ impl Player {
                     .filter(|_| history.season_ledger.is_empty())
                     .map(|s| &s.statistics),
             )
-            .flat_map(PlayerStatistics::appearance_evidence)
     }
 }

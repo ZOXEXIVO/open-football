@@ -33,7 +33,9 @@ impl ClubAcademyResult {
         self
     }
 
-    pub fn process<D: LeagueProcessAccess>(&self, _: &mut D) {}
+    pub fn process<D: LeagueProcessAccess>(&mut self, data: &mut D) {
+        self.players.process(data);
+    }
 }
 
 pub struct ProduceYouthPlayersResult {

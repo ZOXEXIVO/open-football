@@ -1,6 +1,7 @@
 use crate::club::board::mandate::ProspectObjective;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::team::squad_life::SquadLadder;
 use crate::club::transfers::PersonalTermsPackager;
 use crate::transfers::deal::reason::TransferReasonBuilder;
 use crate::transfers::deal::retention::LoanBack;
@@ -43,7 +44,7 @@ use crate::transfers::scouting::judgement::ScoutView;
 /// purpose it was approved for, the fee that purpose is worth, and how far
 /// past that fee this board would go before it walks.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct MandatedPrice {
+pub(crate) struct MandatedPrice {
     pub mandate: SigningMandate,
     pub envelope: FeeEnvelope,
     pub stretch: f64,
@@ -83,12 +84,12 @@ use foreign::ForeignApproachPass;
 /// and how big it is relative to the seller — a small club overreaching for
 /// a giant's player stays disciplined; a giant dealing with a small club
 /// can push hard because it can wear the premium.
-pub(in crate::transfers) struct BuyingAggressiveness;
+pub(crate) struct BuyingAggressiveness;
 
 impl BuyingAggressiveness {
     /// The share of the asking price a buyer of `buying_score` standing
     /// will push to against a seller of `selling_score`.
-    pub(in crate::transfers) fn from_rep(buying_score: f32, selling_score: f32) -> f32 {
+    pub(crate) fn from_rep(buying_score: f32, selling_score: f32) -> f32 {
         let base = 0.30 + 0.55 * buying_score.clamp(0.0, 1.0);
         let ratio = if selling_score > 0.01 {
             (buying_score / selling_score).clamp(0.4, 2.0)
@@ -106,7 +107,7 @@ impl BuyingAggressiveness {
 /// The offer construction below needs a dozen facts about the buyer and a
 /// dozen about the target; passing them loose was what kept the decision
 /// welded into an 800-line loop, and welded into the DOMESTIC one at that.
-pub(in crate::transfers) struct ApproachBuyer<'a> {
+pub(crate) struct ApproachBuyer<'a> {
     pub club: &'a Club,
     pub suitor: &'a Suitor<'a>,
     pub team: &'a Team,
@@ -126,7 +127,7 @@ pub(in crate::transfers) struct ApproachBuyer<'a> {
 /// This is the half that differs by reach, and the reason the decision can
 /// be shared: once a target is described this way, the offer does not care
 /// which country he was standing in.
-pub(in crate::transfers) struct ApproachTarget<'a> {
+pub(crate) struct ApproachTarget<'a> {
     pub player: &'a Player,
     pub selling_club: &'a Club,
     pub selling_club_id: u32,
@@ -137,7 +138,7 @@ pub(in crate::transfers) struct ApproachTarget<'a> {
 }
 
 /// What the buyer decided to do about this target.
-pub(in crate::transfers) enum ApproachOutcome {
+pub(crate) enum ApproachOutcome {
     /// Open a negotiation on these terms.
     Approach(Box<NegotiationAction>),
     /// The staged plausibility model refused at the last gate. The caller
@@ -147,7 +148,7 @@ pub(in crate::transfers) enum ApproachOutcome {
 }
 
 /// The tick-level facts an approach is made against.
-pub(in crate::transfers) struct ApproachContext<'a> {
+pub(crate) struct ApproachContext<'a> {
     /// The BUYER's country: its calendar, its deadline, its market.
     pub buy_country: &'a Country,
     /// The SELLER's. The same object as `buy_country` for a domestic
@@ -177,7 +178,7 @@ pub(in crate::transfers) struct ApproachContext<'a> {
 /// rather than quietly unified by the merge. Reconcile them one at a time, each
 /// with its own census run; that is the whole reason they are a struct with
 /// names instead of a diff nobody will read.
-pub(in crate::transfers) struct ApproachDrift {
+pub(crate) struct ApproachDrift {
     /// Domestic caps the strategy and the opening fee at the shortlist's own
     /// allocation; the cross-border pass has always spent against the whole
     /// transfer budget.
@@ -217,10 +218,10 @@ pub(in crate::transfers) struct ApproachDrift {
 /// The body is unchanged from that original — the context structs are read
 /// straight back into the names it already used, so the move carries no
 /// rename risk.
-pub(in crate::transfers) struct ApproachBuilder;
+pub(crate) struct ApproachBuilder;
 
 impl ApproachBuilder {
-    pub(in crate::transfers) fn build(
+    pub(crate) fn build(
         buyer: &ApproachBuyer<'_>,
         target: &ApproachTarget<'_>,
         request: Option<&TransferRequest>,
@@ -357,9 +358,9 @@ impl ApproachBuilder {
         // own reading of him, placed in its own depth chart. The promise
         // it makes cannot sit above it.
         let arrival_status = club.teams.main().map(|main| {
-            main.squad_ladder().arrival_status(
-                scout_assessed_ability
-                    .unwrap_or_else(|| AbilityEstimator::observable_level(player)),
+            let ladder = SquadLadder::on(main, date);
+            ladder.arrival_status(
+                ladder.assess(player).unwrap_or_default(),
                 player.age(date),
                 player.position().position_group(),
             )
@@ -915,7 +916,7 @@ impl ApproachBuilder {
 /// the price the borrower may buy him at. A prospect bought outright
 /// compensates the club that developed him with a share of the next sale.
 /// Each is gated on the approach the buyer actually chose.
-pub(in crate::transfers) struct OfferClauses;
+pub(crate) struct OfferClauses;
 
 impl OfferClauses {
     /// Sell-on share pledged to a clearly smaller selling side.
@@ -931,7 +932,7 @@ impl OfferClauses {
     /// A prospect purchase compensates the development club with a sell-on
     /// share — bigger when the seller is clearly the smaller side. Skipped
     /// when the buyer's own strategy already pledged one.
-    pub(in crate::transfers) fn attach_prospect_sell_on(
+    pub(crate) fn attach_prospect_sell_on(
         offer: &mut TransferOffer,
         is_prospect_purchase: bool,
         seller_rep_score: f32,
@@ -965,14 +966,14 @@ impl OfferClauses {
     /// record and to bind the negotiation to a LOAN listing when the player
     /// is also transfer-listed — a loan bid anchored on the permanent
     /// asking price escalated toward the full valuation.
-    pub(in crate::transfers) fn attach_loan_duration(offer: &mut TransferOffer, is_loan: bool) {
+    pub(crate) fn attach_loan_duration(offer: &mut TransferOffer, is_loan: bool) {
         if is_loan && offer.loan_duration_months.is_none() {
             offer.loan_duration_months = Some(Self::DEFAULT_LOAN_MONTHS);
         }
     }
 
     /// The price a loan-with-option lets the borrower buy him at.
-    pub(in crate::transfers) fn attach_loan_option(
+    pub(crate) fn attach_loan_option(
         offer: &mut TransferOffer,
         has_option_to_buy: bool,
         asking_price: &CurrencyValue,
@@ -1000,7 +1001,7 @@ impl OfferClauses {
     /// "mirrors the domestic path" for every neighbouring clause — but
     /// closing it moves money, so it is recorded here and left for a
     /// census-gated commit of its own rather than folded into a move.
-    pub(in crate::transfers) fn attach_loan_appearance_fee(
+    pub(crate) fn attach_loan_appearance_fee(
         offer: &mut TransferOffer,
         is_loan: bool,
         seller_level: ReputationLevel,
@@ -1029,7 +1030,7 @@ impl OfferClauses {
 /// scouts' read on the target, the available development resources, seller-vs-buyer
 /// standing, and wage room — everything observable; the hidden biological
 /// PA never feeds this.
-pub(in crate::transfers) struct ProspectSigningContext {
+pub(crate) struct ProspectSigningContext {
     /// Scouts' believed (ability, potential) from monitoring rows or
     /// scouting reports. `None` = no dossier → no basis to commit a fee.
     pub scout_assessed: Option<(u8, u8)>,
@@ -1052,7 +1053,7 @@ pub(in crate::transfers) struct ProspectSigningContext {
     pub expected_wage: u32,
 }
 
-pub(in crate::transfers) struct NegotiationAction {
+pub(crate) struct NegotiationAction {
     evidence: Option<RecruitmentObservation>,
     arrival: ArrivalCandidate,
     club_id: u32,
@@ -2510,6 +2511,7 @@ mod cleanup_tests {
     fn put_shortlist_candidate(club: &mut Club, request_id: u32, player_id: u32) {
         let mut sl = TransferShortlist::new(request_id, 0.0);
         sl.candidates.push(ShortlistCandidate {
+            basis: None,
             player_id,
             score: 0.5,
             estimated_fee: 0.0,

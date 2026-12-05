@@ -6,7 +6,6 @@ use chrono::NaiveDate;
 
 use super::helpers::PlayerAvailability;
 use super::{SelectionCompetition, SelectionContext};
-use std::cmp::Ordering;
 
 /// Football-shape view of the upcoming fixture, built once per selection
 /// pass and read by the slot / XI / bench scorers. Keeps the per-player
@@ -89,190 +88,7 @@ impl OpponentSelectionProfile {
         }
     }
 
-    /// Build the threat profile from the opponent's actual roster and
-    /// baseline tactic. Every axis is a continuous 0..1 read off real
-    /// squad quality blended with a shape prior — a quick counter-
-    /// attacking side and a towering set-piece side produce genuinely
-    /// different selection pressure on the picking coach.
-    pub fn from_opponent_team(opponent: &Team, own_reputation: u16) -> Self {
-        let roster: Vec<&Player> = opponent
-            .players
-            .players()
-            .into_iter()
-            .filter(|p| !p.player_attributes.is_injured)
-            .collect();
-        if roster.is_empty() {
-            return OpponentSelectionProfile::neutral();
-        }
-
-        let opponent_reputation = opponent.reputation.market_value_score();
-        let strength_ratio =
-            (own_reputation.max(1) as f32 / opponent_reputation.max(1) as f32).clamp(0.25, 4.0);
-        let expected_tactic = opponent.tactics.as_ref().map(|t| t.tactic_type);
-
-        let pace_threat = Self::pace_threat(&roster);
-        let aerial_threat = Self::aerial_threat(&roster);
-        let pressing_intensity = Self::pressing_intensity(&roster, expected_tactic);
-        let low_block_likelihood = Self::low_block_likelihood(strength_ratio, expected_tactic);
-        let set_piece_threat = Self::set_piece_threat(&roster, aerial_threat);
-        // Flank threats are mirrored: the opponent's right side attacks
-        // the selecting side's left flank, and vice versa.
-        let wide_threat_left = Self::flank_quality(&roster, false);
-        let wide_threat_right = Self::flank_quality(&roster, true);
-        let central_overload = Self::central_overload(&roster, expected_tactic);
-
-        OpponentSelectionProfile {
-            expected_tactic,
-            strength_ratio,
-            pace_threat,
-            aerial_threat,
-            pressing_intensity,
-            low_block_likelihood,
-            set_piece_threat,
-            wide_threat_left,
-            wide_threat_right,
-            central_overload,
-        }
-    }
-
-    fn pace_threat(roster: &[&Player]) -> f32 {
-        (Self::top_mean(
-            roster
-                .iter()
-                .filter(|p| {
-                    let pos = p.position();
-                    pos.is_forward()
-                        || matches!(
-                            pos,
-                            PlayerPositionType::AttackingMidfielderLeft
-                                | PlayerPositionType::AttackingMidfielderCenter
-                                | PlayerPositionType::AttackingMidfielderRight
-                        )
-                })
-                .map(|p| (p.skills.physical.pace + p.skills.physical.acceleration) * 0.5)
-                .collect(),
-            3,
-        ) / 20.0)
-            .clamp(0.0, 1.0)
-    }
-
-    fn aerial_threat(roster: &[&Player]) -> f32 {
-        (Self::top_mean(
-            roster
-                .iter()
-                .map(|p| (p.skills.technical.heading + p.skills.physical.jumping) * 0.5)
-                .collect(),
-            3,
-        ) / 20.0)
-            .clamp(0.0, 1.0)
-    }
-
-    fn pressing_intensity(roster: &[&Player], expected_tactic: Option<MatchTacticType>) -> f32 {
-        // Pressing read: the running power and bite of their engine room,
-        // blended with what the shape usually implies.
-        let press_engine = Self::top_mean(
-            roster
-                .iter()
-                .filter(|p| {
-                    let pos = p.position();
-                    pos.is_midfielder() || pos.is_forward()
-                })
-                .map(|p| {
-                    (p.skills.mental.work_rate
-                        + p.skills.physical.stamina
-                        + p.skills.mental.aggression)
-                        / 3.0
-                })
-                .collect(),
-            6,
-        ) / 20.0;
-        (press_engine * 0.55 + Self::tactic_pressing_prior(expected_tactic) * 0.45).clamp(0.0, 1.0)
-    }
-
-    fn low_block_likelihood(strength_ratio: f32, expected_tactic: Option<MatchTacticType>) -> f32 {
-        // A clearly weaker opponent tends to sit deep; a defensive shape
-        // reinforces the read. Continuous in the strength ratio.
-        (0.20
-            + (strength_ratio - 1.0).clamp(-0.6, 1.8) * 0.28
-            + Self::tactic_defensiveness_prior(expected_tactic) * 0.35)
-            .clamp(0.0, 1.0)
-    }
-
-    fn set_piece_threat(roster: &[&Player], aerial_threat: f32) -> f32 {
-        let delivery = Self::top_mean(
-            roster
-                .iter()
-                .map(|p| {
-                    p.skills
-                        .technical
-                        .corners
-                        .max(p.skills.technical.free_kicks)
-                })
-                .collect(),
-            2,
-        ) / 20.0;
-        (delivery * 0.55 + aerial_threat * 0.45).clamp(0.0, 1.0)
-    }
-
-    fn central_overload(roster: &[&Player], expected_tactic: Option<MatchTacticType>) -> f32 {
-        let central_mid_quality = Self::top_mean(
-            roster
-                .iter()
-                .filter(|p| {
-                    matches!(
-                        p.position(),
-                        PlayerPositionType::DefensiveMidfielder
-                            | PlayerPositionType::MidfielderCenterLeft
-                            | PlayerPositionType::MidfielderCenter
-                            | PlayerPositionType::MidfielderCenterRight
-                            | PlayerPositionType::AttackingMidfielderCenter
-                    )
-                })
-                .map(|p| {
-                    (p.skills.technical.passing
-                        + p.skills.mental.vision
-                        + p.skills.mental.decisions)
-                        / 3.0
-                })
-                .collect(),
-            3,
-        ) / 20.0;
-        (central_mid_quality * 0.6 + Self::tactic_central_prior(expected_tactic) * 0.4)
-            .clamp(0.0, 1.0)
-    }
-
-    /// Mean of the strongest `n` values, on the raw 0..20 skill scale.
-    /// Empty inputs return a league-average 8.0 so a positionless roster
-    /// degrades to a neutral read instead of a zero threat.
-    fn top_mean(mut values: Vec<f32>, n: usize) -> f32 {
-        if values.is_empty() {
-            return 8.0;
-        }
-        values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
-        let take = values.len().min(n.max(1));
-        values[..take].iter().sum::<f32>() / take as f32
-    }
-
-    /// Best wide-attacker quality on one of the opponent's flanks
-    /// (`left` in the opponent's own orientation), 0..1.
-    fn flank_quality(roster: &[&Player], left: bool) -> f32 {
-        (Self::top_mean(
-            roster
-                .iter()
-                .filter(|p| Self::is_wide_attacker(p.position(), left))
-                .map(|p| {
-                    (p.skills.physical.pace
-                        + p.skills.technical.crossing
-                        + p.skills.technical.dribbling)
-                        / 3.0
-                })
-                .collect(),
-            2,
-        ) / 20.0)
-            .clamp(0.0, 1.0)
-    }
-
-    fn is_wide_attacker(pos: PlayerPositionType, left: bool) -> bool {
+    pub(super) fn is_wide_attacker(pos: PlayerPositionType, left: bool) -> bool {
         if left {
             matches!(
                 pos,
@@ -292,7 +108,7 @@ impl OpponentSelectionProfile {
         }
     }
 
-    fn tactic_pressing_prior(tactic: Option<MatchTacticType>) -> f32 {
+    pub(super) fn tactic_pressing_prior(tactic: Option<MatchTacticType>) -> f32 {
         match tactic {
             Some(
                 MatchTacticType::T433
@@ -318,7 +134,7 @@ impl OpponentSelectionProfile {
         }
     }
 
-    fn tactic_defensiveness_prior(tactic: Option<MatchTacticType>) -> f32 {
+    pub(super) fn tactic_defensiveness_prior(tactic: Option<MatchTacticType>) -> f32 {
         match tactic {
             Some(
                 MatchTacticType::T451
@@ -344,7 +160,7 @@ impl OpponentSelectionProfile {
         }
     }
 
-    fn tactic_central_prior(tactic: Option<MatchTacticType>) -> f32 {
+    pub(super) fn tactic_central_prior(tactic: Option<MatchTacticType>) -> f32 {
         match tactic {
             Some(
                 MatchTacticType::T442Diamond
@@ -402,6 +218,8 @@ pub struct FixtureEligibility {
     pub opponent_club_id: Option<u32>,
     /// The cup the fixture belongs to, when it is one.
     pub cup_slug: Option<String>,
+    pub cup_edition: Option<u16>,
+    pub club_id: Option<u32>,
     /// The competitions a suspension served here was earned in.
     pub family: CompetitionFamily,
     /// The selecting team, as a player's season record names it.
@@ -541,9 +359,10 @@ impl MatchSelectionGameModel {
             // rivalry does.
             model.match_type = MatchTypeSignal::Derby;
         }
-        model.opponent_profile = OpponentSelectionProfile::from_opponent_team(
+        model.opponent_profile = OpponentSelectionProfile::on(
             opponent_team,
             own_team.reputation.market_value_score(),
+            ctx.date,
         );
         model.environmental_profile.is_home = is_home;
         model
@@ -712,11 +531,15 @@ impl EligibilityEvaluator {
         if !is_friendly && player.is_suspended_in(fixture.family) {
             return blocked(EligibilityReason::SuspendedInCompetition);
         }
-        if fixture
-            .cup_slug
-            .as_deref()
-            .is_some_and(|cup| player.cup_tied_in(cup, &fixture.team_slug, date))
-        {
+        if fixture.cup_slug.as_deref().is_some_and(|cup| {
+            player.cup_tied_for(
+                cup,
+                fixture.cup_edition,
+                fixture.club_id,
+                &fixture.team_slug,
+                date,
+            )
+        }) {
             return blocked(EligibilityReason::CupTied);
         }
         if fixture

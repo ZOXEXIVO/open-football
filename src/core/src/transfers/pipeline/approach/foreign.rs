@@ -113,13 +113,9 @@ struct ResolvedNeg {
 }
 
 /// The pass itself: read the shortlists, resolve each name, write the result.
-pub(in crate::transfers::pipeline) struct ForeignApproachPass;
+pub(crate) struct ForeignApproachPass;
 impl ForeignApproachPass {
-    pub(in crate::transfers::pipeline) fn run(
-        data: &mut SimulatorData,
-        country_id: u32,
-        date: NaiveDate,
-    ) {
+    pub(crate) fn run(data: &mut SimulatorData, country_id: u32, date: NaiveDate) {
         let candidates = Self::candidates(data, country_id);
         if candidates.is_empty() {
             return;
@@ -725,7 +721,7 @@ impl ForeignApproachPass {
         tick: &ForeignTick<'_>,
     ) -> Option<NegotiationAction> {
         let buy_club = buyer.club;
-        let avg_ability = Self::avg_ability(buy_club);
+        let avg_ability = Self::avg_ability(buy_club, tick.date);
         let buyer_valuation_rep = Self::buyer_valuation_reputation(buy_club, avg_ability);
 
         // The offer itself. One implementation, shared with the domestic
@@ -795,12 +791,12 @@ impl ForeignApproachPass {
 
     /// The buying team's average current ability, floored at 50 for an empty
     /// roster.
-    fn avg_ability(club: &Club) -> u8 {
+    fn avg_ability(club: &Club, date: NaiveDate) -> u8 {
         club.teams
             .teams
             .first()
             .map(|t| {
-                let avg = t.players.current_ability_avg();
+                let avg = AbilityEstimator::squad_level(&t.players, date);
                 if avg == 0 { 50 } else { avg }
             })
             .unwrap_or(50)
@@ -859,7 +855,7 @@ impl ForeignApproachPass {
             sell_price_level,
         );
         let player_age = player.age(date);
-        let player_ambition = player.skills.mental.determination;
+        let player_ambition = player.attributes.ambition;
         let player_name = player.full_name.to_string();
         let selling_club_name = sell_club.name.clone();
 

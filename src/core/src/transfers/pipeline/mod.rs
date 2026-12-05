@@ -12,7 +12,7 @@
 
 pub mod advice;
 pub mod approach;
-pub(in crate::transfers) mod circulation;
+pub(super) mod circulation;
 pub mod shortlist;
 #[cfg(test)]
 mod tests;
@@ -21,8 +21,12 @@ mod vacancy;
 
 use crate::club::board::mandate::MandateIncumbent;
 use crate::club::player::contract::PlayerSquadStatus;
+#[cfg(test)]
+use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::process::DepartedPlayer;
+use crate::club::staff::perception::RoleAssessment;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{
     MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility, TransferMoveStage,
@@ -52,7 +56,8 @@ pub use self::vacancy::{ShirtHolder, Vacancy, VacancyBrief, VacancyOutcome, Vaca
 use chrono::Duration;
 use std::cmp::Ordering;
 
-pub(in crate::transfers) mod processor {
+pub(super) mod processor {
+    use super::{RoleAssessment, TacticalDuty};
     use crate::PathwayStage;
     use crate::PlayerPreferredFoot;
     use crate::club::board::mandate::ProspectDestination;
@@ -61,6 +66,7 @@ pub(in crate::transfers) mod processor {
     use crate::club::player::mind::{AnchorView, CareerPlanView};
     use crate::club::player::statistics::RecruitmentExperience;
     use crate::club::player::transfer::LevelFloor;
+    use crate::club::staff::perception::ability::PublicRoles;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
     use crate::transfers::loan::guard::ParentLoanView;
@@ -79,7 +85,7 @@ pub(in crate::transfers) mod processor {
     /// mentals, training trend) plus the coach's judging skills, so two
     /// players with identical observable attributes look identical to
     /// the same coach regardless of their hidden PA.
-    pub(in crate::transfers) struct SquadPlayerInfo {
+    pub(crate) struct SquadPlayerInfo {
         pub player_id: u32,
         pub primary_position: PlayerPositionType,
         pub current_ability: u8,
@@ -180,6 +186,16 @@ pub(in crate::transfers) mod processor {
         pub is_marketed: bool,
     }
 
+    impl PlayerSummary {
+        pub fn role(&self, position: PlayerPositionType, duty: TacticalDuty) -> RoleAssessment {
+            self.public_roles
+                .as_ref()
+                .and_then(|roles| roles.iter().find(|(g, _)| *g == position.position_group()))
+                .map(|(_, readings)| readings[duty.index()])
+                .unwrap_or_default()
+        }
+    }
+
     #[allow(dead_code)]
     #[derive(Clone)]
     pub struct PlayerSummary {
@@ -209,8 +225,10 @@ pub(in crate::transfers) mod processor {
         pub estimated_value: f64,
         pub is_listed: bool,
         pub is_loan_listed: bool,
+        pub public_roles: Option<PublicRoles>,
+        /// Demonstrated playing level on the public record. Zero denotes an unassessed player.
         pub skill_ability: u8,
-        /// Level suggested by visible skills and the player's recorded development.
+        /// Projected level from the player's dated performances.
         pub observed_ceiling: u8,
         pub recent_growth: f32,
         pub planned_share: Option<f32>,
@@ -218,13 +236,7 @@ pub(in crate::transfers) mod processor {
         pub goals: u16,
         pub assists: u16,
         pub appearances: u16,
-        pub determination: f32,
-        pub work_rate: f32,
-        pub composure: f32,
-        pub anticipation: f32,
-        pub technical_avg: f32,
-        pub mental_avg: f32,
-        pub physical_avg: f32,
+        pub negotiating_ambition: f32,
         pub current_reputation: i16,
         pub home_reputation: i16,
         pub world_reputation: i16,
@@ -658,6 +670,8 @@ use crate::transfers::deal::pitch::ManagerContact;
 
 #[derive(Debug, Clone)]
 pub struct TransferRequest {
+    pub duty: TacticalDuty,
+    pub internal_cover: Option<u32>,
     pub(crate) contact_decisions: Vec<ManagerContact>,
     /// Shortfall to the new division's starting standard on a promoted team's brief.
     pub division_shortfall: u8,
@@ -814,6 +828,8 @@ impl TransferRequest {
         };
 
         TransferRequest {
+            duty: TacticalDuty::for_shirt(position, None),
+            internal_cover: None,
             contact_decisions: Vec::new(),
             division_shortfall: 0,
             id,
@@ -845,6 +861,8 @@ impl TransferRequest {
     /// Become the search `other` asks for, keeping this one's identity and
     /// what has been done under it.
     pub fn reshaped_to(&mut self, other: &TransferRequest) {
+        self.duty = other.duty;
+        self.internal_cover = other.internal_cover;
         self.reason = other.reason.clone();
         self.priority = other.priority.clone();
         self.min_ability = other.min_ability;
@@ -885,6 +903,8 @@ impl TransferRequest {
     /// after [`Self::new`] so the age band, the tier and the promised role
     /// travel together into scouting, the shortlist and the negotiation.
     pub fn briefed(mut self, slot: &BriefSlot) -> Self {
+        self.duty = slot.duty;
+        self.internal_cover = slot.internal_cover;
         self.tier = slot.tier;
         self.min_gain = slot.min_gain;
         self.promised_status = slot.promised_status.clone();
@@ -976,6 +996,7 @@ impl TransferRequest {
 
 #[derive(Debug, Clone)]
 pub struct PlayerObservation {
+    pub fixtures: Vec<ScoutedFixture>,
     pub player_id: u32,
     pub observation_count: u32,
     pub assessed_ability: u8,
@@ -984,7 +1005,71 @@ pub struct PlayerObservation {
     pub last_observed: NaiveDate,
 }
 
+/// Scouts' individual readings of the same minutes in one fixture.
+#[derive(Debug, Clone)]
+pub struct ScoutedFixture {
+    pub evidence: RecruitmentObservation,
+    pub scouts: Vec<(u32, u8, u8)>,
+}
+
 impl PlayerObservation {
+    pub fn first_hand_minutes(&self) -> u32 {
+        self.fixtures
+            .iter()
+            .filter_map(|f| f.evidence.example.minutes)
+            .sum()
+    }
+
+    pub(crate) fn file_view(
+        &mut self,
+        evidence: RecruitmentObservation,
+        scout: u32,
+        ability: u8,
+        potential: u8,
+        date: NaiveDate,
+    ) {
+        let id = &evidence.example.context.fixture_id;
+        if let Some(game) = self
+            .fixtures
+            .iter_mut()
+            .find(|f| &f.evidence.example.context.fixture_id == id)
+        {
+            if let Some(opinion) = game.scouts.iter_mut().find(|r| r.0 == scout) {
+                *opinion = (scout, ability, potential);
+            } else {
+                game.scouts.push((scout, ability, potential));
+                game.scouts.sort_unstable_by_key(|r| r.0);
+            }
+            game.evidence = evidence;
+        } else {
+            self.observation_count += 1;
+            self.fixtures.push(ScoutedFixture {
+                evidence,
+                scouts: vec![(scout, ability, potential)],
+            });
+        }
+        let mut totals = [0.0_f32; 3];
+        for game in &self.fixtures {
+            let weight = game
+                .evidence
+                .example
+                .minutes
+                .map_or(0.1, |m| m as f32 / 90.0);
+            let votes = game.scouts.len() as f32;
+            for (_, now, later) in &game.scouts {
+                totals[0] += weight * f32::from(*now) / votes;
+                totals[1] += weight * f32::from(*later) / votes;
+            }
+            totals[2] += weight;
+        }
+        if totals[2] > 0.0 {
+            self.assessed_ability = (totals[0] / totals[2]).round() as u8;
+            self.assessed_potential = (totals[1] / totals[2]).round() as u8;
+        }
+        self.confidence = totals[2] / (totals[2] + 2.0);
+        self.last_observed = date;
+    }
+
     pub fn new(
         player_id: u32,
         assessed_ability: u8,
@@ -992,6 +1077,7 @@ impl PlayerObservation {
         date: NaiveDate,
     ) -> Self {
         PlayerObservation {
+            fixtures: Vec::new(),
             player_id,
             observation_count: 1,
             assessed_ability,
@@ -1007,6 +1093,9 @@ impl PlayerObservation {
         assessed_potential: u8,
         date: NaiveDate,
     ) {
+        if self.last_observed == date {
+            return;
+        }
         self.observation_count += 1;
         let weight = 1.0 / self.observation_count as f32;
         let old_weight = 1.0 - weight;
@@ -1017,32 +1106,6 @@ impl PlayerObservation {
         self.confidence = 1.0 - (1.0 / (self.observation_count as f32 + 1.0));
         self.last_observed = date;
     }
-
-    pub fn add_match_observation(
-        &mut self,
-        assessed_ability: u8,
-        assessed_potential: u8,
-        match_rating: f32,
-        date: NaiveDate,
-    ) {
-        self.observation_count += 1;
-        let weight = 1.0 / self.observation_count as f32;
-        let old_weight = 1.0 - weight;
-        self.assessed_ability =
-            (old_weight * self.assessed_ability as f32 + weight * assessed_ability as f32) as u8;
-        self.assessed_potential = (old_weight * self.assessed_potential as f32
-            + weight * assessed_potential as f32) as u8;
-        let match_rating_bonus = if match_rating > 7.0 {
-            0.05
-        } else if match_rating > 6.0 {
-            0.02
-        } else {
-            0.0
-        };
-        self.confidence =
-            (1.0 - (0.5 / (self.observation_count as f32 + 1.0)) + match_rating_bonus).min(1.0);
-        self.last_observed = date;
-    }
 }
 
 // ============================================================
@@ -1051,6 +1114,11 @@ impl PlayerObservation {
 
 #[derive(Debug, Clone)]
 pub struct ScoutingAssignment {
+    pub duty: TacticalDuty,
+    pub reason: Option<TransferNeedReason>,
+    pub priority: TransferNeedPriority,
+    pub urgency: f32,
+    pub internal_cover: Option<u32>,
     pub horizon: RecruitmentHorizon,
     pub id: u32,
     pub transfer_request_id: u32,
@@ -1060,55 +1128,78 @@ pub struct ScoutingAssignment {
     pub preferred_age_min: u8,
     pub preferred_age_max: u8,
     pub max_budget: f64,
-    pub role_profile: RoleProfile,
     pub observations: Vec<PlayerObservation>,
     pub reports_produced: u32,
     pub completed: bool,
 }
 
-/// What the club is actually looking for at the target position —
-/// minimum attribute averages the scout uses to triage candidates.
-/// Drives both scouting focus and shortlist scoring: a player who meets
-/// the ability bar but fails the role profile scores below a slightly
-/// lower-ability candidate who matches the profile.
-#[derive(Debug, Clone)]
-pub struct RoleProfile {
-    pub min_technical_avg: f32,
-    pub min_mental_avg: f32,
-    pub min_physical_avg: f32,
+/// Which job and which source support a scout's opinion.
+#[derive(Clone, Debug)]
+pub struct ReportBasis {
+    pub confidence: f32,
+    pub observer: Option<u32>,
+    pub date: NaiveDate,
+    pub duty: TacticalDuty,
+    pub reason: Option<TransferNeedReason>,
+    pub evidence: Option<RecruitmentObservation>,
+    pub attended: bool,
+    pub question: Option<&'static str>,
 }
 
-impl RoleProfile {
-    /// Default profile by position group, scaled with the requested ability bar.
-    /// Higher min_ability requests stricter profiles.
-    pub fn for_position(position: PlayerPositionType, min_ability: u8) -> Self {
-        let scale = (min_ability as f32 / 20.0).clamp(0.2, 1.0);
-        let (t, m, p) = match position.position_group() {
-            PlayerFieldPositionGroup::Goalkeeper => (8.0, 12.0, 10.0),
-            PlayerFieldPositionGroup::Defender => (9.0, 11.0, 12.0),
-            PlayerFieldPositionGroup::Midfielder => (12.0, 12.0, 10.0),
-            PlayerFieldPositionGroup::Forward => (13.0, 10.0, 11.0),
-        };
-        RoleProfile {
-            min_technical_avg: t * scale,
-            min_mental_avg: m * scale,
-            min_physical_avg: p * scale,
+impl ReportBasis {
+    #[cfg(test)]
+    pub(crate) fn recorded(player: &Player, date: NaiveDate) -> Self {
+        Self {
+            confidence: 0.8,
+            observer: Some(74),
+            date,
+            duty: TacticalDuty::for_shirt(player.position(), None),
+            reason: None,
+            evidence: RecruitmentExperience::read(player, date).sample().cloned(),
+            attended: false,
+            question: None,
         }
     }
 
-    /// Fit score in [0.0, 1.25] — 1.0 means meets all minimums exactly,
-    /// 1.25 means comfortably above, <1.0 means below in one or more buckets.
-    pub fn fit(&self, technical_avg: f32, mental_avg: f32, physical_avg: f32) -> f32 {
-        let t = (technical_avg / self.min_technical_avg.max(1.0)).min(1.25);
-        let m = (mental_avg / self.min_mental_avg.max(1.0)).min(1.25);
-        let p = (physical_avg / self.min_physical_avg.max(1.0)).min(1.25);
-        // Geometric mean — a deep shortfall in one bucket drags the score down
-        // more than if penalties were simply averaged.
-        (t * m * p).powf(1.0 / 3.0)
+    pub(crate) fn for_assignment(
+        assignment: &ScoutingAssignment,
+        observer: Option<u32>,
+        date: NaiveDate,
+        evidence: Option<RecruitmentObservation>,
+        attended: bool,
+        role: RoleAssessment,
+    ) -> Self {
+        let question = if role.for_shirt().is_none_or(|r| r.confidence < 0.30) {
+            Some("sc_watch_minutes")
+        } else if role.duty.is_none() {
+            Some("sc_watch_duty")
+        } else if assignment.horizon == RecruitmentHorizon::Development
+            && role.projection().is_none()
+        {
+            Some("sc_watch_trend")
+        } else {
+            None
+        };
+        Self {
+            confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
+            observer,
+            date,
+            duty: assignment.duty,
+            reason: assignment.reason.clone(),
+            evidence,
+            attended,
+            question,
+        }
     }
 }
 
 impl ScoutingAssignment {
+    pub fn role_fit(&self, assessment: RoleAssessment) -> f32 {
+        assessment.for_shirt().map_or(0.0, |r| {
+            (r.level / f32::from(self.min_ability.max(1))).clamp(0.0, 1.25)
+        })
+    }
+
     pub fn age_preference(&self, age: u8) -> f32 {
         self.horizon
             .age_preference(age, self.preferred_age_min, self.preferred_age_max)
@@ -1124,8 +1215,12 @@ impl ScoutingAssignment {
         preferred_age_max: u8,
         max_budget: f64,
     ) -> Self {
-        let role_profile = RoleProfile::for_position(target_position, min_ability);
         ScoutingAssignment {
+            duty: TacticalDuty::for_shirt(target_position, None),
+            reason: None,
+            priority: TransferNeedPriority::Optional,
+            urgency: 0.0,
+            internal_cover: None,
             horizon: RecruitmentHorizon::Immediate,
             id,
             transfer_request_id,
@@ -1135,7 +1230,6 @@ impl ScoutingAssignment {
             preferred_age_min,
             preferred_age_max,
             max_budget,
-            role_profile,
             observations: Vec::new(),
             reports_produced: 0,
             completed: false,
@@ -1159,6 +1253,7 @@ impl ScoutingAssignment {
 
 #[derive(Debug, Clone)]
 pub struct DetailedScoutingReport {
+    pub basis: Option<ReportBasis>,
     pub player_id: u32,
     pub assignment_id: u32,
     pub assessed_ability: u8,
@@ -1256,6 +1351,7 @@ pub enum TransferApproach {
 
 #[derive(Debug, Clone)]
 pub struct ShortlistCandidate {
+    pub basis: Option<ReportBasis>,
     pub player_id: u32,
     pub score: f32,
     pub estimated_fee: f64,
@@ -1560,6 +1656,7 @@ pub struct StaffRecommendation {
 /// remember a foreign player who spent a few months in its league.
 #[derive(Debug, Clone)]
 pub struct KnownPlayerMemory {
+    pub evidence: Option<RecruitmentObservation>,
     pub player_id: u32,
     pub last_known_club_id: u32,
     pub last_known_country_id: u32,
@@ -1814,6 +1911,7 @@ pub enum WatchAvailability {
 /// board and the seller, exactly as before.
 #[derive(Debug, Clone)]
 pub struct WatchlistEntry {
+    pub evidence: Option<RecruitmentObservation>,
     pub player_id: u32,
     /// Where he was when he was last seen. A foreigner exists on no roster
     /// this country can walk, so this is the only durable record of where
@@ -1928,16 +2026,62 @@ impl ClubTransferPlan {
         evidence: Option<RecruitmentObservation>,
         date: NaiveDate,
     ) -> bool {
+        self.file_scout_observation(reading, seen, evidence, date, None)
+    }
+
+    pub(crate) fn file_scout_observation(
+        &mut self,
+        reading: FileReading,
+        seen: FileObservation,
+        evidence: Option<RecruitmentObservation>,
+        date: NaiveDate,
+        basis: Option<ReportBasis>,
+    ) -> bool {
         let id = seen.player_id;
         let scout = seen.scout_staff_id;
+        let fixture = evidence
+            .as_ref()
+            .and_then(|e| e.example.context.fixture_id.clone())
+            .filter(|_| seen.is_match);
+        let request = seen.transfer_request_id;
+        let existing = self
+            .scout_monitoring
+            .iter()
+            .find(|row| row.for_observation(scout, id, request));
+        if let Some(row) = existing
+            && (fixture
+                .as_ref()
+                .is_some_and(|id| row.attended_fixtures.contains(id))
+                || (basis.is_some()
+                    && !seen.is_match
+                    && row.last_observed == date
+                    && row.basis.is_some()))
+        {
+            return false;
+        }
+        let confidence = seen.confidence;
+        let newly_sourced = basis.is_some() && existing.is_some_and(|row| row.basis.is_none());
         if !self.keep_file(reading, seen, date) {
             return false;
         }
         self.record_appearance_interest(id, date, InterestStage::Watch, evidence.as_ref());
-        if let Some(row) = self.find_monitoring_mut(scout, id)
-            && row.appearance_at_discovery.is_none()
+        if let Some(row) = self
+            .scout_monitoring
+            .iter_mut()
+            .find(|row| row.for_observation(scout, id, request))
         {
-            row.appearance_at_discovery = evidence.map(|e| (date, e));
+            if let Some(fixture) = fixture {
+                row.attended_fixtures.push(fixture);
+            }
+            if newly_sourced {
+                row.confidence = confidence;
+            }
+            if basis.is_some() {
+                row.basis = basis;
+            }
+            if row.appearance_at_discovery.is_none() {
+                row.appearance_at_discovery = evidence.map(|e| (date, e));
+            }
         }
         true
     }
@@ -2088,7 +2232,7 @@ impl ClubTransferPlan {
         }
     }
 
-    pub(in crate::transfers) fn file_staff_tip(
+    pub(crate) fn file_staff_tip(
         &mut self,
         buyer: u32,
         reading: FileReading,
@@ -2211,6 +2355,7 @@ impl ClubTransferPlan {
             shortlist.current_pursuit_index = pos;
         } else {
             shortlist.candidates.push(ShortlistCandidate {
+                basis: None,
                 player_id,
                 score: 0.5,
                 estimated_fee: 0.0,
@@ -2737,11 +2882,7 @@ impl ClubTransferPlan {
     }
 
     /// Keep a scout assigned while a file is current or still attached to a live pursuit.
-    pub(in crate::transfers) fn archive_dormant_monitoring(
-        &mut self,
-        date: NaiveDate,
-        max_age_days: i64,
-    ) {
+    pub(crate) fn archive_dormant_monitoring(&mut self, date: NaiveDate, max_age_days: i64) {
         self.scout_monitoring.retain(|row| {
             row.transfer_request_id.is_some()
                 || row.origin_assignment_id.is_some()
@@ -2821,7 +2962,11 @@ impl ClubTransferPlan {
             risk_flags,
             is_match,
         } = seen;
-        if let Some(existing) = self.find_monitoring_mut(scout_staff_id, player_id) {
+        if let Some(existing) = self
+            .scout_monitoring
+            .iter_mut()
+            .find(|row| row.for_observation(scout_staff_id, player_id, transfer_request_id))
+        {
             // Refresh linkage if monitoring originated from a different
             // request and now matches an active one — prefer the newer
             // active linkage so meeting agendas stay coherent.
@@ -3028,6 +3173,28 @@ impl ClubTransferPlan {
             .iter_mut()
             .find(|m| m.player_id == memory.player_id)
         {
+            if memory.evidence.is_some()
+                && (existing.evidence.is_none()
+                    || existing
+                        .evidence
+                        .as_ref()
+                        .zip(memory.evidence.as_ref())
+                        .is_some_and(|(a, b)| {
+                            a.example.context.fixture_id.is_some()
+                                && a.example.context.fixture_id == b.example.context.fixture_id
+                        }))
+            {
+                if memory.last_seen >= existing.last_seen || existing.evidence.is_none() {
+                    *existing = memory;
+                }
+                return;
+            }
+            if existing.evidence.is_some() && memory.evidence.is_none() {
+                return;
+            }
+            if memory.last_seen >= existing.last_seen {
+                existing.evidence = memory.evidence;
+            }
             let old_weight = existing.confidence.max(0.1);
             let new_weight = memory.confidence.max(0.1);
             let total = old_weight + new_weight;
@@ -3207,7 +3374,14 @@ mod known_player_memory_tests {
     }
 
     fn memory(player_id: u32, ability: u8, confidence: f32, date: NaiveDate) -> KnownPlayerMemory {
+        use crate::transfers::tests::kit::TestPlayer;
+        let source = TestPlayer::new(player_id)
+            .on(date)
+            .ability(ability)
+            .proven()
+            .build();
         KnownPlayerMemory {
+            evidence: RecruitmentExperience::read(&source, date).sample().cloned(),
             player_id,
             last_known_club_id: 10,
             last_known_country_id: 1,

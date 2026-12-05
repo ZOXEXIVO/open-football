@@ -15,7 +15,7 @@ impl Club {
     ///     caps.
     ///
     /// Returns the total expense to charge to the club this month.
-    pub(in crate::club::process) fn settle_lump_sum_bonuses(&mut self, date: NaiveDate) -> i64 {
+    pub(crate) fn settle_lump_sum_bonuses(&mut self, date: NaiveDate) -> i64 {
         let year = date.year();
         let mut total: i64 = 0;
         for (player, owned_on, amount) in self.finance.signing_bonuses_due.drain(..) {

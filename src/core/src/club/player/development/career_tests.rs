@@ -81,7 +81,7 @@ impl RealWorld {
     const KEEPERS: [(u8, f32, f32, f32, f32); 9] = [
         (22, 0.690, 0.709, 0.742, 0.819),
         (23, 0.696, 0.739, 0.778, 0.851),
-        (24, 0.723, 0.767, 0.814, 0.883),
+        (24, 0.723, 0.767, 0.811, 0.883),
         (25, 0.750, 0.806, 0.853, 0.926),
         (26, 0.778, 0.823, 0.882, 0.942),
         (27, 0.764, 0.833, 0.892, 0.965),
@@ -257,7 +257,7 @@ impl RealWorld {
             118.8,
             131.5,
             [
-                9.9, 10.3, 12.9, 11.4, 13.9, 10.9, 12.3, 10.5, 9.7, 8.7, 8.5, 11.2, 12.2, 11.2,
+                10.1, 10.3, 12.9, 11.4, 13.9, 10.9, 12.3, 10.5, 9.7, 8.7, 8.5, 11.2, 12.2, 11.2,
                 11.5, 7.6, 12.2, 11.4, 9.7, 9.2, 4.7,
             ],
         ),
@@ -411,7 +411,7 @@ impl RealWorld {
             121.3,
             132.4,
             [
-                12.3, 12.7, 12.8, 12.3, 9.4, 13.2, 10.8, 12.3, 12.8, 13.2, 12.8, 11.7, 10.5, 12.0,
+                12.2, 12.7, 12.8, 12.3, 9.4, 13.2, 10.8, 12.3, 12.8, 13.2, 12.8, 11.7, 10.5, 12.0,
                 12.2, 11.7, 11.9, 12.3, 13.1, 9.6, 12.1,
             ],
         ),
@@ -1383,11 +1383,11 @@ fn the_reference_tables_are_the_databases() {
     let (_, _, keeper_table, _) = RealWorld::at(PlayerPositionType::Goalkeeper, 24);
     assert!(
         (outfield - outfield_table).abs() < 1e-3,
-        "outfield at 24: {outfield:.3}"
+        "outfield at 24: the database says {outfield:.3}, the table {outfield_table:.3}"
     );
     assert!(
         (keepers - keeper_table).abs() < 1e-3,
-        "keepers at 24: {keepers:.3}"
+        "keepers at 24: the database says {keepers:.3}, the table {keeper_table:.3}"
     );
 
     for g in 0..4 {

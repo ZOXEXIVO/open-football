@@ -9,7 +9,6 @@ use crate::club::player::calculators::{
     AutomaticReleaseBlock, AutomaticReleaseEligibility, FreeAgentReleaseReason,
     ReleaseEligibilityContext,
 };
-use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::squad::SquadAssetContext;
 use crate::transfers::pipeline::TransferTrace;
 use crate::{Club, Player, PlayerFieldPositionGroup, PlayerStatusType, TeamType};
@@ -36,7 +35,7 @@ impl Club {
     /// free-agent pipeline. Everyone else is flagged for sale instead —
     /// the country listing pass picks `is_transfer_listed` up and creates
     /// the market listing with a real asking price.
-    pub(in crate::club::process) fn trim_positional_surplus(&mut self, date: NaiveDate) {
+    pub(crate) fn trim_positional_surplus(&mut self, date: NaiveDate) {
         // Per-team caps. Total ~30 per team covers a realistic first-team
         // squad + cover depth; multiplied across main + reserve + U18
         // (typically 3 teams) this is ~90, in line with real clubs.
@@ -55,19 +54,13 @@ impl Club {
         let Some(main) = self.teams.main() else {
             return;
         };
+        let asset_ctx = SquadAssetContext::build(self, date);
         let facts = TrimFacts {
-            squad_avg_ability: main.players.current_ability_avg(),
+            squad_avg_ability: asset_ctx.squad_avg_level(),
             club_reputation: main.reputation.market_value_score(),
             league_reputation_proxy: main.reputation.world,
             annual_wage_bill: self.teams.iter().map(|t| t.get_annual_salary()).sum(),
         };
-
-        // Central squad-asset classification, built once against the pre-trim
-        // squad. Threaded into the release gate so a player who is core /
-        // first-team / recognised / merely-unevaluated is never walked for
-        // free — only genuine surplus is. Owns its data, so the mutable trim
-        // loop below holds no borrow on it.
-        let asset_ctx = SquadAssetContext::build(self, date);
 
         // Mandates the trim closes. Collected rather than closed in place: the
         // board is on the club and the player is inside a mutable team borrow,
@@ -87,7 +80,11 @@ impl Club {
                         continue;
                     }
                     if p.position().position_group() == *group {
-                        players_at_pos.push((ti, p.id, AbilityEstimator::observable_level(p)));
+                        players_at_pos.push((
+                            ti,
+                            p.id,
+                            asset_ctx.observed_level(p).unwrap_or_default(),
+                        ));
                     }
                 }
             }
@@ -192,6 +189,7 @@ impl Club {
             .unwrap_or(0);
         let release_ctx = ReleaseEligibilityContext {
             date,
+            observed_level: asset_ctx.observed_level(player),
             squad_avg_ability: facts.squad_avg_ability,
             market_value,
             annual_wage_bill: facts.annual_wage_bill,
@@ -199,6 +197,9 @@ impl Club {
             early_season: asset_ctx.is_early_season(),
             squad_tier,
         };
+        if release_ctx.asset_class.is_first_team_protected() {
+            return false;
+        }
         match AutomaticReleaseEligibility::assess(player, &release_ctx) {
             None => Self::release_surplus_player(
                 player,
@@ -353,7 +354,7 @@ mod tests {
                 potential_ability: ability,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("Keeper{}", id)))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -369,7 +370,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(PlayerClubContract::new(salary, expiration)))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         fn training_schedule() -> TrainingSchedule {

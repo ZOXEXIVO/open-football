@@ -23,7 +23,7 @@ impl Team {
             .tactics
             .as_ref()
             .cloned()
-            .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
+            .unwrap_or_else(|| TacticsSelector::on(self, head_coach, date));
 
         let coach_snapshot = MatchCoachSnapshot::for_rotation(head_coach, date);
         self.assemble_match_squad(
@@ -53,7 +53,7 @@ impl Team {
             .tactics
             .as_ref()
             .cloned()
-            .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
+            .unwrap_or_else(|| TacticsSelector::on(self, head_coach, ctx.date));
 
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
@@ -86,7 +86,7 @@ impl Team {
             .tactics
             .as_ref()
             .cloned()
-            .unwrap_or_else(|| TacticsSelector::select(self, head_coach));
+            .unwrap_or_else(|| TacticsSelector::on(self, head_coach, ctx.date));
 
         // Use squad selection with reserve pool for the final match tactic.
         let squad_result = SquadSelector::select_with_tactics_context(
@@ -151,7 +151,10 @@ impl Team {
             free_kick_taker_id,
             selection_omissions: squad_result.omissions,
             overlooked: squad_result.overlooked,
-            selection,
+            selection: SelectionReading {
+                observation: squad_result.observation,
+                ..selection
+            },
             coach_snapshot,
             coach_card: CoachCard::of_head_coach(head_coach),
             familiarity: Some(familiarity),

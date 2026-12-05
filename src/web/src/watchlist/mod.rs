@@ -19,7 +19,6 @@ use core::PlayerPositionType;
 use core::PlayerStatusType;
 use core::SimulatorData;
 use core::Team;
-use core::TeamType;
 use core::utils::{DateUtils, FormattingUtils};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -201,12 +200,7 @@ impl<'a> WatchlistRows<'a> {
     fn on_team(&self, player: &Player, team: &Team) -> WatchlistPlayerDto {
         let league = team.league_id.and_then(|id| self.data.league(id));
         WatchlistPlayerDto {
-            potential_ability: PotentialStarsView::potential_by_staff(
-                player,
-                team.staffs.head_coach(),
-                team.team_type == TeamType::Main,
-                self.now,
-            ),
+            potential_ability: PotentialStarsView::public(player, self.now).potential,
             team_name: team.name.clone(),
             team_slug: team.slug.clone(),
             league_name: league.map(|l| l.name.clone()).unwrap_or_default(),
@@ -267,8 +261,8 @@ impl WatchlistPlayerDto {
             country_name,
             country_slug,
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_absolute(player, now),
+            current_ability: PotentialStarsView::public(player, now).current,
+            potential_ability: PotentialStarsView::public(player, now).potential,
             conditions: Self::conditions(player),
             team_name: String::new(),
             team_slug: String::new(),

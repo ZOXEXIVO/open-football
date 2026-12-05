@@ -5,10 +5,12 @@ use crate::club::board::mandate::{
     MandatePurpose, ProspectAppraisal, ProspectObjective, SigningMandate,
 };
 use crate::club::player::calculators::WageCalculator;
+use crate::club::staff::CoachProfile;
 use crate::club::staff::coach::projection::{
     ArrivalCandidate, BorrowerPlayingTime, BorrowerShirts, ShirtReservation,
 };
 use crate::club::staff::coach::{ShareClimate, SquadDepthChart};
+use crate::club::staff::perception::FootballObserver;
 use crate::club::staff::perception::{
     AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
 };
@@ -227,13 +229,18 @@ impl<'a> LoanFootballBoard<'a> {
     fn shirts(&self) -> &BorrowerShirts<'a> {
         self.shirts.get_or_init(|| {
             let squad: Vec<_> = self.team.players.iter().collect();
-            let chart = SquadDepthChart::build(
+            let chart = SquadDepthChart::for_observer(
                 &squad,
                 &self.team.tactics(),
                 self.team.staffs.keeper_plan(),
                 Some(&self.team.staffs.head_coach().coach_memory),
                 self.climate.side,
                 self.date,
+                FootballObserver::Staff {
+                    profile: &CoachProfile::from_staff(self.team.staffs.head_coach()),
+                    club: Some(self.team.club_id),
+                    team: Some(self.team.id),
+                },
             );
             BorrowerShirts::read(self.team, &chart, &self.climate, self.date, None)
         })
@@ -362,7 +369,7 @@ impl ArrivalProjection {
         player: &Player,
         date: NaiveDate,
     ) -> Option<u8> {
-        let observed = AbilityEstimator::observable_level(player);
+        let observed = AbilityEstimator::level_on(player, date);
         let coach = PotentialEstimator::estimate_for_staff(
             player,
             club.teams.main()?.staffs.head_coach(),
@@ -790,6 +797,7 @@ mod tests {
     use crate::PlayerPositionType;
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::TransferNegotiation;
+    use crate::transfers::pipeline::ReportBasis;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
 
     #[test]
@@ -804,6 +812,7 @@ mod tests {
                 .ability(level)
                 .age(26)
                 .skills_match_ability()
+                .proven()
                 .build()
         };
         let candidate = keeper(11, 145);
@@ -829,6 +838,7 @@ mod tests {
             .transfer_plan
             .scouting_reports
             .push(DetailedScoutingReport {
+                basis: Some(ReportBasis::recorded(&candidate, date)),
                 player_id: 11,
                 assignment_id: 1,
                 assessed_ability: 40,
@@ -857,6 +867,7 @@ mod tests {
                 .position_level(20)
                 .ability(135)
                 .skills_match_ability()
+                .proven()
                 .country_id(1)
                 .build()
         };
@@ -927,6 +938,10 @@ mod tests {
                 .transfer_plan
                 .scouting_reports
                 .push(DetailedScoutingReport {
+                    basis: Some(ReportBasis::recorded(
+                        &TestPlayer::new(id).on(date).ability(110).proven().build(),
+                        date,
+                    )),
                     player_id: id,
                     assignment_id: 1,
                     assessed_ability: 110,
@@ -958,6 +973,7 @@ mod tests {
                 .position(pos)
                 .ability(110)
                 .skills_match_ability()
+                .proven()
                 .build();
             let candidate = ArrivalCandidate::observed(&player, date);
             let mandate = ArrivalProjection::free_mandate(
@@ -998,6 +1014,7 @@ mod tests {
                 .ability(120)
                 .position(PlayerPositionType::DefenderCenter)
                 .skills_match_ability()
+                .proven()
                 .build(),
             date,
         );
@@ -1043,6 +1060,7 @@ mod tests {
                     .position_level(20)
                     .ability(135)
                     .skills_match_ability()
+                    .proven()
                     .country_id(9)
                     .build()
             })

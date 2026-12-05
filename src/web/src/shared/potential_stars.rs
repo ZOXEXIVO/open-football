@@ -1,108 +1,199 @@
 use chrono::NaiveDate;
-use core::Player;
-use core::Staff;
-use core::club::staff::perception::{AbilityEstimator, CoachEye, EstimationContext};
+use core::club::staff::mind::organs::judgements::PlayerJudgement;
+use core::club::staff::perception::{
+    CoachEye, CoachProfile, FootballObserver, RoleAssessment, RoleReading,
+};
+use core::r#match::squad::selection::TacticalDuty;
+use core::{Player, Staff};
 
-/// Star rating on a half-star scale — 0..=10 halves render as 0..=5 stars.
-/// Precomputed into full/half/empty segment counts so templates stay a
-/// dumb loop with no arithmetic. Field order carries the derived `Ord`:
-/// more full stars ranks higher, a half star breaks the tie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StarRating {
+    pub known: bool,
     pub full: u8,
     pub half: bool,
     pub empty: u8,
+    pub confidence: u8,
+    pub source: &'static str,
+    pub provisional: bool,
 }
 
 impl StarRating {
-    /// Map a 1..200 ability-scale value onto the 10-step half-star scale.
-    fn from_ability_scale(value: u8) -> Self {
-        let halves = (((value as f32 / 200.0) * 10.0).round().clamp(0.0, 10.0) as u8).min(10);
-        StarRating {
+    fn from_reading(reading: Option<RoleReading>, source: &'static str) -> Self {
+        let value = reading.map_or(0, |r| r.level.round() as u8);
+        let halves = ((f32::from(value) / 20.0).round() as u8).min(10);
+        Self {
+            known: reading.is_some(),
             full: halves / 2,
             half: halves % 2 == 1,
             empty: (10 - halves) / 2,
+            confidence: reading.map_or(0, |r| (r.confidence * 100.0) as u8),
+            source,
+            provisional: reading.is_some_and(|r| r.confidence < PlayerJudgement::FIRM_CONFIDENCE),
+        }
+    }
+
+    pub fn status_key(&self) -> &'static str {
+        if self.provisional {
+            "assessment_provisional"
+        } else {
+            "assessment_established"
         }
     }
 }
 
-/// Star-rating projector for the web crate. Absolute scale only —
-/// no club-relative baselines. Ability is the coach-observable level
-/// (visible skills + match results + training + reputation), never the
-/// hidden `current_ability` digit. Potential is the judge's eye: the
-/// team's own head coach reads the player's ceiling and gets it wrong by
-/// as much as his `judging_player_potential`, the player's age and his
-/// own biases allow (see [`CoachEye`]). The viewer has no club of his
-/// own, so every page shows what that club's coach believes — mistakes
-/// included. The read is licensed for display only; club decisions keep
-/// the observable estimator.
-pub struct PotentialStarsView;
+pub struct PotentialStarsView {
+    pub current: StarRating,
+    pub potential: StarRating,
+    pub projected_level: u8,
+}
 
 impl PotentialStarsView {
-    /// The club's own coach has watched this player for a long time — a
-    /// saturated observation count, not a scout's cold first read.
-    const OWN_PLAYER_OBSERVATIONS: u8 = 20;
-
-    /// Stars from the coach-observable current level — what any
-    /// competent observer concludes from watching the player play,
-    /// train, and perform. Never the hidden CA digit.
-    pub fn current(player: &Player) -> StarRating {
-        StarRating::from_ability_scale(AbilityEstimator::observable_level(player))
+    pub fn public(player: &Player, date: NaiveDate) -> Self {
+        let read = Self::read(player, FootballObserver::Public, date);
+        Self::from_assessment(read, None, "assessment_public")
     }
 
-    /// Potential stars as this coach reads them. `is_main_team` marks
-    /// whether the player is in the coach's daily training group (false
-    /// for academy kids and loaned-out players assessed from the parent
-    /// club) — a coach sees less of those unless he has an eye for
-    /// youth. Floored at the current-ability stars: nobody tells you the
-    /// ceiling is below where the player already plays. A vacant bench
-    /// resolves to the stub staff (id 0), one shared phantom judge; that
-    /// falls back to the market consensus instead.
-    pub fn potential_by_staff(
+    pub fn for_club(
         player: &Player,
-        staff: &Staff,
-        is_main_team: bool,
+        coach: &Staff,
+        club: Option<u32>,
+        team: Option<u32>,
         date: NaiveDate,
-    ) -> StarRating {
-        StarRating::from_ability_scale(Self::potential_value_by_staff(
-            player,
-            staff,
-            is_main_team,
-            date,
-        ))
-        .max(Self::current(player))
-    }
-
-    /// The 1..200 value behind [`Self::potential_by_staff`], for pages
-    /// that sort by the same read they display.
-    pub fn potential_value_by_staff(
-        player: &Player,
-        staff: &Staff,
-        is_main_team: bool,
-        date: NaiveDate,
-    ) -> u8 {
-        if staff.id == 0 {
-            return CoachEye::consensus(player, date);
+    ) -> Self {
+        if coach.id == 0 {
+            return Self::public(player, date);
         }
-        let ctx = EstimationContext {
-            observation_count: Self::OWN_PLAYER_OBSERVATIONS,
-            is_main_team,
-            ..EstimationContext::default()
-        };
-        CoachEye::read(player, staff, &ctx, date)
+        let profile = CoachProfile::from_staff(coach);
+        let read = Self::read(
+            player,
+            FootballObserver::Staff {
+                profile: &profile,
+                club,
+                team,
+            },
+            date,
+        );
+        let estimate = (read.for_shirt().is_none() || read.projection().is_none()).then(|| {
+            CoachEye::first_impression(
+                player,
+                coach,
+                &profile,
+                read.for_shirt().map(|r| r.level),
+                date,
+            )
+        });
+        Self::from_assessment(read, estimate, "staff_coach")
     }
 
-    /// Judge-free potential stars — the market's consensus read for
-    /// free-agent and retired views where no employing club exists.
-    /// Same floor as the coach read.
-    pub fn potential_absolute(player: &Player, date: NaiveDate) -> StarRating {
-        StarRating::from_ability_scale(CoachEye::consensus(player, date)).max(Self::current(player))
+    fn read(player: &Player, observer: FootballObserver<'_>, date: NaiveDate) -> RoleAssessment {
+        RoleAssessment::read(
+            player,
+            player.position(),
+            TacticalDuty::Support,
+            observer,
+            date,
+        )
+    }
+
+    fn from_assessment(
+        read: RoleAssessment,
+        estimate: Option<(f32, f32)>,
+        source: &'static str,
+    ) -> Self {
+        let tentative = |level| RoleReading {
+            level,
+            confidence: 0.0,
+        };
+        let current = read
+            .for_shirt()
+            .or_else(|| estimate.map(|(level, _)| tentative(level)));
+        let projection = read
+            .projection()
+            .or_else(|| estimate.map(|(_, ceiling)| tentative(ceiling)))
+            .map(|mut growth| {
+                growth.level = growth.level.max(current.map_or(0.0, |r| r.level));
+                growth
+            });
+        Self {
+            current: StarRating::from_reading(current, source),
+            potential: StarRating::from_reading(projection, source),
+            projected_level: projection.map_or(0, |r| r.level.round() as u8),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl StarRating {
+        fn from_ability_scale(value: u8) -> Self {
+            Self::from_reading(
+                Some(RoleReading {
+                    level: f32::from(value),
+                    confidence: 1.0,
+                }),
+                "assessment_public",
+            )
+        }
+    }
+
+    #[test]
+    fn club_ratings_follow_the_current_coach_and_confirm_each_field_separately() {
+        use crate::shared::performance_fixture::PerformanceFixture;
+        use core::club::mind::organs::memory::ActorRef;
+
+        let date = NaiveDate::from_ymd_opt(2030, 6, 18).unwrap();
+        let mut player =
+            PerformanceFixture::player(1, "Striker", core::PlayerPositionType::Striker);
+        let mut coach = core::StaffStub::build();
+        let view = |p: &Player, c: &core::Staff| {
+            PotentialStarsView::for_club(p, c, Some(10), Some(100), date)
+        };
+        assert!(!view(&player, &coach).current.known);
+        coach.id = 42;
+        let first = view(&player, &coach);
+        assert!(first.current.provisional && first.potential.provisional);
+        player.player_attributes.current_ability = 200;
+        player.player_attributes.potential_ability = 200;
+        player.skills = core::PlayerSkills::flat_for_ability(200);
+        assert_eq!(view(&player, &coach).current, first.current);
+        assert_eq!(view(&player, &coach).potential, first.potential);
+
+        let mut successor = coach.clone();
+        successor.id = 43;
+        let ctx = successor.mind_context(date, 10);
+        successor
+            .mind
+            .form_judgement(ActorRef::player(player.id), 0.6, 0.8, &ctx);
+        let remembered = view(&player, &successor);
+        assert_eq!((remembered.current.full, remembered.potential.full), (3, 4));
+        assert!(remembered.current.provisional && remembered.potential.provisional);
+        assert_ne!(first.current.full, remembered.current.full);
+
+        for day in 0..24 {
+            PerformanceFixture::played(
+                &mut player,
+                date - chrono::Duration::days(day),
+                &format!("recent-{day}"),
+                7.3,
+            );
+        }
+        let recent = view(&player, &successor);
+        assert!(recent.current.known && !recent.current.provisional);
+        assert!(recent.potential.provisional);
+        for day in 120..150 {
+            PerformanceFixture::played(
+                &mut player,
+                date - chrono::Duration::days(day),
+                &format!("earlier-{day}"),
+                6.8,
+            );
+        }
+        let established = view(&player, &successor);
+        assert!(established.potential.known && !established.potential.provisional);
+        assert!(established.potential.full >= established.current.full);
+    }
 
     #[test]
     fn half_star_scale_maps_ability_correctly() {

@@ -99,7 +99,7 @@ calendar of the team's own league.
   through its May fixtures, including continental and cup fixtures dated in 2027
 
 ### Requirement: Team scouting dashboard page
-The system SHALL provide, for a team, a scouting dashboard summarizing the club's scouting operation: scout
+The system SHALL provide, for a team, a scouting dashboard summarizing the club's scouting operation, including scout
 workload, active player monitoring, filed scouting reports, scouting assignments, match-attendance assignments,
 recruitment meetings (with decisions and votes), known players, shadow reports, and transfer requests.
 
@@ -107,6 +107,12 @@ recruitment meetings (with decisions and votes), known players, shadow reports, 
 - **WHEN** a user requests the scouting page for a team
 - **THEN** the system SHALL return each dashboard section as recorded for that team's club, with monetary values
   formatted (rendering unset/zero amounts as a dash) and dates formatted for display
+
+#### Scenario: A manager reads the left-back report
+
+- **WHEN** a club opens an active request and a scout files a report against it
+- **THEN** the existing request and report rows identify the intended position and duty, why the club wants it, the source and date of football seen, how strongly the scout backs the fit, and any reason to watch again
+- **AND** missing information in an older report is marked unknown
 
 ### Requirement: Team staff page
 The system SHALL provide, for a team, a roster of contracted staff grouped by department (management, coaching,
@@ -134,7 +140,7 @@ assists, cards, shooting/passing/tackling figures, average rating).
 ### Requirement: Team tactics page
 The system SHALL provide, for a team, the formation/lineup last used (or the team's persistent tactical plan
 when no usable match history exists) mapped onto pitch positions, plus a short history of recently used
-in-match shapes.
+in-match shapes. Each historical slot SHALL use its recorded match rating where available. A fallback pick SHALL use the selecting club's observed role fit and label any estimate as such. Missing ratings SHALL display as unknown.
 
 #### Scenario: Team has recorded match history
 - **WHEN** the team has at least one match recording both a final tactic and a starting eleven
@@ -150,6 +156,11 @@ in-match shapes.
 - **WHEN** one of the team's recent matches ended with a different shape than it started
 - **THEN** the system SHALL flag that match's entry in the recent-shapes list as a shift and report the match
   minute the shape first changed
+
+#### Scenario: The tactics view cannot reveal a hidden rating
+
+- **WHEN** a user's team has an incomplete historic eleven and only the candidates' stored current abilities change
+- **THEN** the recorded players, available replacements and displayed ratings stay the same for the same match and observer evidence
 
 ### Requirement: Team transfers page
 The system SHALL provide, for a team and an optional season, a single page showing the current transfer list and

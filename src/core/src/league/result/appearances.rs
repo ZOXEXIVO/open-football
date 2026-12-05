@@ -1,4 +1,5 @@
 use super::LeagueResult;
+use crate::club::player::statistics::TestDisplay;
 use crate::club::player::statistics::{AppearanceCompetition, RecruitmentExperience};
 use crate::competitions::global::GlobalCompetitions;
 use crate::continent::Continent;
@@ -10,7 +11,9 @@ use crate::r#match::{
 };
 use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
 use crate::world::SimulatorData;
-use crate::{HappinessEventType, PlayerClubContract, PlayerFieldPositionGroup, TeamType};
+use crate::{
+    HappinessEventType, PlayerClubContract, PlayerFieldPositionGroup, PlayerPositionType, TeamType,
+};
 use chrono::NaiveDate;
 
 pub(crate) struct Madrid;
@@ -113,7 +116,8 @@ impl Madrid {
     fn cameo(result: &mut MatchResult, minutes: u16) {
         let raw = result.details.as_mut().unwrap();
         raw.left_team_players.substitutes.push(Self::PLAYER);
-        raw.left_team_players.substitutes_used.push(Self::PLAYER);
+        raw.left_team_players
+            .substitute_entered(Self::PLAYER, PlayerPositionType::WingbackLeft);
         raw.substitutions.push(SubstitutionInfo {
             team_id: result.home_team_id,
             player_in_id: Self::PLAYER,
@@ -127,6 +131,9 @@ impl Madrid {
     fn start(result: &mut MatchResult, minutes: u16) {
         let raw = result.details.as_mut().unwrap();
         raw.left_team_players.main.push(Self::PLAYER);
+        raw.left_team_players
+            .starter_slots
+            .push((Self::PLAYER, PlayerPositionType::ForwardCenter));
         raw.player_stats.insert(
             Self::PLAYER,
             PlayerMatchEndStats::neutral(PlayerFieldPositionGroup::Forward, minutes, 6.5),
@@ -193,12 +200,14 @@ impl Madrid {
             }
             Self::play(&mut world, &mut result);
         }
-        world
+        let mut player = world
             .team_mut(Self::YOUTH)
             .unwrap()
             .players
             .take_player(&Self::PLAYER)
-            .unwrap()
+            .unwrap();
+        TestDisplay::preseason(&mut player, TestDate::on(year, 1, 1), 110);
+        player
     }
 
     pub(crate) fn returned_recruit(
@@ -242,6 +251,7 @@ impl Madrid {
         player.close_loan_evidence(200, Self::date(6));
         player.on_loan_return(&away, &home, Self::date(6));
         player.contract_loan = None;
+        TestDisplay::preseason(&mut player, Self::date(1), 110);
         player
     }
 
@@ -259,6 +269,87 @@ impl Madrid {
                 )
             })
     }
+}
+
+#[test]
+fn football_audit_returning_loanee_keeps_the_cup_draw_year_across_a_ledger_drain() {
+    let mut world = Madrid::world();
+    let borrowing = world.team(Madrid::TEAM).unwrap().history_info();
+    let parent = world.team(Madrid::BORROWER).unwrap().history_info();
+    let mut tie = Madrid::fixture(Madrid::TEAM, 2, CompetitionKind::DomesticCup, None);
+    tie.details
+        .as_mut()
+        .unwrap()
+        .fixture
+        .as_mut()
+        .unwrap()
+        .cup_edition = Some(2027);
+    Madrid::cameo(&mut tie, 17);
+    Madrid::play(&mut world, &mut tie);
+    let player = world.player_mut(Madrid::PLAYER).unwrap();
+    player.on_loan_return(&borrowing, &parent, Madrid::date(5));
+    assert!(player.cup_statistics_by_competition.is_empty());
+    assert!(player.cup_tied_for(
+        "copa-del-rey",
+        Some(2027),
+        Some(200),
+        &parent.slug,
+        Madrid::date(6)
+    ));
+    assert!(!player.cup_tied_for(
+        "copa-del-rey",
+        Some(2028),
+        Some(200),
+        &parent.slug,
+        Madrid::date(6)
+    ));
+}
+
+#[test]
+fn football_audit_called_up_cup_substitute_is_tied_to_the_fielding_club() {
+    let mut world = Madrid::world();
+    let mut tie = Madrid::fixture(Madrid::TEAM, 2, CompetitionKind::DomesticCup, None);
+    tie.details
+        .as_mut()
+        .unwrap()
+        .fixture
+        .as_mut()
+        .unwrap()
+        .cup_edition = Some(2026);
+    Madrid::cameo(&mut tie, 17);
+    Madrid::play(&mut world, &mut tie);
+    let player = world.player(Madrid::PLAYER).unwrap();
+    assert!(
+        player.cup_tied_for(
+            "copa-del-rey",
+            Some(2026),
+            Some(200),
+            "borrower",
+            Madrid::date(5)
+        ),
+        "seventeen minutes for Madrid must bar the new club in the same edition"
+    );
+    assert!(!player.cup_tied_for(
+        "copa-del-rey",
+        Some(2026),
+        Some(100),
+        "castilla",
+        Madrid::date(5)
+    ));
+    assert!(!player.cup_tied_for(
+        "copa-del-rey",
+        Some(2027),
+        Some(200),
+        "borrower",
+        Madrid::date(5)
+    ));
+    assert!(!player.cup_tied_for(
+        "another-cup",
+        Some(2026),
+        Some(200),
+        "borrower",
+        Madrid::date(5)
+    ));
 }
 
 #[test]
@@ -323,6 +414,26 @@ fn madrid_and_castilla_keep_the_football_they_fielded_through_release_and_rollov
     assert_eq!(Madrid::totals(&world, Madrid::TEAM), (2, 0, 11));
     assert_eq!(Madrid::totals(&world, Madrid::CASTILLA), (1, 0, 44));
     assert_eq!(Madrid::totals(&world, Madrid::BORROWER), (6, 6, 360));
+    let player = world.player(Madrid::PLAYER).unwrap();
+    let public: Vec<_> = player.public_appearances(Madrid::date(10)).collect();
+    let loans: Vec<_> = public.iter().filter(|e| e.is_loan).collect();
+    assert_eq!(loans.len(), 2);
+    assert!(loans.iter().all(|e| e.minutes == Some(60)
+        && e.position == Some(PlayerPositionType::ForwardCenter)
+        && e.context.team_id == Some(Madrid::BORROWER)
+        && e.context.opponent_team_id == Some(Madrid::OPPONENT)
+        && e.performance.is_some_and(|p| p.rating.is_some())));
+    assert!(
+        public
+            .iter()
+            .any(|e| e.position == Some(PlayerPositionType::WingbackLeft)
+                && e.context.team_type == Some(TeamType::U19))
+    );
+    assert!(
+        public
+            .iter()
+            .any(|e| e.context.competition == Some(AppearanceCompetition::Friendly))
+    );
     assert_eq!(
         world
             .player(Madrid::PLAYER)
@@ -500,6 +611,7 @@ fn an_unrated_entry_with_unknown_time_is_distinct_from_an_unused_place() {
     let evidence: Vec<_> = player.career_appearance_evidence().collect();
     assert_eq!(evidence.len(), 1);
     assert_eq!((evidence[0].starts, evidence[0].minutes), (Some(0), None));
+    assert!(evidence[0].position.is_none() && evidence[0].performance.is_none());
     assert_eq!(player.statistics.rating_matches, 0);
     assert!(
         !player
@@ -516,6 +628,44 @@ fn an_unrated_entry_with_unknown_time_is_distinct_from_an_unused_place() {
             .items()
             .len(),
         2
+    );
+}
+
+#[test]
+fn a_reissued_match_grade_replaces_its_source_after_a_season_rollover() {
+    let mut world = Madrid::world();
+    let mut result = Madrid::fixture(Madrid::TEAM, 2, CompetitionKind::League, None);
+    Madrid::start(&mut result, 81);
+    Madrid::play(&mut world, &mut result);
+    let parent = world.team(Madrid::TEAM).unwrap().history_info();
+    world.player_mut(Madrid::PLAYER).unwrap().on_season_end(
+        Season::new(2026),
+        &parent,
+        TestDate::on(2027, 7, 1),
+    );
+    result
+        .details
+        .as_mut()
+        .unwrap()
+        .player_stats
+        .get_mut(&Madrid::PLAYER)
+        .unwrap()
+        .match_rating = 8.4;
+    Madrid::play(&mut world, &mut result);
+    Madrid::play(&mut world, &mut result);
+    let player = world.player(Madrid::PLAYER).unwrap();
+    let rows: Vec<_> = player.public_appearances(Madrid::date(3)).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].performance.unwrap().rating, Some(8.4));
+    assert_eq!(rows[0].minutes, Some(81));
+    assert_eq!(
+        world
+            .team(Madrid::TEAM)
+            .unwrap()
+            .match_history
+            .items()
+            .len(),
+        1
     );
 }
 

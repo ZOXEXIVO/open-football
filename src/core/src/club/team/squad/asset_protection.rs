@@ -14,61 +14,21 @@
 //! [`SquadAssetClass`], and the disposal paths gate on that class instead
 //! of re-deriving the answer.
 //!
-//! Core principles encoded here:
-//!   * A coach never sees the hidden `current_ability` (CA) digit, so the
-//!     classifier never reads it either. A player's standing is measured by
-//!     his **observable level** — [`AbilityEstimator::observable_level`],
-//!     which fuses his visible (position-weighted) skill, his match results,
-//!     his training performance and a reputation benefit-of-the-doubt —
-//!     exactly the evidence a coach actually has. Rank within a position
-//!     group and the squad/group averages are all computed from that assessed
-//!     level, so a player is judged on how he plays and applies himself, not
-//!     on a number nobody can see. (Reputation also drives a separate,
-//!     intra-squad top-quartile "recognised name" rescue below — the absolute
-//!     nudge in the level and this relative rescue are complementary.)
-//!   * `NotYetSet` is **unknown, not surplus** — when the formal squad
-//!     status hasn't been assigned yet the role is inferred from that
-//!     observable-level rank, reputation, age, position scarcity and
-//!     prior-season minutes, and a player we genuinely cannot place is
-//!     [`SquadAssetClass::UnknownNeedsEvaluation`] (free-transfer protected),
-//!     never surplus.
-//!   * Early-season low minutes are not evidence of being unwanted — the
-//!     assessed level's results channel stays silent until a real sample
-//!     exists (a benched player reads at his visible skill), and
-//!     [`SquadEvidenceContext`] lets the appearance-driven disposal paths
-//!     suppress themselves while the sample is small.
-//!   * `KeyPlayer` / `FirstTeamRegular` (and their inferred equivalents)
-//!     are always protected from loan and free transfer.
-//!   * A **veteran back-up keeper filling the normal complement is a squad
-//!     fixture, not deadwood**. Every club deliberately carries a third
-//!     keeper; measured against an outfield-dominated squad average an
-//!     experienced #3 always reads 25+ below "team level", so the raw
-//!     surplus gaps branded the Pinsoglio profile `TrueSurplus` at every
-//!     big club on day one. A content (no `Unh`/`Req`), professional or
-//!     club-loyal veteran keeper inside the keeper complement is
-//!     `RotationUseful` — kept, mentoring the young keepers. A keeper
-//!     glut (more keepers than the complement), an agitating veteran, or
-//!     a deliberate `NotNeeded` decision still dispose normally.
-//!   * A **proven regular outranks a fresh label**. The monthly squad-status
-//!     pass re-ranks the whole position group on hidden CA, so last season's
-//!     ever-present can be relabelled rotation depth in one tick — and the
-//!     disposal sweeps then read only the label. Until the new season has
-//!     produced a sample that contradicts it, a genuine regular in the last
-//!     *completed* season stays [`SquadAssetClass::FirstTeamUseful`]
-//!     regardless of the label. A deliberate `NotNeeded` decision still
-//!     overrides: the club can always choose to move a regular on.
-//!
-//! Everything is a method on a struct (no free functions) and every type
-//! is reached through a `use` at the file header (no inline paths), per
-//! project convention.
+//! The club ranks the dated football its staff can assess. A missing reading
+//! leaves the player protected. Recorded involvement and explicit first-team
+//! commitments also carry across a season boundary.
 
 use rustc_hash::FxHashMap;
 
 use chrono::NaiveDate;
 
 use crate::club::player::statistics::StuckCareerScan;
-use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::club::staff::CoachProfile;
+use crate::club::staff::perception::{
+    AbilityEstimator, FootballObserver, PotentialEstimator, RoleAssessment,
+};
 use crate::league::Season;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::{
     Club, ClubLevelAnchor, Person, Player, PlayerCollection, PlayerFieldPositionGroup,
     PlayerSquadStatus, PlayerStatusType, TeamType,
@@ -114,7 +74,9 @@ impl SquadAssetClass {
     pub fn is_first_team_protected(self) -> bool {
         matches!(
             self,
-            SquadAssetClass::CorePlayer | SquadAssetClass::FirstTeamUseful
+            SquadAssetClass::CorePlayer
+                | SquadAssetClass::FirstTeamUseful
+                | SquadAssetClass::UnknownNeedsEvaluation
         )
     }
 
@@ -219,12 +181,8 @@ pub struct SquadAssetContext {
     /// Mean observable level of the senior squad — the "team level" the
     /// classifier measures a player's assessed level against.
     squad_avg_level: u8,
-    /// Mean *raw* current ability of the senior squad. Not used by the
-    /// classifier itself (which is deliberately CA-blind) — retained only
-    /// for the external release-eligibility gate, whose own numeric checks
-    /// still compare a player's raw CA to a raw squad average, so its inputs
-    /// stay internally consistent. Exposed via [`Self::squad_avg_ability`].
-    squad_avg_ability: u8,
+    /// Dated readings of the players the club is evaluating, including its other squads.
+    readings: FxHashMap<u32, RoleAssessment>,
     /// Reputation value (max of current / home) at the squad's top-quartile
     /// boundary. A player strictly above it is a recognised name. `i16::MAX`
     /// for an empty squad so nobody is ever falsely flagged.
@@ -306,29 +264,34 @@ impl SquadAssetContext {
     /// Build the classifier context from a club's senior (main) squad,
     /// with the club's youth registrations folded into the RANK view only.
     pub fn build(club: &Club, date: NaiveDate) -> Self {
-        let _ = date;
-        let mut context = match club.teams.main().or_else(|| club.teams.teams.first()) {
-            Some(team) => Self::for_squad_at_level(
-                &team.players,
-                Some(ClubLevelAnchor::for_reputation(
-                    team.reputation.overall_score(),
-                )),
-            ),
-            None => Self::for_squad(&PlayerCollection::new(Vec::new())),
+        let Some(main) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+            return Self::for_squad(&PlayerCollection::new(Vec::new()));
         };
-        for team in &club.teams.teams {
-            if !team.team_type.is_youth() {
-                continue;
+        let profile = CoachProfile::from_staff(main.staffs.head_coach());
+        let observer = if profile.coach_seed == 0 {
+            FootballObserver::Public
+        } else {
+            FootballObserver::Staff {
+                profile: &profile,
+                club: Some(club.id),
+                team: None,
             }
-            for player in team.players.iter() {
-                if player.is_on_loan() {
-                    continue;
+        };
+        let anchor = ClubLevelAnchor::for_reputation(main.reputation.overall_score());
+        let mut context = Self::assess_squad(&main.players, Some(anchor), observer, date);
+        for team in club.teams.iter().filter(|t| t.id != main.id) {
+            for player in team.players.iter().filter(|p| !p.is_on_loan()) {
+                let read = Self::reading(player, observer, date);
+                if team.team_type.is_youth()
+                    && let Some(level) = read.for_shirt()
+                {
+                    context
+                        .youth_group_levels
+                        .entry(player.position().position_group())
+                        .or_default()
+                        .push(level.level.round() as u8);
                 }
-                context
-                    .youth_group_levels
-                    .entry(player.position().position_group())
-                    .or_default()
-                    .push(AbilityEstimator::observable_level(player));
+                context.readings.insert(player.id, read);
             }
         }
         context
@@ -355,10 +318,37 @@ impl SquadAssetContext {
         players: &PlayerCollection,
         club_level: Option<ClubLevelAnchor>,
     ) -> Self {
+        let date = players
+            .iter()
+            .filter_map(AbilityEstimator::latest)
+            .max()
+            .unwrap_or(NaiveDate::MIN);
+        Self::assess_squad(players, club_level, FootballObserver::Public, date)
+    }
+
+    fn reading(player: &Player, observer: FootballObserver<'_>, date: NaiveDate) -> RoleAssessment {
+        match observer {
+            FootballObserver::Public => AbilityEstimator::on(player, date),
+            _ => RoleAssessment::read(
+                player,
+                player.position(),
+                TacticalDuty::Support,
+                observer,
+                date,
+            ),
+        }
+    }
+
+    pub(crate) fn assess_squad(
+        players: &PlayerCollection,
+        club_level: Option<ClubLevelAnchor>,
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
+    ) -> Self {
         let mut group_levels: FxHashMap<PlayerFieldPositionGroup, Vec<u8>> = FxHashMap::default();
+        let mut readings = FxHashMap::default();
         let mut reputations: Vec<i16> = Vec::new();
         let mut level_sum: u32 = 0;
-        let mut ca_sum: u32 = 0;
         let mut count: u32 = 0;
 
         for player in players.iter() {
@@ -368,29 +358,28 @@ impl SquadAssetContext {
                 continue;
             }
             let group = player.position().position_group();
-            // The rank / average picture is built from the coach-observable
-            // level, never the hidden CA.
-            let level = AbilityEstimator::observable_level(player);
-            group_levels.entry(group).or_default().push(level);
-            level_sum += level as u32;
-            // Raw CA average kept solely for the external release gate.
-            ca_sum += player.player_attributes.current_ability as u32;
-            count += 1;
+            let reading = Self::reading(player, observer, date);
+            readings.insert(player.id, reading);
             reputations.push(Self::display_reputation(player));
+            if let Some(level) = reading.for_shirt() {
+                let level = level.level.round() as u8;
+                group_levels.entry(group).or_default().push(level);
+                level_sum += u32::from(level);
+                count += 1;
+            }
         }
 
         let squad_avg_level = level_sum
             .checked_div(count)
             .map(|avg| avg as u8)
             .unwrap_or(0);
-        let squad_avg_ability = ca_sum.checked_div(count).map(|avg| avg as u8).unwrap_or(0);
         let top_quartile_reputation = Self::top_quartile(&mut reputations);
         let evidence = SquadEvidenceContext::from_squad(players);
 
         SquadAssetContext {
             group_levels,
             squad_avg_level,
-            squad_avg_ability,
+            readings,
             top_quartile_reputation,
             evidence,
             club_level,
@@ -398,20 +387,14 @@ impl SquadAssetContext {
         }
     }
 
-    /// The senior-squad average *raw* current ability. This is **not** what
-    /// the classifier ranks by (that is [`Self::squad_avg_level`]); it exists
-    /// only for the external release-eligibility gate, whose numeric checks
-    /// still work in raw-CA units. Prefer [`Self::squad_avg_level`] for any
-    /// coach-facing "how does this player compare to the squad" judgement.
-    pub fn squad_avg_ability(&self) -> u8 {
-        self.squad_avg_ability
+    pub(crate) fn observed_level(&self, player: &Player) -> Option<u8> {
+        self.readings
+            .get(&player.id)?
+            .for_shirt()
+            .map(|r| r.level.round() as u8)
     }
 
-    /// The senior-squad average *observable level* — the coach-visible "team
-    /// level" the classifier measures each player's assessed level against.
-    /// Callers making a surplus / keep decision should compare a player's
-    /// [`AbilityEstimator::observable_level`] to this, so both sides of the
-    /// comparison are in the same CA-blind units.
+    /// Mean assessed level among senior players with a reading.
     pub fn squad_avg_level(&self) -> u8 {
         self.squad_avg_level
     }
@@ -453,8 +436,23 @@ impl SquadAssetContext {
             return SquadAssetClass::UnknownNeedsEvaluation;
         };
 
+        let designation = contract.squad_status.as_first_team_designation(squad_tier);
+        let assessment = self
+            .readings
+            .get(&player.id)
+            .copied()
+            .unwrap_or_else(|| AbilityEstimator::on(player, date));
+        if assessment.for_shirt().is_none_or(|r| r.confidence < 0.18) {
+            return match designation {
+                PlayerSquadStatus::KeyPlayer => SquadAssetClass::CorePlayer,
+                PlayerSquadStatus::FirstTeamRegular => SquadAssetClass::FirstTeamUseful,
+                _ if self.is_proven_regular(player, date) => SquadAssetClass::FirstTeamUseful,
+                _ => SquadAssetClass::UnknownNeedsEvaluation,
+            };
+        }
+
         // Explicit club designations win — the club has already decided.
-        match contract.squad_status.as_first_team_designation(squad_tier) {
+        match designation {
             PlayerSquadStatus::KeyPlayer => return SquadAssetClass::CorePlayer,
             PlayerSquadStatus::FirstTeamRegular => return SquadAssetClass::FirstTeamUseful,
             // A rotation label is the monthly CA-rank pass's verdict, not a
@@ -487,7 +485,7 @@ impl SquadAssetContext {
             // man that is `CorePlayer`.
             PlayerSquadStatus::HotProspectForTheFuture | PlayerSquadStatus::DecentYoungster => {
                 let group = player.position().position_group();
-                let level = AbilityEstimator::observable_level(player);
+                let level = assessment.for_shirt().map_or(0, |r| r.level.round() as u8);
                 let below_club_level = self
                     .club_level
                     .is_some_and(|anchor| anchor.is_below_rotation_band(level, group));
@@ -509,7 +507,7 @@ impl SquadAssetContext {
                 // Rescue exactly that inference; every other profile honors the
                 // surplus label.
                 if matches!(
-                    self.infer(player, date),
+                    self.infer(player, date, assessment),
                     SquadAssetClass::ProspectDevelopment
                 ) {
                     return SquadAssetClass::ProspectDevelopment;
@@ -524,7 +522,7 @@ impl SquadAssetContext {
             | PlayerSquadStatus::SquadStatusCount => {}
         }
 
-        self.infer(player, date)
+        self.infer(player, date, assessment)
     }
 
     /// Infer the class from observable signals when there is no decisive
@@ -533,9 +531,14 @@ impl SquadAssetContext {
     /// minutes — never the hidden CA, and never the current (possibly tiny)
     /// appearance count, so it is robust to early-season / international-duty
     /// gaps.
-    fn infer(&self, player: &Player, date: NaiveDate) -> SquadAssetClass {
+    fn infer(
+        &self,
+        player: &Player,
+        date: NaiveDate,
+        assessment: RoleAssessment,
+    ) -> SquadAssetClass {
         let group = player.position().position_group();
-        let level = AbilityEstimator::observable_level(player);
+        let level = assessment.for_shirt().map_or(0, |r| r.level.round() as u8);
         let age = player.age(date);
 
         let group_size = self.group_size(group);
@@ -625,7 +628,7 @@ impl SquadAssetContext {
         // him ProspectDevelopment forever made every academy graduate
         // structurally un-releasable until 24, one of the two pumps behind
         // unbounded squad growth.
-        let ceiling = PotentialEstimator::observable_ceiling(player, date);
+        let ceiling = PotentialEstimator::estimate(assessment).estimated_potential;
         let clearly_below_group = (level as i16) <= group_avg - Self::NEAR_GROUP_GAP;
         if age <= Self::PROSPECT_MAX_AGE && (level as i16) < group_avg {
             let extra_margin =
@@ -949,7 +952,7 @@ mod tests {
             let mut contract =
                 PlayerClubContract::new(50_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
             contract.squad_status = status;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(birth_year, 1, 1).unwrap())
@@ -965,7 +968,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            player
         }
 
         /// A young prospect with believed upside. The upside is expressed
@@ -979,6 +984,11 @@ mod tests {
             p.player_attributes.potential_ability = ca.saturating_add(40);
             p.attributes.professionalism = 18.0;
             p.attributes.ambition = 18.0;
+            crate::club::player::statistics::TestDisplay::at_level(
+                &mut p,
+                Self::date() - chrono::Duration::days(145),
+                ca.saturating_sub(38),
+            );
             p
         }
 
@@ -990,6 +1000,15 @@ mod tests {
             p.statistics.rating_points = rating * games as f32;
             p.statistics.rating_weight = games as f32;
             p.statistics.average_rating = rating;
+            let position = p.position();
+            for game in 0..games {
+                crate::club::player::statistics::TestDisplay::record(
+                    &mut p,
+                    Self::date() - chrono::Duration::days(2 * i64::from(game)),
+                    position,
+                    rating,
+                );
+            }
             p
         }
 
@@ -1119,6 +1138,22 @@ mod tests {
     }
 
     // ── formal-status mapping ───────────────────────────────────────────
+
+    #[test]
+    fn a_prospect_with_one_short_appearance_is_protected_while_the_club_assesses_him() {
+        let date = Fx::date();
+        let slot = PlayerPositionType::Striker;
+        let mut prospect = Fx::player(92, slot, 60, 18, 30, PlayerSquadStatus::NotNeeded);
+        prospect.statistics = PlayerStatistics::default();
+        let line = crate::r#match::PlayerMatchEndStats::neutral(slot.position_group(), 7, 5.2);
+        crate::club::player::statistics::TestDisplay::record_line(&mut prospect, date, slot, &line);
+        let club = Fx::club(Fx::squad_with(vec![prospect]));
+        let context = SquadAssetContext::build(&club, date);
+        let prospect = club.teams.main().unwrap().players.find(92).unwrap();
+        let class = context.classify(prospect, date);
+        assert_eq!(class, SquadAssetClass::UnknownNeedsEvaluation);
+        assert!(class.is_free_transfer_protected());
+    }
 
     #[test]
     fn formal_statuses_map_directly() {
@@ -1843,16 +1878,38 @@ mod tests {
                 1000,
                 PlayerSquadStatus::NotYetSet,
             );
-            p.training.training_performance = train;
-            let club = Fx::club(Fx::squad_with(vec![p]));
+            for day in 1..=16 {
+                use crate::club::player::training::{
+                    SessionReport, observation::TrainingPlace, result::PlayerTrainingResult,
+                };
+                let at = Fx::date() - chrono::Duration::days(day);
+                let mut session = PlayerTrainingResult::empty(p.id);
+                session.report = Some(SessionReport {
+                    date: at,
+                    place: TrainingPlace {
+                        club: Some(100),
+                        team: None,
+                    },
+                    coach: 12,
+                    position: p.position(),
+                    session: crate::TrainingType::Passing,
+                    ordinal: 0,
+                    grade: train,
+                });
+                session.apply_to_player(&mut p, at);
+            }
+            let mut club = Fx::club(Fx::squad_with(vec![p]));
+            let mut coach = crate::StaffStub::build();
+            coach.id = 12;
+            coach.contract = Some(crate::StaffClubContract::new(
+                30_000,
+                Fx::date() + chrono::Duration::days(365),
+                crate::StaffPosition::Manager,
+                crate::StaffStatus::Active,
+            ));
+            club.teams.teams[0].staffs.staffs.push(coach);
             let ctx = SquadAssetContext::build(&club, Fx::date());
-            let p = club.teams.teams[0]
-                .players
-                .players
-                .iter()
-                .find(|p| p.id == 60)
-                .unwrap();
-            ctx.classify(p, Fx::date())
+            ctx.classify(club.teams.teams[0].players.find(60).unwrap(), Fx::date())
         };
 
         let slacker = classify_with_training(2.0);

@@ -1,12 +1,8 @@
 //! Monthly squad-status assignment.
 //!
-//! Each player gets a `PlayerSquadStatus` (KeyPlayer / FirstTeamRegular /
-//! RotationPlayer / Backup / NotNeeded / etc.) derived from their CA rank
-//! *within their own position group*. Ranking against the whole squad puts
-//! a backup goalkeeper at the bottom of a CA-sorted list dominated by
-//! outfield stars — you'd get `NotNeeded` for every 3rd/4th keeper at an
-//! elite club, and every downstream code path keyed on squad status would
-//! treat them as surplus.
+//! The coach ranks dated performances within each position group. The resulting
+//! squad status reflects demonstrated level and actual involvement. An unassessed
+//! player keeps his label, and an active role promise sets a floor.
 //!
 //! A genuine move on the senior ladder is no longer silent: squad status
 //! drives the player's expected start share, so a promotion or demotion
@@ -19,8 +15,11 @@
 
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::happiness::PlayingTimeFrustrationConfig;
+use crate::club::staff::CoachProfile;
+use crate::club::staff::perception::{AbilityEstimator, FootballObserver, RoleAssessment};
 use crate::club::team::Team;
 use crate::league::Season;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::utils::DateUtils;
 use crate::{
     ClubLevelAnchor, HappinessEventType, MatchExperienceBackground, Player, PlayerClubContract,
@@ -112,7 +111,7 @@ impl RecentInvolvementSample {
     }
 }
 
-/// A squad's ability ladder per position group, with the club's own level
+/// A squad's measured playing levels per position group, with the club's own level
 /// as the ceiling — the one ranking the monthly pass labels members by and
 /// every signing route projects a newcomer into. Offering a role off any
 /// other reading lets the offer and the first monthly label disagree about
@@ -121,24 +120,72 @@ impl RecentInvolvementSample {
 pub struct SquadLadder {
     groups: FxHashMap<PlayerFieldPositionGroup, Vec<u8>>,
     level: ClubLevelAnchor,
+    members: FxHashMap<u32, u8>,
+    date: NaiveDate,
+    coach: CoachProfile,
+    club: u32,
+    team: u32,
 }
 
 impl SquadLadder {
     pub fn of(team: &Team) -> Self {
-        let mut groups: FxHashMap<PlayerFieldPositionGroup, Vec<u8>> = FxHashMap::default();
-        for p in team.players.iter() {
-            groups
-                .entry(p.position().position_group())
-                .or_default()
-                .push(p.player_attributes.current_ability);
-        }
-        for cas in groups.values_mut() {
-            cas.sort_unstable_by(|a, b| b.cmp(a));
-        }
-        SquadLadder {
-            groups,
+        let date = team
+            .players
+            .iter()
+            .filter_map(AbilityEstimator::latest)
+            .max()
+            .unwrap_or(NaiveDate::MIN);
+        Self::on(team, date)
+    }
+
+    pub fn on(team: &Team, date: NaiveDate) -> Self {
+        let mut ladder = Self {
+            groups: FxHashMap::default(),
+            members: FxHashMap::default(),
             level: ClubLevelAnchor::for_reputation(team.reputation.overall_score()),
+            date,
+            coach: CoachProfile::from_staff(team.staffs.head_coach()),
+            club: team.club_id,
+            team: team.id,
+        };
+        for player in team.players.iter() {
+            if let Some(level) = ladder.assess(player) {
+                ladder.members.insert(player.id, level);
+                ladder
+                    .groups
+                    .entry(player.position().position_group())
+                    .or_default()
+                    .push(level);
+            }
         }
+        for levels in ladder.groups.values_mut() {
+            levels.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        ladder
+    }
+
+    pub fn assess(&self, player: &Player) -> Option<u8> {
+        let read = if self.coach.coach_seed == 0 {
+            AbilityEstimator::on(player, self.date)
+        } else {
+            let observer = FootballObserver::Staff {
+                profile: &self.coach,
+                club: Some(self.club),
+                team: Some(self.team),
+            };
+            RoleAssessment::read(
+                player,
+                player.position(),
+                TacticalDuty::Support,
+                observer,
+                self.date,
+            )
+        };
+        read.for_shirt().map(|r| r.level.round() as u8)
+    }
+
+    pub(crate) fn member_level(&self, id: u32) -> Option<u8> {
+        self.members.get(&id).copied()
     }
 
     /// The club's level ceiling on every label.
@@ -146,7 +193,7 @@ impl SquadLadder {
         self.level
     }
 
-    /// Current abilities of the group, best first.
+    /// Club-observed levels for the group, best first.
     pub fn group(&self, group: PlayerFieldPositionGroup) -> &[u8] {
         self.groups.get(&group).map(|v| v.as_slice()).unwrap_or(&[])
     }
@@ -155,25 +202,35 @@ impl SquadLadder {
     /// adjustments — he is already on the ladder.
     pub fn member_status(
         &self,
-        ca: u8,
+        observed_level: u8,
         age: u8,
         group: PlayerFieldPositionGroup,
     ) -> PlayerSquadStatus {
-        PlayerSquadStatus::calculate(ca, age, group, self.group(group))
+        PlayerSquadStatus::calculate(observed_level, age, group, self.group(group))
     }
 
-    /// The label a newcomer would hold the day he arrives: ranked among the
-    /// group with himself added, capped by the club's level. With no match
-    /// evidence and no promise yet, this is exactly what the next monthly
-    /// pass gives him.
+    /// Project the newcomer into his position group and apply the club's level ceiling.
+    /// A player without a measured level receives an unassessed label.
     pub fn arrival_status(
         &self,
-        ca: u8,
+        observed_level: u8,
         age: u8,
         group: PlayerFieldPositionGroup,
     ) -> PlayerSquadStatus {
-        let with_him = self.group(group).iter().chain(std::iter::once(&ca));
-        PlayerSquadStatus::calculate_at_level(ca, age, group, with_him, Some(self.level))
+        if observed_level == 0 {
+            return PlayerSquadStatus::NotYetSet;
+        }
+        let with_him = self
+            .group(group)
+            .iter()
+            .chain(std::iter::once(&observed_level));
+        PlayerSquadStatus::calculate_at_level(
+            observed_level,
+            age,
+            group,
+            with_him,
+            Some(self.level),
+        )
     }
 }
 
@@ -186,12 +243,12 @@ impl SquadStatusUpdater {
     /// Morale points per senior-ladder step.
     const MAGNITUDE_PER_STEP: f32 = 2.2;
     /// Days before another status-change event can land on the same
-    /// player — CA-rank boundaries can oscillate month to month and the
+    /// player. The observed pecking order can shift from month to month and the
     /// ledger shouldn't churn with them.
     const EVENT_COOLDOWN_DAYS: u16 = 90;
 
-    /// Recompute every player's `contract.squad_status` against the CA
-    /// distribution of their position group, emitting a morale event
+    /// Recompute each assessed player's `contract.squad_status` using the coach's
+    /// ranking for his position group, emitting a morale event
     /// for genuine senior-ladder moves. Only squads that own role labels
     /// ([`crate::TeamType::owns_squad_status`]) run the full re-rank;
     /// development and parking squads take the administrative pass in
@@ -201,7 +258,7 @@ impl SquadStatusUpdater {
             Self::apply_development_labels(team, date);
             return;
         }
-        let ladder = SquadLadder::of(team);
+        let ladder = SquadLadder::on(team, date);
 
         let explains_role_changes = team
             .staffs
@@ -237,7 +294,7 @@ impl Player {
         club_level: ClubLevelAnchor,
     ) -> SquadStatusOutcome {
         let group = self.position().position_group();
-        let ca = self.player_attributes.current_ability;
+        let level = ladder.members.get(&self.id).copied();
         let age = DateUtils::age(self.birth_date, date);
 
         // Honesty ceiling from actual involvement, computed before the mutable
@@ -252,25 +309,23 @@ impl Player {
         let mut backed_after_loan = false;
         if let Some(ref mut contract) = self.contract {
             let old_rank = SquadStatusUpdater::senior_rank(&contract.squad_status);
-            let mut new_status = ladder.member_status(ca, age, group);
-            // Don't let a CA-strong label over-promise a role the player isn't
-            // actually getting: a keeper stuck behind the number one, or an
-            // out-of-favour senior, reads as a backup rather than a
-            // first-team regular. Only demotes senior labels, and only with
-            // enough match evidence.
-            if let (Some(ca_rank), Some(ceiling)) = (
-                SquadStatusUpdater::senior_rank(&new_status),
-                involvement_ceiling.as_ref(),
-            ) && SquadStatusUpdater::senior_rank(ceiling).unwrap_or(u8::MAX) < ca_rank
+            let mut new_status = level.map_or_else(
+                || contract.squad_status.clone(),
+                |value| ladder.member_status(value, age, group),
+            );
+            // Regular league involvement can sustain a senior label. A keeper stuck
+            // behind the number one can still be a backup despite a strong assessment.
+            if level.is_some()
+                && let (Some(proposed_rank), Some(ceiling)) = (
+                    SquadStatusUpdater::senior_rank(&new_status),
+                    involvement_ceiling.as_ref(),
+                )
+                && SquadStatusUpdater::senior_rank(ceiling).unwrap_or(u8::MAX) < proposed_rank
             {
                 new_status = ceiling.clone();
             }
-            // Bidirectional: a player whose actual minutes still justify his
-            // role isn't demoted just because a pricier signing now outranks
-            // him on CA — a regular still starting every week is not
-            // relabelled a backup (which also suppresses the unearned
-            // demotion morale event). Never floats him above his prior
-            // standing, so it only ever cancels an unjust demotion.
+            // A regular who still starts each week keeps the standing his minutes
+            // support, up to the role he already held.
             if let Some(ceiling) = involvement_ceiling.as_ref() {
                 let ceil_rank = SquadStatusUpdater::senior_rank(ceiling).unwrap_or(0);
                 let floor_rank = ceil_rank.min(old_rank.unwrap_or(0));
@@ -288,8 +343,15 @@ impl Player {
             // want of anyone better. The returnee verdict and a signing
             // promise below still floor it — the record was already read at
             // this club's level, and a promise is a promise.
-            new_status =
-                PlayerSquadStatus::cap_at_level(new_status, ca, age, group, Some(club_level));
+            if let Some(level) = level {
+                new_status = PlayerSquadStatus::cap_at_level(
+                    new_status,
+                    level,
+                    age,
+                    group,
+                    Some(club_level),
+                );
+            }
 
             let (status, backed) =
                 Self::apply_squad_status_floors(contract, new_status, record_floor.as_ref(), date);
@@ -317,14 +379,8 @@ impl Player {
         date: NaiveDate,
     ) -> (PlayerSquadStatus, bool) {
         let mut backed_after_loan = false;
-        // The returnee verdict: the loan record is admissible evidence. A
-        // young returnee otherwise stays a "prospect" by age and a fringe
-        // senior stays a backup by CA rank — while every club-side system
-        // (selection, depth, renewal, asset class) reads the stale label. The
-        // record floor graduates the label, and the commitment is bound as a
-        // role promise so next month's CA-rank recompute can't silently walk
-        // the plan back while he settles in; from there the ordinary
-        // promise/breach machinery owns it.
+        // A successful loan can graduate the role. The returnee keeps that
+        // commitment while he settles back into the side.
         if let Some(floor) = record_floor {
             let floor_rank = SquadStatusUpdater::senior_rank(floor).unwrap_or(0);
             if SquadStatusUpdater::senior_rank(&new_status).unwrap_or(0) < floor_rank {
@@ -429,31 +485,24 @@ impl SquadStatusUpdater {
     /// relabel.
     fn apply_development_labels(team: &mut Team, date: NaiveDate) {
         let team_type = team.team_type;
-        let mut by_group: FxHashMap<PlayerFieldPositionGroup, Vec<u8>> = FxHashMap::default();
-        for p in team.players.iter() {
-            let g = p.position().position_group();
-            by_group
-                .entry(g)
-                .or_default()
-                .push(p.player_attributes.current_ability);
-        }
-        for cas in by_group.values_mut() {
-            cas.sort_unstable_by(|a, b| b.cmp(a));
-        }
-
+        let ladder = SquadLadder::on(team, date);
         for player in team.players.iter_mut() {
             let group = player.position().position_group();
-            let ca = player.player_attributes.current_ability;
+            let level = ladder.members.get(&player.id).copied();
             let age = DateUtils::age(player.birth_date, date);
             if let Some(ref mut contract) = player.contract {
-                let group_cas = by_group.get(&group).map(|v| v.as_slice()).unwrap_or(&[]);
-                let mut new_status = PlayerSquadStatus::calculate_for_team(
-                    team_type,
-                    &contract.squad_status,
-                    ca,
-                    age,
-                    group,
-                    group_cas,
+                let mut new_status = level.map_or_else(
+                    || contract.squad_status.clone(),
+                    |value| {
+                        PlayerSquadStatus::calculate_for_team(
+                            team_type,
+                            &contract.squad_status,
+                            value,
+                            age,
+                            group,
+                            ladder.group(group),
+                        )
+                    },
                 );
                 if let Some((promised, until)) = contract.promised_squad_status.clone() {
                     if date <= until {
@@ -532,11 +581,11 @@ impl SquadStatusUpdater {
     ///
     /// Never demotes below `MainBackupPlayer` on appearances alone — a
     /// contracted senior who simply isn't picked is a backup, not surplus;
-    /// genuine `NotNeeded` stays a CA-rank verdict (and is handled by the
+    /// genuine `NotNeeded` stays a verdict from the assessed pecking order (and is handled by the
     /// surplus-release systems, not here). The share thresholds sit a little
     /// under each status's `expected_start_share` so only a player clearly
     /// below his tier is demoted, giving hysteresis against month-to-month
-    /// CA-rank wobble.
+    /// changes in rank.
     fn involvement_status_ceiling(
         player: &Player,
         date: NaiveDate,
@@ -626,6 +675,7 @@ mod development_squad_tests {
             .build()
             .unwrap();
         p.contract = Some(contract);
+        crate::club::player::statistics::TestDisplay::at_level(&mut p, today(), ca);
         p
     }
 
@@ -661,7 +711,7 @@ mod development_squad_tests {
             .clone()
     }
 
-    /// The Pinsoglio case: a veteran whose CA tops a development squad's
+    /// The Pinsoglio case: a veteran whose level tops a development squad's
     /// position group must NOT be crowned its "Key Player" — the label
     /// collapses to backup, silently.
     #[test]
@@ -874,6 +924,45 @@ mod development_squad_tests {
     }
 
     #[test]
+    fn an_unknown_keeper_keeps_his_role_and_an_offer_uses_the_same_football_as_month_end() {
+        let mut team = keepers_of_three();
+        let mut incoming = keeper(31, 2003, 125, PlayerSquadStatus::NotYetSet);
+        let date = today();
+        let ladder = SquadLadder::on(&team, date);
+        let level = ladder.assess(&incoming).unwrap();
+        let offer = ladder.arrival_status(level, 23, PlayerFieldPositionGroup::Goalkeeper);
+        incoming.player_attributes.current_ability = 1;
+        incoming.player_attributes.potential_ability = 199;
+        incoming.skills = PlayerSkills::flat_for_ability(197);
+        team.players.add(incoming);
+        let mut unknown = keeper(32, 2002, 35, PlayerSquadStatus::MainBackupPlayer);
+        unknown.statistics = Default::default();
+        assert_eq!(ladder.assess(&unknown), None);
+        unknown.contract.as_mut().unwrap().promised_squad_status = Some((
+            PlayerSquadStatus::FirstTeamRegular,
+            date + Duration::days(90),
+        ));
+        team.players.add(unknown);
+        SquadStatusUpdater::apply(&mut team, date);
+        let status = |id| {
+            team.players
+                .find(id)
+                .unwrap()
+                .contract
+                .as_ref()
+                .unwrap()
+                .squad_status
+                .clone()
+        };
+        assert_eq!(status(31), offer);
+        assert_eq!(status(32), PlayerSquadStatus::FirstTeamRegular);
+        assert_eq!(
+            ladder.arrival_status(0, 24, PlayerFieldPositionGroup::Goalkeeper),
+            PlayerSquadStatus::NotYetSet
+        );
+    }
+
+    #[test]
     fn a_fourth_keeper_below_three_projects_as_not_needed() {
         let team = keepers_of_three();
         assert_eq!(
@@ -938,6 +1027,7 @@ mod club_level_tests {
             .build()
             .unwrap();
         p.contract = Some(contract);
+        crate::club::player::statistics::TestDisplay::at_level(&mut p, today(), ca);
         p
     }
 

@@ -12,16 +12,21 @@ pub struct PlayerUsage {
 }
 
 impl PlayerUsage {
-    pub fn of(player: &Player) -> Self {
+    pub(crate) fn at_club(player: &Player) -> Self {
         let h = &player.happiness;
-        if h.eligible_official_matches_since_join > 0 {
-            return Self {
-                eligible: h.eligible_official_matches_since_join,
-                starts: h.starts_since_join,
-                appearances: h.starts_since_join.saturating_add(h.sub_apps_since_join),
-                minutes: h.official_minutes_since_join,
-                tracked: true,
-            };
+        Self {
+            eligible: h.eligible_official_matches_since_join,
+            starts: h.starts_since_join,
+            appearances: h.starts_since_join.saturating_add(h.sub_apps_since_join),
+            minutes: h.official_minutes_since_join,
+            tracked: h.eligible_official_matches_since_join > 0,
+        }
+    }
+
+    pub fn of(player: &Player) -> Self {
+        let usage = Self::at_club(player);
+        if usage.tracked {
+            return usage;
         }
         // Imported season totals are only a cold-start fallback. The first
         // tracked fixture begins a new observation period; `since` handles

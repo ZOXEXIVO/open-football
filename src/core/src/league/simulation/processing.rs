@@ -134,7 +134,7 @@ impl SeasonAwardPicker {
 }
 
 impl League {
-    pub(in crate::league) fn process_match_day_results(
+    pub(crate) fn process_match_day_results(
         &mut self,
         match_results: &[MatchResult],
         clubs: &[Club],
@@ -299,11 +299,7 @@ impl League {
         self.regulations.process_pending_cases(today);
     }
 
-    pub(in crate::league) fn process_non_matchday(
-        &mut self,
-        clubs: &[Club],
-        ctx: &GlobalContext<'_>,
-    ) {
+    pub(crate) fn process_non_matchday(&mut self, clubs: &[Club], ctx: &GlobalContext<'_>) {
         let current_date = ctx.simulation.date.date();
 
         if self.is_season_end(current_date) {
@@ -500,7 +496,7 @@ impl League {
     }
 
     #[allow(dead_code)]
-    pub(in crate::league) fn calculate_matches_remaining(&self, team_id: u32) -> usize {
+    pub(crate) fn calculate_matches_remaining(&self, team_id: u32) -> usize {
         self.schedule
             .tours
             .iter()

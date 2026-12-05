@@ -1,4 +1,5 @@
 {% extends "player/player_layout.html" %}
+{% import "shared/rating_stars.html" as rating_stars %}
 
 {% block html_title %}{{ title }}{% if !player.team_name.is_empty() %}, {{ player.team_name }}{% endif %} | {{ i18n.t("site_name") }}{% endblock %}
 
@@ -81,11 +82,11 @@
                         </div>
                         <div class="fm-ph-rating-item">
                             <span class="fm-ph-rlabel">{{ i18n.t("ability") }}</span>
-                            <span class="fm-stars fm-stars-lg">{% for _ in 0..player.current_ability.full %}<span class="star on"></span>{% endfor %}{% if player.current_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.current_ability.empty %}<span class="star"></span>{% endfor %}</span>
+                            <span class="fm-stars fm-stars-lg">{% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}</span>
                         </div>
                         <div class="fm-ph-rating-item">
                             <span class="fm-ph-rlabel">{{ i18n.t("potential") }}</span>
-                            <span class="fm-stars fm-stars-lg">{% for _ in 0..player.potential_ability.full %}<span class="star on"></span>{% endfor %}{% if player.potential_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.potential_ability.empty %}<span class="star"></span>{% endfor %}</span>
+                            <span class="fm-stars fm-stars-lg">{% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}</span>
                         </div>
                     </div>
                 </div>
@@ -272,8 +273,6 @@
     {% if let Some(d) = debug %}
     <section class="fm-debug-fields" hidden aria-hidden="true" data-debug="squad-selection" style="display:none">
         <input type="hidden" data-field="player_id" value="{{ player_id }}">
-        <input type="hidden" data-field="current_ability" value="{{ d.current_ability }}">
-        <input type="hidden" data-field="potential_ability" value="{{ d.potential_ability }}">
         <input type="hidden" data-field="current_reputation" value="{{ d.current_reputation }}">
         <input type="hidden" data-field="home_reputation" value="{{ d.home_reputation }}">
         <input type="hidden" data-field="world_reputation" value="{{ d.world_reputation }}">

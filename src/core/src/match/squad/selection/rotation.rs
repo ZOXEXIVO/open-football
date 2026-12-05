@@ -21,9 +21,7 @@
 //! that no tie-break can hide.
 
 use crate::club::PlayerPositionType;
-use crate::club::staff::perception::{
-    AbilityEstimator, CoachProfile, DevelopmentFormEvidence, PotentialEstimator,
-};
+use crate::club::staff::perception::{DevelopmentFormEvidence, PotentialEstimator};
 use crate::club::staff::{CoachSquadPlan, PlannedRole};
 use crate::r#match::player::MatchPlayer;
 use crate::utils::DateUtils;
@@ -33,7 +31,6 @@ use rustc_hash::FxHashMap;
 use std::cmp::Ordering;
 
 use super::helpers;
-use super::helpers::KeeperAvailability;
 use super::helpers::SlotFit;
 
 /// Development-fixture selector. Built once per side per matchday by the
@@ -52,7 +49,7 @@ pub(crate) struct DevelopmentSelection<'a> {
     /// The coach running the development side. His potential judgement
     /// decides how far the minutes plan chases assessed upside over
     /// observable level — a poor judge backs what he can see today.
-    pub coach: CoachProfile,
+    pub engine: super::scoring::ScoringEngine,
     /// Ids of development guests in the candidate pool — underutilized
     /// visitors from an older, fixture-less club squad. Guests hold no
     /// season share in the minutes plan: they carry a fixed match-practice
@@ -128,7 +125,7 @@ impl DevelopmentSelection<'_> {
         used_ids: &mut Vec<u32>,
     ) {
         if let Some(gk) = KeeperRotationPlan::pick(self, available, used_ids) {
-            squad.push(MatchPlayer::from_player(
+            squad.push(self.engine.match_player(
                 self.team_id,
                 gk,
                 PlayerPositionType::Goalkeeper,
@@ -139,7 +136,7 @@ impl DevelopmentSelection<'_> {
         } else if let Some(any) = SlotFit::pick_best_unused(available, used_ids) {
             // No real keeper on the roster at all — same emergency
             // outfielder-in-goal fallback as the competitive path.
-            squad.push(MatchPlayer::from_player(
+            squad.push(self.engine.match_player(
                 self.team_id,
                 any,
                 PlayerPositionType::Goalkeeper,
@@ -173,7 +170,7 @@ impl DevelopmentSelection<'_> {
                 .copied();
 
             if let Some(player) = best {
-                squad.push(MatchPlayer::from_player(
+                squad.push(self.engine.match_player(
                     self.team_id,
                     player,
                     pos,
@@ -207,8 +204,11 @@ impl DevelopmentSelection<'_> {
 
             match best {
                 Some(player) => {
-                    let pos = SlotFit::best_tactical_position(player, self.tactics);
-                    squad.push(MatchPlayer::from_player(
+                    let Some(pos) = SlotFit::vacant_outfield_position(player, self.tactics, squad)
+                    else {
+                        break;
+                    };
+                    squad.push(self.engine.match_player(
                         self.team_id,
                         player,
                         pos,
@@ -242,8 +242,11 @@ impl DevelopmentSelection<'_> {
 
             match best {
                 Some(player) => {
-                    let pos = SlotFit::best_tactical_position(player, self.tactics);
-                    squad.push(MatchPlayer::from_player(
+                    let Some(pos) = SlotFit::vacant_outfield_position(player, self.tactics, squad)
+                    else {
+                        break;
+                    };
+                    squad.push(self.engine.match_player(
                         self.team_id,
                         player,
                         pos,
@@ -265,7 +268,7 @@ impl DevelopmentSelection<'_> {
         let mut used_ids: Vec<u32> = Vec::new();
 
         if let Some(gk) = KeeperRotationPlan::pick(self, remaining, &used_ids) {
-            subs.push(MatchPlayer::from_player(
+            subs.push(self.engine.match_player(
                 self.team_id,
                 gk,
                 PlayerPositionType::Goalkeeper,
@@ -292,7 +295,7 @@ impl DevelopmentSelection<'_> {
             match best {
                 Some(player) => {
                     let pos = SlotFit::best_tactical_position(player, self.tactics);
-                    subs.push(MatchPlayer::from_player(
+                    subs.push(self.engine.match_player(
                         self.team_id,
                         player,
                         pos,
@@ -338,7 +341,14 @@ impl DevelopmentSelection<'_> {
         };
         let condition_norm = (condition_pct / 100.0).clamp(0.0, 1.0);
 
+        let duty = super::TacticalDuty::for_shirt(slot_position, Some(self.tactics));
+        let football = self
+            .engine
+            .reading_for(player, slot_position, duty)
+            .duty
+            .map_or(0.0, |r| (r.level - 95.0) * r.confidence / 32.0);
         fit * Self::FIT_WEIGHT
+            + football
             + profile.deficit * Self::DEFICIT_WEIGHT * development
             + rest * Self::REST_WEIGHT
             + condition_norm * 20.0 * Self::CONDITION_WEIGHT
@@ -560,7 +570,12 @@ impl DevelopmentPlan {
 
         let levels: Vec<f32> = own
             .iter()
-            .map(|p| AbilityEstimator::observable_level(p) as f32)
+            .map(|p| {
+                sel.engine
+                    .reading(p, super::TacticalDuty::Support)
+                    .for_shirt()
+                    .map_or(90.0, |r| r.level)
+            })
             .collect();
         let level_norm = RangeNorm::over(&levels);
 
@@ -733,20 +748,18 @@ impl KeeperRotationPlan {
         pool: &[&'p Player],
         used_ids: &[u32],
     ) -> Option<&'p Player> {
-        let eligible = |min_condition: u32| -> Vec<&'p Player> {
-            pool.iter()
-                .filter(|p| !used_ids.contains(&p.id))
-                // Competitive-strict availability on purpose: a suspended
-                // keeper isn't handed a development start — youth-league
-                // bans bind inside their own competition.
-                .filter(|p| KeeperAvailability::is_fallback_available(p, false))
-                .filter(|p| p.player_attributes.condition_percentage() >= min_condition)
-                .copied()
-                .collect()
-        };
-        let mut candidates = eligible(Self::PREFERRED_CONDITION);
-        if candidates.is_empty() {
-            candidates = eligible(helpers::HARD_CONDITION_FLOOR);
+        let mut candidates: Vec<_> = pool
+            .iter()
+            .copied()
+            .filter(|p| !used_ids.contains(&p.id) && p.positions.is_goalkeeper())
+            .collect();
+        if candidates
+            .iter()
+            .any(|p| p.player_attributes.condition_percentage() >= Self::PREFERRED_CONDITION)
+        {
+            candidates.retain(|p| {
+                p.player_attributes.condition_percentage() >= Self::PREFERRED_CONDITION
+            });
         }
         match candidates.len() {
             0 => return None,
@@ -764,19 +777,23 @@ impl KeeperRotationPlan {
             .filter(|(_, p)| !sel.is_guest(p.id))
             .map(|(i, _)| i)
             .collect();
-        let own_ceilings: Vec<f32> = own_idx
+        let (own_ceilings, own_levels): (Vec<_>, Vec<_>) = own_idx
             .iter()
-            .map(|&i| PotentialEstimator::observable_ceiling(candidates[i], sel.date) as f32)
-            .collect();
-        let own_levels: Vec<f32> = own_idx
-            .iter()
-            .map(|&i| AbilityEstimator::observable_level(candidates[i]) as f32)
-            .collect();
+            .map(|&i| {
+                let read = sel
+                    .engine
+                    .reading(candidates[i], super::TacticalDuty::Defend);
+                (
+                    f32::from(PotentialEstimator::estimate(read).estimated_potential),
+                    read.for_shirt().map_or(90.0, |r| r.level),
+                )
+            })
+            .unzip();
         let ceiling_norm = RangeNorm::over(&own_ceilings);
         let level_norm = RangeNorm::over(&own_levels);
         let age_cap = sel.team_type.development_age_cap();
         let ceiling_share = Self::CEILING_SHARE_FLOOR
-            + Self::CEILING_SHARE_SPAN * sel.coach.potential_accuracy.clamp(0.0, 1.0);
+            + Self::CEILING_SHARE_SPAN * sel.engine.profile.potential_accuracy.clamp(0.0, 1.0);
 
         let own_weights: Vec<f32> = own_idx
             .iter()

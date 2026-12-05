@@ -24,3 +24,17 @@ Starting-XI selection for a national-team fixture SHALL adjust each candidate's 
 #### Scenario: A knockout fixture is being selected
 - **WHEN** match-day importance is `Peak` (knockout)
 - **THEN** the freshness swing is reduced relative to competitive or friendly fixtures, and experimentation for uncapped players is minimized
+
+### Requirement: National selectors judge the football available to their staff
+
+Senior and U21 call-ups, replacements and first-eleven selection SHALL use performances the national staff could access in club and international football, their own international match observations and reported fitness and availability. Senior and U21 pool rules, positional balance, freshness and the existing approach to experimentation by match importance SHALL apply. A difference confined to a club’s private training, numerical player skills or underlying abilities SHALL leave national decisions unchanged.
+
+#### Scenario: An uncapped player earns a call-up
+
+- **WHEN** a candidate has a run of strong performances in the required role at a covered club and has never played for that national side
+- **THEN** his national coach can call him up on that record and can update his assessment from his subsequent international appearances
+
+#### Scenario: A knockout selection with identical evidence
+
+- **WHEN** only the hidden abilities and raw skills of a candidate change before a senior or U21 selection with the same records, fitness and seed
+- **THEN** the call-up, emergency replacement order and matchday choices are identical

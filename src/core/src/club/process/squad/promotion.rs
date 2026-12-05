@@ -29,7 +29,7 @@ impl Club {
     /// results and *then* send him out on loan to develop. This pass
     /// models that: a youth player with a real run of strong games is
     /// upgraded in place, in his current youth/reserve squad.
-    pub(in crate::club::process) fn review_youth_contracts(&mut self, date: NaiveDate) {
+    pub(crate) fn review_youth_contracts(&mut self, date: NaiveDate) {
         let main_idx = match self.teams.main_index() {
             Some(idx) => idx,
             None => return,
@@ -87,7 +87,7 @@ impl Club {
 /// reads potential well, and a development-first club identity all bring
 /// the decision forward. Every input is observable — appearance counters
 /// and staff profile, never hidden attributes.
-pub(in crate::club::process) struct PromotionEvidence;
+pub(crate) struct PromotionEvidence;
 
 impl PromotionEvidence {
     /// Bar discount per senior appearance already made (observable-level
@@ -108,7 +108,7 @@ impl PromotionEvidence {
     /// senior side — they ARE his senior-cameo record. Senior reserve
     /// squads (B/Second/Reserve) play official football of their own, so
     /// no such read exists for them.
-    pub(in crate::club::process) fn cameo_discount(player: &Player, team_type: TeamType) -> u8 {
+    pub(crate) fn cameo_discount(player: &Player, team_type: TeamType) -> u8 {
         if !team_type.is_youth() {
             return 0;
         }
@@ -121,10 +121,7 @@ impl PromotionEvidence {
 
     /// Club-level bar discount from the head coach's potential judgement
     /// and the club philosophy.
-    pub(in crate::club::process) fn club_discount(
-        profile: &CoachProfile,
-        philosophy: &ClubPhilosophy,
-    ) -> u8 {
+    pub(crate) fn club_discount(profile: &CoachProfile, philosophy: &ClubPhilosophy) -> u8 {
         let judgement =
             (profile.potential_accuracy.clamp(0.0, 1.0) * Self::JUDGEMENT_SPAN).round() as u8;
         let identity = match philosophy {
@@ -139,7 +136,7 @@ impl PromotionEvidence {
 /// youth-contract player has earned pro terms, and performing the upgrade.
 /// Both the promotion sites in [`Club::rebalance_squads`] and the weekly
 /// [`Club::review_youth_contracts`] pass route through here.
-pub(in crate::club::process) struct ProfessionalContractPromotion;
+pub(crate) struct ProfessionalContractPromotion;
 
 impl ProfessionalContractPromotion {
     /// Meaningful sample — mirrors the "established regular" bar used by
@@ -194,7 +191,7 @@ impl ProfessionalContractPromotion {
     /// player earns pro terms on form. `club_rep` is the main team's world
     /// reputation — it scales the graduation salary so the same ability
     /// earns far more at a big club.
-    pub(in crate::club::process) fn upgrade(player: &mut Player, date: NaiveDate, club_rep: u16) {
+    pub(crate) fn upgrade(player: &mut Player, date: NaiveDate, club_rep: u16) {
         let is_youth = player
             .contract
             .as_ref()

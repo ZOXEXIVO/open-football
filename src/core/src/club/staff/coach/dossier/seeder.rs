@@ -211,7 +211,7 @@ impl ReunionSeeder {
         day: u16,
     ) {
         let player = ActorRef::player(player_id);
-        if staff.mind.judgement_of(player).is_some() {
+        if staff.mind.judgement_of(player).is_some() || record.recorded_role.is_none() {
             return;
         }
         Judgements::form(
@@ -222,7 +222,9 @@ impl ReunionSeeder {
             day,
         );
         if let Some(view) = Judgements::of_mut(&mut staff.mind.organs.judgements, player) {
-            view.rehydrate(prior);
+            view.recorded_role = record.recorded_role;
+            view.trend_points = record.trend_points;
+            view.rehydrate(prior.min(f32::from(record.assessment_confidence) / 100.0));
         }
     }
 

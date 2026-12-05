@@ -22,17 +22,18 @@
 //! uses and writes diagnostics. The circulation lift is applied where
 //! those evaluators run, driven by the state this pass maintains.
 
+use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::PlayerSummary;
-use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::squad::bands::TierBands;
-use crate::transfers::view::player::{PlayerSummaryBuilder, PlayerView};
+use crate::transfers::view::player::PlayerSummaryBuilder;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use chrono::NaiveDate;
 use log::debug;
 
 use crate::club::player::transfer::AvailabilityBlockReason;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::fit::{SquadFitSnapshot, SquadRegistrationLimits};
@@ -45,7 +46,7 @@ use crate::transfers::pipeline::advice::{
 };
 use crate::transfers::scouting::breakout::LeaguePerformanceLookup;
 use crate::transfers::scouting::exposure::MarketDiscoveryDiagnosis;
-use crate::transfers::value::PlayerValuationCalculator;
+use crate::transfers::value::scouting::ScoutingFees;
 use crate::{Club, Country, Person, Player, PlayerFieldPositionGroup, PlayerStatusType};
 
 /// Minimum days on the market before the pass spends a buyer scan to
@@ -74,7 +75,7 @@ enum CirculationAction {
 /// candidate. Built once per club at the start of the pass. Shared with the
 /// year-round breakout watch ([`crate::transfers::scouting::watch`]) so both passes
 /// derive the buyer's [`BuyerContext`] from one place.
-pub(in crate::transfers) struct BuyerScan {
+pub(crate) struct BuyerScan {
     rep_score: f32,
     plan_total_budget: f64,
     best_in_group: FxHashMap<PlayerFieldPositionGroup, u8>,
@@ -84,11 +85,7 @@ pub(in crate::transfers) struct BuyerScan {
 }
 
 impl BuyerScan {
-    pub(in crate::transfers) fn build(
-        country: &Country,
-        club: &Club,
-        date: NaiveDate,
-    ) -> Option<BuyerScan> {
+    pub(crate) fn build(country: &Country, club: &Club, date: NaiveDate) -> Option<BuyerScan> {
         let team = club.teams.main().or_else(|| club.teams.teams.first())?;
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
         let rep_score = team.reputation.overall_score();
@@ -97,7 +94,7 @@ impl BuyerScan {
         let mut best_in_group: FxHashMap<PlayerFieldPositionGroup, u8> = FxHashMap::default();
         for p in team.players.players.iter() {
             let g = p.position().position_group();
-            let ca = p.player_attributes.current_ability;
+            let ca = AbilityEstimator::level_on(p, date);
             best_in_group
                 .entry(g)
                 .and_modify(|v| {
@@ -128,7 +125,7 @@ impl BuyerScan {
             let has_aging = team.players.players.iter().any(|p| {
                 p.position().position_group() == group
                     && p.age(date) >= 30
-                    && p.player_attributes.current_ability + 5 >= baseline
+                    && AbilityEstimator::level_on(p, date) + 5 >= baseline
             });
             if has_aging {
                 aging_groups.insert(group);
@@ -160,7 +157,7 @@ impl BuyerScan {
     /// is `false` for the availability-driven diagnosis / listed sweep and
     /// `true` for the year-round breakout watch (which may surface a player
     /// who has not advertised availability).
-    pub(in crate::transfers) fn buyer_context(
+    pub(crate) fn buyer_context(
         &self,
         group: PlayerFieldPositionGroup,
         form_discovery: bool,
@@ -222,8 +219,6 @@ impl MarketCirculation {
         // Scoring-chart + recent-award lookup, built once for the country.
         let performance_lookup = LeaguePerformanceLookup::build(country);
 
-        let price_level = country.settings.pricing.price_level;
-
         // ── Phase 1: collect per-player actions (immutable). ──
         let mut actions: FxHashMap<u32, CirculationAction> = FxHashMap::default();
         let mut to_clear: Vec<u32> = Vec::new();
@@ -231,8 +226,7 @@ impl MarketCirculation {
         let mut scans_skipped_by_cap = 0usize;
 
         for seller in &country.clubs {
-            let (seller_league_rep, seller_club_rep) =
-                PlayerValuationCalculator::seller_context(country, seller);
+            let fees = ScoutingFees::of(country, seller);
 
             for team in &seller.teams.teams {
                 for player in &team.players.players {
@@ -272,9 +266,7 @@ impl MarketCirculation {
                         player,
                         seller,
                         date,
-                        price_level,
-                        seller_league_rep,
-                        seller_club_rep,
+                        &fees,
                         &performance_lookup,
                         days,
                     );
@@ -360,33 +352,17 @@ impl MarketCirculation {
         player: &Player,
         seller: &Club,
         date: NaiveDate,
-        price_level: f32,
-        seller_league_rep: u16,
-        seller_club_rep: u16,
+        fees: &ScoutingFees,
         performance_lookup: &LeaguePerformanceLookup,
         days: i64,
     ) -> ListedTargetView {
         // Build the player view once (shared across buyers).
         let group = player.position().position_group();
-        let ability = PlayerView::position_evaluation_ability(player);
+        let performance = AbilityEstimator::on(player, date);
+        let ability = performance.for_shirt().map_or(0, |r| r.level.round() as u8);
         let player_age = player.age(date);
-        let estimated_potential = ability
-            + ScoutJudgement::estimate_growth_potential(
-                player_age,
-                player.skills.mental.determination,
-                player.skills.mental.work_rate,
-                player.skills.mental.composure,
-                player.skills.mental.anticipation,
-                ability,
-            );
-        let value = PlayerValuationCalculator::calculate_value_with_price_level(
-            player,
-            date,
-            price_level,
-            seller_league_rep,
-            seller_club_rep,
-        )
-        .amount;
+        let estimated_potential = PotentialEstimator::estimate(performance).estimated_potential;
+        let value = fees.fee(player, date, performance);
         let contract_months = player
             .contract
             .as_ref()
@@ -407,7 +383,7 @@ impl MarketCirculation {
                 player.statistics.total_games(),
                 player.statistics.average_rating_realistic(group),
                 player_age,
-                seller_league_rep,
+                fees.league,
             )
             .score;
 

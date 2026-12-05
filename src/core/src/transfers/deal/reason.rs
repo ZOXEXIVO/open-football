@@ -123,14 +123,14 @@ impl AbilityBand {
 }
 
 /// Assembles the localisable reason a signing is recorded under.
-pub(in crate::transfers) struct TransferReasonBuilder;
+pub(crate) struct TransferReasonBuilder;
 
 impl TransferReasonBuilder {
     /// Build the localisable transfer reason from the transfer request
     /// and optional scout report. Both halves travel as data — the motive
     /// as an i18n key, the verdict as the numbers the scout filed — so the
     /// history row can be phrased in whatever language the reader picked.
-    pub(in crate::transfers) fn build_transfer_reason(
+    pub(crate) fn build_transfer_reason(
         request: Option<&TransferRequest>,
         report: Option<&DetailedScoutingReport>,
     ) -> TransferReason {

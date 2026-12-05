@@ -643,7 +643,7 @@ impl Ball {
     /// True when the current delivery has stopped being one: on the deck
     /// and slower than a walking pace. See the call site in
     /// [`Ball::process_ownership`].
-    pub(in crate::r#match::engine::ball::ball) fn is_delivery_spent(&self) -> bool {
+    pub(crate) fn is_delivery_spent(&self) -> bool {
         /// 2.5 m/s. Below this the ball is trickling, not travelling — the
         /// same physical meaning `MIN_INTERCEPTABLE_SPEED` carries.
         const SPENT_SPEED: f32 = 0.20;
@@ -857,7 +857,7 @@ impl Ball {
     /// having it means the ball has been deliberately played and the
     /// snapshot is over. A ball nobody has yet — in flight, deflected,
     /// parried, off the post — keeps it.
-    pub(in crate::r#match::engine::ball::ball) fn police_offside(
+    pub(crate) fn police_offside(
         &mut self,
         context: &MatchContext,
         players: &[MatchPlayer],
@@ -1543,7 +1543,7 @@ impl Ball {
 
     /// Deadlock resolution: Force the nearest player to claim the ball if it's been sitting unowned for too long
     /// Uses progressive radius - starts strict, expands if stuck to ensure game never deadlocks
-    pub(in crate::r#match::engine::ball::ball) fn force_claim_if_deadlock(
+    pub(crate) fn force_claim_if_deadlock(
         &mut self,
         players: &[MatchPlayer],
         events: &mut EventCollection,
@@ -1673,7 +1673,7 @@ impl Ball {
 
     /// Unconditional safety net: if ball has been unowned for too long (regardless of speed/height),
     /// force the nearest player from each team into TakeBall state.
-    pub(in crate::r#match::engine::ball::ball) fn force_takeball_if_unowned_too_long(
+    pub(crate) fn force_takeball_if_unowned_too_long(
         &mut self,
         players: &[MatchPlayer],
         events: &mut EventCollection,
@@ -1739,7 +1739,7 @@ impl Ball {
         }
     }
 
-    pub(in crate::r#match::engine::ball::ball) fn notify_nearest_player(
+    pub(crate) fn notify_nearest_player(
         &self,
         players: &[MatchPlayer],
         events: &mut EventCollection,

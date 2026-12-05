@@ -28,7 +28,7 @@ impl TermsFixtures {
     }
 
     fn keeper(id: u32, ca: u8) -> Player {
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Keeper".to_string(), format!("K{id}")))
             .birth_date(NaiveDate::from_ymd_opt(1998, 1, 1).unwrap())
@@ -47,7 +47,14 @@ impl TermsFixtures {
                 ..Default::default()
             })
             .build()
-            .unwrap()
+            .unwrap();
+        use crate::club::player::statistics::TestDisplay;
+        TestDisplay::at_level(
+            &mut player,
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            ca,
+        );
+        player
     }
 
     /// A club whose main squad holds keepers of these abilities.

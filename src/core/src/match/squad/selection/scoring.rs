@@ -1,12 +1,15 @@
+use super::TacticalDuty;
 use crate::club::player::load::{
     FATIGUE_LOAD_DANGER, FATIGUE_LOAD_THRESHOLD, PHYSICAL_LOAD_DANGER, PHYSICAL_LOAD_THRESHOLD,
     RECOVERY_DEBT_HEAVY,
 };
-use crate::club::staff::CoachPlayerBond;
-use crate::club::staff::perception::{AbilityEstimator, CoachProfile};
+use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment};
+use crate::club::staff::{BenchAssessment, CoachPlayerBond};
 use crate::club::{PlayerFieldPositionGroup, PlayerPositionType, PositionCoverage, Staff};
+use crate::r#match::MatchPlayer;
 use crate::{Player, PlayerStatusType, SelectionScoreFactor, Tactics};
 use chrono::NaiveDate;
+use rustc_hash::FxHashMap;
 
 use super::helpers::SlotFit;
 use std::cmp::Ordering;
@@ -202,6 +205,7 @@ impl SlotScoreBreakdown {
 }
 
 pub(crate) struct ScoringEngine {
+    readings: FxHashMap<u32, [[RoleAssessment; 3]; 4]>,
     /// Squad roles belong to the roster which assigned them. A borrowed
     /// player brings only the club-wide verdicts
     /// ([`PlayerSquadStatus::carries_across_squads`]) into this team.
@@ -217,6 +221,7 @@ pub(crate) struct ScoringEngine {
 impl ScoringEngine {
     pub fn from_staff(staff: &Staff) -> Self {
         ScoringEngine {
+            readings: FxHashMap::default(),
             owning_roster: None,
             profile: CoachProfile::from_staff(staff),
             honor_force_selection: true,
@@ -225,10 +230,97 @@ impl ScoringEngine {
 
     pub fn from_staff_for_team(staff: &Staff, is_main_team: bool) -> Self {
         ScoringEngine {
+            readings: FxHashMap::default(),
             owning_roster: None,
             profile: CoachProfile::from_staff(staff),
             honor_force_selection: is_main_team,
         }
+    }
+
+    pub(crate) fn prepare(&mut self, players: &[&Player], club: u32, team: u32, date: NaiveDate) {
+        let observer = FootballObserver::Staff {
+            profile: &self.profile,
+            club: Some(club),
+            team: Some(team),
+        };
+        for &player in players {
+            self.readings
+                .insert(player.id, RoleAssessment::for_squad(player, observer, date));
+        }
+    }
+
+    pub(crate) fn match_player(
+        &self,
+        team: u32,
+        player: &Player,
+        slot: PlayerPositionType,
+        logging: bool,
+        date: Option<NaiveDate>,
+    ) -> MatchPlayer {
+        match self.readings.get(&player.id) {
+            Some(roles) => MatchPlayer::with_assessment(
+                team,
+                player,
+                slot,
+                logging,
+                date,
+                BenchAssessment::from_roles(roles, slot),
+            ),
+            None => MatchPlayer::from_player(team, player, slot, logging, date),
+        }
+    }
+
+    pub(crate) fn reading(&self, player: &Player, duty: TacticalDuty) -> RoleAssessment {
+        self.reading_for(player, player.position(), duty)
+    }
+
+    pub(crate) fn reading_for(
+        &self,
+        player: &Player,
+        slot: PlayerPositionType,
+        duty: TacticalDuty,
+    ) -> RoleAssessment {
+        self.readings.get(&player.id).map_or_else(
+            || {
+                let latest = player
+                    .public_appearances(NaiveDate::MAX)
+                    .filter_map(|row| row.context.date)
+                    .max();
+                latest.map_or_else(RoleAssessment::default, |date| {
+                    RoleAssessment::read(
+                        player,
+                        slot,
+                        duty,
+                        FootballObserver::External(&self.profile),
+                        date,
+                    )
+                })
+            },
+            |groups| groups[slot.position_group().index()][duty as usize],
+        )
+    }
+
+    fn tactical_style_bonus(
+        &self,
+        player: &Player,
+        slot: PlayerPositionType,
+        tactics: &Tactics,
+    ) -> f32 {
+        use crate::TacticalStyle;
+        let duty = match tactics.tactical_style() {
+            TacticalStyle::Defensive | TacticalStyle::Compact => TacticalDuty::Defend,
+            TacticalStyle::Attacking
+            | TacticalStyle::Counterattack
+            | TacticalStyle::WidePlay
+            | TacticalStyle::WingPlay => TacticalDuty::Attack,
+            _ => TacticalDuty::Support,
+        };
+        if slot.position_group() != player.position().position_group() {
+            return 0.0;
+        }
+        self.reading(player, duty)
+            .duty
+            .map_or(0.0, |fit| (fit.level - 95.0) * fit.confidence / 20.0)
     }
 
     pub(crate) fn owns_player(&self, player: &Player) -> bool {
@@ -239,76 +331,16 @@ impl ScoringEngine {
 
     /// Lens-weighted skill composite using the coach's perception lens
     pub fn perceived_quality(&self, player: &Player) -> f32 {
-        let lens = &self.profile.perception_lens;
-        let t = &player.skills.technical;
-        let m = &player.skills.mental;
-        let p = &player.skills.physical;
-
-        // Technical composite
-        let atk_tech =
-            (t.finishing + t.dribbling + t.crossing + t.first_touch + t.technique + t.long_shots)
-                / 6.0;
-        let def_tech = (t.tackling + t.marking + t.heading + t.passing) / 4.0;
-        let tech_score = atk_tech * lens.attacking_focus + def_tech * (1.0 - lens.attacking_focus);
-
-        // Mental composite
-        let creative_mental =
-            (m.flair + m.vision + m.composure + m.decisions + m.anticipation) / 5.0;
-        let discipline_mental =
-            (m.work_rate + m.determination + m.positioning + m.teamwork + m.concentration) / 5.0;
-        let mental_score = creative_mental * lens.creativity_focus
-            + discipline_mental * (1.0 - lens.creativity_focus);
-
-        // Physical composite
-        let explosive = (p.pace + p.acceleration + p.strength + p.jumping) / 4.0;
-        let endurance = (p.stamina + p.natural_fitness + p.agility + p.balance) / 4.0;
-        let physical_score =
-            explosive * lens.physicality_focus + endurance * (1.0 - lens.physicality_focus);
-
-        let skill_composite = tech_score * lens.technical_weight
-            + mental_score * lens.mental_weight
-            + physical_score * lens.physical_weight;
-
-        // Position mastery dampened by tactical blindness
-        let position_level = player
-            .positions
-            .positions
-            .iter()
-            .map(|p| p.level)
-            .max()
-            .unwrap_or(0) as f32;
-        let position_contribution = position_level * (1.0 - self.profile.tactical_blindness * 0.5);
-
-        let base = skill_composite * 0.75 + position_contribution * 0.25;
-
-        // Form bonus amplified by recency_bias. Prefer the fast-moving EMA
-        // (`load.form_rating`) when the player has accumulated form data;
-        // fall back to the *regressed* season-average only for players
-        // without a recent match rating (e.g. just arrived from another
-        // club). Regression keeps a 9-app 8.2 prospect from being
-        // selected ahead of a 30-app 7.4 starter.
-        let raw_form_bonus = if player.load.form_rating > 0.0 {
-            (player.load.form_rating - 6.5).clamp(-1.5, 1.5)
-        } else if player.statistics.total_games() > 3 {
-            let pos = player.position().position_group();
-            (player.statistics.average_rating_realistic(pos) - 6.5).clamp(-1.5, 1.5)
-        } else {
-            0.0
+        let read = self.reading(player, TacticalDuty::Support);
+        let Some(shirt) = read.for_shirt() else {
+            return 9.0;
         };
-        let form_bonus = raw_form_bonus * (1.0 + self.profile.recency_bias * 0.8);
-
-        // Attitude bleed
-        let attitude_bleed = {
-            let visible_effort =
-                (player.skills.mental.work_rate + player.skills.mental.determination) / 2.0;
-            (visible_effort - 10.0) * self.profile.attitude_weight * 0.15
-        };
-
-        // Condition factor
-        let condition =
-            (player.player_attributes.condition_percentage() as f32 / 100.0).clamp(0.5, 1.0);
-
-        (base + form_bonus + attitude_bleed) * condition
+        let uncertainty =
+            (1.0 - shirt.confidence) * (self.profile.risk_tolerance - self.profile.conservatism);
+        let improvement = read
+            .trend
+            .map_or(0.0, |trend| (trend.level / 30.0).clamp(-1.0, 1.0));
+        (shirt.level / 10.0 + uncertainty * improvement).clamp(1.0, 20.0)
     }
 
     /// Match readiness: condition + fitness + sharpness + physical_readiness
@@ -329,7 +361,8 @@ impl ScoringEngine {
             0.55
         };
 
-        let physical_readiness = player.skills.physical.match_readiness / 20.0;
+        let physical_readiness =
+            1.0 / (1.0 + player.load.recovery_debt.max(0.0) / RECOVERY_DEBT_HEAVY);
 
         let raw_readiness = (condition * 0.35
             + fitness.clamp(0.0, 1.0) * 0.25
@@ -346,17 +379,12 @@ impl ScoringEngine {
 
     /// Training impression: blends visible effort with actual training performance.
     pub fn training_impression(&self, player: &Player) -> f32 {
-        let visible_effort = (player.skills.mental.work_rate
-            + player.skills.mental.determination
-            + player.skills.mental.teamwork)
-            / 3.0;
-
-        let actual_performance = player.training.training_performance;
-
-        let actual_weight = 0.30 + self.profile.judging_accuracy * 0.40;
-        let blended = actual_performance * actual_weight + visible_effort * (1.0 - actual_weight);
-
-        blended * (0.5 + self.profile.attitude_weight * 0.5)
+        let read = self.reading(player, TacticalDuty::Support);
+        read.form.map_or(0.0, |form| {
+            ((form.level - 95.0) / 10.0)
+                * form.confidence
+                * (0.5 + self.profile.attitude_weight * 0.5)
+        })
     }
 
     /// Recent-workload penalty for squad rotation. Returns a non-positive
@@ -602,7 +630,7 @@ impl ScoringEngine {
             perceived_quality: self.perceived_quality(player) * (0.40 + p.judging_accuracy * 0.05),
             match_readiness: self.match_readiness(player) * (0.15 + p.conservatism * 0.05),
             condition_floor: -self.condition_floor_penalty(player, is_friendly),
-            tactical_style: SlotFit::tactical_style_bonus(player, slot_position, tactics)
+            tactical_style: self.tactical_style_bonus(player, slot_position, tactics)
                 * (0.05 * (1.0 - p.tactical_blindness * 0.5)),
             side_foot: SlotFit::side_foot_bonus(player, slot_position)
                 * (0.6 * (1.0 - p.tactical_blindness * 0.3)),
@@ -704,7 +732,6 @@ impl ScoringEngine {
 
         let condition = player.player_attributes.condition_percentage() as f32;
         let fitness = (player.player_attributes.fitness as f32 / 10000.0).clamp(0.0, 1.0);
-        let natural_fitness = (player.skills.physical.natural_fitness / 20.0).clamp(0.0, 1.0);
         let physical_load_norm =
             (player.load.physical_load_7 / PHYSICAL_LOAD_DANGER).clamp(0.0, 1.8);
         let debt_norm = (player.load.recovery_debt / (RECOVERY_DEBT_HEAVY * 2.0)).clamp(0.0, 1.5);
@@ -717,12 +744,10 @@ impl ScoringEngine {
 
         let condition_risk = ((65.0 - condition) / 65.0).clamp(0.0, 1.0);
         let fitness_risk = 1.0 - fitness;
-        let durability_risk = 1.0 - natural_fitness;
         let match_density_risk = ((matches_14 - 3.0) / 3.0).clamp(0.0, 1.0);
 
         let mut raw = condition_risk * 2.4
             + fitness_risk * 1.4
-            + durability_risk * 0.8
             + physical_load_norm * 1.6
             + debt_norm * 1.4
             + match_density_risk * 1.2
@@ -807,12 +832,12 @@ impl ScoringEngine {
         is_friendly: bool,
         date: NaiveDate,
     ) -> f32 {
-        let ca = f32::from(AbilityEstimator::observable_level(player)) / 10.0;
+        let level = self.perceived_quality(player);
         let gk_q = self.gk_perceived_quality(player);
         let gk_level = player.positions.get_level(PlayerPositionType::Goalkeeper) as f32;
         let readiness = self.match_readiness(player);
 
-        let mut score = ca * 2.0 + gk_q * 1.0 + gk_level * 0.10 + readiness * 0.20;
+        let mut score = level * 2.0 + gk_q * 1.0 + gk_level * 0.10 + readiness * 0.20;
 
         score -= self.condition_floor_penalty(player, is_friendly);
 
@@ -829,21 +854,9 @@ impl ScoringEngine {
     /// distribution. All inputs are on the 1-20 scale, so the result is
     /// 1-20 too — directly comparable to readiness and gk_level terms.
     fn gk_perceived_quality(&self, player: &Player) -> f32 {
-        let gk = &player.skills.goalkeeping;
-        let m = &player.skills.mental;
-        let ph = &player.skills.physical;
-
-        let shot_stopping = (gk.handling + gk.reflexes + gk.one_on_ones) / 3.0;
-        let aerial = (gk.aerial_reach + gk.command_of_area + ph.jumping) / 3.0;
-        let distribution = (gk.kicking + gk.throwing + gk.passing) / 3.0;
-        let sweeper = (gk.rushing_out + gk.communication + m.decisions + m.anticipation) / 4.0;
-        let keeper_mind = (m.concentration + m.positioning + m.composure + m.bravery) / 4.0;
-
-        shot_stopping * 0.40
-            + aerial * 0.20
-            + keeper_mind * 0.20
-            + sweeper * 0.10
-            + distribution * 0.10
+        self.reading_for(player, PlayerPositionType::Goalkeeper, TacticalDuty::Defend)
+            .duty
+            .map_or(9.0, |stopping| stopping.level / 10.0)
     }
 }
 

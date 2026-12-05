@@ -8,6 +8,7 @@
 use super::super::*;
 use crate::academy::ClubAcademy;
 use crate::club::player::model::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
 use crate::shared::Location;
 use crate::shared::fullname::FullName;
@@ -57,7 +58,7 @@ impl Fx {
             PlayerClubContract::new(50_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
         contract.squad_status = PlayerSquadStatus::MainBackupPlayer;
         contract.is_transfer_listed = true;
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("T".into(), format!("P{id}")))
             .birth_date(NaiveDate::from_ymd_opt(2026 - age as i32, 1, 1).unwrap())
@@ -73,7 +74,9 @@ impl Fx {
             .player_attributes(attrs)
             .contract(Some(contract))
             .build()
-            .unwrap()
+            .unwrap();
+        TestDisplay::at_level(&mut player, Self::monday(), ca);
+        player
     }
 
     fn team(id: u32, club_id: u32, world: u16, players: Vec<Player>) -> Team {

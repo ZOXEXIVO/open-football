@@ -27,7 +27,8 @@ use super::data_access::LeagueProcessAccess;
 use crate::Person;
 use crate::club::Club;
 use crate::club::StaffPosition;
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::r#match::{FieldSquad, MatchResultRaw};
 use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
@@ -37,7 +38,6 @@ use crate::transfers::pipeline::{
 };
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::scouting::recruitment::ScoutMonitoringSource;
-use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::utils::IntegerUtils;
 use crate::{PlayerFieldPositionGroup, PlayerPositionType};
@@ -276,14 +276,11 @@ impl ShowcaseAssessment {
 
     /// Scout-facing ability and potential for a standout cup performance.
     fn assess(player: &crate::Player, match_rating: f32, age: u8, now: NaiveDate) -> (u8, u8) {
-        let skill_ability = player
-            .skills
-            .calculate_ability_for_position(player.position()) as i32;
-        let assessed_ability =
-            (skill_ability + Self::rating_ability_bonus(match_rating)).clamp(1, 200) as u8;
-        // Scouts in the stands can't see biological PA — the
-        // assessment anchors on the observable ceiling (visible
-        // ability + age/mentals projection) instead.
+        let recent = AbilityEstimator::on(player, now).for_shirt();
+        let cup_level = (93.0 + (match_rating - 6.5) * 23.0).clamp(1.0, 200.0);
+        let observed = recent.map_or(cup_level, |read| read.level);
+        let assessed_ability = (observed.round() as i32 + Self::rating_ability_bonus(match_rating))
+            .clamp(1, 200) as u8;
         let observable_ceiling = PotentialEstimator::observable_ceiling(player, now) as i32;
         let assessed_potential = (observable_ceiling.max(assessed_ability as i32)
             + Self::youth_potential_bonus(age))
@@ -431,7 +428,7 @@ struct ShowcaseCandidate {
     assessed_potential: u8,
     estimated_value: f64,
     is_injured: bool,
-    determination: f32,
+    evidence: RecruitmentObservation,
     contract_months: i16,
     world_reputation: i16,
     is_famous: bool,
@@ -449,7 +446,7 @@ struct MonitorAction {
     assessed_potential: u8,
     estimated_value: f64,
     is_injured: bool,
-    determination: f32,
+    evidence: RecruitmentObservation,
     age: u8,
     contract_months: i16,
     world_reputation: i16,
@@ -465,6 +462,7 @@ struct MemoryAction {
 /// Match-level facts of a qualifying underdog tie, resolved before the
 /// read pass.
 struct ShowcaseSetup {
+    fixture: String,
     weaker_team_id: u32,
     weaker_result: WeakerResult,
     clean_sheet: bool,
@@ -477,6 +475,7 @@ struct ShowcaseSetup {
 
 impl ShowcaseSetup {
     fn resolve<D: LeagueProcessAccess>(
+        fixture: &str,
         details: &MatchResultRaw,
         data: &D,
         home_team_id: u32,
@@ -522,6 +521,7 @@ impl ShowcaseSetup {
         let country_id = data.country_by_club(weaker_club_id).map(|c| c.id)?;
 
         Some(ShowcaseSetup {
+            fixture: fixture.to_owned(),
             weaker_team_id: underdog.weaker_team_id,
             weaker_result,
             clean_sheet,
@@ -617,6 +617,7 @@ impl LeagueResult {
     /// continental cups never reach here.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_domestic_cup_showcase_scouting<D: LeagueProcessAccess>(
+        fixture: &str,
         details: &MatchResultRaw,
         data: &mut D,
         now: NaiveDate,
@@ -627,6 +628,7 @@ impl LeagueResult {
         best_player_id: Option<u32>,
     ) {
         let Some(setup) = ShowcaseSetup::resolve(
+            fixture,
             details,
             data,
             home_team_id,
@@ -657,12 +659,9 @@ impl LeagueResult {
         let Some(country) = data.country(setup.country_id) else {
             return (monitor_actions, memory_actions);
         };
-        let price_level = country.settings.pricing.price_level;
         let Some(weaker_club) = country.clubs.iter().find(|c| c.id == setup.weaker_club_id) else {
             return (monitor_actions, memory_actions);
         };
-        let (seller_league_rep, seller_club_rep) =
-            PlayerValuationCalculator::seller_context(country, weaker_club);
         let weaker_ctx = SummaryClubContext::of(country, weaker_club, now, false);
         let mut suitors: FxHashMap<u32, Suitor<'_>> = FxHashMap::default();
         let Some(weaker_team) = weaker_club
@@ -687,9 +686,6 @@ impl LeagueResult {
             details,
             now,
             best_player_id,
-            price_level,
-            seller_league_rep,
-            seller_club_rep,
         );
 
         // Strongest showcases first, then cap per match.
@@ -745,9 +741,6 @@ impl LeagueResult {
         details: &MatchResultRaw,
         now: NaiveDate,
         best_player_id: Option<u32>,
-        price_level: f32,
-        seller_league_rep: u16,
-        seller_club_rep: u16,
     ) -> Vec<ShowcaseCandidate> {
         let mut candidates: Vec<ShowcaseCandidate> = Vec::new();
         for pid in &setup.appeared {
@@ -760,9 +753,6 @@ impl LeagueResult {
                 details,
                 now,
                 best_player_id,
-                price_level,
-                seller_league_rep,
-                seller_club_rep,
                 *pid,
             ) {
                 candidates.push(candidate);
@@ -783,9 +773,6 @@ impl LeagueResult {
         details: &MatchResultRaw,
         now: NaiveDate,
         best_player_id: Option<u32>,
-        price_level: f32,
-        seller_league_rep: u16,
-        seller_club_rep: u16,
         pid: u32,
     ) -> Option<ShowcaseCandidate> {
         let stats = details.player_stats.get(&pid)?;
@@ -820,14 +807,10 @@ impl LeagueResult {
         let (assessed_ability, assessed_potential) =
             ShowcaseAssessment::assess(player, stats.match_rating, age, now);
 
-        let estimated_value = PlayerValuationCalculator::calculate_value_with_price_level(
-            player,
-            now,
-            price_level,
-            seller_league_rep,
-            seller_club_rep,
-        )
-        .amount;
+        let summary =
+            PlayerSummaryBuilder::build(country, weaker_club, weaker_ctx, weaker_team, player, now);
+        let evidence =
+            RecruitmentObservation::from_fixture(player, &setup.fixture, weaker_team.id, now)?;
 
         let contract_months = player
             .contract
@@ -844,20 +827,13 @@ impl LeagueResult {
             tier,
             assessed_ability,
             assessed_potential,
-            estimated_value,
+            estimated_value: summary.estimated_value,
             is_injured: player.player_attributes.is_injured,
-            determination: player.skills.mental.determination,
+            evidence,
             contract_months,
             world_reputation: player.player_attributes.world_reputation,
             is_famous: player.player_attributes.world_reputation >= FAME_DISCOVERY_CEILING,
-            summary: PlayerSummaryBuilder::build(
-                country,
-                weaker_club,
-                weaker_ctx,
-                weaker_team,
-                player,
-                now,
-            ),
+            summary,
         })
     }
 
@@ -1002,7 +978,7 @@ impl LeagueResult {
                 assessed_potential: candidate.assessed_potential,
                 estimated_value: candidate.estimated_value,
                 is_injured: candidate.is_injured,
-                determination: candidate.determination,
+                evidence: candidate.evidence.clone(),
                 age: candidate.age,
                 contract_months: candidate.contract_months,
                 world_reputation: candidate.world_reputation,
@@ -1011,6 +987,7 @@ impl LeagueResult {
             None => memory_actions.push(MemoryAction {
                 club_id: cf.club_id,
                 memory: KnownPlayerMemory {
+                    evidence: Some(candidate.evidence.clone()),
                     player_id: candidate.player_id,
                     last_known_club_id: setup.weaker_club_id,
                     last_known_country_id: setup.country_id,
@@ -1046,7 +1023,7 @@ impl LeagueResult {
                     .unwrap_or(0);
                 let risk_flags = config.risk_flags_for(
                     action.is_injured,
-                    action.determination,
+                    None,
                     action.age,
                     action.contract_months,
                     action.world_reputation,
@@ -1059,7 +1036,7 @@ impl LeagueResult {
                     .find_monitoring(action.scout_id, action.player_id)
                     .map(|m| (m.confidence, m.matches_watched));
                 let confidence = ShowcaseAssessment::confidence(action.tier, existing);
-                club.transfer_plan.keep_file(
+                club.transfer_plan.file_observation(
                     action.reading,
                     FileObservation {
                         scout_staff_id: action.scout_id,
@@ -1076,6 +1053,7 @@ impl LeagueResult {
                         risk_flags,
                         is_match: true,
                     },
+                    Some(action.evidence),
                     now,
                 );
             }

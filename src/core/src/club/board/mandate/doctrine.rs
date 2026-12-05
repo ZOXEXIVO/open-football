@@ -11,11 +11,11 @@
 //! has already closed. There are no club archetypes here and no per-reason
 //! branches: the purpose enters only through the minutes it promised.
 
-use crate::club::player::happiness::LoanSpellVerdict;
 use crate::club::board::ClubBoard;
 use crate::club::board::chairman::ChairmanAmbition;
 use crate::club::board::mandate::{MandateAuthor, MandateOutcome, MandatePurpose, SigningMandate};
 use crate::club::board::vision::FinancialStance;
+use crate::club::player::happiness::LoanSpellVerdict;
 use crate::transfers::pipeline::TransferNeedPriority;
 use crate::transfers::squad::ledger::{AssetRow, LedgerPressure};
 use crate::transfers::squad::plan::MoneySlack;
@@ -348,10 +348,7 @@ impl ClubBoard {
     }
 
     /// Can the club keep his registration long enough to benefit from another placement?
-    pub fn has_loan_runway(
-        months: Option<i32>,
-        previous: Option<LoanSpellVerdict>,
-    ) -> bool {
+    pub fn has_loan_runway(months: Option<i32>, previous: Option<LoanSpellVerdict>) -> bool {
         months.is_some_and(|m| m >= 12)
             && !matches!(
                 previous,

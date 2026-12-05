@@ -4,6 +4,7 @@ pub mod eye;
 pub mod mindset;
 
 pub mod noise;
+mod performance;
 pub mod potential;
 pub mod profile;
 
@@ -13,6 +14,7 @@ pub use bias::{PlayerBias, PlayerImpression, RecentMove, RecentMoveType};
 pub use eye::CoachEye;
 pub use mindset::{MindsetEstimate, MindsetEstimator};
 pub use noise::PerceptionNoise;
+pub use performance::{FootballObserver, RoleAssessment, RoleReading};
 pub use potential::{EstimationContext, PotentialEstimate, PotentialEstimator};
 pub use profile::{CoachProfile, PerceptionLens};
 

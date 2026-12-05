@@ -44,6 +44,21 @@ pub struct SeasonGrowth {
 }
 
 impl SeasonGrowth {
+    fn add_scaled(&mut self, other: &Self, factor: f32) {
+        for (total, change) in self
+            .change
+            .iter_mut()
+            .flatten()
+            .zip(other.change.iter().flatten())
+        {
+            *total += factor * change;
+        }
+        self.minutes += factor * other.minutes;
+        self.fitting_minutes += factor * other.fitting_minutes;
+        self.outgrown_minutes += factor * other.outgrown_minutes;
+        self.banked += factor * other.banked;
+    }
+
     pub fn change(&self, source: GrowthSource, family: MaturationGroup) -> f32 {
         self.change[source as usize][family as usize]
     }
@@ -128,6 +143,41 @@ pub struct GrowthLedger {
 }
 
 impl GrowthLedger {
+    /// Change between two observations taken before the ticks on `from` and
+    /// `end`. The two dates need not coincide with a July ledger boundary.
+    pub fn between(&self, before: &Self, from: NaiveDate, end: NaiveDate) -> Option<SeasonGrowth> {
+        if end < from {
+            return None;
+        }
+        let mut total = SeasonGrowth::default();
+        if end == from {
+            return Some(total);
+        }
+        for year in Self::season_of(from)..=Self::season_of(end.pred_opt()?) {
+            if let Some(closing) = self.at_year(year)? {
+                total.add_scaled(closing, 1.0);
+            }
+            if let Some(opening) = before.at_year(year)? {
+                total.add_scaled(opening, -1.0);
+            }
+        }
+        Some(total)
+    }
+
+    // Outer None means the year has fallen out of retained history. A
+    // future/unstarted year is known to have accumulated zero at this instant.
+    fn at_year(&self, year: u16) -> Option<Option<&SeasonGrowth>> {
+        if self.season < year || self.season == 0 {
+            Some(None)
+        } else if self.season == year {
+            Some(Some(&self.this))
+        } else if self.season.checked_sub(1) == Some(year) {
+            Some(Some(&self.last))
+        } else {
+            None
+        }
+    }
+
     /// The season a date belongs to, by the year it starts in July.
     fn season_of(date: NaiveDate) -> u16 {
         let year = if date.month() >= 7 {
@@ -205,5 +255,49 @@ impl GrowthLedger {
                 0.0
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn august_snapshots_subtract_the_opening_july_and_include_the_next_one() {
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let mut ledger = GrowthLedger::default();
+        let add = |l: &mut GrowthLedger, d, minutes: f32, points: f32| {
+            l.roll(d);
+            l.record_football(minutes, 0.5, true, 0.0);
+            let before = [10.0; SKILL_COUNT];
+            let mut after = before;
+            after[0] += points;
+            l.record(GrowthSource::Sessions, &before, &after);
+        };
+        add(&mut ledger, date(2027, 7, 10), 80.0, 0.5);
+        let opening = ledger;
+        add(&mut ledger, date(2028, 6, 30), 600.0, 1.0);
+        add(&mut ledger, date(2028, 7, 1), 200.0, 2.0);
+        let period = ledger
+            .between(&opening, date(2027, 8, 1), date(2028, 8, 1))
+            .unwrap();
+        assert_eq!(
+            (
+                period.minutes(),
+                period.fitting_minutes(),
+                period.outgrown_minutes()
+            ),
+            (800.0, 400.0, 400.0)
+        );
+        assert_eq!(
+            period.change(GrowthSource::Sessions, MaturationGroup::Technical),
+            3.0
+        );
+        ledger.roll(date(2029, 7, 1));
+        assert!(
+            ledger
+                .between(&opening, date(2027, 8, 1), date(2029, 8, 1))
+                .is_none()
+        );
     }
 }

@@ -1,4 +1,5 @@
 {% extends "teams/team_layout.html" %}
+{% import "shared/rating_stars.html" as rating_stars %}
 
 {% block html_title %}{{ title }} - {{ i18n.t("academy") }} | {{ i18n.t("site_name") }}{% endblock %}
 
@@ -92,12 +93,12 @@
                     <td class="aq-age">{{ player.age }}</td>
                     <td class="aq-ca">
                         <div class="fm-stars fm-stars-lg">
-                            {% for _ in 0..player.current_ability.full %}<span class="star on"></span>{% endfor %}{% if player.current_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.current_ability.empty %}<span class="star"></span>{% endfor %}
+                            {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
                         </div>
                     </td>
                     <td class="aq-pa">
                         <div class="fm-stars fm-stars-lg">
-                            {% for _ in 0..player.potential_ability.full %}<span class="star on"></span>{% endfor %}{% if player.potential_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.potential_ability.empty %}<span class="star"></span>{% endfor %}
+                            {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
                         </div>
                     </td>
                     <td class="aq-readiness">

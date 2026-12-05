@@ -158,14 +158,14 @@ impl GoalkeepingDepartment {
     /// How far a challenger must be clear of the incumbent number one before
     /// the department changes the declared order. Assessed levels run 1..200,
     /// so this is a real gap and not a week's form.
-    const USURP_MARGIN: i16 = 6;
+    const USURP_MARGIN: i16 = 13;
     /// A number one having a genuinely bad season is easier to displace.
     const POOR_FORM_RATING: f32 = 6.25;
     const POOR_FORM_MIN_GAMES: u16 = 8;
 
     /// The deputy should be able to go in without the team dropping. Past
     /// this gap he cannot, and the department says so.
-    const DEPUTY_GAP_MAX: i16 = 22;
+    const DEPUTY_GAP_MAX: i16 = 16;
 
     /// Oldest a keeper can be and still be groomed as the heir.
     const HEIR_MAX_AGE: u8 = 25;
@@ -295,8 +295,15 @@ impl GoalkeepingDepartment {
         let deputy_cup_reach = order
             .number_one
             .zip(order.deputy)
-            .filter(|(one, second)| Self::deputy_is_ready(room, one, second))
-            .map(|_| authority.cup_reach);
+            .and_then(|(one, second)| {
+                previous
+                    .deputy_competition()
+                    .filter(|cup| cup.stands(one.player_id, second.player_id, today))
+                    .map(|cup| cup.reach)
+                    .or_else(|| {
+                        Self::deputy_is_ready(room, one, second).then_some(authority.cup_reach)
+                    })
+            });
 
         let pathway_picks = Self::pathway_picks(room, &pathway, &order, authority, heir);
         let tiers = Self::tiers_for(room, &order, &pathway_picks);
@@ -417,6 +424,8 @@ impl GoalkeepingDepartment {
     /// standard the first team plays.
     fn deputy_is_ready(room: &KeeperRoom, number_one: &RoomKeeper, deputy: &RoomKeeper) -> bool {
         if deputy.age < Self::START_AGE
+            || deputy.level == 0
+            || number_one.level == 0
             || number_one.level as i16 - deputy.level as i16 > Self::DEPUTY_GAP_MAX
         {
             return false;

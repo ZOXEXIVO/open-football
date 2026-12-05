@@ -27,8 +27,8 @@ mod panic;
 pub(crate) mod phase;
 mod result;
 
-pub use country_workers::CountryWorkers;
 pub(crate) use country_workers::CountryPhase;
+pub use country_workers::CountryWorkers;
 pub use matchday::WorldMatchdayResult;
 pub use observer::PhaseObserver;
 pub use panic::ContinentPanicMetrics;

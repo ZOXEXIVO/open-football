@@ -141,21 +141,48 @@ impl Player {
             .max(self.statistics_history.frozen_league_season_floor())
     }
 
-    /// He has already appeared in this season's edition of the cup for a
-    /// team other than `team_slug`: the record of a spell that closed in
-    /// the campaign his spell at `team_slug` is in.
-    pub fn cup_tied_in(&self, competition_slug: &str, team_slug: &str, date: NaiveDate) -> bool {
-        let campaign = self.spell_season_anchor(team_slug, date);
-        self.statistics_history.season_ledger.iter().any(|entry| {
-            entry.season_start_year == campaign
-                && entry.competition_slug == competition_slug
-                && entry.team_slug != team_slug
+    pub fn cup_tied_in(&self, competition: &str, team: &str, date: NaiveDate) -> bool {
+        self.cup_tied_for(competition, None, None, team, date)
+    }
+
+    /// Check the edition and club that actually fielded the player. A transfer
+    /// can advance his league history floor while the cup is still in progress.
+    pub fn cup_tied_for(
+        &self,
+        competition: &str,
+        edition: Option<u16>,
+        club: Option<u32>,
+        team: &str,
+        date: NaiveDate,
+    ) -> bool {
+        let campaign = edition.unwrap_or_else(|| Season::from_date(date).start_year);
+        let appeared_elsewhere = |stats: &PlayerStatistics| {
+            stats.appearance_evidence().iter().any(|a| {
+                let f = &a.context;
+                a.appearances > 0
+                    && f.cup_edition.unwrap_or(f.season) == campaign
+                    && match (club, f.club_id) {
+                        (Some(current), Some(fielding)) => current != fielding,
+                        _ => f.side.slug != team,
+                    }
+            })
+        };
+        self.cup_statistics_by_competition.iter().any(|slice| {
+            slice.competition_slug == competition && appeared_elsewhere(&slice.statistics)
+        }) || self.statistics_history.season_ledger.iter().any(|entry| {
+            entry.competition_slug == competition
                 && matches!(
                     entry.competition_kind,
                     PlayerStatCompetitionKind::DomesticCup
                         | PlayerStatCompetitionKind::ContinentalCup
                 )
-                && entry.statistics.total_games() > 0
+                && if entry.statistics.appearance_evidence().is_empty() {
+                    entry.season_start_year == campaign
+                        && entry.team_slug != team
+                        && entry.statistics.total_games() > 0
+                } else {
+                    appeared_elsewhere(&entry.statistics)
+                }
         })
     }
 
@@ -236,15 +263,26 @@ impl Player {
     fn record_move(&mut self, date: NaiveDate) {
         self.decision_history.last_mentoring_session = None;
         self.last_transfer_date = Some(date);
+        self.registered_in_place = None;
     }
 
     /// Record a permanent transfer (called by transfer execution).
     pub fn on_transfer(&mut self, from: &TeamInfo, to: &TeamInfo, fee: f64, date: NaiveDate) {
+        self.record_sale_registration(from, to, fee, date);
+        self.record_move(date);
+    }
+
+    pub(crate) fn record_sale_registration(
+        &mut self,
+        from: &TeamInfo,
+        to: &TeamInfo,
+        fee: f64,
+        date: NaiveDate,
+    ) {
         let season_year = self.spell_season_anchor(&from.slug, date);
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history
             .record_transfer(stats, from, to, fee, date);
-        self.record_move(date);
     }
 
     /// Loan buyout — ownership flips to the borrower while the player
@@ -257,7 +295,7 @@ impl Player {
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history
             .record_loan_buyout(stats, borrowing, fee, date);
-        self.record_move(date);
+        self.registered_in_place = Some(date);
     }
 
     /// Player reassigned across teams of the same club (Main ↔ B / Second /
@@ -388,7 +426,7 @@ impl Player {
             stats,
             main_team_info,
             is_loan,
-            self.last_transfer_date,
+            self.last_transfer_date(),
         );
         // Freeze any borrowed (other-team) league appearances into the
         // canonical ledger so each team the player turned out for keeps its
@@ -410,11 +448,21 @@ impl Player {
 
     /// Record a loan move (called by loan execution).
     pub fn on_loan(&mut self, from: &TeamInfo, to: &TeamInfo, loan_fee: f64, date: NaiveDate) {
+        self.record_loan_registration(from, to, loan_fee, date);
+        self.record_move(date);
+    }
+
+    pub(crate) fn record_loan_registration(
+        &mut self,
+        from: &TeamInfo,
+        to: &TeamInfo,
+        loan_fee: f64,
+        date: NaiveDate,
+    ) {
         let season_year = self.spell_season_anchor(&from.slug, date);
         let stats = self.drain_match_stats(from, season_year, None);
         self.statistics_history
             .record_loan(stats, from, to, loan_fee, date);
-        self.record_move(date);
     }
 
     /// Record a loan return (called at end of loan period). The
@@ -443,7 +491,7 @@ impl Player {
             stats,
             team,
             is_loan,
-            self.last_transfer_date,
+            self.last_transfer_date(),
         );
         // Freeze any borrowed (other-team) league appearances into the
         // canonical ledger so each team the player turned out for keeps its
@@ -476,7 +524,7 @@ impl Player {
             PlayerStatistics::default(),
             team,
             is_loan,
-            self.last_transfer_date,
+            self.last_transfer_date(),
         );
         self.sold_from = None;
     }

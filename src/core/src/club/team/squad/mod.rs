@@ -12,9 +12,9 @@ pub use satisfaction::SquadSatisfaction;
 
 pub(crate) use move_guard::MainSquadMoveGuard;
 
+use crate::club::academy::ClubAcademy;
 use crate::club::staff::perception::{CoachDecisionState, RecentMoveType};
-use crate::utils::DateUtils;
-use crate::{PlayerStatusType, Team};
+use crate::{PlayerStatusType, Team, TeamType};
 use chrono::NaiveDate;
 
 pub struct SquadManager;
@@ -39,48 +39,90 @@ impl SquadManager {
         reserve_idx: usize,
         date: NaiveDate,
     ) {
-        let coach_name = teams[main_idx].staffs.head_coach_name();
-        let demotions = Self::identify_administrative_demotions(&teams[main_idx], date);
-        // Age-gate on `development_age_cap`, NOT `max_age` — the latter
-        // bounds only U18/U19, so a club whose sole non-main squad is a
-        // U20..U23 side had no gate at all and a listed 36-year-old was
-        // "administratively demoted" into its U20 squad. With no
-        // age-eligible destination the listed veteran simply stays on the
-        // Main roster while the market works.
-        let max_age = teams[reserve_idx].team_type.development_age_cap();
-        let mut demotions = Self::filter_by_age(demotions, &teams[main_idx], max_age, date);
-
-        // Guard: never let the first team drop below minimum squad size
-        let current_size = teams[main_idx].players.players.len();
-        if current_size <= MIN_FIRST_TEAM_SQUAD {
-            demotions.clear();
-        } else if demotions.len() > current_size - MIN_FIRST_TEAM_SQUAD {
-            demotions.truncate(current_size - MIN_FIRST_TEAM_SQUAD);
+        let main = &teams[main_idx];
+        let limit = main.players.len().saturating_sub(MIN_FIRST_TEAM_SQUAD);
+        if limit == 0 {
+            return;
         }
-
-        if !demotions.is_empty() {
-            Self::execute_moves(teams, main_idx, reserve_idx, &demotions, date);
+        let coach_name = main.staffs.head_coach_name();
+        let candidates = Self::identify_administrative_demotions(main, date);
+        let mut demotions = Vec::new();
+        for id in candidates {
+            let Some(destination) = teams[main_idx]
+                .players
+                .find(id)
+                .and_then(|p| Self::demotion_destination(teams, reserve_idx, p.birth_date, date))
+            else {
+                continue;
+            };
+            Self::execute_moves(teams, main_idx, destination, &[id], date);
             Self::record_player_decisions(
                 teams,
                 main_idx,
-                reserve_idx,
-                &demotions,
+                destination,
+                &[id],
                 date,
                 &coach_name,
                 "dec_administrative_demotion",
             );
-            Self::record_moves(
-                coach_state,
-                &demotions,
-                RecentMoveType::DemotedToReserves,
-                date,
-            );
-
-            if let Some(state) = coach_state {
-                state.trigger_pressure =
-                    (state.trigger_pressure + 0.15 * demotions.len() as f32).clamp(0.0, 1.0);
+            demotions.push(id);
+            if demotions.len() == limit {
+                break;
             }
         }
+        Self::record_moves(
+            coach_state,
+            &demotions,
+            RecentMoveType::DemotedToReserves,
+            date,
+        );
+        if let Some(state) = coach_state
+            && !demotions.is_empty()
+        {
+            state.trigger_pressure =
+                (state.trigger_pressure + 0.15 * demotions.len() as f32).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Keep a playing reserve as the normal destination. When it has no
+    /// football, look for a senior reserve or the youngest playing age group
+    /// with a place. A later move in this sweep sees the seat already taken.
+    fn demotion_destination(
+        teams: &[Team],
+        reserve_idx: usize,
+        birth_date: NaiveDate,
+        date: NaiveDate,
+    ) -> Option<usize> {
+        let age = date.years_since(birth_date);
+        let fits = |team: &Team| {
+            team.team_type
+                .development_age_cap()
+                .is_none_or(|cap| age.is_some_and(|years| years <= u32::from(cap)))
+        };
+        let plays = |team: &Team| {
+            team.league_id.is_some()
+                || team.fixture_window.next_after(date).is_some()
+                || team
+                    .fixture_window
+                    .development
+                    .upcoming
+                    .iter()
+                    .any(|f| f.date >= date)
+        };
+        let usual = &teams[reserve_idx];
+        if fits(usual) && plays(usual) {
+            return Some(reserve_idx);
+        }
+        teams
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.team_type != TeamType::Main && fits(t) && plays(t))
+            .filter(|(_, t)| {
+                !t.team_type.is_youth() || t.players.len() < ClubAcademy::SOFT_MAX_YOUTH_SIZE
+            })
+            .min_by_key(|(_, t)| t.team_type.development_age_cap().unwrap_or(0))
+            .map(|(index, _)| index)
+            .or_else(|| fits(usual).then_some(reserve_idx))
     }
 
     /// Administrative demotions for the daily sweep. The only proactive trigger
@@ -201,28 +243,6 @@ impl SquadManager {
                     decided_by.to_string(),
                 );
             }
-        }
-    }
-
-    pub(crate) fn filter_by_age(
-        ids: Vec<u32>,
-        team: &Team,
-        max_age: Option<u8>,
-        date: NaiveDate,
-    ) -> Vec<u32> {
-        match max_age {
-            Some(max) => ids
-                .into_iter()
-                .filter(|&pid| {
-                    team.players
-                        .players
-                        .iter()
-                        .find(|p| p.id == pid)
-                        .map(|p| DateUtils::age(p.birth_date, date) <= max)
-                        .unwrap_or(false)
-                })
-                .collect(),
-            None => ids,
         }
     }
 
@@ -488,6 +508,7 @@ mod execute_moves_tests {
         let mut contract = PlayerClubContract::new(50_000, d(2030, 6, 30));
         contract.squad_status = status;
         p.contract = Some(contract);
+        crate::club::player::statistics::TestDisplay::at_level(&mut p, d(2025, 6, 1), 130);
         p
     }
 
@@ -750,6 +771,109 @@ mod execute_moves_tests {
             teams[1].players.contains(2),
             "an age-eligible listed surplus youngster is still demoted normally"
         );
+    }
+
+    fn listed_youth_squads(u18_size: u32) -> crate::TeamCollection {
+        use PlayerPositionType::{DefenderCenter, Striker};
+        let day = d(2026, 8, 12);
+        let mut main = Vec::new();
+        for (id, position, birthday) in [
+            (1, DefenderCenter, d(2008, 11, 21)),
+            (2, Striker, d(2007, 8, 13)),
+            (3, Striker, d(2007, 8, 12)),
+            (4, DefenderCenter, d(2009, 1, 15)),
+        ] {
+            let mut player = make_contracted(id, position, PlayerSquadStatus::NotNeeded);
+            player.birth_date = birthday;
+            player.is_force_match_selection = id == 4;
+            list_for_transfer(&mut player, day);
+            main.push(player);
+        }
+        for id in 100..128 {
+            let position = if id % 2 == 0 { DefenderCenter } else { Striker };
+            main.push(make_contracted(
+                id,
+                position,
+                PlayerSquadStatus::FirstTeamSquadRotation,
+            ));
+        }
+        let mut senior = make_team(10, "Main", "main", TeamType::Main, main);
+        let mut manager = crate::club::StaffStub::build();
+        manager.id = 55421;
+        manager.full_name = FullName::new("Islom".into(), "Masharipov".into());
+        manager.contract = Some(crate::club::staff::StaffClubContract::new(
+            50_000,
+            d(2030, 6, 30),
+            crate::club::staff::StaffPosition::Manager,
+            crate::club::staff::StaffStatus::Active,
+        ));
+        senior.staffs = StaffCollection::new(vec![manager]);
+        let mut u20 = make_team(11, "U20", "u20", TeamType::U20, Vec::new());
+        u20.league_id = None;
+        let youth = (200..200 + u18_size).map(make_player).collect();
+        crate::TeamCollection::new(vec![
+            senior,
+            u20,
+            make_team(12, "U18", "u18", TeamType::U18, youth),
+        ])
+    }
+
+    #[test]
+    fn listed_youngsters_can_join_a_playing_squad_with_room() {
+        let date = d(2026, 8, 12);
+        let mut club = listed_youth_squads(26);
+        let coach = club.teams[0].staffs.head_coach_name();
+        club.manage_critical_squad_moves(date);
+
+        for id in [1, 2] {
+            let player = club.teams[2]
+                .players
+                .find(id)
+                .expect("a place in the active U18s");
+            let decision = player.decision_history.items.last().unwrap();
+            assert_eq!(decision.date, date);
+            assert_eq!(decision.decision, "dec_administrative_demotion");
+            assert_eq!(decision.movement, "Main → U18");
+            assert_eq!(decision.decided_by, coach);
+            assert!(player.statuses.has(PlayerStatusType::Lst));
+        }
+        assert!(club.teams[1].players.contains(3), "turned 19 on matchday");
+        assert!(
+            club.teams[0].players.contains(4),
+            "pinned to the first team"
+        );
+    }
+
+    #[test]
+    fn surplus_moves_respect_the_last_youth_place_and_a_playing_senior_reserve() {
+        let date = d(2026, 8, 12);
+        let mut youth = listed_youth_squads(29);
+        youth.manage_critical_squad_moves(date);
+        assert_eq!(youth.teams[2].players.len(), 30);
+        assert_eq!(
+            [1, 2]
+                .iter()
+                .filter(|id| youth.teams[2].players.contains(**id))
+                .count(),
+            1
+        );
+        assert_eq!(youth.teams[1].players.len(), 2);
+
+        let mut reserves = listed_youth_squads(26);
+        reserves.teams.push(make_team(
+            13,
+            "Second",
+            "second",
+            TeamType::Second,
+            Vec::new(),
+        ));
+        reserves.manage_critical_squad_moves(date);
+        assert!(
+            [1, 2, 3]
+                .into_iter()
+                .all(|id| reserves.teams[3].players.contains(id))
+        );
+        assert_eq!(reserves.teams[2].players.len(), 26);
     }
 
     #[test]

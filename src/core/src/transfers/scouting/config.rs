@@ -477,7 +477,7 @@ impl ScoutingConfig {
     pub fn risk_flags_for(
         &self,
         is_injured: bool,
-        determination: f32,
+        determination: impl Into<Option<f32>>,
         age: u8,
         contract_months_remaining: i16,
         player_world_rep: i16,
@@ -488,7 +488,10 @@ impl ScoutingConfig {
         if is_injured {
             flags.push(ReportRiskFlag::CurrentlyInjured);
         }
-        if determination < r.poor_attitude_determination_max {
+        if determination
+            .into()
+            .is_some_and(|observed| observed < r.poor_attitude_determination_max)
+        {
             flags.push(ReportRiskFlag::PoorAttitude);
         }
         if age >= r.age_risk_min {

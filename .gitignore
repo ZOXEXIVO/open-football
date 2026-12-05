@@ -9,6 +9,7 @@ src/web/assets/static/viewer/
 .idea/
 .qwen/
 .claude/
+.dev/
 
 match_results
 publish

@@ -151,7 +151,7 @@ pub struct MatchResultRaw {
 
 impl MatchResultRaw {
     /// Recover a stint when the team sheet survived without an individual line.
-    pub(crate) fn minutes_from_sheet(&self, team: u32, player: u32, starter: bool) -> Option<u16> {
+    pub fn minutes_from_sheet(&self, team: u32, player: u32, starter: bool) -> Option<u16> {
         let changes = || self.substitutions.iter().filter(|s| s.team_id == team);
         let entered = if starter {
             0
@@ -323,6 +323,8 @@ pub struct FieldSquad {
     /// a natural-role start in that case.
     #[serde(default)]
     pub starter_slots: Vec<(u32, PlayerPositionType)>,
+    #[serde(default)]
+    pub substitute_slots: Vec<(u32, PlayerPositionType)>,
 }
 
 impl Default for FieldSquad {
@@ -342,6 +344,7 @@ impl FieldSquad {
             overlooked: Vec::new(),
             selection: Default::default(),
             starter_slots: Vec::new(),
+            substitute_slots: Vec::new(),
         }
     }
 
@@ -359,6 +362,7 @@ impl FieldSquad {
                 .iter()
                 .map(|p| (p.id, p.tactical_position.current_position))
                 .collect(),
+            substitute_slots: Vec::new(),
         }
     }
 
@@ -366,6 +370,24 @@ impl FieldSquad {
         if self.substitutes.contains(&player_id) && !self.substitutes_used.contains(&player_id) {
             self.substitutes_used.push(player_id);
         }
+    }
+
+    pub(crate) fn substitute_entered(&mut self, player: u32, slot: PlayerPositionType) {
+        self.mark_substitute_used(player);
+        if self.substitutes_used.contains(&player)
+            && !self.substitute_slots.iter().any(|(id, _)| *id == player)
+        {
+            self.substitute_slots.push((player, slot));
+        }
+    }
+
+    pub fn played_slot(&self, player: u32) -> Option<PlayerPositionType> {
+        self.starter_slot(player).or_else(|| {
+            self.substitute_slots
+                .iter()
+                .find(|(id, _)| *id == player)
+                .map(|(_, pos)| *pos)
+        })
     }
 
     pub fn count(&self) -> usize {

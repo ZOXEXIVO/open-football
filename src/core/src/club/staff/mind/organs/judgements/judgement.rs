@@ -19,6 +19,7 @@
 //! instead of a `NaiveDate`.
 
 use crate::club::mind::organs::memory::{ActorRef, EpochDay, MindClock};
+use crate::club::staff::perception::RoleAssessment;
 
 /// Whether a judgement was borne out.
 ///
@@ -55,6 +56,8 @@ impl JudgementOutcome {
 /// What a coach thinks of a player.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayerJudgement {
+    pub recorded_role: Option<crate::PlayerPositionType>,
+    pub trend_points: Option<i8>,
     /// Who this is about. Always [`ActorRef::player`].
     pub player: ActorRef,
 
@@ -103,6 +106,9 @@ pub struct PlayerJudgement {
 }
 
 impl PlayerJudgement {
+    /// Confidence at which the coach counts a player assessment as firm.
+    pub const FIRM_CONFIDENCE: f32 = 0.5;
+
     /// Confidence gained per match watched, as a fraction of the gap to
     /// certainty. Diminishing: the fourth viewing tells him far more
     /// than the fortieth.
@@ -123,6 +129,8 @@ impl PlayerJudgement {
     pub fn forming(player: ActorRef, level: f32, ceiling: f32, today: EpochDay) -> Self {
         let level_pct = Self::to_pct(level);
         PlayerJudgement {
+            recorded_role: None,
+            trend_points: None,
             player,
             level_pct,
             ceiling_pct: Self::to_pct(ceiling).max(level_pct),
@@ -145,6 +153,21 @@ impl PlayerJudgement {
     #[inline]
     fn to_pct(value: f32) -> u8 {
         (value.clamp(0.0, 1.0) * 100.0).round() as u8
+    }
+
+    pub fn file_role(&mut self, slot: crate::PlayerPositionType, assessment: RoleAssessment) {
+        let Some(level) = assessment.for_shirt() else {
+            return;
+        };
+        self.recorded_role = Some(slot);
+        self.level_pct = Self::to_pct(level.level / 200.0);
+        self.confidence_pct = Self::to_pct(level.confidence);
+        self.trend_points = assessment
+            .trend
+            .map(|r| r.level.round().clamp(-100.0, 100.0) as i8);
+        self.ceiling_pct = assessment.projection().map_or(self.level_pct, |r| {
+            Self::to_pct(r.level / 200.0).max(self.level_pct)
+        });
     }
 
     #[inline]
@@ -354,13 +377,13 @@ impl PlayerJudgement {
     /// Does he rate him enough to build around?
     #[inline]
     pub fn is_worth_building_around(&self, today: EpochDay) -> bool {
-        self.level() >= 0.70 && self.confidence(today) >= 0.5
+        self.level() >= 0.70 && self.confidence(today) >= Self::FIRM_CONFIDENCE
     }
 
     /// Has he stopped counting on him?
     #[inline]
     pub fn has_written_him_off(&self, today: EpochDay) -> bool {
-        self.level() <= 0.35 && self.confidence(today) >= 0.5
+        self.level() <= 0.35 && self.confidence(today) >= Self::FIRM_CONFIDENCE
     }
 }
 

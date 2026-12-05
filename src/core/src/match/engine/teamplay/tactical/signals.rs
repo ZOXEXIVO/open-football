@@ -92,10 +92,7 @@ impl TeamTacticalState {
 
     /// How far up the pitch a phase holds the line, as attacking progress
     /// (0 its own goal line … 1 the opponent's), moved by the plan's block.
-    pub(in crate::r#match::engine::teamplay::tactical) fn line_progress(
-        phase: GamePhase,
-        line_shift: f32,
-    ) -> f32 {
+    pub(super) fn line_progress(phase: GamePhase, line_shift: f32) -> f32 {
         let base = match phase {
             GamePhase::HighPress | GamePhase::Attack => 0.55,
             GamePhase::AttackingTransition | GamePhase::Progression => 0.45,
@@ -120,17 +117,14 @@ impl TeamTacticalState {
 
     /// Whether a side presses high: its plan's press and how hard it is
     /// chasing the match.
-    pub(in crate::r#match::engine::teamplay::tactical) fn wants_high_press(
-        pressing: f32,
-        stance: f32,
-    ) -> bool {
+    pub(super) fn wants_high_press(pressing: f32, stance: f32) -> bool {
         pressing + 0.5 * stance >= Self::HIGH_PRESS_FROM
     }
 
     /// Press intensity — how aggressively we hunt the ball when we
     /// don't have it: the plan's press, raised when the side wants to press
     /// high, cut by fatigue, and moved by the stance.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_press_intensity(
+    pub(super) fn compute_press_intensity(
         tactic_pressing: f32,
         counter_press: f32,
         high_press: bool,
@@ -165,7 +159,7 @@ impl TeamTacticalState {
     /// Compactness target — how tight the shape should be vertically
     /// and horizontally. Rises in defensive phases and falls in attack
     /// (need width to stretch defenders).
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_compactness(
+    pub(super) fn compute_compactness(
         tactic_compactness: f32,
         phase: GamePhase,
         stance: f32,
@@ -183,10 +177,7 @@ impl TeamTacticalState {
     /// Width target — how spread out we want to be laterally: the plan's
     /// width, with a phase bias that pushes it up in attack and down when
     /// defending.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_team_width(
-        base_width: f32,
-        phase: GamePhase,
-    ) -> f32 {
+    pub(super) fn compute_team_width(base_width: f32, phase: GamePhase) -> f32 {
         let phase_bias: f32 = match phase {
             GamePhase::Attack => 0.15,
             GamePhase::Progression | GamePhase::AttackingTransition => 0.05,
@@ -201,10 +192,7 @@ impl TeamTacticalState {
 
     /// Tempo — how fast we want to play: the plan's tempo, quicker in
     /// transitions and slower while building up.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_tempo(
-        style_tempo: f32,
-        phase: GamePhase,
-    ) -> f32 {
+    pub(super) fn compute_tempo(style_tempo: f32, phase: GamePhase) -> f32 {
         let phase_tempo: f32 = match phase {
             GamePhase::AttackingTransition | GamePhase::DefensiveTransition => 0.95,
             GamePhase::Attack | GamePhase::HighPress => 0.75,
@@ -217,17 +205,14 @@ impl TeamTacticalState {
 
     /// Risk appetite — willingness to take a forward pass when the safe
     /// option exists: the plan's directness, moved by the stance.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_risk_appetite(
-        base: f32,
-        stance: f32,
-    ) -> f32 {
+    pub(super) fn compute_risk_appetite(base: f32, stance: f32) -> f32 {
         (base + Self::STANCE_RISK * stance).clamp(0.05, 1.0)
     }
 
     /// Rest-defence count — how many players the team keeps as a
     /// safety shield behind the ball during a settled attack: the plan's
     /// count, moved by the phase and the game state.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_rest_defense_count(
+    pub(super) fn compute_rest_defense_count(
         rest_defence: f32,
         phase: GamePhase,
         stance: f32,
@@ -249,11 +234,7 @@ impl TeamTacticalState {
     /// Build-up patience — how willing we are to recycle when forward
     /// progress is hard: the plan's, raised while protecting a result and
     /// lowered while chasing one.
-    pub(in crate::r#match::engine::teamplay::tactical) fn compute_build_up_patience(
-        base: f32,
-        stance: f32,
-        risk_appetite: f32,
-    ) -> f32 {
+    pub(super) fn compute_build_up_patience(base: f32, stance: f32, risk_appetite: f32) -> f32 {
         let risk_penalty = (1.0 - risk_appetite) * 0.10; // risk-averse → patient
         (base - Self::STANCE_PATIENCE * stance + risk_penalty).clamp(0.0, 1.0)
     }

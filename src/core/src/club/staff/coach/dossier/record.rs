@@ -317,6 +317,9 @@ impl MedalFlags {
 /// One coach's lasting record of one player.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayerDossier {
+    pub recorded_role: Option<crate::PlayerPositionType>,
+    pub trend_points: Option<i8>,
+    pub assessment_confidence: u8,
     pub player_id: u32,
     /// Where we last worked together.
     pub last_club: u32,

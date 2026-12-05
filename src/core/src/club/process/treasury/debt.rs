@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use log::debug;
 
 /// What the club's books look like to its lenders this month.
-pub(in crate::club::process) struct DebtServiceInputs {
+pub(crate) struct DebtServiceInputs {
     pub trailing_income: i64,
     pub avg_monthly_wages: i64,
     pub distress: DistressLevel,
@@ -33,11 +33,7 @@ impl Club {
     /// performs it — see [`crate::club::news::affairs`]. The standing it
     /// leaves behind (a debt, an embargo) the press can read off the club
     /// whenever it likes; the day it changed, it cannot.
-    pub(in crate::club::process) fn resolve_debt(
-        &mut self,
-        club_name: &str,
-        inputs: DebtServiceInputs,
-    ) {
+    pub(crate) fn resolve_debt(&mut self, club_name: &str, inputs: DebtServiceInputs) {
         let DebtServiceInputs {
             trailing_income,
             avg_monthly_wages,

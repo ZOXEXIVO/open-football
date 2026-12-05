@@ -84,9 +84,19 @@ struct CrossContestants {
 }
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
+    pub(crate) fn credit_aerial_duel(field: &mut MatchField) {
+        if let Some([winner, opponent]) = field.ball.completed_aerial_duel.take() {
+            for (id, won) in [(winner, true), (opponent, false)] {
+                if let Some(player) = field.get_player_mut(id) {
+                    player.statistics.aerial_duels.record(won);
+                }
+            }
+        }
+    }
+
     /// A cross a team-mate played first is the crosser's completion,
     /// credited here because the ball that saw it keeps no stat lines.
-    pub(in crate::r#match::engine::engine) fn credit_completed_cross(field: &mut MatchField) {
+    pub(crate) fn credit_completed_cross(field: &mut MatchField) {
         let Some(crosser) = field.ball.completed_cross.take() else {
             return;
         };
@@ -397,6 +407,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             Self::note_corner_routine(field, context, setup.att_team, att_win);
         }
 
+        field.ball.aerial_challengers = contestants
+            .best_def
+            .map(|d| [field.players[att_idx].id, field.players[d].id]);
         if context.rng.bernoulli(att_win) {
             Self::resolve_won_cross(field, context, &setup, att_idx);
         } else if Self::resolve_cleared_cross(
@@ -654,6 +667,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             #[cfg(feature = "match-logs")]
             crate::mid_run_diag::CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
             Self::reserve_claim(field, context, k);
+            field.ball.aerial_challengers = contestants
+                .best_att
+                .map(|(a, _)| [field.players[k].id, field.players[a].id]);
             field.ball.cross_contest_resolved = true;
             return true;
         }

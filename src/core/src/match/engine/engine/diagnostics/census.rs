@@ -37,10 +37,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// carries the ball in our half, so the numbers describe defending
     /// rather than an average dominated by possession.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_defensive_shape(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_defensive_shape(field: &MatchField, context: &MatchContext) {
         const SAMPLE_INTERVAL_TICKS: u64 = 25;
 
         if !context.current_tick().is_multiple_of(SAMPLE_INTERVAL_TICKS) {
@@ -341,10 +338,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// quarter-second sampler would miss most of the `Tackling` ticks it
     /// is looking for.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_duel_gates(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_duel_gates(field: &MatchField, context: &MatchContext) {
         use crate::r#match::shared_states::TackleEngagement;
         use crate::mid_run_diag::DuelDiag;
 
@@ -574,7 +568,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// See `mid_run_diag::CHASE_SAMPLES` for what `lead` means and why it
     /// is the quantity that separates an interception from a stern chase.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_loose_chase(field: &MatchField) {
+    pub(crate) fn sample_loose_chase(field: &MatchField) {
         use crate::mid_run_diag::ChaseDiag;
 
         if field.ball.current_owner.is_some() {
@@ -651,10 +645,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// point anyone contesting a delivery is actually running to, and a
     /// cross measured against its apex says nothing about who wins it.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_box_delivery(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_box_delivery(field: &MatchField, context: &MatchContext) {
         use crate::mid_run_diag::BoxBallDiag;
 
         // Only a ball nobody has. A carried ball is the closing census's
@@ -752,10 +743,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// `mid_run_diag::BOXPASS_SAMPLES` for what the two numbers mean and
     /// why the LANE distance is the one that decides it.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_box_pass(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_box_pass(field: &MatchField, context: &MatchContext) {
         use crate::mid_run_diag::BoxPassDiag;
 
         /// The radius `Ball::try_intercept` scores inside, quoted so the
@@ -952,10 +940,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
     /// Track the live box-possession episode and book it when it ends.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_box_episode(
-        field: &MatchField,
-        context: &mut MatchContext,
-    ) {
+    pub(crate) fn sample_box_episode(field: &MatchField, context: &mut MatchContext) {
         use crate::mid_run_diag::BoxEpisodeDiag;
 
         let tick = context.current_tick();

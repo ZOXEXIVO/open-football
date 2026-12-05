@@ -1,4 +1,5 @@
 use crate::r#match::engine::ball::ball::GoalOrigin;
+use crate::r#match::engine::result::player_stats::AerialDuels;
 use crate::r#match::engine::zones::{MatchZone, ZoneStats};
 
 #[derive(Debug, Clone)]
@@ -36,6 +37,7 @@ pub struct MatchPlayerStatistics {
     pub passes_into_box: u16,
     pub crosses_attempted: u16,
     pub crosses_completed: u16,
+    pub aerial_duels: AerialDuels,
     /// Times the player applied close-range pressure on an opponent in
     /// possession (within 8u for sustained ticks).
     pub pressures: u16,
@@ -104,6 +106,7 @@ impl MatchPlayerStatistics {
             passes_into_box: 0,
             crosses_attempted: 0,
             crosses_completed: 0,
+            aerial_duels: AerialDuels::default(),
             pressures: 0,
             successful_pressures: 0,
             blocks: 0,

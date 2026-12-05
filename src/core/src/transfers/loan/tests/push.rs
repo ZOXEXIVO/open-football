@@ -4,6 +4,7 @@ use super::super::*;
 use crate::ReputationLevel;
 use crate::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::shared::Location;
 use crate::shared::fullname::FullName;
 use crate::{
@@ -21,7 +22,7 @@ impl PushFx {
             current_ability: level,
             ..Default::default()
         };
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Loan".to_string(), format!("P{id}")))
             .birth_date(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap())
@@ -41,7 +42,13 @@ impl PushFx {
             })
             .player_attributes(attrs)
             .build()
-            .unwrap()
+            .unwrap();
+        TestDisplay::at_level(
+            &mut player,
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            level,
+        );
+        player
     }
 
     fn team(players: Vec<Player>, world_rep: u16) -> Team {

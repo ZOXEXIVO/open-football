@@ -13,10 +13,12 @@ use crate::club::player::events::{MatchOutcome, MatchParticipation, MatchTeamRef
 use crate::club::player::personality::adaptation::AdaptationSquadContext;
 use crate::club::player::player::Player;
 use crate::club::player::statistics::{
-    AppearanceCompetition, AppearanceContext, AppearanceEvidence,
+    AppearanceCompetition, AppearanceContext, AppearanceEvidence, RecruitmentObservation,
 };
 use crate::club::staff::coach::standing::{EvidenceLens, LadderContext, StandingTuning};
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::{
+    AbilityEstimator, FootballObserver, PotentialEstimator, RoleAssessment,
+};
 use crate::club::team::reputation::{
     CompetitionType as RepCompetition, MatchOutcome as RepOutcome,
 };
@@ -38,9 +40,10 @@ use crate::r#match::PlayerMatchEndStats;
 use crate::r#match::engine::rating::{EngineVolumeCalibration, RatingContext};
 use crate::r#match::engine::result::MatchResultRaw;
 use crate::r#match::player::statistics::MatchStatisticType;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::{FieldSquad, MatchResult};
 use crate::transfers::pipeline::KnownPlayerMemory;
-use crate::transfers::value::PlayerValuationCalculator;
+use crate::transfers::value::scouting::ScoutingFees;
 use crate::{MatchSelectionContext, SelectionOmissionReason};
 use chrono::Datelike;
 use chrono::NaiveDate;
@@ -49,7 +52,11 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::Team;
+use crate::club::player::contract::ContractBonus;
+use crate::club::player::statistics::MatchPerformance;
+use crate::club::staff::mind::organs::judgements::Judgements;
 use crate::club::staff::{CoachMatchObservation, CoachProfile};
+use crate::r#match::engine::flow::result::SubstitutionReason;
 
 /// Match-level facts resolved once and shared by every post-match pass.
 struct MatchEventFacts {
@@ -309,35 +316,17 @@ struct MemoryAction {
 struct ScoutingMemoryContext {
     current_club_id: u32,
     current_country_id: u32,
-    current_price_level: f32,
-    host_league_rep: u16,
-    host_club_rep: u16,
+    team_id: u32,
 }
 
 impl ScoutingMemoryContext {
     fn for_side<D: LeagueProcessAccess>(team_id: u32, data: &D) -> Option<Self> {
-        let current_club_id = data.team(team_id).map(|t| t.club_id)?;
-        let current_country_id = data.country_by_club(current_club_id).map(|c| c.id)?;
-        let current_price_level = data
-            .country(current_country_id)
-            .map(|c| c.settings.pricing.price_level)
-            .unwrap_or(1.0);
-        let (host_league_rep, host_club_rep) = data
-            .country(current_country_id)
-            .and_then(|country| {
-                country
-                    .clubs
-                    .iter()
-                    .find(|c| c.id == current_club_id)
-                    .map(|club| PlayerValuationCalculator::seller_context(country, club))
-            })
-            .unwrap_or((0, 0));
-        Some(ScoutingMemoryContext {
+        let current_club_id = data.team(team_id)?.club_id;
+        let current_country_id = data.country_by_club(current_club_id)?.id;
+        Some(Self {
             current_club_id,
             current_country_id,
-            current_price_level,
-            host_league_rep,
-            host_club_rep,
+            team_id,
         })
     }
 }
@@ -481,11 +470,7 @@ impl ContractBonusPass {
     }
 
     /// Sum the appearance/goal/clean-sheet clauses of one contract.
-    fn bonus_payout(
-        bonuses: &[crate::club::player::contract::ContractBonus],
-        goals: i64,
-        gk_clean_sheet: bool,
-    ) -> i64 {
+    fn bonus_payout(bonuses: &[ContractBonus], goals: i64, gk_clean_sheet: bool) -> i64 {
         let mut payout: i64 = 0;
         for bonus in bonuses {
             let v = bonus.value as i64;
@@ -502,7 +487,7 @@ impl ContractBonusPass {
         payout
     }
 
-    fn unused_sub_payout(bonuses: &[crate::club::player::contract::ContractBonus]) -> i64 {
+    fn unused_sub_payout(bonuses: &[ContractBonus]) -> i64 {
         let mut payout: i64 = 0;
         for bonus in bonuses {
             if matches!(bonus.bonus_type, ContractBonusType::UnusedSubstitutionFee)
@@ -592,6 +577,7 @@ impl LeagueResult {
         now_date: NaiveDate,
     ) {
         Self::record_match_scouting_memory(
+            &result.id,
             details,
             data,
             facts.is_friendly,
@@ -646,6 +632,7 @@ impl LeagueResult {
         // (which already have world-stage exposure) are excluded.
         if facts.is_cup && !facts.is_friendly && !facts.is_continental_cup {
             Self::record_domestic_cup_showcase_scouting(
+                &result.id,
                 details,
                 data,
                 now_date,
@@ -807,6 +794,7 @@ impl LeagueResult {
     /// home, active country-local scouting can no longer see them, but clubs
     /// should still remember the player by id and profile.
     fn record_match_scouting_memory<D: LeagueProcessAccess>(
+        fixture: &str,
         details: &MatchResultRaw,
         data: &mut D,
         is_friendly: bool,
@@ -814,13 +802,14 @@ impl LeagueResult {
         home_team_id: u32,
         away_team_id: u32,
     ) {
-        let actions = Self::collect_scouting_memory(details, data, is_friendly, date);
+        let actions = Self::collect_scouting_memory(fixture, details, data, is_friendly, date);
         Self::write_scouting_memory(actions, data, home_team_id, away_team_id);
     }
 
     /// Read pass: one shared borrow of the country resolves candidates,
     /// recipient facts, and the probability rolls.
     fn collect_scouting_memory<D: LeagueProcessAccess>(
+        fixture: &str,
         details: &MatchResultRaw,
         data: &D,
         is_friendly: bool,
@@ -840,7 +829,7 @@ impl LeagueResult {
             for player_id in appeared {
                 if let Some(action) = Self::scouting_memory_action(
                     player_id,
-                    details,
+                    fixture,
                     data,
                     is_friendly,
                     date,
@@ -857,7 +846,7 @@ impl LeagueResult {
     /// of player this path is for.
     fn scouting_memory_action<D: LeagueProcessAccess>(
         player_id: u32,
-        details: &MatchResultRaw,
+        fixture: &str,
         data: &D,
         is_friendly: bool,
         date: NaiveDate,
@@ -865,65 +854,38 @@ impl LeagueResult {
     ) -> Option<MemoryAction> {
         let player = data.player(player_id)?;
 
-        let foreign_loan_exposure = player
-            .contract_loan
-            .as_ref()
-            .and_then(|loan| loan.loan_from_club_id)
-            .and_then(|parent_club_id| {
-                data.country_by_club(parent_club_id)
-                    .map(|parent_country| parent_country.id != context.current_country_id)
-            })
-            .unwrap_or(false);
-
-        // Regular domestic players are discovered by the normal
-        // scouting pipeline. This memory path is for players whose
-        // stay in the country is temporary or otherwise easy to lose.
-        if !foreign_loan_exposure {
+        let owner = player.contract_loan.as_ref()?.loan_from_club_id?;
+        let country = data.country_by_club(owner)?;
+        if country.id == context.current_country_id {
             return None;
         }
-
-        let stats = details.player_stats.get(&player_id)?;
-        let skill_ability = player
-            .skills
-            .calculate_ability_for_position(player.position());
-        // `stats.match_rating` is the canonical public/effective
-        // rating — `process_match_events` overwrites it in-place
-        // with the settlement-adjusted value before this helper
-        // runs, so neighbouring clubs see what the wider football
-        // world sees, not the unfiltered engine verdict.
-        let rating_bonus = if stats.match_rating >= 7.5 {
-            5
-        } else if stats.match_rating >= 7.0 {
-            3
-        } else if stats.match_rating >= 6.5 {
-            1
-        } else if stats.match_rating < 5.5 {
-            -3
-        } else {
-            0
-        };
-        let assessed_ability = (skill_ability as i32 + rating_bonus).clamp(1, 200) as u8;
-        // Scouts in the stands assess from observables — never
-        // the hidden biological PA.
+        let evidence =
+            RecruitmentObservation::from_fixture(player, fixture, context.team_id, date)?;
+        let position = evidence
+            .example
+            .position
+            .unwrap_or_else(|| player.position());
+        let duty = TacticalDuty::for_shirt(position, None);
+        let role = RoleAssessment::fixture(
+            player.id,
+            &evidence.example,
+            position,
+            duty,
+            FootballObserver::Public,
+            date,
+        );
+        let read = role.for_shirt()?;
+        let assessed_ability = read.level.round() as u8;
         let assessed_potential =
             PotentialEstimator::observable_ceiling(player, date).max(assessed_ability);
-        // Use the host club's blended reputation as the seller
-        // proxy for memory snapshots — the player is appearing
-        // in this country, so the local league/club context is
-        // the right anchor for the buyer's mental price tag.
-        let estimated_value = PlayerValuationCalculator::calculate_value_with_price_level(
-            player,
-            date,
-            context.current_price_level,
-            context.host_league_rep,
-            context.host_club_rep,
-        )
-        .amount;
+        let fees = ScoutingFees::of(country, data.club(owner)?);
+        let estimated_value = fees.fee(player, date, AbilityEstimator::on(player, date));
 
         Some(MemoryAction {
             country_id: context.current_country_id,
             current_club_id: context.current_club_id,
             memory: KnownPlayerMemory {
+                evidence: Some(evidence),
                 player_id,
                 last_known_club_id: context.current_club_id,
                 last_known_country_id: context.current_country_id,
@@ -932,7 +894,7 @@ impl LeagueResult {
                 age: player.age(date),
                 assessed_ability,
                 assessed_potential,
-                confidence: if is_friendly { 0.28 } else { 0.48 },
+                confidence: read.confidence,
                 estimated_fee: estimated_value,
                 last_seen: date,
                 official_appearances_seen: if is_friendly { 0 } else { 1 },
@@ -2780,7 +2742,7 @@ impl MatchOutcomeDispatcher {
         ctx: &MatchDispatchContext<'_>,
         state: &SideDispatchState,
         data: &mut D,
-    ) -> Vec<crate::club::staff::CoachMatchObservation> {
+    ) -> Vec<CoachMatchObservation> {
         let all_ids = side
             .main
             .iter()
@@ -2796,7 +2758,7 @@ impl MatchOutcomeDispatcher {
         // observations in this pass and apply them once at the end behind
         // a single team_mut borrow — keeping the player_mut borrows for
         // `on_match_played` from overlapping with the staff borrow.
-        let mut coach_observations: Vec<crate::club::staff::CoachMatchObservation> = Vec::new();
+        let mut coach_observations: Vec<CoachMatchObservation> = Vec::new();
         let mut entered = FxHashSet::default();
         for (pid, participation) in all_ids {
             if !entered.insert(pid) {
@@ -2830,15 +2792,7 @@ impl MatchOutcomeDispatcher {
                 .get(&pid)
                 .unwrap_or(&stats.match_rating);
             let is_motm = ctx.best_player_id == Some(pid);
-            // Slot the player started in, taken from the kickoff `FieldSquad`.
-            // Drives the coach's `role_fit` reading so an emergency-slot
-            // appearance (e.g. midfielder pressed into fullback) registers as
-            // an out-of-position start instead of a natural-role one.
-            let played_slot = if is_starter {
-                side.starter_slot(pid)
-            } else {
-                None
-            };
+            let played_slot = side.played_slot(pid);
             let mut outcome = Self::match_outcome(
                 side,
                 pid,
@@ -2846,7 +2800,6 @@ impl MatchOutcomeDispatcher {
                 participation,
                 effective,
                 is_motm,
-                is_starter,
                 team_scored,
                 team_conceded,
                 team_won,
@@ -2856,6 +2809,8 @@ impl MatchOutcomeDispatcher {
             );
             outcome.appearance = state.appearance.as_ref().map(|context| AppearanceEvidence {
                 context: Arc::clone(context),
+                position: played_slot,
+                performance: measured.map(|s| MatchPerformance::from_result(s, ctx.details, pid)),
                 appearances: 1,
                 starts: Some(u16::from(is_starter)),
                 minutes: minutes.map(u32::from),
@@ -2894,7 +2849,6 @@ impl MatchOutcomeDispatcher {
         participation: MatchParticipation,
         effective: f32,
         is_motm: bool,
-        is_starter: bool,
         team_scored: u8,
         team_conceded: u8,
         team_won: bool,
@@ -2902,11 +2856,6 @@ impl MatchOutcomeDispatcher {
         ctx: &'a MatchDispatchContext<'a>,
         state: &'a SideDispatchState,
     ) -> MatchOutcome<'a> {
-        let played_slot = if is_starter {
-            side.starter_slot(pid)
-        } else {
-            None
-        };
         MatchOutcome {
             appearance: None,
             stats,
@@ -2945,7 +2894,7 @@ impl MatchOutcomeDispatcher {
             standard_of_football: ctx.details.standard_of_football,
             penalties_saved: ctx.details.penalties_saved_by(pid),
             penalties_missed: ctx.details.penalties_missed_by(pid),
-            slot: played_slot,
+            slot: side.played_slot(pid),
         }
     }
 
@@ -2957,14 +2906,36 @@ impl MatchOutcomeDispatcher {
     fn apply_coach_observations<D: LeagueProcessAccess>(
         side: &FieldSquad,
         ctx: &MatchDispatchContext<'_>,
-        coach_observations: &[crate::club::staff::CoachMatchObservation],
+        coach_observations: &[CoachMatchObservation],
         data: &mut D,
     ) {
-        if !coach_observations.is_empty()
-            && !ctx.is_friendly
-            && let Some(team) = data.team_mut(side.team_id)
-        {
-            CoachObservationBuilder::apply(team, coach_observations);
+        if coach_observations.is_empty() || ctx.is_friendly {
+            return;
+        }
+        let Some(team) = data.team(side.team_id) else {
+            return;
+        };
+        let Some(coach) = team.staffs.social_head_coach() else {
+            return;
+        };
+        let profile = CoachProfile::from_staff(coach);
+        let observer = FootballObserver::Staff {
+            profile: &profile,
+            club: Some(team.club_id),
+            team: Some(team.id),
+        };
+        let readings = coach_observations
+            .iter()
+            .filter_map(|obs| {
+                let slot = side.played_slot(obs.player_id)?;
+                let player = data.player(obs.player_id)?;
+                let read =
+                    RoleAssessment::read(player, slot, TacticalDuty::Support, observer, obs.date);
+                Some((player.id, (slot, read)))
+            })
+            .collect();
+        if let Some(team) = data.team_mut(side.team_id) {
+            CoachObservationBuilder::apply(team, coach_observations, &readings);
         }
     }
 
@@ -3007,10 +2978,7 @@ impl MatchOutcomeDispatcher {
                 }
                 // Only discretionary swaps qualify — injury / youth
                 // protection are never a frustration trigger.
-                if !matches!(
-                    sub.reason,
-                    crate::r#match::engine::flow::result::SubstitutionReason::Discretionary
-                ) {
+                if !matches!(sub.reason, SubstitutionReason::Discretionary) {
                     continue;
                 }
                 let pid = sub.player_out_id;
@@ -3197,12 +3165,7 @@ impl SideDispatchState {
             .substitutions
             .iter()
             .filter(|s| s.team_id == side.team_id)
-            .filter(|s| {
-                matches!(
-                    s.reason,
-                    crate::r#match::engine::flow::result::SubstitutionReason::Discretionary
-                )
-            })
+            .filter(|s| matches!(s.reason, SubstitutionReason::Discretionary))
             .filter(|s| (s.match_time_ms / 60_000) as u16 <= early_hook_threshold_minutes)
             .map(|s| s.player_out_id)
             .collect();
@@ -3243,15 +3206,7 @@ impl SideDispatchState {
         use crate::r#match::CompetitionKind;
         let team = data.team(side.team_id)?;
         let fixture = ctx.details.fixture;
-        if ctx.is_friendly
-            || team.team_type.is_youth()
-            || fixture.is_some_and(|f| {
-                matches!(
-                    f.competition,
-                    CompetitionKind::Friendly | CompetitionKind::International
-                )
-            })
-        {
+        if fixture.is_some_and(|f| f.competition == CompetitionKind::International) {
             return None;
         }
         let league = team.league_id.and_then(|id| data.league(id));
@@ -3260,7 +3215,11 @@ impl SideDispatchState {
             fielded.league_slug.clone_from(&league.slug);
             fielded.league_name.clone_from(&league.name);
         }
-        let competition = if ctx.is_continental {
+        let competition = if ctx.is_friendly
+            || fixture.is_some_and(|f| f.competition == CompetitionKind::Friendly)
+        {
+            AppearanceCompetition::Friendly
+        } else if ctx.is_continental {
             AppearanceCompetition::ContinentalCup
         } else if ctx.is_cup {
             AppearanceCompetition::DomesticCup
@@ -3268,6 +3227,7 @@ impl SideDispatchState {
             AppearanceCompetition::League
         };
         Some(AppearanceContext {
+            cup_edition: fixture.and_then(|f| f.cup_edition),
             fixture_id: Some(Arc::from(ctx.fixture_id)),
             date: Some(date),
             season: league
@@ -3281,6 +3241,7 @@ impl SideDispatchState {
                 })
                 .unwrap_or_else(|| Season::from_date(date).start_year),
             club_id: Some(team.club_id),
+            national_side: None,
             team_id: Some(team.id),
             team_type: Some(team.team_type),
             side: fielded,
@@ -3440,29 +3401,13 @@ impl CoachObservationBuilder {
     /// the shots and the coach whose memory updates are always the
     /// same person. Also runs the dormant-record decay so memory of
     /// players the coach hasn't seen recently softens.
-    fn apply(team: &mut Team, observations: &[CoachMatchObservation]) {
+    fn apply(
+        team: &mut Team,
+        observations: &[CoachMatchObservation],
+        readings: &FxHashMap<u32, (PlayerPositionType, RoleAssessment)>,
+    ) {
         let club_id = team.club_id;
-        // Read the ceilings before the staff list is borrowed: what a coach
-        // thinks a player might become is a perception read over the
-        // player, and the two cannot be borrowed at once.
         let date = observations.first().map(|obs| obs.date);
-        let ceilings: FxHashMap<u32, f32> = match date {
-            Some(date) => observations
-                .iter()
-                .filter_map(|obs| {
-                    let player = team
-                        .players
-                        .players
-                        .iter()
-                        .find(|p| p.id == obs.player_id)?;
-                    Some((
-                        obs.player_id,
-                        PotentialEstimator::observable_ceiling(player, date) as f32 / 200.0,
-                    ))
-                })
-                .collect(),
-            None => FxHashMap::default(),
-        };
         // What the ladder needs about the squad around each man, read
         // before the staff list is borrowed. Without it every observation
         // was weighed as though the coach had a full squad, no captain and
@@ -3518,7 +3463,9 @@ impl CoachObservationBuilder {
                 .observe_in(obs, &profile, &context, &lens);
         }
         if let Some(latest) = observations.last() {
-            head_coach.coach_memory.decay_inactive(latest.date);
+            head_coach
+                .coach_memory
+                .decay_for(latest.date, Some(head_coach.id));
         }
 
         // The judgements organ, fed from the same chokepoint and the
@@ -3549,15 +3496,22 @@ impl CoachObservationBuilder {
             // was nothing for a career to prove him wrong about, and
             // `IWasWrongAboutHim` could not form even once the audit that
             // scores these views was running.
-            let ceiling = ceilings
+            let ceiling = readings
                 .get(&obs.player_id)
-                .copied()
+                .and_then(|(_, read)| read.projection())
+                .map(|r| r.level / 200.0)
                 .unwrap_or(read)
                 .max(read);
             head_coach.mind.form_judgement(player, read, ceiling, &ctx);
             head_coach
                 .mind
                 .watched(player, obs.effective_rating, obs.is_big_match(), &ctx);
+            if let Some((slot, read)) = readings.get(&obs.player_id)
+                && let Some(view) =
+                    Judgements::of_mut(&mut head_coach.mind.organs.judgements, player)
+            {
+                view.file_role(*slot, *read);
+            }
         }
     }
 }
@@ -3602,6 +3556,7 @@ mod potm_tests {
                 passes_into_box: 0,
                 crosses_attempted: 0,
                 crosses_completed: 0,
+                aerial_duels: None,
                 xg_chain: 0.0,
                 xg_buildup: 0.0,
                 miscontrols: 0,
@@ -3711,6 +3666,7 @@ mod canonical_rating_tests {
                 passes_into_box: 0,
                 crosses_attempted: 0,
                 crosses_completed: 0,
+                aerial_duels: None,
                 xg_chain: 0.0,
                 xg_buildup: 0.0,
                 miscontrols: 0,

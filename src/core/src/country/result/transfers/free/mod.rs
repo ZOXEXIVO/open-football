@@ -1,5 +1,5 @@
 pub mod audit;
-pub(in crate::country::result::transfers) mod competition;
+pub(super) mod competition;
 mod depth;
 mod market;
 pub mod precontract;
@@ -7,7 +7,7 @@ pub mod pricing;
 
 use self::depth::EmergencyDepthRequestIntent;
 use self::market::FreeAgentMarketPass;
-pub(in crate::country::result) use self::market::{FreeAgentLedger, FreeAgentWorld};
+pub(crate) use self::market::{FreeAgentLedger, FreeAgentWorld};
 use self::pricing::{BuyerRoleFit, FreeAgentMarketCalculator, FreeAgentOfferPricing};
 use super::config::TransferConfig;
 use super::execution::{
@@ -27,6 +27,7 @@ use crate::club::player::transfer::{
     FreeAgentBlockReason, LevelFloor, MarketStage, PreContractAgreement,
 };
 use crate::club::staff::coach::projection::ArrivalCandidate;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
 use crate::club::team::squad::{ContractRenewalManager, WageStructureSnapshot};
@@ -96,7 +97,7 @@ static UNKNOWN_NATIONALITY_WARNED: LazyLock<Mutex<FxHashSet<u32>>> =
 /// for Malta" forever, even after a year of unemployment.
 #[derive(Clone)]
 pub struct GlobalFreeAgentSummary {
-    pub(in crate::country::result::transfers) live_offers: Vec<competition::FreeAgentQuote>,
+    pub(super) live_offers: Vec<competition::FreeAgentQuote>,
     pub experience: RecruitmentExperience,
     pub(crate) arrival: ArrivalCandidate,
     /// The lowest division he will play in. Falls as he stays unsigned.
@@ -785,7 +786,7 @@ impl FreeAgentPass {
     ///
     /// This creates realistic free agent markets where low-quality players
     /// linger while stars get snapped up immediately.
-    pub(in crate::country::result) fn handle_free_agents(
+    pub(crate) fn handle_free_agents(
         country: &mut Country,
         date: NaiveDate,
         world: &FreeAgentWorld<'_>,
@@ -857,7 +858,7 @@ impl FreeAgentPass {
         let fit = SquadFitSnapshot::build(buyer, group, date, registration);
         if !fit.is_emergency()
             && fit.would_be_surplus(
-                player.player_attributes.current_ability,
+                AbilityEstimator::level_on(player, date),
                 PotentialEstimator::observable_ceiling(player, date),
                 player.age(date),
             )
@@ -3258,7 +3259,7 @@ impl GlobalFreeAgentPool {
             let_go_by,
             player_id: player.id,
             player_name: player.full_name.to_string(),
-            ability: player.player_attributes.current_ability,
+            ability: AbilityEstimator::level_on(player, date),
             potential: PotentialEstimator::observable_ceiling(player, date),
             recent_growth: PotentialEstimator::recent_growth(player, date),
             age: player.age(date),

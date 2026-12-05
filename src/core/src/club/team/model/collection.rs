@@ -390,7 +390,7 @@ impl TeamCollection {
             .players
             .players
             .iter()
-            .filter(|player| !player.is_on_loan())
+            .filter(|player| !player.is_on_loan() || player.is_loaned_in_at(club_id))
             .map(|player| (player.id, player.age(date)))
             .collect();
 
@@ -734,6 +734,39 @@ mod coach_change_tests {
             .iter()
             .filter(|e| e.event_type == kind)
             .count()
+    }
+
+    #[test]
+    fn football_audit_incoming_coach_meets_the_first_team_loanee_he_selects() {
+        let day = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let until = NaiveDate::from_ymd_opt(2027, 5, 31).unwrap();
+        let mut borrowed = squad_player(7);
+        borrowed.contract_loan = Some(crate::PlayerClubContract::new_loan(500, until, 2, 20, 1));
+        let mut away = squad_player(8);
+        away.contract_loan = Some(crate::PlayerClubContract::new_loan(500, until, 1, 10, 2));
+        let mut squad = TeamCollection::new(vec![main_team(
+            coach(11),
+            vec![borrowed, away, squad_player(9)],
+        )]);
+        squad.ensure_coach_state(day);
+        squad.teams[0].staffs = StaffCollection::new(vec![coach(12)]);
+        assert!(squad.ensure_coach_state(day.succ_opt().unwrap()));
+        squad.ensure_coach_state(day.succ_opt().unwrap());
+        let manager = squad.teams[0].staffs.head_coach();
+        let working = |id| {
+            manager
+                .dossiers
+                .get(id)
+                .filter(|d| d.open)
+                .map(|d| d.spells)
+        };
+        assert_eq!(working(9), Some(1));
+        assert_eq!(working(8), None);
+        assert_eq!(
+            working(7),
+            Some(1),
+            "the loanee plays for this coach throughout the registration"
+        );
     }
 
     #[test]

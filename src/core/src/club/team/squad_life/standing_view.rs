@@ -73,7 +73,7 @@ impl SquadStandingViewBuilder {
                 id: p.id,
                 group_index: p.position().position_group().index(),
                 is_keeper: p.position() == PlayerPositionType::Goalkeeper,
-                level: AbilityEstimator::observable_level(p),
+                level: AbilityEstimator::level_on(p, today),
                 age: DateUtils::age(p.birth_date, today),
                 salary: p.contract.as_ref().map(|c| c.salary).unwrap_or(0),
             })
@@ -172,7 +172,7 @@ mod tests {
     /// observable estimator does not read the digit, so a fixture that
     /// set it would rank every player identically.
     fn player(id: u32, position: PlayerPositionType, quality: u8, born: i32) -> Player {
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Test".into(), format!("Peer{}", id)))
             .birth_date(NaiveDate::from_ymd_opt(born, 1, 1).unwrap())
@@ -187,7 +187,9 @@ mod tests {
                 }],
             })
             .build()
-            .unwrap()
+            .unwrap();
+        crate::club::player::statistics::TestDisplay::at_level(&mut player, today(), quality);
+        player
     }
 
     fn refresh(players: &mut [Player]) {

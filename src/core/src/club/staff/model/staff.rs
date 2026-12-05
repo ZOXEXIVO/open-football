@@ -3,6 +3,9 @@ extern crate rand;
 use crate::club::mind::organs::goals::GoalKind;
 use crate::club::mind::organs::memory::{ActorRef, EpisodeKind, FactClaim, MindClock};
 use crate::club::mind::verdict::{MindOption, ReasonSet};
+use crate::club::player::model::assurance::{
+    AssuranceObservation, ConsequenceContext, WorkingSpell,
+};
 use crate::club::staff::coach::PlannedRole;
 use crate::club::staff::coach::dossier::closer::{PartingReport, SpellCloser};
 use crate::club::staff::coach::standing::StandingRung;
@@ -969,6 +972,18 @@ impl Staff {
         age: u8,
         today: NaiveDate,
     ) -> SpellOpening {
+        let reader = AssuranceObservation::reader();
+        let recorded = reader
+            .filter(|_| {
+                self.dossiers.len() == self.dossiers.capacity()
+                    && self.dossiers.get(player_id).is_none()
+            })
+            .map(|_| {
+                self.dossiers
+                    .iter()
+                    .map(|r| r.player_id)
+                    .collect::<Vec<_>>()
+            });
         let opening = Dossiers::open(
             &mut self.dossiers,
             player_id,
@@ -977,6 +992,36 @@ impl Staff {
         );
         if opening.is_reunion() {
             ReunionSeeder::seed(self, player_id, age, today);
+        }
+        if let (Some(reader), Some(previous)) = (reader, recorded)
+            && let Some(lost) = previous
+                .into_iter()
+                .find(|&id| self.dossiers.get(id).is_none())
+        {
+            reader.spell(
+                lost,
+                self,
+                ConsequenceContext {
+                    date: today,
+                    club: Some(club_id),
+                    speaker: Some(self.id),
+                },
+                WorkingSpell::Evicted,
+            );
+        }
+        if opening != SpellOpening::AlreadyOpen
+            && let Some(reader) = AssuranceObservation::reader()
+        {
+            reader.spell(
+                player_id,
+                self,
+                ConsequenceContext {
+                    date: today,
+                    club: Some(club_id),
+                    speaker: Some(self.id),
+                },
+                WorkingSpell::Opened(opening),
+            );
         }
         opening
     }
@@ -1007,7 +1052,20 @@ impl Staff {
         cause: SeparationCause,
         today: NaiveDate,
     ) -> Option<EpisodeKind> {
-        SpellCloser::close(self, report, cause, today)
+        let episode = SpellCloser::close(self, report, cause, today);
+        if let Some(reader) = AssuranceObservation::reader() {
+            reader.spell(
+                report.player_id,
+                self,
+                ConsequenceContext {
+                    date: today,
+                    club: Some(report.club_id),
+                    speaker: Some(self.id),
+                },
+                WorkingSpell::Parted(cause),
+            );
+        }
+        episode
     }
 
     /// What he makes of a player he has worked with before, −1..=1.
@@ -1119,7 +1177,7 @@ impl Staff {
         // jobs, or one whose squad had not played, kept a three-month-old
         // grudge at full strength.
         if ctx.simulation.is_month_beginning() {
-            self.coach_memory.decay_inactive(now.date());
+            self.coach_memory.decay_for(now.date(), Some(self.id));
             self.coach_memory.new_month();
         }
 

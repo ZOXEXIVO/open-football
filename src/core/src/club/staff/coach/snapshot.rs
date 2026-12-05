@@ -15,7 +15,12 @@
 use super::PlayerMatchIntent;
 use super::memory::CoachMemoryStore;
 use super::strategy::CoachStrategy;
+use crate::PlayerFieldPositionGroup;
 use crate::club::staff::CoachProfile;
+use crate::club::staff::perception::FootballObserver;
+use crate::club::staff::perception::RoleAssessment;
+use crate::club::staff::perception::RoleReading;
+use crate::r#match::squad::selection::TacticalDuty;
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 
@@ -52,5 +57,39 @@ impl CoachMatchSnapshot {
             date,
             player_intents: FxHashMap::default(),
         }
+    }
+}
+
+/// Matchday readings needed to compare bench options for the job still to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BenchAssessment {
+    pub duties: [Option<RoleReading>; 3],
+    pub goalkeeper: Option<RoleReading>,
+}
+
+impl BenchAssessment {
+    pub fn from_player(
+        player: &crate::Player,
+        slot: crate::PlayerPositionType,
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
+    ) -> Self {
+        Self::from_roles(&RoleAssessment::for_squad(player, observer, date), slot)
+    }
+
+    pub(crate) fn from_roles(
+        roles: &[[RoleAssessment; 3]; 4],
+        slot: crate::PlayerPositionType,
+    ) -> Self {
+        Self {
+            duties: roles[slot.position_group().index()].map(RoleAssessment::for_shirt),
+            goalkeeper: roles[PlayerFieldPositionGroup::Goalkeeper.index()]
+                [TacticalDuty::Support as usize]
+                .for_shirt(),
+        }
+    }
+
+    pub fn level(&self, duty: TacticalDuty) -> f32 {
+        self.duties[duty as usize].map_or(90.0, |r| r.level)
     }
 }

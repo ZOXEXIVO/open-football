@@ -377,12 +377,12 @@ impl MoveInputs {
 /// dossier. The two are allowed to disagree and frequently should: a
 /// manager who remembers moving a squad player on remembers it as routine,
 /// and the player remembers being moved on.
-pub(in crate::transfers) struct PlayerManagerAffinity;
+pub(crate) struct PlayerManagerAffinity;
 
 impl PlayerManagerAffinity {
     /// −1..=1, and exactly zero for the overwhelming majority of moves,
     /// where the two of them have never met.
-    pub(in crate::transfers) fn of(player: &Player, buying_club: &Club, date: NaiveDate) -> f32 {
+    pub(crate) fn of(player: &Player, buying_club: &Club, date: NaiveDate) -> f32 {
         let Some(coach) = buying_club
             .teams
             .main()

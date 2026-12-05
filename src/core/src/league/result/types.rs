@@ -44,6 +44,8 @@ pub struct LeagueMatch {
     /// hand the selector a `SelectionCompetition::DomesticCup`. Normal
     /// league fixtures leave them `None`.
     pub cup_round: Option<u8>,
+    /// Year this edition's opening round was drawn.
+    pub cup_edition: Option<u16>,
     pub cup_total_rounds: Option<u8>,
 }
 
@@ -74,6 +76,7 @@ impl From<ScheduleItem> for LeagueMatch {
             away_team_id: item.away_team_id,
             result: None,
             cup_round: None,
+            cup_edition: None,
             cup_total_rounds: None,
         };
 

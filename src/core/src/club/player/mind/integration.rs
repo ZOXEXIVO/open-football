@@ -79,6 +79,7 @@ impl Fixture {
     /// unless the player has the starts to meet `target_value`.
     fn overdue_promise(made_on: NaiveDate, importance: u8, public: bool) -> ManagerPromise {
         ManagerPromise {
+            origin: Default::default(),
             kind: ManagerPromiseKind::StartingRole,
             made_on,
             deadline: made_on + Duration::days(90),

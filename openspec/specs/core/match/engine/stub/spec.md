@@ -141,9 +141,7 @@ SHALL follow from the normal post-match handling, with nothing stub-specific dow
 
 ### Requirement: A stubbed world keeps its results in band and its cost low
 
-Across a stubbed world over a season, results SHALL stay inside the bands the stub is calibrated to: goals per match,
-share of draws, share of goalless draws, and home share of goals. A stubbed world day SHALL NOT cost more than 15% over
-the previous stub. With the `match-stub` feature off, nothing in match simulation SHALL change.
+Across a stubbed world over a season, goals per match, draws, goalless draws and the home share of goals SHALL stay within the existing calibration. On the same build profile, host and world workload, a stubbed world day SHALL cost at most 15% above the preceding baseline. With the `match-stub` feature off, the full engine SHALL apply its own substitution rules and the shared coaching judgement independently of the stub's timeline or random draws.
 
 #### Scenario: A stubbed season reads like football
 
@@ -153,5 +151,19 @@ the previous stub. With the `match-stub` feature off, nothing in match simulatio
 
 #### Scenario: The real engine is untouched
 
-- **WHEN** the `match-stub` feature is off
-- **THEN** a seeded engine match produces exactly what it produced before this change
+- **WHEN** only the stub's timeline implementation changes and the shared coaching policy is held fixed
+- **THEN** a seeded full-engine match produces the same result with the stub feature off
+
+### Requirement: A fast fixture uses the coach's opportunity at the time of substitution
+
+At a discretionary change the fast match SHALL use the coach's projected role fit, match intent, the score so far, time remaining and available players to choose the incoming player. It SHALL preserve the feature's seeded repeatability, legal changes, serious-injury handling, and measured minutes and performance lines. It SHALL use only observations available by the decision and SHALL leave unsupported live details unknown.
+
+#### Scenario: A later goal cannot inform an earlier decision
+
+- **WHEN** two fast fixtures have identical coaches, benches, evidence, decision randomness, score and events through the 80th-minute change, and their eventual results differ
+- **THEN** the coach makes the same choice at that change
+
+#### Scenario: A stubbed cameo is real football for the staff
+
+- **WHEN** the fast match introduces a prospect for seven minutes and a scout covers the fixture
+- **THEN** both the coach's result and the scout's evidence identify that appearance and its seven minutes, with only the recorded actions available for assessment

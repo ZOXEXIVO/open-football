@@ -15,6 +15,7 @@
 //! callers all have a "no memory" fall-back that defers to the existing
 //! score, so old saves and freshly-built staff load without surprise.
 
+use crate::club::player::model::assurance::AssuranceObservation;
 use crate::club::staff::CoachProfile;
 use crate::club::staff::coach::standing::{
     CoachStanding, EvidenceLens, LadderContext, StandingEvidence, StandingLadder, StandingTuning,
@@ -302,6 +303,46 @@ pub struct CoachMemoryStore {
     records: FxHashMap<u32, CoachMemory>,
 }
 
+/// The parts of a player's history the manager uses for a live change.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MatchdayTrust {
+    tactical: f32,
+    big_match: f32,
+    training: f32,
+    role: f32,
+    strong_games: u8,
+    proven: bool,
+}
+
+impl MatchdayTrust {
+    pub fn from_memory(record: &CoachMemory) -> Self {
+        Self {
+            tactical: record.tactical_trust,
+            big_match: record.big_match_trust,
+            training: record.training_trust,
+            role: record.role_fit_confidence,
+            strong_games: record.recent_high_rating_count,
+            proven: record.flags.contains(CoachMemoryFlags::BIG_MATCH_PROVEN),
+        }
+    }
+
+    pub fn for_player(self, player_id: u32) -> CoachMemory {
+        let mut record = CoachMemory {
+            player_id,
+            tactical_trust: self.tactical,
+            big_match_trust: self.big_match,
+            training_trust: self.training,
+            role_fit_confidence: self.role,
+            recent_high_rating_count: self.strong_games,
+            ..Default::default()
+        };
+        if self.proven {
+            record.flags.insert(CoachMemoryFlags::BIG_MATCH_PROVEN);
+        }
+        record
+    }
+}
+
 impl CoachMemoryStore {
     pub fn new() -> Self {
         Self::default()
@@ -458,13 +499,36 @@ impl CoachMemoryStore {
             .map(|record| &mut record.standing)
     }
 
+    /// Owing a player a chance requires no prior judgement of his play.
+    pub(crate) fn standing_for_promise(&mut self, player_id: u32) -> &mut CoachStanding {
+        &mut self
+            .records
+            .entry(player_id)
+            .or_insert_with(|| CoachMemory {
+                player_id,
+                ..Default::default()
+            })
+            .standing
+    }
+
     /// Soften streak counters and pull EMAs toward the long-form
     /// baseline for any player the coach hasn't observed in
     /// [`INACTIVE_DECAY_DAYS`] days. Called from `Staff::simulate`
     /// monthly so dormant records don't punish a returning player.
     pub fn decay_inactive(&mut self, today: NaiveDate) {
+        self.decay_for(today, None);
+    }
+
+    pub(crate) fn decay_for(&mut self, today: NaiveDate, owner: Option<u32>) {
         for record in self.records.values_mut() {
-            MemoryEngine::decay_if_inactive(record, today);
+            let score = record.standing.score;
+            let trust = record.tactical_trust;
+            if MemoryEngine::decay_if_inactive(record, today)
+                && let Some(owner) = owner
+                && let Some(reader) = AssuranceObservation::reader()
+            {
+                reader.inactive(owner, today, record, trust, score);
+            }
         }
     }
 
@@ -790,13 +854,13 @@ impl MemoryEngine {
         }
     }
 
-    fn decay_if_inactive(record: &mut CoachMemory, today: NaiveDate) {
+    fn decay_if_inactive(record: &mut CoachMemory, today: NaiveDate) -> bool {
         let Some(last) = record.last_observed_date else {
-            return;
+            return false;
         };
         let days = (today - last).num_days();
         if days < INACTIVE_DECAY_DAYS {
-            return;
+            return false;
         }
         // A standing nobody is adding to softens as well. The context here
         // is deliberately the default: a man the coach has not seen for a
@@ -834,6 +898,7 @@ impl MemoryEngine {
         if days > INACTIVE_DECAY_DAYS * 2 {
             record.flags.remove(CoachMemoryFlags::EARLY_HOOK_RECENT);
         }
+        true
     }
 }
 

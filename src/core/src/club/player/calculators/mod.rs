@@ -1,4 +1,5 @@
 mod calculator;
+mod market_growth;
 mod package;
 mod release;
 mod wage;

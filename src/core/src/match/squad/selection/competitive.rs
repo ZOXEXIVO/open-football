@@ -175,9 +175,9 @@ impl SelectionScoringContext<'_> {
         let picked_gk = self
             .pick_forced_goalkeeper(available, used_ids)
             .or_else(|| self.pick_best_goalkeeper(available, used_ids, true))
-            .or_else(|| Self::pick_any_goalkeeper_fallback(available, used_ids));
+            .or_else(|| self.pick_any_goalkeeper_fallback(available, used_ids));
         if let Some(gk) = picked_gk {
-            squad.push(MatchPlayer::from_player(
+            squad.push(self.engine.match_player(
                 team_id,
                 gk,
                 PlayerPositionType::Goalkeeper,
@@ -188,7 +188,7 @@ impl SelectionScoringContext<'_> {
         } else {
             debug!("No goalkeeper found at all — picking any player as GK");
             if let Some(any) = SlotFit::pick_best_unused(available, used_ids) {
-                squad.push(MatchPlayer::from_player(
+                squad.push(self.engine.match_player(
                     team_id,
                     any,
                     PlayerPositionType::Goalkeeper,
@@ -220,13 +220,10 @@ impl SelectionScoringContext<'_> {
         let assignments = self.assign_outfield_slots(available, used_ids, &outfield_slots);
 
         for (pos, player) in assignments {
-            squad.push(MatchPlayer::from_player(
-                team_id,
-                player,
-                pos,
-                false,
-                Some(self.date),
-            ));
+            squad.push(
+                self.engine
+                    .match_player(team_id, player, pos, false, Some(self.date)),
+            );
             used_ids.push(player.id);
         }
     }
@@ -263,8 +260,11 @@ impl SelectionScoringContext<'_> {
 
             match best {
                 Some(player) => {
-                    let pos = SlotFit::best_tactical_position(player, self.tactics);
-                    squad.push(MatchPlayer::from_player(
+                    let Some(pos) = SlotFit::vacant_outfield_position(player, self.tactics, squad)
+                    else {
+                        break;
+                    };
+                    squad.push(self.engine.match_player(
                         team_id,
                         player,
                         pos,
@@ -295,12 +295,15 @@ impl SelectionScoringContext<'_> {
 
             match best {
                 Some(player) => {
-                    let pos = SlotFit::best_tactical_position(player, self.tactics);
+                    let Some(pos) = SlotFit::vacant_outfield_position(player, self.tactics, squad)
+                    else {
+                        break;
+                    };
                     debug!(
                         "Emergency fill: using {} as outfield player",
                         player.full_name
                     );
-                    squad.push(MatchPlayer::from_player(
+                    squad.push(self.engine.match_player(
                         team_id,
                         player,
                         pos,
@@ -418,7 +421,8 @@ impl SelectionScoringContext<'_> {
                     used_ids.retain(|id| *id != old_id);
                     used_ids.push(new_player.id);
                     squad[idx] =
-                        MatchPlayer::from_player(team_id, new_player, slot, false, Some(self.date));
+                        self.engine
+                            .match_player(team_id, new_player, slot, false, Some(self.date));
                     swapped = true;
                 }
             }
@@ -450,7 +454,7 @@ impl SelectionScoringContext<'_> {
         let pass = BalanceSwapPass::standard();
         let allowed_loss = pass.allowed_slot_loss(self.room);
         let objective = ObjectiveResolver::resolve(self.game_model);
-        let baseline = LineupBalanceScorer::score(squad, &player_by_id, objective);
+        let baseline = LineupBalanceScorer::score(squad, &player_by_id, objective, self.engine);
 
         for idx in 0..squad.len() {
             let Some((current, slot)) = self.swappable_starter(squad, idx, &player_by_id) else {
@@ -479,14 +483,18 @@ impl SelectionScoringContext<'_> {
                 }
                 // Probe the swap balance.
                 let saved = squad[idx].id;
-                squad[idx] = MatchPlayer::from_player(team_id, cand, slot, false, Some(self.date));
-                let after = LineupBalanceScorer::score(squad, &player_by_id, objective);
+                squad[idx] = self
+                    .engine
+                    .match_player(team_id, cand, slot, false, Some(self.date));
+                let after =
+                    LineupBalanceScorer::score(squad, &player_by_id, objective, self.engine);
                 let balance_gain = after - baseline;
                 // Restore so we make the swap only once we've picked the best.
                 let original = player_by_id.get(&saved).copied();
                 if let Some(orig) = original {
                     squad[idx] =
-                        MatchPlayer::from_player(team_id, orig, slot, false, Some(self.date));
+                        self.engine
+                            .match_player(team_id, orig, slot, false, Some(self.date));
                 }
                 if balance_gain < pass.min_balance_gain {
                     continue;
@@ -505,7 +513,8 @@ impl SelectionScoringContext<'_> {
                 used_ids.retain(|id| *id != old_id);
                 used_ids.push(new_player.id);
                 squad[idx] =
-                    MatchPlayer::from_player(team_id, new_player, slot, false, Some(self.date));
+                    self.engine
+                        .match_player(team_id, new_player, slot, false, Some(self.date));
             }
         }
     }
@@ -528,13 +537,10 @@ impl SelectionScoringContext<'_> {
             } else {
                 SlotFit::best_tactical_position(player, self.tactics)
             };
-            subs.push(MatchPlayer::from_player(
-                team_id,
-                player,
-                pos,
-                false,
-                Some(self.date),
-            ));
+            subs.push(
+                self.engine
+                    .match_player(team_id, player, pos, false, Some(self.date)),
+            );
             used.push(player.id);
         };
         // A second goalkeeper is named only where the bench is long
@@ -688,13 +694,10 @@ impl SelectionScoringContext<'_> {
                 break;
             }
             let pos = SlotFit::best_tactical_position(player, self.tactics);
-            subs.push(MatchPlayer::from_player(
-                team_id,
-                player,
-                pos,
-                false,
-                Some(self.date),
-            ));
+            subs.push(
+                self.engine
+                    .match_player(team_id, player, pos, false, Some(self.date)),
+            );
             used_ids.push(player.id);
         }
     }
@@ -726,7 +729,7 @@ impl SelectionScoringContext<'_> {
         };
 
         if subs.len() < self.bench_size {
-            subs.push(MatchPlayer::from_player(
+            subs.push(self.engine.match_player(
                 team_id,
                 gk,
                 PlayerPositionType::Goalkeeper,
@@ -747,7 +750,7 @@ impl SelectionScoringContext<'_> {
         let old_id = subs[idx].id;
         used_ids.retain(|id| *id != old_id);
         used_ids.push(gk.id);
-        subs[idx] = MatchPlayer::from_player(
+        subs[idx] = self.engine.match_player(
             team_id,
             gk,
             PlayerPositionType::Goalkeeper,
@@ -959,7 +962,13 @@ impl SelectionScoringContext<'_> {
         let Some(model) = self.game_model else {
             return 0.0;
         };
-        OpponentMatchupScorer::score(player, slot, &model.opponent_profile)
+        OpponentMatchupScorer::from_reads(
+            self.engine.reading(player, TacticalDuty::Attack),
+            self.engine.reading(player, TacticalDuty::Defend),
+            self.engine.reading(player, TacticalDuty::Support),
+            slot,
+            &model.opponent_profile,
+        )
     }
 
     /// Role/duty fit, mapped onto a bounded `[-1.8, 1.8]` signed term —
@@ -970,8 +979,9 @@ impl SelectionScoringContext<'_> {
         if self.game_model.is_none() {
             return 0.0;
         }
-        let duty = self.duty_for_slot(slot);
-        let fit = RoleDutyFitScorer::score(player, slot, duty);
+        let duty = TacticalDuty::for_shirt(slot, Some(self.tactics));
+        let fit =
+            RoleDutyFitScorer::from_read(player, slot, self.engine.reading_for(player, slot, duty));
         ((fit - 0.55) * 3.6).clamp(-1.8, 1.8)
     }
 
@@ -999,25 +1009,6 @@ impl SelectionScoringContext<'_> {
         // Extra premium scaled by policy.medical_caution. Capped low so it
         // can shape close calls without doubling the base penalty.
         -base * (model.coach_tendencies.medical_caution - 0.5).max(0.0) * 0.6
-    }
-
-    /// Resolve the duty for a slot from the formation context. The
-    /// current `Tactics` model doesn't carry per-slot duties yet, so
-    /// the helper infers a sensible default from the slot position.
-    /// When a richer formation-with-duties model arrives, swap this
-    /// out for a lookup; the rest of the slot scoring stays unchanged.
-    fn duty_for_slot(&self, slot: PlayerPositionType) -> TacticalDuty {
-        use PlayerPositionType::*;
-        match slot {
-            Goalkeeper | Sweeper | DefenderCenter | DefenderCenterLeft | DefenderCenterRight
-            | DefenderLeft | DefenderRight | DefensiveMidfielder => TacticalDuty::Defend,
-            WingbackLeft
-            | WingbackRight
-            | MidfielderCenter
-            | MidfielderCenterLeft
-            | MidfielderCenterRight => TacticalDuty::Support,
-            _ => TacticalDuty::Attack,
-        }
     }
 
     /// The match context a coach-memory read needs. Built in one place so
@@ -1132,8 +1123,10 @@ impl SelectionScoringContext<'_> {
             return 0.0;
         };
         let plan = BenchScenarioPlan::build(model.match_type, model.tactical_objective);
-        let coverage =
-            plan.cover_score(|scenario| BenchScenarioScorer::coverage(player, scenario, self.date));
+        let intent = self.player_intent(player);
+        let coverage = plan.cover_score(|scenario| {
+            BenchScenarioScorer::coverage(player, scenario, self.engine, intent)
+        });
         // Headline scenario coverage carries a slightly bigger weight
         // than the fixed role fit since it's the scenario-aware
         // bench's primary signal.
@@ -1143,7 +1136,7 @@ impl SelectionScoringContext<'_> {
             model.match_type,
             MatchTypeSignal::CupFinal | MatchTypeSignal::ContinentalKnockout
         ) {
-            bonus += BenchScenarioScorer::penalty_value(player) * 1.0;
+            bonus += BenchScenarioScorer::penalty_value(player, self.engine);
         }
         bonus
     }
@@ -1152,11 +1145,11 @@ impl SelectionScoringContext<'_> {
         match role {
             BenchRole::DefensiveCover => Self::defensive_cover(player),
             BenchRole::MidfieldControl => Self::midfield_control(player),
-            BenchRole::Creator => Self::creator(player),
+            BenchRole::Creator => self.creator(player),
             BenchRole::WideOption => Self::wide_option(player),
             BenchRole::Striker => Self::striker(player),
             BenchRole::Utility => self.utility(player),
-            BenchRole::Impact => Self::impact(player),
+            BenchRole::Impact => self.impact(player),
         }
     }
 
@@ -1210,7 +1203,7 @@ impl SelectionScoringContext<'_> {
         }
     }
 
-    fn creator(player: &Player) -> f32 {
+    fn creator(&self, player: &Player) -> f32 {
         let positional = Self::has_any(
             player,
             &[
@@ -1220,10 +1213,11 @@ impl SelectionScoringContext<'_> {
                 PlayerPositionType::MidfielderCenter,
             ],
         );
-        let creative = (player.skills.mental.vision
-            + player.skills.technical.passing
-            + player.skills.technical.technique)
-            / 60.0;
+        let creative = self
+            .engine
+            .reading(player, TacticalDuty::Attack)
+            .duty
+            .map_or(0.0, |read| read.level / 200.0);
         if positional {
             creative.max(0.45)
         } else {
@@ -1267,13 +1261,11 @@ impl SelectionScoringContext<'_> {
         (covered as f32 / 3.0).clamp(0.0, 1.0)
     }
 
-    fn impact(player: &Player) -> f32 {
-        let attacking = (player.skills.technical.dribbling
-            + player.skills.technical.finishing
-            + player.skills.mental.flair
-            + player.skills.physical.pace)
-            / 80.0;
-        attacking.clamp(0.0, 1.0)
+    fn impact(&self, player: &Player) -> f32 {
+        self.engine
+            .reading(player, TacticalDuty::Attack)
+            .for_shirt()
+            .map_or(0.0, |r| r.level / 200.0)
     }
 
     /// Best manager-pinned goalkeeper, or `None` when no force-selected keeper
@@ -1372,6 +1364,7 @@ impl SelectionScoringContext<'_> {
     /// emergency path. Independent of the scoring context, so it's an
     /// associated function rather than a method.
     fn pick_any_goalkeeper_fallback<'p>(
+        &self,
         available: &[&'p Player],
         used_ids: &[u32],
     ) -> Option<&'p Player> {
@@ -1380,9 +1373,15 @@ impl SelectionScoringContext<'_> {
             .filter(|p| !used_ids.contains(&p.id))
             .filter(|p| p.positions.is_goalkeeper())
             .max_by(|a, b| {
-                let sa = a.skills.goalkeeping.handling + a.skills.goalkeeping.reflexes;
-                let sb = b.skills.goalkeeping.handling + b.skills.goalkeeping.reflexes;
-                sa.partial_cmp(&sb).unwrap_or(Ordering::Equal)
+                self.engine
+                    .goalkeeper_score(a, self.staff, self.is_friendly, self.date)
+                    .total_cmp(&self.engine.goalkeeper_score(
+                        b,
+                        self.staff,
+                        self.is_friendly,
+                        self.date,
+                    ))
+                    .then_with(|| b.id.cmp(&a.id))
             })
             .copied()
     }

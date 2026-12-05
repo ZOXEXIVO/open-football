@@ -87,14 +87,10 @@ enum PursuitOutcome {
 }
 
 /// The pass itself: decide, write, then clear the duds.
-pub(in crate::transfers::pipeline) struct DomesticApproachPass;
+pub(crate) struct DomesticApproachPass;
 
 impl DomesticApproachPass {
-    pub(in crate::transfers::pipeline) fn run(
-        country: &mut Country,
-        market_map: &MarketMap,
-        date: NaiveDate,
-    ) {
+    pub(crate) fn run(country: &mut Country, market_map: &MarketMap, date: NaiveDate) {
         let mut actions: Vec<NegotiationAction> = Vec::new();
         let mut plausibility_rejected: Vec<PlausibilityReject> = Vec::new();
         let price_level = country.settings.pricing.price_level;
@@ -167,7 +163,7 @@ impl DomesticApproachPass {
         let buying_league_reputation = suitor.division;
 
         let avg_ability = {
-            let avg = team.players.current_ability_avg();
+            let avg = AbilityEstimator::squad_level(&team.players, date);
             if avg == 0 { 50 } else { avg }
         };
 

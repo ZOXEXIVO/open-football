@@ -1,38 +1,17 @@
-use crate::Club;
-use crate::TeamType;
 use crate::club::academy::ClubAcademy;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::{CompletedTransfer, TransferType};
+use crate::{Club, Player, TeamType};
 use chrono::NaiveDate;
 use log::debug;
 
 impl Club {
-    /// Weekly rescue for a youth squad that cannot put a team on the
-    /// pitch.
-    ///
-    /// The academy → youth pathway used to have exactly one door and it
-    /// opened one morning a year, on the country's season-start day.
-    /// That is fine for a club whose U18 already exists; it is useless
-    /// for the large majority that begin a new world with an empty or
-    /// half-empty one, because the source data carries no youth records
-    /// for them. Those clubs sat on a full academy — thirty-odd boys,
-    /// training every week — while their U18 played short, in some
-    /// countries for eleven months, because the season had started three
-    /// weeks before the world did.
-    ///
-    /// So: when a youth squad is under eleven, the club promotes from
-    /// its own academy the way a real one does, down to age fourteen,
-    /// and only as far as a fielding eleven plus three substitutes.
-    /// Everything about it is bounded — one rescue a month, never past
-    /// the academy's own [`ClubAcademy::call_up_capacity`], and it stops
-    /// the moment the squad can field a team. The seasonal graduation
-    /// round is untouched: this is the club not forfeiting, not a second
-    /// throughput channel.
-    ///
-    /// Returns the transfer records so the country layer files them the
-    /// same way it files graduation day.
-    pub(in crate::club::process) fn process_youth_emergency_callups(
+    /// Each week a club can promote fit academy players to a youth side with
+    /// fixtures. A squad below eleven can fill its bench up to fourteen.
+    /// A side without a registered keeper of borrowing age can take one
+    /// academy goalkeeper. All brackets share the academy's monthly allowance.
+    pub(crate) fn process_youth_emergency_callups(
         &mut self,
         date: NaiveDate,
     ) -> Vec<CompletedTransfer> {
@@ -54,28 +33,15 @@ impl Club {
         // ranking by the size of the hole sent fourteen-year-olds into a
         // league-less U21 that never plays while the U19 next to it
         // forfeited.
-        let brackets: Vec<(TeamType, usize, usize)> = TeamType::YOUTH_PROGRESSION
-            .iter()
-            .filter_map(|team_type| {
-                let idx = self.teams.index_of_type(*team_type)?;
-                let team = &self.teams.teams[idx];
-                let squad = team.players.len();
-                (team.league_id.is_some() && squad < ClubAcademy::EMERGENCY_YOUTH_SIZE)
-                    .then_some((*team_type, idx, squad))
-            })
-            .collect();
-
-        for (team_type, idx, squad) in brackets {
+        for &team_type in TeamType::YOUTH_PROGRESSION {
             if budget == 0 {
                 break;
             }
-            // Continuous in the size of the hole: an empty squad gets
-            // fourteen, a squad of nine gets five. No severity ladder —
-            // the deficit already is one.
-            let wanted = ClubAcademy::EMERGENCY_YOUTH_TARGET
-                .saturating_sub(squad)
-                .min(budget);
-            let called_up = self.academy.emergency_call_up(date, wanted);
+            let Some(idx) = self.teams.index_of_type(team_type) else {
+                continue;
+            };
+            let squad = self.teams.teams[idx].players.len();
+            let called_up = self.emergency_youth_players(idx, date, budget);
             if called_up.is_empty() {
                 continue;
             }
@@ -96,7 +62,7 @@ impl Club {
             );
 
             for mut player in called_up {
-                player.on_academy_graduation(&career_home, date);
+                self.register_academy_graduate(&mut player, &career_home, date);
                 transfers.push(
                     CompletedTransfer::new(
                         player.id,
@@ -123,12 +89,40 @@ impl Club {
         }
         transfers
     }
+
+    fn emergency_youth_players(
+        &mut self,
+        idx: usize,
+        date: NaiveDate,
+        budget: usize,
+    ) -> Vec<Player> {
+        let team = &self.teams.teams[idx];
+        let size = team.players.len();
+        if team.league_id.is_none() || size >= ClubAcademy::SOFT_MAX_YOUTH_SIZE {
+            return Vec::new();
+        }
+        // A registered keeper's temporary absence is a matchday selection decision.
+        // A permanent academy place is justified when the club has nobody of borrowing age.
+        let has_keeper = self.teams.teams.iter().any(|squad| {
+            squad.players.players.iter().any(|p| {
+                p.positions.is_goalkeeper() && team.team_type.can_register_guest(p.birth_date, date)
+            })
+        });
+        let mut players = Vec::new();
+        if !has_keeper && let Some(keeper) = self.academy.emergency_goalkeeper(date) {
+            players.push(keeper);
+        }
+        if size < ClubAcademy::EMERGENCY_YOUTH_SIZE {
+            let wanted = (ClubAcademy::EMERGENCY_YOUTH_TARGET - size).min(budget);
+            players.extend(self.academy.emergency_call_up(date, wanted - players.len()));
+        }
+        players
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Player;
     use crate::academy::ClubAcademy;
     use crate::shared::Location;
     use crate::{
@@ -168,6 +162,18 @@ mod tests {
             player.player_attributes.condition = 8500;
             player.player_attributes.jadedness = 0;
             player.player_attributes.is_injured = false;
+            player
+        }
+
+        fn keeper(id: u32, age: u8) -> Player {
+            let mut player = Self::prospect(age);
+            player.id = id;
+            player.positions = crate::PlayerPositions {
+                positions: vec![crate::PlayerPosition {
+                    position: PlayerPositionType::Goalkeeper,
+                    level: 20,
+                }],
+            };
             player
         }
 
@@ -294,6 +300,168 @@ mod tests {
             assert_eq!(spell.team_slug, "main");
             assert_eq!(spell.joined_date, date);
         }
+    }
+
+    #[test]
+    fn emergency_graduates_receive_their_development_plans_on_registration() {
+        let date = Fixture::date();
+        let mut club = Fixture::club(10, 14, &[16; 30]);
+        club.academy.players.add(Fixture::keeper(810, 16));
+        let moves = club.process_youth_emergency_callups(date);
+        assert_eq!(moves.len(), 4);
+        for moved in moves {
+            let graduate = club.teams.teams[1].players.find(moved.player_id).unwrap();
+            let plan = graduate
+                .plan()
+                .expect("a graduated player has a club development plan from his registration day");
+            let expected =
+                crate::PlayerPlan::from_graduation(graduate.position().position_group(), date);
+            assert_eq!(plan.stage, expected.stage);
+            assert_eq!(plan.role, expected.role);
+            assert_eq!(plan.mandate, expected.mandate);
+            assert_eq!(plan.stage_since, date);
+            assert_eq!(plan.review_on, expected.review_on);
+        }
+        assert!(
+            club.academy
+                .players
+                .players
+                .iter()
+                .all(|p| p.plan().is_none())
+        );
+    }
+
+    #[test]
+    fn a_keeperless_youth_squad_can_call_up_one_academy_keeper() {
+        let date = Fixture::date();
+        let mut club = Fixture::club(22, 4, &[15; 27]);
+        let mut keeper = Fixture::keeper(2001052498, 16);
+        keeper.birth_date = NaiveDate::from_ymd_opt(2010, 5, 14).unwrap();
+        club.academy.players.add(keeper);
+        // The older side has no fixtures to staff.
+        club.teams.teams[2].league_id = None;
+        assert!(club.academy.emergency_allowance(date) > 0);
+        let transfers = club.process_youth_emergency_callups(date);
+        assert_eq!(
+            transfers.len(),
+            1,
+            "22 outfielders, no registered keeper within the borrowing age, one fit academy keeper"
+        );
+        let youth = &club.teams.teams[1];
+        assert_eq!(youth.players.len(), 23);
+        assert_eq!(club.academy.players.len(), 27);
+        let ctx = crate::r#match::SelectionContext {
+            date,
+            is_friendly: true,
+            ..Default::default()
+        };
+        let sheet = youth.get_rotation_match_squad_with_reserves(&[], &ctx);
+        let starter = sheet
+            .main_squad
+            .iter()
+            .find(|p| p.tactical_position.current_position == PlayerPositionType::Goalkeeper)
+            .unwrap();
+        assert_eq!(starter.id, 2001052498);
+        assert!(
+            club.process_youth_emergency_callups(date + chrono::Duration::days(35))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_youth_squad_can_borrow_a_registered_keeper_until_his_birthday() {
+        let date = Fixture::date();
+        let mut club = Fixture::club(22, 14, &[15; 27]);
+        let mut senior = Fixture::keeper(801, 23);
+        senior.birth_date = NaiveDate::from_ymd_opt(2002, 9, 8).unwrap();
+        senior.player_attributes.is_injured = true;
+        club.teams.teams[0].players.add(senior);
+        club.academy.players.add(Fixture::keeper(802, 16));
+        club.academy.players.add(Fixture::keeper(803, 16));
+        assert!(club.process_youth_emergency_callups(date).is_empty());
+        let moves = club.process_youth_emergency_callups(date.succ_opt().unwrap());
+        assert_eq!(moves.len(), 1);
+        assert_eq!(Fixture::squad(&club, TeamType::U18), 23);
+        assert_eq!(Fixture::squad(&club, TeamType::U20), 14);
+        assert!(
+            club.teams.teams[1]
+                .players
+                .players
+                .iter()
+                .any(|p| p.positions.is_goalkeeper())
+        );
+    }
+
+    #[test]
+    fn a_short_squad_keeps_one_place_for_a_ready_goalkeeper() {
+        let date = Fixture::date();
+        let mut club = Fixture::club(10, 14, &[17; 30]);
+        let mut keeper = Fixture::keeper(804, 14);
+        keeper.player_attributes.current_ability = 1;
+        club.academy.players.add(keeper);
+        let count = club.academy.players.len();
+        let moves = club.process_youth_emergency_callups(date);
+        assert_eq!(moves.len(), 4);
+        assert_eq!(Fixture::squad(&club, TeamType::U18), 14);
+        assert_eq!(club.academy.players.len(), count - 4);
+        assert!(
+            club.teams.teams[1]
+                .players
+                .players
+                .iter()
+                .any(|p| p.id == 804)
+        );
+    }
+
+    #[test]
+    fn a_goalkeeping_vacancy_respects_player_welfare_and_squad_capacity() {
+        let date = Fixture::date();
+        let mut club = Fixture::club(22, 14, &[15; 27]);
+        club.teams.teams[2].league_id = None;
+        club.academy.players.add(Fixture::keeper(805, 13));
+        let mut injured = Fixture::keeper(806, 17);
+        injured.player_attributes.is_injured = true;
+        club.academy.players.add(injured);
+        let mut tired = Fixture::keeper(807, 16);
+        tired.player_attributes.jadedness = 7501;
+        club.academy.players.add(tired);
+        let mut unfit = Fixture::keeper(808, 16);
+        unfit.player_attributes.condition = 4999;
+        club.academy.players.add(unfit);
+        assert!(club.process_youth_emergency_callups(date).is_empty());
+        club.academy.players.add(Fixture::keeper(809, 16));
+        while club.teams.teams[1].players.len() < ClubAcademy::SOFT_MAX_YOUTH_SIZE {
+            club.teams.teams[1].players.add(Fixture::prospect(17));
+        }
+        assert!(club.process_youth_emergency_callups(date).is_empty());
+    }
+
+    #[test]
+    fn academy_age_limits_follow_the_players_birthday() {
+        use crate::academy::AcademyCallUpMode;
+        let date = Fixture::date();
+        let birthday = date.succ_opt().unwrap();
+        let mut academy = Fixture::club(11, 12, &[15; 27]).academy;
+        let mut young = Fixture::keeper(901, 14);
+        young.birth_date = NaiveDate::from_ymd_opt(2012, 9, 8).unwrap();
+        assert!(
+            !academy.is_call_up_eligible(&young, date, AcademyCallUpMode::Emergency),
+            "still thirteen"
+        );
+        assert!(academy.is_call_up_eligible(&young, birthday, AcademyCallUpMode::Emergency));
+        let mut overdue = Fixture::prospect(17);
+        overdue.id = 902;
+        overdue.birth_date = NaiveDate::from_ymd_opt(2009, 9, 8).unwrap();
+        academy.players.add(overdue);
+        assert!(academy.graduate_age_overdue(date, 17, 1).is_empty());
+        assert_eq!(academy.graduate_age_overdue(birthday, 17, 1)[0].id, 902);
+        let mut senior = Fixture::keeper(903, 18);
+        senior.birth_date = NaiveDate::from_ymd_opt(2008, 9, 8).unwrap();
+        assert!(academy.is_graduation_eligible(&senior, date));
+        assert!(!academy.is_graduation_eligible(&senior, birthday));
+        academy.players.add(senior);
+        assert!(academy.release_aged_out_players(date).is_empty());
+        assert_eq!(academy.release_aged_out_players(birthday)[0].id, 903);
     }
 
     #[test]

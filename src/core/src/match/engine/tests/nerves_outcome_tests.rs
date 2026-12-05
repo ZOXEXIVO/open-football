@@ -5,6 +5,7 @@
 
 use super::goal_celebration_tests::squad;
 use crate::r#match::engine::ball::ball::{PassOriginRestart, PhaseOrigin};
+use crate::r#match::engine::flow::rng::MatchRng;
 use crate::r#match::engine::goal::GOAL_WIDTH as GOAL_MOUTH_HALF_WIDTH;
 use crate::r#match::engine::psychology::PsychState;
 use crate::r#match::engine::result::Score;
@@ -20,6 +21,9 @@ use nalgebra::Vector3;
 
 const KICKOFF_MS: u64 = 10 * 60 * 1000;
 const GOAL_CENTRE_Y: f32 = 545.0 / 2.0;
+/// A fixed stream turns the two states into a paired comparison: the same
+/// pitches and the same rolls, so the only difference is the nerves.
+const SHOT_SEED: u64 = 0x5EED_0001;
 
 fn kickoff() -> (MatchField, MatchContext) {
     let home = squad(1, 100);
@@ -59,6 +63,7 @@ fn strike(field: &mut MatchField, context: &mut MatchContext, shooter: u32, shot
 /// of the posts, with the shooter carrying `head`.
 fn wide_share(head: PsychState, n: u32) -> f32 {
     let (mut field, mut context) = kickoff();
+    context.rng = MatchRng::from_seed(SHOT_SEED);
     let shooter = home_forward(&field);
     if let Some(player) = field.get_player_mut(shooter) {
         let s = &mut player.skills;

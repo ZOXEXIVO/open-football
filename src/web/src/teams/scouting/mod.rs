@@ -45,9 +45,6 @@ pub struct ScoutingReportRowView {
 pub struct ScoutingAssignmentRowView {
     pub row: ScoutingAssignmentRow,
     pub max_budget_display: String,
-    pub min_technical_display: String,
-    pub min_mental_display: String,
-    pub min_physical_display: String,
 }
 
 pub struct MatchAssignmentRowView {
@@ -163,9 +160,6 @@ impl ScoutingAssignmentRowView {
     fn of(row: ScoutingAssignmentRow) -> Self {
         Self {
             max_budget_display: ScoutingMoney::or_dash(row.max_budget),
-            min_technical_display: format!("{:.1}", row.min_technical_avg),
-            min_mental_display: format!("{:.1}", row.min_mental_avg),
-            min_physical_display: format!("{:.1}", row.min_physical_avg),
             row,
         }
     }

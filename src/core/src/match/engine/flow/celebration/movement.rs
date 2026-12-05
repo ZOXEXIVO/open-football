@@ -18,7 +18,7 @@ impl GoalCelebration {
 
     /// Move `player` toward `target` at `speed` units per tick, and let
     /// whatever leap he is in the middle of run its course.
-    pub(in crate::r#match::engine::flow) fn steer(
+    pub(crate) fn steer(
         player: &mut MatchPlayer,
         target: Vector3<f32>,
         speed: f32,
@@ -76,7 +76,7 @@ impl GoalCelebration {
     /// A hash of the id rather than a draw from the match RNG: the stream is
     /// shared with every calibrated roll in the engine and a celebration must
     /// not consume from it.
-    pub(in crate::r#match::engine::flow) fn spread(player_id: u32, index: usize) -> Vector3<f32> {
+    pub(crate) fn spread(player_id: u32, index: usize) -> Vector3<f32> {
         let mixed = player_id
             .wrapping_mul(2_654_435_761)
             .wrapping_add(index as u32);

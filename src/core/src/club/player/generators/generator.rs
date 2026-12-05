@@ -108,18 +108,18 @@ impl PlayerGenerator {
     }
 }
 
-/// Pick a birth date that produces *exactly* `age` under
-/// `DateUtils::age` (which uses `num_days / 365`). We jitter the
-/// number of days back from `now` inside the half-open window
-/// `[age * 365, (age + 1) * 365)`, which keeps the resulting birth
-/// month/day plausibly spread across the calendar without ever
-/// crossing the +/- 1 boundary the caller is counting on.
 impl PlayerGenerator {
+    /// Sample a birthday at which the recruit has reached the requested
+    /// calendar age and still belongs to that age in the development model.
     pub(crate) fn exact_age_birth_date(now: NaiveDate, age: u8) -> NaiveDate {
-        let lo = age as i64 * 365;
-        let hi = (age as i64 + 1) * 365 - 1;
-        let days_back = IntegerUtils::random(lo as i32, hi as i32) as i64;
-        now - Duration::days(days_back)
+        let latest_birthday = now
+            .checked_sub_months(chrono::Months::new(12 * u32::from(age)))
+            .expect("a player's age fits the simulation calendar");
+        let minimum_days = (now - latest_birthday).num_days() as i32;
+        // DateUtils advances a development age after each 365 days.
+        let next_model_age = (i32::from(age) + 1) * 365;
+        let days_back = IntegerUtils::random(minimum_days, next_model_age);
+        now - Duration::days(i64::from(days_back))
     }
 }
 
@@ -861,16 +861,9 @@ impl PlayerGenerator {
         })
     }
 
-    /// Birth date for a new player. When the caller pins a single age the
-    /// date is chosen to round exactly to it under `DateUtils::age`; other
-    /// ranges draw a plausible year inside the requested span.
+    /// Birth date for a new player. A pinned age must already have been
+    /// reached on intake day.
     fn generated_birth_date(now: NaiveDate, min_age: i32, max_age: i32) -> (u32, u32, u32) {
-        // When the caller pins to a single age (e.g. annual academy
-        // intake at age 14), pick a birth date that guaranteed-rounds
-        // to that exact age under `DateUtils::age`'s days-based math.
-        // Otherwise the random month/day can land *after* `now`'s
-        // month/day in the same calendar year and produce an off-by-one
-        // (a "14-year-old" generated in May would actually read 13).
         if min_age == max_age && min_age >= 0 {
             let bd = PlayerGenerator::exact_age_birth_date(now, min_age as u8);
             (bd.year() as u32, bd.month(), bd.day())
@@ -1895,6 +1888,29 @@ mod academy_realism_tests {
 
         state.record(190);
         assert!(state.elite_damping_factor() < 0.3);
+    }
+
+    #[test]
+    fn football_audit_intake_age_is_reached_on_the_calendar_birthday() {
+        use crate::utils::random::engine::RandomEngine;
+
+        let _seed = RandomEngine::hold_seed_for_test(7);
+        RandomEngine::with_country_stream(11, || {
+            for today in [(2026, 8, 1), (2024, 2, 29), (2025, 2, 28), (2025, 3, 1)] {
+                let now = NaiveDate::from_ymd_opt(today.0, today.1, today.2).unwrap();
+                for age in 10..=16 {
+                    for _ in 0..512 {
+                        let birth = PlayerGenerator::exact_age_birth_date(now, age);
+                        assert_eq!(
+                            now.years_since(birth),
+                            Some(u32::from(age)),
+                            "a player recruited at age {age} on {now} was born on {birth}"
+                        );
+                        assert_eq!(crate::utils::DateUtils::age(birth, now), age);
+                    }
+                }
+            }
+        });
     }
 
     #[test]

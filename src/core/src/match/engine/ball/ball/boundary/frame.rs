@@ -372,10 +372,7 @@ impl Ball {
     /// line, gone over the bar or gone out — it is still in play, and every
     /// one of those resolvers would claim it. Returns the contact so the
     /// caller can raise the event.
-    pub(in crate::r#match::engine::ball::ball) fn check_goal_frame(
-        &mut self,
-        goals: &GoalPosition,
-    ) -> Option<FrameHit> {
+    pub(crate) fn check_goal_frame(&mut self, goals: &GoalPosition) -> Option<FrameHit> {
         // Only a loose ball. A carried one is being dribbled and its
         // position is written by `move_to` from the carrier's, so the
         // segment below is not a flight and reflecting it would tear the
@@ -423,7 +420,7 @@ impl Ball {
     /// `previous_owner`: nobody played the ball, so the second-ball race is
     /// open to both sides on the same terms as any other loose ball in the
     /// six-yard box.
-    pub(in crate::r#match::engine::ball::ball) fn check_frame_rebound(
+    pub(crate) fn check_frame_rebound(
         &mut self,
         context: &crate::r#match::MatchContext,
         events: &mut crate::r#match::events::EventCollection,

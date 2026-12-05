@@ -4,7 +4,7 @@ use crate::generators::world_start::WorldStart;
 use crate::loaders::{
     CountryLoader, OdbAttrs, OdbHistoryItem, OdbPlayer, OdbPlayerAttrs, OdbPosition,
 };
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use core::PlayerIdSequence;
 use core::club::player::maturation::{MaturationGroup, SkillMaturation};
 use core::club::player::statistics::{
@@ -509,7 +509,7 @@ struct PlayerBirth {
 
 impl PlayerBirth {
     fn draw(
-        now: &chrono::DateTime<Utc>,
+        now: NaiveDate,
         bucket: PositionType,
         role: SquadRole,
         min_age: i32,
@@ -1040,13 +1040,13 @@ impl PlayerGenerator {
         max_age: i32,
         ages: &RoleAgeTable,
     ) -> Player {
-        let now = Utc::now();
+        let now = WorldStart::utc_today();
         let mut rng = HydrationRng::from_entropy();
 
         let rep_factor =
             AbilityTarget::rep_blend(team_reputation, league_reputation, country_reputation);
 
-        let birth = PlayerBirth::draw(&now, bucket, role, min_age, max_age, ages, &mut rng);
+        let birth = PlayerBirth::draw(now, bucket, role, min_age, max_age, ages, &mut rng);
         let full_name = self.generate_full_name();
 
         // Picker is context-aware: PA, team_type, and squad_role bias the
@@ -1082,7 +1082,7 @@ impl PlayerGenerator {
         );
 
         let contract =
-            Self::generate_contract(&now, birth.age, rep_factor, is_youth, &player_attributes);
+            Self::generate_contract(now, birth.age, rep_factor, is_youth, &player_attributes);
         let native_languages = Self::native_languages(country_id);
 
         Player::builder()
@@ -1168,7 +1168,7 @@ impl PlayerGenerator {
     }
 
     fn generate_contract(
-        now: &chrono::DateTime<Utc>,
+        now: NaiveDate,
         age: u32,
         rep_factor: f32,
         is_youth: bool,
@@ -1811,7 +1811,7 @@ impl PlayerGenerator {
         country_code: &str,
         data: &DatabaseEntity,
     ) -> Player {
-        let now = Utc::now().date_naive();
+        let now = WorldStart::utc_today();
         let age = record.age_in_years(now);
 
         // Every random draw in hydration comes from an id-seeded stream, so
@@ -2237,17 +2237,19 @@ impl<'a> StatisticsHistoryHydrator<'a> {
             ..Default::default()
         };
         let category = fielded.and_then(|(_, team)| team.team_type.parse::<TeamType>().ok());
-        if h.played > 0 && !category.is_some_and(|kind| kind.is_youth()) {
+        if h.played > 0 {
             let competition = h.competition_kind.or_else(|| {
                 (core::PlayerStatCompetitionKind::from_cup_slug(&h.competition_slug)
                     == core::PlayerStatCompetitionKind::ContinentalCup)
                     .then_some(AppearanceCompetition::ContinentalCup)
             });
             let context = AppearanceContext {
+                cup_edition: None,
                 fixture_id: None,
                 date: None,
                 season: h.season,
                 club_id: Some(fielded.map_or(h.club_id, |(club, _)| club.id)),
+                national_side: None,
                 team_id: fielded.map(|(_, team)| team.id).or(h.team_id),
                 team_type: category,
                 side: core::TeamInfo {
@@ -2269,6 +2271,8 @@ impl<'a> StatisticsHistoryHydrator<'a> {
             };
             statistics.add_appearance_evidence(AppearanceEvidence {
                 context: context.into(),
+                position: None,
+                performance: None,
                 appearances: h.played,
                 starts: known_starts,
                 minutes: h.minutes,
@@ -2422,6 +2426,11 @@ impl OdbPositionCode {
     /// sorts [`Self::positions`] by level, descending. Records with no
     /// parseable code fall back to midfield, exactly as hydration does.
     pub fn group(positions: &[OdbPosition]) -> PlayerFieldPositionGroup {
+        Self::primary(positions)
+            .map_or(PlayerFieldPositionGroup::Midfielder, |p| p.position_group())
+    }
+
+    fn primary(positions: &[OdbPosition]) -> Option<PlayerPositionType> {
         // FIRST maximum, not the last: `Self::positions` sorts by level
         // with a STABLE sort and the runtime reads the front, so record
         // order breaks a tie there. `max_by_key` breaks it the other way,
@@ -2439,8 +2448,7 @@ impl OdbPositionCode {
                     _ => Some(candidate),
                 },
             )
-            .map(|(_, pt)| pt.position_group())
-            .unwrap_or(PlayerFieldPositionGroup::Midfielder)
+            .map(|(_, pt)| pt)
     }
 
     pub fn positions(player_id: u32, odb_positions: &[OdbPosition]) -> PlayerPositions {
@@ -2837,6 +2845,25 @@ pub struct RecordedSkills {
     values: PlayerSkills,
 }
 
+impl OdbPlayer {
+    /// The strongest parseable source position, before the loader fills a missing one.
+    pub fn recorded_position(&self) -> Option<PlayerPositionType> {
+        OdbPositionCode::primary(&self.positions)
+    }
+
+    /// Positive values in the source itself. The hydrator also gives the
+    /// keeper a copy of technical first touch and passing in two GK slots.
+    pub fn recorded_skills(&self) -> PlayerSkills {
+        let Some(attrs) = &self.attrs else {
+            return PlayerSkills::default();
+        };
+        let mut skills = RecordedSkills::from_attrs(&attrs.player).values;
+        skills.goalkeeping.first_touch = 0.0;
+        skills.goalkeeping.passing = 0.0;
+        skills
+    }
+}
+
 impl RecordedSkills {
     pub fn from_attrs(a: &OdbPlayerAttrs) -> Self {
         let v = |x: Option<u8>| x.filter(|&n| (1..=20).contains(&n)).map_or(0.0, f32::from);
@@ -3214,7 +3241,7 @@ mod generator_validation_tests {
                         35,
                         &ages,
                     );
-                    (Utc::now().year() - p.birth_date.year()) as u32
+                    (WorldStart::utc_today().year() - p.birth_date.year()) as u32
                 })
                 .collect();
             years.sort_unstable();
@@ -4516,7 +4543,7 @@ mod odb_hydration_tests {
             })
             .unwrap();
         let input = serde_json::json!([
-            {"s":2020,"c":club.id,"p":2},
+            {"s":2020,"c":club.id,"p":2,"r":7.7},
             {"s":2021,"c":club.id,"team_id":main.id,"p":2,"starts":0},
             {"s":2022,"c":club.id,"p":2,"competition_slug":"copa-libertadores"},
             {"s":2023,"c":club.id,"p":2,"competition_kind":"cup"},
@@ -4533,6 +4560,8 @@ mod odb_hydration_tests {
             .collect();
         assert_eq!(evidence.len(), 4);
         assert!(evidence.iter().all(|e| e.minutes.is_none()
+            && e.position.is_none()
+            && e.performance.is_none()
             && e.context.date.is_none()
             && e.context.round.is_none()
             && e.context.standard.is_none()

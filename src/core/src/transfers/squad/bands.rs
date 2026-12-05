@@ -83,7 +83,7 @@ impl LevelBand {
 pub(crate) struct TierBands;
 
 impl TierBands {
-    pub(in crate::transfers) fn rep_level_value(level: &ReputationLevel) -> u8 {
+    pub(crate) fn rep_level_value(level: &ReputationLevel) -> u8 {
         match level {
             ReputationLevel::Elite => 5,
             ReputationLevel::Continental => 4,

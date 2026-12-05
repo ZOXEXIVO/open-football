@@ -4,6 +4,9 @@ use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::player::interaction::{
     InteractionOutcome, InteractionTone, InteractionTopic, ManagerInteraction,
 };
+use crate::club::player::model::assurance::{
+    AssuranceObservation, AssuranceOffer, AssuranceSource, ConsequenceContext,
+};
 use crate::club::staff::coach::standing::{EvidenceLens, StandingEvidence};
 use crate::club::staff::perception::CoachProfile;
 use crate::context::GlobalContext;
@@ -235,15 +238,36 @@ impl TeamBehaviourResult {
         let sim_date = data.date().date();
 
         for talk in &self.manager_talks {
+            let club = data
+                .indexes()
+                .and_then(|i| i.get_player_location(talk.player_id))
+                .map(|(_, _, id, _)| id);
             if let Some(player) = data.player_mut(talk.player_id) {
-                player.apply_manager_talk(talk, sim_date);
+                player.apply_manager_talk(talk, sim_date, club);
             }
         }
     }
 }
 
 impl Player {
-    fn apply_manager_talk(&mut self, talk: &ManagerTalkResult, sim_date: NaiveDate) {
+    fn apply_manager_talk(
+        &mut self,
+        talk: &ManagerTalkResult,
+        sim_date: NaiveDate,
+        club: Option<u32>,
+    ) {
+        if let Some(reader) = AssuranceObservation::reader() {
+            reader.talk(
+                self,
+                ConsequenceContext {
+                    date: sim_date,
+                    speaker: Some(talk.staff_id),
+                    club,
+                },
+                talk.talk_type.topic(),
+                talk.success,
+            );
+        }
         self.apply_manager_talk_relationship(talk, sim_date);
         self.apply_manager_talk_event(talk);
         if matches!(talk.talk_type, ManagerTalkType::MovingOnTalk) {
@@ -259,7 +283,7 @@ impl Player {
                 180,
             );
         }
-        let promise_created = self.apply_manager_talk_outcome(talk, sim_date);
+        let promise_created = self.apply_manager_talk_outcome(talk, sim_date, club);
         self.record_manager_talk_interaction(talk, sim_date, promise_created);
     }
 
@@ -353,8 +377,15 @@ impl Player {
         &mut self,
         talk: &ManagerTalkResult,
         sim_date: NaiveDate,
+        club: Option<u32>,
     ) -> bool {
         let mut promise_created = false;
+        let offer = AssuranceOffer {
+            source: AssuranceSource::PrivateTalk,
+            club,
+            speaker: Some(talk.staff_id),
+            ..Default::default()
+        };
         // Remove statuses on success. A player the club is moving on keeps
         // his unhappiness whatever a talk achieved: the grievance is that he
         // is not wanted, and no chat changes that — clearing it reset the
@@ -373,13 +404,11 @@ impl Player {
                     // soft reassurance pushes longer.
                     if talk.talk_type == ManagerTalkType::PlayingTimeTalk {
                         let horizon = if talk.honest_framing { 30 } else { 45 };
-                        self.record_promise_full(
+                        self.record_assurance(
                             ManagerPromiseKind::PlayingTime,
                             sim_date,
                             horizon,
-                            Some(talk.staff_id),
-                            None,
-                            false,
+                            offer,
                         );
                         promise_created = true;
                     }
@@ -388,26 +417,22 @@ impl Player {
                     // Coach agreed to consider sale next window. Record
                     // TransferPermission so the player remembers — broken
                     // later if no offer is entertained.
-                    self.record_promise_full(
+                    self.record_assurance(
                         ManagerPromiseKind::TransferPermission,
                         sim_date,
                         120,
-                        Some(talk.staff_id),
-                        None,
-                        false,
+                        offer,
                     );
                     promise_created = true;
                 }
                 ManagerTalkType::PlayingTimeRequest => {
                     self.happiness
                         .add_event(HappinessEventType::ManagerPlayingTimePromise, 8.0);
-                    self.record_promise_full(
+                    self.record_assurance(
                         ManagerPromiseKind::PlayingTime,
                         sim_date,
                         30,
-                        Some(talk.staff_id),
-                        None,
-                        false,
+                        offer,
                     );
                     promise_created = true;
                 }
@@ -1812,6 +1837,12 @@ mod severity_cap_tests {
         }
         fn player_mut(&mut self, id: u32) -> Option<&mut Player> {
             self.find(id).map(move |i| &mut self.players[i])
+        }
+        fn deliver_football_assurance(
+            &mut self,
+            _: crate::club::player::model::settlement::AssuranceOutcome,
+        ) {
+            unreachable!()
         }
         fn admit_free_agent_staff(&mut self, _staff: Staff) {
             unreachable!()

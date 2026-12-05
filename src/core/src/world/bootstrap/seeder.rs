@@ -88,7 +88,7 @@ impl SimulatorData {
     /// schedule is generated. The skip-if-non-empty guard below is
     /// therefore intentional: it only prevents the initial seed from
     /// clobbering an already-populated table.
-    pub(in crate::world) fn init_league_tables(&mut self) {
+    pub(crate) fn init_league_tables(&mut self) {
         self.continents
             .par_iter_mut()
             .flat_map(|continent| continent.countries.par_iter_mut())
@@ -112,7 +112,7 @@ impl SimulatorData {
     /// alias from `team_info_for` so a player who never leaves the
     /// youth setup still has a "career home" row pointing at the
     /// parent club's main team.
-    pub(in crate::world) fn seed_player_histories(&mut self) {
+    pub(crate) fn seed_player_histories(&mut self) {
         let date = self.date.date();
         self.continents
             .par_iter_mut()

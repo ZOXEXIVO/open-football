@@ -774,7 +774,7 @@ impl LoanPipeline {
 }
 
 /// The pass itself.
-pub(in crate::transfers::loan) struct ForeignLoanScan;
+pub(super) struct ForeignLoanScan;
 
 /// A cross-border loan approach one club decided to make.
 struct ForeignLoanAction {
@@ -802,7 +802,7 @@ struct ForeignLoanAction {
 }
 
 impl ForeignLoanScan {
-    pub(in crate::transfers::loan) fn run(
+    pub(super) fn run(
         country: &mut Country,
         foreign_players: ForeignPool<'_>,
         date: NaiveDate,
@@ -1548,7 +1548,7 @@ impl ForeignLoanScan {
             selling_rep,
             buying_rep,
             action.player.age,
-            action.player.determination,
+            action.player.negotiating_ambition,
         ) {
             Self::stamp(country, neg_id, &action, coming_home, is_unsolicited);
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {

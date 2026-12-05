@@ -14,7 +14,10 @@ impl FixtureRoom {
     /// more when a fixture that matters more to the club is close.
     pub fn of(stakes: f32, week: &ClubWeek, coach: &CoachSelectionTendencies) -> f32 {
         let stakes = stakes.clamp(0.0, 1.0);
-        let ahead = week.nearness_of_next() * (week.next_importance - stakes).max(0.0);
+        // Between two short turnarounds, the starters still recovering from the
+        // previous game have another reason to rest before the more important one.
+        let recovery = 1.0 + 2.0 * week.nearness_of_last();
+        let ahead = recovery * week.nearness_of_next() * (week.next_importance - stakes).max(0.0);
         ((1.0 - stakes) + Self::use_of(coach) * ahead).clamp(0.0, 1.0)
     }
 
@@ -93,6 +96,17 @@ mod tests {
             room(0.9, &ClubWeek::free()),
             "a routine match after a decider"
         );
+    }
+
+    #[test]
+    fn a_short_turnaround_puts_more_weight_on_the_decider_ahead() {
+        let rested = week(3, 0.97);
+        let busy = ClubWeek {
+            since_last: Some(4),
+            ..rested
+        };
+        assert!(room(0.66, &busy) > room(0.66, &rested));
+        assert_eq!(room(0.97, &busy), room(0.97, &rested));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use rustc_hash::FxHashMap;
 type Engine = FootballEngine<840, 545>;
 type StatRead = fn(&PlayerMatchEndStats) -> f32;
 
-fn rated(team_id: u32, base_id: u32, ability: u8) -> MatchSquad {
+pub(crate) fn rated(team_id: u32, base_id: u32, ability: u8) -> MatchSquad {
     let mut side = squad(team_id, base_id);
     for player in &mut side.main_squad {
         player.player_attributes.current_ability = ability;
@@ -33,7 +33,7 @@ fn rated(team_id: u32, base_id: u32, ability: u8) -> MatchSquad {
 }
 
 /// A bench of six outfield players and a keeper, each a copy of a starter.
-fn with_bench(mut side: MatchSquad, base_id: u32) -> MatchSquad {
+pub(crate) fn with_bench(mut side: MatchSquad, base_id: u32) -> MatchSquad {
     for (offset, index) in (0..=6).enumerate() {
         let mut substitute = side.main_squad[index].clone();
         substitute.id = base_id + offset as u32;
@@ -282,6 +282,10 @@ fn ratings_reward_goals_and_stay_on_the_scale() {
     let (mut scorer_sum, mut scorer_n, mut other_sum, mut other_n) = (0.0f32, 0, 0.0f32, 0);
     for seed in 0..200 {
         for stats in play(&home, &away, seed, false).player_stats.values() {
+            assert!(
+                stats.aerial_duels.is_none(),
+                "the stub does not resolve aerial challenges"
+            );
             assert!((3.0..=10.0).contains(&stats.match_rating));
             if stats.position_group == PlayerFieldPositionGroup::Goalkeeper {
                 assert!(stats.shots_faced >= stats.saves);

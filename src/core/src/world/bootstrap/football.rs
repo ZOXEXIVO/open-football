@@ -14,7 +14,7 @@ impl SimulatorData {
     /// from every season of his record where he has one, else from his
     /// ability rank in his position group. A player created during play
     /// starts empty.
-    pub(in crate::world) fn seed_player_football(&mut self) {
+    pub(crate) fn seed_player_football(&mut self) {
         let opening = self.date.date();
         self.continents
             .par_iter_mut()
@@ -69,7 +69,7 @@ impl SimulatorData {
 impl SimulatorData {
     /// Give every player of the opening world the development state his
     /// record implies: rostered players and academy boys.
-    pub(in crate::world) fn seed_player_development(&mut self) {
+    pub(crate) fn seed_player_development(&mut self) {
         let opening = self.date.date();
         self.continents
             .par_iter_mut()

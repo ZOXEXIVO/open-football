@@ -56,7 +56,7 @@ pub use memory::{
 pub use plan::{CoachSquadPlan, PlanReading, PlannedRole, PlayerPlanEntry};
 pub use reason::CoachDecisionReason;
 pub use shares::{PlanFloor, PlanFloorKind, ShareClimate, ShirtCandidate, ShirtShares};
-pub use snapshot::CoachMatchSnapshot;
+pub use snapshot::{BenchAssessment, CoachMatchSnapshot};
 pub use standing::{
     CoachStanding, EvidenceLens, GrievanceFlags, LadderContext, StandingEvidence, StandingLadder,
     StandingOutcome, StandingRead, StandingRung, StandingTuning,

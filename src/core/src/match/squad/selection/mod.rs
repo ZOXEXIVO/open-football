@@ -4,7 +4,9 @@ mod competitive;
 pub(crate) mod helpers;
 mod lines;
 pub mod model;
+pub mod observation;
 mod omissions;
+mod opponent;
 mod role_duty;
 mod room;
 mod rotation;
@@ -22,7 +24,7 @@ use crate::club::team::ClubWeek;
 use crate::club::{ClubPhilosophy, PlayerPositionType, Staff};
 use crate::league::LeagueRegulations;
 use crate::r#match::player::MatchPlayer;
-use crate::{Person, Player, Tactics, Team, TeamType};
+use crate::{Player, Tactics, Team, TeamType};
 use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::FxHashSet;
@@ -39,11 +41,13 @@ use scoring::ScoringEngine;
 use chrono::Utc;
 pub use lines::PitchLine;
 pub use omissions::OmittedPlayer;
+pub use role_duty::{RoleDutyFitScorer, RoleProfileResolver, SelectionRoleProfile, TacticalDuty};
 pub use room::FixtureRoom;
 
 pub struct SquadSelector;
 
 pub struct PlayerSelectionResult {
+    pub observation: u64,
     pub main_squad: Vec<MatchPlayer>,
     pub substitutes: Vec<MatchPlayer>,
     /// Important omissions — players the selector chose not to start or
@@ -61,6 +65,7 @@ pub struct PlayerSelectionResult {
 }
 
 pub struct SelectionContext {
+    pub origins: Vec<observation::CandidateOrigin>,
     pub is_friendly: bool,
     pub date: NaiveDate,
     /// What the fixture is worth to this side: 0.0 nothing, 1.0 a must-win.
@@ -122,6 +127,8 @@ pub struct SelectionContext {
 /// sheet so a result can be read against it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SelectionReading {
+    #[serde(skip)]
+    pub observation: u64,
     pub importance: f32,
     pub room: f32,
     pub days_to_next: Option<u16>,
@@ -131,6 +138,7 @@ pub struct SelectionReading {
 impl SelectionContext {
     pub fn reading(&self) -> SelectionReading {
         SelectionReading {
+            observation: 0,
             importance: self.match_importance,
             room: self.room(),
             days_to_next: self.week.to_next.map(|days| days.clamp(0, 999) as u16),
@@ -174,6 +182,7 @@ pub enum SelectionCompetition {
 impl Default for SelectionContext {
     fn default() -> Self {
         SelectionContext {
+            origins: Vec::new(),
             is_friendly: false,
             date: Utc::now().date_naive(),
             match_importance: 0.7,
@@ -296,26 +305,52 @@ impl SquadSelector {
         }
     }
 
-    /// A side that cannot name eleven with a goalkeeper among them takes
-    /// back the men it was withholding.
-    fn readmit_withheld<'a>(
-        candidates: impl Iterator<Item = &'a Player>,
+    /// An offered player can cover the same emergency as a registered
+    /// teammate, subject to the borrowing side's registration and first-team pin.
+    fn complete_emergency_pool<'a>(
+        team: &'a Team,
+        reserve_players: &[&'a Player],
         ctx: &SelectionContext,
+        can_keep: impl Fn(&Player) -> bool,
         available: &mut Vec<&'a Player>,
         available_ids: &mut FxHashSet<u32>,
     ) {
-        let can_name_eleven = available.len() >= DEFAULT_SQUAD_SIZE
-            && available.iter().any(|p| p.positions.is_goalkeeper());
-        if can_name_eleven {
+        let candidates = || {
+            let registered = reserve_players
+                .iter()
+                .copied()
+                .filter(|p| team.team_type.can_register_guest(p.birth_date, ctx.date));
+            team.players
+                .iter()
+                .chain(registered)
+                .filter(|p| team.team_type == TeamType::Main || !p.is_force_match_selection)
+        };
+        let mut has_keeper = available.iter().any(|p| can_keep(p));
+        if !has_keeper {
+            for player in candidates() {
+                if can_keep(player)
+                    && Self::eligible_under_rules(player, ctx)
+                    && available_ids.insert(player.id)
+                {
+                    available.push(player);
+                    has_keeper = true;
+                }
+            }
+        }
+        let short_of_eleven = available.len() < DEFAULT_SQUAD_SIZE;
+        if has_keeper && !short_of_eleven {
             return;
         }
-        for player in candidates {
+        for player in candidates().filter(|p| short_of_eleven || p.positions.is_goalkeeper()) {
             let withheld = matches!(
                 EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, ctx.is_friendly),
                 EligibilityDecision::Withheld { .. }
             );
-            let fit = PlayerAvailability::is_available(player, ctx.is_friendly)
-                || KeeperAvailability::is_fallback_available(player, ctx.is_friendly);
+            let fit = if player.positions.is_goalkeeper() {
+                can_keep(player)
+            } else {
+                PlayerAvailability::is_available(player, ctx.is_friendly)
+            };
             if withheld && fit && available_ids.insert(player.id) {
                 available.push(player);
             }
@@ -361,6 +396,7 @@ impl SquadSelector {
         let coach_profile = CoachProfile::from_staff(staff);
 
         let available = Self::available_pool(team, reserve_players, ctx, is_main_team);
+        engine.prepare(&available, team.club_id, team.id, ctx.date);
         Self::log_availability(team, &available, reserve_players, ctx);
 
         // Borrow the richer game model only when the caller actually
@@ -410,7 +446,7 @@ impl SquadSelector {
             .collect();
 
         let mut substitutes = scx.select_substitutes(team.id, &remaining);
-        Self::force_populate_bench(team, tactics, ctx, &remaining, &mut substitutes);
+        Self::force_populate_bench(team, tactics, ctx, &remaining, &mut substitutes, &engine);
 
         debug!(
             "Final squad: {} starters, {} subs",
@@ -433,6 +469,14 @@ impl SquadSelector {
         let overlooked = Self::overlooked_on_roster(team, &available, &main_squad, &substitutes);
 
         PlayerSelectionResult {
+            observation: observation::SelectionObservation::read(observation::SelectionPool {
+                team,
+                staff,
+                context: ctx,
+                plan: &staff.squad_plan,
+                offered: reserve_players,
+                available: &available,
+            }),
             main_squad,
             substitutes,
             omissions,
@@ -459,67 +503,22 @@ impl SquadSelector {
         // whichever squad he was borrowed from. The cap applies to the
         // borrowed pool only — a squad's own roster is the club's own
         // registration decision, kept by the passes that build it.
-        let registration_cap = team.team_type.registration_age_cap();
         for &rp in reserve_players {
-            if registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap) {
+            if !team.team_type.can_register_guest(rp.birth_date, ctx.date) {
                 continue;
             }
             Self::push_if_selectable(&mut available, &mut available_ids, rp, ctx, is_main_team);
         }
 
-        Self::recover_fallback_keepers(team, ctx, is_main_team, &mut available, &mut available_ids);
-        Self::readmit_withheld(
-            team.players
-                .players()
-                .into_iter()
-                .filter(|p| is_main_team || !p.is_force_match_selection),
+        Self::complete_emergency_pool(
+            team,
+            reserve_players,
             ctx,
+            |p| KeeperAvailability::is_fallback_available(p, ctx.is_friendly),
             &mut available,
             &mut available_ids,
         );
         available
-    }
-
-    fn recover_fallback_keepers<'a>(
-        team: &'a Team,
-        ctx: &SelectionContext,
-        is_main_team: bool,
-        available: &mut Vec<&'a Player>,
-        available_ids: &mut FxHashSet<u32>,
-    ) {
-        // Keeper-fallback recovery. If the normal `is_available` filter
-        // excluded every goalkeeper on the roster (all injured or on
-        // international duty or low-condition), we'd then press an
-        // outfielder into goal — but an outfielder has `Goalkeeping`
-        // defaulted to zero, so their save rate is effectively 0% and
-        // the team concedes 8-12 goals repeatably. Real football: if
-        // all first-team keepers are unavailable, a walking-wounded /
-        // low-condition keeper still starts over an outfielder. Add
-        // them back here, skipping only keepers who physically can't
-        // play (actively banned or absent).
-        let has_fit_keeper = available.iter().any(|p| p.positions.is_goalkeeper());
-        if has_fit_keeper {
-            return;
-        }
-        for p in team.players.players().iter().copied() {
-            // Re-admit only keepers who can physically play. The shared
-            // helper skips injured / international-duty keepers and, in a
-            // competitive match, banned ones — a low condition is the only
-            // reason it relaxes. Force-selected players in non-Main squads
-            // stay dropped (the Main-team pin is honoured elsewhere).
-            if !KeeperAvailability::is_fallback_available(p, ctx.is_friendly)
-                || !Self::eligible_under_rules(p, ctx)
-            {
-                continue;
-            }
-            if !is_main_team && p.is_force_match_selection {
-                continue;
-            }
-            if !available_ids.insert(p.id) {
-                continue;
-            }
-            available.push(p);
-        }
     }
 
     fn log_availability(
@@ -628,6 +627,7 @@ impl SquadSelector {
         ctx: &SelectionContext,
         remaining: &[&Player],
         substitutes: &mut Vec<MatchPlayer>,
+        engine: &ScoringEngine,
     ) {
         if !substitutes.is_empty() || remaining.is_empty() {
             return;
@@ -641,13 +641,7 @@ impl SquadSelector {
                 break;
             }
             let pos = SlotFit::best_tactical_position(player, tactics);
-            substitutes.push(MatchPlayer::from_player(
-                team.id,
-                player,
-                pos,
-                false,
-                Some(ctx.date),
-            ));
+            substitutes.push(engine.match_player(team.id, player, pos, false, Some(ctx.date)));
         }
     }
 
@@ -754,6 +748,12 @@ impl SquadSelector {
             let side = team.team_type.development_weight();
             let mut plan = CoachSquadPlan::new();
             plan.revise(&PlanReading {
+                observer: crate::club::staff::perception::FootballObserver::Staff {
+                    profile: &CoachProfile::from_staff(staff),
+                    club: Some(team.club_id),
+                    team: Some(team.id),
+                },
+                club_id: Some(team.club_id),
                 climate: ShareClimate {
                     rotation: CoachProfile::from_staff(staff).rotation_tendency(),
                     development: side,
@@ -764,8 +764,15 @@ impl SquadSelector {
             });
             plan
         });
-        let development =
-            Self::rotation_development(team, staff, tactics.borrow(), ctx, &guest_ids, &drawn);
+        let development = Self::rotation_development(
+            team,
+            staff,
+            tactics.borrow(),
+            ctx,
+            &guest_ids,
+            &drawn,
+            &available,
+        );
 
         let main_squad = development.select_starting_eleven(&available);
 
@@ -783,6 +790,7 @@ impl SquadSelector {
             ctx,
             &remaining,
             &mut substitutes,
+            &development.engine,
         );
 
         // Rotation matches (friendlies / dev leagues) don't generate
@@ -790,6 +798,14 @@ impl SquadSelector {
         // run-out and an omission carries no professional sting.
         let overlooked = Self::overlooked_on_roster(team, &available, &main_squad, &substitutes);
         PlayerSelectionResult {
+            observation: observation::SelectionObservation::read(observation::SelectionPool {
+                team,
+                staff,
+                context: ctx,
+                plan: development.plan,
+                offered: reserve_players,
+                available: &available,
+            }),
             main_squad,
             substitutes,
             omissions: Vec::new(),
@@ -813,14 +829,13 @@ impl SquadSelector {
         // no fixtures; withholding him until the roster runs short would
         // make the visit pointless at any well-stocked academy.
         // Registration, not selection — see the competitive selector.
-        let registration_cap = team.team_type.registration_age_cap();
         let mut guest_ids: Vec<u32> = Vec::with_capacity(ctx.development_guest_ids.len());
         if !ctx.development_guest_ids.is_empty() {
             for &rp in reserve_players.iter() {
                 if !ctx.development_guest_ids.contains(&rp.id) {
                     continue;
                 }
-                if registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap) {
+                if !team.team_type.can_register_guest(rp.birth_date, ctx.date) {
                     continue;
                 }
                 if Self::push_if_selectable(
@@ -840,19 +855,24 @@ impl SquadSelector {
             reserve_players,
             ctx,
             is_main_team,
-            registration_cap,
             &mut available,
             &mut available_ids,
             &mut guest_ids,
         );
-        Self::readmit_withheld(
-            team.players
-                .players()
-                .into_iter()
-                .filter(|p| is_main_team || !p.is_force_match_selection),
+        let prior_len = available.len();
+        Self::complete_emergency_pool(
+            team,
+            reserve_players,
             ctx,
+            |p| p.positions.is_goalkeeper() && PlayerAvailability::is_available(p, ctx.is_friendly),
             &mut available,
             &mut available_ids,
+        );
+        guest_ids.extend(
+            available[prior_len..]
+                .iter()
+                .filter(|p| !team.players.contains(p.id))
+                .map(|p| p.id),
         );
         (available, guest_ids)
     }
@@ -862,7 +882,6 @@ impl SquadSelector {
         reserve_players: &[&'a Player],
         ctx: &SelectionContext,
         is_main_team: bool,
-        registration_cap: Option<u8>,
         available: &mut Vec<&'a Player>,
         available_ids: &mut FxHashSet<u32>,
         guest_ids: &mut Vec<u32>,
@@ -874,7 +893,7 @@ impl SquadSelector {
         let mut supplements: Vec<&Player> = reserve_players
             .iter()
             .filter(|&&rp| {
-                !registration_cap.is_some_and(|cap| rp.age(ctx.date) > cap)
+                team.team_type.can_register_guest(rp.birth_date, ctx.date)
                     && Self::is_selectable(rp, ctx, is_main_team)
                     && !available_ids.contains(&rp.id)
             })
@@ -917,7 +936,10 @@ impl SquadSelector {
         ctx: &SelectionContext,
         guest_ids: &'a [u32],
         drawn: &'a Option<CoachSquadPlan>,
+        available: &[&Player],
     ) -> DevelopmentSelection<'a> {
+        let mut engine = ScoringEngine::from_staff_for_team(staff, false);
+        engine.prepare(available, team.club_id, team.id, ctx.date);
         DevelopmentSelection {
             team_id: team.id,
             tactics,
@@ -927,7 +949,7 @@ impl SquadSelector {
             team_matches: ctx.season_matches_played.unwrap_or_else(|| {
                 MatchInvolvement::team_matches_estimate(&team.players.players())
             }),
-            coach: CoachProfile::from_staff(staff),
+            engine,
             guest_ids,
             plan: drawn.as_ref().unwrap_or(&staff.squad_plan),
             bench_size: ctx.bench_size,
@@ -940,6 +962,7 @@ impl SquadSelector {
         ctx: &SelectionContext,
         remaining: &[&Player],
         substitutes: &mut Vec<MatchPlayer>,
+        engine: &ScoringEngine,
     ) {
         if !substitutes.is_empty() || remaining.is_empty() {
             return;
@@ -953,13 +976,7 @@ impl SquadSelector {
                 break;
             }
             let pos = SlotFit::best_tactical_position(player, tactics);
-            substitutes.push(MatchPlayer::from_player(
-                team.id,
-                player,
-                pos,
-                false,
-                Some(ctx.date),
-            ));
+            substitutes.push(engine.match_player(team.id, player, pos, false, Some(ctx.date)));
         }
     }
 

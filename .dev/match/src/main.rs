@@ -1,3 +1,5 @@
+mod selection_replay;
+
 use axum::response::IntoResponse;
 use core::PlayerFieldPositionGroup;
 use core::block_diag::{BlockDiag, CrossPriceCensus, PassBlockCensus, StrikeOrigin};
@@ -6294,6 +6296,7 @@ Usage: {}", core::r#match::engine::TeamPins::USAGE);
     }
 
     match mode {
+        "selection_replay" => selection_replay::SelectionReplay::run(&args[2..]),
         "stats" => {
             let n_matches: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
             let level_a: Option<u8> = args.get(3).and_then(|s| s.parse().ok());

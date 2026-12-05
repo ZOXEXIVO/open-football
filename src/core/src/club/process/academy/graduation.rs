@@ -3,7 +3,7 @@ use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::{CompletedTransfer, TransferType};
-use crate::{Club, Player, PlayerPlan, TeamType};
+use crate::{Club, Player, PlayerPlan, TeamInfo, TeamType};
 use chrono::NaiveDate;
 use log::debug;
 
@@ -13,13 +13,12 @@ impl Club {
     /// Aged-out academy players are released onto the global free-agent
     /// pool. Returns completed transfer records and the released
     /// player roster so the country processing layer can route them.
-    pub(in crate::club::process) fn process_academy_graduations(
+    pub(crate) fn process_academy_graduations(
         &mut self,
         date: NaiveDate,
     ) -> (Vec<CompletedTransfer>, Vec<Player>) {
         let mut transfers = Vec::new();
         let mut released_players: Vec<Player> = Vec::new();
-        let club_id = self.id;
 
         // Clean the youth squads FIRST: promote overage youth up the
         // progression (and into the main team) so room frees up before we
@@ -97,12 +96,7 @@ impl Club {
                     youth_count
                 );
                 for mut player in graduated {
-                    // Graduation day is the club writing down what it
-                    // means to do with him — every contracted player has
-                    // a pathway, and his starts here.
-                    let group = player.position().position_group();
-                    player.assign_pathway(club_id, PlayerPlan::from_graduation(group, date), date);
-                    player.on_academy_graduation(&career_home, date);
+                    self.register_academy_graduate(&mut player, &career_home, date);
 
                     transfers.push(
                         CompletedTransfer::new(
@@ -166,15 +160,26 @@ impl Club {
 
         (transfers, released_players)
     }
+
+    pub(super) fn register_academy_graduate(
+        &self,
+        player: &mut Player,
+        career_home: &TeamInfo,
+        date: NaiveDate,
+    ) {
+        let group = player.position().position_group();
+        player.assign_pathway(self.id, PlayerPlan::from_graduation(group, date), date);
+        player.on_academy_graduation(career_home, date);
+    }
 }
 
 /// What a graduating academy player is put on.
-pub(in crate::club::process) struct GraduationTerms;
+pub(crate) struct GraduationTerms;
 
 impl GraduationTerms {
     /// Ability sets the tier, club reputation scales it. A youth graduate at
     /// Man City earns 50x what the same ability player earns in Chad.
-    pub(in crate::club::process) fn salary(current_ability: u8, club_reputation: u16) -> u32 {
+    pub(crate) fn salary(current_ability: u8, club_reputation: u16) -> u32 {
         let base = match current_ability {
             0..=60 => 2_000,
             61..=80 => 5_000,

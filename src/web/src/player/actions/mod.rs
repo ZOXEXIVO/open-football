@@ -724,24 +724,25 @@ impl TransferPlan {
         .ok_or(StatusCode::NOT_FOUND)?;
         let dest_team = &sim.continents[dci].countries[dcoi].clubs[dcli].teams.teams[dti];
         let group = player.position().position_group();
-        let ability = player.player_attributes.current_ability;
-        let mut group_cas: Vec<u8> = dest_team
-            .players
-            .players
-            .iter()
-            .filter(|p| p.position().position_group() == group)
-            .map(|p| p.player_attributes.current_ability)
-            .chain(std::iter::once(ability))
-            .collect();
-        group_cas.sort_unstable_by(|a, b| b.cmp(a));
-        let role = PlayerSquadStatus::calculate_for_team(
-            dest_team.team_type,
-            &PlayerSquadStatus::NotYetSet,
-            ability,
-            player.age(date),
-            group,
-            &group_cas,
-        );
+        let ladder = core::club::team::squad_life::SquadLadder::on(dest_team, date);
+        let role = ladder
+            .assess(player)
+            .map_or(PlayerSquadStatus::NotYetSet, |level| {
+                if dest_team.team_type.owns_squad_status() {
+                    ladder.arrival_status(level, player.age(date), group)
+                } else {
+                    let mut levels = ladder.group(group).to_vec();
+                    levels.push(level);
+                    PlayerSquadStatus::calculate_for_team(
+                        dest_team.team_type,
+                        &PlayerSquadStatus::NotYetSet,
+                        level,
+                        player.age(date),
+                        group,
+                        &levels,
+                    )
+                }
+            });
         Ok((player.full_name.to_string(), role))
     }
 
@@ -996,26 +997,19 @@ impl ManualLoanPlan {
     ) -> Result<(core::PlayerFieldPositionGroup, u8, u8), StatusCode> {
         let player = sim.player(player_id).ok_or(StatusCode::NOT_FOUND)?;
         let player_group = player.position().position_group();
-        let player_ca = player.player_attributes.current_ability;
-        let existing_group_cas: Vec<u8> = sim.continents[dest_pos.0].countries[dest_pos.1].clubs
-            [dest_pos.2]
+        let team = &sim.continents[dest_pos.0].countries[dest_pos.1].clubs[dest_pos.2]
             .teams
-            .teams[dest_pos.3]
-            .players
-            .players
+            .teams[dest_pos.3];
+        let ladder = core::club::team::squad_life::SquadLadder::on(team, sim.date.date());
+        let Some(level) = ladder.assess(player) else {
+            return Ok((player_group, 0, 0));
+        };
+        let depth_rank = 1 + ladder
+            .group(player_group)
             .iter()
-            .filter(|p| p.position().position_group() == player_group)
-            .map(|p| p.player_attributes.current_ability)
-            .collect();
-        // Depth rank = 1 + number of strictly-better existing teammates
-        // at the same position group. Equal-CA incumbents win the tie.
-        let depth_rank = (existing_group_cas
-            .iter()
-            .filter(|ca| **ca > player_ca)
-            .count()
-            + 1)
-        .min(255) as u8;
-        Ok((player_group, player_ca, depth_rank))
+            .filter(|&&other| other > level)
+            .count();
+        Ok((player_group, level, depth_rank.min(255) as u8))
     }
 
     fn expiration(&self, sim: &SimulatorData, seasons: u32) -> chrono::NaiveDate {
@@ -1510,7 +1504,7 @@ mod tests {
         const FEE: f64 = 2_500_000.0;
 
         fn midfielder(id: u32, ability: u8) -> Player {
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("Player{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(1996, 1, 1).unwrap())
@@ -1533,7 +1527,17 @@ mod tests {
                     NaiveDate::from_ymd_opt(2028, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            for week in 1..=8 {
+                let date = Fixture::date() - Duration::weeks(week);
+                crate::shared::performance_fixture::PerformanceFixture::played(
+                    &mut player,
+                    date,
+                    &format!("season-{id}-{week}"),
+                    6.5 + (f32::from(ability) - 93.0) / 23.0,
+                );
+            }
+            player
         }
 
         /// The owner's own purchase, a season and more into its mandate.

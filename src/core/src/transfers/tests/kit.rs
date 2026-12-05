@@ -41,6 +41,7 @@ use crate::club::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::language::LanguageProfile;
 use crate::club::player::mind::{AnchorView, CareerPlanView};
+use crate::club::player::statistics::TestDisplay;
 use crate::club::player::transfer::LevelFloor;
 use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
 use crate::shared::Location;
@@ -97,6 +98,7 @@ pub struct TestPlayer {
     country_id: u32,
     person: PersonAttributes,
     skills: Option<PlayerSkills>,
+    recorded_season: bool,
     condition: Option<i16>,
     contract: Option<PlayerClubContract>,
     squad_status: Option<PlayerSquadStatus>,
@@ -115,6 +117,7 @@ impl TestPlayer {
             country_id: 1,
             person: PersonAttributes::default(),
             skills: None,
+            recorded_season: false,
             condition: None,
             contract: None,
             squad_status: None,
@@ -135,6 +138,12 @@ impl TestPlayer {
     /// does not read as a collection of average attributes.
     pub fn skills_match_ability(mut self) -> Self {
         self.skills = Some(PlayerSkills::flat_for_ability(self.ability));
+        self
+    }
+
+    /// Eight recorded matches at the specified playing level by the fixture date.
+    pub fn proven(mut self) -> Self {
+        self.recorded_season = true;
         self
     }
 
@@ -256,7 +265,7 @@ impl TestPlayer {
             c
         });
 
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(self.id)
             .full_name(FullName::new("Test".to_string(), format!("P{}", self.id)))
             .birth_date(birth)
@@ -272,7 +281,11 @@ impl TestPlayer {
             .player_attributes(attributes)
             .contract(contract)
             .build()
-            .expect("test player builds")
+            .expect("test player builds");
+        if self.recorded_season {
+            TestDisplay::at_level(&mut player, self.today, self.ability);
+        }
+        player
     }
 }
 
@@ -767,6 +780,7 @@ impl TestSummary {
             estimated_value: self.estimated_value,
             is_listed: self.is_listed,
             is_loan_listed: self.is_loan_listed,
+            public_roles: None,
             skill_ability: self.ability,
             planned_share: None,
             observed_ceiling: self.ability,
@@ -777,13 +791,7 @@ impl TestSummary {
             goals: 2,
             assists: 2,
             appearances: self.appearances,
-            determination: 12.0,
-            work_rate: 12.0,
-            composure: 12.0,
-            anticipation: 12.0,
-            technical_avg: 12.0,
-            mental_avg: 12.0,
-            physical_avg: 12.0,
+            negotiating_ambition: 12.0,
             current_reputation: self.reputation,
             home_reputation: self.reputation,
             world_reputation: self.reputation,

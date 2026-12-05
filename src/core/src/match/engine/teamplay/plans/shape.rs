@@ -66,14 +66,14 @@ use crate::r#match::{MatchContext, MatchField};
 use nalgebra::Vector3;
 
 /// Most players one side can have on the pitch.
-pub(in crate::r#match::engine::teamplay::plans) const MAX_ON_PITCH: usize = 11;
+pub(super) const MAX_ON_PITCH: usize = 11;
 
 /// One side's live positional block plus the anchor each player holds
 /// inside it. Cheap to copy (plain POD), like the other three plans.
 #[derive(Debug, Clone, Copy)]
 pub struct TeamShape {
-    pub(in crate::r#match::engine::teamplay::plans) anchors: [(u32, Vector3<f32>); MAX_ON_PITCH],
-    pub(in crate::r#match::engine::teamplay::plans) len: usize,
+    pub(super) anchors: [(u32, Vector3<f32>); MAX_ON_PITCH],
+    pub(super) len: usize,
     /// Attacking progress (0 = own goal line, 1 = theirs) of the block's
     /// deepest line.
     pub rear_progress: f32,

@@ -36,7 +36,7 @@ impl Club {
     /// promotion bar he is genuine cover and stays. If he is not, he
     /// leaves — on loan while he is young enough for that to be a career
     /// step, on the transfer list once he is not.
-    pub(in crate::club::process) fn collect_parked_prime_resolutions(
+    pub(crate) fn collect_parked_prime_resolutions(
         team: &Team,
         team_idx: usize,
         bar: &PromotionBar,

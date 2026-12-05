@@ -285,7 +285,7 @@ impl LoanAssetGuard {
     /// [`Self::willingness_for`] and [`Self::is_development`] off one
     /// guard, with his depth read off the club's ranks — what a summary
     /// stages for the foreign loan scan.
-    pub(in crate::transfers) fn parent_view(
+    pub(crate) fn parent_view(
         club: &Club,
         player: &Player,
         date: NaiveDate,

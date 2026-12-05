@@ -1,0 +1,23 @@
+{% macro label(rating, i18n) -%}
+role="img" {% if rating.known -%}
+    aria-label="{{ rating.full }}{% if rating.half %}.5{% endif %}/5" title="{{ i18n.t(rating.source) }} · {{ i18n.t(rating.status_key()) }}{% if rating.confidence > 0 %} · {{ i18n.t("assessment_confidence") }} {{ rating.confidence }}%{% endif %}"
+{%- else -%}
+    aria-label="{{ i18n.t("unknown") }}"
+{%- endif %}
+{%- endmacro %}
+
+{% macro stars(rating) -%}
+    {%- for _ in 0..rating.full -%}
+        <span class="star {% if rating.provisional %}provisional{% else %}on{% endif %}" aria-hidden="true"></span>
+    {%- endfor -%}
+    {%- if rating.half -%}
+        <span class="star half{% if rating.provisional %} provisional{% endif %}" aria-hidden="true"></span>
+    {%- endif -%}
+    {%- for _ in 0..rating.empty -%}
+        <span class="star" aria-hidden="true"></span>
+    {%- endfor -%}
+{%- endmacro %}
+
+{% macro render(rating, i18n) -%}
+    <span {% call label(rating, i18n) %}{% endcall %}>{% call stars(rating) %}{% endcall %}</span>
+{%- endmacro %}

@@ -4,7 +4,8 @@
 use crate::club::staff::coach::memory::CoachMemoryStore;
 use crate::club::staff::coach::standing::StandingRead;
 use crate::club::staff::goalkeeping::KeeperRoomPlan;
-use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::club::staff::perception::{FootballObserver, RoleAssessment};
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::utils::SlotAssignment;
 use crate::{Player, PlayerPositionType, RoleFamiliarity, Tactics};
 use chrono::NaiveDate;
@@ -39,6 +40,38 @@ pub struct SquadDepthChart {
     places: FxHashMap<u32, ChartPlace>,
 }
 
+struct ChartEvidence<'a> {
+    roles: FxHashMap<u32, ([[RoleAssessment; 3]; 4], u32)>,
+    memory: Option<&'a CoachMemoryStore>,
+    development: f32,
+}
+
+impl ChartEvidence<'_> {
+    /// What the coach makes of a man in one shirt.
+    fn standing(&self, player: &Player, slot: PlayerPositionType) -> f32 {
+        let (roles, shirts) = &self.roles[&player.id];
+        let read = roles[slot.position_group().index()][TacticalDuty::Support as usize];
+        let transfer = if player.position() == slot || shirts & (1 << slot as u32) != 0 {
+            1.0
+        } else {
+            0.6
+        };
+        let primary =
+            roles[player.position().position_group().index()][TacticalDuty::Support as usize];
+        let level = read
+            .for_shirt()
+            .or_else(|| primary.for_shirt())
+            .map_or(90.0, |r| r.level * (0.6 + 0.4 * transfer));
+        let familiarity =
+            RoleFamiliarity::credit_at(RoleFamiliarity::level_for_slot(&player.positions, slot));
+        let belief = read.trend.map_or(0.0, |r| {
+            self.development * r.confidence * r.level.clamp(0.0, SquadDepthChart::BELIEF_REACH)
+        });
+        (level + belief) * familiarity
+            + StandingRead::chart_margin(self.memory.and_then(|m| m.standing_of(player.id)))
+    }
+}
+
 impl SquadDepthChart {
     /// What a shirt is worth to a man who cannot play it: far enough below
     /// any standing that the assignment gives it to anyone else first.
@@ -59,6 +92,45 @@ impl SquadDepthChart {
         development: f32,
         today: NaiveDate,
     ) -> Self {
+        Self::for_observer(
+            players,
+            tactics,
+            keepers,
+            memory,
+            development,
+            today,
+            FootballObserver::Public,
+        )
+    }
+
+    pub(crate) fn for_observer(
+        players: &[&Player],
+        tactics: &Tactics,
+        keepers: Option<&KeeperRoomPlan>,
+        memory: Option<&CoachMemoryStore>,
+        development: f32,
+        today: NaiveDate,
+        observer: FootballObserver<'_>,
+    ) -> Self {
+        let roles = players
+            .iter()
+            .map(|p| {
+                let shirts = p
+                    .public_appearances(today)
+                    .filter(|r| r.performance.is_some())
+                    .filter_map(|r| r.position)
+                    .fold(0u32, |seen, slot| seen | (1 << slot as u32));
+                (
+                    p.id,
+                    (RoleAssessment::for_squad(p, observer, today), shirts),
+                )
+            })
+            .collect();
+        let evidence = ChartEvidence {
+            roles,
+            memory,
+            development,
+        };
         let slots = tactics.positions();
         let mut shirts: Vec<ShirtDepth> = slots
             .iter()
@@ -68,39 +140,11 @@ impl SquadDepthChart {
             })
             .collect();
 
-        Self::fill_keeper_shirt(
-            &mut shirts,
-            players,
-            slots,
-            keepers,
-            memory,
-            development,
-            today,
-        );
-        Self::fill_outfield_shirts(&mut shirts, players, slots, memory, development, today);
+        Self::fill_keeper_shirt(&mut shirts, players, slots, keepers, &evidence);
+        Self::fill_outfield_shirts(&mut shirts, players, slots, &evidence);
 
         let places = Self::places_of(&shirts);
         SquadDepthChart { shirts, places }
-    }
-
-    /// What the coach makes of a man in one shirt.
-    fn standing(
-        player: &Player,
-        slot: PlayerPositionType,
-        memory: Option<&CoachMemoryStore>,
-        development: f32,
-        today: NaiveDate,
-    ) -> f32 {
-        let level = f32::from(AbilityEstimator::observable_level(player));
-        let familiarity =
-            RoleFamiliarity::credit_at(RoleFamiliarity::level_for_slot(&player.positions, slot));
-        let belief = if development > 0.0 {
-            development * Self::BELIEF_REACH * PotentialEstimator::believed_growth(player, today)
-        } else {
-            0.0
-        };
-        (level + belief) * familiarity
-            + StandingRead::chart_margin(memory.and_then(|m| m.standing_of(player.id)))
     }
 
     /// The gloves follow the goalkeeping department's declared order
@@ -110,9 +154,7 @@ impl SquadDepthChart {
         players: &[&Player],
         slots: &[PlayerPositionType],
         keepers: Option<&KeeperRoomPlan>,
-        memory: Option<&CoachMemoryStore>,
-        development: f32,
-        today: NaiveDate,
+        evidence: &ChartEvidence<'_>,
     ) {
         if let Some(goal) = slots
             .iter()
@@ -127,18 +169,7 @@ impl SquadDepthChart {
             let mut room: Vec<(u32, f32)> = players
                 .iter()
                 .filter(|p| p.positions.is_goalkeeper())
-                .map(|p| {
-                    (
-                        p.id,
-                        Self::standing(
-                            p,
-                            PlayerPositionType::Goalkeeper,
-                            memory,
-                            development,
-                            today,
-                        ),
-                    )
-                })
+                .map(|p| (p.id, evidence.standing(p, PlayerPositionType::Goalkeeper)))
                 .collect();
             room.sort_by(|a, b| {
                 declared(a.0)
@@ -159,9 +190,7 @@ impl SquadDepthChart {
         shirts: &mut [ShirtDepth],
         players: &[&Player],
         slots: &[PlayerPositionType],
-        memory: Option<&CoachMemoryStore>,
-        development: f32,
-        today: NaiveDate,
+        evidence: &ChartEvidence<'_>,
     ) {
         let outfield: Vec<usize> = (0..slots.len())
             .filter(|i| slots[*i] != PlayerPositionType::Goalkeeper)
@@ -190,7 +219,7 @@ impl SquadDepthChart {
                         if agreed.get(&p.id).is_none_or(|promised| *promised == shirt)
                             && RoleFamiliarity::credit_at(familiarity(p, slots[shirt])) > 0.0
                         {
-                            Self::standing(p, slots[shirt], memory, development, today)
+                            evidence.standing(p, slots[shirt])
                         } else {
                             Self::CANNOT_PLAY
                         }
@@ -220,7 +249,7 @@ impl SquadDepthChart {
             pool.sort_by_key(|p| p.id);
         }
 
-        Self::place_unfamiliar(shirts, pool, &outfield, slots, memory, development, today);
+        Self::place_unfamiliar(shirts, pool, &outfield, slots, evidence);
     }
 
     /// A man who can play no shirt of this shape stands last behind the
@@ -230,9 +259,7 @@ impl SquadDepthChart {
         pool: Vec<&Player>,
         outfield: &[usize],
         slots: &[PlayerPositionType],
-        memory: Option<&CoachMemoryStore>,
-        development: f32,
-        today: NaiveDate,
+        evidence: &ChartEvidence<'_>,
     ) {
         let familiarity = |player: &Player, slot: PlayerPositionType| -> f32 {
             RoleFamiliarity::level_for_slot(&player.positions, slot)
@@ -250,7 +277,7 @@ impl SquadDepthChart {
                 held_a.cmp(&held_b).then(level_a.total_cmp(&level_b))
             });
             if let Some(shirt) = shirt {
-                let standing = Self::standing(player, slots[shirt], memory, development, today);
+                let standing = evidence.standing(player, slots[shirt]);
                 shirts[shirt].men.push((player.id, standing));
             }
         }

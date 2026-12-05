@@ -229,7 +229,7 @@ impl Club {
     /// deadline out again and the freeze became permanent, which is the
     /// opposite of how a crisis club behaves — there it is the board, not
     /// the coach, driving players out.
-    pub(in crate::club::process) fn open_manager_review_window(&mut self, date: NaiveDate) {
+    pub(crate) fn open_manager_review_window(&mut self, date: NaiveDate) {
         let review_in_progress = self
             .transfer_plan
             .manager_review_until

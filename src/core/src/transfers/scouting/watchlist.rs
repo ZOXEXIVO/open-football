@@ -436,6 +436,7 @@ impl<'a> SlotBoard<'a> {
             }
             entries.push((
                 WatchlistEntry {
+                    evidence: s.experience.sample().cloned(),
                     player_id: s.player_id,
                     club_id: s.club_id,
                     country_id: s.country_id,
@@ -710,7 +711,7 @@ impl MarketKnowledge {
             // Confidence starts low and grows with observation, exactly as a
             // demand-driven assignment's does — a name off a data board is a
             // lead, not a report.
-            if !plan.keep_file(
+            if !plan.file_observation(
                 reading,
                 FileObservation {
                     scout_staff_id: watcher_id,
@@ -727,6 +728,7 @@ impl MarketKnowledge {
                     risk_flags: Vec::new(),
                     is_match: false,
                 },
+                entry.evidence.clone(),
                 date,
             ) {
                 continue;
@@ -736,6 +738,7 @@ impl MarketKnowledge {
             // where he is — he sits on no roster the recommendation
             // processor can walk.
             plan.remember_known_player(KnownPlayerMemory {
+                evidence: entry.evidence.clone(),
                 player_id: entry.player_id,
                 last_known_club_id: entry.club_id,
                 last_known_country_id: entry.country_id,
@@ -965,6 +968,7 @@ mod watchlist_tests {
 
         fn entry(player_id: u32, group: PlayerFieldPositionGroup, score: f32) -> WatchlistEntry {
             WatchlistEntry {
+                evidence: None,
                 player_id,
                 club_id: 900,
                 country_id: 9,
@@ -1122,6 +1126,8 @@ mod standing_board_tests {
     impl Fx {
         fn slot(envelope: f64) -> BriefSlot {
             BriefSlot {
+                duty: crate::r#match::squad::selection::TacticalDuty::Support,
+                internal_cover: None,
                 position: PlayerPositionType::MidfielderCenter,
                 group: PlayerFieldPositionGroup::Midfielder,
                 tier: BriefTier::A,

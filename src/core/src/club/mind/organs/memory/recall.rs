@@ -486,6 +486,34 @@ mod tests {
     }
 
     #[test]
+    fn inspecting_a_known_coach_and_a_stranger_preserves_retention() {
+        let mut episodes = EpisodeStore::new();
+        let semantic = SemanticStore::new();
+        let ledger = AttributionLedger::new();
+        let known = ActorRef::staff(77);
+        episodes.push(episode(EpisodeKind::ManagerPromiseBroken, known, 7, 10));
+        let read = |coach| {
+            Recall::inspect(
+                &episodes,
+                &semantic,
+                &ledger,
+                RecallCue::Person(coach),
+                &ctx(25),
+            )
+        };
+        let first = read(known);
+        assert!(read(ActorRef::staff(78)).is_empty());
+        let again = read(known);
+        let one = first.strongest_episode().unwrap();
+        let two = again.strongest_episode().unwrap();
+        assert_eq!(
+            (one.vividness, one.episode.recall_count),
+            (two.vividness, 0)
+        );
+        assert_eq!(two.episode.last_touched, 10);
+    }
+
+    #[test]
     fn recall_rehearses_what_it_returns_and_only_that() {
         let mut episodes = EpisodeStore::new();
         let semantic = SemanticStore::new();

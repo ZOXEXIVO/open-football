@@ -1,4 +1,4 @@
-use super::{DeferredTransfer, MarketWorld, TransferExecutor};
+use super::{DeferredTransfer, MarketWorld, Registration, TransferExecutor};
 use crate::Club;
 use crate::club::finance::ClubFinances;
 use crate::shared::{Currency, CurrencyValue};
@@ -85,7 +85,9 @@ impl TransferExecutor {
         let Some(journal) = RegistrationJournal::open(world, sale, &recipients) else {
             return false;
         };
-        if !Self::complete_permanent(world, sale, day) || !Self::loan(world, &loan, day) {
+        if !Self::complete_permanent(world, Registration::loan_back(sale), day)
+            || !Self::loan(world, Registration::loan_back(&loan), day)
+        {
             journal.restore(world);
             return false;
         }

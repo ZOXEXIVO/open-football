@@ -288,6 +288,7 @@ mod tests {
             passes_into_box: 0,
             crosses_attempted: 0,
             crosses_completed: 0,
+            aerial_duels: None,
             xg_chain: 0.0,
             xg_buildup: 0.0,
             miscontrols: 0,
@@ -324,6 +325,7 @@ mod tests {
             overlooked: vec![],
             selection: Default::default(),
             starter_slots: vec![],
+            substitute_slots: vec![],
         };
         details.right_team_players = FieldSquad {
             team_id: away_team,
@@ -334,6 +336,7 @@ mod tests {
             overlooked: vec![],
             selection: Default::default(),
             starter_slots: vec![],
+            substitute_slots: vec![],
         };
         for (pid, stats) in per_player_stats {
             details.player_stats.insert(pid, stats);

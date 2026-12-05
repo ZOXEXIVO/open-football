@@ -6,6 +6,7 @@
 //! his ability, because the scan reads both.
 
 use super::super::*;
+use crate::club::player::statistics::TestDisplay;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::{TransferListing, TransferListingOrigin, TransferListingType};
@@ -40,11 +41,13 @@ impl Fx {
             .skills_match_ability()
             .fit()
             .squad_status(PlayerSquadStatus::NotYetSet);
-        if youth {
+        let mut player = if youth {
             player.youth_contract_until(10_000, expiration).build()
         } else {
             player.contract_until(20_000, expiration).build()
-        }
+        };
+        TestDisplay::at_level(&mut player, Self::monday(), ca);
+        player
     }
 
     fn team(id: u32, club_id: u32, tt: TeamType, world: u16, players: Vec<Player>) -> Team {
@@ -422,6 +425,7 @@ impl Fx {
         let date = Fx::monday();
         let mut veteran = Fx::keeper(200, 88, if age <= 22 { 150 } else { 88 }, age, false);
         if age < 22 {
+            TestDisplay::growing(&mut veteran, date, 70, 88);
             veteran.attributes.professionalism = 18.0;
             veteran.attributes.ambition = 18.0;
             veteran.skills.mental.determination = 16.0;
@@ -437,6 +441,7 @@ impl Fx {
             for days_back in [380, 330, 180, 90, 30, 7] {
                 veteran.on_training_session(&work, date - Duration::days(days_back));
             }
+            TestDisplay::growing(&mut veteran, date, 48, 96);
             assert!(PotentialEstimator::recent_growth(&veteran, date) >= 1.0);
         }
         veteran.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotNeeded;
@@ -797,6 +802,7 @@ fn a_borrower_without_wage_room_cannot_claim_a_funded_clubs_target() {
             .age(age)
             .on(date)
             .skills_match_ability()
+            .proven()
             .fit()
             .squad_status(PlayerSquadStatus::NotYetSet)
             .contract_until(salary, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap())
@@ -1055,6 +1061,7 @@ impl LoanPipeline {
         target.player_attributes = model.player_attributes;
         target.skills = model.skills;
         target.positions = model.positions;
+        TestDisplay::preseason(&mut target, day - Duration::days(120), 88);
         target.contract = model.contract;
         target.statuses.add(day, PlayerStatusType::Loa);
         let senior = vec![

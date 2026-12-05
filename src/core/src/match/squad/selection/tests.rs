@@ -1,9 +1,14 @@
+mod replay;
+
 use super::scoring::ScoringEngine;
 use super::*;
 use crate::PlayerPositions;
 use crate::StaffStub;
 use crate::Team;
 use crate::club::player::skills::{Goalkeeping, Mental, Physical, Technical};
+use crate::club::player::statistics::TestDisplay;
+use crate::r#match::PlayerMatchEndStats;
+use crate::r#match::engine::result::player_stats::AerialDuels;
 use crate::{
     ChangeType, IntegerUtils, MatchTacticType, PeopleNameGeneratorData, PlayerClubContract,
     PlayerCollection, PlayerGenerator, PlayerPosition, PlayerSkills, PlayerSquadStatus,
@@ -69,10 +74,10 @@ fn senior_call_up_gate_preserves_ready_players_pins_and_emergency_starts() {
             .iter()
             .any(|p| p.id == youth.id)
     );
-    FixtureSkills::stamp(&mut youth, 18.0);
+    TestDisplay::at_level(&mut youth, ctx.date, 173);
     let ready = SquadSelector::select_with_context(&team, &staff, &[&youth], &ctx);
     assert!(ready.main_squad.iter().any(|p| p.id == youth.id));
-    FixtureSkills::stamp(&mut youth, 8.0);
+    TestDisplay::at_level(&mut youth, ctx.date, 80);
     youth.is_force_match_selection = true;
     let pinned = SquadSelector::select_with_context(&team, &staff, &[&youth], &ctx);
     assert!(pinned.main_squad.iter().any(|p| p.id == youth.id));
@@ -115,10 +120,10 @@ fn call_up_readiness_does_not_use_a_weak_fringe_player_or_empty_group_as_a_pass(
 #[test]
 fn call_up_starting_standard_tightens_for_important_matches() {
     let (team, mut youth) = call_up_fixture();
-    // A 20-CA gap passes the routine band (24), but not the must-win
+    // A 20-level gap in observed form passes the routine band (24), but not the must-win
     // band (10), independently of the attribute-to-ability calibration.
     let reference = CallUpReadiness::reference(&youth, &team.players.players()).unwrap();
-    youth.skills = PlayerSkills::flat_for_ability(reference - 20);
+    TestDisplay::at_level(&mut youth, Utc::now().date_naive(), reference - 20);
     let mut available = team.players.players();
     available.push(&youth);
     let pool_contains = |importance, friendly| {
@@ -604,6 +609,281 @@ fn an_agreed_move_gives_way_when_the_side_cannot_name_eleven() {
 }
 
 #[test]
+fn an_offered_keeper_can_cover_an_agreed_move_emergency() {
+    let date = NaiveDate::from_ymd_opt(2028, 6, 24).unwrap();
+    let ctx = SelectionContext {
+        date,
+        ..Default::default()
+    };
+    let staff = generate_test_staff();
+    let mut roster = paired_cup_roster();
+    let mut keepers = roster.iter_mut().filter(|p| p.positions.is_goalkeeper());
+    keepers.next().unwrap().player_attributes.is_injured = true;
+    keepers
+        .next()
+        .unwrap()
+        .statuses
+        .add(date, PlayerStatusType::Int);
+    let mut team = cup_team(roster);
+    let position = [(PlayerPositionType::Goalkeeper, 20)];
+    let mut reserve = make_test_player(900, &position, 140, date);
+    reserve.birth_date = NaiveDate::from_ymd_opt(2007, 8, 29).unwrap();
+    reserve.statuses.add(date, PlayerStatusType::Bid);
+    let mut other = make_test_player(901, &position, 120, date);
+    let mut leaving_forward =
+        make_test_player(902, &[(PlayerPositionType::Striker, 20)], 180, date);
+    leaving_forward.statuses.add(date, PlayerStatusType::Trn);
+    let picks = |side: &Team, offered: &[&Player]| {
+        [
+            SquadSelector::select_with_context(side, &staff, offered, &ctx),
+            SquadSelector::select_for_rotation_with_context(side, &staff, offered, &ctx),
+        ]
+        .map(|sheet| starting_goalkeeper_id(&sheet))
+    };
+
+    assert_eq!(picks(&team, &[&reserve]), [Some(reserve.id); 2]);
+    let offered = [&leaving_forward, &reserve, &reserve];
+    let full = SquadSelector::available_pool(&team, &offered, &ctx, true);
+    let (rotation, guests) = SquadSelector::rotation_available_pool(&team, &offered, &ctx, true);
+    for pool in [full, rotation] {
+        assert_eq!(pool.iter().filter(|p| p.id == reserve.id).count(), 1);
+        assert!(pool.iter().all(|p| p.id != leaving_forward.id));
+    }
+    assert_eq!(guests, [reserve.id]);
+    assert_eq!(picks(&team, &[&reserve, &other]), [Some(other.id); 2]);
+    other.player_attributes.condition = 1200;
+    assert_eq!(
+        picks(&team, &[&reserve, &other]),
+        [Some(other.id), Some(reserve.id)]
+    );
+    reserve.player_attributes.is_injured = true;
+    assert!(!picks(&team, &[&reserve]).contains(&Some(reserve.id)));
+    reserve.player_attributes.is_injured = false;
+    team.team_type = TeamType::U18;
+    reserve.birth_date = NaiveDate::from_ymd_opt(2001, 8, 29).unwrap();
+    assert!(!picks(&team, &[&reserve]).contains(&Some(reserve.id)));
+    reserve.birth_date = NaiveDate::from_ymd_opt(2011, 8, 29).unwrap();
+    reserve.is_force_match_selection = true;
+    assert!(!picks(&team, &[&reserve]).contains(&Some(reserve.id)));
+    reserve.is_force_match_selection = false;
+    assert_eq!(picks(&team, &[&reserve]), [Some(reserve.id); 2]);
+}
+
+#[test]
+fn a_borrowed_keeper_remains_eligible_until_his_twenty_fourth_birthday() {
+    use super::observation::{CandidateEligibility, SelectionPool};
+
+    let birth = NaiveDate::from_ymd_opt(2002, 9, 30).unwrap();
+    let on = |day| NaiveDate::from_ymd_opt(2026, 9, day).unwrap();
+    let staff = generate_test_staff();
+    let mut team = cup_team(gk_outfield(8));
+    let mut keeper = make_test_player(
+        34044739,
+        &[(PlayerPositionType::Goalkeeper, 20)],
+        130,
+        on(25),
+    );
+    keeper.birth_date = birth;
+    let mut defender =
+        make_test_player(901, &[(PlayerPositionType::DefenderRight, 20)], 130, on(25));
+    defender.birth_date = birth;
+    let offered = [&keeper, &defender];
+    let plan = CoachSquadPlan::default();
+    for (side, day, expected) in [
+        (TeamType::U18, 25, true),
+        (TeamType::U18, 29, true),
+        (TeamType::U18, 30, false),
+        (TeamType::Main, 30, true),
+    ] {
+        team.team_type = side;
+        let ctx = SelectionContext {
+            date: on(day),
+            development_guest_ids: vec![defender.id],
+            ..Default::default()
+        };
+        let sheets = [
+            SquadSelector::select_with_context(&team, &staff, &offered, &ctx),
+            SquadSelector::select_for_rotation_with_context(&team, &staff, &offered, &ctx),
+        ];
+        let picks = sheets.each_ref().map(starting_goalkeeper_id);
+        assert_eq!(
+            picks.map(|id| id == Some(keeper.id)),
+            [expected; 2],
+            "{side:?} on {day} September: {picks:?}"
+        );
+        let competitive =
+            SquadSelector::available_pool(&team, &offered, &ctx, side == TeamType::Main);
+        let (available, _) =
+            SquadSelector::rotation_available_pool(&team, &offered, &ctx, side == TeamType::Main);
+        for candidates in [&competitive, &available] {
+            assert_eq!(
+                candidates.iter().any(|p| p.id == defender.id),
+                expected,
+                "an offered outfielder follows the same registration rule"
+            );
+        }
+        let pool = SelectionPool {
+            team: &team,
+            staff: &staff,
+            context: &ctx,
+            plan: &plan,
+            offered: &offered,
+            available: &available,
+        };
+        let accepted = available.iter().any(|p| p.id == keeper.id);
+        assert_eq!(
+            CandidateEligibility::of(&pool, &keeper, false, accepted),
+            if expected {
+                CandidateEligibility::Available
+            } else {
+                CandidateEligibility::AboveRegistrationAge
+            }
+        );
+    }
+}
+
+#[test]
+fn a_domestic_suspension_allows_a_keeper_to_play_a_youth_friendly() {
+    use crate::club::player::events::discipline::CompetitionFamily;
+
+    let date = NaiveDate::from_ymd_opt(2030, 3, 8).unwrap();
+    let staff = generate_test_staff();
+    let keeper = |id| {
+        let mut p = make_test_player(id, &[(PlayerPositionType::Goalkeeper, 18)], 110, date);
+        p.birth_date = NaiveDate::from_ymd_opt(2012, 9, 1).unwrap();
+        p.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Domestic);
+        assert!(p.player_attributes.is_banned);
+        p
+    };
+    let picks = |team: &Team, offered: &[&Player], is_friendly| {
+        let ctx = SelectionContext {
+            date,
+            is_friendly,
+            ..Default::default()
+        };
+        [
+            SquadSelector::select_with_context(team, &staff, offered, &ctx),
+            SquadSelector::select_for_rotation_with_context(team, &staff, offered, &ctx),
+        ]
+    };
+    let mut roster = gk_outfield(8);
+    roster.push(keeper(900));
+    let mut team = cup_team(roster);
+    team.team_type = TeamType::U18;
+    assert_eq!(
+        picks(&team, &[], true)
+            .each_ref()
+            .map(starting_goalkeeper_id),
+        [Some(900); 2]
+    );
+    for sheet in picks(&team, &[], false) {
+        assert!(
+            sheet
+                .main_squad
+                .iter()
+                .chain(&sheet.substitutes)
+                .all(|p| p.id != 900)
+        );
+    }
+
+    // Both keepers may figure in the friendly. Only one can start in goal.
+    team.players.add(keeper(901));
+    let [_, rotation] = picks(&team, &[], true);
+    assert!(matches!(starting_goalkeeper_id(&rotation), Some(900 | 901)));
+    assert_eq!(bench_goalkeeper_count(&rotation), 1);
+    assert!(
+        team.players
+            .iter()
+            .filter(|p| p.positions.is_goalkeeper())
+            .all(|p| p.is_suspended_in(CompetitionFamily::Domestic))
+    );
+
+    // A move-agreed, offered keeper may cover the emergency only in a fixture he can play.
+    let mut offered = keeper(902);
+    offered.statuses.add(date, PlayerStatusType::Bid);
+    let mut short = cup_team(gk_outfield(8));
+    short.team_type = TeamType::U18;
+    assert_eq!(
+        picks(&short, &[&offered], true)
+            .each_ref()
+            .map(starting_goalkeeper_id),
+        [Some(902); 2]
+    );
+    for sheet in picks(&short, &[&offered], false) {
+        assert!(
+            sheet
+                .main_squad
+                .iter()
+                .chain(&sheet.substitutes)
+                .all(|p| p.id != 902)
+        );
+    }
+}
+
+#[test]
+fn a_second_keeper_completes_the_eleven_in_a_vacant_outfield_shirt() {
+    let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+    let staff = generate_test_staff();
+    let tactics = Tactics::new(MatchTacticType::T442);
+    let ctx = SelectionContext {
+        date,
+        ..Default::default()
+    };
+    for all_outfielders_are_strikers in [false, true] {
+        let mut players: Vec<_> = tactics
+            .positions()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 2)
+            .map(|(index, &slot)| {
+                let position =
+                    if all_outfielders_are_strikers && slot != PlayerPositionType::Goalkeeper {
+                        PlayerPositionType::Striker
+                    } else {
+                        slot
+                    };
+                make_test_player(index as u32 + 1, &[(position, 18)], 120, date)
+            })
+            .collect();
+        players.push(make_test_player(
+            99,
+            &[(PlayerPositionType::Goalkeeper, 18)],
+            130,
+            date,
+        ));
+        let team = cup_team(players);
+        for sheet in [
+            SquadSelector::select_with_context(&team, &staff, &[], &ctx),
+            SquadSelector::select_for_rotation_with_context(&team, &staff, &[], &ctx),
+        ] {
+            assert_eq!(sheet.main_squad.len(), 11);
+            assert_eq!(
+                sheet
+                    .main_squad
+                    .iter()
+                    .filter(
+                        |p| p.tactical_position.current_position == PlayerPositionType::Goalkeeper
+                    )
+                    .count(),
+                1
+            );
+            let mut vacant = tactics.positions().to_vec();
+            for starter in sheet.main_squad {
+                let shirt = starter.tactical_position.current_position;
+                let index = vacant
+                    .iter()
+                    .position(|&slot| slot == shirt)
+                    .unwrap_or_else(|| {
+                        panic!("shirt {shirt:?} already filled, remaining positions {vacant:?}")
+                    });
+                vacant.remove(index);
+            }
+            assert!(vacant.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_listed_player_is_as_eligible_as_an_unlisted_one() {
     let date = Utc::now().date_naive();
     let mut p = make_test_player(1, &[(PlayerPositionType::Striker, 16)], 150, date);
@@ -814,6 +1094,7 @@ fn make_test_player(
     player.player_attributes.fitness = 9000;
     player.player_attributes.days_since_last_match = 7;
     FixtureSkills::stamp(&mut player, current_ability as f32 / 10.0);
+    TestDisplay::at_level(&mut player, date, current_ability);
     player
 }
 
@@ -1880,6 +2161,7 @@ impl DevPlayer {
     /// position level, so quality contrasts have to be set explicitly here
     /// rather than inferred from the `level` argument.
     fn with_skill(mut player: Player, value: f32) -> Player {
+        TestDisplay::at_level(&mut player, Utc::now().date_naive(), (value * 10.0) as u8);
         let technical = &mut player.skills.technical;
         technical.corners = value;
         technical.crossing = value;
@@ -2580,7 +2862,8 @@ fn rotation_skips_unavailable_keepers_for_real_keeper() {
     players.push(valid);
     let team = cup_team(players);
 
-    let result = SquadSelector::select_for_rotation(&team, &staff);
+    let result =
+        SquadSelector::select_for_rotation_with_context(&team, &staff, &[], &league_ctx(0.7));
 
     assert_eq!(
         starting_goalkeeper_id(&result),
@@ -2822,7 +3105,12 @@ mod game_model_tests {
     #[test]
     fn opponent_matchup_rewards_pace_against_fast_front_line() {
         let slow = slow_cb(1);
-        let fast = fast_cb(2);
+        let mut fast = fast_cb(2);
+        let slot = PlayerPositionType::DefenderCenter;
+        let mut line = PlayerMatchEndStats::neutral(slot.position_group(), 90, 7.0);
+        line.pressures = 15;
+        line.successful_pressures = 12;
+        TestDisplay::record_line(&mut fast, date(), slot, &line);
         let mut opponent = OpponentSelectionProfile::neutral();
         opponent.pace_threat = 0.95;
 
@@ -3108,7 +3396,33 @@ mod game_model_tests {
         p.skills.technical.heading = 19.0;
         p.skills.physical.jumping = 18.0;
         p.skills.physical.strength = 17.0;
-        let cover = BenchScenarioScorer::coverage(&p, BenchScenario::AerialPlanB, date());
+        let mut coach = generate_test_staff();
+        coach.staff_attributes.knowledge.judging_player_ability = 20;
+        let engine = ScoringEngine::from_staff(&coach);
+        let slot = p.position();
+        let mut line = PlayerMatchEndStats::neutral(slot.position_group(), 90, 7.0);
+        assert_eq!(
+            BenchScenarioScorer::coverage(
+                &p,
+                BenchScenario::AerialPlanB,
+                &engine,
+                Default::default()
+            ),
+            0.0
+        );
+        line.aerial_duels = Some(AerialDuels {
+            wins: 13,
+            attempts: 13,
+        });
+        for i in 1..=4 {
+            TestDisplay::record_line(&mut p, date() - chrono::Duration::days(i), slot, &line);
+        }
+        let cover = BenchScenarioScorer::coverage(
+            &p,
+            BenchScenario::AerialPlanB,
+            &engine,
+            Default::default(),
+        );
         assert!(
             cover >= 0.8,
             "aerial target should cover AerialPlanB: {}",
@@ -3117,13 +3431,18 @@ mod game_model_tests {
     }
 
     #[test]
-    fn bench_scenario_coverage_recognises_youth_cameo() {
+    fn a_birthday_alone_does_not_make_a_cameo_case() {
         let young = NaiveDate::from_ymd_opt(date().year() - 18, 1, 1).unwrap();
         let mut p = make_test_player(45, &[(PlayerPositionType::Striker, 14)], 120, date());
         p.birth_date = young;
         assert_eq!(
-            BenchScenarioScorer::coverage(&p, BenchScenario::YouthCameo, date()),
-            1.0
+            BenchScenarioScorer::coverage(
+                &p,
+                BenchScenario::YouthCameo,
+                &ScoringEngine::from_staff(&generate_test_staff()),
+                Default::default()
+            ),
+            0.0
         );
     }
 
@@ -3152,7 +3471,12 @@ mod game_model_tests {
         let player_by_id: rustc_hash::FxHashMap<u32, &Player> =
             team.players.players().iter().map(|p| (p.id, *p)).collect();
         for objective in [TacticalObjective::ProtectLead, TacticalObjective::ChaseGame] {
-            let s = LineupBalanceScorer::score(&result.main_squad, &player_by_id, objective);
+            let s = LineupBalanceScorer::score(
+                &result.main_squad,
+                &player_by_id,
+                objective,
+                &ScoringEngine::from_staff(&staff),
+            );
             assert!(
                 (0.0..=100.0).contains(&s),
                 "balance score out of range: {} ({:?})",
@@ -3431,7 +3755,7 @@ fn high_stakes_youth_fixture_fields_strongest_goalkeeper() {
         0,
         0.0,
     );
-    FixtureSkills::stamp(&mut first_choice, 16.0);
+    TestDisplay::at_level(&mut first_choice, Utc::now().date_naive(), 160);
     first_choice.friendly_statistics.played = 12;
     let mut backup = make_cup_player(
         2,
@@ -3443,7 +3767,7 @@ fn high_stakes_youth_fixture_fields_strongest_goalkeeper() {
         0,
         0.0,
     );
-    FixtureSkills::stamp(&mut backup, 10.0);
+    TestDisplay::at_level(&mut backup, Utc::now().date_naive(), 100);
     backup.friendly_statistics.played = 2;
     players.push(first_choice);
     players.push(backup);
@@ -4392,6 +4716,8 @@ mod development_sides {
         /// What the staff read growth from: how a man applies himself and
         /// how he reads the game.
         fn believed_in(mut player: Player) -> Player {
+            let date = Utc::now().date_naive();
+            TestDisplay::growing(&mut player, date, 100, 144);
             player.skills.mental.determination = 18.0;
             player.skills.mental.work_rate = 18.0;
             player.attributes.professionalism = 18.0;
@@ -4700,7 +5026,7 @@ mod observable_only {
         // One man is the best player to the eye and the worst on paper,
         // another the reverse.
         let seen = players.iter().position(|p| p.id == 104).unwrap();
-        FixtureSkills::stamp(&mut players[seen], 17.0);
+        TestDisplay::at_level(&mut players[seen], date, 170);
         players[seen].player_attributes.current_ability = 60;
         let hidden = players.iter().position(|p| p.id == 107).unwrap();
         players[hidden].player_attributes.current_ability = 199;
@@ -4736,7 +5062,7 @@ fn a_friendly_plays_the_man_in_the_shop_window_from_its_first_fixture() {
             date,
         );
         if listed {
-            second.statuses.add(date, crate::PlayerStatusType::Lst);
+            second.statuses.add(date, PlayerStatusType::Lst);
         }
         players.push(second);
         let team = cup_team(players);

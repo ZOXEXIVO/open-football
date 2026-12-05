@@ -77,7 +77,7 @@ impl SimulatorData {
     /// from his recorded career where he has one, else from his squad role.
     /// Free agents with a career are seeded from it; the rest are caught by
     /// [`Self::seed_missing_player_assurance`] when they join a side.
-    pub(in crate::world) fn seed_player_assurance(&mut self) {
+    pub(crate) fn seed_player_assurance(&mut self) {
         if !MindSwitch::armed() {
             return;
         }

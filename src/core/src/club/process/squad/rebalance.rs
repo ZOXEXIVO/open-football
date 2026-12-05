@@ -92,7 +92,7 @@ impl Club {
     ///    competitive with the main squad gets pulled up.
     /// 3. **Squad deficit** — if the main team is still below minimum after
     ///    the above, backfill with the best available youth.
-    pub(in crate::club::process) fn rebalance_squads(&mut self, date: NaiveDate) {
+    pub(crate) fn rebalance_squads(&mut self, date: NaiveDate) {
         let Some(main_idx) = self.teams.main_index() else {
             return;
         };
@@ -760,10 +760,7 @@ impl Club {
 
     /// Find the best-fitting youth team for a player of the given age.
     /// Returns the youngest team the player is eligible for.
-    pub(in crate::club::process) fn find_youth_team_for_age(
-        &self,
-        player_age: u8,
-    ) -> Option<usize> {
+    pub(crate) fn find_youth_team_for_age(&self, player_age: u8) -> Option<usize> {
         let targets: [(TeamType, u8); 5] = [
             (TeamType::U18, 18),
             (TeamType::U19, 19),
@@ -820,7 +817,7 @@ mod promotion_evidence_tests {
                 condition: 10_000,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -839,7 +836,9 @@ mod promotion_evidence_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         /// 22 seniors at observable ~120, groups inside both the minimum
@@ -1028,7 +1027,7 @@ mod rebalance_patience_tests {
                 condition: 10_000,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -1047,7 +1046,9 @@ mod rebalance_patience_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         /// Main roster with TEN central midfielders — one beyond the
@@ -1342,7 +1343,7 @@ mod overage_graduation_tests {
                 condition: 10_000,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -1361,7 +1362,9 @@ mod overage_graduation_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         /// 22 seniors at observable ~120 — the main GK slots sit far above
@@ -1572,7 +1575,7 @@ mod promotion_guard_tests {
                 condition: 10_000,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -1591,7 +1594,9 @@ mod promotion_guard_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         /// 22 seniors at ~120 across the four groups, all inside the
@@ -1808,7 +1813,7 @@ mod squad_balance_tests {
                 condition: 10_000,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".to_string(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(date.year() - age as i32, 1, 1).unwrap())
@@ -1827,7 +1832,9 @@ mod squad_balance_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            player
         }
 
         fn many(

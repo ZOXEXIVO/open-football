@@ -248,7 +248,7 @@ impl SeasonTally {
 /// Everything the standing read needs about one player, in the shape a
 /// market summary can supply from either side of a border.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct StandingInputs {
+pub(crate) struct StandingInputs {
     pub position_group: PlayerFieldPositionGroup,
     /// Position-weighted observable ability (`position_evaluation_ability`).
     /// Never `current_ability`, never PA — a scout reads what the player can
@@ -273,7 +273,7 @@ impl StandingInputs {
     /// Read a target from the market summary, the only shape a foreign
     /// buyer sees. Both discovery channels — the form watch and the
     /// watchlist — must feed the signal identical inputs.
-    pub(in crate::transfers) fn from_summary(summary: &PlayerSummary) -> Self {
+    pub(crate) fn from_summary(summary: &PlayerSummary) -> Self {
         StandingInputs {
             position_group: summary.position_group,
             skill_ability: summary.skill_ability,
@@ -292,7 +292,7 @@ impl StandingInputs {
 /// league-reputation discount as the breakout signal, so the admission
 /// gate can take `max(breakout, standing)` against one bar.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct StandingSignal {
+pub(crate) struct StandingSignal {
     pub score: f32,
 }
 
@@ -320,7 +320,7 @@ impl StandingSignal {
 
     /// Positional neutral rating — the level at which a season says nothing
     /// either way. Same anchors the breakout signal uses.
-    pub(in crate::transfers) fn neutral_rating(group: PlayerFieldPositionGroup) -> f32 {
+    pub(crate) fn neutral_rating(group: PlayerFieldPositionGroup) -> f32 {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => 6.65,
             PlayerFieldPositionGroup::Defender => 6.55,
@@ -329,7 +329,7 @@ impl StandingSignal {
         }
     }
 
-    pub(in crate::transfers) fn compute(inp: &StandingInputs) -> StandingSignal {
+    pub(crate) fn compute(inp: &StandingInputs) -> StandingSignal {
         // ── How far he stands above his own league's starter ──
         // The baseline is emphatically not linear in reputation (see
         // `BigStagePull::league_starter_ability`): the classic exporter

@@ -51,7 +51,7 @@ use crate::r#match::engine::teamplay::plans::line_step::LineStepCall;
 /// because pressing is not marking. The presser is by definition whoever
 /// is nearest the ball, and when the opposition build from the back that
 /// is the centre-forward.
-pub(in crate::r#match::engine::teamplay::plans) const MAX_UNIT: usize = 11;
+pub(super) const MAX_UNIT: usize = 11;
 
 /// What one defender is responsible for in the current defensive phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,8 +89,8 @@ impl DefensiveDuty {
 /// [`TeamTacticalState`](super::super::tactical::TeamTacticalState).
 #[derive(Debug, Clone, Copy)]
 pub struct DefensivePlan {
-    pub(in crate::r#match::engine::teamplay::plans) duties: [(u32, DefensiveDuty); MAX_UNIT],
-    pub(in crate::r#match::engine::teamplay::plans) len: usize,
+    pub(super) duties: [(u32, DefensiveDuty); MAX_UNIT],
+    pub(super) len: usize,
     /// The opponent carrying the ball, if any.
     pub carrier: Option<u32>,
     /// **"Pick him up!"** — the opponent the goalkeeper has called out.

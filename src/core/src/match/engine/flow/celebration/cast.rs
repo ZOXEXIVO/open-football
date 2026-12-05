@@ -5,7 +5,7 @@ use nalgebra::Vector3;
 
 /// What one player is doing while the goal is being celebrated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::r#match::engine::flow) enum Role {
+pub(crate) enum Role {
     /// The scorer. Runs away from the goal toward the corner, and gets mobbed.
     Hero,
     /// A team-mate near enough to chase the hero down and pile on.
@@ -35,7 +35,7 @@ impl Role {
     /// the beaten keeper set off for the ball, or trudged toward his
     /// formation spot, on the very tick the ball crossed the line. There
     /// was no reaction to draw because there was no reaction.
-    pub(in crate::r#match::engine::flow) fn stillness_ms(self, beaten: bool) -> u64 {
+    pub(crate) fn stillness_ms(self, beaten: bool) -> u64 {
         if beaten {
             // On the floor. He rolls over, gets to his knees, and looks at
             // it — and only then does he go anywhere, whether that is back
@@ -64,8 +64,8 @@ impl Role {
 /// eleven trudging in a straight line at a constant 1.1 m/s for as long as
 /// the celebration lasted. Anchoring the fraction to a FIXED point is what
 /// makes "a fifth of the way" a place rather than a direction.
-pub(in crate::r#match::engine::flow) struct CastMember {
-    pub(in crate::r#match::engine::flow) id: u32,
-    pub(in crate::r#match::engine::flow) role: Role,
-    pub(in crate::r#match::engine::flow) anchor: Vector3<f32>,
+pub(crate) struct CastMember {
+    pub(crate) id: u32,
+    pub(crate) role: Role,
+    pub(crate) anchor: Vector3<f32>,
 }

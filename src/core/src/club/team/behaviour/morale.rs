@@ -189,7 +189,9 @@ impl TeamBehaviour {
                 continue;
             };
             let Some(start) = loan.started else { continue };
-            let Some(read) = player.loan_involvement(today) else {
+            let involvement = player.loan_involvement(today);
+            player.observe_loan_review(today, involvement, "monthly_review");
+            let Some(read) = involvement else {
                 continue;
             };
             if read.severity < 0.18 || player.player_attributes.is_injured {
@@ -326,14 +328,13 @@ impl Player {
         // window, status sample, and the zero-official-match invariant, so an
         // injured / break-stranded loanee is never unfairly judged as a
         // failed development.
-        let opp = self.playing_time_opportunity(today);
+        let usage = self.loan_usage();
         let cfg = PlayingTimeFrustrationConfig::default();
-        opp.can_judge(status.as_ref(), &cfg, None)?;
+        self.can_judge_loan(today, usage, status.as_ref(), &cfg, None)?;
 
-        let eligible = opp.eligible_official_matches_since_join;
-        let starts = opp.player_starts_since_join;
-        let minutes_share =
-            self.happiness.official_minutes_since_join as f32 / (90.0 * f32::from(eligible));
+        let eligible = usage.eligible;
+        let starts = usage.starts;
+        let minutes_share = usage.minutes as f32 / (90.0 * f32::from(eligible));
         let expected = self
             .contract_loan
             .as_ref()
@@ -3606,6 +3607,7 @@ mod tests {
             Some(Box::new(crate::club::player::happiness::LoanPerformance {
                 statistics: p.statistics.clone(),
                 standard_minutes: 135.0,
+                ..Default::default()
             }));
         let mut players = PlayerCollection::new(vec![p]);
         TeamBehaviour::process_loan_development_audit(&mut players, &month_ctx(today));

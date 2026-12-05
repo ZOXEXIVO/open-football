@@ -69,6 +69,8 @@ owed or is ahead by. Fixtures he missed through injury, suspension or internatio
 The ledger SHALL be the one reading of "this player needs football" that selection, the bench and the release of
 players to the club's other sides use, for every role alike.
 
+Each eligible fixture SHALL earn the share in force at that fixture and credit the actual football played. When the share is revised within the same role and spell, the plan SHALL carry the accrued balance forward and apply the revised share from its effective date. A repeated review on the same facts SHALL preserve the balance. A new role or a new spell SHALL open its own observation period.
+
 #### Scenario: A rotation player left out for a month
 - **WHEN** a rotation player planned for a third of the football has not played in five eligible fixtures
 - **THEN** he is owed more than a match, and that is what selection reads
@@ -80,6 +82,11 @@ players to the club's other sides use, for every role alike.
 #### Scenario: Injured for six weeks
 - **WHEN** a player misses six weeks injured
 - **THEN** he is owed nothing for those weeks when he returns
+
+#### Scenario: A revised share only changes future opportunities
+
+- **WHEN** a player has played 450 minutes in ten eligible fixtures on a 60% share and the manager revises his share to 30% in the same role
+- **THEN** he is still owed one match at the review and is owed 1.3 matches after the next eligible omission
 
 ### Requirement: Commitments set a floor under a player's share
 A player's planned share SHALL NOT be below what the club has committed to him:
@@ -187,3 +194,17 @@ For a personal starting-role commitment the coach SHALL identify the shirt, dura
 
 - **WHEN** a coach offered a loanee six weeks of starts and his incumbent returns to fitness after three
 - **THEN** he can uphold the promise or discuss the remaining weeks with the loanee, who can accept rotation or hold him to the original undertaking
+
+### Requirement: The manager receives an attributable football promise outcome once
+
+When a named coach's promise of football is settled, the coach's own record for the player SHALL reflect that specific outcome once. A broken promise of minutes SHALL register what the coach owes the player while preserving his assessment of the player's merit. This SHALL work for a player the coach has yet to select. A successor SHALL respect an inherited signed club obligation, with its authorship retained. Unknown authorship SHALL remain explicit.
+
+#### Scenario: A broken promise to a player who never got on
+
+- **WHEN** an eligible player misses every opportunity, his named manager's minutes promise is judged broken, and the same settlement is observed again at the next weekly review
+- **THEN** the manager incurs one promise debt for this player and his assessment of the player's footballing merit is unaffected by his own failure
+
+#### Scenario: The successor spoke about something else
+
+- **WHEN** the successor has made a separate assurance to the player when the predecessor's signed starting-role undertaking falls due
+- **THEN** personal credit or blame belongs to the predecessor and the successor's own assurance is reviewed on its own evidence

@@ -1,3 +1,4 @@
+use super::settlement::AssuranceOutcome;
 use crate::club::player::injury::InjuryType;
 use crate::league::result::LeagueProcessAccess;
 
@@ -10,8 +11,8 @@ impl PlayerCollectionResult {
         PlayerCollectionResult { players }
     }
 
-    pub fn process<D: LeagueProcessAccess>(&self, data: &mut D) {
-        for player in &self.players {
+    pub fn process<D: LeagueProcessAccess>(&mut self, data: &mut D) {
+        for player in &mut self.players {
             player.process(data);
         }
     }
@@ -21,6 +22,8 @@ pub struct PlayerResult {
     pub player_id: u32,
     pub contract: PlayerContractResult,
     pub is_transfer_requested: bool,
+    /// The player may leave the active roster between his review and the club result.
+    pub(super) assurance_outcomes: Vec<AssuranceOutcome>,
     pub injury_occurred: Option<InjuryType>,
     pub injury_recovered: bool,
     /// Mirrors the formal `PlayerStatusType::Unh` status — true iff the
@@ -53,6 +56,7 @@ impl PlayerResult {
                 want_extend_contract: false,
             },
             is_transfer_requested: false,
+            assurance_outcomes: Vec::new(),
             injury_occurred: None,
             injury_recovered: false,
             unhappy: false,
@@ -60,7 +64,11 @@ impl PlayerResult {
         }
     }
 
-    pub fn process<D: LeagueProcessAccess>(&self, _: &mut D) {}
+    pub fn process<D: LeagueProcessAccess>(&mut self, data: &mut D) {
+        for outcome in self.assurance_outcomes.drain(..) {
+            data.deliver_football_assurance(outcome);
+        }
+    }
 
     pub fn has_contract_actions(&self) -> bool {
         self.contract.no_contract

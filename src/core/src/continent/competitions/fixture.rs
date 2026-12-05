@@ -110,13 +110,7 @@ impl ContinentalFixture<'_> {
         if !self.tie.stage.is_decided_on_the_night() && tie.stage.round() == 1 {
             return self.group_stakes();
         }
-        // A second leg is the first leg's pairing turned round.
-        let home_lead = self
-            .knockout
-            .iter()
-            .find(|first| first.home_team == tie.away_team && first.away_team == tie.home_team)
-            .and_then(|first| first.leg1_score)
-            .map(|(first_home, first_away)| i16::from(first_away) - i16::from(first_home));
+        let home_lead = self.first_leg_lead();
         let home_strength = f32::from(home.reputation.market_value_score().max(1));
         let away_strength = f32::from(away.reputation.market_value_score().max(1));
         let reading = |opponent_ratio: f32, aggregate_lead: Option<i16>| {
@@ -171,6 +165,19 @@ impl ContinentalFixture<'_> {
         (of(tie.home_team), of(tie.away_team))
     }
 
+    fn first_leg_lead(&self) -> Option<i16> {
+        let tie = self.tie;
+        self.knockout
+            .iter()
+            .find(|first| {
+                first.home_team == tie.away_team
+                    && first.away_team == tie.home_team
+                    && first.leg2_score.is_none()
+            })
+            .and_then(|first| first.leg1_score)
+            .map(|(home, away)| i16::from(away) - i16::from(home))
+    }
+
     pub(crate) fn build(
         &self,
         clubs: &FxHashMap<u32, &Club>,
@@ -200,24 +207,14 @@ impl ContinentalFixture<'_> {
             friendly: false,
             date,
             season_matches_played: None,
-            cup_slug: Some(self.tier.slug()),
+            cup_slug: Some((self.tier.slug(), None)),
             bench_size: ContinentalRegulations::BENCH_SIZE,
         };
         let home_side = side(home_team, *home_club, away_team, true, home_stakes);
         let away_side = side(away_team, *away_club, home_team, false, away_stakes);
 
-        // Same matchday pool the league builds — reserves, earned academy
-        // call-ups, the keeper room and the shortfall borrow. A club in a
-        // crisis names the same eighteen in Europe that it names on a
-        // Saturday.
-        let home_pool =
-            MatchdayPool::offer(home_club, home_team.id, false, true, date, commitments);
-        let away_pool =
-            MatchdayPool::offer(away_club, away_team.id, false, true, date, commitments);
-        let home_squad =
-            home_team.get_enhanced_match_squad(&home_pool, &home_side.selection_context());
-        let away_squad =
-            away_team.get_enhanced_match_squad(&away_pool, &away_side.selection_context());
+        let home_squad = MatchdayPool::competitive_squad(&home_side, commitments);
+        let away_squad = MatchdayPool::competitive_squad(&away_side, commitments);
 
         let match_id = format!(
             "{}_{}_{}_{}",
@@ -241,6 +238,7 @@ impl ContinentalFixture<'_> {
         ))
         .with_rivalry(if is_derby { 1.0 } else { 0.0 });
         fixture.continental_round = Some(tie.stage);
+        fixture.first_leg_lead = self.first_leg_lead();
         Some(Match::make(
             match_id,
             self.tier.league_id(),

@@ -1,7 +1,7 @@
 use super::{AcademyCallUpMode, ClubAcademy};
 use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::staff::perception::PotentialEstimator;
-use crate::{Person, Player, PlayerClubContract, PlayerStatusType};
+use crate::{Player, PlayerClubContract, PlayerStatusType};
 use chrono::{Datelike, NaiveDate};
 use log::debug;
 use std::cmp::Reverse;
@@ -15,7 +15,7 @@ impl ClubAcademy {
     /// prospect graduates even at low current ability, because "ready for
     /// youth football" is about the pathway, not first-team quality.
     pub fn graduate_to_youth(&mut self, date: NaiveDate, count: usize) -> Vec<Player> {
-        self.call_up(date, count, AcademyCallUpMode::Scheduled)
+        self.call_up(date, count, AcademyCallUpMode::Scheduled, |_| true)
     }
 
     /// Shared body behind every academy → youth-team move. `mode` picks
@@ -23,21 +23,27 @@ impl ClubAcademy {
     /// selection — the youth contract, the graduate counter, the
     /// last-graduation stamp — is identical, because from the club's
     /// side an emergency call-up *is* a graduation, just an early one.
-    fn call_up(&mut self, date: NaiveDate, count: usize, mode: AcademyCallUpMode) -> Vec<Player> {
+    fn call_up(
+        &mut self,
+        date: NaiveDate,
+        count: usize,
+        mode: AcademyCallUpMode,
+        fits: impl Fn(&Player) -> bool,
+    ) -> Vec<Player> {
         if count == 0 {
             return Vec::new();
         }
 
-        let mut candidates: Vec<(u32, i16, u8, u8, u8)> = self
+        let mut candidates: Vec<_> = self
             .players
             .players
             .iter()
-            .filter(|p| self.is_call_up_eligible(p, date, mode))
+            .filter(|p| fits(p) && self.is_call_up_eligible(p, date, mode))
             .map(|p| {
                 (
                     p.id,
                     self.readiness_for(p, date, mode),
-                    p.age(date),
+                    date.years_since(p.birth_date).unwrap_or_default(),
                     // Assessed ceiling — the staff's belief breaks the
                     // tie, never the hidden biological PA.
                     PotentialEstimator::observable_ceiling(p, date),
@@ -59,7 +65,7 @@ impl ClubAcademy {
         candidates.truncate(count);
 
         let mut graduated = Vec::new();
-        for (player_id, _, _, _, _) in candidates {
+        for (player_id, _, age, _, _) in candidates {
             if let Some(mut player) = self.players.take_player(&player_id) {
                 let expiration =
                     NaiveDate::from_ymd_opt(date.year() + 3, date.month(), date.day().min(28))
@@ -75,7 +81,7 @@ impl ClubAcademy {
                     },
                     player.full_name,
                     player.player_attributes.current_ability,
-                    player.age(date)
+                    age
                 );
                 graduated.push(player);
             }
@@ -116,7 +122,10 @@ impl ClubAcademy {
             .players
             .players
             .iter()
-            .filter(|p| p.age(date) >= min_age)
+            .filter(|p| {
+                date.years_since(p.birth_date)
+                    .is_some_and(|age| age >= u32::from(min_age))
+            })
             .map(|p| (p.id, self.pathway_readiness_score(p, date)))
             .collect();
         overdue.sort_by_key(|o| Reverse(o.1));
@@ -142,10 +151,7 @@ impl ClubAcademy {
         graduated
     }
 
-    /// A football team is eleven players. A youth squad below that
-    /// cannot fulfil its fixture at all, which is the one situation
-    /// where a club stops waiting for the graduation round in July and
-    /// promotes whoever it has.
+    /// Below eleven registered players a youth squad can also call up outfielders.
     pub const EMERGENCY_YOUTH_SIZE: usize = 11;
 
     /// What the emergency tops a short squad back up to: the eleven plus
@@ -202,7 +208,15 @@ impl ClubAcademy {
     /// what the caller asks for.
     pub fn emergency_call_up(&mut self, date: NaiveDate, count: usize) -> Vec<Player> {
         let count = count.min(self.call_up_capacity());
-        self.call_up(date, count, AcademyCallUpMode::Emergency)
+        self.call_up(date, count, AcademyCallUpMode::Emergency, |_| true)
+    }
+
+    pub(crate) fn emergency_goalkeeper(&mut self, date: NaiveDate) -> Option<Player> {
+        let count = self.call_up_capacity().min(1);
+        self.call_up(date, count, AcademyCallUpMode::Emergency, |p| {
+            p.positions.is_goalkeeper()
+        })
+        .pop()
     }
 
     /// Record that the academy answered an emergency today, closing the
@@ -308,7 +322,7 @@ impl ClubAcademy {
             .players
             .players
             .iter()
-            .filter(|p| p.age(date) >= 18)
+            .filter(|p| date.years_since(p.birth_date).is_some_and(|age| age >= 18))
             .map(|p| p.id)
             .collect();
 
@@ -361,6 +375,7 @@ impl GraduationSalary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Person;
 
     /// Build a graduation-test prospect with explicit CA/PA, attitude and
     /// condition so the readiness outcome is deterministic. Mirrors the

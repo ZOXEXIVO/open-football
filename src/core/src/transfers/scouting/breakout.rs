@@ -37,7 +37,7 @@ use crate::{Country, Player, PlayerFieldPositionGroup};
 /// free of any `Player` borrow so [`BreakoutPerformanceSignal::compute`]
 /// stays pure.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct BreakoutInputs {
+pub(crate) struct BreakoutInputs {
     pub position_group: PlayerFieldPositionGroup,
     pub goals: u16,
     pub assists: u16,
@@ -67,7 +67,7 @@ impl BreakoutInputs {
     /// and rating travel, but the per-country scoring chart, awards and
     /// personality reads do not. Both the form-watch and the watchlist
     /// discovery channels must make this same read.
-    pub(in crate::transfers) fn from_summary(summary: &PlayerSummary) -> Self {
+    pub(crate) fn from_summary(summary: &PlayerSummary) -> Self {
         BreakoutInputs {
             position_group: summary.position_group,
             goals: summary.goals,
@@ -85,7 +85,7 @@ impl BreakoutInputs {
 
 /// Breakout verdict — a single discoverability score the pipeline reads.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct BreakoutPerformanceSignal {
+pub(crate) struct BreakoutPerformanceSignal {
     /// 0..100 — how strongly this player's *results* should draw interest
     /// from clubs above his level. League-reputation discounted. A ranking
     /// / admission signal, never a gate that relaxes affordability.
@@ -103,9 +103,9 @@ impl BreakoutPerformanceSignal {
     /// approach. Deliberately a meaningful bar: a bare lower-league scorer
     /// with no corroboration (top-scorer standing, awards, strong rating)
     /// sits below it.
-    pub(in crate::transfers) const BREAKOUT_THRESHOLD: f32 = 45.0;
+    pub(crate) const BREAKOUT_THRESHOLD: f32 = 45.0;
 
-    pub(in crate::transfers) fn compute(inp: &BreakoutInputs) -> BreakoutPerformanceSignal {
+    pub(crate) fn compute(inp: &BreakoutInputs) -> BreakoutPerformanceSignal {
         // ── League-reputation discount ──
         // Lower-division output is real but worth less on the wider market.
         // Discount, never erase: a strong enough lower-league breakout still
@@ -125,9 +125,7 @@ impl BreakoutPerformanceSignal {
     /// because his league has no senior standing. Skipping it judges the talent
     /// on its raw output, the way a scout in the stands at an academy game would.
     /// The senior pass keeps the discount.
-    pub(in crate::transfers) fn compute_undiscounted(
-        inp: &BreakoutInputs,
-    ) -> BreakoutPerformanceSignal {
+    pub(crate) fn compute_undiscounted(inp: &BreakoutInputs) -> BreakoutPerformanceSignal {
         BreakoutPerformanceSignal {
             score: Self::raw_output(inp).clamp(0.0, 100.0),
         }
@@ -191,7 +189,7 @@ impl BreakoutPerformanceSignal {
     }
 
     /// `true` when the score clears [`Self::BREAKOUT_THRESHOLD`].
-    pub(in crate::transfers) fn is_breakout(&self) -> bool {
+    pub(crate) fn is_breakout(&self) -> bool {
         self.score >= Self::BREAKOUT_THRESHOLD
     }
 }
@@ -201,7 +199,7 @@ impl BreakoutPerformanceSignal {
 /// chart, and what recent individual awards he has collected. Built once
 /// per country per pass (cheap relative to the rest of the pipeline) and
 /// queried per player.
-pub(in crate::transfers) struct LeaguePerformanceLookup {
+pub(crate) struct LeaguePerformanceLookup {
     /// player_id → 1-indexed rank on his league's scoring chart (top group
     /// only). Absent when the player has no goals or sits outside the
     /// tracked group.
@@ -220,7 +218,7 @@ impl LeaguePerformanceLookup {
     /// they never single-handedly manufacture one.
     const AWARD_CAP: f32 = 6.0;
 
-    pub(in crate::transfers) fn build(country: &Country) -> Self {
+    pub(crate) fn build(country: &Country) -> Self {
         // ── Scoring chart per league ──
         let mut by_league: FxHashMap<u32, Vec<(u32, u16)>> = FxHashMap::default();
         for club in &country.clubs {
@@ -308,15 +306,15 @@ impl LeaguePerformanceLookup {
         }
     }
 
-    pub(in crate::transfers) fn scoring_rank(&self, player_id: u32) -> Option<u8> {
+    pub(crate) fn scoring_rank(&self, player_id: u32) -> Option<u8> {
         self.scoring_rank.get(&player_id).copied()
     }
 
-    pub(in crate::transfers) fn is_top_scorer(&self, player_id: u32) -> bool {
+    pub(crate) fn is_top_scorer(&self, player_id: u32) -> bool {
         self.scoring_rank.get(&player_id) == Some(&1)
     }
 
-    pub(in crate::transfers) fn award_points(&self, player_id: u32) -> f32 {
+    pub(crate) fn award_points(&self, player_id: u32) -> f32 {
         self.award_points.get(&player_id).copied().unwrap_or(0.0)
     }
 
@@ -326,7 +324,7 @@ impl LeaguePerformanceLookup {
     /// (data pre-filter, recommendation snapshots, circulation, year-round
     /// watch) builds the inputs identically.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::transfers) fn breakout_inputs(
+    pub(crate) fn breakout_inputs(
         &self,
         player_id: u32,
         position_group: PlayerFieldPositionGroup,
@@ -355,7 +353,7 @@ impl LeaguePerformanceLookup {
     /// `Player` reference, given his observable performance plus league
     /// context. The single helper the snapshot builders call so the
     /// observable-only contract (no CA/PA) is enforced in one place.
-    pub(in crate::transfers) fn breakout_for_player(
+    pub(crate) fn breakout_for_player(
         &self,
         player: &Player,
         appearances: u16,
@@ -384,7 +382,7 @@ impl LeaguePerformanceLookup {
     /// awards stay at the youth-empty defaults (a youngster never enters a senior
     /// chart), so the signal rides on output and rating: exactly the visible
     /// evidence a scout takes away from watching the U18s.
-    pub(in crate::transfers) fn breakout_for_youth(
+    pub(crate) fn breakout_for_youth(
         &self,
         player: &Player,
         appearances: u16,

@@ -488,9 +488,9 @@ impl ClubAcademy {
         date: NaiveDate,
         mode: AcademyCallUpMode,
     ) -> bool {
-        let age = player.age(date);
-        age >= self.pathway_policy.min_age_for(mode)
-            && age < 18
+        let ages = u32::from(self.pathway_policy.min_age_for(mode))..18;
+        date.years_since(player.birth_date)
+            .is_some_and(|age| ages.contains(&age))
             && !player.player_attributes.is_injured
             && player.player_attributes.condition >= 5000
             && player.player_attributes.jadedness <= 7500
@@ -614,8 +614,8 @@ impl<'a> AcademyReadinessScorer<'a> {
     ///   pathway reputation             10
     ///   − injury/condition/jadedness penalties
     pub fn score(&self, player: &Player, date: NaiveDate) -> i16 {
-        let age = player.age(date);
-        if age < self.min_age {
+        let age = date.years_since(player.birth_date).unwrap_or_default();
+        if age < u32::from(self.min_age) {
             return 0;
         }
 

@@ -13,7 +13,7 @@ The system SHALL serve a search page at `/{lang}/search` containing a text input
 - **THEN** the page renders with an empty, focused search input and no visible results panel
 
 ### Requirement: Search API matches countries, clubs, and players by substring
-The system SHALL serve `GET /api/search?q={text}`, matching the query case-insensitively as a substring against country names, club names, and player full names, and returning up to 15 results per category.
+The system SHALL serve `GET /api/search?q={text}`, matching the query case-insensitively as a substring against country names, club names, and player full names, and returning up to 15 results per category. Player ranking SHALL use the publicly demonstrated playing standard from recorded performances. Players with insufficient records SHALL remain searchable, with a stable tie-break by player ID for equally supported or unassessed candidates.
 
 #### Scenario: Query shorter than four characters
 - **WHEN** the query text (after trimming whitespace) is fewer than 4 characters
@@ -25,7 +25,7 @@ The system SHALL serve `GET /api/search?q={text}`, matching the query case-insen
 
 #### Scenario: Results are capped and ranked
 - **WHEN** more than 15 clubs or 15 players match the query
-- **THEN** the system SHALL return only the top 15 of each, clubs ranked by team reputation and players ranked by current ability, both descending
+- **THEN** the system SHALL return only the top 15 of each, clubs ranked by team reputation and players ranked by public playing standard, both descending
 
 #### Scenario: Free agents are searchable
 - **WHEN** a matching player has no current club (a free agent)
@@ -34,3 +34,8 @@ The system SHALL serve `GET /api/search?q={text}`, matching the query case-insen
 #### Scenario: Country resolution falls back to a lookup table
 - **WHEN** a matching player's `country_id` has no live `Country` record in the loaded world
 - **THEN** the system SHALL fall back to a static country-info lookup for the player's country code, and use an empty code if neither source has it
+
+#### Scenario: Equal public records across the cutoff
+
+- **WHEN** matching players around the fifteenth place have identical public records and only their underlying abilities change
+- **THEN** the same players are returned in the same order and the response exposes neither ability value

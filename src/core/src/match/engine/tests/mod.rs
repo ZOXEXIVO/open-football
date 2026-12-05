@@ -70,7 +70,7 @@ mod state_exit_tests;
 mod state_reachability_tests;
 mod status_wiring_tests;
 #[cfg(feature = "match-stub")]
-mod stub_tests;
+pub(super) mod stub_tests;
 mod substitution_break_tests;
 mod team_census_tests;
 mod team_possession_tests;

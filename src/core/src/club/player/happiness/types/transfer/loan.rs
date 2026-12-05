@@ -1,3 +1,4 @@
+use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
 use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
@@ -273,6 +274,8 @@ impl LoanSpellRecord {
 pub struct LoanPerformance {
     pub statistics: PlayerStatistics,
     pub standard_minutes: f32,
+    /// Football already played for the borrower before signing a loan-back.
+    pub usage_on_signing: PlayerUsage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,24 +302,76 @@ pub(crate) struct LoanInvolvement {
 }
 
 impl Player {
+    pub(crate) fn begin_retained_loan(&mut self) {
+        self.happiness.loan_performance = Some(Box::new(LoanPerformance {
+            usage_on_signing: PlayerUsage::at_club(self),
+            ..Default::default()
+        }));
+    }
+
+    /// Official opportunities under this loan agreement, across season boundaries.
+    pub fn loan_usage(&self) -> PlayerUsage {
+        let current = PlayerUsage::at_club(self);
+        self.happiness
+            .loan_performance
+            .as_deref()
+            .map_or(current, |p| current.since(p.usage_on_signing))
+    }
+
+    pub(crate) fn can_judge_loan(
+        &self,
+        date: NaiveDate,
+        usage: PlayerUsage,
+        status: Option<&crate::PlayerSquadStatus>,
+        cfg: &PlayingTimeFrustrationConfig,
+        minimum: Option<u16>,
+    ) -> Option<f32> {
+        let start = self.contract_loan.as_ref()?.started;
+        let mut opportunity = self.playing_time_opportunity(date);
+        if let Some(start) = start {
+            opportunity.days_since_join = (date - start).num_days().max(0);
+        }
+        opportunity.eligible_official_matches_since_join = usage.eligible;
+        opportunity.can_judge(status, cfg, minimum)
+    }
+
+    pub(crate) fn observe_loan_review(
+        &self,
+        date: NaiveDate,
+        read: Option<LoanInvolvement>,
+        stage: &'static str,
+    ) {
+        use crate::club::player::model::assurance::{AssuranceObservation, LoanReview};
+        if let Some(reader) = AssuranceObservation::reader() {
+            reader.loan(
+                self,
+                date,
+                read.map(|r| LoanReview {
+                    expected_appearances: r.expected_apps,
+                    actual_appearances: r.actual_apps,
+                    minutes_share: r.minutes_share,
+                    severity: r.severity,
+                    role_trust: r.role_trust,
+                }),
+                stage,
+            );
+        }
+    }
+
     pub(crate) fn loan_involvement(&self, date: NaiveDate) -> Option<LoanInvolvement> {
         let loan = self.contract_loan.as_ref()?;
-        let h = &self.happiness;
-        let eligible = h.eligible_official_matches_since_join;
-        if eligible == 0 {
+        let usage = self.loan_usage();
+        if usage.eligible == 0 {
             return None;
         }
         let start = loan.started?;
-        let days = (date - start).num_days().max(0);
         let cfg = PlayingTimeFrustrationConfig::default();
         let role = loan.loan_playing_time.as_ref();
         let status = role.map(|r| &r.status);
-        let mut opportunity = self.playing_time_opportunity(date);
-        opportunity.days_since_join = days;
-        let grace = opportunity.can_judge(status, &cfg, loan.loan_min_appearances)?;
-        let eligible = f32::from(eligible);
-        let actual_apps = h.starts_since_join.saturating_add(h.sub_apps_since_join);
-        let delivered = h.official_minutes_since_join as f32 / 90.0;
+        let grace = self.can_judge_loan(date, usage, status, &cfg, loan.loan_min_appearances)?;
+        let eligible = f32::from(usage.eligible);
+        let actual_apps = usage.appearances;
+        let delivered = usage.minutes as f32 / 90.0;
         let expected_apps = loan.loan_min_appearances.map_or(0, |target| {
             let due = if date >= loan.expiration {
                 target
@@ -328,7 +383,7 @@ impl Player {
                 );
                 (f32::from(target) * (eligible / fixtures).min(1.0)).floor() as u16
             };
-            due.min(h.eligible_official_matches_since_join)
+            due.min(usage.eligible)
         });
         let share = delivered / eligible;
         let shared_debt = self
@@ -368,10 +423,11 @@ impl Player {
     pub fn loan_spell_record(&self, date: NaiveDate) -> LoanSpellRecord {
         let h = &self.happiness;
         let played = h.loan_performance.as_deref();
-        let minutes = h.official_minutes_since_join;
-        let eligible = h.eligible_official_matches_since_join;
-        let starts = h.starts_since_join;
-        let appearances = starts.saturating_add(h.sub_apps_since_join);
+        let usage = self.loan_usage();
+        let minutes = usage.minutes;
+        let eligible = usage.eligible;
+        let starts = usage.starts;
+        let appearances = usage.appearances;
         let days = self
             .contract_loan
             .as_ref()
@@ -420,13 +476,15 @@ impl Player {
         {
             return Some(last.spell);
         }
+        let involvement = self.loan_involvement(date);
+        self.observe_loan_review(date, involvement, "spell_closed");
         let record = CompletedLoanSpell {
             parent_club_id,
             borrower_club_id,
             started: loan.started,
             ended: date,
             promised_share: loan.loan_playing_time.as_ref().map(|r| r.share),
-            role_trust: self.loan_involvement(date).and_then(|read| read.role_trust),
+            role_trust: involvement.and_then(|read| read.role_trust),
             settling: self.current_loan_adjustment(date),
             spell: self.loan_spell_record(date),
         };

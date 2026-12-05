@@ -31,7 +31,7 @@ use super::types::{
     CallUpCandidate, CallUpContext, CallUpReason, CallUpWindowType, NationalCoachProfile,
     NationalSelectionPolicy, NationalSquadPlayer, NationalTeamLevel, TOURNAMENT_SQUAD_SIZE,
 };
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::continent::Continent;
 use crate::{
     Country, InternationalCalendar, Player, PlayerFieldPositionGroup, PlayerPositionType,
@@ -230,7 +230,14 @@ impl NationalTeam {
                             policy,
                         ),
                     };
-                    if let Some(candidate) = candidate {
+                    if let Some(mut candidate) = candidate {
+                        candidate.leadership = if team.captain_id == Some(player.id) {
+                            20.0
+                        } else if team.vice_captain_id == Some(player.id) {
+                            16.0
+                        } else {
+                            0.0
+                        };
                         candidates.push((player.country_id, candidate));
                     }
                 }
@@ -276,12 +283,9 @@ impl NationalTeam {
         date: NaiveDate,
         policy: &NationalSelectionPolicy,
     ) -> Option<CallUpCandidate> {
-        let ability = player.player_attributes.current_ability;
-        // Single hidden-PA boundary for the entire call-up pipeline: the
-        // candidate's `assessed_potential` field is the SELECTORS' belief
-        // (observable ceiling), so every downstream scoring/quota read
-        // stays clean of the hidden biological PA.
-        let potential = PotentialEstimator::observable_ceiling(player, date);
+        let public = AbilityEstimator::on(player, date);
+        let ability = public.for_shirt().map_or(0, |r| r.level.round() as u8);
+        let potential = public.projection().map_or(0, |r| r.level.round() as u8);
         let age = date.year() - player.birth_date.year();
         let total_games = player.statistics.total_games();
 
@@ -303,7 +307,8 @@ impl NationalTeam {
         // U21 prospects bypass the minutes-based gate: a 17-year-old with
         // a high ceiling but barely any senior minutes is exactly who the
         // youth setup exists to blood.
-        let u21_prospect = policy.level.is_under21() && potential >= 70;
+        let u21_prospect =
+            policy.level.is_under21() && (potential >= 70 || ability >= 70 || total_games > 0);
 
         if !(active_now
             || veteran_history
@@ -317,7 +322,7 @@ impl NationalTeam {
         // Ability gate: weak players can sneak in if they're either a
         // promising youth, a recent regular, an already-capped
         // international, or (at U21) a credible prospect.
-        if ability < 40 && !promising_youth && !has_track_record && !u21_prospect {
+        if ability > 0 && ability < 40 && !promising_youth && !has_track_record && !u21_prospect {
             return None;
         }
 
@@ -342,20 +347,24 @@ impl NationalTeam {
             player_id: player.id,
             club_id,
             team_id,
-            current_ability: ability,
+            assessed_level: ability,
             assessed_potential: potential,
             age,
             condition_pct,
-            match_readiness: player.skills.physical.match_readiness,
+            match_readiness: condition_pct / 5.0,
             average_rating: player.statistics.average_rating_realistic(position_group),
             played: total_games,
             international_apps: international_caps,
             international_goals: player.player_attributes.international_goals,
-            leadership: player.skills.mental.leadership,
-            composure: player.skills.mental.composure,
-            teamwork: player.skills.mental.teamwork,
-            determination: player.skills.mental.determination,
-            pressure_handling: player.attributes.pressure,
+            leadership: player.squad_standing_view.map_or(0.0, |view| {
+                if view.is_captain {
+                    18.0
+                } else if view.is_vice_captain {
+                    16.0
+                } else {
+                    0.0
+                }
+            }),
             world_reputation: player.player_attributes.world_reputation,
             club_reputation,
             league_reputation,
@@ -433,7 +442,7 @@ impl NationalTeam {
     /// international track-record signal, a youth-ceiling lift, minus
     /// discipline and age-decline penalties.
     fn scouting_score(c: &CallUpCandidate) -> f32 {
-        let current_ability = c.current_ability as f32;
+        let assessed_level = c.assessed_level as f32;
 
         // Current form: apps-weight and rating-weight, fallback rating
         // 18 for players with no current rating so we don't zero them
@@ -463,7 +472,7 @@ impl NationalTeam {
         let int_goals_factor = (c.international_goals.min(25) as f32) / 25.0 * 30.0;
         let international_track_record = int_apps_factor + int_goals_factor;
 
-        let ceiling = (c.assessed_potential as i16 - c.current_ability as i16).max(0) as f32;
+        let ceiling = (c.assessed_potential as i16 - c.assessed_level as i16).max(0) as f32;
         let youth_ceiling_bonus = if c.age <= 21 {
             ceiling * 0.45
         } else if c.age <= 24 {
@@ -480,7 +489,7 @@ impl NationalTeam {
             _ => 0.0,
         };
 
-        current_ability * 1.00
+        assessed_level * 1.00
             + current_form_component * 0.75
             + last_season_component * 0.35
             + league_reputation_component * 0.25
@@ -633,7 +642,7 @@ impl NationalTeam {
     // ---------- Component score helpers (each returns 0..100) ----------
 
     fn ability_score(c: &CallUpCandidate) -> f32 {
-        (c.current_ability as f32 / 200.0 * 100.0).clamp(0.0, 100.0)
+        (c.assessed_level as f32 / 200.0 * 100.0).clamp(0.0, 100.0)
     }
 
     fn league_score(c: &CallUpCandidate) -> f32 {
@@ -719,9 +728,9 @@ impl NationalTeam {
     }
 
     fn mental_score(c: &CallUpCandidate) -> f32 {
-        let avg =
-            (c.leadership + c.composure + c.teamwork + c.determination + c.pressure_handling) / 5.0;
-        (avg / 20.0 * 100.0).clamp(0.0, 100.0)
+        let international_experience = f32::from(c.international_apps.min(40)) / 40.0;
+        let captaincy = c.leadership / 20.0;
+        (45.0 + international_experience * 30.0 + captaincy * 25.0).clamp(0.0, 100.0)
     }
 
     fn potential_score(c: &CallUpCandidate) -> f32 {
@@ -999,7 +1008,7 @@ impl NationalTeam {
         if c.assessed_potential >= 150 {
             score += 8.0;
         }
-        let gap = (c.assessed_potential as i16 - c.current_ability as i16).max(0) as f32;
+        let gap = (c.assessed_potential as i16 - c.assessed_level as i16).max(0) as f32;
         score += gap * 0.10;
 
         score -= Self::u21_senior_caps_penalty(c.international_apps);
@@ -1221,7 +1230,7 @@ impl NationalTeam {
                           taken: &mut FxHashSet<usize>| {
             for (rank, &(idx, score)) in group.iter().take(quota).enumerate() {
                 let c = &candidates[idx];
-                let position_need = rank >= quota / 2 && c.current_ability < 130;
+                let position_need = rank >= quota / 2 && c.assessed_level < 130;
                 selected.push((idx, false, position_need, score));
                 taken.insert(idx);
             }
@@ -1462,7 +1471,7 @@ impl NationalTeam {
         // Order matters — earlier entries win the primary slot.
         let mut applicable: Vec<CallUpReason> = Vec::new();
 
-        if c.current_ability >= 165 && c.world_reputation >= 5000 {
+        if c.assessed_level >= 165 && c.world_reputation >= 5000 {
             applicable.push(CallUpReason::KeyPlayer);
         }
         if ctx.window_type == CallUpWindowType::TournamentFinals && c.international_apps >= 40 {

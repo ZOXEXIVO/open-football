@@ -134,7 +134,15 @@ impl ClubWeek {
     /// How much the next fixture bears on this one: whole when it is two
     /// days off, nothing from a week.
     pub fn nearness_of_next(&self) -> f32 {
-        match self.to_next {
+        Self::nearness(self.to_next)
+    }
+
+    pub(crate) fn nearness_of_last(&self) -> f32 {
+        Self::nearness(self.since_last)
+    }
+
+    fn nearness(days: Option<i64>) -> f32 {
+        match days {
             Some(days) => ((Self::FAR_DAYS - days as f32) / (Self::FAR_DAYS - Self::NEAR_DAYS))
                 .clamp(0.0, 1.0),
             None => 0.0,

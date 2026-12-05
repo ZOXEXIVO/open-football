@@ -8,7 +8,6 @@
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashSet;
 
-use crate::club::person::Person;
 use crate::club::player::events::discipline::CompetitionFamily;
 use crate::club::staff::AbilityEstimator;
 use crate::club::staff::CoachSquadPlan;
@@ -18,7 +17,7 @@ use crate::r#match::squad::selection::helpers::DEFAULT_SQUAD_SIZE;
 use crate::{Club, Player, Team, TeamType};
 
 impl Club {
-    pub(in crate::club::process) fn assign_matchday_sides(&mut self, today: NaiveDate) {
+    pub(crate) fn assign_matchday_sides(&mut self, today: NaiveDate) {
         self.settle_matchday_sides(today + Duration::days(1));
     }
 
@@ -144,12 +143,6 @@ impl<'a> MatchdayAssignmentPass<'a> {
             && family.is_none_or(|family| !player.is_suspended_in(family))
     }
 
-    fn may_register(player: &Player, side: &Team, day: NaiveDate) -> bool {
-        side.team_type
-            .registration_age_cap()
-            .is_none_or(|cap| player.age(day) <= cap)
-    }
-
     fn free_keepers(&self, team: &'a Team, family: Option<CompetitionFamily>) -> Vec<&'a Player> {
         team.players
             .iter()
@@ -188,7 +181,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
                         .filter(move |p| !needs_one || kept.iter().any(|other| other.id != p.id))
                         .map(move |p| (donor, p))
                 })
-                .filter(|(_, p)| Self::may_register(p, side, self.day))
+                .filter(|(_, p)| side.team_type.can_register_guest(p.birth_date, self.day))
                 .min_by_key(|(donor, p)| {
                     let level = AbilityEstimator::observable_level(p);
                     let donor_rank = donor.team_type.seniority();
@@ -243,7 +236,9 @@ impl<'a> MatchdayAssignmentPass<'a> {
                 if self.taken.contains(&player.id)
                     || (player.positions.is_goalkeeper() && self.sent_a_keeper.contains(&side.id))
                     || !Self::can_play(player, family)
-                    || !Self::may_register(player, side, self.day)
+                    || !side
+                        .team_type
+                        .can_register_guest(player.birth_date, self.day)
                 {
                     continue;
                 }
@@ -352,7 +347,7 @@ mod tests {
         }
 
         fn player(id: u32, position: PlayerPositionType, age: i32, level: u8) -> Player {
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("P".to_string(), format!("L{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(2026 - age, 1, 1).unwrap())
@@ -371,7 +366,13 @@ mod tests {
                     ..Default::default()
                 })
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(
+                &mut player,
+                Self::today(),
+                level,
+            );
+            player
         }
 
         fn keeper(id: u32, age: i32, level: u8) -> Player {
@@ -635,26 +636,30 @@ mod tests {
     }
 
     #[test]
-    fn a_senior_is_not_released_to_an_age_limited_side_he_cannot_register_for() {
-        let mut players = Eve::first_team(24);
-        players
-            .iter_mut()
-            .find(|p| p.id == SHORT)
-            .unwrap()
-            .birth_date = NaiveDate::from_ymd_opt(2002, 1, 1).unwrap();
-        let main = Eve::planned(Eve::team(MAIN, TeamType::Main, players), &[SHORT]);
-        let u19 = Eve::plays_a_development_fixture(Eve::team(
-            OTHER,
-            TeamType::U19,
-            vec![Eve::keeper(200, 18, 90)],
-        ));
-        let mut club = Eve::club(vec![main, u19]);
-        club.assign_matchday_sides(Eve::today());
-        assert_eq!(
-            Eve::side_of(&club, SHORT),
-            None,
-            "a man of 24 and an under-19 fixture"
-        );
+    fn a_senior_is_released_only_while_he_meets_the_matchday_age_limit() {
+        for (birth_month, birth_day, expected) in
+            [(1, 1, None), (10, 10, None), (10, 11, Some(OTHER))]
+        {
+            let mut players = Eve::first_team(24);
+            players
+                .iter_mut()
+                .find(|p| p.id == SHORT)
+                .unwrap()
+                .birth_date = NaiveDate::from_ymd_opt(2002, birth_month, birth_day).unwrap();
+            let main = Eve::planned(Eve::team(MAIN, TeamType::Main, players), &[SHORT]);
+            let u19 = Eve::plays_a_development_fixture(Eve::team(
+                OTHER,
+                TeamType::U19,
+                vec![Eve::keeper(200, 18, 90)],
+            ));
+            let mut club = Eve::club(vec![main, u19]);
+            club.assign_matchday_sides(Eve::today());
+            assert_eq!(
+                Eve::side_of(&club, SHORT),
+                expected,
+                "fixture on 10 October, birthday on {birth_day}/{birth_month}"
+            );
+        }
     }
 
     #[test]

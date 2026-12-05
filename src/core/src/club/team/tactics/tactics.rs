@@ -1,5 +1,10 @@
 use crate::Team;
+use crate::club::staff::CoachProfile;
+use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::FootballObserver;
+use crate::club::staff::perception::RoleAssessment;
 use crate::club::{PersonBehaviourState, Player, PlayerPositionType, RoleFamiliarity, Staff};
+use crate::r#match::squad::selection::TacticalDuty;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -213,23 +218,27 @@ impl Tactics {
     /// and stays comparable between a giant and a lower-league side rather
     /// than becoming a restatement of how good the club is.
     pub fn calculate_formation_fitness(&self, players: &[&Player]) -> f32 {
-        let slots = self.positions();
-        if slots.is_empty() || players.is_empty() {
-            return 0.0;
-        }
-
-        // The ceiling: this squad's strongest bodies, each at full value.
-        let mut abilities: Vec<u8> = players
+        let levels: Vec<_> = players
             .iter()
-            .map(|p| p.player_attributes.current_ability)
+            .map(|p| AbilityEstimator::observable_level(p))
             .collect();
-        abilities.sort_unstable_by(|a, b| b.cmp(a));
-        let ideal: f32 = abilities.iter().take(slots.len()).map(|&c| c as f32).sum();
+        self.formation_fitness(players, &levels)
+    }
+
+    fn formation_fitness(&self, players: &[&Player], levels: &[u8]) -> f32 {
+        let slots = self.positions();
+        let abilities: Vec<_> = levels
+            .iter()
+            .map(|&level| if level == 0 { 90 } else { level })
+            .collect();
+        let mut strongest = abilities.clone();
+        strongest.sort_unstable_by(|a, b| b.cmp(a));
+        let ideal: f32 = strongest.iter().take(slots.len()).map(|&c| c as f32).sum();
         if ideal <= 0.0 {
             return 0.0;
         }
 
-        (Self::best_eleven_strength(slots, players) / ideal).clamp(0.0, 1.0)
+        (Self::best_eleven_strength(slots, players, &abilities) / ideal).clamp(0.0, 1.0)
     }
 
     /// Greedy maximum assignment of players to the shape's eleven shirts:
@@ -237,13 +246,17 @@ impl Tactics {
     /// is full. Each player and each shirt is consumed exactly once, and a
     /// shirt nobody can fill earns nothing — the honest verdict on asking a
     /// squad to play a shape it has not got the players for.
-    fn best_eleven_strength(slots: &[PlayerPositionType], players: &[&Player]) -> f32 {
+    fn best_eleven_strength(
+        slots: &[PlayerPositionType],
+        players: &[&Player],
+        abilities: &[u8],
+    ) -> f32 {
         let mut pairings: Vec<(f32, usize, usize)> =
             Vec::with_capacity(players.len() * slots.len());
         for (player_idx, player) in players.iter().enumerate() {
             for (slot_idx, slot) in slots.iter().enumerate() {
                 let strength = RoleFamiliarity::strength_at_slot(
-                    player.player_attributes.current_ability,
+                    abilities[player_idx],
                     &player.positions,
                     *slot,
                 );
@@ -644,6 +657,16 @@ impl TacticsSelector {
 
     /// Main method to select the best tactic for a team
     pub fn select(team: &Team, coach: &Staff) -> Tactics {
+        let date = team
+            .players
+            .iter()
+            .filter_map(AbilityEstimator::latest)
+            .max()
+            .unwrap_or(chrono::NaiveDate::MIN);
+        Self::on(team, coach, date)
+    }
+
+    pub fn on(team: &Team, coach: &Staff, date: chrono::NaiveDate) -> Tactics {
         let available_players: Vec<&Player> = team
             .players
             .players()
@@ -668,10 +691,24 @@ impl TacticsSelector {
         // it saturate against that clamp, and a saturated preference then
         // beat every other strategy outright however badly the shape
         // suited the squad.
+        let profile = CoachProfile::from_staff(coach);
+        let observer = FootballObserver::Staff {
+            profile: &profile,
+            club: Some(team.club_id),
+            team: Some(team.id),
+        };
+        let levels: Vec<_> = available_players
+            .iter()
+            .map(|p| {
+                RoleAssessment::read(p, p.position(), TacticalDuty::Support, observer, date)
+                    .for_shirt()
+                    .map_or(0, |r| r.level.round() as u8)
+            })
+            .collect();
         let strategies = vec![
-            Self::select_by_coach_preference(coach, &available_players),
-            Self::select_by_team_composition(&available_players),
-            Self::select_by_player_quality(&available_players),
+            Self::select_by_coach_preference(coach, &available_players, &levels),
+            Self::select_by_team_composition(&available_players, &levels),
+            Self::select_by_player_quality(&available_players, &levels),
         ];
 
         // Choose the best strategy result
@@ -685,7 +722,11 @@ impl TacticsSelector {
     }
 
     /// Select tactic based on coach attributes and behavior
-    fn select_by_coach_preference(coach: &Staff, players: &[&Player]) -> (Tactics, f32) {
+    fn select_by_coach_preference(
+        coach: &Staff,
+        players: &[&Player],
+        levels: &[u8],
+    ) -> (Tactics, f32) {
         let tactical_knowledge = coach.staff_attributes.knowledge.tactical_knowledge;
         let attacking_coaching = coach.staff_attributes.coaching.attacking;
         let defending_coaching = coach.staff_attributes.coaching.defending;
@@ -712,7 +753,7 @@ impl TacticsSelector {
         };
 
         let tactic = Tactics::new(preferred_tactic);
-        let fit = tactic.calculate_formation_fitness(players);
+        let fit = tactic.formation_fitness(players, levels);
         // Taste is added to the *comparison*, not multiplied into the
         // stored fitness. `coach_confidence_multiplier` runs 0.5..1.5; read
         // as a conviction of 0..1 it buys at most `COACH_TASTE_SHARE` —
@@ -797,12 +838,12 @@ impl TacticsSelector {
     }
 
     /// Select tactic based on available player composition
-    fn select_by_team_composition(players: &[&Player]) -> (Tactics, f32) {
-        let position_analysis = Self::analyze_team_composition(players);
+    fn select_by_team_composition(players: &[&Player], levels: &[u8]) -> (Tactics, f32) {
+        let position_analysis = Self::analyze_team_composition(players, levels);
 
         let selected_tactic = Self::match_formation_to_composition(&position_analysis);
         let tactic = Tactics::new(selected_tactic);
-        let strength = tactic.calculate_formation_fitness(players);
+        let strength = tactic.formation_fitness(players, levels);
 
         (
             Tactics::with_reason(
@@ -814,12 +855,16 @@ impl TacticsSelector {
         )
     }
 
-    fn analyze_team_composition(players: &[&Player]) -> TeamCompositionAnalysis {
+    fn analyze_team_composition(players: &[&Player], levels: &[u8]) -> TeamCompositionAnalysis {
         let mut analysis = TeamCompositionAnalysis::new();
 
-        for player in players {
+        for (player, &level) in players.iter().zip(levels) {
             for position in player.positions() {
-                let quality = player.player_attributes.current_ability as f32 / 200.0;
+                let quality = if level == 0 {
+                    0.45
+                } else {
+                    f32::from(level) / 200.0
+                };
 
                 match position {
                     pos if pos.is_defender() => {
@@ -912,11 +957,11 @@ impl TacticsSelector {
     /// the one whose slot-by-slot fitness best matches the squad. Ties
     /// fall to the lower enum variant so output is deterministic across
     /// runs.
-    fn select_by_player_quality(players: &[&Player]) -> (Tactics, f32) {
+    fn select_by_player_quality(players: &[&Player], levels: &[u8]) -> (Tactics, f32) {
         let mut best: Option<(MatchTacticType, f32)> = None;
         for tactic_type in MatchTacticType::all() {
             let tac = Tactics::new(tactic_type);
-            let strength = tac.calculate_formation_fitness(players);
+            let strength = tac.formation_fitness(players, levels);
             best = Some(match best {
                 None => (tactic_type, strength),
                 Some((cur_t, cur_s)) => {
@@ -990,7 +1035,7 @@ mod tests {
         use crate::club::player::builder::PlayerBuilder;
         use crate::club::player::*;
 
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Test".to_string(), "Player".to_string()))
             .birth_date(NaiveDate::from_ymd_opt(1995, 1, 1).unwrap())
@@ -1011,7 +1056,15 @@ mod tests {
                 }],
             })
             .build()
-            .expect("Failed to build test player")
+            .expect("Failed to build test player");
+        let grade = (6.5 + (f32::from(ability) - 93.0) / 23.0).clamp(1.0, 10.0);
+        TestDisplay::record(
+            &mut player,
+            NaiveDate::from_ymd_opt(2026, 8, 2).unwrap(),
+            position,
+            grade,
+        );
+        player
     }
 
     /// A player who genuinely holds several roles, for the tests that turn
@@ -1153,7 +1206,14 @@ mod tests {
         ];
 
         let player_refs: Vec<&Player> = players.iter().collect();
-        let result = TacticsSelector::select_by_team_composition(&player_refs).0;
+        let result = TacticsSelector::select_by_team_composition(
+            &player_refs,
+            &player_refs
+                .iter()
+                .map(|p| AbilityEstimator::observable_level(p))
+                .collect::<Vec<_>>(),
+        )
+        .0;
 
         // Should prefer attacking formation for strong forwards
         assert!(
@@ -1233,7 +1293,14 @@ mod tests {
         players.extend(squad_at(PlayerPositionType::ForwardRight, 2, 175));
         let player_refs: Vec<&Player> = players.iter().collect();
 
-        let by_comp = TacticsSelector::select_by_team_composition(&player_refs).0;
+        let by_comp = TacticsSelector::select_by_team_composition(
+            &player_refs,
+            &player_refs
+                .iter()
+                .map(|p| AbilityEstimator::observable_level(p))
+                .collect::<Vec<_>>(),
+        )
+        .0;
         assert_ne!(
             by_comp.tactic_type,
             MatchTacticType::T442,
@@ -1241,7 +1308,14 @@ mod tests {
             by_comp.tactic_type,
         );
 
-        let by_quality = TacticsSelector::select_by_player_quality(&player_refs).0;
+        let by_quality = TacticsSelector::select_by_player_quality(
+            &player_refs,
+            &player_refs
+                .iter()
+                .map(|p| AbilityEstimator::observable_level(p))
+                .collect::<Vec<_>>(),
+        )
+        .0;
         assert_ne!(
             by_quality.tactic_type,
             MatchTacticType::T442,
@@ -1267,7 +1341,14 @@ mod tests {
         players.extend(squad_at(PlayerPositionType::Striker, 1, 130));
         let player_refs: Vec<&Player> = players.iter().collect();
 
-        let by_comp = TacticsSelector::select_by_team_composition(&player_refs).0;
+        let by_comp = TacticsSelector::select_by_team_composition(
+            &player_refs,
+            &player_refs
+                .iter()
+                .map(|p| AbilityEstimator::observable_level(p))
+                .collect::<Vec<_>>(),
+        )
+        .0;
         assert_ne!(
             by_comp.tactic_type,
             MatchTacticType::T442,
@@ -1354,7 +1435,14 @@ mod tests {
         // open to producing other shapes when the squad is uniform.
         let players = balanced_squad();
         let player_refs: Vec<&Player> = players.iter().collect();
-        let result = TacticsSelector::select_by_player_quality(&player_refs).0;
+        let result = TacticsSelector::select_by_player_quality(
+            &player_refs,
+            &player_refs
+                .iter()
+                .map(|p| AbilityEstimator::observable_level(p))
+                .collect::<Vec<_>>(),
+        )
+        .0;
         // Either T442 (legitimate for a uniform squad) or another
         // matching shape; the test guards against the legacy bug
         // where T442 always won on tie.

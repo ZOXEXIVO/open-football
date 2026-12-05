@@ -7,4 +7,4 @@
 mod callups;
 mod graduation;
 
-pub(in crate::club::process) use graduation::GraduationTerms;
+pub(super) use graduation::GraduationTerms;

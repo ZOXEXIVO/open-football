@@ -13,22 +13,39 @@
 use chrono::NaiveDate;
 use std::cmp::Reverse;
 
+use crate::club::staff::CoachProfile;
 use crate::club::staff::goalkeeping::{
     GoalkeepingDepartment, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan, KeeperSelectionBrief,
     KeeperTier,
 };
+use crate::club::staff::perception::FootballObserver;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::{Club, Player, TeamType};
 
 impl Club {
     /// Every keeper at the club, read as one group.
     pub fn keeper_room(&self, date: NaiveDate) -> KeeperRoom {
-        let mut room = KeeperRoom::assemble(
+        let lead = self
+            .teams
+            .main()
+            .and_then(|main| main.staffs.goalkeeping_lead());
+        let profile = lead.map(CoachProfile::from_staff);
+        let observer = profile
+            .as_ref()
+            .map_or(FootballObserver::Public, |profile| {
+                FootballObserver::Staff {
+                    profile,
+                    club: Some(self.id),
+                    team: None,
+                }
+            });
+        let mut room = KeeperRoom::for_observer(
             self.teams
                 .teams
                 .iter()
                 .flat_map(|t| t.players.iter().map(move |p| (t.id, t.team_type, p))),
             date,
+            observer,
         );
         if let Some(main) = self.teams.main()
             && let Some(lead) = main.staffs.goalkeeping_lead()
@@ -200,6 +217,7 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::staff::goalkeeping::{KeeperAdvice, KeeperFixture, KeeperSuccession};
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -251,6 +269,7 @@ mod tests {
                 10_000,
                 NaiveDate::from_ymd_opt(2029, 6, 1).unwrap(),
             ));
+            TestDisplay::at_level(&mut player, Self::date(), level);
             player
         }
 

@@ -10,12 +10,20 @@
 use chrono::NaiveDate;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 use super::lookups::WorldCountryLookup;
+use crate::club::player::statistics::{
+    AppearanceContext, AppearanceEvidence, MatchPerformance, NationalAppearanceSide,
+};
 use crate::continent::Continent;
 use crate::country::national::{NationalTeamFixture, NationalTeamMatchResult};
+use crate::r#match::FieldSquad;
 use crate::r#match::{MatchResultRaw, PlayerMatchEndStats};
-use crate::{HappinessEventType, InternationalStatistics, NationalTeamLevel};
+use crate::{
+    HappinessEventType, InternationalStatistics, NationalTeamLevel, Player, PlayerPositionType,
+    TeamInfo,
+};
 
 /// One player's line from a national-team match — everything the world
 /// sweep needs to book the appearance, gathered once by
@@ -23,6 +31,8 @@ use crate::{HappinessEventType, InternationalStatistics, NationalTeamLevel};
 /// to look back at the raw result.
 pub struct InternationalAppearance<'a> {
     pub stats: &'a PlayerMatchEndStats,
+    performance: MatchPerformance,
+    pub position: Option<PlayerPositionType>,
     pub is_starter: bool,
     pub is_motm: bool,
     /// Goals his own side conceded — the GK clean-sheet input.
@@ -32,10 +42,47 @@ pub struct InternationalAppearance<'a> {
     pub country_id: u32,
 }
 
+impl InternationalAppearance<'_> {
+    pub(crate) fn record(&self, player: &mut Player, context: &Arc<AppearanceContext>) -> bool {
+        let side = context.national_side.expect("international side");
+        let is_keeper = self
+            .position
+            .map_or_else(|| player.position().is_goalkeeper(), |p| p.is_goalkeeper());
+        let stats = player.international_statistics_mut(
+            context.season,
+            side.level,
+            side.country,
+            &context.competition_slug,
+        );
+        let fresh = stats.add_appearance_evidence(AppearanceEvidence {
+            context: Arc::clone(context),
+            position: self.position,
+            performance: Some(self.performance),
+            appearances: 1,
+            starts: Some(u16::from(self.is_starter)),
+            minutes: Some(u32::from(self.stats.minutes_played)),
+            is_loan: false,
+        });
+        if fresh {
+            stats.record_match_line(
+                self.stats,
+                self.stats.match_rating,
+                self.is_starter,
+                self.is_motm,
+                is_keeper,
+                self.team_goals_against,
+            );
+        }
+        fresh
+    }
+}
+
 /// Which national fixture the appearances belong to. Carried alongside
 /// the appearance map so the per-season stat slices can be labelled
 /// with the competition that actually produced them.
 pub struct InternationalMatchContext<'a> {
+    pub date: NaiveDate,
+    fixture: Option<&'a str>,
     pub season_start_year: u16,
     pub level: NationalTeamLevel,
     /// Competition name as configured ("UEFA U21 Championship",
@@ -47,10 +94,63 @@ pub struct InternationalMatchContext<'a> {
 impl<'a> InternationalMatchContext<'a> {
     pub fn new(date: NaiveDate, level: NationalTeamLevel, competition_name: &'a str) -> Self {
         Self {
+            date,
+            fixture: None,
             season_start_year: InternationalStatistics::season_of(date),
             level,
             competition_name,
         }
+    }
+
+    pub fn fixture(mut self, id: &'a str) -> Self {
+        self.fixture = Some(id);
+        self
+    }
+
+    pub(crate) fn side(
+        &self,
+        country: u32,
+        name: String,
+        opponent: u32,
+        opponent_reputation: Option<u16>,
+    ) -> Arc<AppearanceContext> {
+        let id = self.fixture.map(Arc::from).unwrap_or_else(|| {
+            Arc::from(format!(
+                "int-{}-{}-{}-{}",
+                self.date,
+                country,
+                opponent,
+                self.level.as_i18n_key()
+            ))
+        });
+        Arc::new(AppearanceContext {
+            fixture_id: Some(id),
+            date: Some(self.date),
+            season: self.season_start_year,
+            cup_edition: None,
+            club_id: None,
+            team_id: None,
+            team_type: None,
+            national_side: Some(NationalAppearanceSide {
+                country,
+                opponent,
+                level: self.level,
+            }),
+            side: TeamInfo {
+                name,
+                slug: String::new(),
+                reputation: 0,
+                league_name: String::new(),
+                league_slug: String::new(),
+            },
+            competition: None,
+            competition_slug: self.competition_name.to_owned(),
+            round: None,
+            opponent_team_id: None,
+            opponent_reputation,
+            league_reputation: None,
+            standard: None,
+        })
     }
 }
 
@@ -74,9 +174,21 @@ impl InternationalAppearances {
     ) -> FxHashMap<u32, InternationalAppearance<'a>> {
         raw.player_stats
             .iter()
-            .map(|(&player_id, stats)| {
-                let is_home = raw.left_team_players.main.contains(&player_id)
-                    || raw.left_team_players.substitutes.contains(&player_id);
+            .filter_map(|(&player_id, stats)| {
+                let played = |side: &FieldSquad| {
+                    side.main.contains(&player_id)
+                        || side.substitutes_used.contains(&player_id)
+                        || (side.substitutes.contains(&player_id)
+                            && (raw.substitutions.iter().any(|change| {
+                                change.team_id == side.team_id && change.player_in_id == player_id
+                            }) || (raw.substitutions.is_empty()
+                                && side.substitutes_used.is_empty()
+                                && stats.minutes_played > 0)))
+                };
+                let is_home = played(&raw.left_team_players);
+                if !is_home && !played(&raw.right_team_players) {
+                    return None;
+                }
                 let squad = if is_home {
                     &raw.left_team_players
                 } else {
@@ -84,6 +196,8 @@ impl InternationalAppearances {
                 };
                 let appearance = InternationalAppearance {
                     stats,
+                    performance: MatchPerformance::from_result(stats, raw, player_id),
+                    position: squad.played_slot(player_id),
                     is_starter: squad.main.contains(&player_id),
                     is_motm: raw.player_of_the_match_id == Some(player_id),
                     team_goals_against: if is_home { away_score } else { home_score },
@@ -93,7 +207,7 @@ impl InternationalAppearances {
                         away_country_id
                     },
                 };
-                (player_id, appearance)
+                Some((player_id, appearance))
             })
             .collect()
     }
@@ -150,6 +264,18 @@ impl WorldInternationalStats {
         ctx: &InternationalMatchContext<'_>,
     ) {
         let is_senior = ctx.level == NationalTeamLevel::Senior;
+        let side = |country, opponent| {
+            ctx.side(
+                country,
+                WorldCountryLookup::name(continents, country),
+                opponent,
+                WorldCountryLookup::find(continents, opponent).map(|nation| nation.reputation),
+            )
+        };
+        let sides = [
+            side(home_country_id, away_country_id),
+            side(away_country_id, home_country_id),
+        ];
         let country_weights = if is_senior {
             Self::country_weights(continents, home_country_id, away_country_id)
         } else {
@@ -162,7 +288,13 @@ impl WorldInternationalStats {
             .par_iter_mut()
             .flat_map(|continent| continent.countries.par_iter_mut())
             .for_each(|country| {
-                Self::apply_country_writes(country, appearances, ctx, is_senior, &country_weights);
+                Self::apply_country_writes(
+                    country,
+                    appearances,
+                    &sides,
+                    is_senior,
+                    &country_weights,
+                );
             });
     }
 
@@ -199,7 +331,7 @@ impl WorldInternationalStats {
     fn apply_country_writes(
         country: &mut crate::Country,
         appearances: &FxHashMap<u32, InternationalAppearance<'_>>,
-        ctx: &InternationalMatchContext<'_>,
+        sides: &[Arc<AppearanceContext>; 2],
         is_senior: bool,
         country_weights: &FxHashMap<u32, f32>,
     ) {
@@ -217,22 +349,12 @@ impl WorldInternationalStats {
                     // engine's own — no settlement pass runs on an
                     // international — which is exactly the number the
                     // match page prints.
-                    let is_goalkeeper = player.position().is_goalkeeper();
-                    player
-                        .international_statistics_mut(
-                            ctx.season_start_year,
-                            ctx.level,
-                            appearance.country_id,
-                            ctx.competition_name,
-                        )
-                        .record_match_line(
-                            appearance.stats,
-                            appearance.stats.match_rating,
-                            appearance.is_starter,
-                            appearance.is_motm,
-                            is_goalkeeper,
-                            appearance.team_goals_against,
-                        );
+                    let away = sides[0]
+                        .national_side
+                        .is_none_or(|side| side.country != appearance.country_id);
+                    if !appearance.record(player, &sides[usize::from(away)]) {
+                        continue;
+                    }
 
                     let goals = appearance.stats.goals;
 

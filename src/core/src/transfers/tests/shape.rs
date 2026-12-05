@@ -120,24 +120,13 @@ impl ShapeScan {
         after_vis.starts_with("fn ")
     }
 
-    /// Strips the two things that legitimately spell a full path: a
-    /// `pub(in crate::a::b)` visibility scope, and a string literal.
-    fn without_scopes_and_strings(line: &str) -> String {
-        let mut out = String::with_capacity(line.len());
-        let mut rest = line;
-        while let Some(at) = rest.find("pub(in ") {
-            out.push_str(&rest[..at]);
-            match rest[at..].find(')') {
-                Some(close) => rest = &rest[at + close + 1..],
-                None => return out,
-            }
-        }
-        out.push_str(rest);
-
-        let mut stripped = String::with_capacity(out.len());
+    /// Strips string literals so a path quoted in a message is not mistaken
+    /// for a path at a use site.
+    fn without_strings(line: &str) -> String {
+        let mut stripped = String::with_capacity(line.len());
         let mut in_string = false;
         let mut escaped = false;
-        for ch in out.chars() {
+        for ch in line.chars() {
             if in_string {
                 if escaped {
                     escaped = false;
@@ -160,7 +149,7 @@ impl ShapeScan {
     /// `crate::` followed by two or more segments, i.e. a path to an item
     /// rather than to a module the code is merely naming.
     fn names_an_inline_item(line: &str) -> bool {
-        let clean = Self::without_scopes_and_strings(line);
+        let clean = Self::without_strings(line);
         let Some(at) = clean.find("crate::") else {
             return false;
         };
@@ -225,9 +214,8 @@ fn every_function_hangs_off_a_struct() {
 /// A `crate::a::b::Type` written at a use site is a `use` that was never added.
 ///
 /// Import the name, then use it bare — in signatures, in struct fields and at
-/// call sites alike. Two things are not violations and the scanner strips
-/// both: `pub(in crate::a::b)`, which is a visibility scope Rust gives no
-/// other spelling for, and a path inside a string literal.
+/// call sites alike. A path inside a string literal is not a violation and the
+/// scanner strips it.
 ///
 /// If the name is only wanted by `#[cfg(test)]` code, put the `use` inside the
 /// test module rather than at the top of the file — otherwise the lib build
@@ -246,6 +234,46 @@ fn every_type_is_imported_rather_than_spelled_out() {
         offenders.is_empty(),
         "no inline type paths: `crate::a::b::Type` at a use site is a missing \
          `use`. Import the name, then use it bare.\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Visibility is `pub(crate)`, `pub(super)` or private — never a spelled-out
+/// module path.
+///
+/// `pub(in crate::r#match::engine::engine)` repeats the module tree on every
+/// item and field, and has to be rewritten whenever the module moves. The two
+/// shorthands cover every case the crate uses: private within the module,
+/// `pub(super)` for the parent, `pub(crate)` for the rest.
+#[test]
+fn visibility_is_expressed_with_the_shorthands() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    ShapeScan::walk(&crate_root.join("src"), &mut sources);
+    let mut offenders = Vec::new();
+    for path in sources {
+        if path.file_name().and_then(|f| f.to_str()) == Some(ShapeScan::SELF) {
+            continue;
+        }
+        let Ok(src) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (index, line) in src.lines().enumerate() {
+            if line.trim_start().starts_with("//") || !line.contains("pub(in ") {
+                continue;
+            }
+            offenders.push(format!(
+                "{}:{}  {}",
+                ShapeScan::label(&path),
+                index + 1,
+                line.trim()
+            ));
+        }
+    }
+
+    assert!(
+        offenders.is_empty(),
+        "no spelled-out visibility scopes: use `pub(crate)` or `pub(super)`.\n{}",
         offenders.join("\n")
     );
 }

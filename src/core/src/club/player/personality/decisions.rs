@@ -1,4 +1,5 @@
 use crate::club::player::model::pledge::RecruitmentPledge;
+use crate::club::player::model::settlement::AssuranceOutcome;
 use crate::shared::AppendLog;
 use crate::transfers::deal::pitch::PitchReply;
 use crate::utils::FormattingUtils;
@@ -6,6 +7,7 @@ use chrono::NaiveDate;
 
 #[derive(Debug, Clone)]
 pub struct PlayerDecisionHistory {
+    pub assurance_outcomes: Vec<AssuranceOutcome>,
     pub items: AppendLog<PlayerDecision>,
     pub recruitment_pledges: Vec<RecruitmentPledge>,
     pub last_mentoring_session: Option<(NaiveDate, u32, bool)>,
@@ -42,6 +44,7 @@ impl PlayerDecisionHistory {
 
     pub fn new() -> Self {
         PlayerDecisionHistory {
+            assurance_outcomes: Vec::new(),
             items: AppendLog::new(),
             recruitment_pledges: Vec::new(),
             last_mentoring_session: None,

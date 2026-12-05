@@ -147,3 +147,49 @@ The census SHALL report personal invitations per eligible negotiation and the sh
 
 - **WHEN** the census reports a season of coach approaches and recruitment outside preferred ages
 - **THEN** it shows how many players were considered, approached, declined and actually moved, alongside comparable ordinary moves
+
+### Requirement: Development and squad management are observed in the same long-running world
+
+The joint census SHALL follow one seeded shipped world using the normal daily simulation and the match stub from opening to its twelfth calendar anniversary. All observers SHALL read the same players, fixtures and dates for the entire requested period. It SHALL report the opening population, annual cohorts, promotions, intakes, loans and returns, permanent moves, releases and retirements. A sampled biography SHALL remain identifiable through changes of club, manager and squad. A player who first enters during the run SHALL contribute from entry.
+
+The census SHALL produce a readable findings report and machine-readable tables with dates, population definitions, numerators, denominators, missing evidence and stable identifiers. Each run SHALL identify its build, database, seed, opening date, worker settings, match mode and completed horizon. A shortened or partially simulated world SHALL be marked incomplete with its last usable date. Observing the world SHALL preserve the outcome of an otherwise identical run.
+
+#### Scenario: Selection still explains development in year eleven
+
+- **WHEN** a prospect joins the academy in year six, goes on loan in year nine and becomes a first-team regular in year eleven
+- **THEN** the reader can follow his training, skill changes, plans and actual eligible minutes through all three events in the same world
+
+#### Scenario: A run ends early
+
+- **WHEN** memory pressure stops a twelve-season run in year eight, or a continent fails to complete a daily tick
+- **THEN** the output identifies the incomplete horizon and affected coverage, retains usable measurements and cannot pass twelve-season verification
+
+### Requirement: Club strategy and memory can be followed through decisions
+
+The census SHALL relate dated squad plans, named successors, player career aims and actual opportunities to the following seasons' roles, starts, loans, returns and departures. It SHALL report the number of eligible cases for each outcome by position, age, role and club philosophy, with elapsed time and still-open plans. It SHALL distinguish a change of manager, formation or incumbent from a plan refreshed without a change of circumstances.
+
+For manager assurances and signed commitments it SHALL identify the player, speaker, club, subject, agreed terms, evidence available at review, outcome and any agreed revision. It SHALL report opportunities to judge, kept and missed terms, inconclusive, withdrawn, superseded by agreement and still-pending terms. It SHALL distinguish player recall and trust from the coach's current standing, opinion after separation and response at a reunion. When a later comparable conversation, plan review or selection occurs, its observed decision and available memory SHALL be identifiable. Counts of memories alone SHALL be insufficient evidence that a decision used them.
+
+#### Scenario: The heir gets the shirt
+
+- **WHEN** a named incumbent leaves, his heir becomes first choice and another prospect remains on loan
+- **THEN** the report shows the prior plan, the departure, the new first choice, the heir's time to senior minutes and the other prospect's continuing spell
+
+#### Scenario: A promise follows its speaker
+
+- **WHEN** a player receives promised coaching, gets too few starts across judgeable fixtures and later meets the original coach again
+- **THEN** his history distinguishes both terms and outcomes, the coach and club involved, and any subsequent use of their history or absence of retained evidence
+
+### Requirement: Paired reports distinguish balance findings from changes in who played
+
+The census SHALL compare an observation-only baseline and a corrected build using matched world inputs. It SHALL report pre-existing misses and newly changed rows against the database, documented selection bands, or same-build repeat variation as applicable. A positional balance finding SHALL include the affected cohort, comparable players, opportunity and training data, and a reproducible case. Thin or unobserved cohorts SHALL carry an explicit evidence status. The report SHALL include adjacent positions and roles so improvements and regressions are visible together.
+
+#### Scenario: An apparent skill loss comes from turnover
+
+- **WHEN** a position's mean passing drops because older regulars leave while the same-player cohort gains passing
+- **THEN** the report exposes both results, sample sizes and departures and identifies the composition change
+
+#### Scenario: A local fix can be judged
+
+- **WHEN** a correction restores a missed training opportunity for one exact position
+- **THEN** the comparison shows the baseline and corrected exposure, the subsequent skill trajectory, the matched reference and the neighbouring positions' results

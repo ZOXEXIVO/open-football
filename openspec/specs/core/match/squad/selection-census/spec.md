@@ -74,3 +74,48 @@ build.
 #### Scenario: A report against itself
 - **WHEN** a report is compared with itself
 - **THEN** no row is listed
+
+### Requirement: The census reconciles squad inclusion for each season
+
+For each covered club fixture the census SHALL record the candidates considered, the applicable eligibility decision, and the outcome for each player. Every eligible candidate SHALL be counted exactly once as a starter, used substitute, unused substitute or eligible omission. Unavailable players SHALL be counted by reason, including injury, suspension, international duty and applicable competition or registration restrictions. A player called up from another squad SHALL retain his squad of origin. Missing eligibility or a missing sheet SHALL be reported as unknown.
+
+The report SHALL identify the competition, side, tier, exact position and planned role on the relevant date. It SHALL show selection, starts, measured minutes and eligible opportunities by season. League, cup, continental and friendly figures SHALL be distinguishable. Existing top-two-division reference bands SHALL apply to their documented populations. Other senior and development sides SHALL have coverage and totals wherever fixtures were observed.
+
+#### Scenario: Four different matchdays for one player
+
+- **WHEN** a player is omitted while eligible, is named but unused, comes on for five minutes and misses a fourth game suspended
+- **THEN** the report shows three eligible opportunities, two inclusions, one appearance, five minutes, one eligible omission and one suspension
+
+#### Scenario: A youth player makes his cup debut
+
+- **WHEN** a youth-squad player starts a senior cup game and plays for the youth side later that week
+- **THEN** the senior cup start has youth as its squad of origin, and the youth-side fixture has its own entry
+
+### Requirement: Each selection can be compared with the plan that preceded it
+
+The census SHALL associate each fixture with the responsible coach, the player's planned shirt and share, the active commitment or unmet floor, football owed, and the place or goalkeeper nomination where applicable. It SHALL relate those facts to the XI, bench and competitive minutes actually delivered. It SHALL aggregate planned and actual shares over eligible fixtures in each plan period, with stakes, fixture congestion, club philosophy and team tier available for comparison. A later plan revision SHALL leave the earlier observations attributable to the plan in force then.
+
+#### Scenario: The deputy plays his cup
+
+- **WHEN** a keeper is named deputy for an early cup round and the number one starts the league fixture three days later
+- **THEN** the report attributes both starts to the applicable competition and declaration and compares each keeper's minutes with his own planned share
+
+#### Scenario: A manager changes during the season
+
+- **WHEN** one manager plans a defender as a starter and his successor makes him cover
+- **THEN** the report shows two dated plan periods, with eligible opportunities and actual minutes under each manager
+
+### Requirement: Youth opportunity is measured against the football the coach could offer
+
+The existing selection census SHALL show eligible chances, high-stakes starts, unused bench places, actual substitute minutes and subsequent selections for developing players. It SHALL retain the duty, fitness or eligibility limits, match stakes, coach profile, and the score and time at entry where recorded. It SHALL distinguish a sporting decision from a forced change and identify unavailable evidence explicitly. Comparisons SHALL relate minutes delivered to opportunities for comparable players and coaches. An age band used for reporting SHALL have no effect on a coach's decision.
+
+#### Scenario: A stoppage-time debut and an unused substitute
+
+- **WHEN** two eligible prospects sit on the bench, one plays two recorded minutes and the other stays there
+- **THEN** the census shows one appearance, two minutes and one unused substitute and can link a later selection to the evidence available before it
+
+#### Scenario: A replayable coach comparison
+
+- **WHEN** the same set of controlled fixtures runs once on one worker and once spread across all available CPU cores
+- **THEN** the cases, selections, reasons and aggregate football results agree by scenario and seed, and the report gives case count, workers used, elapsed time and throughput
+- **AND** a paired comparison can show a difference between two coach profiles when the evidence is close and agreement when one player has a clear role advantage

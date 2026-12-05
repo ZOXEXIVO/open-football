@@ -66,19 +66,42 @@ The system SHALL build a `{id}-{name}` link for a player referenced from histori
 - **THEN** the system SHALL fall back to the bare numeric id as the link, which the canonical-slug redirect resolves on click
 
 ### Requirement: Ability and potential are shown as absolute half-star ratings
-The system SHALL render a player's current and potential ability as a 0–5 star rating on a half-star scale, derived from an observable 1–200 ability figure, never from the hidden underlying ability value directly.
+
+The player overview, team squad, academy, national-team squad, country free-agent list, and watchlist SHALL each show five star positions for Ability and five for Potential wherever they show a player's rating fields. Each field SHALL show the observer's estimate on the absolute 0–5 scale in half-star steps. The filled portions of provisional full and half stars SHALL use gray (`#858585`). A field SHALL turn yellow when its own evidence reaches the coaching model's firm-assessment confidence. Unfilled positions SHALL stay muted. An estimate SHALL identify the observer and assessment status. Where no estimate exists, the row SHALL show five muted positions and a localized accessible description of the missing assessment. All states SHALL use the same star positions.
+
+In a club scouting report the observer SHALL be the recruiting club. Public, club-independent views SHALL use the accessible playing record. Both ratings and any ordering by them SHALL be independent of hidden current ability, hidden potential and raw skill composites.
 
 #### Scenario: Potential floor never sits below current ability
-- **WHEN** a potential-ability read (by a coach's judgement or by market consensus) computes to fewer stars than the player's current-ability rating
-- **THEN** the displayed potential rating SHALL be raised to match the current-ability rating rather than showing a ceiling below the floor
+
+- **WHEN** both assessments exist and the projected rating falls below the same observer's current rating
+- **THEN** the displayed potential stars are floored at the current stars and keep their own confidence
 
 #### Scenario: Potential is read through a team's own coaching staff
-- **WHEN** the player belongs to a team with an assigned head coach
-- **THEN** the potential rating SHALL reflect that specific coach's judgement, which can differ from the player's true ceiling and from another coach's read of the same player
+
+- **WHEN** a team's own coach has enough training and match evidence for a firm projection
+- **THEN** its player view displays that coach’s estimate with yellow rating stars and its confidence, and a visiting club's scouting report displays the opinion justified by its own evidence
 
 #### Scenario: No employing club to judge the player
-- **WHEN** the player has no employing team (a free agent or a retired player)
-- **THEN** the potential rating SHALL fall back to a club-independent market-consensus read
+
+- **WHEN** the player is a free agent or retired
+- **THEN** the page uses a club-independent assessment of recorded play for current level and any supported projection, and shows five muted positions for each missing assessment
+
+#### Scenario: A prospect with no recorded football
+
+- **WHEN** the current coach has yet to establish a player's level or development from performances
+- **THEN** the club view shows his working estimate in gray, using his remembered judgement or his first impression from the player's standing and age
+- **AND** changing only hidden ability, potential, or raw skills leaves that estimate unchanged
+
+#### Scenario: Current level is assessed before potential
+
+- **WHEN** the coach has a firm current-level assessment of 2.5 stars and lacks evidence to establish a development projection
+- **THEN** Ability shows two full yellow stars, one half-yellow star, and two muted unfilled positions
+- **AND** Potential shows the coach's provisional projection in gray, with the remaining positions muted
+
+#### Scenario: Zero is a supported estimate
+
+- **WHEN** an available assessment maps to zero stars on the display scale
+- **THEN** its row shows five muted unfilled positions and a numeric zero rating with the observer and assessment status
 
 ### Requirement: Season-based fixture navigation only reaches seasons with matches
 The system SHALL compute a season stepper for any fixture list whose matches have each been filed under a season (identified by the year the season opened). The stepper SHALL land on the requested season if it has matches, else the season under way when the caller supplies one and it has matches, else the most recent season that has matches. It SHALL only offer previous/next links to adjacent seasons that actually contain matches. Each stop SHALL be displayed by its season label: `YYYY/YY` when any match filed under that season belongs to a competition whose seasons cross the new year, otherwise the single year. Links SHALL address a season by a `season` query parameter carrying the season's opening year.

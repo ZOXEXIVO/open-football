@@ -1,3 +1,4 @@
+use super::observation::{SessionAttribution, TrainingObservation};
 use crate::HappinessEventType;
 use crate::club::player::development::{SessionWork, SkillKey};
 use crate::club::player::training::result::{PlayerTrainingResult, TrainingOutcomeBreakdown};
@@ -164,8 +165,18 @@ impl PlayerTraining {
         );
         Self::apply_recovery_session(&mut effects, session.session_type.clone());
 
+        let group = TrainingObservation::reader().map(|_| effects.work);
         let coaching =
             Self::apply_individual_plan(player, coach, session, &mut effects, date.date());
+        let attribution = group.map(|base| {
+            Box::new(SessionAttribution::new(
+                base,
+                &effects.work,
+                session.session_type.clone(),
+                coach.id,
+                coach_quality,
+            ))
+        });
 
         Self::apply_duration(session, &mut effects);
 
@@ -222,6 +233,18 @@ impl PlayerTraining {
         effects.morale_change = Self::morale_change_from_outcome(player, &outcome);
 
         let mut result = PlayerTrainingResult::new(player.id, effects);
+        result.report = (session.duration_minutes > 0
+            && session.session_type != TrainingType::RestDay)
+            .then(|| super::SessionReport {
+                date: date.date(),
+                place: Default::default(),
+                session: session.session_type.clone(),
+                ordinal: player.training_history.next_individual_ordinal(date.date()),
+                coach: coach.id,
+                position: player.position(),
+                grade: outcome.raw_score,
+            });
+        result.attribution = attribution;
         result.agreed_coaching = coaching;
         result.session_performance = outcome.raw_score;
         result.outcome = Some(outcome);
@@ -1370,6 +1393,95 @@ mod training_load_tests {
         );
         // It should also book a non-trivial physical_load.
         assert!(r.effects.physical_load_units > 10.0);
+    }
+
+    #[test]
+    fn only_a_delivered_drill_supplies_one_attributed_report() {
+        let mut player = build_player(PlayerPositionType::MidfielderCenter);
+        let coach = StaffStub::build();
+        let date = d(2025, 9, 14);
+        PlayerTrainingResult::empty(player.id).apply_to_player(&mut player, date.date());
+        let day_off = session(TrainingType::RestDay, TrainingIntensity::VeryLight);
+        assert!(
+            PlayerTraining::train(&player, &coach, &day_off, date, 0.6)
+                .report
+                .is_none()
+        );
+        assert_eq!(player.training_history.session_reports().count(), 0);
+        let drill = session(TrainingType::Passing, TrainingIntensity::Moderate);
+        let mut result = PlayerTraining::train(&player, &coach, &drill, date, 0.6);
+        result.apply_to_player(&mut player, date.date());
+        let sessions = player.training.sessions_completed;
+        let correction = result.report.as_mut().unwrap();
+        correction.grade = 14.0;
+        correction.session = TrainingType::Positioning;
+        result.apply_to_player(&mut player, date.date());
+        let reports: Vec<_> = player.training_history.session_reports().collect();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].session, TrainingType::Positioning);
+        assert_eq!(
+            (reports[0].grade, reports[0].coach, reports[0].date),
+            (14.0, coach.id, date.date())
+        );
+        assert_eq!(player.training.sessions_completed, sessions);
+
+        PlayerTraining::train(&player, &coach, &drill, date, 0.6)
+            .apply_to_player(&mut player, date.date());
+        assert_eq!(player.training.sessions_completed, sessions + 1);
+        assert_eq!(player.training_history.session_reports().count(), 2);
+    }
+
+    #[test]
+    fn a_successor_can_reassess_his_training_groups_filed_drill() {
+        use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment};
+        use crate::r#match::squad::selection::TacticalDuty;
+        let mut player = build_player(PlayerPositionType::MidfielderCenter);
+        let coach = StaffStub::build();
+        let date = d(2025, 9, 14);
+        let drill = session(TrainingType::Passing, TrainingIntensity::Moderate);
+        let mut result = PlayerTraining::train(&player, &coach, &drill, date, 0.6);
+        let report = result.report.as_mut().unwrap();
+        report.place.club = Some(12);
+        report.place.team = Some(21);
+        result.apply_to_player(&mut player, date.date());
+        let read = |observer| {
+            RoleAssessment::read(
+                &player,
+                player.position(),
+                TacticalDuty::Support,
+                observer,
+                date.date(),
+            )
+        };
+        let mut successor = CoachProfile::neutral();
+        successor.coach_seed = 912;
+        let mut assistant = successor.clone();
+        assistant.coach_seed += 1;
+        let staff = |profile| FootballObserver::Staff {
+            profile,
+            club: Some(12),
+            team: Some(21),
+        };
+        let filed = read(staff(&successor));
+        assert!(filed.duty.is_some() && filed.established.is_some());
+        assert_eq!(filed, read(staff(&successor)));
+        assert_ne!(filed, read(staff(&assistant)));
+        for observer in [
+            FootballObserver::Public,
+            FootballObserver::External(&successor),
+            FootballObserver::Staff {
+                profile: &successor,
+                club: Some(11),
+                team: Some(21),
+            },
+            FootballObserver::Staff {
+                profile: &successor,
+                club: Some(12),
+                team: Some(20),
+            },
+        ] {
+            assert_eq!(read(observer), RoleAssessment::default());
+        }
     }
 
     #[test]

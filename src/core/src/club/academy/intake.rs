@@ -361,36 +361,34 @@ impl<'a> PositionAssigner<'a> {
     }
 
     fn generic_position(index: usize, total_players: usize) -> PlayerPositionType {
+        use PlayerPositionType::*;
         if total_players >= 4 && index == 0 {
-            return PlayerPositionType::Goalkeeper;
+            return Goalkeeper;
         }
-        match IntegerUtils::random(0, 100) {
-            0..=5 => PlayerPositionType::Goalkeeper,
-            6..=20 => match IntegerUtils::random(0, 5) {
-                0 => PlayerPositionType::DefenderLeft,
-                1 => PlayerPositionType::DefenderRight,
-                2 | 3 => PlayerPositionType::DefenderCenter,
-                4 => PlayerPositionType::WingbackLeft,
-                _ => PlayerPositionType::WingbackRight,
-            },
-            21..=50 => match IntegerUtils::random(0, 3) {
-                0 => PlayerPositionType::DefensiveMidfielder,
-                1 => PlayerPositionType::MidfielderLeft,
-                2 => PlayerPositionType::MidfielderRight,
-                _ => PlayerPositionType::MidfielderCenter,
-            },
-            51..=75 => match IntegerUtils::random(0, 2) {
-                0 => PlayerPositionType::AttackingMidfielderLeft,
-                1 => PlayerPositionType::AttackingMidfielderRight,
-                _ => PlayerPositionType::AttackingMidfielderCenter,
-            },
-            _ => match IntegerUtils::random(0, 3) {
-                0 => PlayerPositionType::Striker,
-                1 => PlayerPositionType::ForwardLeft,
-                2 => PlayerPositionType::ForwardRight,
-                _ => PlayerPositionType::ForwardCenter,
-            },
-        }
+        let roles: &[PlayerPositionType] = match IntegerUtils::random(0, 100) {
+            0..=5 => return Goalkeeper,
+            6..=20 => &[
+                DefenderLeft,
+                DefenderRight,
+                DefenderCenter,
+                DefenderCenter,
+                WingbackLeft,
+                WingbackRight,
+            ],
+            21..=50 => &[
+                DefensiveMidfielder,
+                MidfielderLeft,
+                MidfielderRight,
+                MidfielderCenter,
+            ],
+            51..=75 => &[
+                AttackingMidfielderLeft,
+                AttackingMidfielderRight,
+                AttackingMidfielderCenter,
+            ],
+            _ => &[Striker, ForwardLeft, ForwardRight, ForwardCenter],
+        };
+        roles[IntegerUtils::random(0, roles.len() as i32) as usize]
     }
 }
 
@@ -408,34 +406,16 @@ pub enum IntakeAgeDistribution {
 impl IntakeAgeDistribution {
     pub fn sample(self) -> u8 {
         match self {
-            IntakeAgeDistribution::Annual => match IntegerUtils::random(0, 99) {
+            IntakeAgeDistribution::Annual => match IntegerUtils::random(0, 100) {
                 0..=19 => 13,
                 20..=64 => 14,
                 65..=89 => 15,
                 _ => 16,
             },
-            IntakeAgeDistribution::Backfill => match IntegerUtils::random(0, 99) {
-                0..=14 => {
-                    if IntegerUtils::random(0, 1) == 0 {
-                        10
-                    } else {
-                        11
-                    }
-                }
-                15..=49 => {
-                    if IntegerUtils::random(0, 1) == 0 {
-                        12
-                    } else {
-                        13
-                    }
-                }
-                50..=84 => {
-                    if IntegerUtils::random(0, 1) == 0 {
-                        14
-                    } else {
-                        15
-                    }
-                }
+            IntakeAgeDistribution::Backfill => match IntegerUtils::random(0, 100) {
+                0..=14 => IntegerUtils::random(10, 12) as u8,
+                15..=49 => IntegerUtils::random(12, 14) as u8,
+                50..=84 => IntegerUtils::random(14, 16) as u8,
                 _ => 16,
             },
         }
@@ -550,6 +530,68 @@ impl EliteSelectionGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn football_audit_generic_intake_can_reach_both_flanks_and_the_central_roles() {
+        use PlayerPositionType::*;
+        let expected = [
+            Goalkeeper,
+            DefenderLeft,
+            DefenderRight,
+            DefenderCenter,
+            WingbackLeft,
+            WingbackRight,
+            DefensiveMidfielder,
+            MidfielderLeft,
+            MidfielderRight,
+            MidfielderCenter,
+            AttackingMidfielderLeft,
+            AttackingMidfielderRight,
+            AttackingMidfielderCenter,
+            Striker,
+            ForwardLeft,
+            ForwardRight,
+            ForwardCenter,
+        ];
+        for seed in [7, 83] {
+            let _guard = RandomEngine::hold_seed_for_test(seed);
+            let counts = RandomEngine::with_country_stream(11, || {
+                let mut counts = [0u32; PlayerPositionType::ALL.len()];
+                for _ in 0..8192 {
+                    counts[PositionAssigner::generic_position(1, 16) as usize] += 1;
+                }
+                counts
+            });
+            let missing: Vec<_> = expected
+                .iter()
+                .filter(|&&p| counts[p as usize] == 0)
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "seed {seed} never selected {missing:?}; all positions {counts:?}"
+            );
+            assert_eq!(PositionAssigner::generic_position(0, 16), Goalkeeper);
+        }
+    }
+
+    #[test]
+    fn football_audit_backfill_can_admit_each_age_in_its_documented_range() {
+        for seed in [7, 83] {
+            let _guard = RandomEngine::hold_seed_for_test(seed);
+            let counts = RandomEngine::with_country_stream(11, || {
+                let mut counts = [0u32; 7];
+                for _ in 0..4096 {
+                    let age = IntakeAgeDistribution::Backfill.sample();
+                    counts[usize::from(age - 10)] += 1;
+                }
+                counts
+            });
+            assert!(
+                counts.iter().all(|n| *n > 0),
+                "seed {seed}, ages 10 to 16: {counts:?}"
+            );
+        }
+    }
 
     #[test]
     fn cap_clamp_at_cap_yields_zero() {

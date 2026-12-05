@@ -69,7 +69,13 @@ impl Player {
             .find(|e| e.departed_date.is_none())
             .map(|e| e.team_slug.clone())
             .unwrap_or_default();
-        if let Some(appearance) = &o.appearance {
+        if let Some(appearance) = &o.appearance
+            && !o.is_friendly
+            && !appearance
+                .context
+                .team_type
+                .is_some_and(|team| team.is_youth())
+        {
             let comparable = self.appearances_at_standard(&appearance.context);
             self.mind
                 .competitive

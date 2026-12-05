@@ -2270,6 +2270,7 @@ mod tests {
     use crate::academy::ClubAcademy;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings, Season};
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -2477,7 +2478,7 @@ mod tests {
             };
             let mut contract = PlayerClubContract::new(50_000, Self::date(2026, 9, 1));
             contract.squad_status = PlayerSquadStatus::FirstTeamRegular;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".into(), format!("Player{}", id)))
                 .birth_date(Self::date(1995, 1, 1))
@@ -2493,7 +2494,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::date(2026, 1, 1), 130);
+            player
         }
     }
 
@@ -2729,6 +2732,7 @@ mod tests {
     fn a_loan_the_club_still_means_goes_before_its_sale() {
         let today = Fixture::date(2026, 6, 12);
         let mut backup = Fixture::player(113);
+        TestDisplay::at_level(&mut backup, Fixture::date(2026, 1, 1), 78);
         backup.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::MainBackupPlayer;
         backup.happiness.appearances_tracked = 30;
         backup.happiness.starter_ratio = 0.05;
@@ -3919,6 +3923,7 @@ mod tests {
         let today = Fixture::date(2026, 6, 12);
         let main_player = Fixture::player(101);
         let mut reserve_player = Fixture::player(202);
+        TestDisplay::at_level(&mut reserve_player, Fixture::date(2026, 1, 1), 65);
         reserve_player.statuses.add(today, PlayerStatusType::Loa);
         {
             let contract = reserve_player.contract.as_mut().unwrap();
@@ -3957,6 +3962,7 @@ mod tests {
         let today = Fixture::date(2026, 6, 12);
         let main_player = Fixture::player(101);
         let mut reserve_player = Fixture::player(203);
+        TestDisplay::at_level(&mut reserve_player, Fixture::date(2026, 1, 1), 65);
         reserve_player.statuses.add(today, PlayerStatusType::Loa);
         let club = Fixture::club(vec![
             Fixture::team(10, "main", TeamType::Main, vec![main_player]),
@@ -4222,7 +4228,7 @@ mod tests {
             let mut contract = PlayerClubContract::new(500_000, Fixture::date(2029, 6, 30));
             contract.squad_status = PlayerSquadStatus::NotYetSet;
             contract.started = Some(Fixture::date(2025, 7, 1));
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("P".into(), format!("{id}")))
                 .birth_date(Fixture::date(2026 - age as i32, 1, 1))
@@ -4238,7 +4244,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Fixture::date(2026, 1, 1), ca);
+            player
         }
 
         /// The roster, mirroring a real top-flight senior squad: five of the

@@ -26,6 +26,7 @@ use crate::club::player::contract::RENEWAL_REJECTED_LABEL;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::transfer::{LevelFloor, MarketStage, PreContractAgreement};
 use crate::club::staff::coach::projection::ArrivalCandidate;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::country::result::transfers::config::TransferConfig;
 use crate::shared::{Currency, CurrencyValue};
@@ -144,17 +145,13 @@ impl LeavingPlayer {
     }
 }
 
-pub(in crate::country::result::transfers) struct PreContractManager;
+pub(crate) struct PreContractManager;
 
 impl PreContractManager {
     /// Stage pre-contracts for the country. Runs year-round (a Bosman is
     /// window-independent) and is capped hard so most expiring players
     /// still run their deal down and reach the open market.
-    pub(in crate::country::result::transfers) fn stage(
-        country: &mut Country,
-        date: NaiveDate,
-        config: &TransferConfig,
-    ) {
+    pub(crate) fn stage(country: &mut Country, date: NaiveDate, config: &TransferConfig) {
         let cap = config.max_pre_contracts_per_country_per_day;
         if cap == 0 {
             return;
@@ -503,7 +500,7 @@ impl PreContractManager {
                     if days_to_expiry < 1 || days_to_expiry > config.pre_contract_window_days {
                         continue;
                     }
-                    let ability = player.player_attributes.current_ability;
+                    let ability = AbilityEstimator::level_on(player, date);
                     if ability < config.pre_contract_min_ability {
                         continue;
                     }
@@ -826,6 +823,8 @@ mod tests {
                 PlayerClubContract::new(60_000, today + chrono::Duration::days(days_to_expiry));
             contract.is_transfer_listed = true;
             p.contract = Some(contract);
+            use crate::club::player::statistics::TestDisplay;
+            TestDisplay::at_level(&mut p, today, 80);
             p
         }
 
@@ -1501,7 +1500,7 @@ mod tests {
     }
 
     fn keeper(id: u32, ca: u8) -> Player {
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Keeper".to_string(), format!("K{id}")))
             .birth_date(PreContractFixtures::d(1998, 1, 1))
@@ -1519,7 +1518,14 @@ mod tests {
                 ..Default::default()
             })
             .build()
-            .unwrap()
+            .unwrap();
+        use crate::club::player::statistics::TestDisplay;
+        TestDisplay::at_level(
+            &mut player,
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            ca,
+        );
+        player
     }
 
     /// A buyer with an open keeper request and these keepers already.

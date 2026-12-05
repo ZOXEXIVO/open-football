@@ -8,7 +8,7 @@
 
 use chrono::{Duration, NaiveDate};
 
-use super::types::{LoanCompletion, TransferCompletion};
+use super::types::{LoanCompletion, PlayingSquad, TransferCompletion};
 use crate::TeamInfo;
 use crate::club::PlayerClubContract;
 use crate::club::board::BoardTransferConcern;
@@ -18,6 +18,7 @@ use crate::club::player::adaptation::PendingSigning;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::contract::contract::{ContractBonus, ContractClause, ContractClauseType};
 use crate::club::player::mind::SpellChange;
+use crate::club::player::model::assurance::AssuranceObservation;
 use crate::club::player::player::{Player, SellOnObligation};
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
@@ -46,10 +47,7 @@ impl Player {
             // the goal stack says, which catches the wants he never said out
             // loud. Being listed is the club's doing and proves nothing of
             // what he wanted.
-            // A buyout is a deal he signed himself, at the club he had
-            // just spent a season at — not a club selling him on.
-            let asked_to_go = t.loan_buyout
-                || self.statuses.has(PlayerStatusType::Req)
+            let asked_to_go = self.statuses.has(PlayerStatusType::Req)
                 || self.mind.wants_to_leave() >= Self::MOVE_WAS_HIS_IDEA;
             if !asked_to_go {
                 let leaving = self.mind_context(t.date, Some(t.selling_club_id));
@@ -60,14 +58,8 @@ impl Player {
                 );
             }
         }
-        // A buyout is the one permanent move that changes nothing he can
-        // see: the club that owns him is now the club he was already
-        // playing for, and he keeps the room, the manager and the league.
-        let change = if t.loan_buyout {
-            SpellChange::loan_buyout(t.selling_club_id)
-        } else {
-            SpellChange::transfer(t.selling_club_id, t.from.league_slug == t.to.league_slug)
-        };
+        let change =
+            SpellChange::transfer(t.selling_club_id, t.from.league_slug == t.to.league_slug);
         self.on_spell_change(change, t.buying_club_id, t.date);
     }
 
@@ -152,25 +144,51 @@ impl Player {
     /// and signing plan, and stages a pending signing so the next sim
     /// tick can emit the shock / role-fit / promise events.
     pub fn complete_transfer(&mut self, t: TransferCompletion<'_>) {
+        let squad = if t.loan_buyout {
+            PlayingSquad::Continuing
+        } else {
+            PlayingSquad::Joining
+        };
+        self.register_transfer(t, squad);
+    }
+
+    pub(crate) fn register_transfer(&mut self, t: TransferCompletion<'_>, squad: PlayingSquad) {
         // The move, as he will remember it. Recorded here because this
         // is the one place that holds both club ids and the date, which
         // is what phase 1b of `docs/player_mind.md` was waiting on — and
         // recorded *first*, before `reset_on_club_change` wipes the
         // state that decides whether he wanted to go.
-        self.remember_the_move(&t);
+        if squad == PlayingSquad::Joining {
+            self.remember_the_move(&t);
+        } else {
+            self.on_spell_change(
+                SpellChange::ownership_change(t.selling_club_id),
+                t.buying_club_id,
+                t.date,
+            );
+        }
 
         let previous_salary = self.contract.as_ref().map(|c| c.salary);
         let desire_carry = self.snapshot_desire_carry();
         let source_club_reputation = t.from.reputation;
         let source_league_reputation = t.selling_league_reputation;
         if t.loan_buyout {
+            self.close_bought_loan_terms(t.buying_club_id, t.date);
             self.on_loan_buyout(t.to, t.fee, t.date);
+            self.happiness.loan_performance = None;
+        } else if squad == PlayingSquad::Continuing {
+            self.record_sale_registration(t.history_source, t.to, t.fee, t.date);
+            self.registered_in_place = Some(t.date);
         } else {
             self.on_transfer(t.history_source, t.to, t.fee, t.date);
         }
         self.sold_from = Some((t.selling_club_id, t.fee));
-        self.close_recruitment_pledges(t.date);
-        self.reset_on_club_change();
+        if squad == PlayingSquad::Joining {
+            self.close_recruitment_pledges(t.date);
+            self.reset_on_club_change();
+        } else {
+            self.clear_transfer_business();
+        }
         // No more market-state to track once they're under contract.
         self.clear_free_agent_state();
         self.install_permanent_contract_with_terms(
@@ -190,19 +208,21 @@ impl Player {
                 percentage: pct,
             });
         }
-        self.pending_signing = Some(PendingSigning {
-            previous_salary,
-            fee: t.fee,
-            is_loan: false,
-            destination_club_id: t.buying_club_id,
-            had_return_home_desire: desire_carry.return_home,
-            had_european_desire: desire_carry.european,
-            had_libertadores_desire: desire_carry.libertadores,
-            source_club_reputation,
-            source_league_reputation,
-            dest_position_depth_rank: None,
-            source_is_rival: t.source_is_rival,
-        });
+        if squad == PlayingSquad::Joining {
+            self.pending_signing = Some(PendingSigning {
+                previous_salary,
+                fee: t.fee,
+                is_loan: false,
+                destination_club_id: t.buying_club_id,
+                had_return_home_desire: desire_carry.return_home,
+                had_european_desire: desire_carry.european,
+                had_libertadores_desire: desire_carry.libertadores,
+                source_club_reputation,
+                source_league_reputation,
+                dest_position_depth_rank: None,
+                source_is_rival: t.source_is_rival,
+            });
+        }
         // Stamp the move on the decisions register — the "From → To" row a
         // demotion/listing already reads like, now closing the loop on the
         // actual sale. A fee-bearing deal reads as a permanent transfer; a
@@ -308,41 +328,53 @@ impl Player {
     /// directly from the parent-side contract without digging into
     /// `contract_loan`.
     pub fn complete_loan(&mut self, l: LoanCompletion<'_>) {
+        self.register_loan(l, PlayingSquad::Joining);
+    }
+
+    pub(crate) fn register_loan(&mut self, l: LoanCompletion<'_>, squad: PlayingSquad) {
         let borrowing_id = l.borrowing_club_id;
         let desire_carry = self.snapshot_desire_carry();
         let source_club_reputation = l.from.reputation;
         let source_league_reputation = l.parent_league_reputation;
-        self.on_loan(l.history_source, l.to, l.loan_fee, l.date);
         // The club that owns him does not move, so his plan and what he
         // wants back there survive the spell away; the room he walks
         // into is somebody else's.
-        self.on_spell_change(
-            SpellChange::loan_out(l.from.league_slug == l.to.league_slug),
-            borrowing_id,
-            l.date,
-        );
-        self.close_recruitment_pledges(l.date);
-        self.reset_on_club_change();
+        if squad == PlayingSquad::Joining {
+            self.on_loan(l.history_source, l.to, l.loan_fee, l.date);
+            self.on_spell_change(
+                SpellChange::loan_out(l.from.league_slug == l.to.league_slug),
+                borrowing_id,
+                l.date,
+            );
+            self.close_recruitment_pledges(l.date);
+            self.reset_on_club_change();
+        } else {
+            self.record_loan_registration(l.history_source, l.to, l.loan_fee, l.date);
+            self.begin_retained_loan();
+        }
         if let Some(parent) = self.contract.as_mut() {
             parent.loan_to_club_id = Some(borrowing_id);
         }
         self.contract_loan = Some(l.loan_contract);
-        self.pending_signing = Some(PendingSigning {
-            previous_salary: None,
-            fee: l.loan_fee,
-            is_loan: true,
-            destination_club_id: borrowing_id,
-            had_return_home_desire: desire_carry.return_home,
-            had_european_desire: desire_carry.european,
-            had_libertadores_desire: desire_carry.libertadores,
-            source_club_reputation,
-            source_league_reputation,
-            dest_position_depth_rank: None,
-            // Loans between open rivals essentially don't happen — the
-            // parent won't strengthen the enemy — so the borrowed
-            // arrival never carries the rival-past stigma.
-            source_is_rival: false,
-        });
+        self.observe_loan_review(l.date, None, "signed");
+        if squad == PlayingSquad::Joining {
+            self.pending_signing = Some(PendingSigning {
+                previous_salary: None,
+                fee: l.loan_fee,
+                is_loan: true,
+                destination_club_id: borrowing_id,
+                had_return_home_desire: desire_carry.return_home,
+                had_european_desire: desire_carry.european,
+                had_libertadores_desire: desire_carry.libertadores,
+                source_club_reputation,
+                source_league_reputation,
+                dest_position_depth_rank: None,
+                // Loans between open rivals essentially don't happen — the
+                // parent won't strengthen the enemy — so the borrowed
+                // arrival never carries the rival-past stigma.
+                source_is_rival: false,
+            });
+        }
         // Record the loan departure on the register (parent → borrower). A
         // loan fee, when one was paid, rides alongside the route; most youth
         // loans carry none and simply show the two clubs.
@@ -437,20 +469,12 @@ impl Player {
     /// Callers that branch on `Frt` (the "released early" marker) must
     /// read it BEFORE calling — this consumes it.
     pub fn reset_on_club_change(&mut self) {
-        const TRANSIENT: [PlayerStatusType; 10] = [
-            PlayerStatusType::Lst,
-            PlayerStatusType::Loa,
-            PlayerStatusType::Frt,
-            PlayerStatusType::Req,
-            PlayerStatusType::Unh,
-            PlayerStatusType::Trn,
-            PlayerStatusType::Bid,
-            PlayerStatusType::Wnt,
-            PlayerStatusType::Sct,
-            PlayerStatusType::Enq,
-        ];
-        for s in TRANSIENT {
-            self.statuses.remove(s);
+        self.clear_transfer_business();
+        self.statuses.remove(PlayerStatusType::Unh);
+        if !self.promises.is_empty()
+            && let Some(reader) = AssuranceObservation::reader()
+        {
+            reader.spell_ended(self);
         }
         self.happiness = PlayerHappiness::new();
         // His load record is his own: the minutes, the physical load, the
@@ -465,21 +489,34 @@ impl Player {
         // queue at all until the new squad ranks him, which is the truth
         // of a first week.
         self.squad_standing_view = None;
-        // Transfer-request reasons evaporate when the move actually
-        // happens — the wish was granted.
-        self.transfer_request_reasons.clear();
-        self.transfer_request = Default::default();
         // The big-stage pull was scored against the league he just left.
         // The next weekly tick re-scores it against the one he joined —
         // which, if he has just moved up, is most of the point.
         self.big_stage_inclination = 0.0;
-        // The availability-market diagnosis described the previous club's
-        // market read — it must not outlive the spell it belonged to.
-        self.clear_availability_state();
         // Force-selection is the previous manager's pin — the new
         // club's manager hasn't expressed a preference yet, so the
         // flag mustn't survive the move.
         self.is_force_match_selection = false;
+    }
+
+    /// Market business closes on a sale even when the player stays in the same team.
+    fn clear_transfer_business(&mut self) {
+        for status in [
+            PlayerStatusType::Lst,
+            PlayerStatusType::Loa,
+            PlayerStatusType::Frt,
+            PlayerStatusType::Req,
+            PlayerStatusType::Trn,
+            PlayerStatusType::Bid,
+            PlayerStatusType::Wnt,
+            PlayerStatusType::Sct,
+            PlayerStatusType::Enq,
+        ] {
+            self.statuses.remove(status);
+        }
+        self.transfer_request_reasons.clear();
+        self.transfer_request = Default::default();
+        self.clear_availability_state();
         // The release reason described the previous spell's exit — once
         // the player has actually moved on (signed elsewhere, or swept
         // into the free-agent pool after the sweep has read it) it must

@@ -94,13 +94,33 @@ impl LeagueResult {
         let previous = data
             .team(result.home_team_id)
             .and_then(|team| team.match_history.fixture(&result.id, result.league_id));
-        if previous.is_some_and(|row| row.lineups_applied || result.details.is_none()) {
+        if previous.is_some_and(|row| row.lineups_applied) {
+            Self::refresh_performances(result, data);
+            return false;
+        }
+        if previous.is_some() && result.details.is_none() {
             return false;
         }
         let update = previous.is_some();
         Self::record_fixture(result, data, update);
         Self::process_match_events(result, data);
         true
+    }
+
+    fn refresh_performances<D: data_access::LeagueProcessAccess>(
+        result: &MatchResult,
+        data: &mut D,
+    ) {
+        let Some(raw) = &result.details else { return };
+        for side in [&raw.left_team_players, &raw.right_team_players] {
+            for id in side.main.iter().chain(&side.substitutes_used) {
+                if let Some(line) = raw.player_stats.get(id)
+                    && let Some(player) = data.player_mut(*id)
+                {
+                    player.revise_club_performance(&result.id, &result.league_slug, line, raw);
+                }
+            }
+        }
     }
 
     fn record_fixture<D: data_access::LeagueProcessAccess>(

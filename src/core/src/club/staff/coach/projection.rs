@@ -3,7 +3,9 @@ use super::{
     SquadDepthChart,
 };
 use crate::club::staff::goalkeeping::KeeperRoomPlan;
-use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::club::staff::perception::{
+    AbilityEstimator, CoachProfile, FootballObserver, PotentialEstimator,
+};
 use crate::club::team::squad_life::SquadLadder;
 use crate::{
     Person, Player, PlayerPositionType, PlayerSquadStatus, RoleFamiliarity, RoleLevels, Team,
@@ -28,7 +30,7 @@ impl ArrivalCandidate {
             id: player.id,
             position: player.position(),
             roles: RoleLevels::of(&player.positions),
-            level: AbilityEstimator::observable_level(player),
+            level: AbilityEstimator::level_on(player, date),
             age: player.age(date),
             nationality: player.country_id,
         }
@@ -103,13 +105,18 @@ impl BorrowerPlayingTime {
             .iter()
             .filter(|p| p.id != candidate.id)
             .collect();
-        let chart = SquadDepthChart::build(
+        let chart = SquadDepthChart::for_observer(
             &squad,
             &team.tactics(),
             team.staffs.keeper_plan(),
             Some(&team.staffs.head_coach().coach_memory),
             climate.side,
             date,
+            FootballObserver::Staff {
+                profile: &CoachProfile::from_staff(team.staffs.head_coach()),
+                club: Some(team.club_id),
+                team: Some(team.id),
+            },
         );
         BorrowerShirts::read(team, &chart, climate, date, Some(&candidate.roles))
             .project(candidate, brief, days, reserved)
@@ -469,6 +476,7 @@ mod tests {
                     .position_level(20)
                     .ability(155)
                     .skills_match_ability()
+                    .proven()
                     .build()
             })
             .collect();
@@ -479,6 +487,7 @@ mod tests {
             .position_level(20)
             .ability(130)
             .skills_match_ability()
+            .proven()
             .build();
         recruit.positions.positions.push(PlayerPosition {
             position: alternative,
@@ -519,6 +528,7 @@ mod tests {
                 .position_level(20)
                 .ability(level)
                 .skills_match_ability()
+                .proven()
                 .build()
         };
         let mut incumbent = build(1, 160);
@@ -559,6 +569,7 @@ mod tests {
                 .position_level(20)
                 .ability(level)
                 .skills_match_ability()
+                .proven()
                 .build();
             player.player_attributes.injury_days_remaining = injury;
             player.player_attributes.recovery_days_remaining = recovery;
@@ -648,6 +659,7 @@ mod tests {
             .position_level(20)
             .ability(135)
             .skills_match_ability()
+            .proven()
             .build();
         player.positions.positions.push(PlayerPosition {
             position: right,
@@ -666,6 +678,7 @@ mod tests {
                     .position_level(20)
                     .ability(138)
                     .skills_match_ability()
+                    .proven()
                     .build()
             })
             .collect();
@@ -696,6 +709,7 @@ mod tests {
                     .position_level(20)
                     .ability(155)
                     .skills_match_ability()
+                    .proven()
                     .build()
             })
             .collect();

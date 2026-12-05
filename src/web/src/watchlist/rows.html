@@ -1,3 +1,5 @@
+{% import "shared/rating_stars.html" as rating_stars %}
+
 {% if players.is_empty() %}
 <div style="padding: 20px 14px; color: #546a78; font-size: 13px;">
     {{ i18n.t("no_watchlist_players") }}
@@ -66,12 +68,12 @@
             </td>
             <td class="wl-ability">
                 <div class="fm-stars">
-                    {% for _ in 0..player.current_ability.full %}<span class="star on"></span>{% endfor %}{% if player.current_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.current_ability.empty %}<span class="star"></span>{% endfor %}
+                    {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
                 </div>
             </td>
             <td class="wl-potential">
                 <div class="fm-stars">
-                    {% for _ in 0..player.potential_ability.full %}<span class="star on"></span>{% endfor %}{% if player.potential_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.potential_ability.empty %}<span class="star"></span>{% endfor %}
+                    {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
                 </div>
             </td>
             <td class="wl-cond">

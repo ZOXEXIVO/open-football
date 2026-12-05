@@ -746,7 +746,7 @@ impl ForeignUnsolicitedLoanTarget {
 /// deep, and `would_get_minutes` rejects destinations where the player
 /// would sit behind a wall of clearly better names — a development loan
 /// must buy pitch time, not a bench seat.
-pub(in crate::transfers) struct BorrowerPositionDepth {
+pub(super) struct BorrowerPositionDepth {
     /// Headcount view: who is FILED under each group. A man occupies one
     /// shirt in the squad register however many roles he can play, so the
     /// squad-bloat cap counts labels.

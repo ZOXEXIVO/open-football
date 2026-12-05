@@ -52,7 +52,7 @@ use log::debug;
 /// via [`EmergencyDepthRequestPlanner::stage_requests`] so the need is
 /// serviced through candidate filtering, staged negotiation, personal
 /// terms, and medical like any other recruitment target.
-pub(in crate::country::result::transfers) struct EmergencyDepthRequestIntent {
+pub(crate) struct EmergencyDepthRequestIntent {
     pub club_id: u32,
     pub group: PlayerFieldPositionGroup,
 }

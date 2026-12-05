@@ -186,8 +186,9 @@ impl WarehousedLoans {
         };
         let settled_days = (date - start).num_days().max(0) as f32;
         let remaining_days = (loan.expiration - date).num_days().max(0) as f32;
-        let eligible = f32::from(player.happiness.eligible_official_matches_since_join);
-        let delivered = player.happiness.official_minutes_since_join as f32 / 90.0;
+        let usage = player.loan_usage();
+        let eligible = f32::from(usage.eligible);
+        let delivered = usage.minutes as f32 / 90.0;
         let unused = if let Some(role) = &loan.loan_playing_time {
             (role.share * eligible - delivered).max(0.0)
         } else {
@@ -2980,6 +2981,7 @@ mod tests {
         p.player_attributes.current_ability = level;
         p.skills = PlayerSkills::flat_for_ability(level);
         p.contract = Some(PlayerClubContract::new(30_000, d(2028, 6, 30)));
+        crate::club::player::statistics::TestDisplay::at_level(&mut p, d(2026, 6, 1), level);
         p
     }
 
@@ -3634,9 +3636,37 @@ mod tests {
         use crate::country::result::transfers::{DeferredTransfer, TransferExecutor};
         let mut data = option_world(1, 7000);
         let expiry = d(2027, 5, 28);
+        let promised = expiry - chrono::Duration::days(20);
+        let loanee = loanee_mut(&mut data);
+        loanee.happiness.eligible_official_matches_since_join = 43;
+        loanee.happiness.starts_since_join = 43;
+        loanee.happiness.official_minutes_since_join = 3816;
+        loanee.record_promise_full(
+            crate::club::player::ManagerPromiseKind::StartingRole,
+            promised,
+            90,
+            Some(77),
+            Some(60),
+            false,
+        );
         CountryResult::process_loan_returns(&mut data, 1, expiry);
         let bought = holds_player(&data, 200).unwrap();
         assert_completed_spell(bought);
+        assert_eq!(
+            bought.happiness.official_minutes_since_join, 3816,
+            "a permanent option leaves the player in the same team"
+        );
+        let window = Some((d(2027, 5, 1), d(2027, 6, 30)));
+        assert!(
+            bought.is_transfer_protected(expiry, window),
+            "the borrower just signed him permanently in this window"
+        );
+        assert!(
+            bought
+                .promises()
+                .iter()
+                .any(|term| term.made_by_staff_id == Some(77) && term.made_on == promised)
+        );
         let original = bought.statistics_history.completed_loans[0];
         let buyer_cash = data.club(100).unwrap().finance.balance.balance;
         let seller_cash = data.club(200).unwrap().finance.balance.balance;
@@ -3646,6 +3676,8 @@ mod tests {
         assert!(!TransferExecutor::one(&mut data, &sale, date));
         let player = holds_player(&data, 100).unwrap();
         assert_completed_spell(player);
+        assert_eq!(player.happiness.official_minutes_since_join, 0);
+        assert!(player.promises().is_empty());
         let history = &player.statistics_history.completed_loans[0];
         assert_eq!(history.ended, original.ended);
         assert_eq!(history.role_trust, original.role_trust);
@@ -5080,6 +5112,7 @@ mod tests {
         h.loan_performance = Some(Box::new(LoanPerformance {
             statistics: loanee.statistics.clone(),
             standard_minutes: 0.5 * h.official_minutes_since_join as f32,
+            ..Default::default()
         }));
     }
 
@@ -5180,6 +5213,7 @@ mod tests {
         let p = loanee_mut(&mut data);
         p.plan = Some(crate::PlayerPlan::from_mandate(mandate, acquired));
         p.skills = crate::PlayerSkills::flat_for_ability(150);
+        crate::club::player::statistics::TestDisplay::at_level(p, date, 150);
         p.statistics.played = 32;
         p.statistics.rating_points = 7.8 * 32.0;
         p.statistics.rating_weight = 32.0;

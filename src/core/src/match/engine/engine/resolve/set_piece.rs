@@ -30,9 +30,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// the ball sits at the corner flag / goal area with ownership assigned
     /// to a player 30-200 units away, and `move_to`'s 15-unit distance check
     /// nulls ownership on the very next tick — ball stalls for seconds.
-    pub(in crate::r#match::engine::engine) fn apply_pending_set_piece_teleport(
-        field: &mut MatchField,
-    ) {
+    pub(crate) fn apply_pending_set_piece_teleport(field: &mut MatchField) {
         if let Some((player_id, ball_pos)) = field.ball.pending_set_piece_teleport.take()
             && let Some(idx) = field.player_index(player_id)
         {
@@ -196,7 +194,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// shape the corner was won from — which is the very thing
     /// `CornerShape` exists to replace — and report it as a success.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn note_corner_setup_box_if_taken(field: &MatchField) {
+    pub(crate) fn note_corner_setup_box_if_taken(field: &MatchField) {
         if field
             .ball
             .corner_shape

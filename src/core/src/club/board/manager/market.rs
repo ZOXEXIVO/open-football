@@ -56,7 +56,14 @@ impl ManagerMarketTick {
     /// call sites scattered around the orchestrator.
     pub fn run(data: &mut SimulatorData, today: NaiveDate) {
         pool::StaffPool::harvest_expired(data, today);
-        pool::StaffPool::tick(&mut data.free_agent_staff, today);
+        for retired in pool::StaffPool::tick(&mut data.free_agent_staff, today) {
+            let standings = retired
+                .coach_memory
+                .iter()
+                .map(|(&player, record)| (player, record.standing))
+                .collect();
+            data.retired_coach_standings.insert(retired.id, standings);
+        }
         ManagerSeatRepair::run(data, today);
         Self::refresh_shortlists(data);
         Self::initiate_approaches(data);

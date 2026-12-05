@@ -271,7 +271,7 @@ impl MarketCadence {
     /// calendars, June for Latam. Drives the "prefer loans, quick
     /// fixes" mid-season bias, which the raw month==1 check applied to
     /// the wrong month everywhere outside Europe.
-    pub(in crate::transfers) fn is_mid_season_window_for(code: &str, date: NaiveDate) -> bool {
+    pub(crate) fn is_mid_season_window_for(code: &str, date: NaiveDate) -> bool {
         let w = TransferCalendar::for_country(code, date);
         let (s_start, s_end) = w.summer_window;
         let (w_start, w_end) = w.winter_window;
@@ -294,7 +294,7 @@ impl MarketCadence {
     /// shortlists, and the spent/reserved ledger halfway through their
     /// market) and never reset MLS-style calendars at their real
     /// openings at all.
-    pub(in crate::transfers) fn is_window_start_for(code: &str, date: NaiveDate) -> bool {
+    pub(crate) fn is_window_start_for(code: &str, date: NaiveDate) -> bool {
         let tomorrow = date
             .checked_add_signed(chrono::Duration::days(1))
             .unwrap_or(date);
@@ -318,7 +318,7 @@ impl MarketCadence {
     /// old hard-coded June/January cadence starved every non-European
     /// calendar: an MLS-style Feb–Apr window got no evaluation ticks
     /// (and no staff recommendations) for its entire duration.
-    pub(in crate::transfers) fn should_evaluate_for(code: &str, date: NaiveDate) -> bool {
+    pub(crate) fn should_evaluate_for(code: &str, date: NaiveDate) -> bool {
         TransferCalendar::for_country(code, date)
             .open_on(date)
             .is_some_and(|(start, _)| {

@@ -4670,6 +4670,7 @@ mod seller_fee_floor_tests {
     /// squadmates.
     impl Ff {
         fn floor_squad() -> Vec<Player> {
+            use crate::club::player::statistics::TestDisplay;
             let mut target = Ff::player(
                 100,
                 130,
@@ -4683,7 +4684,16 @@ mod seller_fee_floor_tests {
                 .items
                 .push(Ff::history_row(2025, 14)); // recent regular
             target.statistics.played = 2; // thin current sample
-            let better_a = Ff::player(
+            let shirt = PlayerPositionType::MidfielderCenter;
+            for days_ago in [7, 14] {
+                TestDisplay::record(
+                    &mut target,
+                    Self::date() - chrono::Duration::days(days_ago),
+                    shirt,
+                    8.1,
+                );
+            }
+            let mut better_a = Ff::player(
                 101,
                 142,
                 27,
@@ -4691,7 +4701,7 @@ mod seller_fee_floor_tests {
                 PlayerSquadStatus::NotYetSet,
                 Ff::far_contract(),
             );
-            let better_b = Ff::player(
+            let mut better_b = Ff::player(
                 102,
                 138,
                 25,
@@ -4699,6 +4709,8 @@ mod seller_fee_floor_tests {
                 PlayerSquadStatus::NotYetSet,
                 Ff::far_contract(),
             );
+            TestDisplay::at_level(&mut better_a, Self::date(), 142);
+            TestDisplay::at_level(&mut better_b, Self::date(), 138);
             vec![target, better_a, better_b]
         }
 
@@ -4737,6 +4749,14 @@ mod seller_fee_floor_tests {
         // Synthetic-style asking (offer × 1.2) — the exact laundering that
         // made the bug's ratio look healthy. The floor ignores it.
         let nd = Ff::neg_data(100, 340_000.0, 408_000.0);
+        let floor = SellerFeeFloor::for_permanent(&country, &nd, Ff::date())
+            .expect("assessed first-team player");
+        assert!(
+            floor.min_fee > nd.offer_amount,
+            "bid {} below seller floor {}",
+            nd.offer_amount,
+            floor.min_fee
+        );
         let mut outcomes = NegotiationOutcomes {
             deferred: Vec::new(),
             free_agent_signings: Vec::new(),
@@ -5825,7 +5845,7 @@ mod medical_stage_tests {
         }
 
         fn keeper(id: u32, ca: u8) -> Player {
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Keeper".to_string(), format!("K{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(1999, 1, 1).unwrap())
@@ -5848,7 +5868,10 @@ mod medical_stage_tests {
                     NaiveDate::from_ymd_opt(2029, 6, 30).unwrap(),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            use crate::club::player::statistics::TestDisplay;
+            TestDisplay::at_level(&mut player, Self::date(), ca);
+            player
         }
 
         fn club(id: u32, players: Vec<Player>) -> Club {

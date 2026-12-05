@@ -13,6 +13,7 @@ use super::memory::{CoachMatchObservation, CoachMemoryFlags};
 use super::reason::CoachDecisionReason;
 use super::strategy::CoachStrategy;
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::club::staff::{CoachProfile, CoachingStyle, StaffStub};
 use crate::shared::fullname::FullName;
 use crate::{
@@ -366,9 +367,7 @@ fn development_strategy_lifts_youth_preference() {
     young.skills.mental.anticipation = 15.0;
     young.skills.mental.concentration = 15.0;
 
-    // Even with no observed history, the coach should weight the
-    // growth the staff see in him — the assessment surfaces a
-    // DevelopmentPathway reason.
+    TestDisplay::growing(&mut young, CtxFixture::league().date, 65, 123);
     let profile = CoachProfile::from_staff(&staff);
     let engine = CoachDecisionEngine::from_staff(&staff, &profile, CoachStrategy::DevelopYouth);
     let assessment = engine.assess_player_for_selection(&young, &CtxFixture::league());

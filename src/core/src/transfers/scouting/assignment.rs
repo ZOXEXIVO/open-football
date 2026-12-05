@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::StaffKnowledge;
+use crate::transfers::ReportBasis;
 use crate::transfers::gate::{
     MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility,
 };
@@ -19,8 +20,42 @@ use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::view::club::ClubView;
 
+/// Indexed once per country scan. A scout can revisit a named player even
+/// when today's search for new names has moved on to another part of the market.
+pub(super) struct CandidatePool<'p> {
+    domestic: [Vec<&'p PlayerSummary>; PlayerFieldPositionGroup::COUNT],
+    foreign: [Vec<&'p PlayerSummary>; PlayerFieldPositionGroup::COUNT],
+    known: FxHashMap<u32, &'p PlayerSummary>,
+}
+
+impl<'p> CandidatePool<'p> {
+    pub(super) fn new(
+        domestic: impl Iterator<Item = &'p PlayerSummary> + Clone,
+        foreign: impl Iterator<Item = &'p PlayerSummary> + Clone,
+    ) -> Self {
+        let known = foreign
+            .clone()
+            .chain(domestic.clone())
+            .map(|p| (p.player_id, p))
+            .collect();
+        Self {
+            domestic: ScoutingPass::by_group(domestic),
+            foreign: ScoutingPass::by_group(foreign),
+            known,
+        }
+    }
+
+    fn from_offset<'a>(
+        players: &'a [&'p PlayerSummary],
+        offset: usize,
+    ) -> impl Iterator<Item = &'p PlayerSummary> + 'a {
+        let (before, after) = players.split_at(offset.checked_rem(players.len()).unwrap_or(0));
+        after.iter().chain(before).copied()
+    }
+}
+
 /// One club's scouting scan.
-pub(in crate::transfers::scouting) struct ClubScan<'a> {
+pub(super) struct ClubScan<'a> {
     club: &'a Club,
     performance_lookup: &'a LeaguePerformanceLookup,
     config: &'a ScoutingConfig,
@@ -40,7 +75,7 @@ pub(in crate::transfers::scouting) struct ClubScan<'a> {
 /// What the scout came back with after a viewing: the numbers he put on the
 /// man, and the sample they rest on.
 struct TargetAssessment {
-    obs_count: u32,
+    role: RoleAssessment,
     target_region: ScoutingRegion,
     assessed_ability: u8,
     assessed_potential: u8,
@@ -55,7 +90,7 @@ struct PoolVerdict {
 }
 
 impl<'a> ClubScan<'a> {
-    pub(in crate::transfers::scouting) fn new(
+    pub(super) fn new(
         country: &'a Country,
         club: &'a Club,
         performance_lookup: &'a LeaguePerformanceLookup,
@@ -110,27 +145,18 @@ impl<'a> ClubScan<'a> {
     }
 
     /// Every open assignment on the club's plan, in order.
-    pub(in crate::transfers::scouting) fn run(
-        mut self,
-        domestic_by_group: &[Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT],
-        foreign_by_group: &[Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT],
-    ) -> ClubScoutingStaged {
+    pub(super) fn run(mut self, pool: &CandidatePool<'_>) -> ClubScoutingStaged {
         let club = self.club;
         let plan = &club.transfer_plan;
         for assignment in &plan.scouting_assignments {
-            self.scan_assignment(assignment, domestic_by_group, foreign_by_group);
+            self.scan_assignment(assignment, pool);
         }
         self.staged
     }
 
     /// One shirt's day: who is in reach for it, who the data department
     /// surfaces, and how many of them the scout on it gets to watch.
-    fn scan_assignment(
-        &mut self,
-        assignment: &ScoutingAssignment,
-        domestic_by_group: &[Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT],
-        foreign_by_group: &[Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT],
-    ) {
+    fn scan_assignment(&mut self, assignment: &ScoutingAssignment, pool: &CandidatePool<'_>) {
         if assignment.completed {
             return;
         }
@@ -174,12 +200,7 @@ impl<'a> ClubScan<'a> {
                 .push((club.id, scout_id, StaffEventType::PlayerScouted));
         }
 
-        let matching = self.candidates(
-            assignment,
-            scout_known_regions,
-            domestic_by_group,
-            foreign_by_group,
-        );
+        let matching = self.candidates(assignment, scout_known_regions, pool);
         if matching.is_empty() {
             return;
         }
@@ -207,12 +228,10 @@ impl<'a> ClubScan<'a> {
         &self,
         assignment: &ScoutingAssignment,
         scout_known_regions: &[ScoutingRegion],
-        domestic_by_group: &[Vec<&'p PlayerSummary>; PlayerFieldPositionGroup::COUNT],
-        foreign_by_group: &[Vec<&'p PlayerSummary>; PlayerFieldPositionGroup::COUNT],
+        pool: &CandidatePool<'p>,
     ) -> Vec<&'p PlayerSummary> {
         let club = self.club;
         let date = self.date;
-        let config = self.config;
         let suitor = &self.suitor;
         let market_map = self.market_map;
         let club_scout_reach = &self.club_scout_reach;
@@ -233,50 +252,59 @@ impl<'a> ClubScan<'a> {
             if club.transfer_plan.is_rejected(p.player_id, date) {
                 return false;
             }
-            // Gate on ability blended with sustained MATCH OUTPUT —
-            // the same `stats_bonus` (rating over a real appearance
-            // sample) the scout applies downstream when grading the
-            // report. The gate previously read raw skill only, so a
-            // modest-CA striker banging in goals (a high-rated
-            // season) was filtered out of the pool before any club
-            // that could afford him ever looked: the overperformer
-            // was invisible by construction. A thin sample yields a
-            // ~0 bonus, so a two-game fluke still can't sneak in.
-            let form_bonus = config.stats_bonus(p.appearances, p.average_rating);
-            let level = assignment
-                .horizon
-                .expected_level(p.skill_ability, p.observed_ceiling, 0.4);
-            level + f32::from(form_bonus) >= f32::from(assignment.min_ability)
+            let role = p.role(assignment.target_position, assignment.duty);
+            let plausible_shirt = role.for_shirt().is_none_or(|current| {
+                let ceiling = role.projection().map_or(0, |r| r.level.round() as u8);
+                let expected = assignment.horizon.expected_level(
+                    current.level.round() as u8,
+                    ceiling,
+                    current.confidence,
+                );
+                current.confidence < 0.35 || expected >= f32::from(assignment.min_ability)
+            });
+            plausible_shirt
                 && TransferMovePlausibility::read(suitor, p, MoveTerms::purchase(true), market_map)
-                    .reaches(PursuitAction::FillNow.needs())
+                    .reaches(PursuitAction::KeepFile.needs())
         };
 
-        // Domestic players (always visible) — this assignment's
-        // position group only; the other groups can't pass
-        // `player_filter` anyway.
-        let mut matching: Vec<&PlayerSummary> = domestic_by_group[target_group.index()]
+        let in_reach = |p: &&PlayerSummary| {
+            p.country_id == self.country_id
+                || club_scout_reach.contains(&p.region)
+                || scout_known_regions.contains(&p.region)
+                || suitor.tournaments.observed(&p.experience).is_some()
+        };
+        let followed: FxHashSet<_> = assignment
+            .observations
             .iter()
-            .copied()
+            .map(|o| o.player_id)
+            .collect();
+        let mut matching: Vec<_> = assignment
+            .observations
+            .iter()
+            .filter_map(|o| pool.known.get(&o.player_id).copied())
+            .filter(in_reach)
             .filter(player_filter)
             .collect();
-
-        // Foreign players are visible if their region falls inside the
-        // club's reputation-driven network reach OR a scout personally
-        // knows it. `club_scout_reach` always holds at least the home
-        // region, so the foreign sweep runs for every club; how far it
-        // reaches is what scales with reputation.
-        let foreign_matching: Vec<&PlayerSummary> = foreign_by_group[target_group.index()]
-            .iter()
-            .copied()
-            .filter(|p| {
-                club_scout_reach.contains(&p.region)
-                    || scout_known_regions.contains(&p.region)
-                    || suitor.tournaments.observed(&p.experience).is_some()
-            })
-            .filter(player_filter)
-            .collect();
-        matching.extend(foreign_matching);
-
+        // Explore a different part of each reachable market every day. Stop once
+        // the department's existing data-screen capacity is filled. A scarce
+        // shirt still examines the whole market when it needs to find a name.
+        let capacity = self.config.data_prefilter.pool_size_at_zero_skill;
+        let offset = (date.num_days_from_ce() as usize)
+            .wrapping_mul(capacity)
+            .wrapping_add(assignment.id as usize * 97)
+            .wrapping_add(club.id as usize);
+        for group in [
+            &pool.domestic[target_group.index()],
+            &pool.foreign[target_group.index()],
+        ] {
+            matching.extend(
+                CandidatePool::from_offset(group, offset)
+                    .filter(in_reach)
+                    .filter(|p| !followed.contains(&p.player_id))
+                    .filter(player_filter)
+                    .take(capacity),
+            );
+        }
         matching
     }
 
@@ -308,7 +336,11 @@ impl<'a> ClubScan<'a> {
             let mut scored: Vec<(&PlayerSummary, f32)> = matching
                 .iter()
                 .map(|p| {
-                    let score = ScoutJudgement::player_data_score(p, performance_lookup);
+                    let role = p.role(assignment.target_position, assignment.duty);
+                    let score = ScoutJudgement::player_data_score(p, performance_lookup)
+                        + role
+                            .for_shirt()
+                            .map_or(0.0, |r| 0.4 * r.level * r.confidence);
                     let jitter = IntegerUtils::random(-noise, noise) as f32;
                     // Language affinity — a graded preference, not a
                     // gate: a foreign candidate who speaks the club
@@ -345,7 +377,7 @@ impl<'a> ClubScan<'a> {
                     )
                 })
                 .collect();
-            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.player_id.cmp(&b.0.player_id)));
             matching = scored
                 .into_iter()
                 .take(target_pool)
@@ -370,28 +402,6 @@ impl<'a> ClubScan<'a> {
         let country_id = self.country_id;
         let target = Self::pick_target(assignment, matching, config);
 
-        // How often this scout has watched the man, read off the department's
-        // durable file rather than the assignment's own ledger. An assignment
-        // retires after its first report, so its ledger never records a second
-        // viewing — reading it pinned every pool report at the
-        // single-observation confidence and put the meeting bar out of reach.
-        let obs_count = assignment
-            .scout_staff_id
-            .and_then(|sid| {
-                self.club
-                    .transfer_plan
-                    .find_monitoring(sid, target.player_id)
-            })
-            .map(|m| m.times_watched as u32)
-            .unwrap_or_else(|| {
-                assignment
-                    .observations
-                    .iter()
-                    .find(|o| o.player_id == target.player_id)
-                    .map(|o| o.observation_count)
-                    .unwrap_or(0)
-            });
-
         // Region penalty blends structural knowledge (in known_regions?)
         // with empirical experience (familiarity, 0-100). A veteran
         // scout who's been scouting a region for years is sharper than
@@ -404,42 +414,32 @@ impl<'a> ClubScan<'a> {
             .unwrap_or(0);
         let region_penalty = config.region_penalty(is_domestic, is_known_region, familiarity);
 
-        let ability_error =
-            config.effective_error(judging_ability, obs_count as u8, region_penalty, false);
-        let potential_error =
-            config.effective_error(judging_potential, obs_count as u8, region_penalty, false);
-
-        // Assess ability from visible skills, boosted by match performance
-        let performance_bonus = config.performance_bonus(target.appearances, target.average_rating);
-
-        let assessed_ability = (target.skill_ability as i32
-            + performance_bonus
-            + IntegerUtils::random(-ability_error, ability_error))
-        .clamp(1, 200) as u8;
-
-        // Estimate potential from age, mental attributes, and current skill level
-        // Young players with strong mentals (determination, work rate) suggest higher ceiling
-        let growth_potential = ScoutJudgement::estimate_growth_potential(
-            target.age,
-            target.determination,
-            target.work_rate,
-            target.composure,
-            target.anticipation,
-            target.skill_ability,
-        );
-        let assessed_potential = (i32::from(
-            target
-                .skill_ability
-                .saturating_add(growth_potential)
-                .max(target.observed_ceiling),
-        ) + IntegerUtils::random(-potential_error, potential_error))
-        .clamp(1, 200) as u8;
+        let scout_id = assignment.scout_staff_id.unwrap_or(0);
+        let mut profile = self
+            .club
+            .teams
+            .iter()
+            .find_map(|team| team.staffs.find(scout_id))
+            .map(CoachProfile::from_staff)
+            .unwrap_or_else(|| CoachProfile {
+                coach_seed: scout_id,
+                ..CoachProfile::neutral()
+            });
+        let accuracy =
+            |judgement| (f32::from(judgement) / 20.0 / region_penalty.max(1.0)).clamp(0.0, 1.0);
+        profile.judging_accuracy = accuracy(judging_ability);
+        profile.potential_accuracy = accuracy(judging_potential);
+        let role = target
+            .role(assignment.target_position, assignment.duty)
+            .observed_by(FootballObserver::External(&profile), target.player_id);
+        let assessed_ability = role.for_shirt().map_or(0, |r| r.level.round() as u8);
+        let assessed_potential = role.projection().map_or(0, |r| r.level.round() as u8);
 
         self.file_observation(
             assignment,
             target,
             &TargetAssessment {
-                obs_count,
+                role,
                 target_region,
                 assessed_ability,
                 assessed_potential,
@@ -534,6 +534,13 @@ impl<'a> ClubScan<'a> {
         let observations = &mut self.staged.observations;
         let familiarity_events = &mut self.staged.familiarity_events;
 
+        if assignment
+            .observations
+            .iter()
+            .any(|o| o.player_id == target.player_id && o.last_observed == self.date)
+        {
+            return;
+        }
         let is_new = !assignment.has_observation_for(target.player_id);
         let assessment = TransferMovePlausibility::read(
             &self.suitor,
@@ -580,8 +587,7 @@ impl<'a> ClubScan<'a> {
         assessed: &TargetAssessment,
     ) -> PoolVerdict {
         let config = self.config;
-        let final_obs_count = assessed.obs_count + 1;
-        let confidence = config.pool_report_confidence(final_obs_count as u8);
+        let confidence = assessed.role.for_shirt().map_or(0.0, |r| r.confidence);
         let expected = assignment.horizon.expected_level(
             assessed.assessed_ability,
             assessed.assessed_potential,
@@ -596,14 +602,10 @@ impl<'a> ClubScan<'a> {
             assessed.assessed_potential,
         );
 
-        let role_fit = assignment.role_profile.fit(
-            target.technical_avg,
-            target.mental_avg,
-            target.physical_avg,
-        );
+        let role_fit = assignment.role_fit(assessed.role);
         let risk_flags = ScoutJudgement::evaluate_risk_flags(
             target.is_injured,
-            target.determination,
+            None,
             target.age,
             target.contract_months_remaining,
             target.world_reputation,
@@ -636,8 +638,17 @@ impl<'a> ClubScan<'a> {
         let monitoring_updates = &mut self.staged.monitoring_updates;
         let reports = &mut self.staged.reports;
 
+        let basis = ReportBasis::for_assignment(
+            assignment,
+            assignment.scout_staff_id,
+            self.date,
+            target.experience.sample().cloned(),
+            false,
+            assessed.role,
+        );
         if let Some(scout_id) = assignment.scout_staff_id {
             monitoring_updates.push(MonitoringUpdate {
+                basis: Some(basis.clone()),
                 evidence: self
                     .suitor
                     .tournaments
@@ -706,6 +717,7 @@ impl<'a> ClubScan<'a> {
             reports.push(ScoutingReportResult {
                 club_id: club.id,
                 report: DetailedScoutingReport {
+                    basis: Some(basis),
                     player_id: target.player_id,
                     assignment_id: assignment.id,
                     assessed_ability: assessed.assessed_ability,
@@ -728,6 +740,83 @@ mod countryman_tests {
     use crate::club::player::transfer::LevelFloor;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestSummary};
     use crate::{PlayerPositionType, PlayerSquadStatus};
+
+    #[test]
+    fn a_reachable_unassessed_left_back_can_be_watched_and_hidden_swaps_preserve_the_candidates() {
+        use crate::PlayerSkills;
+        use crate::club::board::SeasonTargets;
+        use crate::club::player::statistics::TestDisplay;
+        use crate::transfers::tests::kit::TestPlayer;
+        let date = TestDate::today();
+        let slot = PlayerPositionType::DefenderLeft;
+        let candidates = |change: u8| {
+            let mut young = TestPlayer::new(71)
+                .position(slot)
+                .age(19)
+                .contract_until(18_000, TestDate::on(2030, 6, 30))
+                .build();
+            let mut known = TestPlayer::new(72)
+                .position(slot)
+                .age(24)
+                .contract_until(20_000, TestDate::on(2030, 6, 30))
+                .build();
+            TestDisplay::at_level(&mut known, date, 113);
+            let star = TestPlayer::new(73)
+                .position(slot)
+                .contract_until(85_000_000, TestDate::on(2030, 6, 30))
+                .build();
+            for p in [&mut young, &mut known] {
+                let level = if p.id == 71 { 199 } else { 2 };
+                match change {
+                    1 => p.skills = PlayerSkills::flat_for_ability(level),
+                    2 => p.player_attributes.current_ability = level,
+                    3 => p.player_attributes.potential_ability = level,
+                    _ => {}
+                }
+            }
+            let earner = TestPlayer::new(90)
+                .contract_until(100_000, TestDate::on(2030, 6, 30))
+                .build();
+            let mut buyer = TestClub::new(1)
+                .reputation(3500)
+                .balance(20_000_000)
+                .players(vec![earner])
+                .build();
+            buyer.board.season_targets = Some(SeasonTargets {
+                wage_budget: 1_000_000,
+                ..Default::default()
+            });
+            buyer.transfer_plan.total_budget = 2_000_000.0;
+            let seller = TestClub::new(2)
+                .reputation(3500)
+                .players(vec![young, known, star])
+                .build();
+            let country = TestCountry::new(1)
+                .league_reputation(3500)
+                .clubs(vec![buyer, seller])
+                .build();
+            let summary = ScoutingPass::collect_player_pool(&country, date, false);
+            let players = CandidatePool::new(summary.iter(), std::iter::empty());
+            let job = ScoutingAssignment::new(2, 1, None, slot, 82, 16, 32, 2_000_000.0);
+            let look = LeaguePerformanceLookup::build(&country);
+            let cfg = ScoutingConfig::default();
+            let map = MarketMap::default();
+            let scan = ClubScan::new(&country, &country.clubs[0], &look, &cfg, date, &map);
+            let matches = scan.candidates(&job, &[], &players);
+            scan.prefilter(&job, matches)
+                .iter()
+                .map(|p| p.player_id)
+                .collect::<Vec<_>>()
+        };
+        let observed = candidates(0);
+        assert!(
+            observed.contains(&71) && observed.contains(&72) && !observed.contains(&73),
+            "{observed:?}"
+        );
+        for change in 1..=3 {
+            assert_eq!(candidates(change), observed);
+        }
+    }
 
     /// A club in a small country, and a countryman on the fringe of a club
     /// in a far stronger one whose floor has widened to its division and
@@ -783,13 +872,8 @@ mod countryman_tests {
             TestDate::today(),
             &map,
         );
-        let domestic: [Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT] = Default::default();
-        let candidates = scan.candidates(
-            &assignment,
-            &[],
-            &domestic,
-            &ScoutingPass::by_group(foreign.iter()),
-        );
+        let pool = CandidatePool::new(std::iter::empty(), foreign.iter());
+        let candidates = scan.candidates(&assignment, &[], &pool);
         assert_eq!(
             candidates.iter().map(|p| p.player_id).collect::<Vec<_>>(),
             vec![40]

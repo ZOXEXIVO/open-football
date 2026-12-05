@@ -247,6 +247,7 @@ fn empty_end_stats() -> PlayerMatchEndStats {
         passes_into_box: 0,
         crosses_attempted: 0,
         crosses_completed: 0,
+        aerial_duels: None,
         xg_chain: 0.0,
         xg_buildup: 0.0,
         miscontrols: 0,
@@ -480,6 +481,7 @@ fn global_tournament_result_updates_caps_schedule_and_match_result() {
         fixture_idx: 0,
     };
     let mut raw = synth_match_result(2, 1, Some(101));
+    raw.right_team_players.main.push(202);
     // Inject the opposing player as a non-scoring appearance so the
     // appearance-only cap pipeline still credits him with a cap. Squad
     // selection alone no longer triggers caps — only on-pitch
@@ -517,6 +519,7 @@ fn global_tournament_result_updates_caps_schedule_and_match_result() {
             passes_into_box: 0,
             crosses_attempted: 0,
             crosses_completed: 0,
+            aerial_duels: None,
             xg_chain: 0.0,
             xg_buildup: 0.0,
             miscontrols: 0,
@@ -825,6 +828,12 @@ fn u21_match_stats_increment_only_u21_caps() {
     assert_eq!(slice.level, NationalTeamLevel::Under21);
     assert_eq!(slice.season_start_year, 2026);
     assert_eq!(slice.competition_name, "UEFA U21 Championship");
+    let record = slice.statistics.appearance_evidence().first().unwrap();
+    let side = record.context.national_side.unwrap();
+    assert_eq!(side.level, NationalTeamLevel::Under21);
+    assert_eq!(side.country, slice.country_id);
+    assert_eq!(record.minutes, Some(90));
+    assert_eq!(record.performance.unwrap().goals, 2);
     assert_eq!(slice.statistics.played, 1);
     assert_eq!(slice.statistics.goals, 2);
 }
@@ -840,9 +849,17 @@ fn appearance_map_reads_side_and_starter_from_the_match_squads() {
     let mut raw = synth_match_result(1, 2, Some(101));
     raw.player_stats.insert(202, empty_end_stats());
     raw.right_team_players.substitutes.push(202);
+    raw.right_team_players.substitutes.push(203);
+    raw.player_stats.insert(
+        203,
+        PlayerMatchEndStats::neutral(PlayerFieldPositionGroup::Defender, 0, 0.0),
+    );
+    raw.player_stats.insert(404, empty_end_stats());
     raw.player_of_the_match_id = Some(202);
 
     let appearances = InternationalAppearances::collect(&raw, 791, 799, 1, 2);
+    assert!(!appearances.contains_key(&203));
+    assert!(!appearances.contains_key(&404));
 
     let home = appearances.get(&101).expect("home scorer must appear");
     assert!(home.is_starter, "he is named in the home starting eleven");
@@ -855,6 +872,93 @@ fn appearance_map_reads_side_and_starter_from_the_match_squads() {
     assert_eq!(away.country_id, 799, "he played for the away country");
     assert_eq!(away.team_goals_against, 1, "his side conceded the one");
     assert!(away.is_motm);
+}
+
+#[test]
+fn senior_and_u21_callups_and_next_xi_follow_international_performances() {
+    use crate::club::player::statistics::TestDisplay;
+    use crate::{MatchTacticType, Tactics};
+
+    let today = d(2026, 9, 6);
+    for level in [NationalTeamLevel::Senior, NationalTeamLevel::Under21] {
+        let selection = |change: u8| {
+            let mut players = Vec::new();
+            for (slot, &pos) in Tactics::new(MatchTacticType::T442)
+                .positions()
+                .iter()
+                .enumerate()
+            {
+                for rank in 0..3 {
+                    let id = (slot * 3 + rank + 100) as u32;
+                    let mut player = make_player_aged(id, 1, pos, 2007, 150);
+                    TestDisplay::record(&mut player, d(2026, 9, 2), pos, 7.3 - rank as f32 * 0.15);
+                    match change {
+                        1 => {
+                            player.skills =
+                                PlayerSkills::flat_for_ability(if rank == 0 { 5 } else { 190 })
+                        }
+                        2 => {
+                            player.player_attributes.current_ability =
+                                if rank == 0 { 5 } else { 190 }
+                        }
+                        3 => {
+                            player.player_attributes.potential_ability =
+                                if rank == 0 { 5 } else { 190 }
+                        }
+                        4 => {
+                            player.training.training_performance =
+                                if rank == 0 { 2.0 } else { 20.0 }
+                        }
+                        _ => {}
+                    }
+                    players.push(player);
+                }
+            }
+            let nation = make_country(1, 1, "Brazil", vec![make_club(10, players)], 8000);
+            let mut world = vec![make_continent(1, vec![nation])];
+            let kickoff =
+                NationalSquadBuilder::build_for_level(&mut world, 1, today, level).unwrap();
+            let country = &world[0].countries[0];
+            let side = if level.is_under21() {
+                &country.u21_national_team
+            } else {
+                &country.national_team
+            };
+            let callup: Vec<_> = side
+                .squad
+                .iter()
+                .map(|p| (p.player_id, p.primary_reason))
+                .collect();
+            let eleven: Vec<_> = kickoff.main_squad.iter().map(|p| p.id).collect();
+            assert_eq!(eleven[0], 100);
+            let mut played = synth_match_result(1, 0, Some(101));
+            let pos = PlayerPositionType::Goalkeeper;
+            played.left_team_players.starter_slots.push((101, pos));
+            let line = PlayerMatchEndStats::neutral(pos.position_group(), 90, 9.5);
+            played.player_stats.insert(101, line);
+            let appearances = InternationalAppearances::collect(&played, 1, 2, 1, 0);
+            WorldInternationalStats::apply(
+                &mut world,
+                1,
+                2,
+                &appearances,
+                &InternationalMatchContext::new(today, level, "Qualifier")
+                    .fixture("national-display"),
+            );
+            let next = NationalSquadBuilder::build_for_level(&mut world, 1, d(2026, 9, 10), level)
+                .unwrap();
+            assert_eq!(next.main_squad[0].id, 101);
+            (
+                callup,
+                eleven,
+                next.main_squad.iter().map(|p| p.id).collect::<Vec<_>>(),
+            )
+        };
+        let baseline = selection(0);
+        for change in 1..=4 {
+            assert_eq!(baseline, selection(change), "{level:?}, swap {change}");
+        }
+    }
 }
 
 /// A cap belongs to the player, not to whichever club employs him this

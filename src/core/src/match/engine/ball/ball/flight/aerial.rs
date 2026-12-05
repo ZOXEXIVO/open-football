@@ -342,7 +342,7 @@ impl Ball {
     /// * **somebody touches it** — handled by `record_touch`.
     ///
     /// Nothing here writes `position`. That is the whole point.
-    pub(in crate::r#match::engine::ball::ball) fn tick_aerial_delivery(
+    pub(crate) fn tick_aerial_delivery(
         &mut self,
         players: &[MatchPlayer],
         events: &mut EventCollection,
@@ -361,6 +361,7 @@ impl Ball {
         // boot height without reaching its winner's head is nobody's award:
         // it is a loose ball he may still get a foot or a chest to.
         if !MatchContext::cross_head_arrival_off() && self.position.z <= AerialReach::VOLLEY {
+            self.aerial_challengers = None;
             self.aerial_delivery = None;
             self.aerial_contest_winner = None;
             #[cfg(feature = "match-logs")]
@@ -473,6 +474,7 @@ impl Ball {
         players: &[MatchPlayer],
     ) -> bool {
         if self.current_tick_cached >= delivery.deadline_tick {
+            self.aerial_challengers = None;
             self.aerial_delivery = None;
             #[cfg(feature = "match-logs")]
             TeleportCensus::note_delivery_lost();
@@ -484,6 +486,7 @@ impl Ball {
             return true;
         }
         if players.iter().all(|p| p.id != delivery.winner_id) {
+            self.aerial_challengers = None;
             self.aerial_delivery = None;
             self.aerial_contest_winner = None;
             #[cfg(feature = "match-logs")]

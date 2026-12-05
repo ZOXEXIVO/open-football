@@ -49,6 +49,11 @@ pub struct FixtureContext {
     pub seed: u64,
     #[serde(default)]
     pub continental_round: Option<CompetitionStage>,
+    /// First-leg lead from the home side’s perspective on the return night.
+    #[serde(default)]
+    pub first_leg_lead: Option<i16>,
+    #[serde(default)]
+    pub cup_edition: Option<u16>,
 }
 
 impl FixtureContext {
@@ -71,6 +76,8 @@ impl FixtureContext {
             rivalry: 0.0,
             seed: Self::seed_of(id, date),
             continental_round: None,
+            first_leg_lead: None,
+            cup_edition: None,
         }
     }
 

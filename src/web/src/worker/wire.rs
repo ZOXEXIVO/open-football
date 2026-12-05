@@ -12,6 +12,11 @@
 
 use core::club::player::mind::KickoffMind;
 use core::club::player::traits::PlayerTrait;
+use core::club::staff::coach::memory::MatchdayTrust;
+use core::club::staff::{
+    BenchAssessment, CoachMatchSnapshot, CoachMemoryStore, CoachProfile, CoachStrategy,
+    PlayerMatchIntent,
+};
 use core::r#match::{
     CoachCard, FixtureContext, Match, MatchPlayer, MatchSquad, OmittedPlayer, PlayerSide,
     SelectionReading,
@@ -41,9 +46,62 @@ pub struct SquadWire {
     /// The head coach's card, so a remote match is managed by the same
     /// coach as a local one.
     pub coach_card: Option<CoachCard>,
+    #[serde(default)]
+    pub coach_snapshot: Option<MatchdayCoachWire>,
     /// The side's familiarity with each formation, earned club-side from
     /// its record.
     pub familiarity: Option<FormationFamiliarity>,
+}
+
+/// A coach's views of the named players at kickoff.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchdayCoachWire {
+    profile: CoachProfile,
+    date: chrono::NaiveDate,
+    strategy: CoachStrategy,
+    players: Vec<(u32, Option<MatchdayTrust>, Option<PlayerMatchIntent>)>,
+}
+
+impl MatchdayCoachWire {
+    fn from_squad(squad: &MatchSquad) -> Option<Self> {
+        let coach = squad.coach_snapshot.as_ref()?;
+        let players = squad
+            .main_squad
+            .iter()
+            .chain(&squad.substitutes)
+            .map(|p| {
+                (
+                    p.id,
+                    coach.memory.get(p.id).map(MatchdayTrust::from_memory),
+                    coach.player_intents.get(&p.id).copied(),
+                )
+            })
+            .collect();
+        Some(Self {
+            profile: coach.profile.clone(),
+            date: coach.date,
+            strategy: coach.strategy,
+            players,
+        })
+    }
+
+    fn into_snapshot(self) -> CoachMatchSnapshot {
+        let mut coach = CoachMatchSnapshot::new(
+            CoachMemoryStore::new(),
+            self.profile,
+            self.strategy,
+            self.date,
+        );
+        for (id, trust, intent) in self.players {
+            if let Some(trust) = trust {
+                coach.memory.seed(trust.for_player(id));
+            }
+            if let Some(intent) = intent {
+                coach.player_intents.insert(id, intent);
+            }
+        }
+        coach
+    }
 }
 
 /// Wire image of a `MatchPlayer`. Only fields that the engine reads at
@@ -53,6 +111,8 @@ pub struct SquadWire {
 /// match starts from a clean engine state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerWire {
+    #[serde(default)]
+    pub bench_assessment: BenchAssessment,
     pub id: u32,
     pub team_id: u32,
     pub position: [f32; 3],
@@ -112,6 +172,7 @@ pub struct SquadFixtureWire {
 impl PlayerWire {
     pub fn from_player(p: &MatchPlayer) -> Self {
         PlayerWire {
+            bench_assessment: p.bench_assessment,
             id: p.id,
             team_id: p.team_id,
             position: [p.position.x, p.position.y, p.position.z],
@@ -138,6 +199,7 @@ impl PlayerWire {
 
     pub fn into_player(self) -> MatchPlayer {
         let PlayerWire {
+            bench_assessment,
             id,
             team_id,
             position,
@@ -182,6 +244,7 @@ impl PlayerWire {
             buy_in,
             use_extended_state_logging,
         );
+        player.bench_assessment = bench_assessment;
         player.started_with = started_with;
         player
     }
@@ -202,6 +265,7 @@ impl SquadWire {
             selection_omissions: s.selection_omissions.clone(),
             selection: s.selection,
             coach_card: s.coach_card,
+            coach_snapshot: MatchdayCoachWire::from_squad(s),
             familiarity: s.familiarity,
         }
     }
@@ -219,6 +283,7 @@ impl SquadWire {
             free_kick_taker_id,
             selection_omissions,
             selection,
+            coach_snapshot,
             coach_card,
             familiarity,
         } = self;
@@ -244,9 +309,7 @@ impl SquadWire {
             selection_omissions,
             overlooked: Vec::new(),
             selection,
-            // The substitution memory store stays club-side: distributed
-            // match runs score changes without it.
-            coach_snapshot: None,
+            coach_snapshot: coach_snapshot.map(MatchdayCoachWire::into_snapshot),
             coach_card,
             familiarity,
         }
@@ -439,8 +502,49 @@ mod tests {
         card.temperament.read = 1.0;
         card.temperament.adaptability = 1.0;
         card.temperament.stubbornness = 0.0;
-        let (home, away) = (squad(1, Some(card)), squad(2, None));
+        let (mut home, away) = (squad(1, Some(card)), squad(2, None));
+        let id = home.substitutes[2].id;
+        let mut coach = CoachMatchSnapshot::new(
+            CoachMemoryStore::new(),
+            CoachProfile::neutral(),
+            CoachStrategy::DevelopYouth,
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 8).unwrap(),
+        );
+        coach.player_intents.insert(
+            id,
+            PlayerMatchIntent {
+                development: true,
+                room: 0.9,
+                owed: 1.2,
+                cameo_from: 65,
+                minimum_lead: 1,
+                succeeds: None,
+            },
+        );
+        let mut memory = core::club::staff::CoachMemory::default();
+        memory.player_id = id;
+        memory.tactical_trust = 0.81;
+        memory.training_trust = 0.9;
+        coach.memory.seed(memory);
+        home.coach_snapshot = Some(coach);
+        home.substitutes[2].bench_assessment.duties[2] =
+            Some(core::club::staff::perception::RoleReading {
+                level: 139.0,
+                confidence: 0.74,
+            });
         let (remote_home, remote_away) = (across_the_wire(&home), across_the_wire(&away));
+        let seen = remote_home.coach_snapshot.as_ref().unwrap();
+        assert_eq!(seen.player_intents[&id].owed, 1.2);
+        assert_eq!(seen.memory.get(id).unwrap().tactical_trust, 0.81);
+        assert_eq!(
+            remote_home.substitutes[2].bench_assessment,
+            home.substitutes[2].bench_assessment
+        );
+        let retry = FootballEngine::<840, 545>::play_with_config(
+            home.clone(),
+            away.clone(),
+            MatchEngineConfig::seeded(0x5EED_0002),
+        );
         let local = FootballEngine::<840, 545>::play_with_config(
             home,
             away,
@@ -460,5 +564,6 @@ mod tests {
             "a plan change is in play"
         );
         assert_eq!(outcome(&local), outcome(&remote));
+        assert_eq!(outcome(&local), outcome(&retry));
     }
 }

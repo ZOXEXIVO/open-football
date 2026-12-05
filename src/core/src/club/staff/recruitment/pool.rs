@@ -84,8 +84,8 @@ impl StaffPool {
     /// Daily tick over every pool entry: decay satisfaction and retire the
     /// over-the-hill ones. `O(N)` over the pool — the pool is small (a
     /// few thousand globally at most), so a linear sweep per day is fine.
-    pub fn tick(pool: &mut Vec<Staff>, today: NaiveDate) {
-        pool.retain_mut(|staff| {
+    pub fn tick(pool: &mut Vec<Staff>, today: NaiveDate) -> Vec<Staff> {
+        pool.extract_if(.., |staff| {
             let age = DateUtils::age(staff.birth_date, today);
 
             if age >= COACH_RETIREMENT_AGE {
@@ -93,7 +93,7 @@ impl StaffPool {
                     "Free-agent pool: retired staff id {} at age {}",
                     staff.id, age
                 );
-                return false;
+                return true;
             }
 
             if age >= 65 {
@@ -105,15 +105,16 @@ impl StaffPool {
                         "Free-agent pool: soft-retired staff id {} (age {}, {}y unsigned)",
                         staff.id, age, years_unsigned
                     );
-                    return false;
+                    return true;
                 }
             }
 
             staff.job_satisfaction =
                 (staff.job_satisfaction - JOB_SATISFACTION_DAILY_DECAY).max(0.0);
 
-            true
-        });
+            false
+        })
+        .collect()
     }
 
     /// Sweep every team's `StaffCollection` and move fully-expired

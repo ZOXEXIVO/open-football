@@ -1,4 +1,5 @@
 use crate::PlayerPositionType;
+use crate::club::player::ManagerPromiseKind;
 use crate::club::player::adaptation::ReputationGap;
 use crate::club::player::calculators::{ContractValuation, PackageInputs, ValuationContext};
 use crate::club::player::happiness::CareerExpectation;
@@ -744,7 +745,6 @@ impl Player {
     /// cup tie now and then grows restless over a barren season.
     fn calculate_playing_time_factor(&self, now: NaiveDate) -> f32 {
         let cfg = PlayingTimeFrustrationConfig::default();
-        let opp = self.playing_time_opportunity(now);
         let role = self
             .contract_loan
             .as_ref()
@@ -760,11 +760,26 @@ impl Player {
         // The same gate every playing-time signal reads: no fixtures yet,
         // inside the hard grace, below the status's sample, or told he is
         // not needed — his minutes cannot be judged.
-        let Some(grace) = opp.can_judge(status, &cfg, loan_min_appearances) else {
+        let (grace, eligible, actual) = if role.is_some() {
+            let usage = self.loan_usage();
+            (
+                self.can_judge_loan(now, usage, status, &cfg, loan_min_appearances),
+                usage.eligible,
+                usage.minutes as f32 / 90.0,
+            )
+        } else {
+            let opp = self.playing_time_opportunity(now);
+            (
+                opp.can_judge(status, &cfg, loan_min_appearances),
+                opp.eligible_official_matches_since_join,
+                opp.actual_involvement_score(&cfg),
+            )
+        };
+        let Some(grace) = grace else {
             return 0.0;
         };
         // Sample-size guard — don't judge on a handful of fixtures.
-        if opp.eligible_official_matches_since_join < cfg.min_player_apps_sample {
+        if eligible < cfg.min_player_apps_sample {
             return 0.0;
         }
 
@@ -777,13 +792,8 @@ impl Player {
         let ability_factor = ((ability - 40.0) / 80.0).clamp(0.0, 1.0);
 
         let expectation = CareerExpectation::of(self, status, now);
-        let eligible = opp.eligible_official_matches_since_join as f32;
+        let eligible = f32::from(eligible);
         let expected_raw = eligible * role.map_or(expectation.expected_start_share, |r| r.share);
-        let actual = if role.is_some() {
-            self.happiness.official_minutes_since_join as f32 / 90.0
-        } else {
-            opp.actual_involvement_score(&cfg)
-        };
 
         if actual >= expected_raw {
             // Meeting / exceeding expectations — positive contribution
@@ -1459,34 +1469,85 @@ impl Player {
     /// from kept-vs-broken promise events, recent broken-promise
     /// frequency, and current credibility of the manager-relationship.
     fn calculate_promise_trust(&self, _now: NaiveDate) -> f32 {
-        let kept: f32 = self
+        self.promise_trust_for(None, None)
+    }
+
+    /// The player's general faith in promises, or the evidence he can
+    /// attribute to a particular person and subject at a private talk.
+    pub(crate) fn promise_trust_for(
+        &self,
+        speaker: Option<u32>,
+        kind: Option<ManagerPromiseKind>,
+    ) -> f32 {
+        use crate::club::player::model::settlement::AssuranceSubject;
+        let mut score: f32 = 0.0;
+        for event in self
             .happiness
             .recent_events
             .iter()
-            .filter(|e| e.event_type == HappinessEventType::PromiseKept && e.days_ago <= 180)
-            .count() as f32;
-        let broken: f32 = self
-            .happiness
-            .recent_events
+            .filter(|e| e.days_ago <= 180)
+        {
+            let weight = match event.event_type {
+                HappinessEventType::PromiseKept => 1.5,
+                HappinessEventType::PromiseBroken => -3.5,
+                _ => continue,
+            };
+            let term = event
+                .context
+                .as_ref()
+                .and_then(|c| c.manager_interaction_context.as_ref())
+                .and_then(|c| c.assurance.as_deref());
+            if speaker.is_none_or(|id| term.is_some_and(|t| t.speaker == Some(id)))
+                && kind
+                    .is_none_or(|k| term.is_some_and(|t| t.subject == AssuranceSubject::Manager(k)))
+            {
+                score += weight;
+            }
+        }
+        self.belief_with_pending(score, speaker, kind)
+    }
+
+    pub(crate) fn personal_promise_trust(
+        &self,
+        speaker: u32,
+        kind: Option<ManagerPromiseKind>,
+        date: Option<NaiveDate>,
+    ) -> f32 {
+        use crate::club::player::model::settlement::AssuranceSubject;
+        let Some(day) = date else {
+            return self.promise_trust_for(Some(speaker), kind);
+        };
+        let score = self
+            .decision_history
+            .assurance_outcomes
             .iter()
-            .filter(|e| e.event_type == HappinessEventType::PromiseBroken && e.days_ago <= 180)
-            .count() as f32;
+            .filter(|r| {
+                r.id.speaker == Some(speaker)
+                    && kind.is_none_or(|k| r.id.subject == AssuranceSubject::Manager(k))
+                    && (0..=180).contains(&(day - r.reviewed).num_days())
+            })
+            .map(|r| if r.kept { 1.5 } else { -3.5 })
+            .sum();
+        self.belief_with_pending(score, Some(speaker), kind)
+    }
 
-        // Kept builds slowly; broken cuts trust hard. Asymmetry
-        // mirrors the rapport "easy to lose" model.
-        let mut score = kept * 1.5 - broken * 3.5;
-
-        // Pending promises with high importance and low credibility
-        // erode trust just by sitting there — the player notices the
-        // manager is overpromising.
-        let overhang: f32 = self
+    fn belief_with_pending(
+        &self,
+        score: f32,
+        speaker: Option<u32>,
+        kind: Option<ManagerPromiseKind>,
+    ) -> f32 {
+        let overhang = self
             .promises
             .iter()
-            .filter(|p| p.credibility_at_creation < 40 && p.importance_to_player >= 60)
-            .count() as f32;
-        score -= overhang * 1.5;
-
-        score.clamp(-10.0, 6.0)
+            .filter(|p| {
+                p.credibility_at_creation < 40
+                    && p.importance_to_player >= 60
+                    && speaker.is_none_or(|id| p.made_by_staff_id == Some(id))
+                    && kind.is_none_or(|k| p.kind == k)
+            })
+            .count();
+        (score - overhang as f32 * 1.5).clamp(-10.0, 6.0)
     }
 
     /// Weekly loan-life modulation — only called when the player is on
@@ -1505,18 +1566,15 @@ impl Player {
         // Match-opportunity gate: a loanee at a club that hasn't given him
         // a competitive fixture yet has no playing-time grievance to voice,
         // however long he's been on the books.
-        let has_match_opportunity = self
-            .playing_time_opportunity(now)
-            .eligible_official_matches_since_join
-            > 0;
+        let usage = self.loan_usage();
+        let has_match_opportunity = usage.eligible > 0;
         let age = DateUtils::age(
             self.birth_date,
-            self.last_transfer_date.unwrap_or_else(|| {
-                self.contract_loan
-                    .as_ref()
-                    .and_then(|c| c.started)
-                    .unwrap_or(self.birth_date)
-            }),
+            self.contract_loan
+                .as_ref()
+                .and_then(|c| c.started)
+                .or(self.last_transfer_date)
+                .unwrap_or(self.birth_date),
         );
         let world_rep = self.player_attributes.world_reputation;
 
@@ -1530,7 +1588,7 @@ impl Player {
         // Young loanee enjoying responsibility — under-23, in a
         // smaller club / lower league than parent, getting starts.
         // Trigger only if the player has ≥ 5 starts since arriving.
-        let starts = self.happiness.starts_since_join;
+        let starts = usage.starts;
         if age <= 22
             && world_rep < 5000
             && starts >= 5
@@ -1608,6 +1666,7 @@ impl PlayerSquadStatus {
 mod loan_morale_tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::happiness::LoanPerformance;
     use crate::shared::fullname::FullName;
     use crate::{
         LoanEventKind, PersonAttributes, PlayerAttributes, PlayerClubContract, PlayerPosition,
@@ -1650,11 +1709,11 @@ mod loan_morale_tests {
         player.happiness.eligible_official_matches_since_join = apps;
         player.happiness.starts_since_join = apps;
         player.happiness.official_minutes_since_join = u32::from(apps) * 90;
-        player.happiness.loan_performance =
-            Some(Box::new(crate::club::player::happiness::LoanPerformance {
-                standard_minutes: 0.5 * player.happiness.official_minutes_since_join as f32,
-                statistics: player.statistics.clone(),
-            }));
+        player.happiness.loan_performance = Some(Box::new(LoanPerformance {
+            standard_minutes: 0.5 * player.happiness.official_minutes_since_join as f32,
+            statistics: player.statistics.clone(),
+            ..Default::default()
+        }));
         player
     }
 

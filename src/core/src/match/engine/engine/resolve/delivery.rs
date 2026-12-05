@@ -32,7 +32,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// How far short of the winner a cross is aimed, in units. 1.2u
     /// (15 cm) sits inside every role's heading reach, including the
     /// midfielder's 2.0u.
-    pub(in crate::r#match::engine::engine) const CROSS_DROP_BEHIND: f32 = 1.2;
+    pub(crate) const CROSS_DROP_BEHIND: f32 = 1.2;
 
     /// Does this defensive header go BEHIND for a corner rather than
     /// upfield? See the call site in [`resolve_cross_contest`].
@@ -80,7 +80,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// stride from where the arc was solved to.
     const DELIVERY_GRACE_TICKS: u64 = 50;
 
-    pub(in crate::r#match::engine::engine) fn deliver_to_winner(
+    pub(crate) fn deliver_to_winner(
         field: &mut MatchField,
         winner_idx: usize,
         attacked_goal: Vector3<f32>,
@@ -286,6 +286,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 attacked_goal,
                 field_height,
             } => {
+                b.record_aerial_contact(plan.winner_id);
                 #[cfg(feature = "match-logs")]
                 crate::mid_run_diag::HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
                 b.velocity = Ball::hook_behind_velocity(b.position, attacked_goal, field_height);
@@ -300,6 +301,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 apex: clear_apex,
                 turn,
             } => {
+                b.record_aerial_contact(plan.winner_id);
                 b.velocity = Ball::skew(
                     Ball::headed_clear_velocity(b.position, attacked_goal, range, clear_apex),
                     turn,
@@ -307,6 +309,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 FlightProtection::for_launch(b.velocity, b.position.z)
             }
             AerialOutcome::HeadedAway { velocity, .. } => {
+                b.record_aerial_contact(plan.winner_id);
                 b.velocity = velocity;
                 FlightProtection::for_launch(b.velocity, b.position.z)
             }
@@ -362,7 +365,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         );
     }
 
-    pub(in crate::r#match::engine::engine) fn hook_it_behind(
+    pub(crate) fn hook_it_behind(
         field: &mut MatchField,
         from: Vector3<f32>,
         attacked_goal: Vector3<f32>,
@@ -393,7 +396,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         b.clear_pending_pass_metadata();
     }
 
-    pub(in crate::r#match::engine::engine) fn heads_it_behind(
+    pub(crate) fn heads_it_behind(
         header_at: Vector3<f32>,
         attacked_goal: Vector3<f32>,
         field_width: f32,

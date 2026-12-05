@@ -47,7 +47,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     }
 
     /// Light tick: full ball logic (physics, ownership, goals) but players only move.
-    pub(in crate::r#match::engine::engine) fn game_tick_light(
+    pub(crate) fn game_tick_light(
         field: &mut MatchField,
         context: &mut MatchContext,
         match_data: &mut ResultMatchPositionData,
@@ -215,7 +215,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             .sample(field, attacks, tick);
     }
 
-    pub(in crate::r#match::engine::engine) fn game_tick_inner(
+    pub(crate) fn game_tick_inner(
         field: &mut MatchField,
         context: &mut MatchContext,
         match_data: &mut ResultMatchPositionData,
@@ -334,6 +334,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
         let t = prof_on.then(Instant::now);
         EventDispatcher::dispatch(events, field, context, match_data, true);
+        Self::credit_aerial_duel(field);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_DISPATCH);
         // See the light tick: this has to read the flag before

@@ -271,10 +271,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Sample the spacing of both sides. Only while somebody is actually
     /// carrying the ball: a loose ball is a race and everybody converging
     /// on it is football, not a positional failure.
-    pub(in crate::r#match::engine::engine) fn sample_spacing(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_spacing(field: &MatchField, context: &MatchContext) {
         if !context.current_tick().is_multiple_of(SAMPLE_INTERVAL_TICKS) {
             return;
         }

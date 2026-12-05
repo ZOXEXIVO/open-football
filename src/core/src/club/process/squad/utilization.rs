@@ -66,7 +66,7 @@ impl Club {
 
     /// Monthly audit: identify underutilized players in non-main teams and
     /// list them for loan/transfer.
-    pub(in crate::club::process) fn audit_squad_utilization(&mut self, date: NaiveDate) {
+    pub(crate) fn audit_squad_utilization(&mut self, date: NaiveDate) {
         let main_idx = match self.teams.main_index() {
             Some(idx) => idx,
             None => return,
@@ -777,6 +777,7 @@ mod tests {
                 .build()
                 .unwrap();
             p.statistics.played = played;
+            crate::club::player::statistics::TestDisplay::at_level(&mut p, Self::date(), ca);
             p
         }
 
@@ -792,7 +793,7 @@ mod tests {
             let mut contract =
                 PlayerClubContract::new(20_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
             contract.squad_status = PlayerSquadStatus::NotYetSet;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("G".into(), format!("K{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(2026 - age as i32, 1, 1).unwrap())
@@ -808,7 +809,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            player
         }
 
         fn team(id: u32, tt: TeamType, players: Vec<Player>) -> Team {

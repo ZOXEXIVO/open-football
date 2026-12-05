@@ -13,8 +13,10 @@ use super::brief::{KeeperFixture, KeeperSelectionBrief};
 use super::department::{GoalkeepingDepartment, KeeperCoachAuthority};
 use super::plan::KeeperRoomPlan;
 use super::room::{KeeperAgeCurve, KeeperRoom};
+use crate::PlayerClubContract;
 use crate::PlayerSquadStatus;
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::club::staff::StaffStub;
 use crate::club::staff::coach::ShareClimate;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
@@ -53,7 +55,7 @@ impl KeeperBuild {
             ambition: 15.0,
             ..Default::default()
         };
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("K".to_string(), format!("G{id}")))
             .birth_date(NaiveDate::from_ymd_opt(TODAY.0 - age as i32, 1, 1).unwrap())
@@ -68,7 +70,13 @@ impl KeeperBuild {
             })
             .player_attributes(attrs)
             .build()
-            .unwrap()
+            .unwrap();
+        if age <= 22 {
+            TestDisplay::growing(&mut player, today(), level.saturating_sub(20), level);
+        } else {
+            TestDisplay::at_level(&mut player, today(), level);
+        }
+        player
     }
 }
 
@@ -91,7 +99,7 @@ impl RoomFixture {
     /// A senior keeper here on loan.
     fn borrowed(mut self, id: u32, age: u8, level: u8) -> Self {
         let mut player = KeeperBuild::build(id, age, level);
-        player.contract_loan = Some(crate::PlayerClubContract::new_loan(
+        player.contract_loan = Some(PlayerClubContract::new_loan(
             50_000,
             today() + chrono::Duration::days(300),
             99,
@@ -773,6 +781,27 @@ fn a_manager_who_lets_him_finish_starts_the_deputy_in_the_final() {
     let plan = review_under(&room, &KeeperRoomPlan::new(), 1.0, today());
     let brief = KeeperSelectionBrief::from_plan(&plan, today());
     assert_eq!(brief.keeper_for(&cup_tie(5, 5), &[1, 2]), Some(2));
+}
+
+#[test]
+fn an_unassessed_deputy_can_cover_goal_but_needs_evidence_for_a_new_cup_declaration() {
+    let mut fixture = RoomFixture::new().senior(1, 29, 150).senior(2, 28, 138);
+    let known = review_under(&fixture.assemble(), &KeeperRoomPlan::new(), 0.75, today());
+    assert!(known.deputy_competition().is_some());
+    for (_, _, player) in &mut fixture.squads {
+        player.statistics = Default::default();
+    }
+    let room = fixture.assemble();
+    let cold = review_under(&room, &KeeperRoomPlan::new(), 0.75, today());
+    assert!(cold.deputy().is_some());
+    assert!(cold.deputy_competition().is_none());
+    let standing = review_under(&room, &known, 0.75, today());
+    assert_eq!(standing.deputy_competition(), known.deputy_competition());
+    assert!(
+        standing
+            .advice_for(2)
+            .any(|r| r.advice == KeeperAdvice::HandHimTheCup)
+    );
 }
 
 #[test]

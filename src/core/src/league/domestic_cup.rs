@@ -222,6 +222,7 @@ impl DomesticCup {
                 away_team_id: i.away_team_id,
                 result: None,
                 cup_round: Some(round),
+                cup_edition: u16::try_from(self.season_start_year).ok(),
                 cup_total_rounds: Some(total_rounds),
             })
             .collect()

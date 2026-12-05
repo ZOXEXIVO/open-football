@@ -20,10 +20,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// is a big save — one a keeper feels.
     const BIG_SAVE_XGOT: f32 = 0.35;
 
-    pub(in crate::r#match::engine::engine) fn apply_pending_save_credit(
-        field: &mut MatchField,
-        context: &mut MatchContext,
-    ) {
+    pub(crate) fn apply_pending_save_credit(field: &mut MatchField, context: &mut MatchContext) {
         let Some((keeper_id, shooter_id)) = field.ball.pending_save_credit.take() else {
             return;
         };

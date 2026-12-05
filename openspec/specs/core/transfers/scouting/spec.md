@@ -222,3 +222,41 @@ A club covering a senior continental tournament SHALL be able to discover a pros
 
 - **WHEN** a Brazilian teenager plays in the Copa Libertadores and one interested club covers that competition while another has neither tournament nor domestic coverage
 - **THEN** the first can discover him through the match, the second gains no scouting file from it, and each counts only stages it actually reaches
+
+### Requirement: A scouting visit records what happened in the watched fixture
+
+A scout's firsthand assessment SHALL belong to a specific covered fixture, player and observer. It SHALL reflect the minutes the player was on the pitch, role and opposition known to the scout, and recorded actions or rating for that fixture. An unused substitute, an omitted player and an abandoned visit with no observed play SHALL yield no firsthand playing assessment. Historical records SHALL retain their dates and source. Reviewing a past appearance can inform a report but SHALL NOT count as another match attended. The club SHALL distinguish an unrated appearance from a poor one.
+
+#### Scenario: The target stays on the bench
+
+- **WHEN** the target has a strong season record but never plays in the match the scout attends
+- **THEN** the visit is recorded as attended and the player's firsthand sample and performance confidence do not increase
+
+#### Scenario: The latest game contradicts the season average
+
+- **WHEN** a scout watches an otherwise reliable midfielder repeatedly lose the ball under pressure in the role requested
+- **THEN** the report can express that reservation, identify this match and preserve the stronger longer-term evidence
+
+#### Scenario: Only the team sheet survived
+
+- **WHEN** an old record confirms an appearance but lacks individual minutes, actions or a rating
+- **THEN** the scout can credit the confirmed involvement and leaves the missing details unknown
+
+### Requirement: The recruiting club compares candidates on performances relevant to the brief
+
+Pool scans, match attendance, watchlists, carried files, staff tips, shortlists and emergency recruitment SHALL judge sporting fit from accessible past performances and the club's own observations. Position, availability, market reach, fee, wages and the existing rules for pursuing a move SHALL still constrain which candidates can progress. Public reputation or a high-profile appearance can draw attention. The standard reached or ability projected for a duty SHALL need relevant evidence. A candidate with little coverage and a plausible route to the job SHALL be eligible for further observation within the department's existing capacity.
+
+#### Scenario: A full-back performs the job the manager requested
+
+- **WHEN** two attainable players have comparable playing time at left-back, one regularly advances the ball and creates chances while the other repeatedly stops wide attacks
+- **THEN** changing the brief between overlapping and defensive duties can reverse their order on the same recorded football
+
+#### Scenario: A prospect with little coverage gets a look
+
+- **WHEN** the club needs cover, its reachable pool includes an eligible player with a credible appearance or playing-position lead but too little match evidence to compare him, and the scout has capacity
+- **THEN** it can send the scout for another look and record which part of the role needs checking
+
+#### Scenario: The market scan cannot filter by an invisible player rating
+
+- **WHEN** only a player's raw skills or hidden abilities change and all known football, terms, club decisions, market facts, observer and seed stay fixed
+- **THEN** the same candidates are discoverable, and that player's invitation to watch, report, shortlist and recruitment recommendation are unchanged

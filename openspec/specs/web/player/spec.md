@@ -10,23 +10,23 @@ profile (personality/happiness/mind), and manual roster-editing actions (release
 ### Requirement: Player overview page
 The system SHALL provide, for a player identified by slug, an overview page with identity, technical/mental/
 physical/goalkeeping skill ratings, contract summary, market value, position map, loan status, and a
-per-competition statistics breakdown for the season in progress.
+per-competition statistics breakdown for the season in progress. The header SHALL always show separate Ability and Potential star ratings using the shared presentation for available and missing assessments.
 
 #### Scenario: Active squad player
 - **WHEN** a user requests the overview page for a player currently on a team's roster
-- **THEN** the system SHALL return contract terms, current/potential ability ratings, market value, skills,
+- **THEN** the system SHALL return contract terms, Ability and Potential star rows based on the team's head coach's evidence when one is present, market value, skills,
   position coverage, loan direction when on loan, and one statistics row per competition (friendly, cups, league,
   then any national-team competitions played this season), each with played/goals/assists/cards/rating
 
 #### Scenario: Retired or free-agent player
 - **WHEN** the resolved player has no current team (retired or unattached)
 - **THEN** the system SHALL return the overview with no contract, no team-scoped fields, and a subtitle of
-  "retired" or "free agent" as appropriate, still including career statistics rows
+  "retired" or "free agent" as appropriate, still including career statistics rows and both star rows based on the accessible playing record
 
 #### Scenario: Debug query parameter
 - **WHEN** a user requests the page with a `debug` query parameter present
-- **THEN** the system SHALL additionally return an internal-state diagnostic block (condition, fitness, form,
-  injury, training internals) not shown otherwise
+- **THEN** the system SHALL additionally return the existing condition, fitness, form, injury and training diagnostics
+- **AND** the response SHALL omit the stored current ability and potential ability from visible text, hidden fields, scripts and serialized data for active, unattached and retired players
 
 #### Scenario: Slug redirect
 - **WHEN** the requested player slug does not match the player's canonical current slug

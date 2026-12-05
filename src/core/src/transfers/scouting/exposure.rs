@@ -29,7 +29,7 @@ use crate::transfers::pipeline::advice::ListedRejectReason;
 /// curve. Maps `days_available` onto the same kind of coarse stages the
 /// free-agent [`crate::club::player::transfer::MarketStage`] uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::transfers) enum ExposureStage {
+pub(crate) enum ExposureStage {
     /// Just became available — give the market a fair look before reacting.
     Fresh,
     /// Establishing — some weeks in, the market has had a first pass.
@@ -41,7 +41,7 @@ pub(in crate::transfers) enum ExposureStage {
 }
 
 impl ExposureStage {
-    pub(in crate::transfers) fn from_days(days: i64) -> Self {
+    pub(crate) fn from_days(days: i64) -> Self {
         match days {
             d if d < 21 => ExposureStage::Fresh,
             d if d < 60 => ExposureStage::Building,
@@ -56,7 +56,7 @@ impl ExposureStage {
 /// free of any `Player` borrow so [`AvailabilityExposure::compute`] stays
 /// pure.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct AvailabilitySignals {
+pub(crate) struct AvailabilitySignals {
     /// Days since the player first became available in the current sit.
     pub days_available: i64,
     pub is_listed: bool,
@@ -96,7 +96,7 @@ pub(in crate::transfers) struct AvailabilitySignals {
 /// The exposure verdict — a discoverability score, the staleness stage and
 /// the circulation lift the pipeline reads.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct AvailabilityExposure {
+pub(crate) struct AvailabilityExposure {
     /// 0..100 — how strongly the market should be discovering this player.
     /// Diagnostic / ranking signal; not a gate.
     pub score: f32,
@@ -109,7 +109,7 @@ pub(in crate::transfers) struct AvailabilityExposure {
 impl AvailabilityExposure {
     /// Score the market exposure of an available player. Pure and
     /// deterministic — same signals, same verdict.
-    pub(in crate::transfers) fn compute(s: &AvailabilitySignals) -> AvailabilityExposure {
+    pub(crate) fn compute(s: &AvailabilitySignals) -> AvailabilityExposure {
         let stage = ExposureStage::from_days(s.days_available);
 
         // ── Discoverability score (0..~100) ──
@@ -186,14 +186,12 @@ impl AvailabilityExposure {
 
 /// Reduces per-buyer listed-target rejections into a single, durable
 /// [`AvailabilityBlockReason`]. Stateless namespace (no free functions).
-pub(in crate::transfers) struct MarketDiscoveryDiagnosis;
+pub(crate) struct MarketDiscoveryDiagnosis;
 
 impl MarketDiscoveryDiagnosis {
     /// Map one per-buyer listed-target rejection into the player-centric
     /// block-reason taxonomy.
-    pub(in crate::transfers) fn from_listed_reject(
-        reason: ListedRejectReason,
-    ) -> AvailabilityBlockReason {
+    pub(crate) fn from_listed_reject(reason: ListedRejectReason) -> AvailabilityBlockReason {
         match reason {
             // The player carries no availability flag from this buyer's
             // point of view — too early / not really on the market.
@@ -217,9 +215,7 @@ impl MarketDiscoveryDiagnosis {
     /// otherwise affordable, in-tier target) into the block-reason
     /// taxonomy. Covers the country/region and step-down cases the
     /// affordability-only `from_listed_reject` can't express.
-    pub(in crate::transfers) fn from_plausibility(
-        reason: TransferPlausibilityReason,
-    ) -> AvailabilityBlockReason {
+    pub(crate) fn from_plausibility(reason: TransferPlausibilityReason) -> AvailabilityBlockReason {
         match reason {
             TransferPlausibilityReason::CountryPairBlocked => {
                 AvailabilityBlockReason::CountryRegionBlocked
@@ -260,9 +256,7 @@ impl MarketDiscoveryDiagnosis {
     /// explanation. Picks the most frequent wall the market hit, breaking
     /// ties toward the closer-to-a-deal funnel stage (higher `rank`).
     /// `NoPlausibleBuyer` when no buyer was even in tier.
-    pub(in crate::transfers) fn dominant(
-        rejects: &[AvailabilityBlockReason],
-    ) -> AvailabilityBlockReason {
+    pub(crate) fn dominant(rejects: &[AvailabilityBlockReason]) -> AvailabilityBlockReason {
         if rejects.is_empty() {
             return AvailabilityBlockReason::NoPlausibleBuyer;
         }
@@ -293,7 +287,7 @@ impl MarketDiscoveryDiagnosis {
 /// above zero) and the domestic player whose contract is running down
 /// (career pressure zero, `contract_months_remaining` small).
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct FreeAgentRecommendationSignals {
+pub(crate) struct FreeAgentRecommendationSignals {
     pub current_ability: u8,
     pub estimated_potential: u8,
     pub age: u8,
@@ -305,7 +299,7 @@ pub(in crate::transfers) struct FreeAgentRecommendationSignals {
 
 /// Buyer-side context for the opportunistic free-agent decision.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct FreeAgentBuyerContext {
+pub(crate) struct FreeAgentBuyerContext {
     pub buyer_avg_ability: u8,
     /// Club has roster room (below its registration / squad-size cap).
     pub buyer_squad_room: bool,
@@ -321,10 +315,10 @@ pub(in crate::transfers) struct FreeAgentBuyerContext {
 /// pass supplies the buyer context and owns caps / dedup / plausibility.
 /// This keeps the "natural discovery" judgement in one tested place
 /// rather than as inline conditions scattered through the recommender.
-pub(in crate::transfers) struct OpportunisticFreeAgentScout;
+pub(crate) struct OpportunisticFreeAgentScout;
 
 impl OpportunisticFreeAgentScout {
-    pub(in crate::transfers) fn should_recommend(
+    pub(crate) fn should_recommend(
         fa: &FreeAgentRecommendationSignals,
         buyer: &FreeAgentBuyerContext,
     ) -> bool {

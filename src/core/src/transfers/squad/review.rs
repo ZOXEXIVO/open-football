@@ -46,14 +46,14 @@ use super::{
 
 /// Either a review to run, or — for a club with no squad to review — the
 /// bootstrap evaluation that stands in for one.
-pub(in crate::transfers::squad) enum SquadReviewOpening<'a> {
+pub(super) enum SquadReviewOpening<'a> {
     Review(SquadReview<'a>),
     Bootstrap(SquadEvaluation),
 }
 
 /// Everything the head coach reads, resolved once: the squad, the formation it
 /// is measured against, the money, and where in the world this club plays.
-pub(in crate::transfers::squad) struct SquadReview<'a> {
+pub(super) struct SquadReview<'a> {
     club: &'a Club,
     team: &'a Team,
     players: &'a [Player],
@@ -85,7 +85,7 @@ pub(in crate::transfers::squad) struct SquadReview<'a> {
 /// The review in progress. Every step reads what the steps before it put here:
 /// the brief they are all funding from, the requests already raised, and what
 /// is left of the pot.
-pub(in crate::transfers::squad) struct ReviewLedger {
+pub(super) struct ReviewLedger {
     brief: RecruitmentBrief,
     group_needs: Vec<GroupNeed>,
     discretionary_unit: f64,
@@ -100,7 +100,7 @@ pub(in crate::transfers::squad) struct ReviewLedger {
 impl<'a> SquadReview<'a> {
     /// Resolve the squad, the money and the formation gaps — STEPs 1 and 2,
     /// which produce no request of their own.
-    pub(in crate::transfers::squad) fn open(
+    pub(super) fn open(
         club: &'a Club,
         date: NaiveDate,
         current_window: Option<(NaiveDate, NaiveDate)>,
@@ -326,8 +326,8 @@ impl<'a> SquadReview<'a> {
                 SquadPlayerInfo {
                     player_id: p.id,
                     primary_position: p.position(),
-                    current_ability: p.player_attributes.current_ability,
-                    observed_ability: AbilityEstimator::observable_level(p),
+                    current_ability: asset_ctx.observed_level(p).unwrap_or(0),
+                    observed_ability: AbilityEstimator::level_on(p, date),
                     estimated_potential: estimate.estimated_potential,
                     potential_confidence: estimate.confidence,
                     age: p.age(date),
@@ -431,10 +431,7 @@ impl<'a> SquadReview<'a> {
     }
 
     /// The steps, in the order the old body ran them.
-    pub(in crate::transfers::squad) fn run(
-        self,
-        capacity: &super::development::DevelopmentCapacity,
-    ) -> SquadEvaluation {
+    pub(super) fn run(self, capacity: &super::development::DevelopmentCapacity) -> SquadEvaluation {
         let mut ledger = self.open_briefs();
         self.investment_requests(&mut ledger);
         self.succession_requests(&mut ledger);

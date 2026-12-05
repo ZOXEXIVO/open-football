@@ -15,16 +15,16 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::{PlayerFieldPositionGroup, Team};
 
 /// Squad sizes below which a pass stops taking players out of a team.
-pub(in crate::club::process) struct SquadSize;
+pub(crate) struct SquadSize;
 
 impl SquadSize {
     /// Minimum players a youth/reserve team should keep to remain functional.
-    pub(in crate::club::process) const MIN_YOUTH: usize = 11;
+    pub(crate) const MIN_YOUTH: usize = 11;
     /// Minimum players the main team should keep before allowing demotions.
-    pub(in crate::club::process) const MIN_MAIN: usize = 22;
+    pub(crate) const MIN_MAIN: usize = 22;
     /// A youth side that plays in a league names eleven and a seven-man
     /// bench; below this it is short of a matchday squad.
-    pub(in crate::club::process) const YOUTH_MATCHDAY: usize = 18;
+    pub(crate) const YOUTH_MATCHDAY: usize = 18;
     /// Observable level ABOVE the first team's promotion floor at which a
     /// promotion stops being a judgement call and becomes an obvious one —
     /// the boy is not "ready soon", he is already better than the last man
@@ -40,22 +40,22 @@ impl SquadSize {
     /// intent that landed on such a player shut the door for good. Fielding
     /// the youth side is the academy's job; a club does not loan out the boy
     /// who has just become first-team ready.
-    pub(in crate::club::process) const PROMOTION_CLEAR_MARGIN: u8 = 8;
+    pub(crate) const PROMOTION_CLEAR_MARGIN: u8 = 8;
 }
 
 /// Depth the first team needs at each position group before a hole there is
 /// real. The promotion engine and the development-loan pass both read it, so
 /// "is the main team short at this position?" has one answer.
-pub(in crate::club::process) struct MainSquadDepth;
+pub(crate) struct MainSquadDepth;
 
 impl MainSquadDepth {
     /// Level an understrength group falls back to: when the main team is
     /// short at a position any decent youth fills the gap, so there is no
     /// "below the first team" band to loan from.
-    pub(in crate::club::process) const GAP_FLOOR: u8 = 60;
+    pub(crate) const GAP_FLOOR: u8 = 60;
 
     /// Below this many players at a group the main team is short there.
-    pub(in crate::club::process) fn min_for(group: PlayerFieldPositionGroup) -> usize {
+    pub(crate) fn min_for(group: PlayerFieldPositionGroup) -> usize {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => 2,
             PlayerFieldPositionGroup::Defender => 6,
@@ -90,7 +90,7 @@ impl MainSquadDepth {
 ///
 /// Snapshotted once per pass: the thresholds used to be closures re-walking
 /// the whole main squad for every player in every other squad.
-pub(in crate::club::process) struct PromotionBar {
+pub(crate) struct PromotionBar {
     groups: [GroupBar; PlayerFieldPositionGroup::COUNT],
 }
 
@@ -105,7 +105,7 @@ struct GroupBar {
 }
 
 impl PromotionBar {
-    pub(in crate::club::process) fn snapshot(main: &Team) -> Self {
+    pub(crate) fn snapshot(main: &Team) -> Self {
         PromotionBar {
             groups: PlayerFieldPositionGroup::ALL.map(|group| {
                 let (count, worst) = main
@@ -141,14 +141,14 @@ impl PromotionBar {
         self.groups.iter().find(|g| g.group == group)
     }
 
-    pub(in crate::club::process) fn floor(&self, group: PlayerFieldPositionGroup) -> u8 {
+    pub(crate) fn floor(&self, group: PlayerFieldPositionGroup) -> u8 {
         self.of(group).map_or(u8::MAX, |g| g.floor)
     }
 
     /// Is the group already at the depth the surplus pass trims to? A
     /// promotion into it displaces somebody, so it has to be clearly
     /// earned — otherwise the two men swap places every week.
-    pub(in crate::club::process) fn full(&self, group: PlayerFieldPositionGroup) -> bool {
+    pub(crate) fn full(&self, group: PlayerFieldPositionGroup) -> bool {
         self.of(group)
             .is_some_and(|g| g.count >= group.main_depth_cap())
     }
@@ -156,7 +156,7 @@ impl PromotionBar {
     /// Is the first team a body short in this group? A promotion into a hole
     /// is never held up by the squad it comes out of — the youth side can be
     /// topped up, a matchday XI cannot.
-    pub(in crate::club::process) fn main_short(&self, group: PlayerFieldPositionGroup) -> bool {
+    pub(crate) fn main_short(&self, group: PlayerFieldPositionGroup) -> bool {
         self.of(group).is_some_and(|g| g.short)
     }
 
@@ -164,7 +164,7 @@ impl PromotionBar {
     /// opens only its hole — the gap floor is a stopgap bar, and everyone
     /// above it walking in at once is a squad the surplus pass then halves
     /// the following week.
-    pub(in crate::club::process) fn room(&self, group: PlayerFieldPositionGroup) -> usize {
+    pub(crate) fn room(&self, group: PlayerFieldPositionGroup) -> usize {
         self.of(group).map_or(0, |g| {
             let depth = if g.short {
                 MainSquadDepth::min_for(group)
@@ -177,11 +177,7 @@ impl PromotionBar {
 
     /// Clearly better than the weakest man in the group — a promotion that
     /// displaces him rather than queueing behind him.
-    pub(in crate::club::process) fn displaces_worst(
-        &self,
-        group: PlayerFieldPositionGroup,
-        level: u8,
-    ) -> bool {
+    pub(crate) fn displaces_worst(&self, group: PlayerFieldPositionGroup, level: u8) -> bool {
         self.of(group).is_some_and(|g| {
             g.count > 0
                 && level
@@ -195,10 +191,10 @@ impl PromotionBar {
 /// are loaned out for development. Smaller than a senior squad's depth: such a
 /// side plays roughly once a week, so a third keeper or a deep outfield
 /// reserve never sees minutes and develops better on loan.
-pub(in crate::club::process) struct YouthSquadDepth;
+pub(crate) struct YouthSquadDepth;
 
 impl YouthSquadDepth {
-    pub(in crate::club::process) fn keep_for(group: PlayerFieldPositionGroup) -> usize {
+    pub(crate) fn keep_for(group: PlayerFieldPositionGroup) -> usize {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => 2,
             PlayerFieldPositionGroup::Defender => 7,
@@ -209,13 +205,13 @@ impl YouthSquadDepth {
 }
 
 /// Policy for the age-based youth development-loan pass.
-pub(in crate::club::process) struct YouthDevelopmentLoanPolicy;
+pub(crate) struct YouthDevelopmentLoanPolicy;
 
 impl YouthDevelopmentLoanPolicy {
     /// Age at/above which a youth player is treated as ready for senior loan
     /// football. Below it he keeps developing in the youth side rather than
     /// being shipped to a senior club too early.
-    pub(in crate::club::process) const SENIOR_LOAN_AGE: u8 = 18;
+    pub(crate) const SENIOR_LOAN_AGE: u8 = 18;
 
     /// Players a youth squad must retain per group so it can still field a
     /// match — the development-loan pass never strips a group below this. A
@@ -223,7 +219,7 @@ impl YouthDevelopmentLoanPolicy {
     /// above it. Deliberately below [`YouthSquadDepth::keep_for`]: the surplus
     /// pass trims to a comfortable rotation depth, this pass then loans the
     /// blocked-but-ready players down toward a usable XI.
-    pub(in crate::club::process) fn min_field(group: PlayerFieldPositionGroup) -> usize {
+    pub(crate) fn min_field(group: PlayerFieldPositionGroup) -> usize {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => 1,
             PlayerFieldPositionGroup::Defender => 4,
@@ -246,7 +242,7 @@ impl YouthDevelopmentLoanPolicy {
 ///
 /// An empty plan protects nobody and asks for nobody, so a club that has
 /// never reviewed its keeper room gets exactly the audit it always had.
-pub(in crate::club::process) struct KeeperLoanView {
+pub(crate) struct KeeperLoanView {
     protected: FxHashSet<u32>,
     /// Keeper → the standard of football the department means the loan to
     /// take him to, when it has said.
@@ -254,7 +250,7 @@ pub(in crate::club::process) struct KeeperLoanView {
 }
 
 impl KeeperLoanView {
-    pub(in crate::club::process) fn of(plan: Option<&KeeperRoomPlan>, today: NaiveDate) -> Self {
+    pub(crate) fn of(plan: Option<&KeeperRoomPlan>, today: NaiveDate) -> Self {
         let mut protected: FxHashSet<u32> = FxHashSet::default();
         let mut wanted_out: FxHashMap<u32, Option<f32>> = FxHashMap::default();
         let Some(plan) = plan else {
@@ -290,17 +286,17 @@ impl KeeperLoanView {
         }
     }
 
-    pub(in crate::club::process) fn protects(&self, player_id: u32) -> bool {
+    pub(crate) fn protects(&self, player_id: u32) -> bool {
         self.protected.contains(&player_id)
     }
 
-    pub(in crate::club::process) fn wants_out(&self, player_id: u32) -> bool {
+    pub(crate) fn wants_out(&self, player_id: u32) -> bool {
         self.wanted_out.contains_key(&player_id)
     }
 
     /// The standard of football the department means his loan to take him
     /// to.
-    pub(in crate::club::process) fn aim(&self, player_id: u32) -> Option<f32> {
+    pub(crate) fn aim(&self, player_id: u32) -> Option<f32> {
         self.wanted_out.get(&player_id).copied().flatten()
     }
 }

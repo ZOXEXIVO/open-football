@@ -1,9 +1,12 @@
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate, Utc};
 use core::league::Season;
 use std::sync::OnceLock;
 
-/// When a freshly generated world begins: 1 August of the current
-/// real-world year — the top of the season the compiled database describes.
+static GENERATION_DATE: OnceLock<Option<NaiveDate>> = OnceLock::new();
+
+/// A freshly generated world opens on 1 August of its reference year.
+/// Games use the local calendar year. A dated census supplies the year
+/// and the civil date used to generate ages, birthdays and club finances.
 ///
 /// One definition, two readers. [`crate::DatabaseGenerator`] stamps it as
 /// the simulator's opening date, and [`crate::generators::ClubJoinAnchor`]
@@ -12,19 +15,46 @@ use std::sync::OnceLock;
 /// player who moved in the window just gone would be dated a season out and
 /// start the save looking settled.
 ///
-/// The clock is read once per process. Hydration runs the join anchor on
-/// every record across all worker threads, and `Local::now()` re-resolves
-/// the timezone on each call.
+/// The season opening is cached once per process. Hydration uses it for the
+/// join anchor on every record across all worker threads.
 pub struct WorldStart;
 
 impl WorldStart {
+    /// Set a dated generation reference before creating a world in this process.
+    /// A replay uses the same civil date for both UTC and local calendar inputs.
+    pub fn pin_generation_date(date: NaiveDate) -> Result<(), &'static str> {
+        if *GENERATION_DATE.get_or_init(|| Some(date)) == Some(date) {
+            Ok(())
+        } else {
+            Err("world generation already selected a different clock")
+        }
+    }
+
+    pub(crate) fn utc_today() -> NaiveDate {
+        GENERATION_DATE
+            .get_or_init(|| None)
+            .unwrap_or_else(|| Utc::now().date_naive())
+    }
+
+    pub(crate) fn local_today() -> NaiveDate {
+        GENERATION_DATE
+            .get_or_init(|| None)
+            .unwrap_or_else(|| Local::now().date_naive())
+    }
+
+    /// The standard opening for a new census with no explicit reference date.
+    pub fn current_season_opening() -> NaiveDate {
+        Self::august_first(Local::now().year())
+    }
+
+    fn august_first(year: i32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, 8, 1).expect("1 August exists in every year")
+    }
+
     /// Opening date of the simulation.
     pub fn date() -> NaiveDate {
         static DATE: OnceLock<NaiveDate> = OnceLock::new();
-        *DATE.get_or_init(|| {
-            NaiveDate::from_ymd_opt(Local::now().year(), 8, 1)
-                .expect("1 August exists in every year")
-        })
+        *DATE.get_or_init(|| Self::august_first(Self::local_today().year()))
     }
 
     /// Start year of the season the world opens in — 2026 for a world that

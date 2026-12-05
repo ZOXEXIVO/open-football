@@ -64,3 +64,36 @@ What the bench is asked for (attackers, defenders, a midfielder or fresh legs) S
 - **WHEN** 400 equal-strength matches are played with benches
 - **THEN** each team makes 4.0 to 5.0 changes on average, and the first change comes on average between the 55th and the 66th minute
 - **AND** no player is taken off at the tick the player came on, and no discretionary change takes off a player who has played under 15 minutes
+
+### Requirement: The coach can give a prospect a meaningful stint as the match changes
+
+When a legal change is available, the coach SHALL reassess the job to be done from the current score, time remaining, stakes of the tie, run of play that the coach has seen, medical needs, and the players still available. The comparison SHALL use pre-match role evidence, the football the plan owes, and the coach's trust, youth coaching and risk tolerance. A manageable late spell SHALL raise the chance to introduce a credible prospect. A demanding situation SHALL favour a substitute who has demonstrated the specific job it needs, including a young player. Protecting a tired youngster, forced changes, keeper cover, existing change limits and the cost of spending the last window SHALL retain their place in the decision.
+
+Only football actually played SHALL feed the next assessment. A fixed age bonus, a fixed substitution minute or a minimum lead SHALL NOT decide every case.
+
+The incoming-player comparison, emergency goalkeeper choice and injury replacements SHALL be independent of hidden abilities and raw skill ratings for fixed observations, availability and decision state. A locally played fixture, a delegated fixture and a locally retried fixture SHALL carry the same coach's player assessments and match intentions.
+
+#### Scenario: An opportunity late in a settled match
+
+- **WHEN** a team controls a two-goal lead late on, a fit prospect has shown he can do the tiring starter's job, and there is a legal change available
+- **THEN** a coach who trusts the prospect can send him on, including after the 85th minute, and the record credits his actual time and actions
+
+#### Scenario: The lead disappears before the change
+
+- **WHEN** a manager intended to give a novice minutes but the opponents equalise before the change is committed and an experienced substitute better fits the new need
+- **THEN** the coach can revise the discretionary decision and leave the novice on the bench
+
+#### Scenario: A young attacker can help win a tight match
+
+- **WHEN** a tied match needs penetration on the right, the young substitute has shown it repeatedly, and the available senior covers a different duty
+- **THEN** the coach can choose the young attacker to win the game even though there is no lead to protect
+
+#### Scenario: Medical necessity uses the last change
+
+- **WHEN** there is one legal change left and a seriously injured keeper can be replaced by the reserve keeper
+- **THEN** that replacement takes priority and the prospect's planned appearance earns no minutes
+
+#### Scenario: The same manager on a remote match worker
+
+- **WHEN** a seeded fixture with a named coach and a planned late appearance is evaluated locally and through the worker's squad round trip with identical evidence and match state
+- **THEN** the coach chooses the same incoming player, outgoing player and timing, including if the coordinator replays the original fixture locally after a worker failure

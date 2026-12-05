@@ -74,11 +74,11 @@ struct DutyCensus {
 }
 
 /// One side's duty assignment pass.
-pub(in crate::r#match::engine::teamplay::plans) struct DutyAssigner<'a> {
-    pub(in crate::r#match::engine::teamplay::plans) field: &'a MatchField,
-    pub(in crate::r#match::engine::teamplay::plans) team_id: u32,
+pub(super) struct DutyAssigner<'a> {
+    pub(super) field: &'a MatchField,
+    pub(super) team_id: u32,
     /// How loud the man behind this back line is — see [`KeeperVoice`].
-    pub(in crate::r#match::engine::teamplay::plans) keeper_voice: f32,
+    pub(super) keeper_voice: f32,
 }
 
 impl DutyAssigner<'_> {
@@ -107,7 +107,7 @@ impl DutyAssigner<'_> {
     /// (32u), so a man who has just gone to ground is displaced by any
     /// team-mate who is genuinely in the picture, and keeps the job when
     /// he is the only one there.
-    pub(in crate::r#match::engine::teamplay::plans) const NOT_READY_SURCHARGE: f32 = 60.0;
+    pub(super) const NOT_READY_SURCHARGE: f32 = 60.0;
     /// Cover sits within this of the carrier (~17 m).
     const COVER_REACH: f32 = 140.0;
     /// How far from our own goal an opponent can be and still be somebody
@@ -168,11 +168,7 @@ impl DutyAssigner<'_> {
     /// somebody to go.
     const KEEPER_CALL_BONUS: f32 = 4.0;
 
-    pub(in crate::r#match::engine::teamplay::plans) fn assign(
-        &self,
-        plan: &mut DefensivePlan,
-        owner_team: Option<u32>,
-    ) {
+    pub(super) fn assign(&self, plan: &mut DefensivePlan, owner_team: Option<u32>) {
         let previous = *plan;
         *plan = DefensivePlan::idle();
 

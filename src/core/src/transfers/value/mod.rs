@@ -18,6 +18,7 @@
 //! it. Price is not a date.
 
 pub mod asking;
+pub(crate) mod scouting;
 pub mod upgrade;
 pub mod wage;
 

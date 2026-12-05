@@ -587,7 +587,12 @@ mod tests {
             cursor = at;
         }
 
-        for role in ["role=\"tablist\"", "role=\"tab\"", "data-trf-target", "data-trf-panel"] {
+        for role in [
+            "role=\"tablist\"",
+            "role=\"tab\"",
+            "data-trf-target",
+            "data-trf-panel",
+        ] {
             assert!(!html.contains(role), "{role} reached the page");
         }
 

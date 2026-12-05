@@ -12,10 +12,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // Penalty shootout — discrete resolver, not tick-based
     // ───────────────────────────────────────────────────────────────────────
 
-    pub(in crate::r#match::engine::engine) fn run_penalty_shootout(
-        field: &mut MatchField,
-        context: &mut MatchContext,
-    ) {
+    pub(crate) fn run_penalty_shootout(field: &mut MatchField, context: &mut MatchContext) {
         let mut shootout = Shootout::new(
             field,
             context.field_home_team_id,

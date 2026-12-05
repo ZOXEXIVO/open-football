@@ -593,10 +593,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// the clock without running either, so `current_tick() % n` samples
     /// at a rate that changes every time somebody scores.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn sample_heatmap(
-        field: &MatchField,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn sample_heatmap(field: &MatchField, context: &MatchContext) {
         if context.total_match_time > WINDOW_MS.load(Ordering::Relaxed) {
             return;
         }

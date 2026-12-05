@@ -3,7 +3,10 @@ use crate::club::PlayerPositionType;
 use crate::r#match::player::MatchPlayer;
 use rustc_hash::FxHashMap;
 
+use super::TacticalDuty;
 use super::model::{MatchSelectionGameModel, TacticalObjective};
+use super::scoring::ScoringEngine;
+use crate::club::staff::perception::RoleReading;
 
 /// Per-axis XI balance read. Each band is normalised so 0..100 reads
 /// like a coach's mental scouting grade — the per-objective weights in
@@ -113,6 +116,7 @@ impl LineupBalanceScorer {
     pub fn evaluate(
         squad: &[MatchPlayer],
         player_by_id: &FxHashMap<u32, &Player>,
+        engine: &ScoringEngine,
     ) -> LineupBalanceReading {
         let mut def_sum = 0.0;
         let mut def_count = 0.0;
@@ -136,60 +140,44 @@ impl LineupBalanceScorer {
                 continue;
             };
             let slot = mp.tactical_position.current_position;
-            let t = &player.skills.technical;
-            let m = &player.skills.mental;
-            let p = &player.skills.physical;
-
-            // Leadership spine — average across the XI.
-            leader_sum += m.leadership;
-
-            // Defensive security: defenders + DM + GK shot stopping.
+            let support = engine.reading_for(player, slot, TacticalDuty::Support);
+            let defend = engine.reading_for(player, slot, TacticalDuty::Defend);
+            let attack = engine.reading_for(player, slot, TacticalDuty::Attack);
+            let grade = |r: Option<RoleReading>| {
+                r.map_or(10.0, |r| 10.0 + (r.level / 10.0 - 10.0) * r.confidence)
+            };
+            let standing = player.squad_standing_view.unwrap_or_default();
+            leader_sum += if standing.is_captain {
+                19.0
+            } else if standing.is_vice_captain {
+                16.0
+            } else {
+                10.0
+            };
             if Self::is_defensive(slot) {
-                let s = (t.tackling + t.marking + m.positioning + m.concentration) / 4.0;
-                def_sum += s;
+                def_sum += grade(defend.duty);
                 def_count += 1.0;
-            }
-
-            // Pressing capacity — work rate / stamina over outfielders.
-            if slot != PlayerPositionType::Goalkeeper {
-                press_sum += (m.work_rate + p.stamina + m.aggression) / 3.0;
-            }
-
-            // Progression: passing + technique across mids/CBs.
-            if Self::is_progressor(slot) {
-                prog_sum += (t.passing + t.technique + m.vision) / 3.0;
-                prog_count += 1.0;
-            }
-
-            // Creation: attacking mid + forwards vision / flair.
-            if Self::is_creator(slot) {
-                crea_sum += (m.vision + m.flair + t.dribbling + t.first_touch) / 4.0;
-                crea_count += 1.0;
-            }
-
-            // Aerial security: CBs + GK + tall midfielders.
-            if Self::is_aerial_target(slot) {
-                aerial_sum += (t.heading + p.jumping + p.strength) / 3.0;
-                aerial_count += 1.0;
-            }
-
-            // Set-piece quality: corners / free kicks / penalties.
-            setp_sum += (t.corners + t.free_kicks + t.penalty_taking) / 3.0;
-            setp_count += 1.0;
-
-            // Pace recovery: defenders' pace + goalkeeper sweeping.
-            if Self::is_defensive(slot) {
-                let pace = if slot == PlayerPositionType::Goalkeeper {
-                    (player.skills.goalkeeping.rushing_out + p.acceleration) / 2.0
-                } else {
-                    (p.pace + p.acceleration) / 2.0
-                };
-                pace_sum += pace;
+                pace_sum += grade(defend.form);
                 pace_count += 1.0;
             }
-
-            // Symmetry: accumulate side strength.
-            let strength_score = (t.passing + p.pace + m.work_rate + t.crossing) / 4.0;
+            if slot != PlayerPositionType::Goalkeeper {
+                press_sum += grade(defend.duty);
+            }
+            if Self::is_progressor(slot) {
+                prog_sum += grade(support.duty);
+                prog_count += 1.0;
+            }
+            if Self::is_creator(slot) {
+                crea_sum += grade(attack.duty);
+                crea_count += 1.0;
+            }
+            if Self::is_aerial_target(slot) {
+                aerial_sum += grade(defend.aerial);
+                aerial_count += 1.0;
+            }
+            setp_sum += grade(support.penalties);
+            setp_count += 1.0;
+            let strength_score = grade(attack.for_shirt());
             match slot {
                 PlayerPositionType::DefenderLeft
                 | PlayerPositionType::WingbackLeft
@@ -232,8 +220,9 @@ impl LineupBalanceScorer {
         squad: &[MatchPlayer],
         player_by_id: &FxHashMap<u32, &Player>,
         objective: TacticalObjective,
+        engine: &ScoringEngine,
     ) -> f32 {
-        let r = Self::evaluate(squad, player_by_id);
+        let r = Self::evaluate(squad, player_by_id, engine);
         let w = LineupBalanceWeights::for_objective(objective);
         w.fold(&r)
     }

@@ -80,7 +80,7 @@ pub const AIR_DRAG_PER_TICK: f32 = 0.04 * 0.016 / 0.43;
 
 /// Below this speed the physics stops applying drag at all — mirrored
 /// here so the solver's flight and the real one agree tick for tick.
-pub(in crate::r#match::engine::ball::ball) const AIR_DRAG_FLOOR: f32 = 0.1;
+pub(crate) const AIR_DRAG_FLOOR: f32 = 0.1;
 
 /// Game units to the metre: the ground plane is in units, height in
 /// metres.
@@ -97,7 +97,7 @@ const U_PER_M: f32 = 8.0;
 /// Shared with [`Ball::ballistic_crossing`] for the same reason
 /// [`GRAVITY_PER_TICK`] and [`GROUND_FRICTION`] are: a projection of the
 /// flight and the flight itself must not be able to drift apart.
-pub(in crate::r#match::engine::ball::ball) const BOUNCE_COEFFICIENT: f32 = 0.3;
+pub(crate) const BOUNCE_COEFFICIENT: f32 = 0.3;
 
 /// **How long the ball is IN FLIGHT** — `Ball::flags.in_flight_state`,
 /// in ticks.

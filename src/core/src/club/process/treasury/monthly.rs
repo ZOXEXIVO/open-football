@@ -35,7 +35,7 @@ impl CountryEconomy {
 }
 
 impl Club {
-    pub(in crate::club::process) fn process_monthly_finances(&mut self, ctx: GlobalContext<'_>) {
+    pub(crate) fn process_monthly_finances(&mut self, ctx: GlobalContext<'_>) {
         let club_name = ctx.club.as_ref().expect("no club found").name;
         let date = ctx.simulation.date.date();
         let economy = CountryEconomy::of(&ctx);
@@ -317,7 +317,7 @@ impl Club {
     /// world's first tick has no finance history at all, and a zero
     /// denominator is what made every cash-positive club read as an
     /// owner-funded one (`ClubBenefactor::signal`).
-    pub(in crate::club::process) fn projected_annual_income(
+    pub(crate) fn projected_annual_income(
         &self,
         ctx: &GlobalContext<'_>,
         league_tier: u8,

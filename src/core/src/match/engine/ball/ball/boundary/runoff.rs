@@ -322,11 +322,7 @@ impl Ball {
     ///   did not cross on it — it was already out.
     ///
     /// Every caller falls back to the position it used before.
-    pub(in crate::r#match::engine::ball::ball) fn line_crossing(
-        &self,
-        axis: ExitAxis,
-        bound: f32,
-    ) -> Option<Vector3<f32>> {
+    pub(crate) fn line_crossing(&self, axis: ExitAxis, bound: f32) -> Option<Vector3<f32>> {
         if self.current_owner.is_some() {
             return None;
         }
@@ -358,11 +354,7 @@ impl Ball {
     /// Returns true once the ball has come to rest, at which point the
     /// restart's `spot` is final and the caller may start measuring the
     /// taker against it.
-    pub(in crate::r#match::engine::ball::ball) fn tick_run_out(
-        &mut self,
-        await_state: &mut AwaitedRestart,
-        now: u64,
-    ) -> bool {
+    pub(crate) fn tick_run_out(&mut self, await_state: &mut AwaitedRestart, now: u64) -> bool {
         self.update_velocity();
         self.apply_movement();
         let perimeter = RunOff::contain(

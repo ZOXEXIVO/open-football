@@ -13,6 +13,7 @@ use crate::r#match::engine::result::DeadTime;
 use crate::r#match::engine::sub_scoring::{LiveSubstitutionStats, SubScoring};
 use crate::r#match::engine::urgency::{BenchPressure, ChangeOpportunity, SubstitutionUrgency};
 use crate::r#match::field::MatchField;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::{Bench, MatchContext, MatchPlayer};
 use crate::{PlayerFieldPositionGroup, PlayerPositionType};
 
@@ -246,13 +247,21 @@ impl Substitutions {
                 .players
                 .iter()
                 .filter(|p| p.team_id == team_id && !p.off_pitch && !p.is_force_match_selection)
-                .min_by_key(|p| p.player_attributes.current_ability)
+                .min_by(|a, b| {
+                    Self::substitute_readiness(a)
+                        .total_cmp(&Self::substitute_readiness(b))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
                 .or_else(|| {
                     field
                         .players
                         .iter()
                         .filter(|p| p.team_id == team_id && !p.off_pitch)
-                        .min_by_key(|p| p.player_attributes.current_ability)
+                        .min_by(|a, b| {
+                            Self::substitute_readiness(a)
+                                .total_cmp(&Self::substitute_readiness(b))
+                                .then_with(|| a.id.cmp(&b.id))
+                        })
                 })
                 .map(|p| p.id);
             if let Some(out_id) = sacrifice
@@ -278,11 +287,17 @@ impl Substitutions {
             .iter()
             .filter(|p| p.team_id == team_id && !p.off_pitch)
             .max_by(|a, b| {
-                let score_a =
-                    a.skills.physical.agility + a.skills.physical.jumping + a.skills.mental.bravery;
-                let score_b =
-                    b.skills.physical.agility + b.skills.physical.jumping + b.skills.mental.bravery;
-                score_a.partial_cmp(&score_b).unwrap_or(Ordering::Equal)
+                let best = |p: &MatchPlayer| {
+                    (
+                        p.role_levels.level(PlayerPositionType::Goalkeeper),
+                        p.bench_assessment.goalkeeper.map_or(0.0, |r| r.level),
+                    )
+                };
+                let (af, al) = best(a);
+                let (bf, bl) = best(b);
+                af.total_cmp(&bf)
+                    .then_with(|| al.total_cmp(&bl))
+                    .then_with(|| b.id.cmp(&a.id))
             })
             .map(|p| p.id);
         if let Some(pid) = volunteer {
@@ -333,7 +348,11 @@ impl Substitutions {
                 p.tactical_position.current_position.position_group()
                     == PlayerFieldPositionGroup::Goalkeeper
             })
-            .max_by_key(|p| p.player_attributes.current_ability)
+            .max_by(|a, b| {
+                Self::substitute_readiness(a)
+                    .total_cmp(&Self::substitute_readiness(b))
+                    .then_with(|| b.id.cmp(&a.id))
+            })
             .map(|p| p.id)
     }
 
@@ -510,6 +529,18 @@ impl Substitutions {
                 context.score.home_team.get() as i32,
             )
         };
+        let carry = if context.bench_score_visible() {
+            i32::from(context.environment.first_leg_lead)
+        } else {
+            0
+        };
+        let carry = if team_id == context.field_home_team_id {
+            carry
+        } else {
+            -carry
+        };
+        let own_goals = own_goals + carry.max(0);
+        let opp_goals = opp_goals + (-carry).max(0);
         let goal_diff = own_goals - opp_goals;
         let match_minutes = context.total_match_time / 60_000;
         let coach = if team_id == context.field_home_team_id {
@@ -961,17 +992,16 @@ impl Substitutions {
                 .join(field_player, &on_pitch, field.size.height as f32);
         }
 
-        let left_squad = field.left_side_players.as_mut();
-        let right_squad = field.right_side_players.as_mut();
-        if let Some(squad) = left_squad
-            && squad.team_id == team_id
+        let slot = field
+            .get_player(player_in_id)
+            .map(|p| p.tactical_position.current_position);
+        if let Some(slot) = slot
+            && let Some(squad) = [&mut field.left_side_players, &mut field.right_side_players]
+                .into_iter()
+                .flatten()
+                .find(|s| s.team_id == team_id)
         {
-            squad.mark_substitute_used(player_in_id);
-        }
-        if let Some(squad) = right_squad
-            && squad.team_id == team_id
-        {
-            squad.mark_substitute_used(player_in_id);
+            squad.substitute_entered(player_in_id, slot);
         }
 
         // And now the part anybody watching actually sees. The roster has
@@ -1002,7 +1032,7 @@ impl Substitutions {
     /// vacated by `out`. Exact position-group match → 1.0; adjacent
     /// groups (DEF↔MID, MID↔FWD) get partial credit; cross-group fits
     /// (DEF↔FWD) are heavily discounted.
-    fn position_fit(out: &MatchPlayer, sub: &MatchPlayer) -> f32 {
+    pub(crate) fn position_fit(out: &MatchPlayer, sub: &MatchPlayer) -> f32 {
         let out_group = out.tactical_position.current_position.position_group();
         let sub_group = sub.tactical_position.current_position.position_group();
         if sub_group == PlayerFieldPositionGroup::Goalkeeper {
@@ -1017,23 +1047,6 @@ impl Substitutions {
             (Defender, Midfielder) | (Midfielder, Defender) => 0.55,
             (Defender, Forward) | (Forward, Defender) => 0.25,
             _ => 0.30,
-        }
-    }
-
-    /// Crude development-priority signal in [0.0, 1.0]. Young bench
-    /// players score higher — the engine doesn't currently track
-    /// per-player matches-played for the in-match decision, so age is
-    /// the cleanest available proxy for "this player needs minutes".
-    fn development_priority(sub: &MatchPlayer, today: NaiveDate) -> f32 {
-        let age = sub.age_at(today);
-        if age <= 19 {
-            1.0
-        } else if age <= 22 {
-            0.6
-        } else if age <= 25 {
-            0.2
-        } else {
-            0.0
         }
     }
 
@@ -1266,8 +1279,7 @@ impl Substitutions {
                     continue;
                 }
 
-                let dev = Self::development_priority(sub, today);
-                let in_score = SubScoring::sub_in_score(sub, need, fit, dev);
+                let in_score = SubScoring::sub_in_score(sub, need, fit, 0.0);
                 let tactical_bonus = Self::tactical_fit_bonus(out, sub, need);
 
                 // Live coach memory adapter — read tactical_trust / big-
@@ -1276,7 +1288,7 @@ impl Substitutions {
                     .map(|c| {
                         c.sub_in_adjustment(
                             sub.id,
-                            &CoachLiveAdapter::live_ctx_sub(sub, total_match_time_ms, today),
+                            &CoachLiveAdapter::live_ctx_sub(sub, live, today),
                         )
                     })
                     .unwrap_or(0.0);
@@ -1363,7 +1375,7 @@ impl Substitutions {
     /// the bench, however good he is when fresh.
     fn substitute_readiness(sub: &MatchPlayer) -> f32 {
         let condition = (sub.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-        sub.player_attributes.current_ability as f32 * condition
+        sub.bench_assessment.level(TacticalDuty::Support) * condition
     }
 }
 
@@ -1400,13 +1412,13 @@ impl CoachLiveAdapter {
     /// reads memory only.
     fn live_ctx_sub(
         sub: &MatchPlayer,
-        total_match_time_ms: u64,
+        live: &LiveSubstitutionStats,
         date: NaiveDate,
     ) -> CoachLiveMatchContext {
         CoachLiveMatchContext {
             date,
-            match_minute: (total_match_time_ms / 60_000) as u32,
-            goal_diff: 0,
+            match_minute: live.match_minute,
+            goal_diff: live.goal_diff,
             live_rating: 6.7,
             goals: 0,
             assists: 0,
@@ -1868,14 +1880,14 @@ mod tests {
         )]);
         let coach = CoachDecisionEngine::new(&memory, &profile, CoachStrategy::DevelopYouth)
             .with_player_intents(&intents);
-        let chosen = |lead| {
+        let chosen = |minute: u64, lead| {
             Substitutions::best_discretionary_pair_with_coach(
                 &field,
                 1,
                 TacticalNeed::Fatigue,
                 lead,
                 0,
-                75 * 60_000,
+                minute * 60_000,
                 today(),
                 1.0,
                 0.0,
@@ -1884,8 +1896,9 @@ mod tests {
             .unwrap()
             .1
         };
-        assert_eq!(chosen(2), 201);
-        assert_eq!(chosen(0), 200);
+        assert_eq!(chosen(75, 2), 201);
+        assert_eq!(chosen(88, 2), 201);
+        assert_eq!(chosen(89, 0), 200);
     }
 
     #[test]
@@ -2434,6 +2447,140 @@ mod tests {
         context.score.away_team = TeamScore::new_with_score(2, score_away);
         context.total_match_time = total_match_time;
         (field, context)
+    }
+
+    #[test]
+    fn the_real_bench_treats_the_keeper_first_and_takes_care_of_the_tired_teenager() {
+        use crate::r#match::engine::player::injury::InjuryGrade;
+        let (mut field, mut context) = make_match_context(0, 0, 58 * 60_000);
+        let keeper = field
+            .players
+            .iter_mut()
+            .find(|p| {
+                p.team_id == 1
+                    && p.tactical_position.current_position == PlayerPositionType::Goalkeeper
+            })
+            .unwrap();
+        let keeper_id = keeper.id;
+        keeper.on_injury(InjuryGrade::Serious, context.total_match_time);
+        let young = field
+            .players
+            .iter_mut()
+            .find(|p| {
+                p.team_id == 1
+                    && p.tactical_position.current_position == PlayerPositionType::ForwardLeft
+            })
+            .unwrap();
+        let young_id = young.id;
+        young.birth_date = d(2009, 1, 1);
+        young.player_attributes.condition = 4000;
+        Substitutions::process(&mut field, &mut context, 2, today());
+        let changes: Vec<_> = context
+            .substitutions
+            .iter()
+            .filter(|s| s.team_id == 1)
+            .map(|s| (s.player_out_id, s.reason))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (keeper_id, SubstitutionReason::CriticalInjury),
+                (young_id, SubstitutionReason::YouthProtection)
+            ]
+        );
+        assert_eq!(
+            field
+                .get_player(200)
+                .unwrap()
+                .tactical_position
+                .current_position,
+            PlayerPositionType::Goalkeeper
+        );
+    }
+
+    #[test]
+    fn the_real_bench_reconsiders_the_cameo_after_an_equaliser_and_obeys_the_last_window() {
+        use crate::club::staff::perception::RoleReading;
+        use crate::club::staff::{
+            CoachMatchSnapshot, CoachMemoryStore, CoachProfile, CoachStrategy, PlayerMatchIntent,
+        };
+        use crate::r#match::squad::selection::TacticalDuty;
+        let choose =
+            |lead: u8, equalised: bool, spent: bool, remaining: usize, attacking_form: bool| {
+                let time = 88 * 60_000;
+                let (mut field, mut context) = make_match_context(lead, 0, time);
+                if equalised {
+                    context.score.away_team = TeamScore::new_with_score(2, lead);
+                }
+                context.max_substitutions_per_team = remaining;
+                if spent {
+                    for _ in 0..context.substitution_windows.allowance() {
+                        context.substitution_windows.open(true);
+                    }
+                }
+                let shirt = if attacking_form {
+                    PlayerPositionType::ForwardLeft
+                } else {
+                    PlayerPositionType::MidfielderCenterLeft
+                };
+                for p in field.players.iter_mut().filter(|p| p.team_id == 1) {
+                    p.is_force_match_selection = p.tactical_position.current_position != shirt;
+                    p.player_attributes.condition = if p.is_force_match_selection {
+                        9100
+                    } else {
+                        3500
+                    };
+                }
+                field.substitutes.retain(|p| p.team_id != 1);
+                let mut first = build_player(231, 1, adult_birth(), shirt, 9500);
+                let mut prospect = build_player(
+                    232,
+                    1,
+                    today() - chrono::Duration::days(18 * 365),
+                    shirt,
+                    9500,
+                );
+                for duty in [TacticalDuty::Attack, TacticalDuty::Support] {
+                    first.bench_assessment.duties[duty as usize] = Some(RoleReading {
+                        level: 126.0,
+                        confidence: 0.8,
+                    });
+                    prospect.bench_assessment.duties[duty as usize] = Some(RoleReading {
+                        level: if attacking_form { 153.0 } else { 112.0 },
+                        confidence: 0.6,
+                    });
+                }
+                field.substitutes.extend([first, prospect]);
+                let mut coach = CoachMatchSnapshot::new(
+                    CoachMemoryStore::new(),
+                    CoachProfile::neutral(),
+                    CoachStrategy::DevelopYouth,
+                    today(),
+                );
+                coach.player_intents.insert(
+                    232,
+                    PlayerMatchIntent {
+                        development: true,
+                        room: 1.0,
+                        owed: 1.0,
+                        cameo_from: 75,
+                        minimum_lead: 2,
+                        succeeds: None,
+                    },
+                );
+                field.home_coach_snapshot = Some(coach);
+                Substitutions::process(&mut field, &mut context, 1, today());
+                context
+                    .substitutions
+                    .iter()
+                    .find(|s| s.team_id == 1)
+                    .map(|s| s.player_in_id)
+            };
+        assert_eq!(choose(2, false, false, 5, false), Some(232));
+        assert_eq!(choose(2, true, false, 5, false), Some(231));
+        assert_eq!(choose(0, false, false, 5, true), Some(232));
+        assert_eq!(choose(2, false, true, 5, false), None);
+        assert_eq!(choose(2, false, false, 0, false), None);
     }
 
     #[test]

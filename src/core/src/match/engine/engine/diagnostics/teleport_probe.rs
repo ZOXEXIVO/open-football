@@ -15,7 +15,7 @@ use nalgebra::Vector3;
 /// probe holds the position and the velocity either side of `Ball::update`
 /// and needs nothing else.
 #[cfg(feature = "match-logs")]
-pub(in crate::r#match::engine::engine) struct TeleportProbe {
+pub(crate) struct TeleportProbe {
     pos: Vector3<f32>,
     entry_velocity: Vector3<f32>,
     dead: bool,
@@ -23,7 +23,7 @@ pub(in crate::r#match::engine::engine) struct TeleportProbe {
 
 #[cfg(feature = "match-logs")]
 impl TeleportProbe {
-    pub(in crate::r#match::engine::engine) fn open(field: &MatchField) -> Self {
+    pub(crate) fn open(field: &MatchField) -> Self {
         tc::TeleportCensus::note_tick();
         Self {
             pos: field.ball.position,
@@ -37,16 +37,12 @@ impl TeleportProbe {
     }
 
     /// A checkpoint after `Ball::update`, where no travel is explained.
-    pub(in crate::r#match::engine::engine) fn at(&mut self, field: &MatchField, stage: usize) {
+    pub(crate) fn at(&mut self, field: &MatchField, stage: usize) {
         self.pos = tc::TeleportCensus::checkpoint(stage, self.pos, field.ball.position, self.dead);
     }
 
     /// The ball's own pass, whose travel its velocity does explain.
-    pub(in crate::r#match::engine::engine) fn ball_update(
-        &mut self,
-        field: &MatchField,
-        stage: usize,
-    ) {
+    pub(crate) fn ball_update(&mut self, field: &MatchField, stage: usize) {
         self.pos = tc::TeleportCensus::note_ball_update(
             stage,
             self.pos,

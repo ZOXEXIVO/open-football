@@ -294,6 +294,10 @@ pub struct Ball {
     /// [`contest::aerial_duel`]) or the cross contest — one of them, once.
     /// Reset when the ball is next struck.
     pub aerial_decided: bool,
+    /// Two opponents challenging for this delivery. A touch in the air
+    /// settles the duel. A delivery can also expire without a winner.
+    pub(crate) aerial_challengers: Option<[u32; 2]>,
+    pub(crate) completed_aerial_duel: Option<[u32; 2]>,
     pub contested_claim_count: u32,
     pub unowned_ticks: u32,
     /// Snapshot captured at the moment the ball became uncontrolled — ball
@@ -1020,6 +1024,7 @@ impl Ball {
     /// Record that `player_id` has just released the ball into open play
     /// from `position`. See [`Ball::last_release_player_id`].
     pub fn note_release(&mut self, player_id: u32, position: Vector3<f32>, tick: u64) {
+        self.record_aerial_contact(player_id);
         self.last_release_player_id = Some(player_id);
         self.last_release_position = position;
         self.last_release_tick = tick;
@@ -1527,6 +1532,7 @@ impl Ball {
     /// Record a meaningful touch. Drives restart resolution. `controlled`
     /// distinguishes a clean reception from a deflection / failed save.
     pub fn record_touch(&mut self, player_id: u32, team_id: u32, tick: u64, controlled: bool) {
+        self.record_aerial_contact(player_id);
         self.shot_met = self.untouched_shot_against(team_id);
         // The first man to play a cross decides it: a team-mate completes
         // it; an opponent, a keeper or a ball that has come to rest does not.
@@ -1705,6 +1711,7 @@ impl Ball {
         }
         self.shot_met = None;
         self.cross_in_flight = None;
+        self.aerial_challengers = None;
         self.last_shot_on_frame = false;
         self.cached_shot_target = None;
         self.pass_target_player_id = None;
@@ -1967,6 +1974,7 @@ impl Ball {
     /// centre spot, it is in the net travelling at whatever it was hit at.
     /// Sharing the body is what stops the two drifting apart.
     fn clear_for_dead_ball(&mut self) {
+        self.aerial_challengers = None;
         self.current_owner = None;
         self.controlled_by = None;
         self.reception = None;

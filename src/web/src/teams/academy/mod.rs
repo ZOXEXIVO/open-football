@@ -221,6 +221,7 @@ impl TeamAcademyPage {
                 let phase = AcademyPlayerPhase::from_age(age);
                 let readiness = scorer.score(p, now);
 
+                let view = PotentialStarsView::for_club(p, head_coach, Some(club.id), None, now);
                 Some(AcademyPlayer {
                     _id: p.id,
                     first_name: p.full_name.display_first_name().to_string(),
@@ -231,13 +232,9 @@ impl TeamAcademyPage {
                     country_code: country.code.clone(),
                     country_name: country.name.clone(),
                     age,
-                    current_ability: PotentialStarsView::current(p),
-                    potential_ability: PotentialStarsView::potential_by_staff(
-                        p, head_coach, false, now,
-                    ),
-                    potential_sort: PotentialStarsView::potential_value_by_staff(
-                        p, head_coach, false, now,
-                    ),
+                    current_ability: view.current,
+                    potential_ability: view.potential,
+                    potential_sort: view.projected_level,
                     conditions: (100f32 * (p.player_attributes.condition as f32 / 10000.0)) as u8,
                     phase_key: AcademyLabels::phase(phase),
                     phase_sort: phase.index(),

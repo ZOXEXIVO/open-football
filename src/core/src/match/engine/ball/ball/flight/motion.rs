@@ -171,7 +171,7 @@ impl SpinModel {
     }
 
     /// Decay applied once per airborne tick.
-    pub(in crate::r#match::engine::ball::ball) fn decayed(spin: Vector3<f32>) -> Vector3<f32> {
+    pub(crate) fn decayed(spin: Vector3<f32>) -> Vector3<f32> {
         if spin.norm_squared() < Self::NEGLIGIBLE * Self::NEGLIGIBLE {
             Vector3::zeros()
         } else {
@@ -186,10 +186,7 @@ impl SpinModel {
     /// back, sometimes stopping dead. This is the visible half of spin for
     /// anyone watching a ball bounce, and the old direction-preserving
     /// bounce (`v.x *= 0.95`) could express neither.
-    pub(in crate::r#match::engine::ball::ball) fn bounce_kick(
-        spin: Vector3<f32>,
-        velocity: Vector3<f32>,
-    ) -> (Vector3<f32>, f32) {
+    pub(crate) fn bounce_kick(spin: Vector3<f32>, velocity: Vector3<f32>) -> (Vector3<f32>, f32) {
         let Some(dir) = Vector3::new(velocity.x, velocity.y, 0.0).try_normalize(1.0e-4) else {
             return (Vector3::zeros(), 0.35);
         };
@@ -711,10 +708,7 @@ impl Ball {
         self.carry(carrier);
     }
 
-    pub(in crate::r#match::engine::ball::ball) fn move_to(
-        &mut self,
-        tick_context: &GameTickContext,
-    ) {
+    pub(crate) fn move_to(&mut self, tick_context: &GameTickContext) {
         let has_owner = self.current_owner.is_some();
         #[cfg(feature = "match-logs")]
         if !has_owner {
@@ -763,10 +757,7 @@ impl Ball {
         }
     }
 
-    pub(in crate::r#match::engine::ball::ball) fn check_boundary_collision(
-        &mut self,
-        context: &MatchContext,
-    ) {
+    pub(crate) fn check_boundary_collision(&mut self, context: &MatchContext) {
         // A ball in the goal is BEHIND the endline by design and the netting
         // owns it (see `net.rs`). Clamping it back onto the pitch here is
         // exactly the bug this whole path used to have — the ball reappeared

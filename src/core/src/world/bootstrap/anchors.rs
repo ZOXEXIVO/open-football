@@ -145,7 +145,7 @@ impl Country {
 impl SimulatorData {
     /// At world construction, from each man's record. The pool has no club
     /// to read him against, and what he dreams of does not need one.
-    pub(in crate::world) fn seed_player_anchors(&mut self) {
+    pub(crate) fn seed_player_anchors(&mut self) {
         if MarketSwitches::career_anchors_off() {
             return;
         }

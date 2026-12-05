@@ -26,36 +26,65 @@
 
 use super::NationalTeam;
 use super::types::NationalMatchImportance;
+use crate::club::staff::perception::FootballObserver;
+use crate::club::staff::perception::RoleAssessment;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType};
 use chrono::{Datelike, NaiveDate};
 
-impl NationalTeam {
-    /// Merit for fielding `player` in a specific tactical slot, adjusted
-    /// for freshness and low-stakes experimentation. Preserves the legacy
-    /// `pos_fit * 3 + ability` ordering as the merit base, then applies
-    /// the rotation deltas on the same scale.
-    pub(super) fn matchday_position_score(
-        player: &Player,
-        pos: PlayerPositionType,
+pub(super) struct NationalMatchday {
+    levels: rustc_hash::FxHashMap<u32, [f32; 4]>,
+}
+
+impl NationalMatchday {
+    pub(super) fn new(
+        players: &[&Player],
         importance: NationalMatchImportance,
         date: NaiveDate,
-    ) -> f32 {
-        let pos_fit = player.positions.get_level(pos) as f32;
-        let ability = player.player_attributes.current_ability as f32;
-        let merit = pos_fit * 3.0 + ability;
-        merit + Self::matchday_rotation_delta(player, importance, date)
+    ) -> Self {
+        let levels = players
+            .iter()
+            .map(|p| {
+                let roles = RoleAssessment::for_squad(p, FootballObserver::Public, date);
+                let fresh = NationalTeam::matchday_rotation_delta(p, importance, date);
+                let levels = roles.map(|duties| {
+                    duties[TacticalDuty::Support as usize]
+                        .for_shirt()
+                        .map_or(80.0, |r| r.level)
+                        + fresh
+                });
+                (p.id, levels)
+            })
+            .collect();
+        Self { levels }
     }
 
-    /// Merit for fielding `player` at their natural best position — used
-    /// for the goalkeeper pick, the "fill any remaining slot" pass, and
-    /// bench ordering, where no specific slot is being contested.
+    fn score(&self, player: &Player, slot: Option<PlayerPositionType>) -> f32 {
+        let pos = slot.unwrap_or_else(|| player.position());
+        let familiarity = slot.map_or(0.0, |p| f32::from(player.positions.get_level(p)) * 3.0);
+        self.levels[&player.id][pos.position_group().index()] + familiarity
+    }
+
+    pub(super) fn compare(
+        &self,
+        a: &Player,
+        b: &Player,
+        slot: Option<PlayerPositionType>,
+    ) -> std::cmp::Ordering {
+        self.score(a, slot)
+            .total_cmp(&self.score(b, slot))
+            .then_with(|| b.id.cmp(&a.id))
+    }
+}
+
+impl NationalTeam {
+    #[cfg(test)]
     pub(super) fn matchday_overall_score(
         player: &Player,
         importance: NationalMatchImportance,
         date: NaiveDate,
     ) -> f32 {
-        let ability = player.player_attributes.current_ability as f32;
-        ability + Self::matchday_rotation_delta(player, importance, date)
+        NationalMatchday::new(&[player], importance, date).score(player, None)
     }
 
     /// Combined freshness + experimentation adjustment, in points on the
@@ -105,8 +134,7 @@ impl NationalTeam {
         } else {
             0.8
         };
-        let physical = (player.skills.physical.match_readiness / 20.0).clamp(0.0, 1.0);
-        (condition * 0.7 + sharpness * 0.2 + physical * 0.1).clamp(0.0, 1.0)
+        (condition * 0.8 + sharpness * 0.2).clamp(0.0, 1.0)
     }
 
     /// Non-negative experimentation term: low-stakes fixtures lift

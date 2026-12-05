@@ -17,7 +17,7 @@ use crate::transfers::loan::agreement::ParentWillingness;
 use std::cmp::Reverse;
 
 /// The loan-out scan.
-pub(in crate::transfers::squad) struct LoanOutScan;
+pub(super) struct LoanOutScan;
 
 /// How aggressively the club's philosophy sends people out on loan.
 #[derive(Clone, Copy)]
@@ -44,7 +44,7 @@ struct GroupDepth {
 impl LoanOutScan {
     /// Identify loan-out candidates based on club reputation tier.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::transfers::squad) fn identify(
+    pub(super) fn identify(
         club: &Club,
         squad: &[SquadPlayerInfo],
         rep_level: &ReputationLevel,
@@ -173,20 +173,10 @@ impl LoanOutScan {
             .as_ref()
             .map(|plan| plan.role == PlayerPlanRole::Development)
             .unwrap_or(false);
-        if !on_a_development_pathway {
-            if let (Some(transfer_date), Some((window_start, window_end))) =
-                (player.last_transfer_date, current_window)
-                && transfer_date >= window_start
-                && transfer_date <= window_end
-            {
-                return true;
-            }
-            // …and the evaluation window it bought him. A club that just
-            // signed a man does not lend him out because a depth cap says
-            // so.
-            if player.signing_protection_active(date) {
-                return true;
-            }
+        if !on_a_development_pathway
+            && (player.signed_in_window(current_window) || player.signing_protection_active(date))
+        {
+            return true;
         }
 
         // And the one reading that is about the club's position rather

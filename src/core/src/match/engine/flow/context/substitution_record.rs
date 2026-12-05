@@ -143,7 +143,13 @@ impl MatchContext {
     }
 
     pub fn can_substitute(&self, team_id: u32) -> bool {
+        let windows = &self.substitution_windows;
         self.subs_used_by_team(team_id) < self.max_substitutions_per_team
+            && (windows.at_interval()
+                || windows.spent(team_id == self.field_home_team_id) < windows.allowance()
+                || self.substitutions.iter().any(|change| {
+                    change.team_id == team_id && change.match_time == self.total_match_time
+                }))
     }
 
     pub fn record_substitution(

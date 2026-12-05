@@ -35,6 +35,7 @@ use crate::club::staff::coach::shares::{
 };
 use crate::club::staff::coach::standing::{StandingRead, StandingRung};
 use crate::club::staff::goalkeeping::{KeeperRoomPlan, KeeperTier};
+use crate::club::staff::perception::FootballObserver;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::{
     MatchTacticType, Player, PlayerCollection, PlayerFieldPositionGroup, PlayerPositionType,
@@ -164,8 +165,12 @@ pub struct PlayerPlanEntry {
     /// For [`PlannedRole::SuccessionHeir`], the incumbent he is being
     /// groomed to replace.
     pub succeeds: Option<u32>,
-    /// Progress belongs to this intention, and survives unchanged reviews.
+    /// Usage at the start of the active share interval.
     pub baseline: PlayerUsage,
+    accrued_expected: f32,
+    accrued_minutes: u32,
+    club: Option<u32>,
+    spell_began: Option<NaiveDate>,
     /// The shirt of the formation he is planned for.
     pub shirt: Option<PlayerPositionType>,
     /// Men planned ahead of him for it: 0 is the first choice.
@@ -176,26 +181,42 @@ pub struct PlayerPlanEntry {
     /// A commitment the plan could not keep, because a stronger one asked
     /// for the same shirt.
     pub unmet_floor: Option<PlanFloorKind>,
+    /// The strongest commitment actually considered when dividing this shirt.
+    pub floor: Option<PlanFloor>,
 }
 
 impl PlayerPlanEntry {
+    fn football(&self, usage: PlayerUsage) -> (f32, u32) {
+        let progress = usage.since(self.baseline);
+        (
+            self.accrued_expected + self.share * f32::from(progress.eligible),
+            self.accrued_minutes.saturating_add(progress.minutes),
+        )
+    }
+
+    fn football_here(&self, player: &Player) -> (f32, u32) {
+        if self.shirt.is_none() || self.spell_began != player.playing_squad_since() {
+            return (0.0, 0);
+        }
+        self.football(PlayerUsage::of(player))
+    }
+
     /// Football the plan owes him, in matches: what his share would have
     /// given him over the fixtures he was eligible for since his role was
     /// set, less what he has played. Negative when he is ahead of it.
     pub fn owed(&self, player: &Player) -> f32 {
-        let progress = PlayerUsage::of(player).since(self.baseline);
-        self.share * f32::from(progress.eligible) - progress.minutes as f32 / 90.0
+        let (expected, played) = self.football_here(player);
+        expected - played as f32 / 90.0
     }
 
     /// The part of the football the plan has given him so far that he has
     /// not had: nothing when he has played it all, 1.0 when none of it.
     pub fn shortfall(&self, player: &Player) -> f32 {
-        let progress = PlayerUsage::of(player).since(self.baseline);
-        let given = self.share * f32::from(progress.eligible);
+        let (given, played) = self.football_here(player);
         if given <= 0.0 {
             return 0.0;
         }
-        ((given - progress.minutes as f32 / 90.0) / given).clamp(0.0, 1.0)
+        ((given - played as f32 / 90.0) / given).clamp(0.0, 1.0)
     }
 }
 
@@ -214,7 +235,9 @@ struct ShirtDivision {
 /// What a coach plans from: the squad in front of him, the shape he plays,
 /// and the season the club expects.
 pub struct PlanReading<'a> {
+    pub observer: FootballObserver<'a>,
     pub players: &'a PlayerCollection,
+    pub club_id: Option<u32>,
     pub tactics: &'a Tactics,
     pub keepers: Option<&'a KeeperRoomPlan>,
     pub memory: Option<&'a CoachMemoryStore>,
@@ -231,7 +254,9 @@ impl<'a> PlanReading<'a> {
     /// A reading with nothing known beyond the squad and its shape.
     pub fn of(players: &'a PlayerCollection, tactics: &'a Tactics, today: NaiveDate) -> Self {
         PlanReading {
+            observer: FootballObserver::Public,
             players,
+            club_id: None,
             tactics,
             keepers: None,
             memory: None,
@@ -274,6 +299,10 @@ impl CoachSquadPlan {
 
     pub fn role_of(&self, player_id: u32) -> Option<PlannedRole> {
         self.entries.get(&player_id).map(|e| e.role)
+    }
+
+    pub fn last_review(&self) -> Option<(NaiveDate, MatchTacticType)> {
+        self.last_revised.zip(self.formation)
     }
 
     pub fn entry(&self, player_id: u32) -> Option<&PlayerPlanEntry> {
@@ -334,10 +363,15 @@ impl CoachSquadPlan {
                 set_on: today,
                 succeeds: None,
                 baseline: Default::default(),
+                accrued_expected: 0.0,
+                accrued_minutes: 0,
+                club: None,
+                spell_began: None,
                 shirt: None,
                 place: 0,
                 share: 0.0,
                 unmet_floor: None,
+                floor: None,
             },
         );
     }
@@ -370,13 +404,14 @@ impl CoachSquadPlan {
     pub fn revise(&mut self, reading: &PlanReading<'_>) -> Vec<(u32, PlannedRole)> {
         let today = reading.today;
         let squad: Vec<&Player> = reading.players.iter().collect();
-        let chart = SquadDepthChart::build(
+        let chart = SquadDepthChart::for_observer(
             &squad,
             reading.tactics,
             reading.keepers,
             reading.memory,
             reading.climate.side,
             today,
+            reading.observer,
         );
         let by_id: FxHashMap<u32, &Player> = squad.iter().map(|p| (p.id, *p)).collect();
         let drafted = self.draft_entries(&chart, &by_id, reading, today);
@@ -463,9 +498,14 @@ impl CoachSquadPlan {
                         set_on: today,
                         succeeds,
                         baseline: PlayerUsage::of(player),
+                        accrued_expected: 0.0,
+                        accrued_minutes: 0,
+                        club: reading.club_id,
+                        spell_began: player.playing_squad_since(),
                         shirt: Some(depth.slot),
                         place: i.min(u8::MAX as usize) as u8,
                         share: slot.map(|s| division.shares[s]).unwrap_or(0.0),
+                        floor: slot.and_then(|s| division.floors[s]),
                         unmet_floor: slot
                             .filter(|s| division.unmet.contains(s))
                             .and_then(|s| division.floors[s].map(|f| f.kind)),
@@ -580,14 +620,20 @@ impl CoachSquadPlan {
         today: NaiveDate,
         formation: MatchTacticType,
     ) -> Vec<(u32, PlannedRole)> {
-        // A role that has not changed keeps the day it was set and the
-        // ledger opened on it; only what the role is planned for moves.
         let mut changes = Vec::new();
         for (id, mut entry) in drafted {
             match self.entries.get(&id) {
-                Some(standing) if standing.role == entry.role => {
+                Some(standing)
+                    if standing.role == entry.role
+                        && (standing.shirt.is_none()
+                            || (standing.club, standing.spell_began)
+                                == (entry.club, entry.spell_began)) =>
+                {
                     entry.set_on = standing.set_on;
-                    entry.baseline = standing.baseline;
+                    if standing.shirt.is_some() {
+                        (entry.accrued_expected, entry.accrued_minutes) =
+                            standing.football(entry.baseline);
+                    }
                 }
                 _ => changes.push((id, entry.role)),
             }
@@ -737,9 +783,11 @@ impl CoachSquadPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RoleFamiliarity;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::builder::PlayerBuilder;
     use crate::club::player::plan::PlayerPlan;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::staff::coach::memory::CoachMemory;
     use crate::club::staff::coach::projection::BorrowerPlayingTime;
     use crate::club::staff::coach::standing::{CoachStanding, StandingRung};
@@ -754,6 +802,71 @@ mod tests {
 
     /// Fixtures for the squad-plan derivation.
     struct Fx;
+
+    #[test]
+    fn football_audit_share_review_preserves_the_ten_played_fixtures() {
+        let today = Fx::date();
+        let mut p = Fx::player(9, Striker, 90, 25);
+        let mut plan = CoachSquadPlan::new();
+        plan.force_role(p.id, PlannedRole::Rotation, today);
+        let initial = plan.entries.get_mut(&p.id).unwrap();
+        initial.club = Some(1);
+        initial.share = 0.6;
+        initial.shirt = Some(Striker);
+        p.happiness.eligible_official_matches_since_join = 10;
+        p.happiness.official_minutes_since_join = 450;
+        assert!((plan.entry(p.id).unwrap().owed(&p) - 1.0).abs() < 0.0001);
+        let review = |plan: &mut CoachSquadPlan, p: &Player| {
+            let mut draft = *plan.entry(p.id).unwrap();
+            draft.share = 0.3;
+            draft.baseline = PlayerUsage::of(p);
+            plan.commit_draft(
+                [(p.id, draft)].into_iter().collect(),
+                &[(p.id, p)].into_iter().collect(),
+                today + Duration::days(1),
+                MatchTacticType::T442,
+            );
+        };
+        review(&mut plan, &p);
+        let at_review = plan.entry(p.id).unwrap().owed(&p);
+        review(&mut plan, &p);
+        let repeated = plan.entry(p.id).unwrap().owed(&p);
+        assert!((plan.entry(p.id).unwrap().shortfall(&p) - 1.0 / 6.0).abs() < 0.0001);
+        p.player_attributes.is_injured = true;
+        review(&mut plan, &p);
+        assert_eq!(plan.entry(p.id).unwrap().owed(&p), repeated);
+        p.player_attributes.is_injured = false;
+        p.happiness.eligible_official_matches_since_join += 1;
+        let after = plan.entry(p.id).unwrap().owed(&p);
+        assert!(
+            (at_review - 1.0).abs() < 0.0001
+                && (repeated - 1.0).abs() < 0.0001
+                && (after - 1.3).abs() < 0.0001,
+            "expected 1.0 at review and repeat, 1.3 after one omission; observed {at_review}, {repeated}, {after}"
+        );
+        assert!((plan.entry(p.id).unwrap().shortfall(&p) - 1.3 / 6.3).abs() < 0.0001);
+        let fresh = |plan: &mut CoachSquadPlan, p: &Player, role, club| {
+            let mut draft = *plan.entry(p.id).unwrap();
+            draft.role = role;
+            draft.club = Some(club);
+            draft.spell_began = p.playing_squad_since();
+            draft.baseline = PlayerUsage::of(p);
+            draft.accrued_expected = 0.0;
+            draft.accrued_minutes = 0;
+            plan.commit_draft(
+                [(p.id, draft)].into_iter().collect(),
+                &[(p.id, p)].into_iter().collect(),
+                today + Duration::days(2),
+                MatchTacticType::T442,
+            );
+        };
+        fresh(&mut plan, &p, PlannedRole::Starter, 1);
+        assert_eq!(plan.entry(p.id).unwrap().owed(&p), 0.0);
+        p.happiness.eligible_official_matches_since_join += 1;
+        assert!((plan.entry(p.id).unwrap().owed(&p) - 0.3).abs() < 0.0001);
+        fresh(&mut plan, &p, PlannedRole::Starter, 2);
+        assert_eq!(plan.entry(p.id).unwrap().owed(&p), 0.0);
+    }
 
     impl Fx {
         fn date() -> NaiveDate {
@@ -774,7 +887,7 @@ mod tests {
             let mut contract =
                 PlayerClubContract::new(50_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
             contract.squad_status = PlayerSquadStatus::MainBackupPlayer;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("T".into(), format!("P{id}")))
                 .birth_date(
@@ -792,7 +905,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::date(), ability);
+            player
         }
 
         fn player(id: u32, pos: PlayerPositionType, ability: u8, age: u8) -> Player {
@@ -1653,7 +1768,7 @@ mod tests {
         for player in squad.iter() {
             let shirt = plan.entry(player.id).unwrap().shirt.unwrap();
             assert!(
-                crate::RoleFamiliarity::credit_at(crate::RoleFamiliarity::level_for_slot(
+                RoleFamiliarity::credit_at(RoleFamiliarity::level_for_slot(
                     &player.positions,
                     shirt
                 )) > 0.0,

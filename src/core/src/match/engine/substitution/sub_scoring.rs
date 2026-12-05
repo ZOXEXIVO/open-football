@@ -325,147 +325,36 @@ impl SubScoring {
         position_fit: f32,
         development_priority: f32,
     ) -> f32 {
-        let ca = (sub.player_attributes.current_ability as f32 / 200.0).clamp(0.0, 1.0);
-        let cond = (sub.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-        let mut s = 0.30 * position_fit + 0.20 * ca + 0.14 * cond;
-
-        let trait_fit = Self::trait_fit_score(sub, need);
-        let need_fit = Self::need_fit_score(sub, need);
-
-        s += 0.20 * need_fit;
-        s += 0.10 * trait_fit;
-        s += 0.06 * development_priority;
-        s
-    }
-
-    fn need_fit_score(sub: &MatchPlayer, need: TacticalNeed) -> f32 {
-        let s = &sub.skills;
-        let pos_group = sub.tactical_position.current_position.position_group();
-        match need {
-            TacticalNeed::Chasing => {
-                if !matches!(
-                    pos_group,
-                    PlayerFieldPositionGroup::Forward | PlayerFieldPositionGroup::Midfielder
-                ) {
-                    return 0.1;
-                }
-                (s.physical.pace * 0.30
-                    + s.mental.off_the_ball * 0.25
-                    + s.technical.finishing * 0.25
-                    + s.technical.crossing * 0.20)
-                    / 20.0
-            }
-            TacticalNeed::ProtectingLead => {
-                if !matches!(
-                    pos_group,
-                    PlayerFieldPositionGroup::Defender | PlayerFieldPositionGroup::Midfielder
-                ) {
-                    return 0.1;
-                }
-                (s.mental.positioning * 0.30
-                    + s.technical.tackling * 0.25
-                    + s.mental.concentration * 0.25
-                    + s.mental.work_rate * 0.20)
-                    / 20.0
-            }
-            TacticalNeed::LosingMidfield => {
-                if pos_group != PlayerFieldPositionGroup::Midfielder {
-                    return 0.1;
-                }
-                (s.technical.passing * 0.30
-                    + s.mental.vision * 0.25
-                    + s.mental.decisions * 0.25
-                    + s.mental.composure * 0.20)
-                    / 20.0
-            }
-            TacticalNeed::BeingPressed => {
-                (s.mental.composure * 0.30
-                    + s.technical.first_touch * 0.30
-                    + s.technical.passing * 0.20
-                    + s.technical.technique * 0.20)
-                    / 20.0
-            }
-            TacticalNeed::NeedingCrosses => {
-                let wide = matches!(
-                    sub.tactical_position.current_position,
+        use crate::r#match::squad::selection::TacticalDuty;
+        let position = sub.tactical_position.current_position;
+        let (duty, natural) = match need {
+            TacticalNeed::Chasing => (TacticalDuty::Attack, position.is_forward()),
+            TacticalNeed::NeedingCrosses => (
+                TacticalDuty::Attack,
+                matches!(
+                    position,
                     PlayerPositionType::WingbackLeft
                         | PlayerPositionType::WingbackRight
                         | PlayerPositionType::MidfielderLeft
                         | PlayerPositionType::MidfielderRight
                         | PlayerPositionType::ForwardLeft
                         | PlayerPositionType::ForwardRight
-                );
-                if !wide {
-                    return 0.2;
-                }
-                (s.technical.crossing * 0.40 + s.physical.pace * 0.30 + s.physical.stamina * 0.30)
-                    / 20.0
-            }
-            TacticalNeed::Fatigue => 0.5,
-        }
-    }
-
-    fn trait_fit_score(sub: &MatchPlayer, need: TacticalNeed) -> f32 {
-        use crate::club::player::traits::PlayerTrait;
-        let mut s: f32 = 0.0;
-        match need {
-            TacticalNeed::Chasing => {
-                if sub.has_trait(PlayerTrait::GetsIntoOppositionArea) {
-                    s += 0.3;
-                }
-                if sub.has_trait(PlayerTrait::ArrivesLateInOppositionArea) {
-                    s += 0.2;
-                }
-                if sub.has_trait(PlayerTrait::RunsWithBallOften) {
-                    s += 0.2;
-                }
-                if sub.has_trait(PlayerTrait::PowersShots)
-                    || sub.has_trait(PlayerTrait::PlacesShots)
-                {
-                    s += 0.1;
-                }
-            }
-            TacticalNeed::ProtectingLead => {
-                if sub.has_trait(PlayerTrait::StaysBack) {
-                    s += 0.3;
-                }
-                if sub.has_trait(PlayerTrait::MarkTightly) {
-                    s += 0.2;
-                }
-                if sub.has_trait(PlayerTrait::StaysOnFeet) {
-                    s += 0.2;
-                }
-            }
-            TacticalNeed::LosingMidfield => {
-                if sub.has_trait(PlayerTrait::Playmaker) {
-                    s += 0.4;
-                }
-                if sub.has_trait(PlayerTrait::PlaysShortPasses)
-                    || sub.has_trait(PlayerTrait::TriesThroughBalls)
-                    || sub.has_trait(PlayerTrait::LikesToSwitchPlay)
-                {
-                    s += 0.2;
-                }
-            }
-            TacticalNeed::BeingPressed => {
-                if sub.has_trait(PlayerTrait::Playmaker) {
-                    s += 0.2;
-                }
-                if sub.has_trait(PlayerTrait::PlaysShortPasses) {
-                    s += 0.2;
-                }
-            }
-            TacticalNeed::NeedingCrosses => {
-                if sub.has_trait(PlayerTrait::HugsLine) {
-                    s += 0.4;
-                }
-                if sub.has_trait(PlayerTrait::CurlsBall) {
-                    s += 0.2;
-                }
-            }
-            TacticalNeed::Fatigue => {}
-        }
-        s.clamp(0.0, 1.0)
+                ),
+            ),
+            TacticalNeed::ProtectingLead => (TacticalDuty::Defend, position.is_defender()),
+            TacticalNeed::LosingMidfield | TacticalNeed::BeingPressed => (
+                TacticalDuty::Support,
+                position.position_group() == PlayerFieldPositionGroup::Midfielder,
+            ),
+            TacticalNeed::Fatigue => (TacticalDuty::Support, false),
+        };
+        let level = sub.bench_assessment.level(duty) / 200.0;
+        let condition = (f32::from(sub.player_attributes.condition) / 10_000.0).clamp(0.0, 1.0);
+        0.30 * position_fit
+            + 0.40 * level
+            + 0.14 * condition
+            + if natural { 0.10 } else { 0.0 }
+            + 0.06 * development_priority
     }
 }
 

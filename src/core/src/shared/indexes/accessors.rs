@@ -118,6 +118,13 @@ pub struct ActiveMonitoringRow {
 
 #[derive(Debug, Clone)]
 pub struct ScoutingReportRow {
+    pub duty_key: Option<&'static str>,
+    pub reason_key: Option<&'static str>,
+    pub source_key: &'static str,
+    pub source_observer: Option<String>,
+    pub source_date: Option<NaiveDate>,
+    pub fixture_id: Option<String>,
+    pub question_key: Option<&'static str>,
     pub player_id: u32,
     pub player_slug: String,
     pub player_name: String,
@@ -154,9 +161,8 @@ pub struct ScoutingAssignmentRow {
     pub observation_count: u32,
     pub reports_produced: u32,
     pub completed: bool,
-    pub min_technical_avg: f32,
-    pub min_mental_avg: f32,
-    pub min_physical_avg: f32,
+    pub duty_key: &'static str,
+    pub reason_key: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -1185,7 +1191,26 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
             .assignment_lookup
             .get(&r.assignment_id)
             .map(|a| a.transfer_request_id);
+        let basis = r.basis.as_ref();
         ScoutingReportRow {
+            duty_key: basis.map(|b| b.duty.as_i18n_key()),
+            reason_key: basis
+                .and_then(|b| b.reason.as_ref())
+                .map(|r| r.as_i18n_key()),
+            source_key: basis.map_or("sc_unverified", |b| {
+                if b.attended {
+                    "sc_firsthand"
+                } else {
+                    "sc_desk"
+                }
+            }),
+            source_observer: basis.and_then(|b| b.observer).map(|id| self.staff_name(id)),
+            source_date: basis.map(|b| b.date),
+            fixture_id: basis
+                .and_then(|b| b.evidence.as_ref())
+                .and_then(|e| e.example.context.fixture_id.as_ref())
+                .map(|s| s.to_string()),
+            question_key: basis.map_or(Some("sc_watch_minutes"), |b| b.question),
             player_id: r.player_id,
             player_slug,
             player_name,
@@ -1197,7 +1222,9 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
             recommendation_key: r.recommendation.as_i18n_key().to_string(),
             assessed_ability: r.assessed_ability,
             assessed_potential: r.assessed_potential,
-            confidence_pct: ((r.confidence * 100.0).round().min(100.0)) as u8,
+            confidence_pct: basis.map_or(0, |_| {
+                (r.confidence * 100.0).round().clamp(0.0, 100.0) as u8
+            }),
             role_fit_pct: ((r.role_fit * 100.0).round().min(125.0)) as u8,
             estimated_value: r.estimated_value,
             risk_flag_keys: r
@@ -1252,9 +1279,8 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
                 observation_count: a.observations.len() as u32,
                 reports_produced: a.reports_produced,
                 completed: a.completed,
-                min_technical_avg: a.role_profile.min_technical_avg,
-                min_mental_avg: a.role_profile.min_mental_avg,
-                min_physical_avg: a.role_profile.min_physical_avg,
+                duty_key: a.duty.as_i18n_key(),
+                reason_key: a.reason.as_ref().map(|r| r.as_i18n_key()),
             })
             .collect();
         scouting_assignments.sort_by(|a, b| {
@@ -1551,6 +1577,7 @@ mod interested_clubs_tests {
                 9001,
                 0.0,
                 ShortlistCandidate {
+                    basis: None,
                     player_id: MAXIMENKO,
                     score: 0.5,
                     estimated_fee: 0.0,
@@ -1885,6 +1912,7 @@ mod interested_clubs_tests {
         samb.transfer_plan
             .scouting_reports
             .push(DetailedScoutingReport {
+                basis: None,
                 player_id: MAXIMENKO,
                 assignment_id: 1,
                 assessed_ability: 165,

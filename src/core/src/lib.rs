@@ -432,7 +432,11 @@ pub use crate::r#match::engine::ball::ball::strike_diag;
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::engine::ball::ball::teleport;
 #[cfg(feature = "match-logs")]
+pub use crate::r#match::engine::engine::heatmap as heatmap_diag;
+#[cfg(feature = "match-logs")]
 pub use crate::r#match::engine::engine::shot_gate_stats;
+#[cfg(feature = "match-logs")]
+pub use crate::r#match::engine::engine::spacing as spacing_diag;
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::engine::engine::stuck_exit_stats;
 #[cfg(feature = "match-logs")]
@@ -449,8 +453,6 @@ pub use crate::r#match::engine::player::events::players::shot_accuracy_diag;
 pub use crate::r#match::engine::player::strategies::processor::chase_diag;
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::engine::psychology::lapse::lapse_diag;
-#[cfg(feature = "match-logs")]
-pub use crate::r#match::engine::engine::heatmap as heatmap_diag;
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::midfielders::states::shared::onball_diag as mid_onball_diag;
 #[cfg(feature = "match-logs")]
@@ -471,8 +473,6 @@ pub use crate::r#match::player::strategies::players::ops::forward_shot_decision:
 pub use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag;
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::player::waypoints::census as waypoint_census;
-#[cfg(feature = "match-logs")]
-pub use crate::r#match::engine::engine::spacing as spacing_diag;
 
 static STORE_MATCH_EVENTS_MODE: AtomicBool = AtomicBool::new(false);
 static MATCH_RECORDINGS_MODE: AtomicBool = AtomicBool::new(false);

@@ -1,6 +1,10 @@
 use super::{AcademyDevelopmentIdentity, AcademyPlayerPhase, AcademyTier, ClubAcademy};
 use crate::Staff;
 use crate::club::player::development::{MatchFootball, SessionWork, SkillKey};
+use crate::club::player::training::observation::{
+    TrainingAvailability, TrainingDay, TrainingDelivery, TrainingObservation, TrainingOpportunity,
+    TrainingPlace,
+};
 use crate::context::GlobalContext;
 use crate::{Person, PlayerFieldPositionGroup};
 use chrono::{Datelike, NaiveDate};
@@ -73,13 +77,35 @@ impl ClubAcademy {
         let youth_bonus = self.youth_coaching_bonus();
         let identity = self.development_identity;
         let standard = self.standard_of_football();
+        let reader = TrainingObservation::reader();
+        let place = TrainingPlace {
+            club: ctx.club.as_ref().map(|c| c.id),
+            team: None,
+        };
 
         for player in &mut self.players.players {
+            let phase = AcademyPlayerPhase::from_age(player.age(date));
+            let sessions = tier.sessions_for_phase(phase.index());
+            if let Some(reader) = reader {
+                reader.planned(
+                    player,
+                    TrainingOpportunity {
+                        date,
+                        place,
+                        day: TrainingDay::default(),
+                        session: None,
+                        count: sessions,
+                        status: if player.player_attributes.is_injured {
+                            TrainingAvailability::Injury
+                        } else {
+                            TrainingAvailability::Eligible
+                        },
+                    },
+                );
+            }
             if player.player_attributes.is_injured {
                 continue;
             }
-            let phase = AcademyPlayerPhase::from_age(player.age(date));
-            let sessions = tier.sessions_for_phase(phase.index());
             let group = player.position().position_group();
             let (id_tech, id_mental, id_phys) =
                 IdentityTrainingMultipliers::for_identity(identity, group);
@@ -97,6 +123,9 @@ impl ClubAcademy {
             work.scale_quality(environment * youth_bonus * variance);
 
             for _ in 0..sessions {
+                if let Some(reader) = reader {
+                    reader.delivered(player, date, &work, TrainingDelivery::Academy(place));
+                }
                 player.on_training_session(&work, date);
             }
             let games = MatchFootball {
@@ -106,6 +135,9 @@ impl ClubAcademy {
                 season_rating: 0.0,
                 season_games: 0,
             };
+            if let Some(reader) = reader {
+                reader.academy_games(player, place, &games);
+            }
             player.bank_football(&games, date);
         }
     }

@@ -13,7 +13,6 @@ use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
-use crate::shared::CurrencyValue;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::market::TransferListingType;
 use crate::{TransferInterestSource, TransferInterestStage};
@@ -37,7 +36,7 @@ use crate::transfers::loan::home::HomeLoanGates;
 use crate::transfers::pipeline::LoanDestinationPreference;
 use crate::transfers::pipeline::processor::{PlayerSummary, SellerPlausibilityContext};
 use crate::transfers::squad::standing::CareerRecordSnapshot;
-use crate::transfers::value::PlayerValuationCalculator;
+use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::club::ClubView;
 use crate::{
     Club, Country, Person, Player, PlayerFieldPositionGroup, PlayerSquadStatus, PlayerStatusType,
@@ -48,11 +47,10 @@ use crate::{
 /// and the club's, resolved once per club so every player of the club is
 /// projected against the same numbers, whichever pass asks.
 pub(crate) struct SummaryClubContext {
-    price_level: f32,
+    fees: ScoutingFees,
     country_reputation: u16,
     country_region: ScoutingRegion,
     seller_league_rep: u16,
-    seller_club_rep: u16,
     club_world_rep: i16,
     seller_club_rep_score: f32,
     seller_league_id: Option<u32>,
@@ -72,15 +70,13 @@ impl SummaryClubContext {
         date: NaiveDate,
         stage_parent_loan: bool,
     ) -> Self {
-        let (seller_league_rep, seller_club_rep) =
-            PlayerValuationCalculator::seller_context(country, club);
+        let fees = ScoutingFees::of(country, club);
         let main_team = club.teams.main();
         SummaryClubContext {
-            price_level: country.settings.pricing.price_level,
+            seller_league_rep: fees.league,
+            fees,
             country_reputation: country.reputation,
             country_region: ScoutingRegion::from_country(country.continent_id, &country.code),
-            seller_league_rep,
-            seller_club_rep,
             club_world_rep: ClubView::club_world_reputation(club),
             seller_club_rep_score: main_team
                 .map(|t| t.reputation.overall_score())
@@ -104,7 +100,7 @@ impl SummaryClubContext {
         }
     }
 
-    pub(in crate::transfers) fn ranks(&self) -> &ClubGroupRanks {
+    pub(crate) fn ranks(&self) -> &ClubGroupRanks {
         &self.group_ranks
     }
 }
@@ -142,7 +138,7 @@ impl PlayerSummaryBuilder {
         Self::with_experience(country, club, ctx, team, player, date, experience)
     }
 
-    pub(in crate::transfers) fn with_experience(
+    pub(crate) fn with_experience(
         country: &Country,
         club: &Club,
         ctx: &SummaryClubContext,
@@ -154,7 +150,7 @@ impl PlayerSummaryBuilder {
         let mut summary =
             SummaryInputs::of(country, club, ctx, team, player, date).summary(experience);
         let stance = PlayerStance {
-            fair_wage_at_current: Self::fair_wage(player, ctx, date) as f64,
+            fair_wage_at_current: Self::fair_wage(player, ctx, date, summary.skill_ability) as f64,
             ..PlayerStanceBuilder::from_summary(&summary, 0.0, ctx.country_region)
         };
         let cfg = AppraisalConfig::default();
@@ -166,7 +162,7 @@ impl PlayerSummaryBuilder {
     /// The floor under the football he will play, as a borrowing country
     /// can read it: his name as the world sees it, since the summary is
     /// what crosses a border.
-    pub(in crate::transfers) fn level_floor(summary: &PlayerSummary) -> LevelFloor {
+    pub(crate) fn level_floor(summary: &PlayerSummary) -> LevelFloor {
         let seen = summary.appearances >= MindSituation::TRACKED_APPS as u16;
         LevelFloor::of(&StandingReading {
             level: summary.observable_level,
@@ -191,9 +187,9 @@ impl PlayerSummaryBuilder {
     /// What a man of his standing is worth at the club he is at now: the
     /// same valuation the live stance reads, so a man on a token wage is not
     /// read as one whose price is a token.
-    fn fair_wage(player: &Player, ctx: &SummaryClubContext, date: NaiveDate) -> u32 {
+    fn fair_wage(player: &Player, ctx: &SummaryClubContext, date: NaiveDate, level: u8) -> u32 {
         let contract = player.contract.as_ref();
-        ContractValuation::evaluate(
+        ContractValuation::from_performance(
             player,
             &ValuationContext {
                 age: player.age(date),
@@ -208,6 +204,7 @@ impl PlayerSummaryBuilder {
                     .unwrap_or(0),
                 has_market_interest: AvailabilityView::read(player, false, None).available_soft,
             },
+            level,
         )
         .expected_wage
     }
@@ -323,16 +320,6 @@ impl<'a> SummaryInputs<'a> {
             .map(|l| l.asking_price.amount)
     }
 
-    fn value(&self) -> CurrencyValue {
-        PlayerValuationCalculator::calculate_value_with_price_level(
-            self.player,
-            self.date,
-            self.ctx.price_level,
-            self.ctx.seller_league_rep,
-            self.ctx.seller_club_rep,
-        )
-    }
-
     fn summary(&self, experience: RecruitmentExperience) -> PlayerSummary {
         let country = self.country;
         let club = self.club;
@@ -340,8 +327,11 @@ impl<'a> SummaryInputs<'a> {
         let player = self.player;
         let date = self.date;
         let group = self.group;
-        let value = self.value();
+        let roles = AbilityEstimator::roles(player, date);
+        let primary = AbilityEstimator::on(player, date);
+        let level = primary.for_shirt().map_or(0, |r| r.level.round() as u8);
         let mut summary = PlayerSummary {
+            public_roles: roles,
             listed_loan_fee: self.listed_loan_fee(),
             placement_contacts: player
                 .mandate()
@@ -395,18 +385,18 @@ impl<'a> SummaryInputs<'a> {
             coverage: PositionCoverage::of(&player.positions),
             role_levels: RoleLevels::of(&player.positions),
             age: player.age(date),
-            estimated_value: value.amount,
+            estimated_value: ctx.fees.fee(player, date, primary),
             is_listed: player.statuses.has(PlayerStatusType::Lst),
             is_loan_listed: player.statuses.has(PlayerStatusType::Loa),
-            skill_ability: PlayerView::position_evaluation_ability(player),
+            skill_ability: level,
             planned_share: club
                 .teams
                 .main()
                 .and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id))
                 .map(|entry| entry.share),
-            observed_ceiling: PotentialEstimator::observable_ceiling(player, date),
-            recent_growth: PotentialEstimator::recent_growth(player, date),
-            observable_level: AbilityEstimator::observable_level(player),
+            observed_ceiling: PotentialEstimator::estimate(primary).estimated_potential,
+            recent_growth: primary.trend.map_or(0.0, |r| r.level * r.confidence),
+            observable_level: level,
             pathway_stage: player.pathway_stage(),
             // Regressed, so a small-sample season does not fool the
             // candidate sorter or the recommendation tiers.
@@ -414,13 +404,7 @@ impl<'a> SummaryInputs<'a> {
             goals: player.statistics.goals,
             assists: player.statistics.assists,
             appearances: player.statistics.total_games(),
-            determination: player.skills.mental.determination,
-            work_rate: player.skills.mental.work_rate,
-            composure: player.skills.mental.composure,
-            anticipation: player.skills.mental.anticipation,
-            technical_avg: player.skills.technical.average(),
-            mental_avg: player.skills.mental.average(),
-            physical_avg: player.skills.physical.average(),
+            negotiating_ambition: player.attributes.ambition,
             current_reputation: player.player_attributes.current_reputation,
             home_reputation: player.player_attributes.home_reputation,
             world_reputation: player.player_attributes.world_reputation,
@@ -447,10 +431,7 @@ impl<'a> SummaryInputs<'a> {
 pub(crate) struct PlayerView;
 
 impl PlayerView {
-    pub(in crate::transfers) fn find_player_in_country(
-        country: &Country,
-        player_id: u32,
-    ) -> Option<&Player> {
+    pub(crate) fn find_player_in_country(country: &Country, player_id: u32) -> Option<&Player> {
         for club in &country.clubs {
             for team in &club.teams.teams {
                 if let Some(player) = team.players.find(player_id) {
@@ -462,7 +443,7 @@ impl PlayerView {
     }
 
     /// Resolve player full name and selling club name from the country data.
-    pub(in crate::transfers) fn resolve_player_and_club_name(
+    pub(crate) fn resolve_player_and_club_name(
         country: &Country,
         player_id: u32,
         club_id: u32,
@@ -485,10 +466,7 @@ impl PlayerView {
         (player_name, club_name)
     }
 
-    pub(in crate::transfers) fn find_player_in_club(
-        club: &Club,
-        player_id: u32,
-    ) -> Option<&Player> {
+    pub(crate) fn find_player_in_club(club: &Club, player_id: u32) -> Option<&Player> {
         for team in &club.teams.teams {
             if let Some(player) = team.players.find(player_id) {
                 return Some(player);
@@ -497,21 +475,10 @@ impl PlayerView {
         None
     }
 
-    /// Canonical "evaluate this player against a tier baseline" ability.
-    /// Returns the position-weighted ability (1..200 scale) used
-    /// throughout the transfer pipeline — squad evaluation, scout
-    /// reach, listed-star sweeps. Both `current_ability` and this
-    /// helper share the 1..200 scale and are kept in sync by the
-    /// training and development paths
-    /// (`development/tick.rs:190`, `training/result.rs:88`), which
-    /// always recompute CA from `calculate_ability_for_position`.
-    /// Naming the helper so call-sites can't accidentally mix it up
-    /// with raw skill averages prevents the CA-vs-skill drift the
-    /// audit flagged.
+    /// Public shirt assessment shared by squad planning and recruitment. Legacy
+    /// callers without a decision date use the latest documented football.
     pub(crate) fn position_evaluation_ability(player: &Player) -> u8 {
-        player
-            .skills
-            .calculate_ability_for_position(player.position())
+        AbilityEstimator::observable_level(player)
     }
 
     /// Squads whose players are part of the FIRST TEAM's own depth chart:
@@ -528,7 +495,7 @@ impl PlayerView {
     /// first-team-calibre teenager score `seller_position_rank = unknown`
     /// (importance 0.62 at best), which is the number the loan gates then
     /// judged him unimportant on.
-    pub(in crate::transfers) fn ranks_with_first_team(team_type: TeamType) -> bool {
+    pub(crate) fn ranks_with_first_team(team_type: TeamType) -> bool {
         matches!(team_type, TeamType::Main) || team_type.is_youth()
     }
 
@@ -554,25 +521,18 @@ impl PlayerView {
         };
         let Some(own) = peers()
             .find(|p| p.id == player_id)
-            .map(|p| p.player_attributes.current_ability)
+            .map(AbilityEstimator::observable_level)
+            .filter(|level| *level > 0)
         else {
             return u8::MAX;
         };
-        // His place in the group sorted best first, ties kept in squad
-        // order: everyone stronger, and every equal listed before him.
-        let mut ahead = 0usize;
-        let mut before_him = true;
-        for p in peers() {
-            if p.id == player_id {
-                before_him = false;
-                continue;
-            }
-            let ca = p.player_attributes.current_ability;
-            if ca > own || (ca == own && before_him) {
-                ahead += 1;
-            }
-        }
-        ahead.min(u8::MAX as usize - 1) as u8
+        peers()
+            .filter(|p| {
+                let level = AbilityEstimator::observable_level(p);
+                level > own || (level == own && p.id < player_id)
+            })
+            .count()
+            .min(usize::from(u8::MAX) - 1) as u8
     }
 
     /// The same, on the scale a loan is actually priced on. Hidden
@@ -624,7 +584,7 @@ impl PlayerView {
         ))
     }
 
-    pub(in crate::transfers) fn domestic_interest_signal(
+    pub(crate) fn domestic_interest_signal(
         country: &Country,
         buyer_club: &Club,
         seller_club: &Club,
@@ -672,7 +632,7 @@ impl PlayerView {
         }
     }
 
-    pub(in crate::transfers) fn get_player_negotiation_data(
+    pub(crate) fn get_player_negotiation_data(
         country: &Country,
         player_id: u32,
         date: NaiveDate,
@@ -697,7 +657,7 @@ impl PlayerView {
 /// what they decide afterwards, so a player's summary is built the first
 /// time a pass asks for it and read from then on — his name formatted
 /// once, however many clubs weigh him.
-pub(in crate::transfers) struct CountryPlayerLookup {
+pub(crate) struct CountryPlayerLookup {
     /// Club index and summary slot of every rostered player.
     slot_by_player: FxHashMap<u32, (u32, u32)>,
     /// Per-club [`SummaryClubContext`], indexed like `Country::clubs` and
@@ -708,7 +668,7 @@ pub(in crate::transfers) struct CountryPlayerLookup {
 }
 
 impl CountryPlayerLookup {
-    pub(in crate::transfers) fn build(country: &Country) -> Self {
+    pub(crate) fn build(country: &Country) -> Self {
         let mut slot_by_player = FxHashMap::default();
         let mut slots = 0u32;
         for (club_idx, club) in country.clubs.iter().enumerate() {
@@ -726,7 +686,7 @@ impl CountryPlayerLookup {
         }
     }
 
-    pub(in crate::transfers) fn find_summary(
+    pub(crate) fn find_summary(
         &self,
         country: &Country,
         player_id: u32,
@@ -761,17 +721,15 @@ impl CountryPlayerLookup {
 /// identical roster sequence (roster order breaks ties),
 /// `u8::MAX` for anyone not in the depth chart, `0` best for a missing group
 /// or missing main team.
-pub(in crate::transfers) struct ClubGroupRanks {
+pub(crate) struct ClubGroupRanks {
     rank_by_player: FxHashMap<u32, u8>,
-    ability_rank_by_player: FxHashMap<u32, u8>,
     best_by_group: [u8; PlayerFieldPositionGroup::COUNT],
     size_by_group: [u8; PlayerFieldPositionGroup::COUNT],
 }
 
 impl ClubGroupRanks {
-    pub(in crate::transfers) fn build(club: &Club) -> Self {
+    pub(crate) fn build(club: &Club) -> Self {
         let mut rank_by_player = FxHashMap::default();
-        let mut ability_rank_by_player = FxHashMap::default();
         let mut best_by_group = [0u8; PlayerFieldPositionGroup::COUNT];
         let mut size_by_group = [0u8; PlayerFieldPositionGroup::COUNT];
         // The FIRST TEAM's own depth chart: the main squad plus the club's
@@ -787,34 +745,24 @@ impl ClubGroupRanks {
             .filter(|t| PlayerView::ranks_with_first_team(t.team_type))
             .collect();
         if !squads.is_empty() {
-            let mut peers_by_group: [Vec<(usize, u32, u8, u8)>; PlayerFieldPositionGroup::COUNT] =
+            let mut peers_by_group: [Vec<(u32, u8)>; PlayerFieldPositionGroup::COUNT] =
                 Default::default();
-            for p in squads.iter().flat_map(|t| t.players.players.iter()) {
-                let peers = &mut peers_by_group[p.position().position_group().index()];
-                peers.push((
-                    peers.len(),
-                    p.id,
-                    AbilityEstimator::observable_level(p),
-                    p.player_attributes.current_ability,
-                ));
+            for p in squads.iter().flat_map(|t| t.players.iter()) {
+                peers_by_group[p.position().position_group().index()]
+                    .push((p.id, AbilityEstimator::observable_level(p)));
             }
-            for (group_idx, peers) in peers_by_group.iter_mut().enumerate() {
-                size_by_group[group_idx] = peers.len().min(u8::MAX as usize) as u8;
-                peers.sort_unstable_by_key(|&(order, _, _, ability)| (Reverse(ability), order));
-                for (rank, &(_, pid, _, _)) in peers.iter().enumerate() {
-                    ability_rank_by_player.insert(pid, rank.min(u8::MAX as usize - 1) as u8);
-                }
-                peers.sort_unstable_by_key(|&(order, _, level, _)| (Reverse(level), order));
-                best_by_group[group_idx] =
-                    peers.first().map(|&(_, _, level, _)| level).unwrap_or(0);
-                for (rank, &(_, pid, _, _)) in peers.iter().enumerate() {
-                    rank_by_player.insert(pid, rank.min(u8::MAX as usize - 1) as u8);
+            for (group, peers) in peers_by_group.iter_mut().enumerate() {
+                size_by_group[group] = peers.len().min(usize::from(u8::MAX)) as u8;
+                peers.retain(|(_, level)| *level > 0);
+                peers.sort_unstable_by_key(|&(id, level)| (Reverse(level), id));
+                best_by_group[group] = peers.first().map_or(0, |&(_, level)| level);
+                for (rank, &(id, _)) in peers.iter().enumerate() {
+                    rank_by_player.insert(id, rank.min(usize::from(u8::MAX) - 1) as u8);
                 }
             }
         }
         ClubGroupRanks {
             rank_by_player,
-            ability_rank_by_player,
             best_by_group,
             size_by_group,
         }
@@ -822,7 +770,7 @@ impl ClubGroupRanks {
 
     /// Rank of the player inside his position group by what the market can
     /// see of him (0 = best), `u8::MAX` when he isn't in the depth chart.
-    pub(in crate::transfers) fn rank(&self, player_id: u32) -> u8 {
+    pub(crate) fn rank(&self, player_id: u32) -> u8 {
         self.rank_by_player
             .get(&player_id)
             .copied()
@@ -830,8 +778,8 @@ impl ClubGroupRanks {
     }
 
     /// The same by current ability — [`PlayerView::position_group_rank`].
-    pub(in crate::transfers) fn ability_rank(&self, player_id: u32) -> u8 {
-        self.ability_rank_by_player
+    pub(crate) fn ability_rank(&self, player_id: u32) -> u8 {
+        self.rank_by_player
             .get(&player_id)
             .copied()
             .unwrap_or(u8::MAX)
@@ -839,14 +787,14 @@ impl ClubGroupRanks {
 
     /// Best observable level in the group —
     /// [`PlayerView::best_observable_in_group`].
-    pub(in crate::transfers) fn best(&self, group: PlayerFieldPositionGroup) -> u8 {
+    pub(crate) fn best(&self, group: PlayerFieldPositionGroup) -> u8 {
         self.best_by_group[group.index()]
     }
 
     /// How many first-team players occupy this position group. Lets a
     /// caller place someone who isn't in the main-team depth chart at all
     /// BEHIND it, rather than folding him into it at an invented rank.
-    pub(in crate::transfers) fn group_size(&self, group: PlayerFieldPositionGroup) -> u8 {
+    pub(crate) fn group_size(&self, group: PlayerFieldPositionGroup) -> u8 {
         self.size_by_group[group.index()]
     }
 }
@@ -1011,12 +959,14 @@ mod summary_builder_tests {
                         .position(PlayerPositionType::DefenderCenter)
                         .ability(140)
                         .skills_match_ability()
+                        .proven()
                         .contract_until(2_000_000, TestDate::on(2029, 6, 30))
                         .build(),
                     TestPlayer::new(2)
                         .position(PlayerPositionType::DefenderCenter)
                         .ability(130)
                         .skills_match_ability()
+                        .proven()
                         .contract_until(1_500_000, TestDate::on(2029, 6, 30))
                         .build(),
                 ])
@@ -1032,6 +982,7 @@ mod summary_builder_tests {
                         .ability(95)
                         .age(20)
                         .skills_match_ability()
+                        .proven()
                         .contract_until(150_000, TestDate::on(2028, 6, 30))
                         .on(today)
                         .build(),
@@ -1121,6 +1072,7 @@ mod token_wage_tests {
             .ability(150)
             .age(25)
             .skills_match_ability()
+            .proven()
             .contract_until(444, TestDate::on(2029, 6, 30))
             .build();
         let country = TestCountry::new(1)

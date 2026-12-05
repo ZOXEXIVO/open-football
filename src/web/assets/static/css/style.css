@@ -1973,6 +1973,15 @@ a.fm-seasonstep-arrow:hover {
     content: "\2605";
 }
 
+.fm-stars .star.provisional {
+    color: #858585;
+}
+
+.fm-stars .star.half.provisional {
+    background-image: linear-gradient(90deg, #858585 50%, #2a3238 50%);
+    color: transparent;
+}
+
 .fm-stars .star.on {
     color: #e8b628;
     text-shadow: 0 0 6px rgba(232, 182, 40, 0.35);

@@ -220,3 +220,24 @@ Before a paid move, free signing or loan, the player SHALL be able to weigh the 
 
 - **WHEN** a loanee returns to a parent where he already knows the language and several teammates but now faces a new manager and role
 - **THEN** his adjustment reflects the relationships that remain and the tactical work still ahead, and his loan experience stays part of his career record
+
+### Requirement: Ordinary manager assurances retain their subject and speaker through review
+
+An assurance made through a squad-role announcement or a private talk SHALL remain attributable to its player, speaker when known, originating club or spell, subject, agreed period and terms. A reaffirmation SHALL preserve the original evidence window. A replacement agreed with the player SHALL identify the prior terms it supersedes. A commitment also represented by a signed pledge or loan SHALL have one review outcome for each distinct term.
+
+The player's response and the later credibility of a comparable assurance SHALL use the actual subject, speaker and evidence. Starts, appearances, played position and delivered coaching work SHALL each be judged in their own units. Playing-time judgements SHALL respect the applicable opportunity, grace and sample rules. Insufficient evidence SHALL carry a neutral trust consequence. Reprocessing an outcome SHALL preserve its original attribution and total effect.
+
+#### Scenario: Two promises settle on the same day
+
+- **WHEN** one coach misses a playing-time promise and another fulfils a contract-review promise to the same player on the same day
+- **THEN** the player can attribute each outcome to its speaker and subject, and each later review sees the corresponding experience
+
+#### Scenario: An assurance is repeated mid-window
+
+- **WHEN** a manager repeats an active assurance after several eligible omissions without agreeing new terms with the player
+- **THEN** the original review date, baseline and the omissions already observed still count
+
+#### Scenario: A legacy promise has no speaker
+
+- **WHEN** a prior assurance with sufficient sporting evidence falls due without an identifiable speaker
+- **THEN** the player can judge delivery and the outcome carries unknown authorship, with no personal credit or blame assigned to a named coach

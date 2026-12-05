@@ -258,6 +258,29 @@ impl ContractValuation {
             ctx.league_reputation,
         ) as f32;
 
+        Self::at_market(player, ctx, market)
+    }
+
+    /// The recruiting club can use the current contract and a documented role assessment.
+    pub fn from_performance(player: &Player, ctx: &ValuationContext, level: u8) -> Self {
+        let position = player.position();
+        let market = if level == 0 {
+            ctx.current_salary
+        } else {
+            WageCalculator::expected_annual_wage_raw(
+                level,
+                player.player_attributes.current_reputation,
+                position.is_forward(),
+                position.is_goalkeeper(),
+                ctx.age,
+                ctx.club_reputation_score,
+                ctx.league_reputation,
+            )
+        };
+        Self::at_market(player, ctx, market as f32)
+    }
+
+    fn at_market(player: &Player, ctx: &ValuationContext, market: f32) -> Self {
         let status_premium = ctx.squad_status.wage_factor();
 
         let agent = PlayerAgent::for_player(player);

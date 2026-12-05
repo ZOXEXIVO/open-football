@@ -1,4 +1,5 @@
 {% extends "countries/countries_layout.html" %}
+{% import "shared/rating_stars.html" as rating_stars %}
 
 {% block content %}
 <div class="fm-page">
@@ -38,12 +39,12 @@
                     <td>{% if !player.club_slug.is_empty() %}<a href="/{{ lang }}/teams/{{ player.club_slug }}">{{ player.club_name }}</a>{% else %}{{ player.club_name }}{% endif %}</td>
                     <td>
                         <div class="fm-stars">
-                            {% for _ in 0..player.current_ability.full %}<span class="star on"></span>{% endfor %}{% if player.current_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.current_ability.empty %}<span class="star"></span>{% endfor %}
+                            {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
                         </div>
                     </td>
                     <td>
                         <div class="fm-stars">
-                            {% for _ in 0..player.potential_ability.full %}<span class="star on"></span>{% endfor %}{% if player.potential_ability.half %}<span class="star half"></span>{% endif %}{% for _ in 0..player.potential_ability.empty %}<span class="star"></span>{% endfor %}
+                            {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
                         </div>
                     </td>
                     <td class="sq-cond">

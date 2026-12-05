@@ -10,7 +10,7 @@ use crate::r#match::engine::result::PlayerMatchEndStats;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
-    pub(in crate::r#match::engine::engine) fn build_result(
+    pub(crate) fn build_result(
         mut field: MatchField,
         mut context: MatchContext,
         mut match_position_data: ResultMatchPositionData,
@@ -241,7 +241,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// on 8+ goal matches when the `match-logs` feature is enabled.
     /// Skipped entirely in production builds.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::engine) fn log_blowout_profile(
+    pub(crate) fn log_blowout_profile(
         players: &[MatchPlayer],
         substitutions: &[SubstitutionRecord],
         result: &MatchResultRaw,

@@ -45,6 +45,7 @@ pub struct MatchEnvironment {
     /// Match importance 0..1 (friendly 0.1, league mid-table 0.45,
     /// title decider/cup final 0.9+).
     pub match_importance: f32,
+    pub first_leg_lead: i16,
     /// Derby intensity 0..1 — extra cards/pressure on top of importance.
     pub derby_intensity: f32,
 }
@@ -57,6 +58,7 @@ impl Default for MatchEnvironment {
             crowd_intensity: 0.55,
             home_advantage: 0.50,
             match_importance: 0.45,
+            first_leg_lead: 0,
             derby_intensity: 0.0,
         }
     }
@@ -192,6 +194,7 @@ impl MatchEnvironment {
                 * (Self::CROWD_FROM_GATE + (1.0 - Self::CROWD_FROM_GATE) * fixture.importance),
             home_advantage: 0.35 + 0.30 * fixture.gate,
             match_importance: fixture.importance,
+            first_leg_lead: fixture.first_leg_lead.unwrap_or(0),
             derby_intensity: fixture.rivalry,
         };
         environment.clamp_inputs();

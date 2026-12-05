@@ -127,3 +127,47 @@ floor, the census SHALL stop and report what it has measured.
 #### Scenario: Four seasons
 - **WHEN** the census runs four seasons of the shipped world on the stub
 - **THEN** it finishes with resident memory below 30 GB and prints five yearly snapshots
+
+### Requirement: Skill development is measurable at every exact position
+
+The census SHALL report the opening distribution and each year's distribution and within-player change for every applicable technical, mental, physical and goalkeeping attribute by exact primary position. It SHALL retain the existing nine position kinds and four groups for comparison. Each row SHALL identify its population, sample size, mean, spread and median. Ability, potential, age, minutes played, place and loan status SHALL be available to compare like players. The report SHALL show entries and exits from each population alongside the players observed at both endpoints.
+
+The opening reference SHALL distinguish recorded attribute values from values filled during world generation. An absent attribute, an empty position and a cohort too small for a balance judgement SHALL each be identifiable. Match readiness SHALL be reported as condition separately from lasting skill change.
+
+#### Scenario: Full-backs conceal a change among wing-backs
+
+- **WHEN** crossing falls among right wing-backs while the more numerous full-backs hold steady
+- **THEN** the right wing-back row shows its own sample, spread and change alongside the full-back and combined rows
+
+#### Scenario: An exact position has no recorded starters
+
+- **WHEN** an exact position has no primary players in the source database but appears among generated players or as a shirt played
+- **THEN** the source row shows its zero count and the census reports those other observations under their respective populations
+
+### Requirement: Training exposure explains positional skill changes
+
+The census SHALL report training opportunities, actual attendance, repetitions and quality by exact position and practised attribute, including specialist, individual and academy work where applicable. It SHALL distinguish ordinary and congested weeks, match and recovery days, and missed work through injury, recovery or lack of a session. It SHALL show relevant skills that received zero work among eligible players. It SHALL report remaining room for growth and the contribution of sessions, matches, maturation, ageing and lay-offs at the level of detail the development record supports.
+
+#### Scenario: A winger practises a skill without gaining a point
+
+- **WHEN** a winger attends the agreed crossing work while already at his crossing ceiling
+- **THEN** the report shows the delivered repetitions, their quality, the limited room for growth and the measured change in crossing
+
+#### Scenario: A position's unit misses a relied-on skill
+
+- **WHEN** fit players of an exact position complete two ordinary one-match weeks without practising a skill whose scoring weight exceeds the mean of that position's positive weights
+- **THEN** the census identifies the position, skill, eligible sample and sessions actually attended so the case can be replayed
+
+### Requirement: Official minutes and development football are distinguishable
+
+The census SHALL use individual match minutes or a reconstructable stint for the official playing-time bands. It SHALL retain starts, used and unused substitute places, the actual shirt when known, and match standard. It SHALL distinguish official senior minutes from friendly, reserve, youth and academy football and identify reserve sides playing in a senior competition. Each stint SHALL count once across a transfer, loan or statistics rollover. Where minutes are unknown, the census SHALL expose that coverage and leave a band uncertain if the missing stint could change the classification.
+
+#### Scenario: Short appearances keep a player in the fringe group
+
+- **WHEN** a player records forty five-minute senior substitute appearances and no other football in the year
+- **THEN** the census records forty appearances, 200 official minutes and a fringe year
+
+#### Scenario: A loan crosses the season boundary
+
+- **WHEN** a loanee has 600 measured senior minutes at his parent and 200 at his borrower in the reporting year
+- **THEN** the annual total is 800, the player's year is rotation, and the respective club spells show 600 and 200 minutes

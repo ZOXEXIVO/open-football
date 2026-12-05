@@ -69,8 +69,6 @@ pub struct PlayerGetTemplate {
 }
 
 pub struct PlayerDebugDto {
-    pub current_ability: u8,
-    pub potential_ability: u8,
     pub current_reputation: i16,
     pub home_reputation: i16,
     pub world_reputation: i16,
@@ -507,8 +505,6 @@ impl PlayerDebugDto {
             .join(",");
 
         PlayerDebugDto {
-            current_ability: attrs.current_ability,
-            potential_ability: attrs.potential_ability,
             current_reputation: attrs.current_reputation,
             home_reputation: attrs.home_reputation,
             world_reputation: attrs.world_reputation,
@@ -1057,6 +1053,13 @@ impl PlayerViewModel {
             .map(|t| (t.name.clone(), t.slug.clone()))
             .unwrap_or_else(|| (team.name.clone(), team.slug.clone()));
         let head_coach = team.staffs.head_coach();
+        let stars = PotentialStarsView::for_club(
+            player,
+            head_coach,
+            Some(team.club_id),
+            Some(team.id),
+            now,
+        );
         let league_reputation = team
             .league_id
             .and_then(|lid| data.league(lid))
@@ -1077,13 +1080,8 @@ impl PlayerViewModel {
             country_name,
             skills: PlayerSkillsDto::build(player),
             conditions: PlayerConditions::of(player),
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_by_staff(
-                player,
-                head_coach,
-                team.team_type == TeamType::Main,
-                now,
-            ),
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             value: FormattingUtils::format_money(player.value(
                 now,
                 league_reputation,
@@ -1123,8 +1121,8 @@ impl PlayerViewModel {
             country_name,
             skills: PlayerSkillsDto::build(player),
             conditions: PlayerConditions::of(player),
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_absolute(player, now),
+            current_ability: PotentialStarsView::public(player, now).current,
+            potential_ability: PotentialStarsView::public(player, now).potential,
             value: String::from("-"),
             preferred_foot: i18n.t(player.preferred_foot.as_i18n_key()).to_string(),
             player_attributes: PlayerAttributesDto::build(player),

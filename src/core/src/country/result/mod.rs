@@ -84,6 +84,9 @@ impl CountryResult {
         for staff in self.deferred_global_ops.free_agent_staff {
             crate::club::staff::StaffPool::admit(&mut data.free_agent_staff, staff, current_date);
         }
+        for receipt in self.deferred_global_ops.football_assurances {
+            receipt.deliver(data);
+        }
         for club_id in self.deferred_global_ops.pending_appointments {
             ManagerMarketTick::execute_appointment(data, club_id, current_date);
         }

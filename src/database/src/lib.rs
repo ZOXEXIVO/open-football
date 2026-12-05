@@ -17,6 +17,7 @@ pub use loaders::{
 
 pub use generators::DatabaseGenerator;
 use generators::RoleAgeTable;
+pub use generators::world_start::WorldStart;
 
 /// id → vector-position indexes over the loaded entity lists. Player
 /// hydration resolves clubs/teams/leagues per record (and per history row);

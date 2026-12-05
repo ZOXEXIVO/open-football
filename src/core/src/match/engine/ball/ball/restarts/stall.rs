@@ -570,10 +570,7 @@ impl Ball {
     /// owned/unowned counters) but the ball physically stays put.
     /// The anchor resets whenever the ball travels outside the radius,
     /// so normal play keeps advancing the anchor every few ticks.
-    pub(in crate::r#match::engine::ball::ball) fn detect_position_stall(
-        &mut self,
-        players: &[MatchPlayer],
-    ) {
+    pub(crate) fn detect_position_stall(&mut self, players: &[MatchPlayer]) {
         // Raised thresholds so normal possession play doesn't trigger.
         // A team can legitimately keep the ball in a 15-unit zone for
         // 8-10 seconds during sideline passing or defensive possession;
@@ -759,10 +756,7 @@ impl Ball {
     /// pattern built ~23 intermediate Strings per capture, and captures
     /// fire on every owned→unowned transition.
     #[cfg(feature = "match-logs")]
-    pub(in crate::r#match::engine::ball::ball) fn format_stall_snapshot(
-        &self,
-        players: &[MatchPlayer],
-    ) -> String {
+    pub(crate) fn format_stall_snapshot(&self, players: &[MatchPlayer]) -> String {
         use std::fmt::Write;
 
         let mut out = String::with_capacity(2048);

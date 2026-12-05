@@ -22,6 +22,8 @@
 pub mod meeting;
 
 use crate::club::player::statistics::RecruitmentObservation;
+use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::ReportBasis;
 use chrono::NaiveDate;
 
 use crate::transfers::ScoutingRegion;
@@ -93,6 +95,9 @@ pub enum ScoutMonitoringSource {
 /// they saw — successor scouts can pick the file back up.
 #[derive(Debug, Clone)]
 pub struct ScoutPlayerMonitoring {
+    pub basis: Option<ReportBasis>,
+    /// Identified matches on this observer's file, including visits before the report threshold.
+    pub attended_fixtures: Vec<std::sync::Arc<str>>,
     pub appearance_at_discovery: Option<(NaiveDate, RecruitmentObservation)>,
     pub id: u32,
     pub scout_staff_id: u32,
@@ -141,6 +146,8 @@ impl ScoutPlayerMonitoring {
         date: NaiveDate,
     ) -> Self {
         ScoutPlayerMonitoring {
+            basis: None,
+            attended_fixtures: Vec::new(),
             appearance_at_discovery: None,
             id,
             scout_staff_id,
@@ -180,6 +187,26 @@ impl ScoutPlayerMonitoring {
         )
     }
 
+    pub(crate) fn for_observation(&self, scout: u32, player: u32, request: Option<u32>) -> bool {
+        self.is_active_interest()
+            && self.scout_staff_id == scout
+            && self.player_id == player
+            && (self.transfer_request_id == request || self.transfer_request_id.is_none())
+    }
+
+    pub(super) fn supports_request(&self, id: u32, duty: TacticalDuty) -> bool {
+        self.transfer_request_id.is_none_or(|request| request == id)
+            && self.basis.as_ref().is_none_or(|basis| basis.duty == duty)
+    }
+
+    fn has_source(&self) -> bool {
+        self.appearance_at_discovery.is_some()
+            || self
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.evidence.is_some())
+    }
+
     /// `true` once a scout has accrued enough confidence for the row
     /// to enter the meeting agenda.
     pub fn is_ready_for_meeting(&self) -> bool {
@@ -203,6 +230,9 @@ impl ScoutPlayerMonitoring {
         is_match: bool,
     ) {
         self.times_watched = self.times_watched.saturating_add(1);
+        if !is_match {
+            self.training_or_data_checks = self.training_or_data_checks.saturating_add(1);
+        }
         if is_match {
             self.matches_watched = self.matches_watched.saturating_add(1);
         }
@@ -263,6 +293,7 @@ pub enum ScoutVoteReason {
 
 #[derive(Debug, Clone)]
 pub struct ScoutVote {
+    pub basis: Option<ReportBasis>,
     pub scout_staff_id: u32,
     pub player_id: u32,
     pub vote: ScoutVoteChoice,
@@ -389,6 +420,7 @@ pub enum RecruitmentDecisionType {
 
 #[derive(Debug, Clone)]
 pub struct RecruitmentDecision {
+    pub basis: Option<ReportBasis>,
     pub player_id: u32,
     pub transfer_request_id: Option<u32>,
     pub decision: RecruitmentDecisionType,

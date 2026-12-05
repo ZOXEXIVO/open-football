@@ -21,7 +21,7 @@ use super::decision::SquadDecision;
 use super::depth::{KeeperLoanView, PromotionBar, YouthDevelopmentLoanPolicy, YouthSquadDepth};
 
 /// The club's loan-out sweep, squad by squad.
-pub(in crate::club::process) struct LoanSweep;
+pub(crate) struct LoanSweep;
 
 impl LoanSweep {
     /// Collect development loan-outs for one non-competing squad (a youth
@@ -35,7 +35,7 @@ impl LoanSweep {
     /// loan / listed, or without a contract, are left alone. Contract type is
     /// deliberately not checked: this is the one path that loans both
     /// full-time and youth-contract prospects out.
-    pub(in crate::club::process) fn positional_surplus(
+    pub(crate) fn positional_surplus(
         club: &Club,
         team: &Team,
         team_idx: usize,
@@ -103,7 +103,7 @@ impl LoanSweep {
     /// in front of him and a career going nowhere. That is the standard
     /// route in real football and it was the one route the club could not
     /// choose deliberately.
-    pub(in crate::club::process) fn keeper_department(
+    pub(crate) fn keeper_department(
         club: &Club,
         team: &Team,
         team_idx: usize,
@@ -160,7 +160,7 @@ impl LoanSweep {
     /// needs to field a match, never re-flags a player the surplus pass already
     /// took, and never touches a promotion-bound prospect (the rebalance
     /// promotes him) or an on-loan / listed / pinned / contract-less player.
-    pub(in crate::club::process) fn youth_development(
+    pub(crate) fn youth_development(
         club: &Club,
         team: &Team,
         team_idx: usize,

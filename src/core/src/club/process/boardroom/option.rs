@@ -125,7 +125,7 @@ mod tests {
         }
 
         fn midfielder(id: u32, level: u8, role: PlayerSquadStatus) -> Player {
-            TestPlayer::new(id)
+            let mut player = TestPlayer::new(id)
                 .on(Self::date())
                 .age(25)
                 .position(PlayerPositionType::MidfielderCenter)
@@ -134,7 +134,13 @@ mod tests {
                 .skills_match_ability()
                 .contract_until(30_000, TestDate::on(2029, 6, 30))
                 .squad_status(role)
-                .build()
+                .build();
+            crate::club::player::statistics::TestDisplay::at_level(
+                &mut player,
+                Self::date(),
+                level,
+            );
+            player
         }
 
         /// A borrower whose own midfielders sit at `own_level`, with a year

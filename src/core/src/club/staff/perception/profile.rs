@@ -6,7 +6,7 @@ use crate::club::staff::StaffMental;
 
 // ─── PerceptionLens ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PerceptionLens {
     pub technical_weight: f32,
     pub mental_weight: f32,
@@ -57,7 +57,7 @@ pub struct DecisionTemperament {
     pub emotional_volatility: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CoachProfile {
     pub judging_accuracy: f32,
     pub potential_accuracy: f32,

@@ -211,33 +211,19 @@ fn baseline_score_curve_is_monotonic_in_score() {
 }
 
 #[test]
-fn position_evaluation_ability_is_canonical_alias() {
-    // The helper must return exactly what
-    // `skills.calculate_ability_for_position(player.position())`
-    // produces — it's a naming alias, not a separate calculation.
-    // Construction goes through `PlayerGenerator::generate` (the
-    // single source of truth for Player init), then we assert the
-    // helper agrees with the direct call.
-    use crate::club::player::generators::PlayerGenerator;
-    use crate::{PeopleNameGeneratorData, PlayerPositionType};
-    use chrono::NaiveDate;
-
-    let names = PeopleNameGeneratorData {
-        first_names: vec!["Tier".to_string()],
-        last_names: vec!["Tester".to_string()],
-        nicknames: Vec::new(),
-    };
-    let bd = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
-    let player =
-        PlayerGenerator::generate(1, bd, PlayerPositionType::MidfielderCenter, 150, &names);
-    let direct = player
-        .skills
-        .calculate_ability_for_position(player.position());
-    let via_helper = PlayerView::position_evaluation_ability(&player);
-    assert_eq!(
-        via_helper, direct,
-        "position_evaluation_ability must mirror calculate_ability_for_position"
-    );
+fn position_evaluation_ability_tracks_documented_performances() {
+    use crate::PlayerSkills;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::transfers::tests::kit::{TestDate, TestPlayer};
+    let date = TestDate::today();
+    let mut player = TestPlayer::new(1).skills_match_ability().build();
+    assert_eq!(PlayerView::position_evaluation_ability(&player), 0);
+    TestDisplay::at_level(&mut player, date, 130);
+    let assessment = PlayerView::position_evaluation_ability(&player);
+    assert!(assessment.abs_diff(130) <= 1);
+    player.skills = PlayerSkills::flat_for_ability(199);
+    player.player_attributes.current_ability = 1;
+    assert_eq!(PlayerView::position_evaluation_ability(&player), assessment);
 }
 
 #[test]

@@ -74,8 +74,8 @@ impl FreeAgentPlayerDto {
             last_name: player.full_name.display_last_name().to_string(),
             position: player.positions.display_positions_compact(),
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_absolute(player, now),
+            current_ability: PotentialStarsView::public(player, now).current,
+            potential_ability: PotentialStarsView::public(player, now).potential,
             position_sort: player.position(),
             status_message,
         }

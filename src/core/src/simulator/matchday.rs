@@ -40,6 +40,7 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::country_workers::{CountryPhase, CountryWorkers};
 use crate::MatchRuntime;
+use crate::club::player::model::settlement::AssuranceOutcome;
 use crate::continent::{
     Continent, ContinentBuildOutput, ContinentBuildState, ContinentResult, CountryWork,
 };
@@ -336,14 +337,44 @@ impl<'gc> WorldMatchdayResult<'gc> {
     /// result push, continental cup matchday, etc.). After this
     /// returns there is no per-continent matchday state left for the
     /// rest of the tick.
-    pub fn drain_into(self, data: &mut SimulatorData, result: &mut SimulationResult) {
+    pub fn drain_into(mut self, data: &mut SimulatorData, result: &mut SimulationResult) {
         let date = data.date.date();
         let signed = self.collect_domestic_signed_ids();
+        let moving_coaches = self.take_promises_for_departing_staff();
         let tails: Vec<TransferTail> = self
             .continents
             .into_iter()
             .flat_map(|continent_result| continent_result.process(data, result))
             .collect();
+        for promise in moving_coaches {
+            promise.deliver(data);
+        }
         TransferTick::conclude(data, signed, tails, date);
+    }
+
+    fn take_promises_for_departing_staff(&mut self) -> Vec<AssuranceOutcome> {
+        // A dismissed coach has already left the team. His country still holds
+        // him until its results place him in the pool or a new job.
+        let moving: rustc_hash::FxHashSet<_> = self
+            .continents
+            .iter()
+            .flat_map(|continent| &continent.countries)
+            .flat_map(|country| &country.deferred_global_ops.free_agent_staff)
+            .map(|staff| staff.id)
+            .collect();
+        let mut promises = Vec::new();
+        if !moving.is_empty() {
+            for country in self.continents.iter_mut().flat_map(|c| &mut c.countries) {
+                promises.extend(
+                    country
+                        .deferred_global_ops
+                        .football_assurances
+                        .extract_if(.., |receipt| {
+                            receipt.id.speaker.is_some_and(|id| moving.contains(&id))
+                        }),
+                );
+            }
+        }
+        promises
     }
 }

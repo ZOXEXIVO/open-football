@@ -182,6 +182,7 @@ fn a_defender_awarded_a_cross_goes_up_for_it_from_every_state() {
 fn the_winner_heads_it_himself_off_the_ground_and_it_is_a_clearance() {
     for seed in 0..40u64 {
         let (mut field, mut context) = awarded_cross(seed);
+        field.ball.aerial_challengers = Some([DCR, AWAY_FL]);
         let mut headed = None;
         for _ in 0..80 {
             let (state, up) = {
@@ -201,6 +202,20 @@ fn the_winner_heads_it_himself_off_the_ground_and_it_is_a_clearance() {
             "seed {seed}"
         );
         assert!(up, "seed {seed}: headed flat-footed");
+        let winner = field
+            .get_player(DCR)
+            .unwrap()
+            .to_match_end_stats(90)
+            .aerial_duels
+            .unwrap();
+        let loser = field
+            .get_player(AWAY_FL)
+            .unwrap()
+            .to_match_end_stats(90)
+            .aerial_duels
+            .unwrap();
+        assert_eq!((winner.attempts, winner.wins), (1, 1), "seed {seed}");
+        assert_eq!((loser.attempts, loser.wins), (1, 0), "seed {seed}");
         assert!(
             field.ball.velocity.x > 0.0,
             "seed {seed}: not away from his goal"

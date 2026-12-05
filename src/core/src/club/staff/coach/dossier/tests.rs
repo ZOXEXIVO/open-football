@@ -355,6 +355,35 @@ impl Again {
 }
 
 #[test]
+fn an_unsourced_dossier_keeps_the_spell_and_can_earn_a_verified_read() {
+    use crate::PlayerPositionType;
+    use crate::club::mind::organs::memory::ActorRef;
+    use crate::club::staff::mind::organs::judgements::Judgements;
+    use crate::club::staff::perception::{RoleAssessment, RoleReading};
+    let mut staff = Again::coach_who_parted(9, 90, 0.6, 0.5, 7.2, 27, 1);
+    staff.player_joined_at(9, 21, 28, Spell::today());
+    let player = ActorRef::player(9);
+    assert!(Dossiers::of(&staff.dossiers, 9).is_some());
+    assert!(staff.mind.judgement_of(player).is_none());
+    let ctx = staff.mind_context(Spell::today(), 21);
+    staff.mind.form_judgement(player, 0.55, 0.55, &ctx);
+    staff.mind.watched(player, 7.4, false, &ctx);
+    let view = Judgements::of_mut(&mut staff.mind.organs.judgements, player).unwrap();
+    view.file_role(
+        PlayerPositionType::DefenderLeft,
+        RoleAssessment {
+            established: Some(RoleReading {
+                level: 110.0,
+                confidence: 0.32,
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(view.recorded_role, Some(PlayerPositionType::DefenderLeft));
+    assert!(view.commitment() >= 0.31);
+}
+
+#[test]
 fn a_reunion_seeds_memory_in_proportion_to_the_prior() {
     let mut recent = Again::coach_who_parted(9, 90, 0.6, 0.5, 7.2, 27, 1);
     let mut distant = Again::coach_who_parted(9, 90, 0.6, 0.5, 7.2, 27, 8);

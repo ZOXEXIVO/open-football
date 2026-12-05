@@ -3,6 +3,7 @@ use super::FreeAgentFlowCounters;
 use super::FreeAgentPool;
 use crate::Staff;
 use crate::club::board::manager::ManagerApproach;
+use crate::club::staff::coach::standing::CoachStanding;
 use crate::competitions::GlobalCompetitions;
 use crate::continent::Continent;
 use crate::country::result::transfers::GlobalFreeAgentSummary;
@@ -31,6 +32,8 @@ pub struct SimulatorData {
     /// a candidate. Globally scoped so a Premier League club can hire
     /// a sacked Bundesliga manager without per-country plumbing.
     pub free_agent_staff: Vec<Staff>,
+    /// The last player standings of coaches who retired with promises still capable of settling.
+    pub(crate) retired_coach_standings: FxHashMap<u32, FxHashMap<u32, CoachStanding>>,
 
     /// In-flight approaches by clubs pursuing employed managers at
     /// other clubs (slice C — poaching). Each entry is one
@@ -109,6 +112,7 @@ impl Clone for SimulatorData {
             free_agents,
             external_registrations: self.external_registrations.clone(),
             free_agent_staff: self.free_agent_staff.clone(),
+            retired_coach_standings: self.retired_coach_standings.clone(),
             pending_manager_approaches: self.pending_manager_approaches.clone(),
             global_competitions: self.global_competitions.clone(),
             country_info: self.country_info.clone(),
@@ -208,6 +212,7 @@ impl SimulatorData {
             free_agents: FreeAgentPool::default(),
             external_registrations: Default::default(),
             free_agent_staff: Vec::new(),
+            retired_coach_standings: FxHashMap::default(),
             pending_manager_approaches: Vec::new(),
             global_competitions,
             country_info,

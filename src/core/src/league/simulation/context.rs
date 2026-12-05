@@ -3,6 +3,7 @@ use crate::club::staff::goalkeeping::KeeperSelectionBrief;
 use crate::club::team::ClubWeek;
 use crate::league::{League, TableLine, TableStakes, TableStanding};
 use crate::r#match::squad::selection::model::{FixtureEligibility, MatchSelectionGameModel};
+use crate::r#match::squad::selection::observation::SelectionObservation;
 use crate::r#match::{FixtureRoom, SelectionCompetition, SelectionContext};
 use crate::{Club, Team, TeamType};
 use chrono::NaiveDate;
@@ -65,7 +66,7 @@ pub(crate) struct MatchdaySide<'a> {
     pub date: NaiveDate,
     pub season_matches_played: Option<f32>,
     /// The cup the fixture belongs to, when it is one.
-    pub cup_slug: Option<&'a str>,
+    pub cup_slug: Option<(&'a str, Option<u16>)>,
     /// Substitutes the competition lets a side name.
     pub bench_size: u8,
 }
@@ -81,6 +82,7 @@ impl MatchdaySide<'_> {
             self.team.fixture_window.week(self.date)
         };
         let mut ctx = SelectionContext {
+            origins: SelectionObservation::origins(self.club),
             is_friendly: self.friendly,
             date: self.date,
             match_importance: self.stakes,
@@ -95,7 +97,9 @@ impl MatchdaySide<'_> {
             room: None,
             eligibility: FixtureEligibility {
                 opponent_club_id: Some(self.opponent.club_id),
-                cup_slug: self.cup_slug.map(str::to_string),
+                cup_slug: self.cup_slug.map(|(slug, _)| slug.to_owned()),
+                cup_edition: self.cup_slug.and_then(|(_, edition)| edition),
+                club_id: Some(self.team.club_id),
                 family: match self.competition {
                     SelectionCompetition::ContinentalCup => CompetitionFamily::Continental,
                     _ => CompetitionFamily::Domestic,

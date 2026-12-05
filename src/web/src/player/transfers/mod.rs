@@ -1023,6 +1023,7 @@ mod tests {
                 1,
                 0.0,
                 ShortlistCandidate {
+                    basis: None,
                     player_id: 1,
                     score: 0.5,
                     estimated_fee: 0.0,
@@ -1234,7 +1235,11 @@ mod tests {
         };
         use core::transfers::pipeline::AppearanceInterest;
         let row = |day, starts, minutes| AppearanceEvidence {
+            position: None,
+            performance: None,
             context: Arc::new(AppearanceContext {
+                national_side: None,
+                cup_edition: None,
                 fixture_id: Some(format!("cup-{day}").into()),
                 date: Some(observation_date(day)),
                 season: 2030,

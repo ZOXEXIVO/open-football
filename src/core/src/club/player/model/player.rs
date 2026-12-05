@@ -1,3 +1,7 @@
+use super::assurance::{
+    AssuranceObservation, AssuranceOffer, AssuranceReview, ConsequenceContext, MoraleConsequence,
+    ReviewEvidence,
+};
 use crate::PlayerSquadStatus;
 use crate::TeamType;
 use crate::club::player::adaptation::PendingSigning;
@@ -6,6 +10,7 @@ use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::player::development::PlayerDevelopment;
 use crate::club::player::growth::PlayerGrowth;
+use crate::club::player::happiness::HappinessEvent;
 use crate::club::player::happiness::{
     ClubMoraleContext, PlayingTimeFrustrationConfig, TeamSeasonState,
 };
@@ -29,6 +34,7 @@ use crate::club::player::transfer::free::{FreeAgentMarketState, PreContractAgree
 use crate::club::player::transfer::processing::TransferDesireContext;
 use crate::club::player::transfer::request::TransferRequestStanding;
 use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::ability::PublicAssessmentCache;
 use crate::club::{
     PersonBehaviour, PersonBehaviourState, PlayerAttributes, PlayerClubContract, PlayerMailbox,
     PlayerResult, PlayerSkills, PlayerTraining,
@@ -48,7 +54,7 @@ use crate::{
     HappinessEventCause, HappinessEventContext, HappinessEventScope, HappinessEventSeverity,
     HappinessEventType, ManagerInteractionEventContext, ManagerInteractionTone,
     ManagerInteractionTopic, PersonalAdaptationEventContext, PersonalAdaptationKind,
-    PlayerAcceptance, PlayerAwardsCount, PromiseKind,
+    PlayerAcceptance, PlayerAwardsCount,
 };
 use chrono::Duration;
 use chrono::NaiveDate;
@@ -219,6 +225,7 @@ pub struct Player {
     pub training_history: PlayerTrainingHistory,
     pub relations: Relations,
 
+    pub(crate) public_assessment: PublicAssessmentCache,
     pub statistics: PlayerStatistics,
     pub friendly_statistics: PlayerStatistics,
     /// Last league slug a friendly match was recorded under for this
@@ -272,12 +279,11 @@ pub struct Player {
     /// Languages the player speaks, with proficiency levels.
     pub languages: Vec<PlayerLanguage>,
 
-    /// Set when a player transfers/loans to a new club. Used by season snapshot
-    /// to detect recently transferred players and avoid phantom history entries.
-    ///
-    /// Visibility narrowed to `pub(crate)` — read via `Player::last_transfer_date()`.
-    /// Mutation is internal (set by `on_transfer` / `on_loan` / `on_loan_return`).
+    /// Arrival at the current playing club. Personal adaptation and football
+    /// commitments run from this date while the player remains with the squad.
     pub(crate) last_transfer_date: Option<NaiveDate>,
+    /// A later legal registration while playing for the same club.
+    pub(crate) registered_in_place: Option<NaiveDate>,
 
     /// The club's strategic intent for this signing.
     /// Set when a player is permanently transferred. Protects the player from
@@ -489,6 +495,7 @@ impl Player {
             training: PlayerTraining::new(),
             training_history: PlayerTrainingHistory::new(),
             relations: Relations::new(),
+            public_assessment: Default::default(),
             statistics: PlayerStatistics::default(),
             friendly_statistics: PlayerStatistics::default(),
             international_statistics: Vec::new(),
@@ -501,6 +508,7 @@ impl Player {
             individual_training: None,
             languages: Vec::new(),
             last_transfer_date: None,
+            registered_in_place: None,
             plan: None,
             favorite_clubs: Vec::new(),
             sold_from: None,
@@ -668,8 +676,8 @@ impl ManagerPromiseKind {
     }
 }
 
-/// `(kept weight, kept by coach, broken weight, broken by coach)`.
-type PromiseOutcomes = (f32, Vec<(u32, f32)>, f32, Vec<(u32, f32)>);
+/// Settled terms and their importance to the player.
+type PromiseOutcomes = Vec<(super::settlement::AssuranceOutcome, f32)>;
 
 /// What the manager committed to. The historical signature only stored
 /// `baseline_apps`; new kinds reach for `target_value` (a kind-specific
@@ -680,6 +688,7 @@ type PromiseOutcomes = (f32, Vec<(u32, f32)>, f32, Vec<(u32, f32)>);
 /// morale the way a formal commitment does).
 #[derive(Debug, Clone)]
 pub struct ManagerPromise {
+    pub origin: super::settlement::AssuranceOrigin,
     pub kind: ManagerPromiseKind,
     pub made_on: NaiveDate,
     pub deadline: NaiveDate,
@@ -724,7 +733,7 @@ impl ManagerPromise {
         now: NaiveDate,
         in_preferred_pos: bool,
         high_status: bool,
-        recent_events: &[crate::club::player::happiness::HappinessEvent],
+        recent_events: &[HappinessEvent],
     ) -> bool {
         let delta_apps = self.usage_since_promise(usage).appearances;
         let days = (self.deadline - self.made_on).num_days().max(1) as u16;
@@ -1015,6 +1024,16 @@ impl Player {
         LanguageProfile::from_languages(&self.languages)
     }
     pub fn last_transfer_date(&self) -> Option<NaiveDate> {
+        self.registered_in_place.or(self.last_transfer_date)
+    }
+
+    pub(crate) fn signed_in_window(&self, window: Option<(NaiveDate, NaiveDate)>) -> bool {
+        self.last_transfer_date()
+            .zip(window)
+            .is_some_and(|(date, (opens, closes))| (opens..=closes).contains(&date))
+    }
+
+    pub(crate) fn playing_squad_since(&self) -> Option<NaiveDate> {
         self.last_transfer_date
     }
     pub fn is_retired(&self) -> bool {
@@ -1095,16 +1114,7 @@ impl Player {
         }
 
         // Same-window protection: signed during this open window → protected
-        if let (Some(transfer_date), Some((window_start, window_end))) =
-            (self.last_transfer_date, current_window)
-            && transfer_date >= window_start
-            && transfer_date <= window_end
-        {
-            return true;
-        }
-
-        // Club has a signing plan — don't poach until the plan concludes
-        self.signing_protection_active(date)
+        self.signed_in_window(current_window) || self.signing_protection_active(date)
     }
 
     /// Record a new manager promise — minimal-info path. Kept for legacy
@@ -1120,9 +1130,7 @@ impl Player {
         self.record_promise_full(kind, made_on, horizon_days, None, None, false);
     }
 
-    /// Record a promise with full context. Deduped — only the freshest
-    /// promise of any given kind survives. `target_value`'s meaning is
-    /// per-kind (see `ManagerPromiseKind` docs).
+    /// Record the terms and the person who gave them.
     pub fn record_promise_full(
         &mut self,
         kind: ManagerPromiseKind,
@@ -1132,15 +1140,43 @@ impl Player {
         target_value: Option<u16>,
         is_public: bool,
     ) {
+        self.record_assurance(
+            kind,
+            made_on,
+            horizon_days,
+            AssuranceOffer {
+                speaker: made_by_staff_id,
+                target: target_value,
+                public: is_public,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(crate) fn record_assurance(
+        &mut self,
+        kind: ManagerPromiseKind,
+        made_on: NaiveDate,
+        horizon_days: i64,
+        offer: AssuranceOffer,
+    ) {
         let deadline = made_on + Duration::days(horizon_days);
         let usage = super::usage::PlayerUsage::of(self);
         let baseline_apps = usage.appearances;
         let baseline_starts = usage.starts;
-        let credibility = self.promise_credibility(kind, made_by_staff_id);
+        let credibility = self.promise_credibility_on(kind, offer.speaker, made_on);
         let importance = self.promise_importance(kind);
-        let target = target_value.unwrap_or_else(|| kind.default_target(&self.contract));
-        self.promises.retain(|p| p.kind != kind);
-        self.promises.push(ManagerPromise {
+        let target = offer
+            .target
+            .unwrap_or_else(|| kind.default_target(&self.contract));
+        let promise = ManagerPromise {
+            origin: super::settlement::AssuranceOrigin {
+                club: offer.club,
+                source: offer.source,
+                spell_began: self.last_transfer_date,
+                position: (kind == ManagerPromiseKind::PreferredPosition).then(|| self.position()),
+                ..Default::default()
+            },
             kind,
             made_on,
             deadline,
@@ -1149,11 +1185,44 @@ impl Player {
             baseline_eligible: usage.eligible,
             baseline_tracked: usage.tracked,
             target_value: target,
-            made_by_staff_id,
+            made_by_staff_id: offer.speaker,
             credibility_at_creation: credibility,
             importance_to_player: importance,
-            is_public,
+            is_public: offer.public,
+        };
+        let old = self.promises.iter().position(|p| {
+            let signed = matches!(
+                p.origin.source,
+                super::assurance::AssuranceSource::SignedPledge { .. }
+            );
+            let signing = matches!(
+                offer.source,
+                super::assurance::AssuranceSource::SignedPledge { .. }
+            );
+            p.kind == kind
+                && p.made_by_staff_id == offer.speaker
+                && p.origin.club == offer.club
+                && p.origin.spell_began == promise.origin.spell_began
+                && (!signed && !signing
+                    || p.origin.source == offer.source
+                    || signed != signing && p.target_value == promise.target_value)
         });
+        if let Some(reader) = AssuranceObservation::reader() {
+            reader.issued(self, offer, &promise, old.map(|i| &self.promises[i]));
+        }
+        if let Some(i) = old {
+            // Signing is an agreement with its own start and review dates.
+            // Repeating the word in a conversation leaves the agreed evidence intact.
+            if matches!(
+                offer.source,
+                super::assurance::AssuranceSource::SignedPledge { .. }
+            ) && self.promises[i].origin.source != offer.source
+            {
+                self.promises[i] = promise;
+            }
+        } else {
+            self.promises.push(promise);
+        }
     }
 
     /// 0..100 estimate of how believable a fresh promise of this kind is.
@@ -1166,6 +1235,24 @@ impl Player {
         &self,
         kind: ManagerPromiseKind,
         made_by_staff_id: Option<u32>,
+    ) -> u8 {
+        self.promise_credibility_for(kind, made_by_staff_id, None)
+    }
+
+    pub fn promise_credibility_on(
+        &self,
+        kind: ManagerPromiseKind,
+        speaker: Option<u32>,
+        date: NaiveDate,
+    ) -> u8 {
+        self.promise_credibility_for(kind, speaker, Some(date))
+    }
+
+    pub(crate) fn promise_credibility_for(
+        &self,
+        kind: ManagerPromiseKind,
+        made_by_staff_id: Option<u32>,
+        date: Option<NaiveDate>,
     ) -> u8 {
         let mut score: i32 = 60;
 
@@ -1203,13 +1290,39 @@ impl Player {
 
         // Recent broken-promise overhang — a manager who just broke one
         // can't credibly promise the next.
-        let recent_broken = self
-            .happiness
-            .recent_events
-            .iter()
-            .filter(|e| e.event_type == HappinessEventType::PromiseBroken && e.days_ago <= 90)
-            .count() as i32;
-        score -= recent_broken * 12;
+        if let Some(speaker) = made_by_staff_id {
+            let topic = super::settlement::AssuranceSubject::Manager(kind);
+            if let Some(day) = date {
+                for r in &self.decision_history.assurance_outcomes {
+                    if r.id.speaker == Some(speaker)
+                        && r.id.subject == topic
+                        && (0..=90).contains(&(day - r.reviewed).num_days())
+                    {
+                        score += if r.kept { 6 } else { -12 };
+                    }
+                }
+            } else {
+                for event in self
+                    .happiness
+                    .recent_events
+                    .iter()
+                    .filter(|e| e.days_ago <= 90)
+                {
+                    let term = event
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.manager_interaction_context.as_ref())
+                        .and_then(|c| c.assurance.as_deref());
+                    if term.is_some_and(|id| id.speaker == Some(speaker) && id.subject == topic) {
+                        score += if event.event_type == HappinessEventType::PromiseKept {
+                            6
+                        } else {
+                            -12
+                        };
+                    }
+                }
+            }
+        }
 
         // Kind-specific clamps. Captaincy and TransferPermission are
         // structurally weaker — they require board / market events the
@@ -1264,27 +1377,16 @@ impl Player {
         if self.promises.is_empty() {
             return;
         }
-        let (kept_weight, kept_by, broken_weight, broken_by) = self.evaluate_promises(now);
-        self.remember_promise_episodes(now, club_id, &kept_by, &broken_by);
-        self.apply_promise_morale(kept_weight, broken_weight, PromiseKind::PlayingTime);
+        for (outcome, weight) in self.evaluate_promises(now, club_id) {
+            self.record_settlement(outcome, weight);
+        }
     }
 
-    /// Evaluate and drain every promise whose deadline has passed, keeping
-    /// the aggregate morale weights and the coaches each outcome belongs to.
-    fn evaluate_promises(&mut self, now: NaiveDate) -> PromiseOutcomes {
+    /// Keep a separate receipt for each due and observable term.
+    fn evaluate_promises(&mut self, now: NaiveDate, club_id: Option<u32>) -> PromiseOutcomes {
         let usage = super::usage::PlayerUsage::of(self);
-        let mut kept_weight: f32 = 0.0;
-        let mut broken_weight: f32 = 0.0;
-        let mut kept_by: Vec<(u32, f32)> = Vec::new();
-        let mut broken_by: Vec<(u32, f32)> = Vec::new();
+        let mut outcomes = Vec::new();
 
-        // Pure-data check — formation isn't known here. Default to "kept"
-        // unless a RoleMismatch event fired in the last 60 days.
-        let in_preferred_pos = !self
-            .happiness
-            .recent_events
-            .iter()
-            .any(|e| e.event_type == HappinessEventType::RoleMismatch && e.days_ago <= 60);
         // Snapshot whether a KeyPlayer / FirstTeamRegular status currently
         // holds — drives TacticalRole verification.
         let high_status = matches!(
@@ -1307,36 +1409,51 @@ impl Player {
             .can_judge(pt_status.as_ref(), &pt_cfg, loan_min_apps)
             .is_some();
         let recent_events = &self.happiness.recent_events;
+        let evidence = ReviewEvidence {
+            player: self.id,
+            date: now,
+            club: club_id,
+            usage,
+            minimum_loan_appearances: loan_min_apps,
+            opportunity_judgeable: playing_time_judgeable,
+            in_preferred_position: false,
+            high_squad_status: high_status,
+        };
 
         self.promises.retain(|p| {
+            let evidence = ReviewEvidence {
+                in_preferred_position: u32::from(p.origin.in_position) * 2
+                    > u32::from(p.origin.known_assignments),
+                ..evidence
+            };
             if self
                 .decision_history
                 .recruitment_pledges
                 .iter()
-                .any(|pledge| {
-                    pledge.outcome.is_none()
-                        && pledge.signed_on == p.made_on
-                        && p.made_by_staff_id == Some(pledge.pitch.manager_id)
-                        && super::pledge::RecruitmentPledge::manager_promise(pledge.pitch.claim)
-                            == Some(p.kind)
-                })
+                .any(|pledge| pledge.covers(p))
             {
+                evidence.report(p, AssuranceReview::CoveredByPledge);
                 return true;
             }
             if now < p.deadline {
                 return true;
             }
-            if p.involvement_progress(usage, loan_min_apps).is_some()
-                && p.usage_since_promise(usage).eligible == 0
+            let since_promise = p.usage_since_promise(usage);
+            if p.involvement_progress(usage, loan_min_apps).is_some() && since_promise.eligible == 0
             {
+                evidence.report(p, AssuranceReview::NoEligibleFixture);
                 return true;
             }
 
+            if p.kind == ManagerPromiseKind::PreferredPosition && p.origin.known_assignments < 3 {
+                evidence.report(p, AssuranceReview::Unobservable);
+                return false;
+            }
             let kept = p.is_kept(
                 usage,
                 loan_min_apps,
                 now,
-                in_preferred_pos,
+                evidence.in_preferred_position,
                 high_status,
                 recent_events,
             );
@@ -1346,13 +1463,19 @@ impl Player {
             // real eligible match opportunities and the grace / sample rules
             // are satisfied. Keep it pending instead of firing a
             // PromiseBroken on elapsed days alone.
+            // An unnumbered "you'll play more" uses a calendar estimate. A player
+            // who took every available appearance has yet to be passed over.
+            let no_chance_overlooked = p.kind == ManagerPromiseKind::PlayingTime
+                && p.target_value == 0
+                && since_promise.appearances >= since_promise.eligible;
             if !kept
                 && matches!(
                     p.kind,
                     ManagerPromiseKind::PlayingTime | ManagerPromiseKind::LoanDevelopment
                 )
-                && !playing_time_judgeable
+                && (!playing_time_judgeable || no_chance_overlooked)
             {
+                evidence.report(p, AssuranceReview::AwaitingOpportunities);
                 return true;
             }
 
@@ -1360,21 +1483,30 @@ impl Player {
             // as a broken promise hurts ("hard to build, easy to lose")
             // mirroring the rapport asymmetry.
             let weight = p.outcome_weight();
-            if kept {
-                kept_weight += weight;
-                if let Some(staff_id) = p.made_by_staff_id {
-                    kept_by.push((staff_id, weight));
-                }
-            } else {
-                broken_weight += weight;
-                if let Some(staff_id) = p.made_by_staff_id {
-                    broken_by.push((staff_id, weight));
-                }
-            }
+            evidence.report(
+                p,
+                if kept {
+                    AssuranceReview::Kept
+                } else {
+                    AssuranceReview::Missed
+                },
+            );
+            let id = super::settlement::AssuranceId::ordinary(evidence.player, p);
+            outcomes.push((
+                super::settlement::AssuranceOutcome::new(
+                    id,
+                    now,
+                    p.deadline,
+                    p.target_value,
+                    p.involvement_progress(usage, loan_min_apps),
+                    kept,
+                ),
+                weight,
+            ));
             false
         });
 
-        (kept_weight, kept_by, broken_weight, broken_by)
+        outcomes
     }
 
     /// File the outcome against the man who gave his word.
@@ -1426,8 +1558,10 @@ impl Player {
         &mut self,
         kept_weight: f32,
         broken_weight: f32,
-        kind: PromiseKind,
+        term: super::settlement::AssuranceId,
+        date: NaiveDate,
     ) {
+        let relationship_before = self.happiness.factors.manager_relationship;
         if kept_weight > 0.0 {
             let mag = (4.0 * kept_weight).clamp(1.0, 14.0);
             let mctx = ManagerInteractionEventContext::new(
@@ -1435,7 +1569,7 @@ impl Player {
                 ManagerInteractionTone::Honest,
                 PlayerAcceptance::Motivated,
             )
-            .with_promise(kind, 0.9);
+            .with_assurance(term, 0.9);
             let happiness_ctx = HappinessEventContext::new(
                 HappinessEventCause::ManagerSupport,
                 HappinessEventSeverity::from_magnitude(mag),
@@ -1459,7 +1593,7 @@ impl Player {
                 ManagerInteractionTone::Honest,
                 PlayerAcceptance::Resented,
             )
-            .with_promise(kind, 0.4);
+            .with_assurance(term, 0.4);
             let happiness_ctx = HappinessEventContext::new(
                 HappinessEventCause::Other,
                 HappinessEventSeverity::from_magnitude(mag),
@@ -1476,6 +1610,26 @@ impl Player {
                 (self.happiness.factors.manager_relationship
                     - (4.0 * broken_weight).clamp(0.0, 12.0))
                 .clamp(-15.0, 15.0);
+        }
+        if (kept_weight > 0.0 || broken_weight > 0.0)
+            && let Some(reader) = AssuranceObservation::reader()
+        {
+            reader.morale(
+                self.id,
+                ConsequenceContext {
+                    date,
+                    club: term.club,
+                    speaker: term.speaker,
+                },
+                MoraleConsequence {
+                    topic: term.subject.morale_topic(),
+                    term: Some(term),
+                    kept_weight,
+                    broken_weight,
+                    relationship_before,
+                    relationship_after: self.happiness.factors.manager_relationship,
+                },
+            );
         }
     }
 
@@ -1636,7 +1790,7 @@ impl Player {
     /// chasing, or has no business thinking about.
     fn national_standing(&self) -> NationalStanding {
         let caps = self.player_attributes.international_apps;
-        let in_the_squad = self.statuses.has(crate::club::PlayerStatusType::Int);
+        let in_the_squad = self.statuses.has(PlayerStatusType::Int);
         match (in_the_squad, caps) {
             (true, c) if c >= 15 => NationalStanding::Established,
             (true, _) => NationalStanding::InContention,
@@ -1747,6 +1901,7 @@ impl Player {
             self.process_transfer_desire(now.date(), &desire_ctx);
         }
 
+        result.assurance_outcomes = self.claim_assurances(None);
         result
     }
 
@@ -2007,9 +2162,7 @@ impl Player {
 
     /// The competitive appearances observed at this borrower over this spell.
     pub fn loan_season_appearances(&self) -> u16 {
-        self.happiness
-            .starts_since_join
-            .saturating_add(self.happiness.sub_apps_since_join)
+        self.loan_usage().appearances
     }
 
     /// He has asked, recently, to make his loan permanent.

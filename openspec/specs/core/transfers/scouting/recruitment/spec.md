@@ -13,11 +13,24 @@ The system SHALL assign scouts to a club's open transfer requests first, ordered
 - **THEN** the scout is assigned to the critical request
 
 ### Requirement: Scout observation accuracy improves with skill and degrades in unfamiliar foreign markets
-The system SHALL shrink a scout's observation error as judging skill and observation count increase, and SHALL widen that error for assessments made in an unfamiliar foreign market.
+
+A scout's judging skill, familiarity with the standard of football, and the amount and variety of evidence SHALL govern the uncertainty of his assessment. Observations from unfamiliar foreign markets SHALL start with greater uncertainty on otherwise equal coverage. Better judges SHALL be better calibrated against later role performances across comparable cases. Even experienced scouts SHALL retain some uncertainty. Reports, meeting votes and recommendations SHALL distinguish the player’s demonstrated level, projected development, duty fit, confidence and a material outstanding question where evidence is incomplete.
 
 #### Scenario: Foreign-market assessment is less accurate
-- **WHEN** a scout assesses a player in a market the club has little coverage of
-- **THEN** the observation error is widened relative to an assessment of a similar player in a well-covered market, though never below a fixed accuracy floor
+
+- **WHEN** a scout first assesses otherwise comparable records from a familiar market and a foreign market he seldom covers
+- **THEN** his assessment in the unfamiliar market carries a wider uncertainty range, and further relevant viewings can narrow it
+
+#### Scenario: Two opinions on the same ninety minutes
+
+- **WHEN** two scouts file differing opinions of one player from the same fixture and the weekly meeting reviews both
+- **THEN** the meeting can consider both observations while counting one distinct match of player exposure
+- **AND** rereading the file or retrying the same visit creates no extra confidence, minutes or votes
+
+#### Scenario: Disagreement earns a second visit
+
+- **WHEN** one scout recommends signing and a second doubts the player's ability in the requested duty after seeing him in a different tactical role
+- **THEN** the recruitment meeting can keep monitoring with a specific question for the next covered fixture, and any subsequent promotion retains the original request and dated reports
 
 ### Requirement: The recruitment meeting acts on how far the move can go
 The system SHALL let a recruitment meeting promote a player to a shortlist only when the gate reads the move as "may be shortlisted", and SHALL let it open a negotiation only when the gate reads it as "may open negotiation". The meeting SHALL read what the department last concluded about him: the stage the move reached, and what stopped it.

@@ -101,8 +101,13 @@ fn a_won_cross_a_stride_and_a_half_away_is_not_headed_or_re_aimed() {
 
 #[test]
 fn a_ball_that_drops_to_boot_height_is_released() {
-    let (mut field, mut context, _) = delivery(12.0, 1.40);
+    let (mut field, mut context, winner) = delivery(12.0, 1.40);
+    field.ball.aerial_challengers = Some([winner, 200]);
     tick(&mut field, &mut context);
     assert!(field.ball.aerial_delivery.is_none(), "no longer a delivery");
     assert!(field.ball.aerial_contest_winner.is_none(), "nobody's award");
+    field
+        .ball
+        .record_touch(winner, 1, context.current_tick(), true);
+    assert!(field.ball.completed_aerial_duel.is_none());
 }

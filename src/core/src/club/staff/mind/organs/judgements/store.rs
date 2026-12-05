@@ -120,7 +120,10 @@ impl Judgements {
     pub fn census(store: &JudgementStore, today: EpochDay) -> JudgementCensus {
         JudgementCensus {
             held: store.len() as u16,
-            firm: store.iter().filter(|v| v.confidence(today) >= 0.5).count() as u16,
+            firm: store
+                .iter()
+                .filter(|v| v.confidence(today) >= PlayerJudgement::FIRM_CONFIDENCE)
+                .count() as u16,
             settled: store.iter().filter(|v| v.outcome.is_settled()).count() as u16,
             wrong: store
                 .iter()

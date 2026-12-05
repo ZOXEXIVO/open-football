@@ -7,12 +7,15 @@
 
 mod line;
 mod performance;
+#[cfg(test)]
+mod tests;
 
 use self::line::{StubDraw, StubLine};
 use self::performance::{StubFixture, StubPerformance};
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::events::{MatchExertionInputs, PositionLoad};
 use crate::r#match::engine::CoachRecord;
+use crate::r#match::engine::coach::TacticalNeed;
 use crate::r#match::engine::context::MatchEngineConfig;
 use crate::r#match::engine::player::injury::{InjuryCause, InjuryGrade, InjuryRisk};
 use crate::r#match::engine::psychology::Psychology;
@@ -20,6 +23,8 @@ use crate::r#match::engine::rating::{MatchRatingPass, RatingVolumes};
 use crate::r#match::engine::result::{
     FieldSquad, GoalDetail, PlayerMatchEndStats, PlayerMatchPhysicalSnapshot, SubstitutionReason,
 };
+use crate::r#match::engine::sub_scoring::SubScoring;
+use crate::r#match::engine::substitution::substitutions::Substitutions;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::{
@@ -28,7 +33,7 @@ use crate::r#match::{
 };
 
 /// One stubbed match between a home and an away squad.
-pub(in crate::r#match::engine::engine) struct StubMatch<'a> {
+pub(crate) struct StubMatch<'a> {
     home: &'a MatchSquad,
     away: &'a MatchSquad,
     config: &'a MatchEngineConfig,
@@ -175,7 +180,7 @@ impl<'a> StubMatch<'a> {
     const MIN_SUBSTITUTIONS: i32 = 3;
     const MAX_SUBSTITUTIONS: usize = 5;
     const FIRST_SUBSTITUTION_MINUTE: u64 = 55;
-    const LAST_SUBSTITUTION_MINUTE: u64 = 85;
+    const LAST_SUBSTITUTION_MINUTE: u64 = 89;
 
     /// About 22 whistled a match, as `dev_match` reads real football.
     const OUTFIELD_FOULS_PER_90: f32 = 1.1;
@@ -203,7 +208,7 @@ impl<'a> StubMatch<'a> {
     const TYPICAL_CONTACT: f32 = 0.25;
 
     /// Left is the home side, as in [`FootballEngine::play_with_config`].
-    pub(in crate::r#match::engine::engine) fn new(
+    pub(crate) fn new(
         home: &'a MatchSquad,
         away: &'a MatchSquad,
         config: &'a MatchEngineConfig,
@@ -232,7 +237,7 @@ impl<'a> StubMatch<'a> {
         }
     }
 
-    pub(in crate::r#match::engine::engine) fn play(self) -> MatchResultRaw {
+    pub(crate) fn play(self) -> MatchResultRaw {
         let (home_rate, away_rate) = self.goal_rates();
         let mut home = SideGoals {
             rate: home_rate,
@@ -261,8 +266,8 @@ impl<'a> StubMatch<'a> {
         result.standard_of_football = self.fixture.standard;
         [result.coach_home, result.coach_away] = self.half_time_talks(&home.times, &away.times);
 
-        let mut stints = self.stints(true, full_time, &mut result);
-        stints.extend(self.stints(false, full_time, &mut result));
+        let mut stints = self.stints(true, full_time, [&home.times, &away.times], &mut result);
+        stints.extend(self.stints(false, full_time, [&away.times, &home.times], &mut result));
 
         let mut score = Score::new(self.home.team_id, self.away.team_id);
         let mut goals: Vec<(u64, bool)> = home
@@ -385,7 +390,13 @@ impl<'a> StubMatch<'a> {
     /// Everyone who takes the pitch for one side, in time order: the
     /// eleven, the changes the manager makes in the last half hour, and
     /// whatever a foul or an injury does to either.
-    fn stints(&self, is_home: bool, full_time: u64, result: &mut MatchResultRaw) -> Vec<Stint<'a>> {
+    fn stints(
+        &self,
+        is_home: bool,
+        full_time: u64,
+        goals: [&[u64]; 2],
+        result: &mut MatchResultRaw,
+    ) -> Vec<Stint<'a>> {
         let squad = if is_home { self.home } else { self.away };
         let mut side = SideTimeline {
             is_home,
@@ -421,6 +432,9 @@ impl<'a> StubMatch<'a> {
 
         while let Some(next) = (0..side.events.len()).min_by_key(|i| side.events[*i].0) {
             let (at_ms, event) = side.events.swap_remove(next);
+            let carry = i32::from(self.config.environment.first_leg_lead);
+            let difference =
+                Self::difference_at(goals, at_ms) + if is_home { carry } else { -carry };
             match event {
                 StintEvent::Substitution => {
                     let off = self.pick(&side.stints[..starters], |s| {
@@ -435,6 +449,7 @@ impl<'a> StubMatch<'a> {
                             &mut side,
                             off,
                             at_ms,
+                            difference,
                             SubstitutionReason::Discretionary,
                             result,
                         );
@@ -458,6 +473,7 @@ impl<'a> StubMatch<'a> {
                         &mut side,
                         stint,
                         at_ms,
+                        difference,
                         SubstitutionReason::CriticalInjury,
                         result,
                     );
@@ -507,6 +523,11 @@ impl<'a> StubMatch<'a> {
         });
     }
 
+    fn difference_at(goals: [&[u64]; 2], time: u64) -> i32 {
+        let [own, against] = goals.map(|events| events.partition_point(|&at| at < time) as i32);
+        own - against
+    }
+
     /// Replaces a man if the bench and the rules allow; false if they don't.
     /// A keeper leaves only for a keeper, and nobody else does.
     fn substitute(
@@ -514,6 +535,7 @@ impl<'a> StubMatch<'a> {
         side: &mut SideTimeline<'a>,
         off: usize,
         at_ms: u64,
+        difference: i32,
         reason: SubstitutionReason,
         result: &mut MatchResultRaw,
     ) -> bool {
@@ -526,15 +548,49 @@ impl<'a> StubMatch<'a> {
         if group == keeper && !same_group {
             return false;
         }
-        let incoming = self.pick(&side.bench, |p| {
-            let bench_group = Self::group_of(p);
-            let eligible = if same_group {
-                bench_group == group
+        let squad = if side.is_home { self.home } else { self.away };
+        let coach = squad.coach_snapshot.as_ref();
+        let need = match difference.cmp(&0) {
+            std::cmp::Ordering::Less => TacticalNeed::Chasing,
+            std::cmp::Ordering::Greater => TacticalNeed::ProtectingLead,
+            std::cmp::Ordering::Equal => TacticalNeed::Fatigue,
+        };
+        let outgoing = side.stints[off].player;
+        let score = |p: &MatchPlayer| {
+            let fit = if group == keeper {
+                1.0
             } else {
-                bench_group != keeper
+                Substitutions::position_fit(outgoing, p)
             };
-            eligible as u8 as f32
-        });
+            let planned = if matches!(reason, SubstitutionReason::CriticalInjury) {
+                0.0
+            } else {
+                coach
+                    .and_then(|c| c.player_intents.get(&p.id))
+                    .map_or(0.0, |intent| {
+                        intent.cameo_adjustment(
+                            (at_ms / 60_000) as u32,
+                            difference,
+                            fit,
+                            outgoing.id,
+                        )
+                    })
+            };
+            SubScoring::sub_in_score(p, need, fit, 0.0) + planned
+        };
+        let incoming = side
+            .bench
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                if same_group {
+                    Self::group_of(p) == group
+                } else {
+                    Self::group_of(p) != keeper
+                }
+            })
+            .max_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)).then_with(|| b.id.cmp(&a.id)))
+            .map(|(index, _)| index);
         let Some(incoming) = incoming else {
             return false;
         };
@@ -547,7 +603,7 @@ impl<'a> StubMatch<'a> {
         } else {
             &mut result.right_team_players
         };
-        field.mark_substitute_used(incoming.id);
+        field.substitute_entered(incoming.id, incoming.tactical_position.current_position);
         result.substitutions.push(SubstitutionInfo {
             team_id: side.team_id,
             player_out_id: side.stints[off].player.id,

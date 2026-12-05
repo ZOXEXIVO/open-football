@@ -23,7 +23,7 @@ use scan::StaffAdvicePass;
 /// player's id isn't needed by the evaluator (it's pure scoring) —
 /// callers carry the snapshot reference alongside the view.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct ListedTargetView {
+pub(crate) struct ListedTargetView {
     pub ability: u8,
     /// The target's passport. Read only by the registration gate — a club
     /// at its foreigner quota cannot sign one more.
@@ -71,7 +71,7 @@ pub(in crate::transfers) struct ListedTargetView {
 /// Built once per club so the per-candidate filter can ask which of the roles
 /// a player covers this particular club is actually shopping for.
 #[derive(Debug, Clone, Copy, Default)]
-pub(in crate::transfers) struct BuyerNeedPicture {
+pub(crate) struct BuyerNeedPicture {
     pub open_request: [bool; PlayerFieldPositionGroup::COUNT],
     pub aging_starter: [bool; PlayerFieldPositionGroup::COUNT],
     pub best_in_group: [u8; PlayerFieldPositionGroup::COUNT],
@@ -131,7 +131,7 @@ impl BuyerNeedPicture {
 /// describe "who is looking, with what means, against what squad" —
 /// keeps the per-target filter pure and trivially testable.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct BuyerContext {
+pub(crate) struct BuyerContext {
     /// Continuous reputation score (0..1) of the buyer.
     pub buyer_rep_score: f32,
     /// `plan.total_budget` — read for how much headroom a price leaves, a
@@ -161,13 +161,13 @@ pub(in crate::transfers) struct BuyerContext {
 /// specific reason (debug surface, also a clean test API) or accepted
 /// with its weighted recruitment score.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::transfers) enum ListedTargetVerdict {
+pub(crate) enum ListedTargetVerdict {
     Reject(ListedRejectReason),
     Accept(f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::transfers) enum ListedRejectReason {
+pub(crate) enum ListedRejectReason {
     NotListed,
     OutOfTierWindow,
     NoSquadNeed,
@@ -188,7 +188,7 @@ pub(in crate::transfers) enum ListedRejectReason {
 /// returns a verdict. No world access, no RNG, no side effects — which
 /// is why the listed sweep, the circulation pass and the breakout watch
 /// can all share one answer.
-pub(in crate::transfers) struct ListedTargetScreen;
+pub(crate) struct ListedTargetScreen;
 
 /// What the hard gates worked out on the way through, handed to the scoring
 /// so it does not recompute any of it. Every field here was already needed to
@@ -238,10 +238,7 @@ impl ListedTargetScreen {
     ///   • ambition-driven step-up
     ///   • stale-availability circulation lift
     ///   • performance-breakout lift
-    pub(in crate::transfers) fn evaluate(
-        target: &ListedTargetView,
-        ctx: &BuyerContext,
-    ) -> ListedTargetVerdict {
+    pub(crate) fn evaluate(target: &ListedTargetView, ctx: &BuyerContext) -> ListedTargetVerdict {
         match Self::admit(target, ctx) {
             Ok(admitted) => ListedTargetVerdict::Accept(Self::rank(target, ctx, &admitted)),
             Err(reason) => ListedTargetVerdict::Reject(reason),
@@ -515,7 +512,7 @@ impl StaffRecommendations {
     /// runs on tips, while a big club's department filters harder. One
     /// rule for every recommendation source (scout network, listed-star
     /// sweep, breakout watch), so no channel can flood the queue.
-    pub(in crate::transfers) fn staff_recommendation_cap(rep: ReputationLevel) -> usize {
+    pub(crate) fn staff_recommendation_cap(rep: ReputationLevel) -> usize {
         match rep {
             ReputationLevel::Regional | ReputationLevel::Local | ReputationLevel::Amateur => 10,
             ReputationLevel::National => 8,
@@ -538,10 +535,7 @@ impl StaffRecommendations {
     /// found — was silently dropped. The small-club tiers are unchanged
     /// (their recruitment genuinely does run on a handful of tips); above
     /// them the queue grows with the department that fills it.
-    pub(in crate::transfers) fn staff_recommendation_cap_score(
-        rep: ReputationLevel,
-        score: f32,
-    ) -> usize {
+    pub(crate) fn staff_recommendation_cap_score(rep: ReputationLevel, score: f32) -> usize {
         let base = Self::staff_recommendation_cap(rep);
         match rep {
             ReputationLevel::Regional

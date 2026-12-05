@@ -58,7 +58,7 @@ use chrono::NaiveDate;
 /// This is the read the loan market *ranks* on. The eligibility gates keep
 /// reading true ability, because whether a move actually works out is a fact
 /// about the world, not about who is looking at it.
-pub(in crate::transfers) struct ClubOpinion {
+pub(crate) struct ClubOpinion {
     /// Signed ability offset in CA points, already scaled by judgement.
     offset: f32,
 }
@@ -75,7 +75,7 @@ impl ClubOpinion {
     /// How this club reads `player_id`. `judging` is the department's best
     /// `judging_player_ability` (1..20) — the scout's, or the manager's at a
     /// club that employs none.
-    pub(in crate::transfers) fn of(club_id: u32, player_id: u32, judging: u8) -> Self {
+    pub(crate) fn of(club_id: u32, player_id: u32, judging: u8) -> Self {
         ClubOpinion {
             offset: Self::unit_offset(club_id, player_id) * Self::spread(judging),
         }
@@ -83,7 +83,7 @@ impl ClubOpinion {
 
     /// The most generous read a department this sharp holds of anyone: it
     /// believes no player above what this believes of him.
-    pub(in crate::transfers) fn kindest(judging: u8) -> Self {
+    pub(crate) fn kindest(judging: u8) -> Self {
         ClubOpinion {
             offset: Self::spread(judging),
         }
@@ -95,7 +95,7 @@ impl ClubOpinion {
     }
 
     /// The club's believed ability for a player whose true ability is `truth`.
-    pub(in crate::transfers) fn believed_ability(&self, truth: u8) -> f32 {
+    pub(crate) fn believed_ability(&self, truth: u8) -> f32 {
         (truth as f32 + self.offset).clamp(1.0, 200.0)
     }
 
@@ -123,7 +123,7 @@ impl ClubOpinion {
 /// market ranked on ability and read none of it, which is why a
 /// youth-development side and a survival-minded veteran side chased the same
 /// name.
-pub(in crate::transfers) struct BorrowerTaste {
+pub(crate) struct BorrowerTaste {
     club_id: u32,
     /// Best `judging_player_ability` at the club — drives opinion spread.
     judging: u8,
@@ -143,12 +143,7 @@ impl BorrowerTaste {
     /// from the draw rather than given a vanishing share of it.
     const INDIFFERENCE_FLOOR: f32 = 0.05;
 
-    pub(in crate::transfers) fn of(
-        club: &Club,
-        judging: u8,
-        squad_average: u8,
-        max_loan_fee: f64,
-    ) -> Self {
+    pub(crate) fn of(club: &Club, judging: u8, squad_average: u8, max_loan_fee: f64) -> Self {
         BorrowerTaste {
             club_id: club.id,
             judging,
@@ -167,10 +162,7 @@ impl BorrowerTaste {
     ///
     /// The candidate has already cleared every eligibility gate; this is
     /// preference only.
-    pub(in crate::transfers) fn interest_in(
-        &self,
-        candidate: &LoanCandidateProfile,
-    ) -> Option<f32> {
+    pub(crate) fn interest_in(&self, candidate: &LoanCandidateProfile) -> Option<f32> {
         let believed = ClubOpinion::of(self.club_id, candidate.player_id, self.judging)
             .believed_ability(candidate.true_ability);
 
@@ -257,7 +249,7 @@ impl BorrowerTaste {
 
 /// One already-eligible loan candidate, as the borrowing club sees him.
 /// Bundled so the scan's several branches ask the same question the same way.
-pub(in crate::transfers) struct LoanCandidateProfile {
+pub(crate) struct LoanCandidateProfile {
     pub recognition: f32,
     pub player_id: u32,
     /// True current ability. The *gates* read this; [`BorrowerTaste`] converts
@@ -283,7 +275,7 @@ pub(in crate::transfers) struct LoanCandidateProfile {
 /// he would start, the standard of football he would be playing, the coaching
 /// and training he would get, and how many of the parent's players are already
 /// parked there.
-pub(in crate::transfers) struct DestinationAppeal {
+pub(crate) struct DestinationAppeal {
     /// Borrower main-team world reputation.
     pub borrower_rep: u16,
     /// Reputation of the competition the borrower plays in.
@@ -316,7 +308,7 @@ impl DestinationAppeal {
     const REPUTATION_SCALE: f32 = 6_000.0;
 
     /// Score on an open positive scale, 1.0 being an unremarkable destination.
-    pub(in crate::transfers) fn score(&self) -> f32 {
+    pub(crate) fn score(&self) -> f32 {
         // Standing, on a saturating curve rather than a raw comparison. The old
         // `max_by_key` treated a one-point reputation edge as decisive; here two
         // comparable clubs come out comparable and the rest of the model gets to
@@ -361,23 +353,23 @@ impl DestinationAppeal {
 /// lottery. A weighted draw is a preference — the club that wants a player
 /// most usually gets him, and the one who wants him nearly as much is not shut
 /// out forever.
-pub(in crate::transfers) struct InterestDraw;
+pub(crate) struct InterestDraw;
 
 impl InterestDraw {
     /// How decisively interest converts into odds. Weight is
     /// `score^SHARPNESS`, so at 3.0 an option scoring 25% higher than its
     /// rival is picked about twice as often — a clear favourite, not a
     /// foregone conclusion.
-    pub(in crate::transfers) const SHARPNESS: f32 = 3.0;
+    pub(crate) const SHARPNESS: f32 = 3.0;
 
     /// Draw one `(id, interest)` pair. `None` for an empty slate.
-    pub(in crate::transfers) fn pick(options: &[(u32, f32)]) -> Option<u32> {
+    pub(crate) fn pick(options: &[(u32, f32)]) -> Option<u32> {
         Self::pick_index(options).map(|i| options[i].0)
     }
 
     /// Draw one option, returning its index — for callers whose payload is
     /// richer than an id.
-    pub(in crate::transfers) fn pick_index(options: &[(u32, f32)]) -> Option<usize> {
+    pub(crate) fn pick_index(options: &[(u32, f32)]) -> Option<usize> {
         match options.len() {
             0 => return None,
             1 => return Some(0),
@@ -412,7 +404,7 @@ impl InterestDraw {
     /// out of every loan listing in the country, and re-running `powf` over
     /// the whole slate on each draw is the one part of this that would show
     /// up in a world tick.
-    pub(in crate::transfers) fn pick_several(options: &[(u32, f32)], count: usize) -> Vec<u32> {
+    pub(crate) fn pick_several(options: &[(u32, f32)], count: usize) -> Vec<u32> {
         let mut ids: Vec<u32> = options.iter().map(|(id, _)| *id).collect();
         let mut weights: Vec<f32> = options
             .iter()
@@ -453,7 +445,7 @@ impl InterestDraw {
     /// division instead of sitting on one club forever. Rotation rather than a
     /// shuffle: it is cheap, it allocates only the index vector, and every club
     /// is guaranteed to lead the queue eventually.
-    pub(in crate::transfers) fn visit_order(len: usize) -> Vec<usize> {
+    pub(crate) fn visit_order(len: usize) -> Vec<usize> {
         if len <= 1 {
             return (0..len).collect();
         }
@@ -467,7 +459,7 @@ impl InterestDraw {
 ///
 /// Real recruitment moves on for a while after a knock-back, and moves on
 /// for longer the more often it is knocked back.
-pub(in crate::transfers) struct LoanApproachMemory;
+pub(crate) struct LoanApproachMemory;
 
 impl LoanApproachMemory {
     /// Days a club leaves a target alone after being told no. Stamped
@@ -485,22 +477,22 @@ impl LoanApproachMemory {
     /// approach tally so the next look escalates rather than restarting at the
     /// first-rebuff length. Past this the club has simply forgotten the
     /// pursuit and may come at him fresh.
-    pub(in crate::transfers) const FORGET_DAYS: i64 = 120;
+    pub(crate) const FORGET_DAYS: i64 = 120;
     /// Placements older than this stop counting toward destination crowding —
     /// last season's loanee is not this season's blocked pathway.
-    pub(in crate::transfers) const PLACEMENT_MEMORY_DAYS: i64 = 300;
+    pub(crate) const PLACEMENT_MEMORY_DAYS: i64 = 300;
 
     /// How long to stand off, given how many times this club has now gone in
     /// for this player. Jittered so two clubs rebuffed on the same day don't
     /// come back on the same day.
-    pub(in crate::transfers) fn rebuff_days(approaches: u8) -> i64 {
+    pub(crate) fn rebuff_days(approaches: u8) -> i64 {
         let repeats = approaches.saturating_sub(1) as i64;
         let base = Self::FIRST_REBUFF_DAYS + repeats * Self::REPEAT_REBUFF_DAYS;
         (base + IntegerUtils::random(-4, 8) as i64).clamp(7, Self::MAX_REBUFF_DAYS)
     }
 
     /// Placements at `borrower_id` recent enough to still crowd the door.
-    pub(in crate::transfers) fn crowding_at(
+    pub(crate) fn crowding_at(
         placements: &[(u32, NaiveDate)],
         borrower_id: u32,
         date: NaiveDate,
@@ -520,10 +512,10 @@ impl LoanApproachMemory {
 /// injury from trouble at centre-half wants a centre-half more than a club
 /// merely tidying up its bench — a distinction a flat ability ranking cannot
 /// make.
-pub(in crate::transfers) struct GroupPressure;
+pub(crate) struct GroupPressure;
 
 impl GroupPressure {
-    pub(in crate::transfers) fn thinness(headcount: usize, group: PlayerFieldPositionGroup) -> f32 {
+    pub(crate) fn thinness(headcount: usize, group: PlayerFieldPositionGroup) -> f32 {
         let ideal = group.ideal_squad_depth().max(1);
         (1.0 - headcount as f32 / ideal as f32).clamp(0.0, 1.0)
     }

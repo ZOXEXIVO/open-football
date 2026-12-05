@@ -33,7 +33,6 @@ impl Fx {
         AdviceTick {
             date,
             is_january: false,
-            price_level: 1.0,
             current_window: None,
         }
     }
@@ -218,6 +217,7 @@ fn a_remembered_foreign_player_is_read_before_he_is_recommended() {
     let mut club = Fx::scannable_club(1);
     for player_id in [61, 62, 63] {
         club.transfer_plan.remember_known_player(KnownPlayerMemory {
+            evidence: None,
             player_id,
             last_known_club_id: 70,
             last_known_country_id: 2,
@@ -308,6 +308,7 @@ fn manager_can_propose_a_familiar_player_outside_the_shortlist_for_an_open_shirt
             TestPlayer::new(300)
                 .ability(100)
                 .skills_match_ability()
+                .proven()
                 .build(),
         ])
         .build();

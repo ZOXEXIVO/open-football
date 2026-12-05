@@ -1,3 +1,4 @@
+use crate::club::staff::perception::AbilityEstimator;
 use crate::country::CountryRegulations;
 use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::{Club, Person, PlayerFieldPositionGroup, TeamType};
@@ -212,7 +213,7 @@ impl SquadFitSnapshot {
         let main = club.teams.iter().find(|t| t.team_type == TeamType::Main);
         let (squad_avg_ability, quality_gap) = match main {
             Some(team) => (
-                team.players.current_ability_avg(),
+                AbilityEstimator::squad_level(&team.players, date),
                 team.reputation.level().surplus_quality_gap(),
             ),
             None => (0, 0),
@@ -227,7 +228,7 @@ impl SquadFitSnapshot {
                         p.position().position_group() == group
                             && p.committed_departure().is_none_or(|end| end > date)
                     })
-                    .map(|p| p.player_attributes.current_ability)
+                    .map(|p| AbilityEstimator::level_on(p, date))
                     .collect()
             })
             .unwrap_or_default();

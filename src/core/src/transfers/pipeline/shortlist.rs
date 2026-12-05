@@ -1,6 +1,6 @@
 use crate::club::staff::DossierTuning;
-use crate::transfers::pipeline::RecruitmentHorizon;
-use crate::transfers::scouting::judgement::ScoutJudgement;
+use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::pipeline::{RecruitmentHorizon, ReportBasis};
 use crate::transfers::scouting::recruitment::meeting::MeetingPass;
 use crate::transfers::squad::development::DevelopmentCapacity;
 use crate::transfers::view::player::PlayerView;
@@ -58,14 +58,14 @@ struct PositionDepth {
 impl PositionDepth {
     /// The club's main-team depth in `group`, or `None` when it has no
     /// main team.
-    fn at(club: &Club, group: PlayerFieldPositionGroup) -> Option<PositionDepth> {
+    fn at(club: &Club, group: PlayerFieldPositionGroup, date: NaiveDate) -> Option<PositionDepth> {
         let main = club.teams.iter().find(|t| t.team_type == TeamType::Main)?;
         let max = group.ideal_squad_depth();
         let (count, best_ability) = main
             .players
             .iter()
             .filter(|p| p.position().position_group() == group)
-            .map(|p| p.player_attributes.current_ability)
+            .map(|p| AbilityEstimator::level_on(p, date))
             .fold((0usize, 0u8), |(c, b), a| (c + 1, b.max(a)));
         Some(PositionDepth {
             count,
@@ -507,6 +507,7 @@ impl ShortlistPass {
                 .filter(|e| e.estimated_value <= request.budget_allocation * 2.0)
                 .filter(|e| !plan.is_rejected(e.player_id, date))
                 .map(|e| ShortlistCandidate {
+                    basis: None,
                     player_id: e.player_id,
                     score: e.score,
                     estimated_fee: e.estimated_value,
@@ -731,7 +732,7 @@ impl ShortlistPass {
         budget_alloc: f64,
         reports: &[&DetailedScoutingReport],
     ) -> Vec<ShortlistCandidate> {
-        let depth = PositionDepth::at(club, assignment.target_position.position_group());
+        let depth = PositionDepth::at(club, assignment.target_position.position_group(), date);
         // What the man in the dugout makes of each name, where he has
         // worked with him before. Read once for the whole assignment: the
         // dossier lookup is a binary search but the head-coach resolution
@@ -766,9 +767,8 @@ impl ShortlistPass {
 
         let mut candidates: Vec<ShortlistCandidate> = reports
             .iter()
-            .filter(|r| r.estimated_value <= budget_alloc * 2.0)
             .filter_map(|r| screen.candidate(r))
-            .map(|(r, plausibility_mult)| screen.score(r, plausibility_mult))
+            .map(|(r, plausibility_mult)| screen.score(&r, plausibility_mult))
             .collect();
 
         candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
@@ -802,7 +802,7 @@ impl ShortlistPass {
                         player.id,
                         PlayerApprovalSnapshot {
                             age: player.age(date),
-                            ability: player.player_attributes.current_ability,
+                            ability: AbilityEstimator::level_on(player, date),
                             group: player.position().position_group(),
                             league_reputation: league_reps.get(&club.id).copied().unwrap_or(0),
                             // Board approvals read the observable ceiling
@@ -843,7 +843,7 @@ impl ShortlistPass {
                 squad_avg_ability: club
                     .teams
                     .main()
-                    .map(|t| t.players.current_ability_avg())
+                    .map(|t| AbilityEstimator::squad_level(&t.players, date))
                     .unwrap_or(0),
                 // Wage-budget headroom for the economics dossier: the board’s
                 // wage mandate (season target) minus what the club already pays.
@@ -1328,29 +1328,21 @@ impl MarketScreen<'_> {
         // projection as the scouted path, with the
         // ceiling read the way scouts do (observable
         // growth estimate, never hidden PA).
-        let growth = ScoutJudgement::estimate_growth_potential(
-            p.age,
-            p.determination,
-            p.work_rate,
-            p.composure,
-            p.anticipation,
-            p.skill_ability,
-        );
-        let est_potential = p
-            .skill_ability
-            .saturating_add(growth)
-            .max(p.observed_ceiling);
+        let assessment = p.role(self.request.position, self.request.duty);
+        let candidate = assessment.for_shirt()?;
+        let est_potential = assessment.projection().map_or(0, |r| r.level.round() as u8);
+        let assessed_level = candidate.level.round() as u8;
         let horizon = self.request.horizon();
-        let level = horizon.expected_level(p.skill_ability, est_potential, 0.4);
+        let level = horizon.expected_level(assessed_level, est_potential, candidate.confidence);
         if self
             .fit
-            .surplus_for(horizon, p.skill_ability, est_potential, 0.4)
+            .surplus_for(horizon, assessed_level, est_potential, candidate.confidence)
             && !self.buyer.can_place(
                 horizon,
                 p,
-                p.skill_ability,
+                assessed_level,
                 est_potential,
-                0.4,
+                candidate.confidence,
                 p.estimated_value,
                 self.request.budget_allocation,
             )
@@ -1391,6 +1383,7 @@ impl MarketScreen<'_> {
             0.9
         };
         Some(ShortlistCandidate {
+            basis: None,
             player_id: p.player_id,
             score: (level / 200.0 + 0.035 * p.experience.recognition())
                 * self.request.age_preference(p.age)
@@ -1406,10 +1399,7 @@ impl MarketScreen<'_> {
 impl ReportScreen<'_> {
     /// One report, if it survives the plausibility, squad-fit and manager
     /// vetoes, with the multipliers that are not part of the score itself.
-    fn candidate<'r>(
-        &self,
-        report: &'r DetailedScoutingReport,
-    ) -> Option<(&'r DetailedScoutingReport, f32)> {
+    fn candidate(&self, report: &DetailedScoutingReport) -> Option<(DetailedScoutingReport, f32)> {
         // Plausibility veto — drop HardReject candidates
         // before scoring so they never become shortlist
         // entries. Soft Allow adjustments dampen score.
@@ -1418,6 +1408,34 @@ impl ReportScreen<'_> {
             .player_lookup
             .find_summary(self.country, report.player_id, self.date)
             .or_else(|| self.buyer.world.find(report.player_id))?;
+        let mut report = report.clone();
+        report.estimated_value = summary.estimated_value;
+        if report.estimated_value > self.budget_alloc * 2.0 {
+            return None;
+        }
+        let job = self.assignment;
+        if let Some(basis) = &report.basis
+            && basis.duty != job.duty
+        {
+            return None;
+        }
+        if report.basis.as_ref().is_none_or(|b| b.evidence.is_none()) {
+            let role = summary.role(job.target_position, job.duty);
+            let current = role.for_shirt()?;
+            let source = summary.experience.sample()?.clone();
+            report.assessed_ability = current.level.round() as u8;
+            report.assessed_potential = role.projection().map_or(0, |r| r.level.round() as u8);
+            report.confidence = current.confidence;
+            report.role_fit = job.role_fit(role);
+            report.basis = Some(ReportBasis::for_assignment(
+                job,
+                job.scout_staff_id,
+                self.date,
+                Some(source),
+                false,
+                role,
+            ));
+        }
         // Squad-fit veto — the scout's own assessed numbers
         // say this player would classify as surplus the day
         // he arrived (below the squad-average gap, or ranked
@@ -1594,6 +1612,7 @@ impl ReportScreen<'_> {
             * plausibility_mult;
 
         ShortlistCandidate {
+            basis: report.basis.clone(),
             player_id: report.player_id,
             score,
             estimated_fee: report.estimated_value,
@@ -1637,6 +1656,8 @@ mod market_fallback_age_tests {
     /// DevelopmentSigning request (age band 16-21) must not shortlist a
     /// listed 32-year-old keeper from the domestic market just because
     /// he tops the group on current ability.
+    use crate::club::player::statistics::TestDisplay;
+
     struct MarketAgeFixtures;
 
     impl MarketAgeFixtures {
@@ -1798,6 +1819,8 @@ mod market_fallback_age_tests {
             );
             let mut veteran = Self::gk(Self::VETERAN_ID, 1994);
             let mut prospect = Self::gk(Self::PROSPECT_ID, 2007);
+            TestDisplay::at_level(&mut veteran, date, 115);
+            TestDisplay::growing(&mut prospect, date, 82, 120);
             veteran.statuses.add(date, PlayerStatusType::Lst);
             prospect.statuses.add(date, PlayerStatusType::Lst);
             let seller = Self::club(
@@ -1863,7 +1886,13 @@ mod market_fallback_age_tests {
     fn an_affordable_ready_keeper_beats_an_expensive_high_ceiling_for_a_senior_vacancy() {
         let date = MarketAgeFixtures::d(2026, 7, 1);
         let mut country = MarketAgeFixtures::world(date);
-        country.transfer_market.listings.clear();
+        for listing in &mut country.transfer_market.listings {
+            listing.asking_price.amount = if listing.player_id == MarketAgeFixtures::VETERAN_ID {
+                900_000.0
+            } else {
+                9_500_000.0
+            };
+        }
         let buyer = &mut country.clubs[0].transfer_plan;
         buyer.initialized = true;
         buyer.transfer_requests[0] = TransferRequest::new(
@@ -1883,6 +1912,7 @@ mod market_fallback_age_tests {
         assignment.reports_produced = 2;
         let report = |player_id, assessed_ability, assessed_potential, estimated_value| {
             DetailedScoutingReport {
+                basis: None,
                 player_id,
                 assignment_id: assignment.id,
                 assessed_ability,
@@ -1923,6 +1953,7 @@ mod market_fallback_age_tests {
             improver.on_training_session(&work, date - Duration::days(70 - day));
         }
         improver.on_training_session(&SessionWork::default(), date);
+        TestDisplay::growing(improver, date, 70, 116);
         let ability = PotentialEstimator::visible_ability(improver);
         let growth = PotentialEstimator::recent_growth(improver, date);
         assert!(growth >= 5.0, "observed level gain {growth}");
@@ -1930,6 +1961,8 @@ mod market_fallback_age_tests {
         let mut unchanged = improver.clone();
         unchanged.id = control;
         unchanged.development = Default::default();
+        unchanged.statistics = Default::default();
+        TestDisplay::growing(&mut unchanged, date, ability, ability);
         *players.find_mut(control).unwrap() = unchanged;
         country.clubs.push(MarketAgeFixtures::club(
             3,
@@ -2009,6 +2042,7 @@ mod market_fallback_age_tests {
         plan.transfer_requests[0].preferred_age_max = 30;
         if with_names {
             plan.watchlist.push(WatchlistEntry {
+                evidence: None,
                 player_id: FILED,
                 club_id: MarketAgeFixtures::SELLER_ID,
                 country_id: 1,
@@ -2073,15 +2107,34 @@ mod market_fallback_age_tests {
 mod readable_report_tests {
     use super::*;
     use crate::PlayerPositionType;
+    use crate::club::player::statistics::RecruitmentExperience;
+    use crate::r#match::squad::selection::TacticalDuty;
     use crate::transfers::pipeline::{DetailedScoutingReport, ScoutingRecommendation};
-    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestSummary};
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestSummary};
     use crate::transfers::view::world::WorldPoolIndex;
 
     struct Fx;
 
     impl Fx {
         fn report(player_id: u32) -> DetailedScoutingReport {
+            let shirt = PlayerPositionType::MidfielderCenter;
+            let date = TestDate::today();
+            let player = TestPlayer::new(player_id)
+                .position(shirt)
+                .ability(120)
+                .proven()
+                .build();
             DetailedScoutingReport {
+                basis: Some(ReportBasis {
+                    observer: Some(74),
+                    date,
+                    duty: TacticalDuty::for_shirt(shirt, None),
+                    confidence: 0.8,
+                    reason: None,
+                    evidence: RecruitmentExperience::read(&player, date).sample().cloned(),
+                    attended: false,
+                    question: None,
+                }),
                 player_id,
                 assignment_id: 1,
                 assessed_ability: 120,

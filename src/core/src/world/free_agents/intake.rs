@@ -3,6 +3,7 @@ use crate::club::player::calculators::{FreeAgentReleaseReason, WageCalculator};
 use crate::club::player::mind::SpellChange;
 use crate::club::player::transfer::ReleaseContext;
 use crate::club::process::{DepartedPlayer, DepartureKind};
+use crate::club::staff::perception::AbilityEstimator;
 use crate::shared::{Currency, CurrencyValue};
 use crate::simulator::{CountryPhase, CountryWorkers};
 use crate::transfers::deal::reason::TransferReason;
@@ -239,8 +240,12 @@ impl SimulatorData {
             // replacement.
             let last_squad_status = PlayerSquadStatus::FirstTeamSquadRotation;
             let club_score = (team_reputation_world as f32 / 10_000.0).clamp(0.0, 1.0);
-            let last_salary = WageCalculator::expected_annual_wage(
-                &p,
+            let position = p.position();
+            let last_salary = WageCalculator::expected_annual_wage_raw(
+                AbilityEstimator::level_on(&p, ctx.date),
+                p.player_attributes.current_reputation,
+                position.is_forward(),
+                position.is_goalkeeper(),
                 p.age(ctx.date),
                 club_score,
                 team_league_reputation,

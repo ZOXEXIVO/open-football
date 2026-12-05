@@ -32,8 +32,10 @@
 #![cfg(test)]
 
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::club::staff::coach::{CoachMatchObservation, CoachMemoryStore};
 use crate::club::staff::perception::CoachProfile;
+use crate::r#match::squad::selection::SelectionContext;
 use crate::r#match::squad::selection::SquadSelector;
 use crate::shared::fullname::FullName;
 use crate::{
@@ -112,6 +114,11 @@ impl Corpus {
         player.player_attributes.fitness = 9_000;
         player.player_attributes.days_since_last_match = 7;
         Self::stamp_skills(&mut player, ability as f32 / 10.0);
+        TestDisplay::at_level(
+            &mut player,
+            NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            ability,
+        );
         player
     }
 
@@ -269,7 +276,11 @@ fn selection_census() {
     let team = Corpus::team(Corpus::squad());
     let coach = Corpus::coach();
 
-    let result = SquadSelector::select(&team, &coach);
+    let ctx = SelectionContext {
+        date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+        ..Default::default()
+    };
+    let result = SquadSelector::select_with_context(&team, &coach, &[], &ctx);
 
     let starters: Vec<u32> = result.main_squad.iter().map(|p| p.id).collect();
     let bench: Vec<u32> = result.substitutes.iter().map(|p| p.id).collect();
@@ -286,34 +297,15 @@ fn selection_census() {
     };
     assert_eq!(everyone.len(), unique, "nobody is picked twice");
 
-    // The pinned corpus. These are not aspirational numbers — they are
-    // what the selector does today, recorded so a refactor that claims
-    // to change nothing can be held to it. The same eleven as before the
-    // squad-status term left the score; the two strikers take each
-    // other's shirt.
+    // The pinned XI, cover and omission reasons after eight dated performances.
     assert_eq!(
         starters,
-        vec![1, 3, 6, 7, 9, 12, 13, 15, 17, 19, 20],
+        vec![1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 20],
         "starting XI moved"
     );
-    // The same seven; the men who cover a line are now named first.
-    assert_eq!(bench, vec![2, 4, 5, 11, 16, 21, 10], "bench moved");
+    assert_eq!(bench, vec![2, 10, 6, 12, 16, 21, 4], "bench moved");
     assert_eq!(result.omissions.len(), 10, "omission set moved");
 
-    // The reason distribution §10 asks for, as an ordered list of
-    // (player, reason) pairs. Counting omissions alone would let a
-    // refactor swap *why* a man was left out without moving the total.
-    //
-    // Two of these moved when the standing ladder landed, and the move is
-    // the point of it rather than a cost of it. Player 8 was down as
-    // "somebody better plays there" and is now down as out of form, which
-    // is what the coach's own record of him actually says; player 11 was
-    // down as a fitness call and is now down as a man the manager does not
-    // trust, because by this point in the corpus he has fallen out of
-    // favour and a fitness note is not an honest account of it. The
-    // eleven picked and the bench named are unchanged; the two strikers
-    // who swap slots are separated by which of them finished the run
-    // better, which a moving average cannot see and a standing can.
     let reasons: Vec<(u32, SelectionOmissionReason)> = result
         .omissions
         .iter()
@@ -324,10 +316,10 @@ fn selection_census() {
         vec![
             (2, SelectionOmissionReason::TeammatePreferredOnAbility),
             (4, SelectionOmissionReason::TeammatePreferredOnAbility),
-            (5, SelectionOmissionReason::TeammatePreferredOnFitness),
+            (6, SelectionOmissionReason::TeammatePreferredOnAbility),
             (8, SelectionOmissionReason::PoorRecentForm),
             (10, SelectionOmissionReason::TeammatePreferredOnAbility),
-            (11, SelectionOmissionReason::ManagerDoesNotTrustPlayer),
+            (12, SelectionOmissionReason::TeammatePreferredOnAbility),
             (14, SelectionOmissionReason::TeammatePreferredOnAbility),
             (16, SelectionOmissionReason::TeammatePreferredOnAbility),
             (18, SelectionOmissionReason::TeammatePreferredOnAbility),

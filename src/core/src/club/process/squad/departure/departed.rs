@@ -178,17 +178,25 @@ impl Club {
     /// and the dressing room is given a date to judge what the club did.
     pub fn on_player_departed(&mut self, departed: &DepartedPlayer) {
         self.move_up_behind(departed);
-        let mut recycled = 0.0;
-        if departed.kind.is_sale() && departed.fee > 0.0 {
-            let share = ClubFinances::reinvest_share_for(&self.philosophy);
-            self.finance.add_transfer_income_at(departed.fee, share);
-            self.transfer_plan.fees_received_this_window += departed.fee;
-            recycled = departed.fee * share;
-        }
+        let recycled = if departed.kind.is_sale() {
+            self.record_sale_proceeds(departed.fee)
+        } else {
+            0.0
+        };
         self.transfer_plan.stage_vacancy(departed, recycled);
         if let Some(staged) = KeyDeparture::of(departed) {
             self.key_departures.push(staged);
         }
+    }
+
+    pub(crate) fn record_sale_proceeds(&mut self, fee: f64) -> f64 {
+        if fee <= 0.0 {
+            return 0.0;
+        }
+        let share = ClubFinances::reinvest_share_for(&self.philosophy);
+        self.finance.add_transfer_income_at(fee, share);
+        self.transfer_plan.fees_received_this_window += fee;
+        fee * share
     }
 
     /// The plan is drawn again without him, and the man who now holds a
@@ -267,7 +275,7 @@ impl Club {
 
     /// The sales whose grace has run out are judged, and the players who
     /// care are told what the club did about each.
-    pub(in crate::club::process) fn judge_key_departures(&mut self, today: NaiveDate) {
+    pub(crate) fn judge_key_departures(&mut self, today: NaiveDate) {
         if !self.key_departures.iter().any(|d| d.due <= today) {
             return;
         }
@@ -409,7 +417,7 @@ mod tests {
             let mut contract =
                 PlayerClubContract::new(50_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
             contract.squad_status = PlayerSquadStatus::FirstTeamRegular;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("P".to_string(), format!("L{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(2026 - age, 1, 1).unwrap())
@@ -430,7 +438,9 @@ mod tests {
                 })
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::day(), level);
+            player
         }
 
         fn club(extra: Vec<Player>) -> Club {
@@ -518,6 +528,7 @@ mod tests {
 
     fn filed(position: PlayerPositionType, believed: u8, value: f64) -> WatchlistEntry {
         WatchlistEntry {
+            evidence: None,
             player_id: 900 + u32::from(believed),
             club_id: 77,
             country_id: 1,

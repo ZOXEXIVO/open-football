@@ -1377,10 +1377,10 @@ struct LoanScanTick {
 
 /// The pass itself: read the board, offer it to every club with appetite, then
 /// commit what they asked for.
-pub(in crate::transfers::loan) struct LoanMarketScan;
+pub(super) struct LoanMarketScan;
 
 impl LoanMarketScan {
-    pub(in crate::transfers::loan) fn run(country: &mut Country, date: NaiveDate) {
+    pub(super) fn run(country: &mut Country, date: NaiveDate) {
         let tick = LoanScanTick {
             date,
             mid_season_window: MarketCadence::is_mid_season_window_for(&country.code, date),

@@ -76,10 +76,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
     }
 
-    pub(in crate::r#match::engine::engine) fn evaluate_coaches(
-        field: &MatchField,
-        context: &mut MatchContext,
-    ) {
+    pub(crate) fn evaluate_coaches(field: &MatchField, context: &mut MatchContext) {
         // Coaches read the score from the goal; under the OF_SCORE_BLIND
         // diagnostic they coach as if level.
         let (home_goals, away_goals) = Self::visible_goals(context);

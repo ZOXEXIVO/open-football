@@ -55,11 +55,21 @@ use nalgebra::Vector3;
 use std::fmt::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::club::staff::BenchAssessment;
+use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::FootballObserver;
+#[cfg(feature = "match-logs")]
+use crate::r#match::TransitionGraph;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport::PSITE_BOUNDARY;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus;
 #[cfg(debug_assertions)]
 use log::debug;
 
 #[derive(Debug, Clone)]
 pub struct MatchPlayer {
+    pub bench_assessment: BenchAssessment,
     pub id: u32,
     pub position: Vector3<f32>,
     pub start_position: Vector3<f32>,
@@ -717,7 +727,30 @@ impl MatchPlayer {
         use_extended_state_logging: bool,
         now: Option<NaiveDate>,
     ) -> Self {
+        let date = now.or_else(|| AbilityEstimator::latest(player));
+        let bench_assessment = date.map_or_else(Default::default, |date| {
+            BenchAssessment::from_player(player, position, FootballObserver::Public, date)
+        });
+        Self::with_assessment(
+            team_id,
+            player,
+            position,
+            use_extended_state_logging,
+            now,
+            bench_assessment,
+        )
+    }
+
+    pub(crate) fn with_assessment(
+        team_id: u32,
+        player: &Player,
+        position: PlayerPositionType,
+        use_extended_state_logging: bool,
+        now: Option<NaiveDate>,
+        bench_assessment: BenchAssessment,
+    ) -> Self {
         MatchPlayer {
+            bench_assessment,
             id: player.id,
             position: Vector3::zeros(),
             start_position: Vector3::zeros(),
@@ -818,6 +851,7 @@ impl MatchPlayer {
         use_extended_state_logging: bool,
     ) -> Self {
         MatchPlayer {
+            bench_assessment: Default::default(),
             id,
             position: Vector3::new(position[0], position[1], position[2]),
             start_position: Vector3::new(start_position[0], start_position[1], start_position[2]),
@@ -931,6 +965,7 @@ impl MatchPlayer {
             passes_into_box: self.statistics.passes_into_box,
             crosses_attempted: self.statistics.crosses_attempted,
             crosses_completed: self.statistics.crosses_completed,
+            aerial_duels: Some(self.statistics.aerial_duels),
             xg_chain: self.statistics.xg_chain,
             xg_buildup: self.statistics.xg_buildup,
             miscontrols: self.statistics.miscontrols,
@@ -1100,7 +1135,7 @@ impl MatchPlayer {
     /// not a rewrite.
     pub(crate) fn derive_high_intensity_hint(
         position_default: f32,
-        stats: &crate::r#match::engine::player::statistics::MatchPlayerStatistics,
+        stats: &MatchPlayerStatistics,
         minutes_played: f32,
     ) -> f32 {
         if minutes_played < 1.0 {
@@ -1439,11 +1474,7 @@ impl MatchPlayer {
         // sent-off player is stashed at, most likely, dragged back onto
         // the corner flag.
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus::note(
-            crate::r#match::engine::ball::ball::teleport::PSITE_BOUNDARY,
-            before,
-            self.position,
-        );
+        PlayerTeleportCensus::note(PSITE_BOUNDARY, before, self.position);
 
         // Only stop velocity if player is trying to move OUT of bounds
         // Allow velocity that moves them back into the field
@@ -1518,7 +1549,7 @@ impl MatchPlayer {
 
         #[cfg(feature = "match-logs")]
         {
-            crate::r#match::TransitionGraph::record(_from, state, source);
+            TransitionGraph::record(_from, state, source);
             // Dwell = how long the player actually stayed. The graph
             // dedups edges, so only this number tells a real hand-off
             // apart from a per-tick oscillation.

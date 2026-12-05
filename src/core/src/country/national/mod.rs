@@ -26,6 +26,7 @@ pub use types::*;
 
 use crate::HappinessEventType;
 use crate::club::team::MatchdayLeadership;
+use crate::continent::national::world::{InternationalAppearances, InternationalMatchContext};
 use crate::country::PeopleNameGeneratorData;
 use crate::r#match::{MatchPlayer, MatchResultRaw, MatchSquad};
 use crate::utils::IntegerUtils;
@@ -35,7 +36,6 @@ use crate::{
 };
 use chrono::NaiveDate;
 use log::debug;
-use rustc_hash::FxHashSet;
 
 #[derive(Clone)]
 pub struct NationalTeam {
@@ -143,6 +143,9 @@ impl NationalTeam {
         date: NaiveDate,
     ) {
         let fixture = &self.schedule[fixture_idx];
+        if fixture.result.is_some() {
+            return;
+        }
         let opponent_id = fixture.opponent_country_id;
         let opponent_name = fixture.opponent_country_name.clone();
         let is_home = fixture.is_home;
@@ -166,20 +169,51 @@ impl NationalTeam {
         // bumped and the debut transition. Squad members who travelled
         // but didn't get on the pitch are not "capped" — call-up alone
         // already emits `NationalTeamCallup`.
-        let appearance_ids: FxHashSet<u32> = match_result.player_stats.keys().copied().collect();
+        let countries = if is_home {
+            [self.country_id, opponent_id]
+        } else {
+            [opponent_id, self.country_id]
+        };
+        let appearances = InternationalAppearances::collect(
+            match_result,
+            countries[0],
+            countries[1],
+            home_score,
+            away_score,
+        );
+        let context = InternationalMatchContext::new(date, self.level, &fixture.competition_name);
+        let context = if fixture.match_id.is_empty() {
+            context
+        } else {
+            context.fixture(&fixture.match_id)
+        };
+        let side = context.side(
+            self.country_id,
+            self.country_name.clone(),
+            opponent_id,
+            None,
+        );
 
         for club in clubs.iter_mut() {
             for team in club.teams.iter_mut() {
                 for player in team.players.iter_mut() {
-                    if !appearance_ids.contains(&player.id) {
+                    let Some(appearance) = appearances.get(&player.id) else {
+                        continue;
+                    };
+                    if appearance.country_id != self.country_id || !appearance.record(player, &side)
+                    {
+                        continue;
+                    }
+                    if self.level.is_under21() {
+                        player.player_attributes.under_21_international_apps += 1;
+                        player.player_attributes.under_21_international_goals +=
+                            appearance.stats.goals;
                         continue;
                     }
                     let was_uncapped = player.player_attributes.international_apps == 0;
                     player.player_attributes.international_apps += 1;
 
-                    if let Some(stats) = match_result.player_stats.get(&player.id) {
-                        player.player_attributes.international_goals += stats.goals;
-                    }
+                    player.player_attributes.international_goals += appearance.stats.goals;
 
                     if was_uncapped {
                         // First international cap — the actual on-pitch
@@ -274,8 +308,9 @@ impl NationalTeam {
         let team_id = self.country_id;
         let team_name = self.country_name.clone();
         let all_players = self.collect_match_pool(clubs);
-        let (main_squad, mut used_ids) = self.select_starting_squad(&all_players, date, importance);
-        let substitutes = self.select_substitutes(&all_players, &mut used_ids, date, importance);
+        let readings = matchday::NationalMatchday::new(&all_players, importance, date);
+        let (main_squad, mut used_ids) = self.select_starting_squad(&all_players, &readings);
+        let substitutes = self.select_substitutes(&all_players, &mut used_ids, &readings);
         let (captain_id, vice_captain_id) =
             MatchdayLeadership::from_match_squad_at(None, None, &main_squad, date);
 
@@ -318,8 +353,7 @@ impl NationalTeam {
     fn select_starting_squad(
         &self,
         all_players: &[&Player],
-        date: NaiveDate,
-        importance: NationalMatchImportance,
+        readings: &matchday::NationalMatchday,
     ) -> (Vec<MatchPlayer>, Vec<u32>) {
         let team_id = self.country_id;
         let required_positions = self.tactics.positions();
@@ -335,15 +369,11 @@ impl NationalTeam {
                     .iter()
                     .any(|position| position.position == PlayerPositionType::Goalkeeper)
             })
-            .max_by(|a, b| {
-                Self::matchday_overall_score(a, importance, date)
-                    .partial_cmp(&Self::matchday_overall_score(b, importance, date))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            .max_by(|a, b| readings.compare(a, b, None));
         let gk_choice = natural_gk.copied().or_else(|| {
             all_players
                 .iter()
-                .min_by_key(|player| player.player_attributes.current_ability)
+                .max_by(|a, b| readings.compare(a, b, Some(PlayerPositionType::Goalkeeper)))
                 .copied()
         });
         if let Some(gk) = gk_choice {
@@ -374,13 +404,7 @@ impl NationalTeam {
                         .iter()
                         .any(|slot| slot.position == PlayerPositionType::Goalkeeper)
                 })
-                .max_by(|a, b| {
-                    Self::matchday_position_score(a, position, importance, date)
-                        .partial_cmp(&Self::matchday_position_score(
-                            b, position, importance, date,
-                        ))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                .max_by(|a, b| readings.compare(a, b, Some(position)));
             if let Some(player) = best {
                 main_squad.push(MatchPlayer::from_player(
                     team_id, player, position, false, None,
@@ -393,11 +417,7 @@ impl NationalTeam {
             let best = all_players
                 .iter()
                 .filter(|player| !used_ids.contains(&player.id))
-                .max_by(|a, b| {
-                    Self::matchday_overall_score(a, importance, date)
-                        .partial_cmp(&Self::matchday_overall_score(b, importance, date))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                .max_by(|a, b| readings.compare(a, b, None));
             let Some(player) = best else {
                 break;
             };
@@ -417,8 +437,7 @@ impl NationalTeam {
         &self,
         all_players: &[&Player],
         used_ids: &mut Vec<u32>,
-        date: NaiveDate,
-        importance: NationalMatchImportance,
+        readings: &matchday::NationalMatchday,
     ) -> Vec<MatchPlayer> {
         let team_id = self.country_id;
         let mut substitutes: Vec<MatchPlayer> = Vec::with_capacity(7);
@@ -436,11 +455,7 @@ impl NationalTeam {
                     .iter()
                     .any(|position| position.position == PlayerPositionType::Goalkeeper)
             })
-            .max_by(|a, b| {
-                Self::matchday_overall_score(a, importance, date)
-                    .partial_cmp(&Self::matchday_overall_score(b, importance, date))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .max_by(|a, b| readings.compare(a, b, None))
         {
             substitutes.push(MatchPlayer::from_player(
                 team_id,
@@ -457,11 +472,7 @@ impl NationalTeam {
             .filter(|player| !used_ids.contains(&player.id))
             .copied()
             .collect();
-        bench_remaining.sort_by(|a, b| {
-            Self::matchday_overall_score(b, importance, date)
-                .partial_cmp(&Self::matchday_overall_score(a, importance, date))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        bench_remaining.sort_by(|a, b| readings.compare(b, a, None));
         for player in bench_remaining.iter().take(6) {
             substitutes.push(MatchPlayer::from_player(
                 team_id,
@@ -535,9 +546,7 @@ impl NationalTeam {
             if let Some(player) = players
                 .iter()
                 .filter(|p| !used_ids.contains(&p.id))
-                .max_by_key(|p| {
-                    p.positions.get_level(pos) as u16 + p.player_attributes.current_ability as u16
-                })
+                .max_by_key(|p| (p.positions.get_level(pos), std::cmp::Reverse(p.id)))
             {
                 main_squad.push(MatchPlayer::from_player(team_id, player, pos, false, None));
                 used_ids.push(player.id);

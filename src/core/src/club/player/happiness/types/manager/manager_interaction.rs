@@ -1,3 +1,4 @@
+use crate::club::player::model::settlement::AssuranceId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagerInteractionTopic {
     PlayingTime,
@@ -173,6 +174,7 @@ pub struct ManagerInteractionEventContext {
     pub manager_staff_id: Option<u32>,
     pub trust_in_manager: Option<f32>,
     pub promise_kind: Option<PromiseKind>,
+    pub assurance: Option<Box<AssuranceId>>,
     pub promise_credibility: Option<f32>,
     /// Concrete reason behind a `ManagerCriticism` emit. Optional so
     /// other interaction types (praise, tactical instruction, promise
@@ -199,6 +201,7 @@ impl ManagerInteractionEventContext {
             manager_staff_id: None,
             trust_in_manager: None,
             promise_kind: None,
+            assurance: None,
             promise_credibility: None,
             criticism_reason: None,
             match_rating: None,
@@ -218,6 +221,12 @@ impl ManagerInteractionEventContext {
         self.promise_kind = Some(kind);
         self.promise_credibility = Some(credibility);
         self
+    }
+
+    pub(crate) fn with_assurance(mut self, term: AssuranceId, credibility: f32) -> Self {
+        self.manager_staff_id = term.speaker;
+        self.assurance = Some(Box::new(term));
+        self.with_promise(term.subject.morale_topic(), credibility)
     }
     pub fn with_criticism_reason(mut self, reason: ManagerCriticismReason) -> Self {
         self.criticism_reason = Some(reason);

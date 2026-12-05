@@ -145,7 +145,7 @@ impl SpellCloser {
         let judgement = staff
             .mind
             .judgement_of(ActorRef::player(report.player_id))
-            .map(|view| (view.level(), view.ceiling()));
+            .copied();
 
         let Some(record) = Dossiers::of_mut(&mut staff.dossiers, report.player_id) else {
             Self::discard_hot_state(staff, report.player_id);
@@ -154,13 +154,20 @@ impl SpellCloser {
 
         // ── What he concluded the man was ──
         let long_form = memory.long_form.max(0.0);
-        let (level, ceiling) = judgement.unwrap_or_else(|| {
-            // No judgement on file: read the level off his own baseline,
-            // where 5.0 is a passenger and 8.0 is a very good player. The
-            // same mapping the post-match dispatch uses, and CA-blind.
-            let read = ((long_form - 5.0) / 3.0).clamp(0.0, 1.0);
-            (read, read)
-        });
+        if let Some(view) = judgement {
+            record.recorded_role = view.recorded_role;
+            record.trend_points = view.trend_points;
+            record.assessment_confidence = (view.commitment() * 100.0).round() as u8;
+        }
+        let (level, ceiling) = judgement
+            .map(|v| (v.level(), v.ceiling()))
+            .unwrap_or_else(|| {
+                // No judgement on file: read the level off his own baseline,
+                // where 5.0 is a passenger and 8.0 is a very good player. The
+                // same mapping the post-match dispatch uses, and CA-blind.
+                let read = ((long_form - 5.0) / 3.0).clamp(0.0, 1.0);
+                (read, read)
+            });
         record.set_reads(
             level,
             ceiling,

@@ -916,6 +916,7 @@ impl LeaguePlayoff {
                 away_team_id: i.away_team_id,
                 result: None,
                 cup_round: Some(round),
+                cup_edition: None,
                 cup_total_rounds: Some(total_rounds),
             })
             .collect()

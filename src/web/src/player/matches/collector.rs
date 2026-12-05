@@ -283,6 +283,7 @@ mod tests {
             passes_into_box: 0,
             crosses_attempted: 0,
             crosses_completed: 0,
+            aerial_duels: None,
             xg_chain: 0.0,
             xg_buildup: 0.0,
             miscontrols: 0,
@@ -308,6 +309,7 @@ mod tests {
             overlooked: Vec::new(),
             selection: Default::default(),
             starter_slots: Vec::new(),
+            substitute_slots: Vec::new(),
         }
     }
 

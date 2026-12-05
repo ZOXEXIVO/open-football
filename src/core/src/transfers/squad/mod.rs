@@ -90,14 +90,14 @@ struct SquadEvaluation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::transfers) enum NeedKind {
+pub(crate) enum NeedKind {
     FormationGap,
     QualityUpgrade,
     DepthCover,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct GroupNeed {
+pub(crate) struct GroupNeed {
     pub group: PlayerFieldPositionGroup,
     pub representative_pos: PlayerPositionType,
     pub kind: NeedKind,
@@ -107,14 +107,14 @@ pub(in crate::transfers) struct GroupNeed {
 ///
 /// Pure functions of the formation and the roster — no side effects,
 /// no world access — so evaluation and tests share one source of truth.
-pub(in crate::transfers) struct GroupNeedScan;
+pub(super) struct GroupNeedScan;
 
 impl GroupNeedScan {
     /// Bench depth a group needs in addition to the formation slots —
     /// pure function of the formation, used to detect "too thin to cover
     /// rotations and injuries." Centralised so evaluation and tests share
     /// one source of truth.
-    pub(in crate::transfers) fn depth_requirement(
+    pub(super) fn depth_requirement(
         formation_positions: &[PlayerPositionType; 11],
         group: PlayerFieldPositionGroup,
     ) -> usize {
@@ -135,7 +135,7 @@ impl GroupNeedScan {
     /// Priority order per group: FormationGap > QualityUpgrade > DepthCover.
     /// Each group emits at most one entry, eliminating the slot-level
     /// triple-count that distorted budget allocation in the old layout.
-    pub(in crate::transfers) fn needs(
+    pub(super) fn needs(
         squad: &[SquadPlayerInfo],
         position_coverage: &[(PlayerPositionType, Option<MandateIncumbent>, u8)],
         formation_positions: &[PlayerPositionType; 11],
@@ -262,7 +262,7 @@ impl GroupNeedScan {
 /// carries: how big it is, how bold the chairman is, what the club is FOR,
 /// and how much money is sitting idle behind the wage bill.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct InvestmentAppetite {
+pub(super) struct InvestmentAppetite {
     /// 0..1. Zero means the club does not shop for players it does not need.
     pub score: f32,
 }
@@ -284,7 +284,7 @@ impl InvestmentAppetite {
     const CASH_SPAN: f32 = 1.0;
 
     /// Score the appetite for one club.
-    pub(in crate::transfers) fn of(club: &Club, rep_score: f32, date: NaiveDate) -> Self {
+    pub(super) fn of(club: &Club, rep_score: f32, date: NaiveDate) -> Self {
         let standing =
             ((rep_score - Self::REPUTATION_FLOOR) / Self::REPUTATION_SPAN).clamp(0.0, 1.0);
         if standing <= 0.0 {
@@ -335,14 +335,14 @@ impl InvestmentAppetite {
     }
 
     /// True when the club shops for improvement it does not need.
-    pub(in crate::transfers) fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         self.score > 0.0
     }
 }
 
 /// One name the club's own watch is already carrying that would improve the
 /// first team enough to be worth a request of its own.
-pub(in crate::transfers) struct InvestmentTarget {
+pub(super) struct InvestmentTarget {
     pub group: PlayerFieldPositionGroup,
     pub representative_pos: PlayerPositionType,
     /// The bar the request advertises: what the club's own top-`k` man in
@@ -365,7 +365,7 @@ pub(in crate::transfers) struct InvestmentTarget {
 /// club's OWN institutional memory (monitoring rows plus the known-player
 /// record the year-round watch writes) and keeps only names that clear the
 /// club's own top-`k` at their position and fit the asset window.
-pub(in crate::transfers) struct InvestmentWatch {
+pub(super) struct InvestmentWatch {
     targets: Vec<InvestmentTarget>,
 }
 
@@ -377,11 +377,7 @@ impl InvestmentWatch {
     /// couple at once is a rebuild, not an investment.
     const MAX_TARGETS: usize = 2;
 
-    pub(in crate::transfers) fn build(
-        club: &Club,
-        squad: &[SquadPlayerInfo],
-        date: NaiveDate,
-    ) -> Self {
+    pub(super) fn build(club: &Club, squad: &[SquadPlayerInfo], date: NaiveDate) -> Self {
         let plan = &club.transfer_plan;
         let per_point =
             PointValue::of(club.finance.estimated_annual_income(date) as f64).per_season();
@@ -464,7 +460,7 @@ impl InvestmentWatch {
         InvestmentWatch { targets }
     }
 
-    pub(in crate::transfers) fn targets(&self) -> &[InvestmentTarget] {
+    pub(super) fn targets(&self) -> &[InvestmentTarget] {
         &self.targets
     }
 }
@@ -511,12 +507,12 @@ impl LedgerContext {
 
 /// Succession-planning calculus for one aging incumbent. Pure helpers —
 /// side-effect free so the heir logic can be unit-tested in isolation.
-pub(in crate::transfers) struct SuccessionAudit;
+pub(super) struct SuccessionAudit;
 
 /// How close a first-choice player is to the end of his career, and so
 /// how hard the club should be looking for his replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::transfers) enum SuccessionUrgency {
+pub(super) enum SuccessionUrgency {
     /// Several years left — start grooming someone.
     Watch,
     /// The end is in sight; the heir should be at the club already.
@@ -530,7 +526,7 @@ impl SuccessionAudit {
     /// at a serious level. Goalkeeper careers run years longer — which is
     /// exactly why a keeper's succession has to be planned from a horizon
     /// rather than assumed to arrive with the usual decline.
-    pub(in crate::transfers) fn career_end_age(group: PlayerFieldPositionGroup) -> u8 {
+    pub(super) fn career_end_age(group: PlayerFieldPositionGroup) -> u8 {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => 38,
             PlayerFieldPositionGroup::Defender => 35,
@@ -547,7 +543,7 @@ impl SuccessionAudit {
     /// what to do about a player who sails past it and keeps playing: a
     /// keeper still starting every week at 40 would read exactly like one
     /// who had just turned 33.
-    pub(in crate::transfers) fn urgency(incumbent: &SquadPlayerInfo) -> Option<SuccessionUrgency> {
+    pub(super) fn urgency(incumbent: &SquadPlayerInfo) -> Option<SuccessionUrgency> {
         // The same reading of his age the departure outlook takes: a year
         // from the end, three, five.
         let group = incumbent.primary_position.position_group();
@@ -565,10 +561,7 @@ impl SuccessionAudit {
 
     /// An heir must reach the incumbent's observed playing level and provide
     /// several healthy seasons after the incumbent is expected to give up the shirt.
-    pub(in crate::transfers) fn heir_in_place(
-        squad: &[SquadPlayerInfo],
-        incumbent: &SquadPlayerInfo,
-    ) -> bool {
+    pub(super) fn heir_in_place(squad: &[SquadPlayerInfo], incumbent: &SquadPlayerInfo) -> bool {
         let group = incumbent.primary_position.position_group();
         let handover = Self::service(incumbent.age, group).min(5.0);
         squad.iter().any(|p| {
@@ -597,7 +590,7 @@ impl SuccessionAudit {
 /// but development-relevant player. Pure data — [`ProspectPathway::decide`]
 /// is side-effect free so the ladder can be unit-tested in isolation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::transfers) enum PathwayAction {
+pub(super) enum PathwayAction {
     /// No transfer-pipeline action this tick — he's close enough to the
     /// XI that selection bias / internal minutes handle him, or he's too
     /// raw for a senior loan and is better served by reserve football.
@@ -615,7 +608,7 @@ pub(in crate::transfers) enum PathwayAction {
 /// squad context with no `Player` borrow so [`ProspectPathway::decide`]
 /// stays pure and trivially testable.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::transfers) struct ProspectSignals {
+pub(super) struct ProspectSignals {
     pub age: u8,
     pub current_ability: u8,
     pub estimated_potential: u8,
@@ -664,7 +657,7 @@ pub(in crate::transfers) struct ProspectSignals {
 /// principle, and the fix for the "talented player rots with zero official
 /// games" case: being BLOCKED and UNUSED is enough to act — the player
 /// does NOT have to be far below his squad's average to be moved on.
-pub(in crate::transfers) struct ProspectPathway;
+pub(super) struct ProspectPathway;
 
 impl ProspectPathway {
     /// CA gap that marks a teammate as "clearly better" at the position.
@@ -813,7 +806,7 @@ impl SquadReviewPass {
     /// scouts found and one the brief planned for are the same decision
     /// arriving by different doors, and they must not be able to drift
     /// apart. See [`BriefTier::A_SHARE`].
-    pub(in crate::transfers) const MAX_INVESTMENT_SHARE: f64 = BriefTier::A_SHARE;
+    pub(super) const MAX_INVESTMENT_SHARE: f64 = BriefTier::A_SHARE;
 
     // ============================================================
     // Step 2: Squad Evaluation - Coach-driven, formation-based
@@ -1573,11 +1566,7 @@ impl SquadReviewPass {
             return false;
         }
         // Same-window signing protection.
-        if let (Some(transfer_date), Some((window_start, window_end))) =
-            (player.last_transfer_date, current_window)
-            && transfer_date >= window_start
-            && transfer_date <= window_end
-        {
+        if player.signed_in_window(current_window) {
             return false;
         }
         // Club signing plan still under evaluation pins the player —
@@ -1808,7 +1797,7 @@ impl SquadReviewPass {
     /// with a single striker and no deputy. It matches
     /// [`GroupNeedScan::depth_requirement`], so the two cannot disagree
     /// about the same squad.
-    pub(in crate::transfers) fn group_min_needed(
+    pub(super) fn group_min_needed(
         group: PlayerFieldPositionGroup,
         formation_positions: &[PlayerPositionType; 11],
     ) -> usize {
@@ -1959,7 +1948,7 @@ mod stalled_prospect_tests {
                 played: league_apps,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("P{id}")))
                 .birth_date(Self::date(2027 - age, 1, 1))
@@ -1981,7 +1970,10 @@ mod stalled_prospect_tests {
                     Self::date(2031, 6, 30),
                 )))
                 .build()
-                .unwrap()
+                .unwrap();
+            use crate::club::player::statistics::TestDisplay;
+            TestDisplay::at_level(&mut player, Self::date(2027, 1, 1), ca);
+            player
         }
 
         /// A frozen-history season row (parent or loan spell) with `games`
@@ -2026,11 +2018,9 @@ mod stalled_prospect_tests {
                 is_injured: false,
                 recovery_days: 0,
                 injury_days: 0,
-                // Neutral default — the sweeps under test only veto on
-                // first-team protection, which `UnknownNeedsEvaluation`
-                // does not trigger. Tests that exercise the veto set a
-                // protected class explicitly.
-                asset_class: SquadAssetClass::UnknownNeedsEvaluation,
+                // The player has a full set of observed matches. Cases that exercise
+                // a first-team promise set the designation explicitly.
+                asset_class: SquadAssetClass::RotationUseful,
                 // Long runway by default — the tests here don't exercise the
                 // expiring-contract replacement need.
                 contract_months_remaining: Some(24),
@@ -2829,6 +2819,8 @@ mod goalkeeper_prospect_tests {
     };
     use chrono::{NaiveDate, NaiveTime};
 
+    use crate::club::player::statistics::TestDisplay;
+
     struct GkFx;
 
     impl GkFx {
@@ -2847,7 +2839,7 @@ mod goalkeeper_prospect_tests {
             };
             let contract =
                 PlayerClubContract::new(20_000, NaiveDate::from_ymd_opt(2030, 6, 30).unwrap());
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("G".into(), format!("P{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(2026 - age, 1, 1).unwrap())
@@ -2863,7 +2855,9 @@ mod goalkeeper_prospect_tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::date(), ca);
+            player
         }
 
         /// A well-stocked Continental main team (→ Balanced philosophy, so
@@ -2996,7 +2990,8 @@ mod goalkeeper_prospect_tests {
         // The fixture's players have nothing a coach can see; give the two
         // keepers levels forty apart.
         for keeper in main.players.players.iter_mut().filter(|p| p.id <= 2) {
-            keeper.skills = PlayerSkills::flat_for_ability(if keeper.id == 1 { 150 } else { 110 });
+            let level = if keeper.id == 1 { 150 } else { 110 };
+            TestDisplay::at_level(keeper, GkFx::date(), level);
         }
         let mut manager = StaffStub::build();
         manager.id = 800;
@@ -3081,7 +3076,8 @@ mod goalkeeper_prospect_tests {
                 } else {
                     player.player_attributes.current_ability
                 };
-                player.skills = PlayerSkills::flat_for_ability(level);
+                player.statistics = Default::default();
+                TestDisplay::at_level(player, Self::tuesday(), level);
             }
             main.revise_coach_squad_plan(Self::tuesday(), None);
             // Money of its own beside whatever a sale brings in.
@@ -3450,16 +3446,22 @@ mod goalkeeper_prospect_tests {
 
     #[test]
     fn youth_minded_club_signs_a_goalkeeper_prospect() {
-        let club = GkFx::continental_club();
+        use crate::transfers::tests::kit::{TestClub, TestCountry};
+        let mut club = GkFx::continental_club();
+        // The second keeper is a credible deputy who leaves a development place on the depth chart.
+        let deputy = club.teams.main_mut().unwrap().players.find_mut(2).unwrap();
+        TestDisplay::at_level(deputy, GkFx::date(), 112);
         // Precondition: a prospect-developing tier (Continental → Balanced).
         assert_eq!(
             club.teams.teams[0].reputation.level(),
             ReputationLevel::Continental
         );
 
+        let borrower = TestClub::new(200).balance(20_000_000).build();
+        let country = TestCountry::new(1).clubs(vec![club, borrower]).build();
         let eval = SquadReviewPass::evaluate_single_club(
-            None,
-            &club,
+            Some(&country),
+            &country.clubs[0],
             GkFx::date(),
             None,
             false,
@@ -3621,6 +3623,7 @@ mod investment_appetite_tests {
                 date,
             ));
         let mut watched = KnownPlayerMemory {
+            evidence: None,
             player_id: 50,
             last_known_club_id: 3,
             last_known_country_id: 1,

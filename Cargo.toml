@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.8.890"
+version = "1.9.0"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"
@@ -38,12 +38,11 @@ edition = "2024"
 # not a code fix: the tree nests `ball/ball.rs`-style modules on purpose, and
 # the simulation's context passing is wide by nature.
 #
-# Clippy has no lint for module-level `fn`s, so the rule is enforced from the
-# shared scanner in `build/function_structure.rs`: `core`'s build script fails
-# every `cargo build`/`check` on a new free function, and
-# `cargo test -p core --test function_structure` runs the same check on its
-# own. Grandfathered entries live in `build/function-structure-baseline.txt`;
-# delete a line when its function moves onto a type.
+# Clippy has no lint for module-level `fn`s, so that rule is enforced by the
+# architecture test instead: `cargo test -p core --test function_structure`
+# fails on a new free function in production code. Grandfathered entries live
+# in `build/function-structure-baseline.txt`; delete a line when its function
+# moves onto a type.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 module_inception = "allow"

@@ -1,16 +1,16 @@
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::{PlayerFieldPositionGroup, PlayerPositionType, RoleFamiliarity};
-use crate::{Player, PlayerPreferredFoot, PlayerStatusType, TacticalStyle, Tactics};
+use crate::r#match::player::MatchPlayer;
+use crate::{Player, PlayerPreferredFoot, PlayerStatusType, Tactics};
 
 pub const DEFAULT_SQUAD_SIZE: usize = 11;
 
-/// A call-up must be close to the receiving team's playing level. Academy
-/// form and potential cannot replace the visible skills needed at that level.
+/// Compare a call-up's demonstrated level with the receiving team's positional peers.
 pub(crate) struct CallUpReadiness;
 
 impl CallUpReadiness {
     pub(crate) fn level(player: &Player) -> u8 {
-        crate::club::staff::perception::PotentialEstimator::visible_ability(player)
+        AbilityEstimator::observable_level(player)
     }
 
     pub(crate) fn reference(player: &Player, roster: &[&Player]) -> Option<u8> {
@@ -242,77 +242,52 @@ impl SlotFit {
         }
     }
 
-    /// Tactical style bonus for a player in a given position
-    pub fn tactical_style_bonus(
-        player: &Player,
-        position: PlayerPositionType,
-        tactics: &Tactics,
-    ) -> f32 {
-        let mut bonus = 0.0;
-
-        match tactics.tactical_style() {
-            TacticalStyle::Attacking => {
-                if position.is_forward()
-                    || position == PlayerPositionType::AttackingMidfielderCenter
-                {
-                    bonus += player.skills.technical.finishing * 0.1;
-                    bonus += player.skills.mental.off_the_ball * 0.1;
-                }
-            }
-            TacticalStyle::Defensive => {
-                if position.is_defender() || position == PlayerPositionType::DefensiveMidfielder {
-                    bonus += player.skills.technical.tackling * 0.1;
-                    bonus += player.skills.mental.positioning * 0.1;
-                }
-            }
-            TacticalStyle::Possession => {
-                bonus += player.skills.technical.passing * 0.08;
-                bonus += player.skills.mental.vision * 0.08;
-            }
-            TacticalStyle::Counterattack => {
-                if position.is_forward() || position.is_midfielder() {
-                    bonus += player.skills.physical.pace * 0.1;
-                    bonus += player.skills.mental.off_the_ball * 0.08;
-                }
-            }
-            TacticalStyle::WingPlay | TacticalStyle::WidePlay
-                if (position == PlayerPositionType::WingbackLeft
-                    || position == PlayerPositionType::WingbackRight
-                    || position == PlayerPositionType::MidfielderLeft
-                    || position == PlayerPositionType::MidfielderRight) =>
-            {
-                bonus += player.skills.technical.crossing * 0.1;
-                bonus += player.skills.physical.pace * 0.08;
-            }
-            _ => {}
-        }
-
-        bonus
+    pub fn best_tactical_position(player: &Player, tactics: &Tactics) -> PlayerPositionType {
+        Self::preferred_position(player, tactics.positions()).unwrap_or_else(|| player.position())
     }
 
-    /// Find the best tactical position for a player within the formation
-    pub fn best_tactical_position(player: &Player, tactics: &Tactics) -> PlayerPositionType {
-        let player_group = player.position().position_group();
+    /// Keep one entry for each unfilled shirt, including repeated positions in a formation.
+    pub fn vacant_outfield_position(
+        player: &Player,
+        tactics: &Tactics,
+        starters: &[MatchPlayer],
+    ) -> Option<PlayerPositionType> {
+        let mut vacant: Vec<_> = tactics
+            .positions()
+            .iter()
+            .copied()
+            .filter(|&p| p != PlayerPositionType::Goalkeeper)
+            .collect();
+        for starter in starters {
+            if let Some(index) = vacant
+                .iter()
+                .position(|&p| p == starter.tactical_position.current_position)
+            {
+                vacant.remove(index);
+            }
+        }
+        Self::preferred_position(player, &vacant)
+    }
 
-        for &pos in tactics.positions() {
+    fn preferred_position(
+        player: &Player,
+        positions: &[PlayerPositionType],
+    ) -> Option<PlayerPositionType> {
+        for &pos in positions {
             if player.positions.get_level(pos) > 0 {
-                return pos;
+                return Some(pos);
             }
         }
-
-        for &pos in tactics.positions() {
+        let player_group = player.position().position_group();
+        for &pos in positions {
             if pos.position_group() == player_group && pos != PlayerPositionType::Goalkeeper {
-                return pos;
+                return Some(pos);
             }
         }
-
-        for &pos in tactics.positions() {
-            if pos != PlayerPositionType::Goalkeeper {
-                return pos;
-            }
-        }
-
-        player.position()
+        positions
+            .iter()
+            .copied()
+            .find(|&p| p != PlayerPositionType::Goalkeeper)
     }
 
     pub fn pick_best_unused<'p>(available: &[&'p Player], used_ids: &[u32]) -> Option<&'p Player> {

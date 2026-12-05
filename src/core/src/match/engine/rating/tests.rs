@@ -44,6 +44,7 @@ fn make_stats(
         passes_into_box: 0,
         crosses_attempted: 0,
         crosses_completed: 0,
+        aerial_duels: None,
         xg_chain: 0.0,
         xg_buildup: 0.0,
         miscontrols: 0,

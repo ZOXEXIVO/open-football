@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use std::fmt;
 use std::str::FromStr;
 
@@ -86,6 +87,15 @@ impl TeamType {
         /// may reach it and none may pass it.
         const YOUTH_CEILING: u8 = 23;
         self.development_age_cap().map(|cap| cap.max(YOUTH_CEILING))
+    }
+
+    /// Age-limited sides may borrow a player through the day before he exceeds the cap.
+    pub fn can_register_guest(&self, birth_date: NaiveDate, matchday: NaiveDate) -> bool {
+        self.registration_age_cap().is_none_or(|cap| {
+            matchday
+                .years_since(birth_date)
+                .is_some_and(|age| age <= u32::from(cap))
+        })
     }
 
     /// Age-restricted development squads (U18..U23). They compete in

@@ -6,24 +6,28 @@ Squad life owns the ongoing membership state of a team's squad — captaincy, me
 ## Requirements
 
 ### Requirement: Assigned squad status is a rank-derived baseline, never lowered by a player's own belief
-The club SHALL assign each player a squad-status label (KeyPlayer / FirstTeamRegular / RotationPlayer / Backup / NotNeeded / etc.) derived from his current-ability rank within his own position group, refreshed on a monthly cadence, and this club-assigned label SHALL act only as a floor — a player's own belief about the playing-time share he deserves may exceed it but SHALL NOT be used to lower it.
+
+The monthly squad review SHALL rank players within their position group on observed role performances available to the club at the review date. The assigned label SHALL remain a floor for the player's own playing-time expectations. The review SHALL preserve signing promises and recognize proven loan spells. An unassessed player SHALL keep his existing role and remain protected against automatic disposal.
 
 #### Scenario: Ambitious player outperforms his backup label
 - **WHEN** a player labelled as backup has banked a full season of starts on loan and carries high ambition
 - **THEN** his personally expected start share is computed above the club's backup-derived baseline, while a player with low ambition and the same history expects no more than the club's baseline implies
 
+#### Scenario: An unassessed player comes up for review
+
+- **WHEN** a player has a promised role and the club has insufficient performances to rank him
+- **THEN** the promise and his existing role are preserved and changing his hidden abilities cannot lower his standing
+
 ### Requirement: A newcomer's arrival status comes from the monthly squad-status ranking
-The club SHALL be able to project the squad status a prospective signing would hold on arrival. The projection ranks
-him, at his ability and age, inside the main squad's position group alongside its current members, then applies the
-club's level ceiling. This SHALL be the same ranking and the same ceiling the monthly squad-status pass uses. For a
-signing whose standing has not changed since he arrived, the role the club offered and the label it later assigns
-therefore cannot disagree.
+
+The club SHALL use the same observed position-group ranking and club-level ceiling to project the role in a signing offer and to assign it at the next monthly review. A candidate without a supporting performance record SHALL have an unassessed projection.
 
 #### Scenario: The projection matches the first monthly pass
-- **WHEN** a player signs after being projected as a backup
-- **AND** nothing about his position group changes before the next monthly pass
-- **THEN** that pass assigns him the backup label he was projected
+
+- **WHEN** a player signs after being projected as a backup and the recorded football and position group stay the same
+- **THEN** the next monthly review assigns the backup role even if his raw skills or hidden abilities have changed
 
 #### Scenario: A goalkeeper beyond the backup slots projects as not needed
-- **WHEN** a goalkeeper would rank fourth in a group that already holds three goalkeepers
+
+- **WHEN** observed role performances place an assessed goalkeeper fourth in a group that already holds three goalkeepers
 - **THEN** his projected arrival status is NotNeeded

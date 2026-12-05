@@ -32,7 +32,7 @@ use crate::transfers::pipeline::{
     ClubTransferPlan, ReportRiskFlag, ShortlistCandidate, ShortlistCandidateStatus,
     TransferRequestStatus,
 };
-use crate::transfers::pipeline::{FileReading, TransferNeedPriority};
+use crate::transfers::pipeline::{FileReading, ReportBasis, TransferNeedPriority};
 use crate::transfers::scouting::recruitment::{
     BoardRecruitmentDossier, RecruitmentDecision, RecruitmentDecisionType, RecruitmentMeeting,
     ScoutMonitoringStatus, ScoutPlayerMonitoring, ScoutVote, ScoutVoteChoice, ScoutVoteReason,
@@ -41,7 +41,6 @@ use crate::utils::IntegerUtils;
 use crate::{Club, Staff, Team};
 use crate::{Country, StaffEventType};
 use chrono::Weekday;
-use std::cmp::Ordering;
 
 /// Captured snapshot of a scout for vote calculation. Decoupling
 /// from the live `Staff` borrow lets us compute votes in pass 1
@@ -79,6 +78,7 @@ struct PendingMeeting {
 }
 
 struct PromotionPlan {
+    basis: Option<ReportBasis>,
     player_id: u32,
     request_id: u32,
     consensus_score: f32,
@@ -99,6 +99,7 @@ struct MeetingRoom<'a> {
 }
 
 /// What one meeting decided, accumulated as the agenda is worked through.
+#[derive(Default)]
 struct MeetingMinutes {
     votes: Vec<ScoutVote>,
     decisions: Vec<RecruitmentDecision>,
@@ -131,6 +132,34 @@ struct MeetingCase<'a> {
     role_fit: f32,
     request_id: Option<u32>,
     monitorings: &'a [&'a ScoutPlayerMonitoring],
+    split: bool,
+}
+
+impl MeetingCase<'_> {
+    fn recommendation(&self, critical: bool) -> (RecruitmentDecisionType, &'static str) {
+        use RecruitmentDecisionType::*;
+        if self.consensus_score >= 1.8 && self.budget_fit <= 1.4 && self.risk_flag_count <= 2 {
+            if critical && self.chief_scout_support && self.consensus_score >= 2.5 {
+                (
+                    StartNegotiation,
+                    "meeting_reason_critical_need_strong_consensus",
+                )
+            } else {
+                (PromoteToShortlist, "meeting_reason_consensus_signing")
+            }
+        } else if self.consensus_score >= 1.0
+            && (self.budget_fit > 1.4 || self.risk_flag_count >= 3)
+        {
+            (AskBoardApproval, "meeting_reason_elevated_risk_board")
+        } else if self.consensus_score <= -1.5 || self.budget_fit > 2.0 {
+            (Reject, "meeting_reason_votes_negative_or_budget")
+        } else {
+            (
+                KeepMonitoring,
+                "meeting_reason_split_or_insufficient_confidence",
+            )
+        }
+    }
 }
 
 /// The vote after the chair has weighed it.
@@ -234,14 +263,7 @@ impl MeetingPass {
             voters: &voter_snapshots,
             data_analyst_skill,
         };
-        let mut minutes = MeetingMinutes {
-            votes: Vec::new(),
-            decisions: Vec::new(),
-            agenda_request_ids: Vec::new(),
-            staff_events: Vec::new(),
-            rejections: Vec::new(),
-            promotions: Vec::new(),
-        };
+        let mut minutes = MeetingMinutes::default();
         let staff_events = &mut minutes.staff_events;
 
         // Per-meeting attendance event for every participant.
@@ -417,19 +439,17 @@ impl MeetingPass {
                             if d.transfer_request_id.is_none() {
                                 continue;
                             }
-                            plan.set_monitoring_status_for_player(
-                                d.player_id,
+                            Self::apply_verdict(
+                                plan,
+                                d,
                                 ScoutMonitoringStatus::PromotedToShortlist,
                             );
                         }
                         RecruitmentDecisionType::Reject => {
-                            plan.set_monitoring_status_for_player(
-                                d.player_id,
-                                ScoutMonitoringStatus::Rejected,
-                            );
+                            Self::apply_verdict(plan, d, ScoutMonitoringStatus::Rejected);
                         }
                         RecruitmentDecisionType::KeepMonitoring => {
-                            plan.resume_watching(d.player_id, ScoutMonitoringStatus::ReportReady);
+                            Self::apply_verdict(plan, d, ScoutMonitoringStatus::Active);
                         }
                     }
                 }
@@ -460,6 +480,31 @@ impl MeetingPass {
         }
     }
 
+    fn apply_verdict(
+        plan: &mut ClubTransferPlan,
+        decision: &RecruitmentDecision,
+        status: ScoutMonitoringStatus,
+    ) {
+        for row in plan.scout_monitoring.iter_mut().filter(|m| {
+            m.player_id == decision.player_id
+                && m.is_active_interest()
+                && (m.transfer_request_id.is_none()
+                    || m.transfer_request_id == decision.transfer_request_id)
+        }) {
+            if status == ScoutMonitoringStatus::Active
+                && row.status != ScoutMonitoringStatus::ReportReady
+            {
+                continue;
+            }
+            row.status = status;
+            if let (Some(basis), Some(finding)) = (&mut row.basis, &decision.basis)
+                && finding.question.is_some()
+            {
+                basis.question = finding.question;
+            }
+        }
+    }
+
     /// Build a transient board dossier for a candidate sitting on a
     /// shortlist. Stays alongside the rest of the recruitment helpers
     /// so callers don't need to know the meeting internals.
@@ -468,10 +513,15 @@ impl MeetingPass {
         player_id: u32,
         request_id: u32,
     ) -> BoardRecruitmentDossier {
+        let request = plan.transfer_requests.iter().find(|r| r.id == request_id);
         let monitorings: Vec<&ScoutPlayerMonitoring> = plan
             .scout_monitoring
             .iter()
-            .filter(|m| m.player_id == player_id)
+            .filter(|m| {
+                m.player_id == player_id
+                    && m.has_source()
+                    && request.is_some_and(|r| m.supports_request(r.id, r.duty))
+            })
             .collect();
 
         let scout_votes = monitorings.len() as u8;
@@ -490,7 +540,12 @@ impl MeetingPass {
             .map(|m| m.risk_flags.len() as u8)
             .max()
             .unwrap_or(0);
-        let matches_watched = monitorings.iter().map(|m| m.matches_watched).sum::<u16>();
+        let matches_watched = monitorings
+            .iter()
+            .flat_map(|m| &m.attended_fixtures)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            .min(usize::from(u16::MAX)) as u16;
 
         // Pull the most recent decision against this player out of the
         // history. Most recent meetings have the freshest signal.
@@ -499,7 +554,7 @@ impl MeetingPass {
             .iter()
             .rev()
             .flat_map(|m| m.decisions.iter())
-            .find(|d| d.player_id == player_id);
+            .find(|d| d.player_id == player_id && d.transfer_request_id == Some(request_id));
         let consensus_score = latest.map(|d| d.consensus_score).unwrap_or(0.0);
         let chief_scout_support = latest.map(|d| d.chief_scout_support).unwrap_or(false);
         let data_support = latest.map(|d| d.data_support).unwrap_or(false);
@@ -541,6 +596,44 @@ impl MeetingPass {
         minutes: &mut MeetingMinutes,
     ) {
         let plan = &club.transfer_plan;
+        let reports: Vec<_> = plan
+            .scout_monitoring
+            .iter()
+            .filter(|m| m.player_id == *player_id && m.is_active_interest())
+            .collect();
+        let mut jobs: Vec<_> = reports
+            .iter()
+            .filter_map(|m| Self::live_request(plan, &[m]))
+            .collect();
+        jobs.sort_unstable();
+        jobs.dedup();
+        if jobs.is_empty() {
+            Self::assess_job(club, date, player_id, room, minutes, None, &reports);
+        } else {
+            for id in jobs {
+                let Some(request) = plan.transfer_requests.iter().find(|r| r.id == id) else {
+                    continue;
+                };
+                let reports: Vec<_> = reports
+                    .iter()
+                    .copied()
+                    .filter(|m| m.supports_request(id, request.duty))
+                    .collect();
+                Self::assess_job(club, date, player_id, room, minutes, Some(id), &reports);
+            }
+        }
+    }
+
+    fn assess_job(
+        club: &Club,
+        date: NaiveDate,
+        player_id: &u32,
+        room: &MeetingRoom<'_>,
+        minutes: &mut MeetingMinutes,
+        request_id: Option<u32>,
+        monitorings: &[&ScoutPlayerMonitoring],
+    ) {
+        let plan = &club.transfer_plan;
         let voter_snapshots = room.voters;
         let data_analyst_skill = room.data_analyst_skill;
         let agenda_request_ids = &mut minutes.agenda_request_ids;
@@ -549,13 +642,6 @@ impl MeetingPass {
         let promotions = &mut minutes.promotions;
         let votes = &mut minutes.votes;
         let decisions = &mut minutes.decisions;
-        let monitorings: Vec<&ScoutPlayerMonitoring> = plan
-            .scout_monitoring
-            .iter()
-            .filter(|m| m.player_id == *player_id && m.is_active_interest())
-            .collect();
-
-        let request_id = Self::live_request(plan, &monitorings);
         if let Some(id) = request_id
             && !agenda_request_ids.contains(&id)
         {
@@ -565,7 +651,7 @@ impl MeetingPass {
         // Aggregate role-fit, fee, etc from the strongest
         // monitoring so the dossier reflects the best-informed
         // scout's read.
-        let strongest = Self::strongest_monitoring(&monitorings);
+        let strongest = Self::strongest_monitoring(monitorings);
         let estimated_fee = Self::monitored_fee(plan, *player_id, strongest);
         let assessed_ability = Self::monitored_ability(plan, *player_id, strongest);
         let role_fit = strongest.map(|m| m.role_fit).unwrap_or(1.0);
@@ -579,7 +665,7 @@ impl MeetingPass {
             player_votes,
             total_weight,
         } = Self::poll_the_room(
-            &monitorings,
+            monitorings,
             voter_snapshots,
             budget_fit,
             *player_id,
@@ -602,6 +688,8 @@ impl MeetingPass {
             total_weight,
         );
 
+        let split = player_votes.iter().any(|v| v.score > 0.0)
+            && player_votes.iter().any(|v| v.score < 0.0);
         let decision = Self::chair_decides(
             club,
             *player_id,
@@ -616,7 +704,8 @@ impl MeetingPass {
                 assessed_ability,
                 role_fit,
                 request_id,
-                monitorings: &monitorings,
+                monitorings,
+                split,
             },
             rejections,
             promotions,
@@ -683,6 +772,7 @@ impl MeetingPass {
                                     == origin.target_position.position_group()
                                     && r.status != TransferRequestStatus::Fulfilled
                                     && r.status != TransferRequestStatus::Abandoned
+                                    && r.duty == origin.duty
                                     && r.preferred_age_min <= origin.preferred_age_max
                                     && origin.preferred_age_min <= r.preferred_age_max
                             })
@@ -700,9 +790,10 @@ impl MeetingPass {
         monitorings
             .iter()
             .max_by(|a, b| {
-                a.confidence
-                    .partial_cmp(&b.confidence)
-                    .unwrap_or(Ordering::Equal)
+                a.has_source()
+                    .cmp(&b.has_source())
+                    .then_with(|| a.confidence.total_cmp(&b.confidence))
+                    .then_with(|| b.scout_staff_id.cmp(&a.scout_staff_id))
             })
             .copied()
     }
@@ -806,6 +897,7 @@ impl MeetingPass {
             consensus_score += score;
             total_weight += weight.abs();
             let vote = ScoutVote {
+                basis: m.basis.clone(),
                 scout_staff_id: scout.staff_id,
                 player_id,
                 vote: choice,
@@ -915,12 +1007,9 @@ impl MeetingPass {
         let consensus_score = case.consensus_score;
         let budget_fit = case.budget_fit;
         let risk_flag_count = case.risk_flag_count;
-        let board_risk_score = case.board_risk_score;
-        let data_support = case.data_support;
         let chief_scout_support = case.chief_scout_support;
         let estimated_fee = case.estimated_fee;
         let assessed_ability = case.assessed_ability;
-        let role_fit = case.role_fit;
         let request_id = case.request_id;
         let monitorings = case.monitorings;
         // Decision logic — driven by consensus and risk.
@@ -930,30 +1019,26 @@ impl MeetingPass {
             .map(|r| matches!(r.priority, TransferNeedPriority::Critical))
             .unwrap_or(false);
 
-        let mut decision_type: RecruitmentDecisionType;
-        let mut reason_key: &'static str;
-        if consensus_score >= 1.8 && budget_fit <= 1.4 && risk_flag_count <= 2 {
-            if priority_critical && chief_scout_support && consensus_score >= 2.5 {
-                decision_type = RecruitmentDecisionType::StartNegotiation;
-                reason_key = "meeting_reason_critical_need_strong_consensus";
-            } else {
-                decision_type = RecruitmentDecisionType::PromoteToShortlist;
-                reason_key = "meeting_reason_consensus_signing";
-            }
-        } else if consensus_score >= 1.0 && (budget_fit > 1.4 || risk_flag_count >= 3) {
-            decision_type = RecruitmentDecisionType::AskBoardApproval;
-            reason_key = "meeting_reason_elevated_risk_board";
-        } else if consensus_score <= -1.5 || budget_fit > 2.0 {
-            decision_type = RecruitmentDecisionType::Reject;
-            reason_key = "meeting_reason_votes_negative_or_budget";
-        } else {
-            decision_type = RecruitmentDecisionType::KeepMonitoring;
-            reason_key = "meeting_reason_split_or_insufficient_confidence";
-        }
+        let (mut decision_type, mut reason_key) = case.recommendation(priority_critical);
 
         // The room votes; the department's last reading of the move says how
         // far the vote may take it. A vote the reading does not allow leaves
         // the file as it is, to be watched further.
+        let lead = Self::strongest_monitoring(monitorings);
+        let mut basis = lead.and_then(|m| m.basis.clone());
+        if !matches!(decision_type, RecruitmentDecisionType::Reject)
+            && (case.split || lead.is_none_or(|m| !m.has_source() || m.confidence < 0.45))
+        {
+            decision_type = RecruitmentDecisionType::KeepMonitoring;
+            reason_key = "meeting_reason_split_or_insufficient_confidence";
+            if let Some(basis) = &mut basis {
+                basis.question = Some(if case.split {
+                    "sc_watch_duty"
+                } else {
+                    "sc_watch_minutes"
+                });
+            }
+        }
         let reading = plan.file_reading(player_id).copied();
         let allows = |action: PursuitAction| reading.is_some_and(|r| r.allows(action));
         if matches!(decision_type, RecruitmentDecisionType::StartNegotiation)
@@ -988,21 +1073,15 @@ impl MeetingPass {
         ) && let Some(req_id) = request_id
             && let Some(reading) = reading
         {
-            let lead_scout = monitorings
-                .iter()
-                .max_by(|a, b| {
-                    a.confidence
-                        .partial_cmp(&b.confidence)
-                        .unwrap_or(Ordering::Equal)
-                })
-                .map(|m| m.scout_staff_id);
+            let lead_scout = lead.map(|m| m.scout_staff_id);
             promotions.push(PromotionPlan {
+                basis: basis.clone(),
                 player_id,
                 request_id: req_id,
                 consensus_score,
                 estimated_fee,
                 assessed_ability,
-                role_fit,
+                role_fit: case.role_fit,
                 risk_flag_count,
                 chief_scout_support,
                 lead_scout_staff_id: lead_scout,
@@ -1011,13 +1090,14 @@ impl MeetingPass {
         }
 
         RecruitmentDecision {
+            basis,
             player_id,
             transfer_request_id: request_id,
             decision: decision_type,
             consensus_score,
             chief_scout_support,
-            data_support,
-            board_risk_score,
+            data_support: case.data_support,
+            board_risk_score: case.board_risk_score,
             budget_fit,
             reason_key,
         }
@@ -1053,6 +1133,7 @@ impl MeetingOutcome {
             * risk_factor
             * chief_factor;
         let candidate = ShortlistCandidate {
+            basis: promo.basis.clone(),
             player_id: promo.player_id,
             score,
             estimated_fee: promo.estimated_fee,
@@ -1107,7 +1188,7 @@ impl MeetingOutcome {
         scout: &ScoutSnapshot,
         budget_fit: f32,
     ) -> (ScoutVoteChoice, ScoutVoteReason) {
-        if m.confidence < 0.45 && m.times_watched < 3 {
+        if m.confidence < 0.45 && m.attended_fixtures.len() < 3 {
             return (
                 ScoutVoteChoice::NeedsMoreInfo,
                 ScoutVoteReason::InsufficientConfidence,
@@ -1293,10 +1374,11 @@ mod tests {
 mod chair_reading_tests {
     use super::*;
     use crate::PlayerPositionType;
+    use crate::club::player::statistics::RecruitmentExperience;
     use crate::transfers::gate::{TransferMoveStage, TransferPlausibilityReason};
     use crate::transfers::pipeline::{FileObservation, TransferNeedReason, TransferRequest};
     use crate::transfers::scouting::recruitment::ScoutMonitoringSource;
-    use crate::transfers::tests::kit::{TestClub, TestDate};
+    use crate::transfers::tests::kit::{TestClub, TestDate, TestPlayer};
 
     const PLAYER: u32 = 99;
     const REQUEST: u32 = 5;
@@ -1346,6 +1428,17 @@ mod chair_reading_tests {
                 },
                 TestDate::today(),
             );
+            let player = TestPlayer::new(PLAYER)
+                .position(PlayerPositionType::MidfielderCenter)
+                .ability(140)
+                .proven()
+                .build();
+            let evidence = RecruitmentExperience::read(&player, TestDate::today())
+                .sample()
+                .unwrap()
+                .clone();
+            club.transfer_plan.scout_monitoring[0].appearance_at_discovery =
+                Some((TestDate::today(), evidence));
             club
         }
 
@@ -1365,6 +1458,7 @@ mod chair_reading_tests {
                 role_fit: 1.1,
                 request_id: Some(REQUEST),
                 monitorings: &monitorings,
+                split: false,
             };
             let mut rejections = Vec::new();
             let mut promotions = Vec::new();
@@ -1372,6 +1466,91 @@ mod chair_reading_tests {
                 MeetingPass::chair_decides(club, PLAYER, &case, &mut rejections, &mut promotions);
             (decision, promotions)
         }
+    }
+
+    #[test]
+    fn disagreement_keeps_the_job_and_the_fixture_on_file_for_another_viewing() {
+        let date = TestDate::today();
+        let mut club = Fx::club(
+            TransferNeedPriority::Important,
+            TransferMoveStage::CanCompleteMove,
+            None,
+        );
+        let mut chief = club.transfer_plan.scout_monitoring[0].clone();
+        let duty = club.transfer_plan.transfer_requests[0].duty;
+        chief.basis = Some(ReportBasis {
+            observer: Some(1),
+            date,
+            duty,
+            reason: Some(TransferNeedReason::QualityUpgrade),
+            evidence: chief
+                .appearance_at_discovery
+                .as_ref()
+                .map(|(_, e)| e.clone()),
+            attended: true,
+            question: None,
+            confidence: chief.confidence,
+        });
+        let mut other = chief.clone();
+        other.scout_staff_id = 2;
+        other.basis.as_mut().unwrap().observer = Some(2);
+        other.role_fit = 0.60;
+        club.transfer_plan.scout_monitoring = vec![chief, other];
+        let voters = [1, 2].map(|id| ScoutSnapshot {
+            staff_id: id,
+            is_chief: id == 1,
+            judging_ability: 17,
+            judging_potential: 16,
+            discipline: 15,
+            adaptability: 7,
+            determination: 16,
+            tactical_knowledge: 15,
+        });
+        let room = MeetingRoom {
+            voters: &voters,
+            data_analyst_skill: Some(15),
+        };
+        let mut minutes = MeetingMinutes::default();
+        MeetingPass::table_player(&club, date, &PLAYER, &room, &mut minutes);
+        assert!(minutes.votes.iter().all(|v| {
+            v.basis
+                .as_ref()
+                .is_some_and(|b| b.duty == duty && b.observer == Some(v.scout_staff_id))
+        }));
+        assert!(
+            minutes.votes.iter().any(|v| v.score < 0.0)
+                && minutes.votes.iter().any(|v| v.score > 0.0)
+        );
+        let decision = &minutes.decisions[0];
+        assert_eq!(decision.decision, RecruitmentDecisionType::KeepMonitoring);
+        assert_eq!(
+            decision.basis.as_ref().unwrap().question,
+            Some("sc_watch_duty")
+        );
+        assert!(minutes.promotions.is_empty());
+        club.transfer_plan.scout_monitoring[1].role_fit = 1.22;
+        let mut agreement = MeetingMinutes::default();
+        MeetingPass::table_player(&club, date, &PLAYER, &room, &mut agreement);
+        MeetingOutcome::apply_promotion(
+            &mut club.transfer_plan,
+            agreement.promotions.pop().unwrap(),
+        );
+        let rank = &club.transfer_plan.shortlists[0].candidates[0];
+        let basis = rank.basis.as_ref().unwrap();
+        assert_eq!(
+            (basis.duty, basis.confidence, basis.reason.as_ref()),
+            (duty, 0.9, Some(&TransferNeedReason::QualityUpgrade))
+        );
+        assert!(
+            basis
+                .evidence
+                .as_ref()
+                .unwrap()
+                .example
+                .context
+                .fixture_id
+                .is_some()
+        );
     }
 
     #[test]

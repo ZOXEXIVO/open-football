@@ -53,6 +53,33 @@ impl AppearanceTotal {
 }
 
 impl RecruitmentObservation {
+    /// Identify the performance the scout could witness and total only that
+    /// fielding side's documented appearances to the day of the visit.
+    pub fn from_fixture(
+        player: &Player,
+        fixture: &str,
+        team: u32,
+        date: NaiveDate,
+    ) -> Option<Self> {
+        let example = player.public_appearances(date).find(|row| {
+            row.context.fixture_id.as_deref() == Some(fixture)
+                && row.context.date == Some(date)
+                && row.context.team_id == Some(team)
+                && row.appearances > 0
+        })?;
+        let mut rows = player
+            .public_appearances(date)
+            .filter(|row| Self::same_side(&row.context, &example.context));
+        let mut side_total = AppearanceTotal::from_evidence(rows.next()?);
+        for row in rows {
+            side_total.add(row);
+        }
+        Some(Self {
+            example: example.clone(),
+            side_total,
+        })
+    }
+
     fn same_side(a: &AppearanceContext, b: &AppearanceContext) -> bool {
         a.season == b.season
             && match (a.team_id, b.team_id) {

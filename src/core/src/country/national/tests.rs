@@ -1,6 +1,6 @@
 use super::*;
 use crate::club::player::builder::PlayerBuilder;
-use crate::club::player::statistics::PlayerStatisticsHistoryItem;
+use crate::club::player::statistics::{PlayerStatisticsHistoryItem, TestDisplay};
 use crate::league::Season;
 use crate::shared::FullName;
 use crate::{
@@ -43,7 +43,7 @@ fn make_candidate(
         player_id: id,
         club_id: 1,
         team_id: 1,
-        current_ability: ability,
+        assessed_level: ability,
         assessed_potential: ability + 10,
         age: 27,
         condition_pct: 95.0,
@@ -53,10 +53,6 @@ fn make_candidate(
         international_apps: 5,
         international_goals: 1,
         leadership: 12.0,
-        composure: 12.0,
-        teamwork: 12.0,
-        determination: 12.0,
-        pressure_handling: 12.0,
         world_reputation: 4_000,
         club_reputation: 4_500,
         league_reputation: 600,
@@ -572,7 +568,7 @@ fn derive_reasons_picks_friendly_experiment_in_friendly_window() {
     let mut c = make_candidate(1, 120, PlayerFieldPositionGroup::Midfielder);
     c.age = 22;
     c.international_apps = 0;
-    c.current_ability = 120;
+    c.assessed_level = 120;
     c.world_reputation = 1_500;
     c.average_rating = 6.5;
     c.played = 4;
@@ -595,7 +591,7 @@ fn derive_reasons_picks_tournament_experience_for_capped_veteran() {
     c.world_reputation = 4_000;
     c.average_rating = 6.5;
     c.played = 4;
-    c.current_ability = 140;
+    c.assessed_level = 140;
     c.position_levels = vec![(PlayerPositionType::MidfielderCenter, 14)];
     c.leadership = 8.0;
     c.league_reputation = 400;
@@ -1043,7 +1039,7 @@ fn make_match_player(
     position: PlayerPositionType,
 ) -> Player {
     let birth_year = comp_date().year() - age;
-    PlayerBuilder::new()
+    let mut player = PlayerBuilder::new()
         .id(id)
         .full_name(FullName::new("Test".to_string(), "Player".to_string()))
         .birth_date(NaiveDate::from_ymd_opt(birth_year, 5, 1).unwrap())
@@ -1068,7 +1064,15 @@ fn make_match_player(
         .statistics(PlayerStatistics::default())
         .statistics_history(PlayerStatisticsHistory::from_items(vec![]))
         .build()
-        .expect("build test player")
+        .expect("build test player");
+    let grade = (6.5 + (f32::from(ability) - 93.0) / 23.0).clamp(1.0, 10.0);
+    TestDisplay::record(
+        &mut player,
+        comp_date().pred_opt().unwrap(),
+        position,
+        grade,
+    );
+    player
 }
 
 /// A near-equal but rested deputy is picked ahead of a tired regular in a

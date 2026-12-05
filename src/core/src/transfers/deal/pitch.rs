@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn the_only_coach_keeps_his_signed_word_until_he_leaves_the_club() {
+    fn a_signed_word_survives_the_speakers_departure_and_settles_against_its_evidence() {
         let (mut country, date, opening, terms) = Fixture::world();
         let staff = &mut country.clubs[0].teams.main_mut().unwrap().staffs;
         staff.staffs[0].contract.as_mut().unwrap().position = StaffPosition::Coach;
@@ -794,17 +794,32 @@ mod tests {
         assert_eq!(pledge.pitch, pitch);
         assert_eq!(pledge.signed_on, date);
         assert_eq!(pledge.eligible, 1);
-        assert_eq!(pledge.reviewed_on, Some(replaced));
-        assert_eq!(pledge.outcome, Some(PledgeOutcome::Withdrawn));
+        assert_eq!(pledge.reviewed_on, None);
+        assert_eq!(pledge.outcome, None);
         assert_eq!(
             (player.rapport.score(31), player.rapport.score(32)),
             (trust, 0)
+        );
+        assert!(
+            player
+                .interactions
+                .entries
+                .iter()
+                .all(|e| e.date != replaced)
+        );
+        let due = pitch.until + Duration::days(1);
+        teams.review_recruitment_roles(due);
+        teams.review_recruitment_roles(due);
+        let player = teams.by_id(101).players.find(67).unwrap();
+        assert_eq!(
+            player.decision_history.recruitment_pledges[0].outcome,
+            Some(PledgeOutcome::Unobservable)
         );
         let reviews: Vec<_> = player
             .interactions
             .entries
             .iter()
-            .filter(|e| e.date == replaced)
+            .filter(|e| e.date == due)
             .collect();
         assert_eq!(reviews.len(), 1);
         assert_eq!(

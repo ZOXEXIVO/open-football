@@ -245,7 +245,9 @@ impl<'a> SearchCollector<'a> {
             })
             .unwrap_or_default();
         self.players.push((
-            player.player_attributes.current_ability,
+            core::club::staff::perception::AbilityEstimator::on(player, self.now)
+                .for_shirt()
+                .map_or(0, |r| r.level.round() as u8),
             SearchPlayerDto {
                 id: player.id,
                 slug: player.slug(),
@@ -263,7 +265,8 @@ impl<'a> SearchCollector<'a> {
         self.countries.truncate(MAX_RESULTS_PER_KIND);
 
         self.clubs.sort_by_key(|c| Reverse(c.0));
-        self.players.sort_by_key(|p| Reverse(p.0));
+        self.players
+            .sort_by_key(|(level, player)| (Reverse(*level), player.id));
 
         let clubs = self
             .clubs

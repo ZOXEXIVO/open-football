@@ -15,7 +15,7 @@ use crate::{Club, StaffPosition, Team, TeamType};
 /// Aggregated best staff attribute scores across all teams at the club.
 /// Precomputed once per club-tick so per-player systems can read via
 /// ClubContext without walking the staff list.
-pub(in crate::club::process) struct StaffQualitySnapshot {
+pub(crate) struct StaffQualitySnapshot {
     pub medical: f32,
     pub sports_science: f32,
     pub youth: f32,
@@ -26,7 +26,7 @@ pub(in crate::club::process) struct StaffQualitySnapshot {
 }
 
 impl Club {
-    pub(in crate::club::process) fn compute_staff_qualities(&self) -> StaffQualitySnapshot {
+    pub(crate) fn compute_staff_qualities(&self) -> StaffQualitySnapshot {
         let mut best_physio: u8 = 0;
         let mut best_sports_science: u8 = 0;
         let mut best_wwy: u8 = 0;
@@ -88,7 +88,7 @@ impl Club {
     /// is the count for THIS season — the one figure the club cannot derive,
     /// because its own match history is never truncated at a season turn.
     /// Every sporting number below is scoped to it.
-    pub(in crate::club::process) fn build_board_context(
+    pub(crate) fn build_board_context(
         &self,
         country_economic_factor: f32,
         country_price_level: f32,

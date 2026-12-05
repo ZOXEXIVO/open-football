@@ -57,6 +57,7 @@ impl Fx {
 
     fn entry() -> WatchlistEntry {
         WatchlistEntry {
+            evidence: None,
             player_id: PLAYER,
             club_id: 2,
             country_id: 1,
@@ -90,6 +91,7 @@ impl Fx {
 
     fn candidate() -> ShortlistCandidate {
         ShortlistCandidate {
+            basis: None,
             player_id: PLAYER,
             score: 0.5,
             estimated_fee: 500_000.0,
@@ -192,6 +194,7 @@ fn a_built_shortlist_keeps_only_the_names_read_that_far() {
     let mut list = TransferShortlist::new(5, 1_000_000.0);
     list.candidates.push(Fx::candidate());
     list.candidates.push(ShortlistCandidate {
+        basis: None,
         player_id: PLAYER + 1,
         ..Fx::candidate()
     });

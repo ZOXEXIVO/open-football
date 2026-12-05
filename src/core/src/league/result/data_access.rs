@@ -27,6 +27,8 @@
 
 use crate::Staff;
 use crate::club::board::manager::ManagerMarketTick;
+use crate::club::player::model::settlement::AssuranceOutcome;
+use crate::club::staff::StaffPool;
 use crate::country::result::transfers::GlobalFreeAgentSummary;
 use crate::league::League;
 use crate::league::LeagueCollection;
@@ -74,6 +76,7 @@ pub trait LeagueProcessAccess {
     /// Admit a freshly sacked staff member to the global free-agent
     /// pool. SimulatorData applies inline; CountryProcessCtx defers.
     fn admit_free_agent_staff(&mut self, staff: Staff);
+    fn deliver_football_assurance(&mut self, outcome: AssuranceOutcome);
     /// Queue a permanent manager appointment for a club. The actual
     /// `manager_market::execute_appointment` reads cross-club state
     /// and the global free-agent pool, so the parallel path can only
@@ -174,10 +177,13 @@ impl LeagueProcessAccess for SimulatorData {
         SimulatorData::player_mut(self, id)
     }
     fn admit_free_agent_staff(&mut self, staff: Staff) {
-        crate::club::staff::StaffPool::admit(&mut self.free_agent_staff, staff, self.date.date());
+        StaffPool::admit(&mut self.free_agent_staff, staff, self.date.date());
     }
     fn queue_manager_appointment(&mut self, club_id: u32) {
         ManagerMarketTick::execute_appointment(self, club_id, self.date.date());
+    }
+    fn deliver_football_assurance(&mut self, outcome: AssuranceOutcome) {
+        outcome.deliver(self);
     }
     fn random_player_mut(&mut self) -> Option<&mut Player> {
         let player_count: usize = self
@@ -382,6 +388,9 @@ impl<'a> LeagueProcessAccess for CountryProcessCtx<'a> {
     }
     fn admit_free_agent_staff(&mut self, staff: Staff) {
         self.deferred.free_agent_staff.push(staff);
+    }
+    fn deliver_football_assurance(&mut self, outcome: AssuranceOutcome) {
+        self.deferred.football_assurances.push(outcome);
     }
     fn queue_manager_appointment(&mut self, club_id: u32) {
         self.deferred.pending_appointments.push(club_id);
@@ -605,6 +614,9 @@ impl<'a> LeagueProcessAccess for ClubProcessCtx<'a> {
     fn admit_free_agent_staff(&mut self, staff: Staff) {
         self.deferred.free_agent_staff.push(staff);
     }
+    fn deliver_football_assurance(&mut self, outcome: AssuranceOutcome) {
+        self.deferred.football_assurances.push(outcome);
+    }
     fn queue_manager_appointment(&mut self, club_id: u32) {
         self.deferred.pending_appointments.push(club_id);
     }
@@ -701,6 +713,7 @@ pub struct DeferredGlobalOps {
     /// Sacked staff that should be admitted to `data.free_agent_staff`
     /// after the parallel pass. Produced by board sacking logic.
     pub free_agent_staff: Vec<Staff>,
+    pub football_assurances: Vec<AssuranceOutcome>,
     /// Club ids that need `manager_market::execute_appointment` to
     /// finalise a permanent hire from the global free-agent staff
     /// pool. Produced when the board's search window has elapsed.
@@ -718,6 +731,7 @@ impl DeferredGlobalOps {
     }
     pub fn is_empty(&self) -> bool {
         self.free_agent_staff.is_empty()
+            && self.football_assurances.is_empty()
             && self.pending_appointments.is_empty()
             && self.free_agent_players.is_empty()
     }
@@ -727,6 +741,7 @@ impl DeferredGlobalOps {
     /// serial loop produced.
     pub fn merge(&mut self, other: DeferredGlobalOps) {
         self.free_agent_staff.extend(other.free_agent_staff);
+        self.football_assurances.extend(other.football_assurances);
         self.pending_appointments.extend(other.pending_appointments);
         self.free_agent_players.extend(other.free_agent_players);
     }

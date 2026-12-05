@@ -535,7 +535,7 @@ impl ClubView {
             })
     }
 
-    pub(in crate::transfers) fn club_world_reputation(club: &Club) -> i16 {
+    pub(crate) fn club_world_reputation(club: &Club) -> i16 {
         club.teams
             .iter()
             .find(|t| matches!(t.team_type, TeamType::Main))
@@ -547,7 +547,7 @@ impl ClubView {
     /// Drives how aggressively the data department narrows the scout pool.
     /// Defaults from `ScoutingConfig::data_prefilter::default_data_skill`
     /// when the club has no scouts at all.
-    pub(in crate::transfers) fn club_data_analysis_skill(club: &Club) -> u8 {
+    pub(crate) fn club_data_analysis_skill(club: &Club) -> u8 {
         let default_skill = ScoutingConfig::default().data_prefilter.default_data_skill;
         club.teams
             .iter()
@@ -565,7 +565,7 @@ impl ClubView {
             .unwrap_or(default_skill)
     }
 
-    pub(in crate::transfers) fn get_scout_skills(club: &Club, scout_id: u32) -> (u8, u8) {
+    pub(crate) fn get_scout_skills(club: &Club, scout_id: u32) -> (u8, u8) {
         for team in &club.teams.teams {
             if let Some(staff) = team.staffs.find(scout_id) {
                 return (
@@ -584,7 +584,7 @@ impl ClubView {
         )
     }
 
-    pub(in crate::transfers) fn get_club_reputation(country: &Country, club_id: u32) -> f32 {
+    pub(crate) fn get_club_reputation(country: &Country, club_id: u32) -> f32 {
         country
             .clubs
             .iter()
@@ -594,10 +594,7 @@ impl ClubView {
             .unwrap_or(0.3)
     }
 
-    pub(in crate::transfers) fn get_club_reputation_level(
-        country: &Country,
-        club_id: u32,
-    ) -> ReputationLevel {
+    pub(crate) fn get_club_reputation_level(country: &Country, club_id: u32) -> ReputationLevel {
         country
             .clubs
             .iter()

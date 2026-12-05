@@ -221,6 +221,13 @@ impl TeamGetPage {
                 // (league + cup + friendly) season sample so the columns agree.
                 let season_stats = p.current_season_all_statistics();
 
+                let stars = PotentialStarsView::for_club(
+                    p,
+                    head_coach,
+                    Some(team.club_id),
+                    Some(team.id),
+                    now,
+                );
                 TeamPlayer {
                     id: p.id,
                     slug: p.slug(),
@@ -243,13 +250,8 @@ impl TeamGetPage {
                     last_name: p.full_name.display_last_name().to_string(),
                     conditions: TeamPlayer::condition_percent(p),
                     value: FormattingUtils::format_money(p.value(now, league_rep, club_rep)),
-                    current_ability: PotentialStarsView::current(p),
-                    potential_ability: PotentialStarsView::potential_by_staff(
-                        p,
-                        head_coach,
-                        team.team_type == TeamType::Main,
-                        now,
-                    ),
+                    current_ability: stars.current,
+                    potential_ability: stars.potential,
                     age: DateUtils::age(p.birth_date, now),
                     played: season_stats.played,
                     played_subs: season_stats.played_subs,
@@ -319,6 +321,7 @@ impl TeamGetPage {
         // loaned-out rows are consistent too.
         let season_stats = player.current_season_all_statistics();
 
+        let stars = PotentialStarsView::for_club(player, head_coach, None, None, now);
         TeamPlayer {
             id: player.id,
             slug: player.slug(),
@@ -343,10 +346,8 @@ impl TeamGetPage {
             value: FormattingUtils::format_money(player.value(now, league_rep, club_rep)),
             // Loaned-out: the parent's coach assesses a player who trains
             // elsewhere — reduced visibility, not a daily read.
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_by_staff(
-                player, head_coach, false, now,
-            ),
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             age: DateUtils::age(player.birth_date, now),
             played: season_stats.played,
             played_subs: season_stats.played_subs,

@@ -39,6 +39,21 @@ pub struct PlayerMatchPhysicalSnapshot {
     pub injury: Option<InjuryGrade>,
 }
 
+/// Resolved aerial challenges. Both opponents earn an attempt when one
+/// of them makes first contact in the air.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AerialDuels {
+    pub attempts: u16,
+    pub wins: u16,
+}
+
+impl AerialDuels {
+    pub(crate) fn record(&mut self, won: bool) {
+        self.attempts = self.attempts.saturating_add(1);
+        self.wins = self.wins.saturating_add(u16::from(won));
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerMatchEndStats {
     pub shots_on_target: u16,
@@ -104,6 +119,10 @@ pub struct PlayerMatchEndStats {
     pub passes_into_box: u16,
     pub crosses_attempted: u16,
     pub crosses_completed: u16,
+    /// Full-engine coverage, including a measured zero. Older results
+    /// and simplified fixtures have no aerial-duel observation.
+    #[serde(default)]
+    pub aerial_duels: Option<AerialDuels>,
     /// xG of all shots in possessions this player participated in. Used
     /// for build-up credit (small) without double-counting goals.
     pub xg_chain: f32,
@@ -182,6 +201,7 @@ impl PlayerMatchEndStats {
             passes_into_box: 0,
             crosses_attempted: 0,
             crosses_completed: 0,
+            aerial_duels: None,
             xg_chain: 0.0,
             xg_buildup: 0.0,
             miscontrols: 0,

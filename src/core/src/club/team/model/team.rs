@@ -1,9 +1,11 @@
-use crate::HappinessEventType;
 use crate::club::news::TeamNewsroom;
+use crate::club::player::model::assurance::{
+    AssuranceObservation, AssuranceOffer, AssuranceSource, ConsequenceContext,
+};
 use crate::club::player::player::ManagerPromiseKind;
-use crate::club::staff::coach::standing::StandingEvidence;
 use crate::club::staff::coach::{PlanReading, PlannedRole, ShareClimate};
 use crate::club::staff::perception::CoachProfile;
+use crate::club::staff::perception::FootballObserver;
 use crate::club::team::behaviour::TeamBehaviour;
 use crate::club::team::{
     Achievement, CaptaincyAssigner, ChemistryContextBuilder, CompetitionType, MatchOutcome,
@@ -191,7 +193,11 @@ impl Team {
         // Pick (or keep) the team tactic before simulating players so the
         // player context carries the right formation for role-fit checks.
         if self.tactics.is_none() {
-            self.tactics = Some(TacticsSelector::select(self, self.staffs.head_coach()));
+            self.tactics = Some(TacticsSelector::on(
+                self,
+                self.staffs.head_coach(),
+                ctx.simulation.date.date(),
+            ));
         };
 
         let effective_league_rep = self.effective_league_reputation(&ctx);
@@ -268,61 +274,16 @@ impl Team {
     /// nothing wrong. It puts a debt on the coach, and a coach with
     /// man-management pays it — which is what the second chance in the
     /// selection read is for.
-    fn settle_promises_with_the_coach(&mut self) {
-        let coach_id = self.staffs.head_coach().id;
-        if coach_id == 0 {
-            return;
-        }
-        let settled: Vec<(u32, bool)> = self
-            .players
-            .players
-            .iter()
-            .filter(|player| {
-                player
-                    .promises
-                    .iter()
-                    .any(|promise| promise.made_by_staff_id == Some(coach_id))
-                    || player
-                        .interactions
-                        .entries
-                        .iter()
-                        .any(|entry| entry.staff_id == coach_id && entry.promise_created)
-            })
-            .flat_map(|player| {
-                player
-                    .happiness
-                    .recent_events
-                    .iter()
-                    .filter(|event| event.days_ago <= Self::PROMISE_SETTLED_WITHIN_DAYS)
-                    .filter_map(move |event| match event.event_type {
-                        HappinessEventType::PromiseKept => Some((player.id, true)),
-                        HappinessEventType::PromiseBroken => Some((player.id, false)),
-                        _ => None,
-                    })
-            })
-            .collect();
-        if settled.is_empty() {
-            return;
-        }
+    fn settle_promises_with_the_coach(&mut self, date: NaiveDate) {
         let Some(coach) = self.staffs.head_coach_mut() else {
             return;
         };
-        for (player_id, kept) in settled {
-            let Some(standing) = coach.coach_memory.standing_of_mut(player_id) else {
-                continue;
-            };
-            if kept {
-                StandingEvidence::promise_kept(standing);
-            } else {
-                StandingEvidence::promise_broken(standing);
+        for player in self.players.players.iter_mut() {
+            for receipt in player.claim_assurances(Some(coach.id)) {
+                receipt.apply_to(coach, date);
             }
         }
     }
-
-    /// How fresh a settled promise has to be for the weekly pass to be the
-    /// one that tells the manager about it. A week, because that is how
-    /// often this runs.
-    const PROMISE_SETTLED_WITHIN_DAYS: u16 = 7;
 
     /// Refresh the standing plan for this squad, and tell anyone whose role
     /// changed.
@@ -395,6 +356,12 @@ impl Team {
         let mut plan = take(&mut coach.squad_plan);
         let memory = take(&mut coach.coach_memory);
         let changes = plan.revise(&PlanReading {
+            observer: FootballObserver::Staff {
+                profile: &CoachProfile::from_staff(coach),
+                club: Some(self.club_id),
+                team: Some(self.id),
+            },
+            club_id: Some(self.club_id),
             players: &self.players,
             tactics: &tactics,
             keepers: keepers.as_ref(),
@@ -407,6 +374,16 @@ impl Team {
         let coach = self.staffs.squad_planner_mut();
         coach.squad_plan = plan;
         coach.coach_memory = memory;
+        if let Some(reader) = AssuranceObservation::reader() {
+            let context = ConsequenceContext {
+                date,
+                club: Some(self.club_id),
+                speaker: (coach_id != 0).then_some(coach_id),
+            };
+            for player in self.players.iter() {
+                reader.plan(player, coach, context);
+            }
+        }
         if coach_id == 0 {
             return;
         }
@@ -442,13 +419,17 @@ impl Team {
                 continue;
             }
             let (kind, target) = Self::minutes_promised_by(role);
-            player.record_promise_full(
+            player.record_assurance(
                 kind,
                 date,
                 Self::PROMISE_HORIZON_DAYS,
-                Some(coach_id),
-                Some(target),
-                false,
+                AssuranceOffer {
+                    source: AssuranceSource::SquadRole,
+                    club: Some(self.club_id),
+                    speaker: Some(coach_id),
+                    target: Some(target),
+                    public: false,
+                },
             );
         }
     }
@@ -505,7 +486,7 @@ impl Team {
     /// any per-player development so today's mentoring drift is already
     /// visible when weekly skill growth is computed.
     fn run_weekly_pass(&mut self, week_date: NaiveDate) {
-        self.settle_promises_with_the_coach();
+        self.settle_promises_with_the_coach(week_date);
 
         let hoy_wwy = self.staffs.best_youth_development_wwy(10);
         let _pairings = MentorshipProcessor::process(&mut self.players.players, week_date, hoy_wwy);
@@ -654,6 +635,11 @@ impl Team {
 #[cfg(test)]
 mod payroll_tests {
     use super::*;
+    use crate::CountryResult;
+    use crate::HappinessEventType;
+    use crate::PromiseKind;
+    use crate::SimulationResult;
+    use crate::SimulatorData;
     use crate::club::player::builder::PlayerBuilder;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -704,6 +690,485 @@ mod payroll_tests {
             ))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn football_audit_drained_role_announcement_reaches_its_speaker_once() {
+        let (mut team, due) = AssuranceFixture::settled(77);
+        let get_debt = |team: &Team| {
+            team.staffs
+                .head_coach()
+                .coach_memory
+                .standing_of(9)
+                .map_or(0.0, |s| s.debt)
+        };
+        team.settle_promises_with_the_coach(due);
+        let first = get_debt(&team);
+        team.settle_promises_with_the_coach(due);
+        let second = get_debt(&team);
+        assert!(
+            first > 0.0 && first == second,
+            "coach 77 promised a never-selected player 60% of starts, expected one debt, observed {first} then {second}"
+        );
+    }
+
+    #[test]
+    fn football_audit_unrelated_successor_keeps_his_own_standing() {
+        let (mut team, due) = AssuranceFixture::settled(88);
+        team.staffs
+            .head_coach_mut()
+            .unwrap()
+            .coach_memory
+            .seed_reunion(
+                9,
+                1,
+                0.3,
+                6.5,
+                (0.5, 0.5, 0.5),
+                0.5,
+                Default::default(),
+                Default::default(),
+                due,
+            );
+        team.players.players[0].record_promise_full(
+            ManagerPromiseKind::ContractReview,
+            due,
+            90,
+            Some(88),
+            None,
+            false,
+        );
+        team.settle_promises_with_the_coach(due);
+        let debt = team
+            .staffs
+            .head_coach()
+            .coach_memory
+            .standing_of(9)
+            .unwrap()
+            .debt;
+        assert_eq!(
+            debt, 0.0,
+            "coach 77 gave the missed sporting assurance; coach 88 only offered a future contract review, his debt is {debt}"
+        );
+    }
+
+    #[test]
+    fn football_audit_reaffirmation_and_two_due_words_keep_their_own_evidence() {
+        use crate::club::player::model::settlement::AssuranceSubject;
+        let mut p = make_player(9, 50_000);
+        let opened = d(2026, 8, 1);
+        let due = d(2026, 9, 30);
+        let terms = AssuranceOffer {
+            source: AssuranceSource::SquadRole,
+            club: Some(1),
+            speaker: Some(77),
+            target: Some(60),
+            public: true,
+        };
+        p.record_assurance(ManagerPromiseKind::StartingRole, opened, 60, terms);
+        for _ in 0..10 {
+            p.on_match_overlooked(false);
+        }
+        p.record_assurance(
+            ManagerPromiseKind::StartingRole,
+            d(2026, 9, 1),
+            90,
+            AssuranceOffer {
+                source: AssuranceSource::PrivateTalk,
+                target: Some(30),
+                ..terms
+            },
+        );
+        assert_eq!(
+            (
+                p.promises.len(),
+                p.promises[0].deadline,
+                p.promises[0].target_value,
+                p.promises[0].baseline_eligible
+            ),
+            (1, due, 60, 0)
+        );
+        p.record_assurance(
+            ManagerPromiseKind::ContractReview,
+            opened,
+            60,
+            AssuranceOffer {
+                speaker: Some(88),
+                target: None,
+                ..terms
+            },
+        );
+        p.happiness
+            .add_event(HappinessEventType::ContractOffer, 1.0);
+        let credibility = |p: &Player, date| {
+            [
+                p.promise_credibility_on(ManagerPromiseKind::StartingRole, Some(77), date),
+                p.promise_credibility_on(ManagerPromiseKind::StartingRole, Some(88), date),
+                p.promise_credibility_on(ManagerPromiseKind::ContractReview, Some(88), date),
+            ]
+        };
+        let before = credibility(&p, due);
+        p.verify_promises(due, Some(1));
+        p.verify_promises(due, Some(1));
+        let receipts = &p.decision_history.assurance_outcomes;
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(
+            (
+                receipts[0].id.subject,
+                receipts[0].id.speaker,
+                receipts[0].delivered_required,
+                receipts[0].kept
+            ),
+            (
+                AssuranceSubject::Manager(ManagerPromiseKind::StartingRole),
+                Some(77),
+                Some((0, 6)),
+                false
+            )
+        );
+        assert_eq!(
+            (
+                receipts[1].id.subject,
+                receipts[1].id.speaker,
+                receipts[1].kept
+            ),
+            (
+                AssuranceSubject::Manager(ManagerPromiseKind::ContractReview),
+                Some(88),
+                true
+            )
+        );
+        assert_eq!(
+            p.promise_trust_for(Some(77), Some(ManagerPromiseKind::StartingRole)),
+            -3.5
+        );
+        assert_eq!(
+            p.promise_trust_for(Some(88), Some(ManagerPromiseKind::StartingRole)),
+            0.0
+        );
+        assert_eq!(
+            p.promise_trust_for(Some(88), Some(ManagerPromiseKind::ContractReview)),
+            1.5
+        );
+        assert_eq!(p.promise_trust_for(Some(99), None), 0.0);
+        let responses: Vec<_> = p
+            .happiness
+            .recent_events
+            .iter()
+            .filter_map(|e| {
+                let talk = e.context.as_ref()?.manager_interaction_context.as_ref()?;
+                Some((talk.assurance.as_deref()?.speaker, talk.promise_kind))
+            })
+            .collect();
+        assert_eq!(
+            responses,
+            [
+                (Some(77), Some(PromiseKind::PlayingTime)),
+                (Some(88), Some(PromiseKind::ContractRenewal))
+            ]
+        );
+        assert_eq!(
+            credibility(&p, due),
+            [before[0] - 12, before[1], before[2] + 6]
+        );
+        assert_eq!(credibility(&p, due + chrono::Duration::days(91)), before);
+        assert!(p.claim_assurances(Some(88)).is_empty());
+        assert_eq!(p.claim_assurances(Some(77)).len(), 1);
+        assert!(p.claim_assurances(None).is_empty());
+        p.reset_on_club_change();
+        assert_eq!(
+            p.personal_promise_trust(
+                77,
+                Some(ManagerPromiseKind::StartingRole),
+                Some(due + chrono::Duration::days(120))
+            ),
+            -3.5
+        );
+        assert_eq!(
+            p.personal_promise_trust(
+                88,
+                Some(ManagerPromiseKind::StartingRole),
+                Some(due + chrono::Duration::days(120))
+            ),
+            0.0
+        );
+        assert_eq!(
+            p.personal_promise_trust(77, None, Some(due + chrono::Duration::days(181))),
+            0.0
+        );
+    }
+
+    #[test]
+    fn football_audit_legacy_authorship_and_unobserved_shirts_remain_unknown() {
+        let mut p = make_player(9, 50_000);
+        let made = d(2026, 8, 1);
+        let due = d(2026, 9, 30);
+        p.record_promise_full(
+            ManagerPromiseKind::StartingRole,
+            made,
+            60,
+            None,
+            Some(60),
+            false,
+        );
+        p.record_promise_full(
+            ManagerPromiseKind::PreferredPosition,
+            made,
+            60,
+            Some(88),
+            None,
+            false,
+        );
+        for _ in 0..10 {
+            p.on_match_overlooked(false);
+            p.observe_pledge_fixture(1, made, false, None);
+        }
+        p.verify_promises(due, Some(1));
+        assert!(p.promises.is_empty());
+        assert_eq!(p.decision_history.assurance_outcomes.len(), 1);
+        assert!(
+            p.decision_history.assurance_outcomes[0]
+                .id
+                .speaker
+                .is_none()
+        );
+        assert!(p.claim_assurances(None).is_empty());
+    }
+
+    #[test]
+    fn football_audit_player_result_delivers_even_when_the_player_retires_on_review_day() {
+        use crate::club::staff::StaffStub;
+        use crate::competitions::global::GlobalCompetitions;
+        use crate::context::SimulationContext;
+        use crate::continent::Continent;
+        use crate::transfers::tests::kit::{TestClub, TestCountry};
+        let due = d(2026, 11, 30);
+        let tick = due.and_hms_opt(0, 0, 0).unwrap();
+        let mut players = vec![make_player(9, 50_000), make_player(10, 50_000)];
+        players[0].birth_date = d(1981, 1, 1);
+        for player in &mut players {
+            player.record_assurance(
+                ManagerPromiseKind::PlayingTime,
+                d(2026, 10, 31),
+                30,
+                AssuranceOffer {
+                    source: AssuranceSource::PrivateTalk,
+                    club: Some(1),
+                    speaker: Some(77),
+                    target: Some(3),
+                    public: false,
+                },
+            );
+            for _ in 0..10 {
+                player.on_match_overlooked(false);
+            }
+        }
+        let mut team = AssuranceFixture::team_with_coach(players, 88);
+        let context = GlobalContext::new(SimulationContext::new(tick)).with_club(1, "Test");
+        let mut result = team.players.simulate(&context);
+        for player in team.players.iter() {
+            assert!(player.promises.is_empty());
+            assert_eq!(
+                player.decision_history.assurance_outcomes[0].delivered_required,
+                Some((0, 3))
+            );
+        }
+        let country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(1).teams(vec![team]).build()])
+            .build();
+        let mut world = SimulatorData::new(
+            tick,
+            vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+            GlobalCompetitions::new(vec![]),
+        );
+        let mut speaker = StaffStub::build();
+        speaker.id = 77;
+        world.free_agent_staff.push(speaker);
+        CountryResult::process_overdue_retirements(world.country_mut(1).unwrap(), due);
+        assert!(world.retired_player(9).is_some());
+        assert!(world.player_mut(9).is_none());
+        assert!(world.player_mut(10).is_some());
+        result.process(&mut world);
+        let debt = world.free_agent_staff[0]
+            .coach_memory
+            .standing_of(10)
+            .unwrap()
+            .debt;
+        assert!(debt > 0.0);
+        for _ in 0..2 {
+            for player in [9, 10] {
+                let record = world.free_agent_staff[0]
+                    .coach_memory
+                    .get(player)
+                    .expect("the original coach receives the verdict even if the player retired");
+                assert_eq!(record.standing.debt, debt);
+                assert_eq!(record.matches_observed, 0);
+                assert!(record.last_observed_date.is_none());
+                assert_eq!(
+                    world
+                        .team(1)
+                        .unwrap()
+                        .staffs
+                        .head_coach()
+                        .coach_memory
+                        .standing_of(player)
+                        .map_or(0.0, |s| s.debt),
+                    0.0
+                );
+            }
+            result.process(&mut world);
+        }
+    }
+
+    #[test]
+    fn football_audit_credits_the_coach_released_by_a_later_country_on_review_day() {
+        use crate::club::staff::StaffStub;
+        use crate::continent::ContinentResult;
+        use crate::simulator::WorldMatchdayResult;
+
+        let (mut team, due) = AssuranceFixture::settled(88);
+        let promises = team.players.players[0].claim_assurances(None);
+        assert_eq!(promises.len(), 1);
+        let mut world = AssuranceFixture::world(team, due);
+        let mut reviewing = CountryResult::new(1, vec![], vec![]);
+        reviewing.deferred_global_ops.football_assurances = promises;
+        let mut dismissing = CountryResult::new(2, vec![], vec![]);
+        let mut speaker = StaffStub::build();
+        speaker.id = 77;
+        dismissing
+            .deferred_global_ops
+            .free_agent_staff
+            .push(speaker);
+        let mut matchday = WorldMatchdayResult::new();
+        matchday
+            .continents
+            .push(ContinentResult::new(1, vec![reviewing, dismissing], vec![]));
+        matchday.drain_into(&mut world, &mut SimulationResult::new());
+
+        let original = &world.free_agent_staff[0];
+        assert_eq!(original.id, 77);
+        assert!(
+            original
+                .coach_memory
+                .standing_of(9)
+                .is_some_and(|s| s.debt > 0.0),
+            "the original coach must receive the reviewed promise across the same-day move"
+        );
+        assert!(
+            world
+                .team(1)
+                .unwrap()
+                .staffs
+                .head_coach()
+                .coach_memory
+                .standing_of(9)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn football_audit_retired_speaker_keeps_the_review_in_his_own_record() {
+        use crate::club::board::manager::ManagerMarketTick;
+        use crate::club::staff::StaffStub;
+
+        let (mut team, due) = AssuranceFixture::settled(88);
+        let promises = team.players.players[0].claim_assurances(None);
+        assert_eq!(promises.len(), 1);
+        assert!(team.players.players[0].claim_assurances(None).is_empty());
+        let mut world = AssuranceFixture::world(team, due);
+        let mut coach = StaffStub::build();
+        coach.id = 77;
+        coach.birth_date = d(1948, 1, 1);
+        coach.coach_memory.standing_for_promise(9).score = 0.4;
+        world.free_agent_staff.push(coach);
+        ManagerMarketTick::run(&mut world, due);
+        assert!(world.free_agent_staff.iter().all(|s| s.id != 77));
+        assert_eq!(world.retired_coach_standings[&77][&9].debt, 0.0);
+        promises[0].deliver(&mut world);
+        let standing = world.retired_coach_standings[&77][&9];
+        assert!(standing.debt > 0.0);
+        assert_eq!(standing.score, 0.4);
+        assert!(
+            world
+                .team(1)
+                .unwrap()
+                .staffs
+                .head_coach()
+                .coach_memory
+                .standing_of(9)
+                .is_none()
+        );
+    }
+
+    struct AssuranceFixture;
+
+    impl AssuranceFixture {
+        fn world(team: Team, due: NaiveDate) -> crate::SimulatorData {
+            use crate::competitions::global::GlobalCompetitions;
+            use crate::continent::Continent;
+            use crate::transfers::tests::kit::{TestClub, TestCountry};
+
+            let first = TestCountry::new(1)
+                .clubs(vec![TestClub::new(1).teams(vec![team]).build()])
+                .build();
+            let second = TestCountry::new(2).build();
+            SimulatorData::new(
+                due.and_hms_opt(0, 0, 0).unwrap(),
+                vec![Continent::new(
+                    1,
+                    "Europe".into(),
+                    vec![first, second],
+                    vec![],
+                )],
+                GlobalCompetitions::new(vec![]),
+            )
+        }
+
+        fn settled(manager: u32) -> (Team, NaiveDate) {
+            let made = d(2026, 1, 1);
+            let due = made + chrono::Duration::days(90);
+            let mut player = make_player(9, 50_000);
+            player.record_assurance(
+                ManagerPromiseKind::StartingRole,
+                made,
+                90,
+                AssuranceOffer {
+                    source: AssuranceSource::SquadRole,
+                    club: Some(1),
+                    speaker: Some(77),
+                    target: Some(60),
+                    public: false,
+                },
+            );
+            for _ in 0..10 {
+                player.on_match_overlooked(false);
+            }
+            player.verify_promises(due, Some(1));
+            assert!(player.promises.is_empty());
+            assert!(
+                player
+                    .happiness
+                    .recent_events
+                    .iter()
+                    .any(|e| e.event_type == HappinessEventType::PromiseBroken)
+            );
+            (Self::team_with_coach(vec![player], manager), due)
+        }
+
+        fn team_with_coach(players: Vec<Player>, manager: u32) -> Team {
+            use crate::club::staff::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+            let mut team = build_team_with(players);
+            let mut coach = StaffStub::build();
+            coach.id = manager;
+            coach.contract = Some(StaffClubContract::new(
+                1,
+                d(2030, 1, 1),
+                StaffPosition::Manager,
+                StaffStatus::Active,
+            ));
+            team.staffs = StaffCollection::new(vec![coach]);
+            team
+        }
     }
 
     #[test]

@@ -6,15 +6,35 @@ Turns a club's roster into what it needs and what it would part with: the recrui
 ## Requirements
 
 ### Requirement: A recruitment brief targets an objective, not a raw deficit
-The system SHALL build a club's transfer needs as a recruitment brief comparing each shirt's target ability (set by the board's ambition and divisional baseline) against the current incumbent, rather than only flagging outright squad holes, and SHALL classify each resulting slot into a tier (transformative, upgrade, or cover) with a distinct budget share and minimum required improvement.
+
+A club SHALL compare each shirt in the manager's formation with the board's ambition and divisional standard. The manager SHALL identify the position and duty, the football the team needs from it, whether the need is immediate cover, an upgrade or succession, and the case for giving someone already at the club the job. The resulting request SHALL retain its footballing reason, urgency, attainable standard and budget through assignment and review. A vacancy, injury or change of duties SHALL be able to revise or close an existing request for that job. Two coincident needs at one position with different purposes SHALL remain distinguishable.
+
+The existing transformative, upgrade and cover tiers SHALL set the budget and required improvement. Sporting improvement SHALL be measured on compatible assessments supported by performances. A single technical, mental or physical skill threshold SHALL NOT establish either the vacancy or a player's fit.
 
 #### Scenario: A transformative slot requires a large improvement and dominates the budget
+
 - **WHEN** a brief slot is classified as tier A (transformative)
-- **THEN** it must represent at least an 8-point ability gain, draws up to 60% of the transfer budget, and at most one such slot is briefed per window
+- **THEN** it requires at least an eight-point assessed gain, draws up to 60% of the transfer budget, and at most one such slot is briefed per window
 
 #### Scenario: A cover slot has no minimum gain requirement
+
 - **WHEN** a brief slot is classified as tier C (cover)
-- **THEN** it carries no minimum ability-gain requirement and is preferentially filled by a loan rather than a permanent signing
+- **THEN** it has no minimum gain requirement and the club prefers a loan for that slot
+
+#### Scenario: Two managers ask for different left-backs
+
+- **WHEN** one team needs an overlapping left-back to progress the ball and another needs its left-back to contain wide attacks
+- **THEN** the respective scout receives those distinct duties and can recommend different players from the same affordable pool on role-specific evidence
+
+#### Scenario: The academy player has covered the vacancy
+
+- **WHEN** the manager's proposed incumbent has repeatedly fulfilled the missing duty and the depth review finds sufficient cover
+- **THEN** the manager can close the immediate request and keep any independently justified succession search distinct
+
+#### Scenario: One poor match does not automatically open a search
+
+- **WHEN** an established starter struggles once out of position, his regular work in the intended role is sound, and cover is sufficient
+- **THEN** that appearance alone does not trigger a replacement request
 
 ### Requirement: Squad review classifies players onto a continuous sell list with a readiness score
 The system SHALL score every contracted player against six additive sell motives (peak value, expiring contract, wage relief, cash need, plan surplus, and the player pushing to leave, plus a pathway-driven "mature sale" motive) and SHALL only market a player to outside buyers once his combined score clears a minimum readiness bar, capped at a maximum number of marketed players per club.

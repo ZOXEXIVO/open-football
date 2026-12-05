@@ -16,7 +16,7 @@ use log::debug;
 /// `reason` is the i18n key the player's decision history, the press and the
 /// transfer funnel trace all record, so the sweeps that collect decisions and
 /// the pass that acts on them agree on why it happened.
-pub(in crate::club::process) struct SquadDecision {
+pub(crate) struct SquadDecision {
     pub team_idx: usize,
     pub player_id: u32,
     pub reason: &'static str,
@@ -31,25 +31,17 @@ pub(in crate::club::process) struct SquadDecision {
 }
 
 impl SquadDecision {
-    pub(in crate::club::process) const YOUNG_DEVELOP: &'static str = "dec_reason_young_develop";
-    pub(in crate::club::process) const LOW_ABILITY_SURPLUS: &'static str =
-        "dec_reason_low_ability_surplus";
-    pub(in crate::club::process) const AGING_SURPLUS: &'static str = "dec_reason_aging_surplus";
-    pub(in crate::club::process) const UNDERUTILIZED: &'static str = "dec_reason_underutilized";
-    pub(in crate::club::process) const UNDERUTILIZED_TOP_CLUB: &'static str =
-        "dec_reason_underutilized_top_club";
-    pub(in crate::club::process) const WAGE_RELIEF: &'static str = "dec_reason_wage_relief";
-    pub(in crate::club::process) const NEEDS_FIRST_TEAM_MINUTES: &'static str =
-        "dec_reason_needs_first_team_minutes";
-    pub(in crate::club::process) const LACK_PLAYING_TIME: &'static str =
-        "dec_reason_lack_playing_time";
-    pub(in crate::club::process) const DEAD_WAGE: &'static str = "dec_reason_dead_wage";
+    pub(crate) const YOUNG_DEVELOP: &'static str = "dec_reason_young_develop";
+    pub(crate) const LOW_ABILITY_SURPLUS: &'static str = "dec_reason_low_ability_surplus";
+    pub(crate) const AGING_SURPLUS: &'static str = "dec_reason_aging_surplus";
+    pub(crate) const UNDERUTILIZED: &'static str = "dec_reason_underutilized";
+    pub(crate) const UNDERUTILIZED_TOP_CLUB: &'static str = "dec_reason_underutilized_top_club";
+    pub(crate) const WAGE_RELIEF: &'static str = "dec_reason_wage_relief";
+    pub(crate) const NEEDS_FIRST_TEAM_MINUTES: &'static str = "dec_reason_needs_first_team_minutes";
+    pub(crate) const LACK_PLAYING_TIME: &'static str = "dec_reason_lack_playing_time";
+    pub(crate) const DEAD_WAGE: &'static str = "dec_reason_dead_wage";
 
-    pub(in crate::club::process) fn new(
-        team_idx: usize,
-        player_id: u32,
-        reason: &'static str,
-    ) -> Self {
+    pub(crate) fn new(team_idx: usize, player_id: u32, reason: &'static str) -> Self {
         SquadDecision {
             team_idx,
             player_id,
@@ -60,7 +52,7 @@ impl SquadDecision {
     }
 
     /// A loan decision, with the purpose the route actually has in mind.
-    pub(in crate::club::process) fn loan(
+    pub(crate) fn loan(
         team_idx: usize,
         player_id: u32,
         reason: &'static str,
@@ -75,14 +67,14 @@ impl SquadDecision {
         }
     }
 
-    pub(in crate::club::process) fn aimed_at(mut self, band_target: Option<f32>) -> Self {
+    pub(crate) fn aimed_at(mut self, band_target: Option<f32>) -> Self {
         self.band_target = band_target;
         self
     }
 }
 
 impl Club {
-    pub(in crate::club::process) fn process_underutilized_players(
+    pub(crate) fn process_underutilized_players(
         &mut self,
         date: NaiveDate,
         main_idx: usize,

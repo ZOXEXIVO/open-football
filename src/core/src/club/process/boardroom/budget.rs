@@ -16,7 +16,7 @@ impl Club {
     /// zero permanently — no subsequent multiplication can recover a value
     /// from zero. Recomputing from the mandate means a club that trades its
     /// way out of trouble gets its budget back the month it does so.
-    pub(in crate::club::process) fn recompute_budgets(&mut self) {
+    pub(crate) fn recompute_budgets(&mut self) {
         let Some(targets) = self.board.season_targets.as_ref() else {
             return;
         };

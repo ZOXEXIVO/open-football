@@ -212,23 +212,23 @@ impl WidePlan {
 /// [`AttackPlan::refresh`](super::attack::AttackPlan::refresh), after
 /// rest defence and before the box slots, so a man told to hold the
 /// touchline can never also be told to attack the near post.
-pub(in crate::r#match::engine::teamplay::plans) struct WideBuilder<'a> {
-    pub(in crate::r#match::engine::teamplay::plans) field: &'a MatchField,
-    pub(in crate::r#match::engine::teamplay::plans) team_id: u32,
-    pub(in crate::r#match::engine::teamplay::plans) side: PlayerSide,
-    pub(in crate::r#match::engine::teamplay::plans) ball_pos: Vector3<f32>,
+pub(super) struct WideBuilder<'a> {
+    pub(super) field: &'a MatchField,
+    pub(super) team_id: u32,
+    pub(super) side: PlayerSide,
+    pub(super) ball_pos: Vector3<f32>,
     /// The formation's own lateral extent, so "wide" means wide *for
     /// this shape* — a back three's wing-backs are its widest men even
     /// though a back four's full-backs start further out.
-    pub(in crate::r#match::engine::teamplay::plans) min_lat: f32,
-    pub(in crate::r#match::engine::teamplay::plans) lat_span: f32,
+    pub(super) min_lat: f32,
+    pub(super) lat_span: f32,
     /// …and its depth extent, so "advanced" means advanced for this
     /// shape. This is the front-line RANK the three-way position group
     /// never gave us: in a 4-4-2 the wide midfielders come out top of
     /// their flank, in a 4-2-3-1 the wide attacking midfielders do, and
     /// neither needs a per-formation special case.
-    pub(in crate::r#match::engine::teamplay::plans) min_depth: f32,
-    pub(in crate::r#match::engine::teamplay::plans) depth_span: f32,
+    pub(super) min_depth: f32,
+    pub(super) depth_span: f32,
 }
 
 impl WideBuilder<'_> {
@@ -264,12 +264,8 @@ impl WideBuilder<'_> {
     /// plays is a structural decision it takes at the start of a
     /// possession, not what is left over once everybody else has a job.
     /// `eligible` answers "is this man still free".
-    pub(in crate::r#match::engine::teamplay::plans) fn holders<F>(
-        &self,
-        plan: &mut WidePlan,
-        previous: &WidePlan,
-        mut eligible: F,
-    ) where
+    pub(super) fn holders<F>(&self, plan: &mut WidePlan, previous: &WidePlan, mut eligible: F)
+    where
         F: FnMut(u32) -> bool,
     {
         let field_height = self.field.size.height as f32;
@@ -315,11 +311,8 @@ impl WideBuilder<'_> {
     /// without the first, both full-backs vacate on the same possession
     /// and a single pass lands behind the team; without the second, the
     /// "overlap" is just a second player standing in the same channel.
-    pub(in crate::r#match::engine::teamplay::plans) fn overlap<F>(
-        &self,
-        plan: &mut WidePlan,
-        mut eligible: F,
-    ) where
+    pub(super) fn overlap<F>(&self, plan: &mut WidePlan, mut eligible: F)
+    where
         F: FnMut(u32) -> bool,
     {
         let field_height = self.field.size.height as f32;

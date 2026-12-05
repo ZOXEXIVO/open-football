@@ -18,7 +18,7 @@ use crate::club::staff::CoachProfile;
 /// Ordered roughly by aggressiveness of selection — `WinNow` cares
 /// about the best XI right now, `DevelopYouth` accepts a quality drop
 /// for the long run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum CoachStrategy {
     /// Field the best XI possible — limit rotation, prioritise form.
     #[default]

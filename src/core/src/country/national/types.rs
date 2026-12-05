@@ -438,11 +438,9 @@ pub(crate) struct CallUpCandidate {
     pub(crate) player_id: u32,
     pub(super) club_id: u32,
     pub(super) team_id: u32,
-    pub(super) current_ability: u8,
-    /// Selectors' believed ceiling — an observable estimate populated
-    /// at the single boundary in `callup.rs` from
-    /// `PotentialEstimator::observable_ceiling`. Never the hidden
-    /// biological `player_attributes.potential_ability`.
+    /// Current standard supported by public football. Zero denotes an unknown grade.
+    pub(super) assessed_level: u8,
+    /// Projected standard supported by the dated playing record.
     pub(super) assessed_potential: u8,
     pub(super) age: i32,
     pub(super) condition_pct: f32,
@@ -452,10 +450,6 @@ pub(crate) struct CallUpCandidate {
     pub(super) international_apps: u16,
     pub(super) international_goals: u16,
     pub(super) leadership: f32,
-    pub(super) composure: f32,
-    pub(super) teamwork: f32,
-    pub(super) determination: f32,
-    pub(super) pressure_handling: f32,
     pub(super) world_reputation: i16,
     /// Club reputation where the player plays — was previously misnamed
     /// "league_reputation" while actually holding team.reputation.world.

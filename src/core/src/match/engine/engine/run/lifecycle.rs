@@ -364,7 +364,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Stub match: the full-time result drawn from the two squads with no
     /// simulation behind it. See [`StubMatch`].
     #[cfg(feature = "match-stub")]
-    pub(in crate::r#match::engine) fn play_stub(
+    pub(crate) fn play_stub(
         left_squad: MatchSquad,
         right_squad: MatchSquad,
         config: &MatchEngineConfig,
@@ -376,7 +376,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // Match state loop
     // ───────────────────────────────────────────────────────────────────────
 
-    pub(in crate::r#match::engine::engine) fn play_inner(
+    pub(crate) fn play_inner(
         field: &mut MatchField,
         context: &mut MatchContext,
         match_data: &mut ResultMatchPositionData,

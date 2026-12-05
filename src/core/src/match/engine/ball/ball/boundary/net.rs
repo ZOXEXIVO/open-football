@@ -458,12 +458,7 @@ impl Ball {
     /// not been dispatched against yet (`last_shot_xgot`, the pending error
     /// and failed-claim charges), which the goal handler reads a few
     /// microseconds later.
-    pub(in crate::r#match::engine::ball::ball) fn enter_net(
-        &mut self,
-        side: GoalSide,
-        scorer_id: u32,
-        auto_goal: bool,
-    ) {
+    pub(crate) fn enter_net(&mut self, side: GoalSide, scorer_id: u32, auto_goal: bool) {
         #[cfg(feature = "match-logs")]
         if crate::r#match::engine::ball::ball::frame_trace::FrameTrace::captures_goals() {
             crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(

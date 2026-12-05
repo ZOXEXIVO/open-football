@@ -1,3 +1,4 @@
+use super::observation::{SessionAttribution, TrainingDelivery, TrainingObservation};
 use crate::PersonBehaviourState;
 use crate::Player;
 use crate::club::player::condition::{
@@ -39,6 +40,8 @@ pub struct TrainingOutcomeBreakdown {
 }
 
 pub struct PlayerTrainingResult {
+    pub(crate) report: Option<super::SessionReport>,
+    pub(crate) attribution: Option<Box<SessionAttribution>>,
     /// (signed work block, the specialist delivered the agreed drill).
     pub(crate) agreed_coaching: Option<(CoachingBlock, bool)>,
     pub player_id: u32,
@@ -70,6 +73,8 @@ impl SessionState {
 impl PlayerTrainingResult {
     pub fn new(player_id: u32, effects: TrainingEffects) -> Self {
         PlayerTrainingResult {
+            report: None,
+            attribution: None,
             agreed_coaching: None,
             player_id,
             effects,
@@ -80,6 +85,8 @@ impl PlayerTrainingResult {
 
     pub fn empty(player_id: u32) -> Self {
         PlayerTrainingResult {
+            report: None,
+            attribution: None,
             agreed_coaching: None,
             player_id,
             effects: TrainingEffects {
@@ -113,6 +120,11 @@ impl PlayerTrainingResult {
     /// `process()` entry point is still the canonical caller — it
     /// owns the data lookup and date threading.
     pub fn apply_to_player(&self, player: &mut Player, current_date: NaiveDate) {
+        if let Some(report) = &self.report
+            && player.training_history.file_session(report)
+        {
+            return;
+        }
         if let Some((block, delivered)) = self.agreed_coaching {
             player.attend_coaching(current_date, block, delivered);
         }
@@ -134,6 +146,19 @@ impl PlayerTrainingResult {
     }
 
     fn apply_session_stats(&self, player: &mut Player, current_date: NaiveDate) {
+        if let (Some(reader), Some(attribution)) =
+            (TrainingObservation::reader(), &self.attribution)
+        {
+            reader.delivered(
+                player,
+                current_date,
+                &self.effects.work,
+                TrainingDelivery::Squad {
+                    attribution,
+                    specialist_delivered: self.agreed_coaching.map(|(_, delivered)| delivered),
+                },
+            );
+        }
         player.on_training_session(&self.effects.work, current_date);
 
         // Update rolling training performance (exponential moving average)

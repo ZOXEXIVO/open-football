@@ -4,7 +4,7 @@ use super::plan::PlannedRole;
 use crate::club::player::PlayerUsage;
 use crate::{Player, Staff};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlayerMatchIntent {
     /// Football the plan owes him, in matches. Negative when he is ahead of
     /// his share.
@@ -22,7 +22,7 @@ pub struct PlayerMatchIntent {
 impl PlayerMatchIntent {
     /// What one match of football owed is worth to a shirt, in the points
     /// fit is scored in, in a fixture that leaves all of its room.
-    pub const OWED: f32 = 1.5;
+    pub const OWED: f32 = 1.0;
     /// Room under which a fixture is too tight to blood anyone without a
     /// cushion.
     const TIGHT_ROOM: f32 = 0.18;
@@ -76,11 +76,7 @@ impl PlayerMatchIntent {
         position_fit: f32,
         outgoing: u32,
     ) -> f32 {
-        if minute < self.cameo_from
-            || minute > 85
-            || goal_diff < self.minimum_lead
-            || position_fit < 0.7
-        {
+        if minute < self.cameo_from || goal_diff < self.minimum_lead || position_fit < 0.7 {
             return 0.0;
         }
         if self.development && self.succeeds.is_some_and(|id| id != outgoing) {

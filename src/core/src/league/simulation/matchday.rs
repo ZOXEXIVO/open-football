@@ -1,14 +1,18 @@
 use crate::club::finance::RevenueModel;
-use crate::club::staff::perception::DevelopmentFormEvidence;
+use crate::club::staff::perception::{AbilityEstimator, DevelopmentFormEvidence};
 use crate::context::GlobalContext;
 use crate::league::simulation::context::MatchdaySide;
 use crate::league::{
     KnockoutStakes, KnockoutTieReading, League, LeagueMatch, LeagueMatchResultResult, LeagueTable,
     Schedule, TableStakes,
 };
-use crate::r#match::squad::selection::helpers::PlayerAvailability;
-use crate::r#match::{CompetitionKind, FixtureContext, Match, MatchResult, SelectionCompetition};
-use crate::{Club, MatchRuntime, Person, Player, Team, TeamType};
+use crate::r#match::squad::selection::helpers::{KeeperAvailability, PlayerAvailability};
+use crate::r#match::squad::selection::model::{EligibilityDecision, EligibilityEvaluator};
+use crate::r#match::{
+    CompetitionKind, FixtureContext, Match, MatchResult, MatchSquad, SelectionCompetition,
+    SelectionContext,
+};
+use crate::{Club, MatchRuntime, Player, Team, TeamType};
 use chrono::{Datelike, NaiveDate};
 use log::debug;
 use rayon::prelude::*;
@@ -53,7 +57,7 @@ impl<'a> MatchdayLookup<'a> {
 }
 
 impl League {
-    pub(in crate::league) fn prepare_matchday(&mut self, ctx: &GlobalContext<'_>, clubs: &[Club]) {
+    pub(crate) fn prepare_matchday(&mut self, ctx: &GlobalContext<'_>, clubs: &[Club]) {
         debug!("Preparing matchday for {}", self.name);
 
         let current_date = ctx.simulation.date.date();
@@ -90,7 +94,7 @@ impl League {
     /// many leagues can be built up front and dispatched as one batch
     /// later. `apply_matchday_results` is the matching half: it takes
     /// the played results back and stamps them onto `scheduled_matches`.
-    pub(in crate::league) fn build_matchday_matches(
+    pub(crate) fn build_matchday_matches(
         &self,
         scheduled_matches: &[LeagueMatch],
         clubs: &[Club],
@@ -134,7 +138,7 @@ impl League {
     /// Stamp played results back onto `scheduled_matches` (paired by
     /// index with the order returned from `build_matchday_matches`). Run
     /// after the engine — local or distributed — has returned the matches.
-    pub(in crate::league) fn apply_matchday_results(
+    pub(crate) fn apply_matchday_results(
         &mut self,
         scheduled_matches: &mut [LeagueMatch],
         match_results: &[MatchResult],
@@ -152,7 +156,7 @@ impl League {
     /// per tick. Kept for tests and any future single-league call
     /// site.
     #[allow(dead_code)]
-    pub(in crate::league) fn play_scheduled_matches(
+    pub(crate) fn play_scheduled_matches(
         &mut self,
         scheduled_matches: &mut [LeagueMatch],
         clubs: &[Club],
@@ -203,7 +207,10 @@ impl League {
         let bracket = Self::match_bracket(scheduled_match, knockout);
         let home_rep = home_team.reputation.market_value_score();
         let away_rep = away_team.reputation.market_value_score();
-        let cup_slug = (is_cup && !friendly).then_some(scheduled_match.league_slug.as_str());
+        let cup_slug = (is_cup && !friendly).then_some((
+            scheduled_match.league_slug.as_str(),
+            scheduled_match.cup_edition,
+        ));
 
         let home_side = Self::build_match_side(
             home_team,
@@ -308,7 +315,7 @@ impl League {
         table: &LeagueTable,
         table_stakes: &FxHashMap<u32, f32>,
         bench_size: u8,
-        cup_slug: Option<&'a str>,
+        cup_slug: Option<(&'a str, Option<u16>)>,
     ) -> MatchdaySide<'a> {
         MatchdaySide {
             team,
@@ -410,7 +417,10 @@ impl League {
         if friendly {
             Self::select_friendly_match_squads(home_side, away_side, clubs, ctx, commitments)
         } else {
-            Self::select_competitive_match_squads(home_side, away_side, clubs, ctx, commitments)
+            (
+                MatchdayPool::competitive_squad(home_side, commitments),
+                MatchdayPool::competitive_squad(away_side, commitments),
+            )
         }
     }
 
@@ -483,45 +493,6 @@ impl League {
         )
     }
 
-    fn select_competitive_match_squads<'a>(
-        home_side: &MatchdaySide<'a>,
-        away_side: &MatchdaySide<'a>,
-        clubs: &'a [Club],
-        ctx: &GlobalContext<'_>,
-        commitments: &MatchdayCommitments,
-    ) -> (crate::r#match::MatchSquad, crate::r#match::MatchSquad) {
-        let home_team = home_side.team;
-        let away_team = away_side.team;
-        let home_ctx = home_side.selection_context();
-        let away_ctx = away_side.selection_context();
-        let date = ctx.simulation.date.date();
-
-        let home_is_main = home_team.team_type == TeamType::Main;
-        let away_is_main = away_team.team_type == TeamType::Main;
-        let home_reserves = Self::collect_reserve_players(
-            clubs,
-            home_team.club_id,
-            home_team.id,
-            false,
-            home_is_main,
-            date,
-            commitments,
-        );
-        let away_reserves = Self::collect_reserve_players(
-            clubs,
-            away_team.club_id,
-            away_team.id,
-            false,
-            away_is_main,
-            date,
-            commitments,
-        );
-        (
-            home_team.get_enhanced_match_squad(&home_reserves, &home_ctx),
-            away_team.get_enhanced_match_squad(&away_reserves, &away_ctx),
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn build_match_fixture(
         scheduled_match: &LeagueMatch,
@@ -542,105 +513,72 @@ impl League {
                 1.0,
             ))
             .with_rivalry(if is_derby { 1.0 } else { 0.0 });
+        fixture.cup_edition = scheduled_match.cup_edition;
         if let Some(continent) = &ctx.continent {
             fixture = fixture.on_continent(continent.id());
         }
         fixture
     }
 
-    /// Resolve the club and hand the fixture to [`MatchdayPool`].
-    fn collect_reserve_players<'a>(
-        clubs: &'a [Club],
-        club_id: u32,
-        team_id: u32,
-        is_friendly: bool,
-        for_main_team: bool,
-        date: NaiveDate,
-        commitments: &MatchdayCommitments,
-    ) -> Vec<&'a Player> {
-        let Some(club) = clubs.iter().find(|c| c.id == club_id) else {
-            return Vec::new();
-        };
-        MatchdayPool::offer(club, team_id, is_friendly, for_main_team, date, commitments)
-    }
-
-    /// Ensure the reserve pool offers a backup goalkeeper when the assembling
-    /// team can't cover the bench from its own roster plus the senior/older
-    /// reserves already swept in. Counts available keepers on the team and in
-    /// `reserves`; if short of a starter-plus-sub pair, borrows the best
-    /// available academy keepers from the deeper youth tiers, preferring the
-    /// oldest tier first so a U18 is only pulled up as a last resort.
-    /// Availability rules (injury, ban, international duty) are respected — an
-    /// unavailable keeper is never borrowed.
+    /// Cover the starting and substitute goalkeeper shirts with players the
+    /// side can actually name in this fixture.
     fn ensure_backup_goalkeeper_candidate<'a>(
         club: &'a Club,
-        team_id: u32,
-        is_friendly: bool,
+        team: &Team,
+        ctx: &SelectionContext,
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
     ) {
-        // A starter plus one substitute keeper. Borrowing is capped at this so
-        // a single missing backup never strips a youth side of its whole keeper
-        // corps.
-        const GK_BENCH_TARGET: usize = 2;
-
-        let team_keepers = club
-            .teams
-            .teams
+        const SHIRTS: usize = 2;
+        let registered = |p: &Player| team.team_type.can_register_guest(p.birth_date, ctx.date);
+        let priority = |p: &Player| KeeperCover::for_fixture(p, team, ctx);
+        let mut counted = FxHashSet::default();
+        let borrowed = reserves.iter().copied().filter(|p| registered(p));
+        let have = team
+            .players
             .iter()
-            .find(|t| t.id == team_id)
-            .map(|t| {
-                t.players
-                    .iter()
-                    .filter(|p| {
-                        p.positions.is_goalkeeper()
-                            && Self::is_player_available(p, is_friendly)
-                            && !p.move_is_agreed()
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        let reserve_keepers = reserves
-            .iter()
-            .filter(|p| p.positions.is_goalkeeper())
+            .chain(borrowed)
+            .filter(|p| priority(p) == Some(KeeperCover::Available) && counted.insert(p.id))
+            .take(SHIRTS)
             .count();
-
-        let mut have = team_keepers + reserve_keepers;
-        if have >= GK_BENCH_TARGET {
+        if have == SHIRTS {
             return;
         }
 
-        // Realistic borrowing order: oldest academy tier first, U18 last.
-        for tier in [TeamType::U20, TeamType::U19, TeamType::U18] {
-            let mut tier_keepers: Vec<&'a Player> = club
-                .teams
-                .teams
-                .iter()
-                .filter(|t| t.id != team_id && t.team_type == tier)
-                .flat_map(|t| t.players.iter())
-                .filter(|p| {
-                    p.positions.is_goalkeeper() && Self::is_player_available(p, is_friendly)
-                })
-                .filter(|p| !spoken_for.contains(&p.id))
-                .filter(|p| !reserves.iter().any(|r| r.id == p.id))
-                .collect();
-            // Best keeper in the tier first.
-            tier_keepers.sort_by(|a, b| {
-                b.player_attributes
-                    .current_ability
-                    .cmp(&a.player_attributes.current_ability)
-            });
-            for gk in tier_keepers {
-                if have >= GK_BENCH_TARGET {
-                    return;
-                }
-                reserves.push(gk);
-                have += 1;
+        let mut candidates = Vec::new();
+        for side in &club.teams.teams {
+            if side.id == team.id
+                || !matches!(
+                    side.team_type,
+                    TeamType::U20 | TeamType::U19 | TeamType::U18
+                )
+            {
+                continue;
             }
-            if have >= GK_BENCH_TARGET {
-                return;
+            for keeper in side.players.iter().filter(|p| p.positions.is_goalkeeper()) {
+                if spoken_for.contains(&keeper.id)
+                    || !registered(keeper)
+                    || reserves.iter().any(|p| p.id == keeper.id)
+                {
+                    continue;
+                }
+                if let Some(cover) = priority(keeper) {
+                    let rank = (
+                        cover,
+                        side.team_type.seniority(),
+                        Reverse(
+                            AbilityEstimator::on(keeper, ctx.date)
+                                .for_shirt()
+                                .map_or(0, |r| r.level.round() as u8),
+                        ),
+                        keeper.id,
+                    );
+                    candidates.push((rank, keeper));
+                }
             }
         }
+        candidates.sort_by_key(|(rank, _)| *rank);
+        reserves.extend(candidates.into_iter().take(SHIRTS - have).map(|(_, p)| p));
     }
 
     /// Collect supplementary players from other teams in the same club.
@@ -712,7 +650,7 @@ impl League {
             .filter(|p| {
                 Self::is_player_available(p, true)
                     && p.player_attributes.days_since_last_match >= MIN_IDLE_DAYS
-                    && p.age(date) <= 23
+                    && team_type.can_register_guest(p.birth_date, date)
             })
             .collect();
 
@@ -852,14 +790,26 @@ impl MatchdayCommitments {
 pub(crate) struct MatchdayPool;
 
 impl MatchdayPool {
-    pub(crate) fn offer<'a>(
+    pub(crate) fn competitive_squad(
+        side: &MatchdaySide<'_>,
+        commitments: &MatchdayCommitments,
+    ) -> MatchSquad {
+        let ctx = side.selection_context();
+        let reserves = side.club.map_or_else(Vec::new, |club| {
+            Self::offer(club, side.team, &ctx, commitments)
+        });
+        side.team.get_enhanced_match_squad(&reserves, &ctx)
+    }
+
+    fn offer<'a>(
         club: &'a Club,
-        team_id: u32,
-        is_friendly: bool,
-        for_main_team: bool,
-        date: NaiveDate,
+        team: &Team,
+        ctx: &SelectionContext,
         commitments: &MatchdayCommitments,
     ) -> Vec<&'a Player> {
+        let team_id = team.id;
+        let for_main_team = team.team_type == TeamType::Main;
+        let is_friendly = ctx.is_friendly;
         let spoken_for = commitments.spoken_for(club, team_id);
 
         let mut reserves: Vec<&'a Player> = if for_main_team {
@@ -913,19 +863,44 @@ impl MatchdayPool {
             // — he never is — but "is he ready to be around it". That is
             // the goalkeeping coach's call, and the sweep above stays
             // outfield-only precisely so it does not have to make it.
-            KeeperCallUp::sweep(club, team_id, is_friendly, date, &spoken_for, &mut reserves);
+            KeeperCallUp::sweep(
+                club,
+                team_id,
+                is_friendly,
+                ctx.date,
+                &spoken_for,
+                &mut reserves,
+            );
         }
 
-        League::ensure_backup_goalkeeper_candidate(
-            club,
-            team_id,
-            is_friendly,
-            &spoken_for,
-            &mut reserves,
-        );
-        MatchdayShortfall::sweep(club, team_id, is_friendly, &spoken_for, &mut reserves);
+        League::ensure_backup_goalkeeper_candidate(club, team, ctx, &spoken_for, &mut reserves);
+        MatchdayShortfall::sweep(club, team_id, ctx, &spoken_for, &mut reserves);
 
         reserves
+    }
+}
+
+/// Which keepers can travel as ordinary cover, and which can only play in an emergency.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KeeperCover {
+    Available,
+    LowCondition,
+    Withheld,
+}
+
+impl KeeperCover {
+    fn for_fixture(player: &Player, team: &Team, ctx: &SelectionContext) -> Option<Self> {
+        if !KeeperAvailability::is_fallback_available(player, ctx.is_friendly)
+            || (team.team_type != TeamType::Main && player.is_force_match_selection)
+        {
+            return None;
+        }
+        match EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, ctx.is_friendly) {
+            EligibilityDecision::HardBlocked { .. } => None,
+            EligibilityDecision::Withheld { .. } => Some(Self::Withheld),
+            _ if PlayerAvailability::is_available(player, ctx.is_friendly) => Some(Self::Available),
+            _ => Some(Self::LowCondition),
+        }
     }
 }
 
@@ -1070,10 +1045,11 @@ impl MatchdayShortfall {
     fn sweep<'a>(
         club: &'a Club,
         team_id: u32,
-        is_friendly: bool,
+        ctx: &SelectionContext,
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
     ) {
+        let is_friendly = ctx.is_friendly;
         let mut offered: FxHashSet<u32> = reserves.iter().map(|p| p.id).collect();
         let own = club
             .teams
@@ -1105,10 +1081,15 @@ impl MatchdayShortfall {
                 .filter(|p| Self::fit(p, is_friendly))
                 .filter(|p| !offered.contains(&p.id) && !spoken_for.contains(&p.id))
                 .collect();
-            pool.sort_by(|a, b| {
-                b.player_attributes
-                    .current_ability
-                    .cmp(&a.player_attributes.current_ability)
+            pool.sort_by_cached_key(|player| {
+                (
+                    Reverse(
+                        AbilityEstimator::on(player, ctx.date)
+                            .for_shirt()
+                            .map_or(0, |r| r.level.round() as u8),
+                    ),
+                    player.id,
+                )
             });
             for player in pool {
                 if have >= Self::MATCHDAY_SQUAD {
@@ -1169,7 +1150,7 @@ mod tests {
 
     // ========== Backup-goalkeeper borrowing ==========
     //
-    // `collect_reserve_players` already sweeps senior reserves and the older
+    // The matchday pool already sweeps senior reserves and the older
     // youth sides (B/Second/Reserve/U21/U23). These tests cover the deep-squad
     // keeper rescue layered on top: when the assembling team plus those swept
     // reserves still can't field a substitute keeper, the deeper academy tiers
@@ -1206,6 +1187,11 @@ mod tests {
         // intended ability so observable-level reads (the call-up gate)
         // order fixture players the way the test means them to be ordered.
         p.skills = PlayerSkills::flat_for_ability(ability);
+        crate::club::player::statistics::TestDisplay::at_level(
+            &mut p,
+            Utc::now().date_naive(),
+            ability,
+        );
         p
     }
 
@@ -1246,6 +1232,26 @@ mod tests {
         )
     }
 
+    fn md_reserves<'a>(
+        club: &'a Club,
+        team_id: u32,
+        commitments: &MatchdayCommitments,
+    ) -> Vec<&'a Player> {
+        use crate::r#match::{SelectionContext, squad::selection::model::FixtureEligibility};
+        let team = club.teams.teams.iter().find(|t| t.id == team_id).unwrap();
+        let ctx = SelectionContext {
+            date: md_date(),
+            eligibility: FixtureEligibility {
+                team_id,
+                team_slug: team.slug.clone(),
+                club_id: Some(club.id),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        super::MatchdayPool::offer(club, team, &ctx, commitments)
+    }
+
     fn reserve_has(reserves: &[&Player], id: u32) -> bool {
         reserves.iter().any(|p| p.id == id)
     }
@@ -1269,20 +1275,31 @@ mod tests {
             TeamType::U19,
             vec![md_player(20, PlayerPositionType::Goalkeeper, 90)],
         );
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserve_has(&reserves, 20),
             "the U19 keeper is borrowed when the first team lacks a backup"
+        );
+    }
+
+    #[test]
+    fn a_pinned_senior_keeper_counts_once_toward_matchday_cover() {
+        let mut main = md_first_team(1, 100, 5000);
+        main.players.players.retain(|p| p.id != 101);
+        main.players.players[0].is_force_match_selection = true;
+        let academy = md_team(
+            3,
+            100,
+            TeamType::U19,
+            vec![md_player(300, PlayerPositionType::Goalkeeper, 65)],
+        );
+        let club = md_club(100, vec![main, academy]);
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
+        assert!(
+            reserve_has(&reserves, 300),
+            "the lone pinned keeper needs a deputy"
         );
     }
 
@@ -1308,17 +1325,9 @@ mod tests {
             TeamType::U18,
             vec![md_player(30, PlayerPositionType::Goalkeeper, 95)],
         );
-        let clubs = vec![md_club(100, vec![main, u20, u18])];
+        let club = md_club(100, vec![main, u20, u18]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(reserve_has(&reserves, 20), "the U20 keeper is preferred");
         assert!(
             !reserve_has(&reserves, 30),
@@ -1351,17 +1360,9 @@ mod tests {
             TeamType::U19,
             vec![md_player(30, PlayerPositionType::Goalkeeper, 90)],
         );
-        let clubs = vec![md_club(100, vec![main, b, u19])];
+        let club = md_club(100, vec![main, b, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserve_has(&reserves, 20),
             "the B-team keeper is swept into the reserves"
@@ -1385,17 +1386,9 @@ mod tests {
         let mut injured = md_player(20, PlayerPositionType::Goalkeeper, 90);
         injured.player_attributes.is_injured = true;
         let u19 = md_team(2, 100, TeamType::U19, vec![injured]);
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             !reserves.iter().any(|p| p.positions.is_goalkeeper()),
             "an injured academy keeper is never borrowed"
@@ -1490,17 +1483,9 @@ mod tests {
                 md_player(21, PlayerPositionType::MidfielderCenter, 40),
             ],
         );
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserve_has(&reserves, 20),
             "a near-senior U19 midfielder earns a call-up to the senior pool"
@@ -1529,17 +1514,9 @@ mod tests {
                 md_player(32, PlayerPositionType::MidfielderCenter, 97),
             ],
         );
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         let called_up = reserves
             .iter()
             .filter(|p| (30..=32).contains(&p.id))
@@ -1569,17 +1546,9 @@ mod tests {
         let mut unready = md_player(42, PlayerPositionType::MidfielderCenter, 60);
         unready.friendly_statistics = breakout.friendly_statistics.clone();
         let u19 = md_team(2, 100, TeamType::U19, vec![breakout, quiet, unready]);
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserve_has(&reserves, 40),
             "a breakout youth-league season earns the senior call-up"
@@ -1608,17 +1577,9 @@ mod tests {
             .map(|id| md_player(id, PlayerPositionType::MidfielderCenter, 60))
             .collect();
         let u20 = md_team(2, 100, TeamType::U20, u20_players);
-        let clubs = vec![md_club(100, vec![main, u20])];
+        let club = md_club(100, vec![main, u20]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert_eq!(
             reserves.len(),
             6,
@@ -1638,17 +1599,9 @@ mod tests {
             .map(|id| md_player(id, PlayerPositionType::MidfielderCenter, 60))
             .collect();
         let u20 = md_team(2, 100, TeamType::U20, u20_players);
-        let clubs = vec![md_club(100, vec![main, u20])];
+        let club = md_club(100, vec![main, u20]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserves.is_empty(),
             "a stocked first team borrows nobody; got {}",
@@ -1677,17 +1630,9 @@ mod tests {
             TeamType::U19,
             vec![md_player(20, PlayerPositionType::Goalkeeper, 99)],
         );
-        let clubs = vec![md_club(100, vec![main, u19])];
+        let club = md_club(100, vec![main, u19]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             !reserve_has(&reserves, 20),
             "a youth keeper is not part of the outfield call-up sweep"
@@ -1733,16 +1678,7 @@ mod tests {
             "the department asks for the boy"
         );
 
-        let clubs = vec![club];
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &MatchdayCommitments::default(),
-        );
+        let reserves = md_reserves(&club, 1, &MatchdayCommitments::default());
         assert!(
             reserve_has(&reserves, 20),
             "and he reaches the first team's matchday pool with three fit keepers ahead of him"
@@ -1810,15 +1746,7 @@ mod tests {
     #[test]
     fn a_b_team_playing_today_lends_nobody_to_the_first_team() {
         let clubs = b_team_club();
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &md_commitments(&[1, 2]),
-        );
+        let reserves = md_reserves(&clubs[0], 1, &md_commitments(&[1, 2]));
         assert!(
             !(20..=30).any(|id| reserve_has(&reserves, id)),
             "the second team's men play their own match today"
@@ -1828,15 +1756,7 @@ mod tests {
     #[test]
     fn an_idle_b_team_lends_to_the_first_team_as_before() {
         let clubs = b_team_club();
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &md_commitments(&[1]),
-        );
+        let reserves = md_reserves(&clubs[0], 1, &md_commitments(&[1]));
         assert!(
             (20..=30).all(|id| reserve_has(&reserves, id)),
             "a second team with no fixture is the first team's reserve pool"
@@ -1857,17 +1777,9 @@ mod tests {
             .map(|id| md_player(id, PlayerPositionType::MidfielderCenter, 60))
             .collect();
         let u18 = md_team(4, 100, TeamType::U18, u18_players);
-        let clubs = vec![md_club(100, vec![main, u19, u18])];
+        let club = md_club(100, vec![main, u19, u18]);
 
-        let reserves = League::collect_reserve_players(
-            &clubs,
-            100,
-            1,
-            false,
-            true,
-            md_date(),
-            &md_commitments(&[1, 3]),
-        );
+        let reserves = md_reserves(&club, 1, &md_commitments(&[1, 3]));
         assert!(
             !(20..=30).any(|id| reserve_has(&reserves, id)),
             "the U19 plays its own fixture today"
@@ -1901,15 +1813,13 @@ mod tests {
         let clubs = first_and_second_with_an_idle_u20();
         let both_play = md_commitments(&[1, 2]);
 
-        let first =
-            League::collect_reserve_players(&clubs, 100, 1, false, true, md_date(), &both_play);
+        let first = md_reserves(&clubs[0], 1, &both_play);
         assert!(
             (40..=50).any(|id| reserve_has(&first, id)),
             "the first team fills its bench from the idle U20"
         );
 
-        let second =
-            League::collect_reserve_players(&clubs, 100, 2, false, false, md_date(), &both_play);
+        let second = md_reserves(&clubs[0], 2, &both_play);
         assert!(
             second.is_empty(),
             "the second side plays with its own men when the first team plays too"
@@ -1919,15 +1829,7 @@ mod tests {
     #[test]
     fn a_second_side_playing_alone_borrows_the_idle_academy() {
         let clubs = first_and_second_with_an_idle_u20();
-        let second = League::collect_reserve_players(
-            &clubs,
-            100,
-            2,
-            false,
-            false,
-            md_date(),
-            &md_commitments(&[2]),
-        );
+        let second = md_reserves(&clubs[0], 2, &md_commitments(&[2]));
         assert!(
             (40..=50).any(|id| reserve_has(&second, id)),
             "with the first team idle, the second side's shortfall reaches the U20"
@@ -2047,6 +1949,7 @@ mod tests {
             away_team_id: away,
             result: None,
             cup_round: cup_round.map(|(round, _)| round),
+            cup_edition: None,
             cup_total_rounds: cup_round.map(|(_, total)| total),
         }
     }
@@ -2152,21 +2055,12 @@ mod tests {
         ];
         let commitments = md_commitments(&[1, 2]);
 
-        let pool = |team_id: u32, main_team: bool| {
-            super::MatchdayPool::offer(
-                &clubs[0],
-                team_id,
-                false,
-                main_team,
-                md_date(),
-                &commitments,
-            )
-        };
+        let pool = |team_id| md_reserves(&clubs[0], team_id, &commitments);
         assert!(
-            reserve_has(&pool(2, false), RELEASED),
+            reserve_has(&pool(2), RELEASED),
             "offered to the side he was put with"
         );
-        assert!(!reserve_has(&pool(1, true), RELEASED));
+        assert!(!reserve_has(&pool(1), RELEASED));
 
         let league = md_league(LeagueTable::default(), 10);
         let build = |home: u32, away: u32| {
@@ -2279,6 +2173,131 @@ mod tests {
             home,
             TableStakes::PROFESSIONAL_FLOOR,
             "the home side has nothing left to play for"
+        );
+    }
+
+    #[test]
+    fn cup_tied_keepers_leave_room_for_legal_academy_cover() {
+        use crate::{PlayerClubContract, PlayerStatistics, PlayerStatusType};
+        use PlayerPositionType::Goalkeeper;
+
+        let away = md_first_team(2, 200, 5000);
+        let old_side = away.history_info();
+        let edition = crate::league::Season::from_date(md_date()).start_year;
+        let mut cup = md_fixture(1, 2, Some((4, 6)));
+        cup.cup_edition = Some(edition);
+        let tie_keeper = |player: &mut Player| {
+            player.statistics_history.record_domestic_cup(
+                edition,
+                &old_side,
+                cup.league_slug.clone(),
+                PlayerStatistics {
+                    played: 1,
+                    ..Default::default()
+                },
+            );
+            assert!(player.cup_tied_for(
+                &cup.league_slug,
+                Some(edition),
+                Some(100),
+                "team-1",
+                md_date()
+            ));
+        };
+        let mut home = md_first_team(1, 100, 5000);
+        for keeper in home
+            .players
+            .players
+            .iter_mut()
+            .filter(|p| p.positions.is_goalkeeper())
+        {
+            tie_keeper(keeper);
+        }
+        let mut injured = md_player(180, Goalkeeper, 150);
+        injured.player_attributes.is_injured = true;
+        home.players.add(injured);
+        let mut reserve = md_player(300, Goalkeeper, 130);
+        tie_keeper(&mut reserve);
+        let mut barred = md_player(400, Goalkeeper, 95);
+        barred.contract_loan = Some(PlayerClubContract::new_loan(
+            1000,
+            md_date() + chrono::Duration::days(200),
+            200,
+            2,
+            100,
+        ));
+        let mut leaving = md_player(401, Goalkeeper, 90);
+        leaving.statuses.add(md_date(), PlayerStatusType::Bid);
+        let mut clubs = vec![
+            md_club(
+                100,
+                vec![
+                    home,
+                    md_team(3, 100, TeamType::B, vec![reserve]),
+                    md_team(4, 100, TeamType::U20, vec![barred, leaving]),
+                    md_team(5, 100, TeamType::U19, vec![md_player(500, Goalkeeper, 65)]),
+                    md_team(6, 100, TeamType::U18, vec![md_player(600, Goalkeeper, 60)]),
+                ],
+            ),
+            md_club(200, vec![away]),
+        ];
+        let league = md_league(LeagueTable::default(), 0);
+        let check = |fixture: &LeagueMatch, is_cup: bool, keepers: &[u32]| {
+            let built = md_build(&clubs, fixture, &league, is_cup);
+            let squad = &built.home_squad;
+            let starter = squad
+                .main_squad
+                .iter()
+                .find(|p| p.tactical_position.current_position == Goalkeeper)
+                .unwrap()
+                .id;
+            assert!(
+                keepers.contains(&starter),
+                "player {starter} started in goal, eligible keepers {keepers:?}"
+            );
+            assert!(
+                squad.substitutes.iter().any(|p| keepers.contains(&p.id)),
+                "the other eligible keeper travels"
+            );
+            let named = FieldSquad::from_team(squad);
+            assert!(
+                !named
+                    .dressing_room()
+                    .any(|id| [180, 400, 401].contains(&id))
+            );
+            if is_cup && fixture.cup_edition == Some(edition) {
+                assert!(
+                    !named
+                        .dressing_room()
+                        .any(|id| [100, 101, 300].contains(&id))
+                );
+            } else {
+                assert!(!named.dressing_room().any(|id| [500, 600].contains(&id)));
+            }
+        };
+        check(&cup, true, &[500, 600]);
+        cup.cup_edition = Some(edition + 1);
+        check(&cup, true, &[100, 101, 300]);
+        check(&md_fixture(1, 2, None), false, &[100, 101, 300]);
+
+        cup.cup_edition = Some(edition);
+        for side in &mut clubs[0].teams.teams {
+            for keeper in &mut side.players.players {
+                if matches!(keeper.id, 500 | 600) {
+                    keeper.player_attributes.is_injured = true;
+                }
+            }
+        }
+        let built = md_build(&clubs, &cup, &league, true);
+        let emergency = built
+            .home_squad
+            .main_squad
+            .iter()
+            .find(|p| p.tactical_position.current_position == Goalkeeper)
+            .unwrap();
+        assert_eq!(
+            emergency.id, 401,
+            "the only legal keeper can cover an agreed move emergency"
         );
     }
 

@@ -60,10 +60,7 @@ The system SHALL choose the starting XI as one assignment of players to the shir
 SHALL maximise, over the whole XI, each player's fit for his shirt today together with the football the manager's
 plan owes him.
 
-Fit SHALL be the coach's own reading of the player for that shirt: position familiarity, perceived quality, form,
-match readiness, physical risk, how he combines with the men beside him, and the opponent's known threats. The
-responsible coach's selection tendencies (rotation discipline, star favoritism, academy trust, tactical flexibility,
-medical caution) SHALL shape that reading and how far he uses the room a fixture leaves.
+Fit SHALL reflect the coach's reading of position familiarity, demonstrated role performance, form, match readiness, medical advice, partnerships and the opponent's observed threats. Rotation discipline, star favouritism, academy trust, tactical flexibility and medical caution SHALL shape that judgement and how far the coach uses the room a fixture leaves. Where credible readings for a shirt overlap, the coach's ability to judge and work with youngsters and his willingness to take a risk SHALL influence whom he trusts to deliver today. A clear sustained gap for this job SHALL outweigh a preference for giving youth a chance.
 
 The weight of the football owed SHALL be one continuous quantity, the room the fixture leaves. Room SHALL fall as the
 fixture's stakes for this side rise, reaching nothing at a must-win, and SHALL rise when a fixture that matters more
@@ -71,11 +68,7 @@ to the club lies within a few days in any competition. The system SHALL NOT swit
 at thresholds of importance. It SHALL NOT add a term keyed to the competition's name, the stage of a bracket, a
 squad-status label or an age bracket.
 
-The system SHALL classify the upcoming fixture's type and the coach's tactical objective (e.g. routine league match,
-title race, relegation six-pointer, derby, cup round, continental knockout, friendly; protect a lead, chase a game,
-develop players) from the competition and stakes context. The same context SHALL be built for league, domestic cup
-and continental fixtures: the stakes for this side, the club's week, the opponent, the club's philosophy, the
-goalkeeping department's word and the competition's rules.
+The system SHALL classify the fixture and tactical objective from the competition and stakes. This covers routine league games, title races, relegation six-pointers, derbies, cup rounds, continental knockouts and friendlies, and objectives such as protecting a lead, chasing the game or developing players. League, domestic cup and continental fixtures SHALL use the same context from the side's stakes, its week, the opposition, club philosophy, goalkeeping advice and competition rules.
 
 A player pinned by the manager SHALL start whenever he is eligible.
 
@@ -92,8 +85,8 @@ A player pinned by the manager SHALL start whenever he is eligible.
 - **THEN** the selection scoring favors sticking with established first-choice players over an otherwise-similar coach with low rotation discipline
 
 #### Scenario: A must-win leaves no room
-- **WHEN** a fixture's stakes for the selecting side are at their highest and a fit first-choice player is well ahead of his planned share
-- **THEN** he starts, and no player starts because football is owed to him
+- **WHEN** a fixture's stakes for the selecting side are at their highest and a fit first choice with a clear advantage for today's shirt is well ahead of his planned share
+- **THEN** he starts, and owed minutes carry zero selection weight
 
 #### Scenario: Two near-equal fixtures are picked alike
 - **WHEN** two fixtures differ in stakes by a small amount and nothing else differs
@@ -103,16 +96,35 @@ A player pinned by the manager SHALL start whenever he is eligible.
 - **WHEN** a club plays a continental tie
 - **THEN** its selection reads the same philosophy, the same declared goalkeeping order and the same plan as in its league fixture that week
 
+#### Scenario: A close call in a cup final
+
+- **WHEN** an eligible young full-back has repeatedly dealt well with the type of winger he will face, has trained well, and the fit senior has a small advantage from a longer record
+- **THEN** a youth-skilled coach prepared to trust those displays can start the youngster in the final, while a more cautious coach can start the senior on the same record
+- **AND** the youngster can win that decision even with no minutes owed
+
+#### Scenario: The youngster would be exposed
+
+- **WHEN** the same prospect has repeatedly struggled with that assignment and the fit senior is clearly better supported for it
+- **THEN** both coaches start the senior in the must-win, given the same eligibility, pins and formation
+
 ### Requirement: Matchday squad selection — opponent-aware threat profile
-When the opponent's roster is known, the system SHALL derive a continuous opponent threat profile (pace, aerial, pressing intensity, low-block likelihood, set-piece threat, left/right wide threat, central overload) from that roster's actual player attributes and tactical shape rather than from a fixed or generic opponent assumption.
+
+The system SHALL derive a continuous profile of an opponent's pace in play, aerial threat, pressing intensity, low-block likelihood, set pieces, wide threats on each flank and central overloads from its known shape and accessible match performances. Each threat SHALL fall back toward a neutral judgement when observations are sparse, stale or absent.
 
 #### Scenario: Strong aerial opponent raises the aerial-threat signal
-- **WHEN** the opponent's best few players in heading and jumping attributes are materially above league-average
-- **THEN** the opponent's aerial-threat signal used by selection is elevated accordingly
+
+- **WHEN** covered matches repeatedly show the opponent winning aerial contests and creating chances from crosses
+- **THEN** the coach gives aerial cover more weight in his matchups
 
 #### Scenario: No opponent roster available falls back to neutral
-- **WHEN** the opponent roster is empty or unavailable at selection time
-- **THEN** the opponent threat profile defaults to a neutral, balanced reading rather than to a zero or undefined threat
+
+- **WHEN** neither a usable roster nor relevant performance evidence is available
+- **THEN** the coach uses a neutral profile
+
+#### Scenario: A known roster with little observed football
+
+- **WHEN** the club knows an opponent's names and shape but has yet to see how its wide players perform
+- **THEN** the wide-threat estimate stays uncertain and changing those players' raw skills alone has no effect on selection
 
 ### Requirement: Matchday squad selection — bench composition
 The system SHALL select a bench of the size the fixture's competition allows from the remaining eligible,
@@ -202,17 +214,24 @@ what its coaches can observe. A goalkeeper pinned by the manager SHALL play.
 - **THEN** the declared deputy starts every fixture until he returns
 
 ### Requirement: Selection reads only what a coach can observe
-No part of matchday selection SHALL read a player's hidden current ability or hidden potential. The goalkeeper order,
-the reading of who is being groomed behind whom, a prospect's credibility and every emergency fill SHALL use the
-level and ceiling the club's staff perceive.
+
+Formation fit, the depth chart, goalkeeper declarations and fallback, grooming, first-team call-ups from other club sides, starting shirts, bench cover, omissions and every emergency fill SHALL use the selecting staff's available football evidence. The declared keeper order, eligible manager pins, coverage and existing eligibility rules SHALL apply. Known positions, registration, fixture conditions and medical restrictions are available facts. Changes solely to numerical skills, current ability or potential ability SHALL leave every selection and its sporting reasons unchanged with the same evidence, identities and decision seed.
 
 #### Scenario: Two keepers who look alike
-- **WHEN** two goalkeepers have the same visible attributes, form and record, and different hidden ability
-- **THEN** selection treats them alike
+
+- **WHEN** a goalkeeper’s raw skills and hidden ability change between two otherwise identical selection cases with the same observations and declarations
+- **THEN** both cases produce the same goalkeeper order and matchday selection
 
 #### Scenario: An emergency fill
-- **WHEN** a side must fill a shirt with nobody suited to it
-- **THEN** the player chosen is the best by perceived level, not by hidden ability
+
+- **WHEN** a side must fill a shirt without a natural specialist
+- **THEN** it uses eligible cover with the strongest observed case or, with no evidence to distinguish candidates, a repeatable choice among eligible cover
+
+#### Scenario: An opportunity changes the next team sheet
+
+- **WHEN** a first-team substitute handles the assigned role well in a meaningful stint and repeats it in later matches
+- **THEN** the subsequent assessment and competition for that shirt can improve
+- **AND** being listed among unused substitutes contributes no playing performance
 
 ### Requirement: Every side of a club picks from a plan
 A club's B, second, reserve and youth sides SHALL pick their teams by the same mechanism as the first team: fit for

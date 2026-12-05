@@ -169,6 +169,13 @@ impl<'a> MatchOutcome<'a> {
     }
 }
 
+/// Whether a registration puts the player in a different dressing room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayingSquad {
+    Joining,
+    Continuing,
+}
+
 pub struct TransferCompletion<'a> {
     pub from: &'a TeamInfo,
     /// History identity of the squad the player physically occupies

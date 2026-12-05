@@ -28,7 +28,7 @@ impl TeamResult {
         }
     }
 
-    pub fn process<D: LeagueProcessAccess>(&self, data: &mut D) {
+    pub fn process<D: LeagueProcessAccess>(&mut self, data: &mut D) {
         self.players.process(data);
         self.staffs.process(data);
         self.training.process(data);

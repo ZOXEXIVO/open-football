@@ -29,10 +29,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
     /// Carry out the claim of a ball that has reached the keeper coming for
     /// it: the decision the cross contest left on the ball, or one made now.
-    pub(in crate::r#match::engine::engine) fn resolve_keeper_claim(
-        field: &mut MatchField,
-        context: &mut MatchContext,
-    ) {
+    pub(crate) fn resolve_keeper_claim(field: &mut MatchField, context: &mut MatchContext) {
         let call = field.ball.keeper_claim;
         // The reservation it rode on has gone: somebody else touched the
         // ball, or it dropped out of the air unplayed. He never got to it,
@@ -91,7 +88,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// The aerial contest's one decision on a keeper's claim: does what he
     /// chose to do with the ball come off? A catch is priced by the flap
     /// model, a punch by the fist's, both against the traffic around it.
-    pub(in crate::r#match::engine::engine) fn decide_claim(
+    pub(crate) fn decide_claim(
         field: &MatchField,
         context: &MatchContext,
         idx: usize,
@@ -119,11 +116,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
     /// The cross contest's call for a keeper who gets to a cross first, kept
     /// on the ball, which is his, until it reaches him.
-    pub(in crate::r#match::engine::engine) fn reserve_claim(
-        field: &mut MatchField,
-        context: &MatchContext,
-        idx: usize,
-    ) {
+    pub(crate) fn reserve_claim(field: &mut MatchField, context: &MatchContext, idx: usize) {
         let outcome = Self::decide_claim(field, context, idx);
         let keeper_id = field.players[idx].id;
         field.ball.keeper_claim = Some(KeeperClaimCall { keeper_id, outcome });
@@ -138,6 +131,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         outcome: ClaimOutcome,
     ) {
         let (keeper_id, team_id) = (field.players[idx].id, field.players[idx].team_id);
+        if outcome != ClaimOutcome::Flapped {
+            field.ball.record_aerial_contact(keeper_id);
+        }
         let command = GkClaimContest::assess(field, keeper_id).command_weight;
         match outcome {
             ClaimOutcome::Caught => {

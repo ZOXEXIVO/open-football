@@ -62,7 +62,8 @@ impl GlobalTournamentMatch {
             home_country_id,
             away_country_id,
             &appearances,
-            &InternationalMatchContext::new(date, NationalTeamLevel::Senior, competition_full_name),
+            &InternationalMatchContext::new(date, NationalTeamLevel::Senior, competition_full_name)
+                .fixture(&match_id),
         );
         WorldElo::apply(
             continents,

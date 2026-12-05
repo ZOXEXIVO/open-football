@@ -1,5 +1,6 @@
 use crate::generators::rng::HydrationRng;
-use chrono::{Datelike, NaiveDate, Utc};
+use crate::generators::world_start::WorldStart;
+use chrono::{Datelike, NaiveDate};
 use core::shared::FullName;
 use core::utils::FloatUtils;
 use core::utils::IntegerUtils;
@@ -37,7 +38,7 @@ impl StaffGenerator {
         position: StaffPosition,
         team_reputation: u16,
     ) -> Staff {
-        let now = Utc::now();
+        let now = WorldStart::utc_today();
 
         let rep_factor = (team_reputation as f32 / 10000.0).clamp(0.0, 1.0);
 

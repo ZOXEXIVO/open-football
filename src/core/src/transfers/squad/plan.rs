@@ -34,6 +34,7 @@ use crate::transfers::value::PlayerValuationCalculator;
 
 use crate::club::board::ChairmanAmbition;
 use crate::club::player::contract::PlayerSquadStatus;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::deal::auction::DeadlineWindow;
 use crate::transfers::market::window::TransferCalendar;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
@@ -351,7 +352,7 @@ impl SquadPlan {
     const AGE_PROFILE_COMPETE: (u8, u8) = (25, 27);
     const AGE_PROFILE_DEVELOP: (u8, u8) = (22, 25);
 
-    pub(in crate::transfers) fn build(inputs: &PlanInputs<'_>) -> Self {
+    pub(crate) fn build(inputs: &PlanInputs<'_>) -> Self {
         let ambition = Ambition::of(inputs.club, inputs.rep_score);
         let shift = ambition.objective_shift();
         let standard = inputs
@@ -461,6 +462,8 @@ impl SquadPlan {
 /// on.
 #[derive(Debug, Clone)]
 pub struct BriefSlot {
+    pub duty: TacticalDuty,
+    pub internal_cover: Option<u32>,
     pub position: PlayerPositionType,
     pub group: PlayerFieldPositionGroup,
     pub tier: BriefTier,
@@ -503,6 +506,22 @@ pub struct BriefSlot {
 }
 
 impl BriefSlot {
+    fn cover(inputs: &PlanInputs<'_>, shirt: PlayerPositionType) -> Option<u32> {
+        let main = inputs.club.teams.main()?;
+        let plan = &main.staffs.head_coach().squad_plan;
+        inputs
+            .squad
+            .iter()
+            .filter(|p| !p.is_injured)
+            .filter_map(|p| {
+                let entry = plan.entry(p.player_id)?;
+                (entry.shirt == Some(shirt) && entry.place > 0)
+                    .then_some((entry.place, p.player_id))
+            })
+            .min()
+            .map(|(_, id)| id)
+    }
+
     /// Admission band below the divisional baseline for an EMPTY shirt —
     /// the band a formation gap always had. Wider than an upgrade's: the
     /// club needs somebody who can wear the shirt, not somebody who would
@@ -584,7 +603,7 @@ impl RecruitmentBrief {
 /// Everything the planner reads. All of it already existed on the club or
 /// was already computed by the squad evaluation — the planner adds no new
 /// walk of the roster.
-pub(in crate::transfers) struct PlanInputs<'a> {
+pub(crate) struct PlanInputs<'a> {
     pub club: &'a Club,
     pub squad: &'a [SquadPlayerInfo],
     /// `(shirt, incumbent, effective ability there)` for the eleven
@@ -607,6 +626,16 @@ pub(in crate::transfers) struct PlanInputs<'a> {
 /// Writes the brief.
 pub struct SquadPlanner;
 
+impl SlotDemand {
+    fn min_gain(&self, tier: BriefTier) -> i16 {
+        if self.incumbent_level == 0 {
+            tier.min_gain()
+        } else {
+            tier.min_gain().max(self.gap.max(0))
+        }
+    }
+}
+
 impl SquadPlanner {
     /// Appetite × role weight above which a slot with no hole in it is
     /// still briefed. Set so a club with a real objective and a third of a
@@ -626,7 +655,7 @@ impl SquadPlanner {
     /// The brief for each shirt a departure left open and the review has
     /// decided to search for: measured against the man who left, not
     /// against whoever is in the shirt now.
-    pub(in crate::transfers) fn vacancy_briefs(
+    pub(crate) fn vacancy_briefs(
         inputs: &PlanInputs<'_>,
         searching: &[Vacancy],
         budget: f64,
@@ -653,19 +682,120 @@ impl SquadPlanner {
             .collect()
     }
 
-    pub(in crate::transfers) fn plan(inputs: &PlanInputs<'_>) -> RecruitmentBrief {
+    pub(crate) fn plan(inputs: &PlanInputs<'_>) -> RecruitmentBrief {
         let plan = SquadPlan::build(inputs);
         let ambition = Ambition::of(inputs.club, inputs.rep_score);
         let slack = MoneySlack::of(inputs.club, inputs.date, inputs.available_budget, 0.0);
         let roster_full = inputs.max_squad_size > 0 && inputs.squad_size >= inputs.max_squad_size;
 
-        // ── Score every formation slot ──────────────────────────────
-        //
-        // `demand` is what puts a shirt on the brief. It has two terms and
-        // they are deliberately not interchangeable: a HOLE is a fact about
-        // the squad, and APPETITE is a fact about the club's objective and
-        // its bank balance. A hole is briefed whatever the money says; an
-        // adequate slot is briefed only when the club both wants to and can.
+        let mut candidates = Self::candidates(inputs, &plan, ambition, slack);
+        candidates.sort_by(|a, b| {
+            b.demand
+                .partial_cmp(&a.demand)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| (a.position as u8).cmp(&(b.position as u8)))
+        });
+
+        // One brief slot per position GROUP. A club fixes its centre of
+        // defence with one signing, not with three requests that each fund
+        // themselves out of the same pot.
+        let mut slots: Vec<BriefSlot> = Vec::new();
+        let mut committed = 0.0_f64;
+        let mut seen_groups: Vec<PlayerFieldPositionGroup> = Vec::new();
+        for (rank, cand) in candidates.iter().enumerate() {
+            if slots.len() >= Self::MAX_SLOTS {
+                break;
+            }
+            if seen_groups.contains(&cand.group) {
+                continue;
+            }
+            seen_groups.push(cand.group);
+
+            let tier = Self::tier_for(cand, rank, slack.ratio, roster_full);
+            let envelope = (inputs.available_budget * tier.envelope_share())
+                .min((inputs.available_budget - committed).max(0.0));
+            let fee_reach = match tier {
+                BriefTier::A => inputs.available_budget.max(envelope),
+                BriefTier::B | BriefTier::C => envelope,
+            };
+            let reason = Self::reason_for(cand, inputs.group_needs);
+            let priority = Self::priority_for(cand, tier);
+
+            // The plan's age profile, widened by what the club is buying:
+            // cover can be a veteran, a transformative signing has to have
+            // resale years left in him.
+            let age_band = Self::age_band(plan.age_profile_target(), tier, &reason);
+
+            slots.push(BriefSlot {
+                duty: TacticalDuty::for_shirt(
+                    cand.position,
+                    inputs.club.teams.main().and_then(|t| t.tactics.as_ref()),
+                ),
+                internal_cover: BriefSlot::cover(inputs, cand.position),
+                position: cand.position,
+                group: cand.group,
+                tier,
+                gap: cand.gap,
+                // The improvement bar is measured against the man in the
+                // shirt — so an EMPTY shirt has only the tier's own bar to
+                // clear. Folding the gap in there would demand that a
+                // formation hole be filled at exactly the plan's target and
+                // nothing less, which is not a search, it is a wish.
+                min_gain: cand.min_gain(tier),
+                envelope,
+                fee_reach,
+                age_band,
+                promised_status: tier.promised_status(),
+                target_level: cand.target,
+                baseline_level: plan.baseline_for(cand.position),
+                incumbent_level: cand.incumbent_level,
+                incumbent: cand.incumbent,
+                reason,
+                priority,
+            });
+            committed += envelope;
+        }
+
+        // A squad already at the registration cap keeps only the shirts it
+        // genuinely cannot field without. Buying past the cap is not a
+        // spending decision, it is an unregistrable one — and the club has
+        // to move somebody on first (L4's sell list is what answers this).
+        if roster_full {
+            slots.retain(|s| s.gap > 0);
+        }
+
+        // Depth the plan wants and the squad does not have, expressed as
+        // the cheapest tier. The evaluator's own DepthCover need covers the
+        // same ground for the groups it detects; this catches the case
+        // where the XI is fine and the bench is not.
+        if !roster_full {
+            Self::brief_depth(inputs, &plan, &mut slots, &mut committed);
+        }
+
+        RecruitmentBrief {
+            slots,
+            behind: Self::names_behind(inputs, &plan),
+            planned_on: inputs.date,
+            money_slack: slack.ratio,
+            ambition_drive: ambition.drive,
+            roster_full,
+            age_profile_target: plan.age_profile_target(),
+        }
+    }
+
+    /// Score every formation slot, keeping only those worth a brief.
+    ///
+    /// `demand` has two terms and they are deliberately not interchangeable: a
+    /// HOLE is a fact about the squad, and APPETITE is a fact about the club's
+    /// objective and its bank balance. A hole is briefed whatever the money
+    /// says; an adequate slot is briefed only when the club both wants to and
+    /// can.
+    fn candidates(
+        inputs: &PlanInputs<'_>,
+        plan: &SquadPlan,
+        ambition: Ambition,
+        slack: MoneySlack,
+    ) -> Vec<SlotDemand> {
         let mut candidates: Vec<SlotDemand> = Vec::new();
         for (position, incumbent, quality) in inputs.position_coverage.iter() {
             let group = position.position_group();
@@ -708,98 +838,7 @@ impl SquadPlanner {
                 is_hole,
             });
         }
-
-        candidates.sort_by(|a, b| {
-            b.demand
-                .partial_cmp(&a.demand)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| (a.position as u8).cmp(&(b.position as u8)))
-        });
-
-        // One brief slot per position GROUP. A club fixes its centre of
-        // defence with one signing, not with three requests that each fund
-        // themselves out of the same pot.
-        let mut slots: Vec<BriefSlot> = Vec::new();
-        let mut committed = 0.0_f64;
-        let mut seen_groups: Vec<PlayerFieldPositionGroup> = Vec::new();
-        for (rank, cand) in candidates.iter().enumerate() {
-            if slots.len() >= Self::MAX_SLOTS {
-                break;
-            }
-            if seen_groups.contains(&cand.group) {
-                continue;
-            }
-            seen_groups.push(cand.group);
-
-            let tier = Self::tier_for(cand, rank, slack.ratio, roster_full);
-            let envelope = (inputs.available_budget * tier.envelope_share())
-                .min((inputs.available_budget - committed).max(0.0));
-            let fee_reach = match tier {
-                BriefTier::A => inputs.available_budget.max(envelope),
-                BriefTier::B | BriefTier::C => envelope,
-            };
-            let reason = Self::reason_for(cand, inputs.group_needs);
-            let priority = Self::priority_for(cand, tier);
-
-            // The plan's age profile, widened by what the club is buying:
-            // cover can be a veteran, a transformative signing has to have
-            // resale years left in him.
-            let age_band = Self::age_band(plan.age_profile_target(), tier, &reason);
-
-            slots.push(BriefSlot {
-                position: cand.position,
-                group: cand.group,
-                tier,
-                gap: cand.gap,
-                // The improvement bar is measured against the man in the
-                // shirt — so an EMPTY shirt has only the tier's own bar to
-                // clear. Folding the gap in there would demand that a
-                // formation hole be filled at exactly the plan's target and
-                // nothing less, which is not a search, it is a wish.
-                min_gain: if cand.incumbent_level == 0 {
-                    tier.min_gain()
-                } else {
-                    tier.min_gain().max(cand.gap.max(0))
-                },
-                envelope,
-                fee_reach,
-                age_band,
-                promised_status: tier.promised_status(),
-                target_level: cand.target,
-                baseline_level: plan.baseline_for(cand.position),
-                incumbent_level: cand.incumbent_level,
-                incumbent: cand.incumbent,
-                reason,
-                priority,
-            });
-            committed += envelope;
-        }
-
-        // A squad already at the registration cap keeps only the shirts it
-        // genuinely cannot field without. Buying past the cap is not a
-        // spending decision, it is an unregistrable one — and the club has
-        // to move somebody on first (L4's sell list is what answers this).
-        if roster_full {
-            slots.retain(|s| s.gap > 0);
-        }
-
-        // Depth the plan wants and the squad does not have, expressed as
-        // the cheapest tier. The evaluator's own DepthCover need covers the
-        // same ground for the groups it detects; this catches the case
-        // where the XI is fine and the bench is not.
-        if !roster_full {
-            Self::brief_depth(inputs, &plan, &mut slots, &mut committed);
-        }
-
-        RecruitmentBrief {
-            slots,
-            behind: Self::names_behind(inputs, &plan),
-            planned_on: inputs.date,
-            money_slack: slack.ratio,
-            ambition_drive: ambition.drive,
-            roster_full,
-            age_profile_target: plan.age_profile_target(),
-        }
+        candidates
     }
 
     /// Which tier a slot is shopped at.
@@ -940,6 +979,8 @@ impl SquadPlanner {
                 Some((
                     risk,
                     BriefSlot {
+                        duty: TacticalDuty::for_shirt(shirt, main.tactics.as_ref()),
+                        internal_cover: BriefSlot::cover(inputs, shirt),
                         position: shirt,
                         group: shirt.position_group(),
                         tier: BriefTier::B,
@@ -1030,6 +1071,11 @@ impl SquadPlanner {
             let envelope = (inputs.available_budget * BriefTier::C.envelope_share())
                 .min((inputs.available_budget - *committed).max(0.0));
             slots.push(BriefSlot {
+                duty: TacticalDuty::for_shirt(
+                    position,
+                    inputs.club.teams.main().and_then(|t| t.tactics.as_ref()),
+                ),
+                internal_cover: BriefSlot::cover(inputs, position),
                 position,
                 group,
                 tier: BriefTier::C,
@@ -1126,11 +1172,12 @@ struct SlotDemand {
 #[cfg(test)]
 mod planning_tests {
     use super::*;
-    use crate::transfers::squad::promotion::PromotionReview;
     use crate::club::academy::ClubAcademy;
     use crate::club::board::SeasonTargets;
     use crate::club::team::builder::TeamBuilder;
+    use crate::r#match::squad::selection::TacticalDuty;
     use crate::shared::Location;
+    use crate::transfers::squad::promotion::PromotionReview;
     use crate::{
         ClubColors, ClubFacilities, ClubFinances, ClubFinancialBalance, ClubStatus,
         MatchTacticType, PlayerCollection, StaffCollection, Tactics, TeamCollection,
@@ -1210,6 +1257,8 @@ mod planning_tests {
         /// from in the floor tests below.
         fn empty_slot() -> BriefSlot {
             BriefSlot {
+                duty: TacticalDuty::Support,
+                internal_cover: None,
                 position: PlayerPositionType::MidfielderCenter,
                 group: PlayerFieldPositionGroup::Midfielder,
                 tier: BriefTier::B,

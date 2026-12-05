@@ -1,4 +1,5 @@
-use crate::club::player::happiness::PromiseKind;
+use super::assurance::{AssuranceObservation, AssuranceOffer, AssuranceSource, SignedEvent};
+use super::settlement::{AssuranceId, AssuranceOutcome};
 use crate::club::player::interaction::{
     InteractionOutcome, InteractionTone, InteractionTopic, ManagerInteraction,
 };
@@ -68,6 +69,31 @@ pub struct RecruitmentPledge {
 }
 
 impl RecruitmentPledge {
+    pub(crate) fn covers(&self, promise: &super::ManagerPromise) -> bool {
+        self.outcome.is_none() && self.matches_term(promise)
+    }
+
+    fn matches_term(&self, promise: &super::ManagerPromise) -> bool {
+        let link = AssuranceSource::SignedPledge {
+            opening: self.pitch.opening_id,
+            proposed_on: self.pitch.proposed_on,
+        };
+        (promise.origin.source == link || promise.origin.source == AssuranceSource::Unspecified)
+            && promise
+                .origin
+                .club
+                .is_none_or(|club| club == self.pitch.club_id)
+            && self.signed_on == promise.made_on
+            && promise.made_by_staff_id == Some(self.pitch.manager_id)
+            && Self::manager_promise(self.pitch.claim) == Some(promise.kind)
+    }
+
+    fn observe(&self, date: NaiveDate, event: SignedEvent) {
+        if let Some(reader) = AssuranceObservation::reader() {
+            reader.signed(date, self, event);
+        }
+    }
+
     pub(super) fn manager_promise(claim: PitchClaim) -> Option<ManagerPromiseKind> {
         match claim {
             PitchClaim::Start { .. } => Some(ManagerPromiseKind::StartingRole),
@@ -84,16 +110,6 @@ impl RecruitmentPledge {
             self.pitch.claim,
             PitchClaim::Start { .. } | PitchClaim::Compete(_) | PitchClaim::PlayPosition(_)
         )
-    }
-
-    /// A successor only replaces the speaker the player already agreed to.
-    /// Refusing that talk keeps the original manager's claim alive.
-    fn keeps_speaker(&self, club: u32, manager: u32) -> bool {
-        self.pitch.club_id == club
-            && (self.pitch.manager_id == manager
-                || self
-                    .coaching_succession
-                    .is_some_and(|(_, _, agreed)| !agreed))
     }
 
     /// A shared loan term can promise starts only until a named incumbent
@@ -156,28 +172,28 @@ impl Player {
         if let Some(block) = pitch.coaching {
             block.assign(self, signed_on);
         }
-        self.decision_history
-            .recruitment_pledges
-            .push(RecruitmentPledge {
-                coaching_succession: None,
-                coaching_days: 0,
-                last_coaching_day: None,
-                coaching_review: None,
-                eligible_coaching_days: 0,
-                last_coaching_opportunity: None,
-                pitch,
-                signed_on,
-                reviewed_on: None,
-                outcome: None,
-                eligible: 0,
-                starts: 0,
-                known_assignments: 0,
-                in_position: 0,
-                last_position: None,
-                revision: None,
-                shared_loan_role: shared && matches!(pitch.claim, PitchClaim::Start { .. }),
-                late_contention: false,
-            });
+        let pledge = RecruitmentPledge {
+            coaching_succession: None,
+            coaching_days: 0,
+            last_coaching_day: None,
+            coaching_review: None,
+            eligible_coaching_days: 0,
+            last_coaching_opportunity: None,
+            pitch,
+            signed_on,
+            reviewed_on: None,
+            outcome: None,
+            eligible: 0,
+            starts: 0,
+            known_assignments: 0,
+            in_position: 0,
+            last_position: None,
+            revision: None,
+            shared_loan_role: shared && matches!(pitch.claim, PitchClaim::Start { .. }),
+            late_contention: false,
+        };
+        pledge.observe(signed_on, SignedEvent::Signed);
+        self.decision_history.recruitment_pledges.push(pledge);
         self.record_pledge_interaction(
             pitch.manager_id,
             signed_on,
@@ -230,7 +246,7 @@ impl Player {
         }
     }
 
-    fn review_coaching(&mut self, club: u32, manager: u32, date: NaiveDate) {
+    fn review_coaching(&mut self, club: u32, date: NaiveDate) {
         for i in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[i];
             let Some(block) = pledge.pitch.coaching else {
@@ -247,14 +263,22 @@ impl Player {
                 } else {
                     PledgeOutcome::Missed
                 }
-            } else if !pledge.keeps_speaker(club, manager) {
+            } else if pledge.pitch.club_id != club {
                 PledgeOutcome::Withdrawn
             } else {
                 continue;
             };
             pledge.coaching_review = Some((date, outcome));
+            pledge.observe(date, SignedEvent::CoachingReviewed);
             let speaker = pledge.pitch.manager_id;
-            let source = Some(pledge.pitch.club_id);
+            let receipt = AssuranceOutcome::new(
+                AssuranceId::signed(pledge, true),
+                date,
+                block.review_on,
+                block.days,
+                Some((pledge.coaching_days, block.days)),
+                outcome == PledgeOutcome::Kept,
+            );
             let weight = pledge.pitch.importance.max(0.25) * (0.5 + pledge.pitch.credibility);
             let (response, delta) = match outcome {
                 PledgeOutcome::Kept => (InteractionOutcome::Positive, 2),
@@ -264,12 +288,11 @@ impl Player {
             self.record_pledge_interaction(speaker, date, response, delta as f32);
             if delta > 0 {
                 self.rapport.on_positive(speaker, date, delta);
-                self.remember_promise_episodes(date, source, &[(speaker, weight)], &[]);
-                self.apply_promise_morale(weight, 0.0, PromiseKind::Other);
             } else if delta < 0 {
                 self.rapport.on_negative(speaker, date, -delta);
-                self.remember_promise_episodes(date, source, &[], &[(speaker, weight)]);
-                self.apply_promise_morale(0.0, weight, PromiseKind::Other);
+            }
+            if delta != 0 {
+                self.record_settlement(receipt, weight);
             }
         }
     }
@@ -280,13 +303,20 @@ impl Player {
                 PitchClaim::Start { share, .. } => Some((100.0 * share).round() as u16),
                 _ => None,
             };
-            self.record_promise_full(
+            self.record_assurance(
                 kind,
                 signed_on,
                 (pitch.until - signed_on).num_days().max(0),
-                Some(pitch.manager_id),
-                share,
-                false,
+                AssuranceOffer {
+                    source: AssuranceSource::SignedPledge {
+                        opening: pitch.opening_id,
+                        proposed_on: pitch.proposed_on,
+                    },
+                    club: Some(pitch.club_id),
+                    speaker: Some(pitch.manager_id),
+                    target: share,
+                    public: false,
+                },
             );
         }
     }
@@ -319,6 +349,21 @@ impl Player {
         started: bool,
         slot: Option<PlayerPositionType>,
     ) {
+        if let Some(slot) = slot {
+            for p in &mut self.promises {
+                if p.kind == ManagerPromiseKind::PreferredPosition
+                    && p.made_on <= date
+                    && date <= p.deadline
+                    && let Some(wanted) = p.origin.position
+                {
+                    p.origin.known_assignments = p.origin.known_assignments.saturating_add(1);
+                    p.origin.in_position = p
+                        .origin
+                        .in_position
+                        .saturating_add(u16::from(slot == wanted));
+                }
+            }
+        }
         for pledge in &mut self.decision_history.recruitment_pledges {
             if pledge.outcome.is_some()
                 || pledge.pitch.team_id != team
@@ -374,6 +419,8 @@ impl Player {
         };
         self.decision_history.recruitment_pledges[index].revision =
             Some((date, alternative, willing));
+        self.decision_history.recruitment_pledges[index]
+            .observe(date, SignedEvent::RevisionOffered);
         if willing {
             self.finish_recruitment_pledge(index, PledgeOutcome::Renegotiated, date);
             let mut revised = pledge;
@@ -394,6 +441,7 @@ impl Player {
                 InteractionOutcome::PromiseMade,
                 0.0,
             );
+            revised.observe(date, SignedEvent::RevisedTerms);
             self.decision_history.recruitment_pledges.push(revised);
         }
     }
@@ -459,6 +507,7 @@ impl Player {
             return;
         }
         original.coaching_succession = Some((day, pitch.manager_id, agreed));
+        original.observe(day, SignedEvent::SuccessorAnswer);
         self.decision_history.development_talks.push(PitchReply {
             date: day,
             pitch,
@@ -470,6 +519,7 @@ impl Player {
         });
         if agreed {
             original.coaching_review = Some((day, PledgeOutcome::Renegotiated));
+            original.observe(day, SignedEvent::CoachingReviewed);
             if original.outcome.is_none() {
                 self.finish_recruitment_pledge(index, PledgeOutcome::Renegotiated, day);
             }
@@ -484,19 +534,19 @@ impl Player {
         date: NaiveDate,
         available: &[u32],
     ) {
-        self.review_coaching(club, manager, date);
+        self.review_coaching(club, date);
         for index in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[index];
             if pledge.outcome.is_some() {
                 continue;
             }
-            if !pledge.keeps_speaker(club, manager) {
+            if pledge.pitch.club_id != club {
                 self.finish_recruitment_pledge(index, PledgeOutcome::Withdrawn, date);
             } else if date > pledge.pitch.until {
                 if let Some(outcome) = pledge.review() {
                     self.finish_recruitment_pledge(index, outcome, date);
                 }
-            } else if pledge.revision.is_none() {
+            } else if pledge.pitch.manager_id == manager && pledge.revision.is_none() {
                 let alternative = match pledge.pitch.claim {
                     PitchClaim::PlayPosition(_)
                         if pledge.known_assignments >= 3 && pledge.in_position == 0 =>
@@ -518,10 +568,26 @@ impl Player {
     }
 
     pub(crate) fn close_recruitment_pledges(&mut self, date: NaiveDate) {
-        self.review_coaching(0, 0, date);
+        self.review_coaching(0, date);
+        self.close_signed_terms(date, |_| true);
+    }
+
+    pub(crate) fn close_bought_loan_terms(&mut self, borrower: u32, date: NaiveDate) {
+        let signed = self.contract_loan.as_ref().and_then(|loan| loan.started);
+        self.review_coaching(borrower, date);
+        self.close_signed_terms(date, |p| {
+            p.shared_loan_role && p.pitch.club_id == borrower && Some(p.signed_on) == signed
+        });
+    }
+
+    fn close_signed_terms(
+        &mut self,
+        date: NaiveDate,
+        applies: impl Fn(&RecruitmentPledge) -> bool,
+    ) {
         for index in 0..self.decision_history.recruitment_pledges.len() {
             let pledge = &mut self.decision_history.recruitment_pledges[index];
-            if pledge.outcome.is_some() {
+            if pledge.outcome.is_some() || !applies(pledge) {
                 continue;
             }
             let result = if date >= pledge.pitch.until {
@@ -545,13 +611,10 @@ impl Player {
         }
         p.outcome = Some(outcome);
         p.reviewed_on = Some(date);
+        p.observe(date, SignedEvent::SportingTermReviewed);
         let p = *p;
         let speaker = p.pitch.manager_id;
-        self.promises.retain(|promise| {
-            !(Some(promise.kind) == RecruitmentPledge::manager_promise(p.pitch.claim)
-                && promise.made_on == p.signed_on
-                && promise.made_by_staff_id == Some(speaker))
-        });
+        self.promises.retain(|promise| !p.matches_term(promise));
         let kept = outcome == PledgeOutcome::Kept;
         if !(kept || outcome == PledgeOutcome::Missed) {
             self.record_pledge_interaction(speaker, date, InteractionOutcome::Neutral, 0.0);
@@ -563,27 +626,36 @@ impl Player {
         } else {
             InteractionOutcome::Negative
         };
+        let evidence = match p.pitch.claim {
+            PitchClaim::Start { share, .. } => {
+                Some((p.starts, (share * f32::from(p.eligible)).ceil() as u16))
+            }
+            PitchClaim::PlayPosition(_) => Some((p.in_position, p.known_assignments / 2 + 1)),
+            _ => None,
+        };
+        let receipt = AssuranceOutcome::new(
+            AssuranceId::signed(&p, false),
+            date,
+            p.pitch.until,
+            evidence.map_or(0, |e| e.1),
+            evidence,
+            kept,
+        );
         if p.shared_loan_role {
-            // The same word already informs this borrower's sporting credibility.
+            // The borrower already applies the loan morale and rapport. The named
+            // coach still owns the same football undertaking.
+            self.remember_settlement(receipt, weight);
             self.record_pledge_interaction(speaker, date, reaction, 0.0);
             return;
         }
         let delta = ((if kept { 2.0 } else { -4.0 }) * weight).round() as i16;
         self.record_pledge_interaction(speaker, date, reaction, f32::from(delta));
-        let kind = match p.pitch.claim {
-            PitchClaim::Start { .. } => PromiseKind::PlayingTime,
-            PitchClaim::PlayPosition(_) | PitchClaim::Compete(_) => PromiseKind::TacticalRole,
-            PitchClaim::WinTitle { .. } | PitchClaim::Challenge { .. } => PromiseKind::Other,
-        };
         if kept {
             self.rapport.on_positive(speaker, date, delta);
-            self.remember_promise_episodes(date, Some(p.pitch.club_id), &[(speaker, weight)], &[]);
-            self.apply_promise_morale(weight, 0.0, kind);
         } else {
             self.rapport.on_negative(speaker, date, -delta);
-            self.remember_promise_episodes(date, Some(p.pitch.club_id), &[], &[(speaker, weight)]);
-            self.apply_promise_morale(0.0, weight, kind);
         }
+        self.record_settlement(receipt, weight);
     }
 
     pub(crate) fn review_title_pledge(

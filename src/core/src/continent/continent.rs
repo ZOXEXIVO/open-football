@@ -102,7 +102,8 @@ impl<'a> CountryWork<'a, '_> {
     pub(crate) fn process_clubs(self, world: WorldSnapshot<'_>) -> CountryMarketWork<'a> {
         let date = self.ctx.simulation.date.date();
         let results =
-            self.country.process_club_matchday(self.ctx, world, self.pending, self.results);
+            self.country
+                .process_club_matchday(self.ctx, world, self.pending, self.results);
         CountryMarketWork {
             country: self.country,
             date,

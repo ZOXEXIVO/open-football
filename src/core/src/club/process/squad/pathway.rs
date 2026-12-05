@@ -49,7 +49,7 @@ use super::depth::PromotionBar;
 /// potential is never read here — the pathway is a decision a staff makes,
 /// on the evidence a staff has.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::club::process) struct PathwaySignals {
+pub(crate) struct PathwaySignals {
     pub band: f32,
     pub upside_gap: i16,
     pub runway: f32,
@@ -72,12 +72,12 @@ pub(in crate::club::process) struct PathwaySignals {
 
 impl PathwaySignals {
     /// Has he played enough for the start share to mean anything?
-    pub(in crate::club::process) fn has_playing_view(&self) -> bool {
+    pub(crate) fn has_playing_view(&self) -> bool {
         self.appearances_tracked >= MindSituation::TRACKED_APPS
     }
 
     /// He is in the side.
-    pub(in crate::club::process) fn in_the_side(&self) -> bool {
+    pub(crate) fn in_the_side(&self) -> bool {
         self.has_playing_view() && self.starter_share >= PathwayReview::PLAYING_SHARE
     }
 
@@ -100,7 +100,7 @@ impl PathwaySignals {
 
 /// The monthly pathway pass, and the verdict tables the two event-driven
 /// entry points share with it.
-pub(in crate::club::process) struct PathwayReview;
+pub(crate) struct PathwayReview;
 
 impl PathwayReview {
     /// Band at or above which the club reads him as one of the men the
@@ -147,7 +147,7 @@ impl PathwayReview {
     pub(super) const SUCCESSFUL_PROMISE_DAYS: i64 = 120;
 
     /// Read a player as the club sees him.
-    pub(in crate::club::process) fn signals(
+    pub(crate) fn signals(
         player: &Player,
         date: NaiveDate,
         anchor: &ClubLevelAnchor,
@@ -181,10 +181,7 @@ impl PathwayReview {
     /// The stage a player the club has never written a pathway for starts
     /// on. Derived from what it already believes about him, so nothing is
     /// invented on the first pass over an existing squad.
-    pub(in crate::club::process) fn opening_stage(
-        signals: &PathwaySignals,
-        is_youth_squad: bool,
-    ) -> PathwayStage {
+    pub(crate) fn opening_stage(signals: &PathwaySignals, is_youth_squad: bool) -> PathwayStage {
         if is_youth_squad && !signals.clears_promotion_bar {
             return PathwayStage::Academy;
         }
@@ -214,7 +211,7 @@ impl PathwayReview {
     /// Reads the same continuous signals at every stage rather than
     /// branching on which one he is at: where his level puts him, what the
     /// club is for, and how much time either side has left.
-    pub(in crate::club::process) fn next_stage(
+    pub(crate) fn next_stage(
         current: PathwayStage,
         signals: &PathwaySignals,
         plan: &PlayerPlan,
@@ -317,7 +314,7 @@ impl PathwayReview {
     ///
     /// Returns the stage, the purpose of a second loan when that is the
     /// answer, and the shirt the club promises if it is promoting him.
-    pub(in crate::club::process) fn after_loan(
+    pub(crate) fn after_loan(
         verdict: LoanSpellVerdict,
         signals: &PathwaySignals,
         plan: &PlayerPlan,
@@ -397,7 +394,7 @@ impl PathwayReview {
     /// Why a man the club would rather not sell below his book is going
     /// out. The same reading the rest of the pathway makes: a boy who is
     /// not playing needs football, anybody else is blocked.
-    pub(in crate::club::process) fn exit_loan_reason(signals: &PathwaySignals) -> LoanOutReason {
+    pub(crate) fn exit_loan_reason(signals: &PathwaySignals) -> LoanOutReason {
         if signals.runway >= Self::DEVELOP_RUNWAY {
             LoanOutReason::NeedsFirstTeamMinutes
         } else {
@@ -413,7 +410,7 @@ impl PathwayReview {
 
 /// What the club decided about a returning loanee.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::club::process) struct LoanReturnVerdict {
+pub(crate) struct LoanReturnVerdict {
     /// `None` holds the stage he was on.
     pub stage: Option<PathwayStage>,
     pub promise: Option<PromisedSquadStatus>,
@@ -500,7 +497,7 @@ impl Club {
     /// A club whose academy hovers on the trading line would otherwise
     /// flip every month, so leaving a trading identity takes two reviews
     /// that both say so.
-    pub(in crate::club::process) fn review_philosophy(&mut self) {
+    pub(crate) fn review_philosophy(&mut self) {
         let next = ClubPhilosophy::derive(
             self.board.vision.youth_focus,
             self.academy.tier().value(),
@@ -519,7 +516,7 @@ impl Club {
 
     /// The monthly look at every contracted player: is he still on the
     /// pathway the club put him on, and what is the next rung?
-    pub(in crate::club::process) fn review_pathways(&mut self, date: NaiveDate) {
+    pub(crate) fn review_pathways(&mut self, date: NaiveDate) {
         let Some(main_idx) = self.teams.main_index() else {
             return;
         };
@@ -1039,7 +1036,7 @@ impl Club {
 
     /// A first choice's shirt has come free and `heir` now holds it: he
     /// moves up a rung of the pathway with it.
-    pub(in crate::club::process) fn promote_into_the_shirt(&mut self, heir: u32, date: NaiveDate) {
+    pub(crate) fn promote_into_the_shirt(&mut self, heir: u32, date: NaiveDate) {
         let club_id = self.id;
         for team in self.teams.teams.iter_mut() {
             if let Some(player) = team.players.find_mut(heir) {
@@ -1200,7 +1197,7 @@ mod tests {
             let mut contract =
                 PlayerClubContract::new(20_000, NaiveDate::from_ymd_opt(2031, 6, 30).unwrap());
             contract.squad_status = PlayerSquadStatus::FirstTeamSquadRotation;
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("P".into(), format!("{id}")))
                 .birth_date(NaiveDate::from_ymd_opt(2026 - age as i32, 1, 1).unwrap())
@@ -1216,7 +1213,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(Some(contract))
                 .build()
-                .unwrap()
+                .unwrap();
+            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            player
         }
 
         /// The first team's coach draws his plan, the player is sold, and

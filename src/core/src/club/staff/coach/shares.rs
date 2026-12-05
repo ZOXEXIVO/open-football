@@ -1,7 +1,7 @@
 //! How one shirt's football is divided between its first choice and the men
 //! behind him, and what the club has already promised out of it.
 
-use crate::club::player::{ManagerPromiseKind, PlayerUsage};
+use crate::club::player::ManagerPromiseKind;
 use crate::{Player, PlayerClubContract};
 use chrono::NaiveDate;
 
@@ -227,7 +227,7 @@ impl PlanFloor {
         climate: &ShareClimate,
         today: NaiveDate,
     ) -> f32 {
-        let usage = PlayerUsage::of(player);
+        let usage = player.loan_usage();
         let weeks_left = (loan.expiration - today).num_days().max(7) as f32 / 7.0;
         let fixtures_left = (weeks_left * climate.fixtures_per_week).max(1.0);
         let role = loan.loan_playing_time.as_ref().map_or(0.0, |terms| {
@@ -266,7 +266,14 @@ impl PlanFloor {
             .promises
             .iter()
             .filter(|promise| today >= promise.made_on && today <= promise.deadline)
-            .filter(|promise| promise.made_by_staff_id.is_none_or(|id| id == coach_id))
+            .filter(|promise| {
+                promise.made_by_staff_id.is_none_or(|id| id == coach_id)
+                    || player
+                        .decision_history
+                        .recruitment_pledges
+                        .iter()
+                        .any(|pledge| pledge.covers(promise))
+            })
             .filter_map(|promise| match promise.kind {
                 ManagerPromiseKind::StartingRole => {
                     let share = if promise.target_value == 0 {

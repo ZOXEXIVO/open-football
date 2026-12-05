@@ -8,7 +8,7 @@ use crate::club::player::contract::{
 };
 use crate::club::player::mailbox::RejectionReason;
 use crate::club::staff::perception::PotentialEstimator;
-use crate::club::team::squad::SquadAssetContext;
+use crate::club::team::squad::{SquadAssetClass, SquadAssetContext};
 use crate::club::{BoardResult, ClubFinanceResult};
 use crate::handlers::ProcessContractHandler;
 use crate::league::result::{DeferredContractInteraction, LeagueProcessAccess};
@@ -64,8 +64,6 @@ impl UnresolvedSalaryTrigger {
 }
 
 struct SalaryFallbackFacts {
-    squad_avg_ability: u8,
-    squad_avg: i16,
     annual_wage_bill: u32,
     team_id: u32,
     club_rep: u16,
@@ -115,15 +113,15 @@ impl ClubResult {
         }
     }
 
-    pub fn process<D: LeagueProcessAccess>(self, data: &mut D, _result: &mut SimulationResult) {
+    pub fn process<D: LeagueProcessAccess>(mut self, data: &mut D, _result: &mut SimulationResult) {
         self.finance.process(data);
         self.process_teams(data);
         self.board.process(data);
         self.academy.process(data);
     }
 
-    fn process_teams<D: LeagueProcessAccess>(&self, data: &mut D) {
-        for team_result in &self.teams {
+    fn process_teams<D: LeagueProcessAccess>(&mut self, data: &mut D) {
+        for team_result in &mut self.teams {
             for player_result in &team_result.players.players {
                 if player_result.has_contract_actions() {
                     Self::process_player_contract_interaction(player_result, data, self.club_id);
@@ -794,8 +792,6 @@ impl ClubResult {
             return None;
         }
         let facts = SalaryFallbackFacts {
-            squad_avg_ability: main_team.players.current_ability_avg(),
-            squad_avg: main_team.players.current_ability_avg() as i16,
             annual_wage_bill: club.teams.iter().map(|t| t.get_annual_salary()).sum(),
             team_id: main_team.id,
             club_rep: main_team.reputation.market_value_score(),
@@ -815,7 +811,6 @@ impl ClubResult {
         _trigger: UnresolvedSalaryTrigger,
         facts: &SalaryFallbackFacts,
     ) -> Option<(UnresolvedSalaryDecision, CurrencyValue, u32)> {
-        let ability = player.player_attributes.current_ability as i16;
         let age = DateUtils::age(player.birth_date, date);
         let loyalty = player.attributes.loyalty;
 
@@ -824,6 +819,8 @@ impl ClubResult {
         // here is what protects a still-`NotYetSet` but useful senior from
         // being walked for free over a salary dispute.
         let asset_ctx = SquadAssetContext::build(club, date);
+        let ability = i16::from(asset_ctx.observed_level(player)?);
+        let squad_avg = i16::from(asset_ctx.squad_avg_level());
         // A label minted by a B / reserve squad is dressing-room standing,
         // not a first-team promise — read it through the tier that awarded it
         // before it protects him from the market.
@@ -845,17 +842,19 @@ impl ClubResult {
 
         // Key players and first-team regulars: club keeps trying — don't list
         // them unless they're well below squad average.
-        if is_key && ability >= facts.squad_avg - 10 {
+        if matches!(asset_class, SquadAssetClass::UnknownNeedsEvaluation)
+            || (is_key && ability >= squad_avg - 10)
+        {
             return None;
         }
         // Loyal players get more patience.
-        if loyalty > 14.0 && ability >= facts.squad_avg - 10 {
+        if loyalty > 14.0 && ability >= squad_avg - 10 {
             return None;
         }
         // Competitive players (within 15 CA of squad avg): keep trying
         // regardless of age. A 32-year-old with ability near the squad
         // average is still valuable.
-        if ability >= facts.squad_avg - 15 && age < 35 {
+        if ability >= squad_avg - 15 && age < 35 {
             return None;
         }
 
@@ -894,7 +893,8 @@ impl ClubResult {
         // for free.
         let release_ctx = ReleaseEligibilityContext {
             date,
-            squad_avg_ability: facts.squad_avg_ability,
+            observed_level: asset_ctx.observed_level(player),
+            squad_avg_ability: asset_ctx.squad_avg_level(),
             market_value,
             annual_wage_bill: facts.annual_wage_bill,
             asset_class,
@@ -905,13 +905,13 @@ impl ClubResult {
             None => UnresolvedSalaryDecision::FreeTransfer,
             Some(block) => {
                 debug!(
-                    "salary-fallback free release blocked for {} (id={}): {:?} — CA {} vs \
+                    "salary-fallback free release blocked for {} (id={}): {:?} — assessed {} vs \
                      squad avg {}, value={:.0}, severance={} → transfer-listing instead",
                     player.full_name,
                     player.id,
                     block,
                     ability,
-                    facts.squad_avg,
+                    release_ctx.squad_avg_ability,
                     market_value,
                     player
                         .contract
@@ -1126,7 +1126,7 @@ mod tests {
             potential_ability: ability,
             ..Default::default()
         };
-        PlayerBuilder::new()
+        let mut player = PlayerBuilder::new()
             .id(id)
             .full_name(FullName::new("Test".into(), format!("Player{}", id)))
             .birth_date(birth_date)
@@ -1143,7 +1143,9 @@ mod tests {
             .decision_history(decisions)
             .contract(contract)
             .build()
-            .unwrap()
+            .unwrap();
+        crate::club::player::statistics::TestDisplay::at_level(&mut player, d(2026, 1, 1), ability);
+        player
     }
 
     fn training_schedule() -> TrainingSchedule {

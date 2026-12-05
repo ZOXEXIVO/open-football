@@ -19,27 +19,27 @@ use super::{BorrowerPositionDepth, ForeignUnsolicitedLoanTarget};
 /// What the HEAD stack read about one domestic pair. Assembled by the
 /// sweep and handed over whole, so nothing about the arm leaks back into
 /// the default path.
-pub(in crate::transfers::loan) struct LegacyDomesticGate<'a> {
-    pub(in crate::transfers::loan) player_id: u32,
-    pub(in crate::transfers::loan) borrower_name: &'a str,
-    pub(in crate::transfers::loan) group: PlayerFieldPositionGroup,
-    pub(in crate::transfers::loan) ability: u8,
-    pub(in crate::transfers::loan) is_development: bool,
-    pub(in crate::transfers::loan) parent_best_in_group: u8,
-    pub(in crate::transfers::loan) level: &'a LoanDestinationLevel,
-    pub(in crate::transfers::loan) depth: &'a BorrowerPositionDepth,
-    pub(in crate::transfers::loan) guard: Option<&'a LoanAssetGuard>,
-    pub(in crate::transfers::loan) borrower: Option<LoanBorrowerProfile>,
+pub(super) struct LegacyDomesticGate<'a> {
+    pub(super) player_id: u32,
+    pub(super) borrower_name: &'a str,
+    pub(super) group: PlayerFieldPositionGroup,
+    pub(super) ability: u8,
+    pub(super) is_development: bool,
+    pub(super) parent_best_in_group: u8,
+    pub(super) level: &'a LoanDestinationLevel,
+    pub(super) depth: &'a BorrowerPositionDepth,
+    pub(super) guard: Option<&'a LoanAssetGuard>,
+    pub(super) borrower: Option<LoanBorrowerProfile>,
 }
 
 /// The same, for the cross-border sweep, which reads a staged summary
 /// rather than a listing.
-pub(in crate::transfers::loan) struct LegacyForeignGate<'a> {
-    pub(in crate::transfers::loan) summary: &'a PlayerSummary,
-    pub(in crate::transfers::loan) borrower_rep: u16,
-    pub(in crate::transfers::loan) borrower_league_rep: u16,
-    pub(in crate::transfers::loan) depth: &'a BorrowerPositionDepth,
-    pub(in crate::transfers::loan) borrower: Option<LoanBorrowerProfile>,
+pub(super) struct LegacyForeignGate<'a> {
+    pub(super) summary: &'a PlayerSummary,
+    pub(super) borrower_rep: u16,
+    pub(super) borrower_league_rep: u16,
+    pub(super) depth: &'a BorrowerPositionDepth,
+    pub(super) borrower: Option<LoanBorrowerProfile>,
 }
 
 /// The destination verdict as HEAD produced it: a boolean, reached
@@ -122,7 +122,7 @@ impl LegacyLoanGuard {
     /// is known, and the entry point the gate's own tests measure
     /// against.
     #[cfg(test)]
-    pub(in crate::transfers::loan) fn loan_reputation_drop_ok(
+    pub(super) fn loan_reputation_drop_ok(
         borrower_rep: u16,
         parent_rep: u16,
         player_ability: u8,
@@ -145,7 +145,7 @@ impl LegacyLoanGuard {
     /// down — that is its own "unknown competition" rule, not a
     /// suspension.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::transfers::loan) fn loan_level_ok(
+    pub(super) fn loan_level_ok(
         borrower_rep: u16,
         parent_rep: u16,
         player_ability: u8,
@@ -174,7 +174,7 @@ impl LegacyLoanGuard {
     /// caller folds it into its filter chain wherever it wants the reading
     /// taken. Costs one cached `OnceLock` read when disarmed.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::transfers::loan) fn trace_loan_destination(
+    pub(super) fn trace_loan_destination(
         player_id: u32,
         borrower_name: &str,
         group: PlayerFieldPositionGroup,
@@ -213,7 +213,7 @@ impl LegacyLoanGuard {
     /// The same destination verdict across a border, where the parent
     /// side is only reachable through the player's summary. Legacy-only:
     /// the default path prices the pair through the agreement.
-    pub(in crate::transfers::loan) fn foreign_loan_guard_allows(
+    pub(super) fn foreign_loan_guard_allows(
         target: &PlayerSummary,
         borrower: Option<&LoanBorrowerProfile>,
     ) -> bool {
@@ -248,7 +248,7 @@ impl LegacyLoanGuard {
 
     /// The whole domestic stack: the destination trace, the two depth
     /// readings, plausibility, and the guard.
-    pub(in crate::transfers::loan) fn domestic_allows(gate: &LegacyDomesticGate<'_>) -> bool {
+    pub(super) fn domestic_allows(gate: &LegacyDomesticGate<'_>) -> bool {
         Self::trace_loan_destination(
             gate.player_id,
             gate.borrower_name,
@@ -276,7 +276,7 @@ impl LegacyLoanGuard {
 
     /// The cross-border stack: two reputation bars either side of the
     /// pair, the same depth readings, the level rule and the guard.
-    pub(in crate::transfers::loan) fn foreign_allows(gate: &LegacyForeignGate<'_>) -> bool {
+    pub(super) fn foreign_allows(gate: &LegacyForeignGate<'_>) -> bool {
         let p = gate.summary;
         let development = ForeignUnsolicitedLoanTarget::is_development(p.age);
         p.home_reputation <= (gate.borrower_rep as f32 * Self::FOREIGN_REP_CEILING) as i16
@@ -319,23 +319,23 @@ impl LegacyLoanGuard {
 /// second-division club and a top-flight one sit close on reputation while
 /// playing in different divisions, so the loan market — which knew only club
 /// reputation — happily placed top-flight regulars a tier down.
-pub(in crate::transfers::loan) struct LoanDestinationLevel {
+pub(super) struct LoanDestinationLevel {
     /// Current ability of the player being loaned.
-    pub(in crate::transfers::loan) ability: u8,
+    pub(super) ability: u8,
     /// Best current ability in his position group on the parent's main
     /// roster — the standard he is measured against at his own club.
-    pub(in crate::transfers::loan) parent_best_in_group: u8,
+    pub(super) parent_best_in_group: u8,
     /// Main-team world reputations (0..10000).
-    pub(in crate::transfers::loan) parent_rep: u16,
-    pub(in crate::transfers::loan) borrower_rep: u16,
+    pub(super) parent_rep: u16,
+    pub(super) borrower_rep: u16,
     /// Reputations of the competitions the two clubs play in. Zero means
     /// "no league" (a friendly-only side), which suspends the division gate
     /// rather than guessing.
-    pub(in crate::transfers::loan) parent_league_rep: u16,
-    pub(in crate::transfers::loan) borrower_league_rep: u16,
+    pub(super) parent_league_rep: u16,
+    pub(super) borrower_league_rep: u16,
     /// The loan exists to buy match practice, so a bigger drop is the point
     /// of the move rather than a demotion.
-    pub(in crate::transfers::loan) is_development: bool,
+    pub(super) is_development: bool,
 }
 
 impl LoanDestinationLevel {
@@ -360,13 +360,13 @@ impl LoanDestinationLevel {
 
     /// Both gates. A destination has to be a credible club **and** a
     /// credible division.
-    pub(in crate::transfers::loan) fn is_plausible(&self) -> bool {
+    pub(super) fn is_plausible(&self) -> bool {
         self.clears_club_standing() && self.clears_division()
     }
 
     /// Club-standing gate — see [`LoanPipeline::loan_reputation_drop_ok`],
     /// which delegates here.
-    pub(in crate::transfers::loan) fn clears_club_standing(&self) -> bool {
+    pub(super) fn clears_club_standing(&self) -> bool {
         if self.parent_rep == 0 {
             return true;
         }
@@ -399,7 +399,7 @@ impl LoanDestinationLevel {
     /// him a division below. A development loan widens the allowance, so the
     /// "drop a level and play every week" pathway keeps working for the
     /// players it is meant for.
-    pub(in crate::transfers::loan) fn clears_division(&self) -> bool {
+    pub(super) fn clears_division(&self) -> bool {
         // Unknown competition on either side — the club-standing gate owns
         // the decision rather than this one guessing.
         if self.parent_league_rep == 0 || self.borrower_league_rep == 0 {
@@ -412,12 +412,12 @@ impl LoanDestinationLevel {
     /// team, 0..1 — measured against the parent's best at his position.
     /// Zero (unknown parent standard) reads as fully raw, which is what
     /// stands both floors down.
-    pub(in crate::transfers::loan) fn readiness(&self) -> f32 {
+    pub(super) fn readiness(&self) -> f32 {
         LevelBand::readiness_of(self.ability, self.parent_best_in_group)
     }
 
     /// Share of the parent's league level this loan may drop to.
-    pub(in crate::transfers::loan) fn division_floor(&self) -> f32 {
+    pub(super) fn division_floor(&self) -> f32 {
         if self.parent_best_in_group == 0 {
             return 0.0;
         }
@@ -499,7 +499,7 @@ mod tests {
     /// The three readings the default path replaced with a price, pinned
     /// so the census arm can still say what HEAD refused.
     #[test]
-    pub(in crate::transfers::loan) fn the_head_stack_refuses_a_first_choice_outright() {
+    pub(crate) fn the_head_stack_refuses_a_first_choice_outright() {
         assert!(!LegacyLoanGuard::allows(
             &Fx::yamal(false),
             &Fx::peer_borrower()
@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    pub(in crate::transfers::loan) fn the_head_stack_refuses_a_peer_level_asset_two_levels_below() {
+    pub(crate) fn the_head_stack_refuses_a_peer_level_asset_two_levels_below() {
         let mut borrower = Fx::peer_borrower();
         borrower.anchor = ClubLevelAnchor::for_reputation(0.45);
         borrower.league_rep = Fx::SEGUNDA;
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    pub(in crate::transfers::loan) fn the_head_stack_refuses_a_wage_the_borrower_cannot_carry() {
+    pub(crate) fn the_head_stack_refuses_a_wage_the_borrower_cannot_carry() {
         let poor = LoanBorrowerProfile {
             income: 20_000_000,
             wage_bill: 12_000_000,

@@ -1,12 +1,13 @@
 use super::super::negotiations::PoolSigningTerms;
 use super::*;
 use crate::club::player::language::LanguageProfile;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::{NegotiationPhase, NegotiationStatus, TransferNegotiation};
 use crate::transfers::gate::stance::OfferViewBuilder;
 
 #[derive(Clone, Copy)]
-pub(in crate::country::result::transfers) struct FreeAgentQuote {
+pub(crate) struct FreeAgentQuote {
     club: u32,
     standing: f32,
     support: f32,
@@ -138,7 +139,7 @@ impl FreeAgentQuote {
             .max(matching.min(opening.saturating_add(opening / 8)))
     }
 
-    pub(in crate::country::result::transfers) fn consider_rival(
+    pub(crate) fn consider_rival(
         country: &mut Country,
         id: u32,
         pool: &[GlobalFreeAgentSummary],
@@ -255,7 +256,7 @@ impl GlobalFreeAgentSigning {
         );
         if !fit.is_emergency()
             && fit.would_be_surplus(
-                player.player_attributes.current_ability,
+                AbilityEstimator::level_on(player, date),
                 PotentialEstimator::observable_ceiling(player, date),
                 player.age(date),
             )
@@ -508,6 +509,7 @@ mod tests {
                 .age(19)
                 .ability(145)
                 .skills_match_ability()
+                .proven()
                 .build();
             player.contract = None;
             player.attributes.ambition = 6.0;

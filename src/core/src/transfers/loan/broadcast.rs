@@ -154,7 +154,7 @@ impl<'a> LoanPushBorrower<'a> {
 }
 
 /// The seller-side broadcast pass.
-pub(in crate::transfers::loan) struct ListingBroadcast;
+pub(super) struct ListingBroadcast;
 
 /// A player his parent club has loan-listed and is shopping around.
 struct Broadcastable {
@@ -276,7 +276,7 @@ impl ListingBroadcast {
     }
 
     /// A parent club that loan-listed somebody and got no answer goes looking.
-    pub(in crate::transfers::loan) fn loans(country: &mut Country, date: NaiveDate) {
+    pub(super) fn loans(country: &mut Country, date: NaiveDate) {
         let _mid_season_window = MarketCadence::is_mid_season_window_for(&country.code, date);
         // The region this country plays in — every borrower in this pass
         // is in it, so the home term is derived once.
@@ -1020,7 +1020,7 @@ impl ListingBroadcast {
     }
 
     /// A club whose transfer listing has gone stale offers the player around.
-    pub(in crate::transfers::loan) fn transfers(country: &mut Country, date: NaiveDate) {
+    pub(super) fn transfers(country: &mut Country, date: NaiveDate) {
         // widen their net or open a competing approach. LIVE negotiations
         // only, mirroring the loan push: resolved rows are retained ~30
         // days for diagnostics, and a status-blind set froze a player's

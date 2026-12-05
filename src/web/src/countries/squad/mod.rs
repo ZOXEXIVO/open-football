@@ -9,9 +9,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use core::utils::DateUtils;
-use core::{
-    CallUpReason, Country, NationalTeam, NationalTeamLevel, PlayerPositionType, SquadPick, TeamType,
-};
+use core::{CallUpReason, Country, NationalTeam, NationalTeamLevel, PlayerPositionType, SquadPick};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -239,24 +237,7 @@ impl SquadRows {
             .map(|t| t.slug.clone())
             .unwrap_or_default();
 
-        let club_view = data
-            .player_with_team(squad_player.player_id)
-            .map(|(_, t)| t);
-        let (current, potential) = match club_view {
-            Some(t) => (
-                PotentialStarsView::current(player),
-                PotentialStarsView::potential_by_staff(
-                    player,
-                    t.staffs.head_coach(),
-                    t.team_type == TeamType::Main,
-                    now,
-                ),
-            ),
-            None => (
-                PotentialStarsView::current(player),
-                PotentialStarsView::potential_absolute(player, now),
-            ),
-        };
+        let view = PotentialStarsView::public(player, now);
 
         let (apps, goals) = Self::caps_goals(player, is_u21);
 
@@ -269,8 +250,8 @@ impl SquadRows {
             club_name,
             club_slug,
             age: DateUtils::age(player.birth_date, now),
-            current_ability: current,
-            potential_ability: potential,
+            current_ability: view.current,
+            potential_ability: view.potential,
             conditions: NationalSquadPlayerDto::condition_percent(player),
             international_apps: apps,
             international_goals: goals,
@@ -297,8 +278,8 @@ impl SquadRows {
             club_name: String::new(),
             club_slug: String::new(),
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::current(player),
-            potential_ability: PotentialStarsView::potential_absolute(player, now),
+            current_ability: PotentialStarsView::public(player, now).current,
+            potential_ability: PotentialStarsView::public(player, now).potential,
             conditions: NationalSquadPlayerDto::condition_percent(player),
             international_apps: apps,
             international_goals: goals,

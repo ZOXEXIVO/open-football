@@ -1,3 +1,4 @@
+use crate::club::team::squad_life::SquadLadder;
 use crate::club::{PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus};
 use crate::utils::DateUtils;
 use crate::{Player, PlayerStatusType, Team};
@@ -10,7 +11,7 @@ use log::debug;
 const COVER_MIN_CONDITION: u32 = 30;
 /// A cover candidate may be at most this many current-ability points below the
 /// player — beyond it he is "clearly far below the demoted player's level".
-const COVER_CA_MARGIN: i32 = 25;
+const COVER_LEVEL_MARGIN: i32 = 25;
 /// Youngest age that counts as senior cover for a first-team role.
 const COVER_MIN_SENIOR_AGE: u8 = 18;
 /// Same-group (but not exact-position) cover must be at least this strong in
@@ -30,12 +31,17 @@ const SAME_GROUP_COVER_MIN_LEVEL: u8 = 14;
 /// Centralising it means no squad move can bypass the invariant.
 pub(crate) struct MainSquadMoveGuard<'a> {
     main_team: &'a Team,
+    ladder: SquadLadder,
     date: NaiveDate,
 }
 
 impl<'a> MainSquadMoveGuard<'a> {
     pub(crate) fn new(main_team: &'a Team, date: NaiveDate) -> Self {
-        MainSquadMoveGuard { main_team, date }
+        MainSquadMoveGuard {
+            main_team,
+            date,
+            ladder: SquadLadder::on(main_team, date),
+        }
     }
 
     /// Whether `player` may be demoted from the Main squad. `reason` is the
@@ -103,7 +109,8 @@ impl<'a> MainSquadMoveGuard<'a> {
                 )
             })
             .unwrap_or(false);
-        status_surplus || self.ability_percentile(player) > 0.80
+        self.ladder.member_level(player.id).is_some()
+            && (status_surplus || self.ability_percentile(player) > 0.80)
     }
 
     /// Essential: KeyPlayer/FirstTeamRegular, or top-quartile by current ability.
@@ -125,26 +132,14 @@ impl<'a> MainSquadMoveGuard<'a> {
     /// Fraction of Main-squad team-mates stronger than `player` by current
     /// ability (0.0 = best in squad, →1.0 = weakest).
     fn ability_percentile(&self, player: &Player) -> f32 {
-        let ca = player.player_attributes.current_ability;
-        let total = self
-            .main_team
-            .players
-            .players
-            .iter()
-            .filter(|o| o.id != player.id)
-            .count();
-        if total == 0 {
-            return 0.0;
+        let Some(level) = self.ladder.member_level(player.id) else {
+            return 0.5;
+        };
+        let group = self.ladder.group(player.position().position_group());
+        if group.len() < 2 {
+            return 0.5;
         }
-        let stronger = self
-            .main_team
-            .players
-            .players
-            .iter()
-            .filter(|o| o.id != player.id)
-            .filter(|o| o.player_attributes.current_ability > ca)
-            .count();
-        stronger as f32 / total as f32
+        group.iter().filter(|&&other| other > level).count() as f32 / (group.len() - 1) as f32
     }
 
     fn has_serious_discipline_issue(player: &Player) -> bool {
@@ -192,7 +187,7 @@ impl<'a> MainSquadMoveGuard<'a> {
     fn credible_cover_count(&self, player: &Player) -> usize {
         let role = player.position();
         let group = role.position_group();
-        let player_ca = player.player_attributes.current_ability as i32;
+        let level = self.ladder.member_level(player.id);
         self.main_team
             .players
             .players
@@ -202,7 +197,13 @@ impl<'a> MainSquadMoveGuard<'a> {
             .filter(|o| !Self::is_leaving(o))
             .filter(|o| self.is_senior(o))
             .filter(|o| Self::role_compatible(o, role, group))
-            .filter(|o| (o.player_attributes.current_ability as i32) + COVER_CA_MARGIN >= player_ca)
+            .filter(|o| {
+                level.is_none_or(|required| {
+                    self.ladder.member_level(o.id).is_some_and(|other| {
+                        i32::from(other) + COVER_LEVEL_MARGIN >= i32::from(required)
+                    })
+                })
+            })
             .count()
     }
 
@@ -249,5 +250,71 @@ impl<'a> MainSquadMoveGuard<'a> {
             return primary >= SAME_GROUP_COVER_MIN_LEVEL;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
+    use crate::{MatchTacticType, PlayerSkills, Tactics, TacticsSelector};
+
+    #[test]
+    fn formation_and_credible_cover_survive_independent_hidden_swaps() {
+        let at = TestDate::on(2026, 8, 2);
+        let mut players: Vec<_> = [145, 132, 70]
+            .into_iter()
+            .enumerate()
+            .map(|(i, level)| {
+                let mut player = TestPlayer::new(100 + i as u32)
+                    .on(at)
+                    .age(26)
+                    .position(PlayerPositionType::DefenderLeft)
+                    .fit()
+                    .build();
+                TestDisplay::at_level(&mut player, at, level);
+                player
+            })
+            .collect();
+        for (i, &shirt) in Tactics::new(MatchTacticType::T442)
+            .positions()
+            .iter()
+            .enumerate()
+        {
+            if shirt == PlayerPositionType::DefenderLeft {
+                continue;
+            }
+            let mut player = TestPlayer::new(200 + i as u32)
+                .on(at)
+                .age(25)
+                .position(shirt)
+                .fit()
+                .build();
+            TestDisplay::at_level(&mut player, at, 85);
+            players.push(player);
+        }
+        let mut team = TestTeam::new(20).players(players).build();
+        let reading = |team: &Team| {
+            let player = team.players.find(100).unwrap();
+            let shape = TacticsSelector::on(team, team.staffs.head_coach(), at);
+            (
+                shape.tactic_type,
+                MainSquadMoveGuard::new(team, at).credible_cover_count(player),
+            )
+        };
+        let original = reading(&team);
+        assert_eq!(original.1, 1);
+        for field in 0..3 {
+            let peer = team.players.find_mut(102).unwrap();
+            match field {
+                0 => peer.player_attributes.current_ability = 199,
+                1 => peer.player_attributes.potential_ability = 199,
+                _ => peer.skills = PlayerSkills::flat_for_ability(199),
+            }
+            assert_eq!(reading(&team), original);
+        }
+        TestDisplay::at_level(team.players.find_mut(102).unwrap(), at, 145);
+        assert_eq!(reading(&team).1, 2);
     }
 }

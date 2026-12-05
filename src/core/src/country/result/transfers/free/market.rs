@@ -16,6 +16,7 @@ use super::depth::{
 };
 use super::pricing::{BuyerRoleFit, FreeAgentMarketCalculator, FreeAgentOfferPricing};
 use crate::club::player::transfer::FreeAgentBlockReason;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
 use crate::country::result::transfers::config::TransferConfig;
@@ -54,7 +55,7 @@ use super::*;
 /// What the free-agent pass reads from outside this country: the pool the rest
 /// of the world is letting go, the geography between here and there, and the
 /// market's own tuning.
-pub(in crate::country::result) struct FreeAgentWorld<'a> {
+pub(crate) struct FreeAgentWorld<'a> {
     pub global_pool: &'a [GlobalFreeAgentSummary],
     pub market_map: &'a MarketMap,
     pub config: &'a TransferConfig,
@@ -62,7 +63,7 @@ pub(in crate::country::result) struct FreeAgentWorld<'a> {
 
 /// What the pass reports back to the tick. Every field is a bucket the world
 /// pass drains after the country is done.
-pub(in crate::country::result) struct FreeAgentLedger<'a> {
+pub(crate) struct FreeAgentLedger<'a> {
     pub summary: &'a mut TransferActivitySummary,
     pub domestic_signed_ids: &'a mut Vec<u32>,
     pub global_offered_ids: &'a mut Vec<u32>,
@@ -163,10 +164,10 @@ enum ClubOutcome {
 }
 
 /// The pass itself.
-pub(in crate::country::result::transfers) struct FreeAgentMarketPass;
+pub(crate) struct FreeAgentMarketPass;
 
 impl FreeAgentMarketPass {
-    pub(in crate::country::result::transfers) fn run(
+    pub(crate) fn run(
         country: &mut Country,
         date: NaiveDate,
         world: &FreeAgentWorld<'_>,
@@ -441,7 +442,7 @@ impl FreeAgentMarketPass {
                             player_name: Cow::Owned(player.full_name.to_string()),
                             club_id: club.id,
                             club_name: Cow::Owned(club.name.clone()),
-                            ability: player.player_attributes.current_ability,
+                            ability: AbilityEstimator::level_on(player, date),
                             // Signing decisions read the observable
                             // ceiling, never hidden biological PA.
                             potential: PotentialEstimator::observable_ceiling(player, date),
@@ -1495,12 +1496,14 @@ impl FreeAgentMarketPass {
 #[cfg(test)]
 mod released_appearance_tests {
     use super::*;
+    use crate::club::player::statistics::TestDisplay;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
     use crate::continent::competitions::{CompetitionStage, CompetitionTier};
     use crate::league::result::appearances::Madrid;
     use crate::transfers::market::map::{MarketCountryFacts, RegionPrestigeTable};
     use crate::transfers::pipeline::TransferNeedPriority;
+    use crate::transfers::tests::kit::TestDate;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestPlayer};
     use crate::utils::random::engine::RandomEngine;
     use crate::{PlayerPositionType, SimulatorData, StaffCollection, StaffPosition, StaffStub};
@@ -1575,10 +1578,12 @@ mod released_appearance_tests {
                             .ability(95)
                             .potential(115)
                             .skills_match_ability()
+                            .proven()
                             .fit()
                             .build();
                         player.skills = matched.skills;
                         player.positions = matched.positions;
+                        TestDisplay::preseason(&mut player, TestDate::on(2027, 1, 1), 95);
                         player.player_attributes = matched.player_attributes;
                         club.teams.main_mut().unwrap().players.add(player);
                     }
@@ -1836,6 +1841,7 @@ mod tests {
             .age(26)
             .ability(145)
             .skills_match_ability()
+            .proven()
             .build();
         let candidate = ArrivalCandidate::observed(&player, date);
         let promised = PoolArrival {

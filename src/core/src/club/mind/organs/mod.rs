@@ -71,14 +71,16 @@ impl SpellChange {
         Self::transfer(leaving_club_id, false)
     }
 
-    /// The club he was on loan at has bought him. The only thing that
-    /// moved is who owns him — he keeps the room, the manager and the
-    /// league he was already playing in.
-    pub fn loan_buyout(parent_club_id: u32) -> Self {
+    /// Ownership changes while the player keeps his squad, manager and league.
+    pub fn ownership_change(former_owner: u32) -> Self {
         SpellChange {
-            former_club_id: parent_club_id,
+            former_club_id: former_owner,
             changed: SubjectMask::of(&[GoalSubject::OwningClub]),
         }
+    }
+
+    pub fn loan_buyout(parent_club_id: u32) -> Self {
+        Self::ownership_change(parent_club_id)
     }
 
     /// Out on loan. The club that owns him is the one thing that does

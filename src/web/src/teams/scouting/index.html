@@ -228,7 +228,8 @@
                             <th class="sc-num">{{ i18n.t("sc_role_fit") }}</th>
                             <th>{{ i18n.t("value") }}</th>
                             <th>{{ i18n.t("sc_risk") }}</th>
-                            <th>{{ i18n.t("sc_origin") }}</th>
+                            <th>{{ i18n.t("sc_duty") }}</th>
+                            <th>{{ i18n.t("sc_observation_source") }}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -260,7 +261,14 @@
                             <td class="sc-risks">
                                 {% for f in v.row.risk_flag_keys %}<span class="sc-badge sc-badge-risk">{{ i18n.t(f.as_str()) }}</span>{% endfor %}
                             </td>
-                            <td>{% if v.row.from_shadow %}<span class="sc-badge sc-badge-shadow">{{ i18n.t("sc_origin_shadow") }}</span>{% else %}<span class="sc-badge sc-badge-active">{{ i18n.t("sc_origin_active") }}</span>{% endif %}</td>
+                            <td>{% match v.row.duty_key %}{% when Some with (key) %}{{ i18n.t(key) }}{% when None %}{{ i18n.t("unknown") }}{% endmatch %}
+                                {% if let Some(reason) = v.row.reason_key %}<br>{{ i18n.t(reason) }}{% endif %}</td>
+                            <td>{{ i18n.t(v.row.source_key) }}
+                                {% if let Some(name) = v.row.source_observer %} · {{ name }}{% endif %}
+                                {% if let Some(date) = v.row.source_date %} · {{ date }}{% endif %}
+                                {% if let Some(id) = v.row.fixture_id %}<br>{{ id }}{% endif %}
+                                {% if let Some(question) = v.row.question_key %}<br>{{ i18n.t(question) }}{% endif %}
+                                {% if v.row.from_shadow %}<br>{{ i18n.t("sc_origin_shadow") }}{% endif %}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -295,7 +303,7 @@
                                 <th class="sc-num">{{ i18n.t("sc_observations") }}</th>
                                 <th class="sc-num">{{ i18n.t("sc_reports_produced") }}</th>
                                 <th>{{ i18n.t("sc_status") }}</th>
-                                <th>{{ i18n.t("sc_role_profile") }}</th>
+                                <th>{{ i18n.t("sc_duty") }}</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -316,7 +324,7 @@
                                 <td class="sc-num">{{ v.row.observation_count }}</td>
                                 <td class="sc-num">{{ v.row.reports_produced }}</td>
                                 <td>{% if v.row.completed %}<span class="sc-badge sc-badge-completed">{{ i18n.t("sc_completed") }}</span>{% else %}<span class="sc-badge sc-badge-active-state">{{ i18n.t("sc_active_state") }}</span>{% endif %}</td>
-                                <td class="sc-role-profile">T&nbsp;{{ v.min_technical_display }} · M&nbsp;{{ v.min_mental_display }} · P&nbsp;{{ v.min_physical_display }}</td>
+                                <td>{{ i18n.t(v.row.duty_key) }}{% if let Some(reason) = v.row.reason_key %}<br>{{ i18n.t(reason) }}{% endif %}</td>
                             </tr>
                             {% endfor %}
                         </tbody>

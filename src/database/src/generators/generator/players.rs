@@ -1,7 +1,7 @@
 use crate::generators::player::SquadRole;
+use crate::generators::world_start::WorldStart;
 use crate::generators::{PlayerGenerator, PositionType};
 use crate::{DatabaseEntity, ForeignPlayerEntry};
-use chrono::Local;
 use core::PeopleNameGeneratorData;
 use core::utils::IntegerUtils;
 use core::{AcademyGenerationContext, AcademyIntakeState, PlayerGenerator as CorePlayerGenerator};
@@ -249,7 +249,7 @@ impl DatabaseGenerator {
             .find(|c| c.id == country_id)
             .map(|c| c.code.to_ascii_lowercase())
             .unwrap_or_default();
-        let now = Local::now().date_naive();
+        let now = WorldStart::local_today();
 
         let (min_age, max_age) = match team_type {
             TeamType::U18 => (14, 18),

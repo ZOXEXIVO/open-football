@@ -91,6 +91,7 @@ impl Schedule {
                 result: None,
                 // League fixtures carry no knockout bracket position.
                 cup_round: None,
+                cup_edition: None,
                 cup_total_rounds: None,
             })
             .collect();

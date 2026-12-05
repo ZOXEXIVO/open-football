@@ -1,3 +1,4 @@
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::squad::SquadAssetClass;
 use crate::{ContractType, PathwayStage, Person, Player, PlayerSquadStatus, TeamType};
 use chrono::NaiveDate;
@@ -59,7 +60,9 @@ impl FreeAgentReleaseReason {
 /// substitutes the main team's world reputation when pricing the player.
 pub struct ReleaseEligibilityContext {
     pub date: NaiveDate,
-    /// Average current ability of the club's main squad — the "team level"
+    /// Assessed playing level of this player in the club’s records.
+    pub observed_level: Option<u8>,
+    /// Mean assessed playing level of the club’s main squad
     /// the player is measured against.
     pub squad_avg_ability: u8,
     /// The player's market value as the caller's pricing model sees it
@@ -99,6 +102,7 @@ impl Default for ReleaseEligibilityContext {
     fn default() -> Self {
         ReleaseEligibilityContext {
             date: NaiveDate::default(),
+            observed_level: None,
             squad_avg_ability: 0,
             market_value: 0.0,
             annual_wage_bill: 0,
@@ -243,7 +247,14 @@ impl AutomaticReleaseEligibility {
             return Some(AutomaticReleaseBlock::ProtectedAsset);
         }
 
-        let ability = player.player_attributes.current_ability as i16;
+        let Some(level) = ctx.observed_level.or_else(|| {
+            AbilityEstimator::on(player, ctx.date)
+                .for_shirt()
+                .map(|r| r.level.round() as u8)
+        }) else {
+            return Some(AutomaticReleaseBlock::ProtectedAsset);
+        };
+        let ability = i16::from(level);
         let avg = ctx.squad_avg_ability as i16;
         let age = player.age(ctx.date);
         let clearly_below = ability <= avg - Self::QUALITY_GAP;
@@ -365,6 +376,7 @@ mod tests {
     use crate::PlayerFieldPositionGroup;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerClubContract, PlayerPlan, PlayerPosition,
@@ -397,6 +409,7 @@ mod tests {
         ) -> ReleaseEligibilityContext {
             ReleaseEligibilityContext {
                 date: Self::date(),
+                observed_level: None,
                 squad_avg_ability: 100,
                 market_value,
                 annual_wage_bill: 1_200_000,
@@ -427,7 +440,7 @@ mod tests {
                 potential_ability: ability,
                 ..Default::default()
             };
-            PlayerBuilder::new()
+            let mut player = PlayerBuilder::new()
                 .id(1)
                 .full_name(FullName::new("Test".to_string(), "Player".to_string()))
                 .birth_date(NaiveDate::from_ymd_opt(birth_year, 1, 1).unwrap())
@@ -443,7 +456,9 @@ mod tests {
                 .player_attributes(attrs)
                 .contract(contract)
                 .build()
-                .unwrap()
+                .unwrap();
+            TestDisplay::at_level(&mut player, Self::date(), ability);
+            player
         }
     }
 

@@ -29,6 +29,17 @@ use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
 use nalgebra::Vector3;
 
 impl Ball {
+    /// Only the first airborne touch by a contestant resolves the duel.
+    /// Another player cutting out the delivery ends the observation.
+    pub(crate) fn record_aerial_contact(&mut self, player: u32) {
+        let Some([a, b]) = self.aerial_challengers.take() else {
+            return;
+        };
+        if self.position.z > AerialReach::VOLLEY && (player == a || player == b) {
+            self.completed_aerial_duel = Some([player, if player == a { b } else { a }]);
+        }
+    }
+
     /// The defender's share of an even duel: he is facing the ball, the
     /// man it was played to has it dropping over his shoulder.
     const DUEL_PARITY: f32 = 0.55;
@@ -45,7 +56,7 @@ impl Ball {
     const HEADED_APEX_SPREAD: f32 = 1.5;
     /// Ticks the header is nobody's, so it leaves the two men before
     /// either can claim it.
-    pub(in crate::r#match::engine::ball::ball) const HEADED_SEPARATION: usize = 12;
+    pub(crate) const HEADED_SEPARATION: usize = 12;
     /// How long the ball waits for a man who has won it to be up for it
     /// (0.25 s) before it is a loose ball again.
     const HEADED_DEADLINE: u64 = 25;
@@ -114,6 +125,7 @@ impl Ball {
         let theirs = sc::aerial_outfield_defender(challenger, minute)
             * AerialReach::reach_difficulty(self.position.z, challenger.skills.physical.jumping);
         let ours = if PlayerReach::can_strike(self, receiver, true) {
+            self.aerial_challengers = Some([receiver.id, challenger.id]);
             sc::aerial_outfield_attacker(receiver, minute)
                 * AerialReach::reach_difficulty(self.position.z, receiver.skills.physical.jumping)
         } else {
@@ -201,6 +213,7 @@ impl Ball {
         let (Some(attacker), Some(defender)) = (under(false), under(true)) else {
             return;
         };
+        self.aerial_challengers = Some([attacker.id, defender.id]);
         self.aerial_decided = true;
         #[cfg(feature = "match-logs")]
         context

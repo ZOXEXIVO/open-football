@@ -93,6 +93,7 @@ fn stats(
         passes_into_box: 0,
         crosses_attempted: 0,
         crosses_completed: 0,
+        aerial_duels: None,
         xg_chain: 0.0,
         xg_buildup: 0.0,
         miscontrols: 0,
@@ -260,6 +261,67 @@ mod recruitment_pledge {
 
     fn forward() -> Player {
         build_player(PlayerPositionType::Striker, PersonAttributes::default())
+    }
+
+    #[test]
+    fn football_audit_coaching_delivery_and_eligible_starts_are_distinct_signed_terms() {
+        use crate::club::player::model::settlement::AssuranceSubject;
+        use crate::transfers::deal::coaching::CoachingBlock;
+        let mut player = forward();
+        let mut pitch = invite(
+            &player,
+            PitchClaim::Start {
+                position: player.position(),
+                share: 0.6,
+                injured_player: None,
+            },
+        );
+        let made = pitch.proposed_on;
+        let block = CoachingBlock {
+            focus: SkillType::Crossing,
+            specialist: 19,
+            days: 2,
+            starts_on: made,
+            review_on: made + chrono::Duration::days(12),
+        };
+        pitch.coaching = Some(block);
+        pitch.until = block.review_on;
+        player.accept_recruitment_pitch(pitch, made, false);
+        for day in 1..=10 {
+            let date = made + chrono::Duration::days(day);
+            player.on_match_overlooked(false);
+            player.observe_pledge_fixture(pitch.team_id, date, false, None);
+            if day <= 2 {
+                player.attend_coaching(date, block, true);
+            }
+        }
+        let review = pitch.until + chrono::Duration::days(1);
+        player.review_recruitment_role(7, 20, review, &[]);
+        player.verify_promises(review, Some(7));
+        let outcomes = &player.decision_history.assurance_outcomes;
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(
+            (
+                outcomes[0].id.subject,
+                outcomes[0].delivered_required,
+                outcomes[0].kept
+            ),
+            (AssuranceSubject::Coaching, Some((2, 2)), true)
+        );
+        assert_eq!(
+            (
+                outcomes[1].id.subject,
+                outcomes[1].delivered_required,
+                outcomes[1].kept
+            ),
+            (
+                AssuranceSubject::Manager(ManagerPromiseKind::StartingRole),
+                Some((0, 6)),
+                false
+            )
+        );
+        assert!(player.claim_assurances(Some(20)).is_empty());
+        assert_eq!(player.claim_assurances(Some(19)).len(), 1);
     }
 
     #[test]
@@ -447,9 +509,18 @@ mod recruitment_pledge {
         let row = p.decision_history.recruitment_pledges[0];
         assert_eq!(
             (row.pitch.manager_id, row.eligible, row.outcome),
-            (19, 1, Some(PledgeOutcome::Withdrawn))
+            (19, 1, None)
         );
         assert_eq!(p.rapport.score(20), 0);
+        let floors = PlanFloor::of(&p, 20, &ShareClimate::ONE_COMPETITION, d(2026, 9, 3));
+        assert!(floors.iter().any(|floor| (floor.share - 0.6).abs() < 0.001));
+        for _ in 0..9 {
+            p.observe_pledge_fixture(pitch.team_id, d(2026, 9, 4), false, None);
+        }
+        p.review_recruitment_role(7, 20, d(2027, 5, 31), &[]);
+        assert!(p.claim_assurances(Some(20)).is_empty());
+        assert_eq!(p.claim_assurances(Some(19)).len(), 1);
+        assert!(p.rapport.score(19) < 0);
         let mut p = forward();
         p.accept_recruitment_pitch(pitch, pitch.proposed_on, false);
         p.player_attributes.is_injured = true;
@@ -1715,6 +1786,79 @@ fn run_match(p: &mut Player, participation: MatchParticipation) {
     let s = stats(6.5, 0, 0, 0, PlayerFieldPositionGroup::Midfielder);
     let o = outcome(&s, 6.5, false, false, false, false, 1, 1, participation);
     p.on_match_played(&o);
+}
+
+#[test]
+fn unnumbered_playing_time_review_needs_an_opportunity_the_manager_could_have_given() {
+    use crate::club::player::player::ManagerPromiseKind;
+    let issued = d(2026, 8, 15);
+    let due = d(2026, 9, 14);
+    let line = stats(6.5, 0, 0, 0, PlayerFieldPositionGroup::Midfielder);
+    let play = |player: &mut Player, date, participation| {
+        let mut game = outcome(&line, 6.5, false, false, false, false, 1, 1, participation);
+        game.date = date;
+        player.on_match_played(&game);
+    };
+    for (number, omitted, next_appearance, expected_at_deadline) in [
+        (None, false, true, None),
+        (None, false, false, None),
+        (None, true, false, Some(false)),
+        (Some(3), false, false, Some(false)),
+        (Some(2), false, false, Some(true)),
+    ] {
+        let mut p = build_player(PlayerPositionType::MidfielderCenter, Default::default());
+        // The club had already given the player a sufficient sample before the talk.
+        for _ in 0..8 {
+            p.on_match_overlooked(false);
+        }
+        p.record_promise_full(
+            ManagerPromiseKind::PlayingTime,
+            issued,
+            30,
+            Some(77),
+            number,
+            false,
+        );
+        play(&mut p, d(2026, 8, 22), MatchParticipation::Starter);
+        if omitted {
+            p.on_match_overlooked(false);
+        } else {
+            play(&mut p, d(2026, 9, 5), MatchParticipation::Substitute);
+        }
+        p.verify_promises(due, Some(1));
+        assert_eq!(
+            p.decision_history
+                .assurance_outcomes
+                .first()
+                .map(|r| r.kept),
+            expected_at_deadline,
+            "with two eligible fixtures, explicit count {number:?}, eligible omission {omitted}"
+        );
+        if expected_at_deadline.is_some() {
+            continue;
+        }
+        assert_eq!(p.promises[0].deadline, due);
+        assert_eq!(p.promises[0].made_on, issued);
+        assert!(!p.happiness.recent_events.iter().any(|e| matches!(
+            e.event_type,
+            HappinessEventType::PromiseKept | HappinessEventType::PromiseBroken
+        )));
+        p.verify_promises(due, Some(1));
+        if next_appearance {
+            play(&mut p, d(2026, 9, 19), MatchParticipation::Substitute);
+        } else {
+            p.on_match_overlooked(false);
+        }
+        let reviewed = d(2026, 9, 21);
+        p.verify_promises(reviewed, Some(1));
+        p.verify_promises(reviewed, Some(1));
+        let receipts = &p.decision_history.assurance_outcomes;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].kept, next_appearance);
+        assert_eq!(receipts[0].id.speaker, Some(77));
+        let delivered = if next_appearance { 3 } else { 2 };
+        assert_eq!(receipts[0].delivered_required, Some((delivered, 3)));
+    }
 }
 
 #[test]
@@ -4916,21 +5060,26 @@ fn match_readiness_stays_in_zero_to_twenty_band_and_never_overshoots() {
 use crate::MatchSelectionContext;
 use crate::PlayerClubContract;
 use crate::PlayerSquadStatus;
+use crate::PrivateTalkReason;
 use crate::RecognitionEventContext;
 use crate::RecognitionEventKind;
 use crate::SelectionDecisionScope;
 use crate::SelectionOmissionReason;
 use crate::SelectionRole;
+use crate::SkillType;
 use crate::TransferInterestEvidence;
 use crate::TransferInterestKind;
 use crate::TransferInterestReaction;
 use crate::TransferInterestSource;
 use crate::TransferInterestStage;
 use crate::club::StaffStub;
+use crate::club::player::ManagerPromiseKind;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::behaviour_config::MoraleEventCatalog;
 use crate::club::player::training::training::PlayerTraining;
 use crate::club::staff::Staff;
+use crate::club::staff::coach::shares::PlanFloor;
+use crate::club::staff::coach::shares::ShareClimate;
 use crate::{TrainingIntensity, TrainingSession, TrainingType};
 use chrono::Duration;
 use chrono::NaiveDateTime;
@@ -6506,7 +6655,7 @@ mod relationship_arc {
             .expect("private talk context attached");
         assert_eq!(
             private.reason,
-            crate::PrivateTalkReason::PlayingTime,
+            PrivateTalkReason::PlayingTime,
             "dominant signal must drive the reason"
         );
     }

@@ -2757,8 +2757,12 @@ impl MarketClearingFixtures {
     /// transfer plan initialized with a single open SquadPadding
     /// request for a defender.
     fn country_with_defender_request() -> Country {
-        let main =
-            EmergencyFillFixtures::team(10, "FC", "fc", DepthPipelineFixtures::balanced_squad());
+        use crate::club::player::statistics::TestDisplay;
+        let mut squad = DepthPipelineFixtures::balanced_squad();
+        for player in &mut squad {
+            TestDisplay::at_level(player, EmergencyFillFixtures::d(2026, 6, 10), 62);
+        }
+        let main = EmergencyFillFixtures::team(10, "FC", "fc", squad);
         let mut club = EmergencyFillFixtures::club(100, "FC", main);
         club.transfer_plan.initialized = true;
         club.transfer_plan
