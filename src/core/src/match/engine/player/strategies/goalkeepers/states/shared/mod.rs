@@ -23,6 +23,12 @@ use crate::r#match::{
     StateProcessingContext,
 };
 #[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperCommitDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperRangeDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperVoiceDiag;
+#[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{KeeperActionDiag, KeeperDiveDiag};
 use nalgebra::Vector3;
 use std::env::var;
@@ -1234,7 +1240,7 @@ impl KeeperBallClaim {
         // and a ball on the halfway line says nothing about his voice.
         #[cfg(feature = "match-logs")]
         if (ball - ctx.player.position).magnitude() < 120.0 {
-            crate::mid_run_diag::KeeperVoiceDiag::note(
+            KeeperVoiceDiag::note(
                 ctx.player.skills.goalkeeping.communication,
                 prof.communication,
                 ball.z > KeeperAerialClaim::MIN_HEIGHT,
@@ -1553,9 +1559,9 @@ impl KeeperAerialClaim {
                     ClaimIntent::Punch => ClaimAction::Punch,
                 },
             );
-            crate::mid_run_diag::KeeperActionDiag::note(3);
+            KeeperActionDiag::note(3);
             let range = (claim.meeting_point - ctx.player.position).magnitude();
-            crate::mid_run_diag::KeeperActionDiag::add(8, (range * 100.0).max(0.0) as u64);
+            KeeperActionDiag::add(8, (range * 100.0).max(0.0) as u64);
         }
     }
 
@@ -2469,6 +2475,7 @@ impl LaunchModel {
         let gap = (across * across + climb * climb).sqrt();
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             R::add(range_band, 23, (target.goal_line_z * 100.0).max(0.0) as u64);
             if climb > 0.0 {
@@ -2479,6 +2486,7 @@ impl LaunchModel {
         let walkable = KeeperShotReaction::ground_left(ctx, prof, ticks);
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             KeeperDiveDiag::add(8, (gap.max(0.0) * 10.0) as u64);
             KeeperDiveDiag::add(9, (walkable.max(0.0) * 10.0) as u64);
@@ -2502,9 +2510,9 @@ impl LaunchModel {
         if self.gap < KeeperShotDive::STANDING_GAP {
             #[cfg(feature = "match-logs")]
             {
-                crate::mid_run_diag::KeeperRangeDiag::note(self.range_band, 10);
+                KeeperRangeDiag::note(self.range_band, 10);
                 if self.climb > 0.0 {
-                    crate::mid_run_diag::KeeperRangeDiag::note(self.range_band, 18);
+                    KeeperRangeDiag::note(self.range_band, 18);
                 }
             }
             return false;
@@ -2513,7 +2521,7 @@ impl LaunchModel {
         KeeperDiveDiag::note(4);
         if self.gap > self.base_reach * KeeperShotDive::DESPAIR_REACH {
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperRangeDiag::note(self.range_band, 11);
+            KeeperRangeDiag::note(self.range_band, 11);
             return false;
         }
         #[cfg(feature = "match-logs")]
@@ -2523,13 +2531,14 @@ impl LaunchModel {
             // He can step to this one. Staying on his feet is the better
             // save and the more common picture.
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperRangeDiag::note(self.range_band, 12);
+            KeeperRangeDiag::note(self.range_band, 12);
             return false;
         }
         #[cfg(feature = "match-logs")]
         {
             KeeperDiveDiag::note(6);
             KeeperActionDiag::note(15);
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::{KeeperQualityDiag as Q, KeeperRangeDiag as R};
             R::note(self.range_band, 5);
             R::note(self.range_band, 13);
@@ -2553,6 +2562,7 @@ impl LaunchModel {
 
     #[cfg(feature = "match-logs")]
     fn note_launch(&self, ctx: &StateProcessingContext, target: &ShotTarget, goal: Vector3<f32>) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperCommitDiag as C;
         let b = &ctx.tick_context.positions.ball;
         let to_plane = (ctx.player.position.x - b.position.x) / b.velocity.x;
@@ -2884,10 +2894,7 @@ impl KeeperShotReaction {
                 // ignores dominate every tick counted here and the mean
                 // reads nineteen metres across him.
                 if (true_line - own_goal.y).abs() <= GOAL_WIDTH {
-                    crate::mid_run_diag::KeeperCommitDiag::note_steer(
-                        belief - held,
-                        true_line - held,
-                    );
+                    KeeperCommitDiag::note_steer(belief - held, true_line - held);
                 }
             }
         }
@@ -3073,6 +3080,7 @@ impl KeeperShotDive {
         let goal: Vector3<f32> = ctx.ball().direction_to_own_goal();
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
                 .magnitude();
@@ -3104,6 +3112,7 @@ impl KeeperShotDive {
         if target.goal_line_z > GOAL_HEIGHT + Self::CROSSBAR_MARGIN {
             #[cfg(feature = "match-logs")]
             {
+                #[cfg(feature = "match-logs")]
                 use crate::mid_run_diag::KeeperRangeDiag as R;
                 let strike = (target.struck_from
                     - Vector3::new(goal.x, goal.y, target.struck_from.z))
@@ -3114,6 +3123,7 @@ impl KeeperShotDive {
         }
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
                 .magnitude();
@@ -3122,6 +3132,7 @@ impl KeeperShotDive {
         if (target.goal_line_y - goal.y).abs() > GOAL_WIDTH + SHOULDER {
             #[cfg(feature = "match-logs")]
             {
+                #[cfg(feature = "match-logs")]
                 use crate::mid_run_diag::KeeperRangeDiag as R;
                 let strike = (target.struck_from
                     - Vector3::new(goal.x, goal.y, target.struck_from.z))
@@ -3132,6 +3143,7 @@ impl KeeperShotDive {
         }
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
                 .magnitude();
@@ -3153,6 +3165,7 @@ impl KeeperShotDive {
         let _ = goal;
         #[cfg(feature = "match-logs")]
         let range_band = {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
             let target = ctx.tick_context.ball.cached_shot_target.as_ref()?;
             let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
@@ -3168,7 +3181,7 @@ impl KeeperShotDive {
         // [`KeeperShotReaction`].
         if !KeeperShotReaction::has_reacted(ctx, &prof) {
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperRangeDiag::note(range_band, 9);
+            KeeperRangeDiag::note(range_band, 9);
             return None;
         }
         #[cfg(feature = "match-logs")]

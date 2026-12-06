@@ -186,6 +186,7 @@ impl ActionLapse {
 /// harness prints them.
 #[cfg(feature = "match-logs")]
 pub mod lapse_diag {
+    use std::array::from_fn;
     pub struct LapseDiag;
     use super::LapseFamily;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -240,7 +241,7 @@ pub mod lapse_diag {
             )
         }
         pub fn errors_by_phase() -> [u64; PHASES] {
-            std::array::from_fn(|i| ERRORS_BY_PHASE[i].load(Ordering::Relaxed))
+            from_fn(|i| ERRORS_BY_PHASE[i].load(Ordering::Relaxed))
         }
     }
 }

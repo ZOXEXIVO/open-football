@@ -1,4 +1,6 @@
 use crate::r#match::engine::ball::ball::HandlingVerdict;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperFeetDecision,
     KeeperRead, ReadLevel,
@@ -9,6 +11,8 @@ use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 const PICKUP_DISTANCE_THRESHOLD: f32 = 1.0; // Maximum distance to actually gather the ball
 /// The state is entered from up to ~10u away (a keeper walking onto a
@@ -106,8 +110,7 @@ impl StateProcessingHandler for GoalkeeperPickingUpState {
             // Generate a pickup event
             state_change.events.add_player_event({
                 #[cfg(feature = "match-logs")]
-                crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE[1]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                GATHER_SOURCE[1].fetch_add(1, Ordering::Relaxed);
                 PlayerEvent::CaughtBall(ctx.player.id)
             });
 

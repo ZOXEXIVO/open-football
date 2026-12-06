@@ -52,8 +52,12 @@
 use crate::r#match::MatchContext;
 use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::Ball;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
 use crate::r#match::events::EventCollection;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::FrameDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 use std::env::var;
@@ -433,11 +437,11 @@ impl Ball {
             return;
         };
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::FrameDiag::note(hit.part);
+        FrameDiag::note(hit.part);
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note_hit();
+        FrameTrace::note_hit();
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(
+        FrameTrace::open(format!(
             "=== {:?} at ({:.2}, {:.2}, {:.2})  in ({:.2}, {:.2}, {:.2}) -> out ({:.2}, {:.2}, {:.2})  travel {:.2} ===",
             hit.part,
             hit.position.x,

@@ -15,6 +15,8 @@ use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
     SteeringBehavior,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::DefenceDiag;
 use nalgebra::Vector3;
 
 #[derive(Default, Clone)]
@@ -207,7 +209,7 @@ impl StateProcessingHandler for DefenderMarkingState {
             // What did the leash actually cost this duel? See
             // `DefenceDiag::note_mark_leash`.
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::DefenceDiag::note_mark_leash(
+            DefenceDiag::note_mark_leash(
                 (want - opponent_to_mark.position).magnitude(),
                 (desired_position - opponent_to_mark.position).magnitude(),
                 (desired_position - want).magnitude(),

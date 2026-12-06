@@ -8,6 +8,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::{
     Ball, ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
 use nalgebra::Vector3;
 use std::f32::consts::FRAC_PI_4;
 
@@ -64,7 +66,7 @@ impl GoalkeeperPunchingState {
     pub fn strike(ctx: &StateProcessingContext) -> StateChangeResult {
         let prof = GoalkeeperSkillProfile::from_ctx(ctx);
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperActionDiag::note(6);
+        KeeperActionDiag::note(6);
         let direction = Self::punch_direction(ctx);
         let rise = Ball::launch_speed_for_apex(Self::MIN_APEX + prof.aerial_command * 2.0);
         let range = 120.0 + prof.aerial_command * 80.0;

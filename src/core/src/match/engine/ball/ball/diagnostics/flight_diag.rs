@@ -22,8 +22,11 @@
 //! can move it without touching the velocity. "The ball jumped" is not
 //! actionable; "the ball jumped 91u inside `try_block_shot`" is.
 
+use crate::r#match::engine::ball::ball::Ball;
 use crate::r#match::player::state::PlayerState;
 use nalgebra::Vector3;
+use std::array::from_fn;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Apex bands in metres. A real football tops out around 30 m from
@@ -102,7 +105,7 @@ pub const STAGE_KEEPER_BODY: usize = 12;
 
 /// The stages above that are RESTARTS — moving the ball is their job,
 /// so their relocations are reported apart from the unexplained ones.
-pub const RESTART_STAGES: std::ops::Range<usize> = STAGE_GOAL..STAGE_BOUNDARY;
+pub const RESTART_STAGES: Range<usize> = STAGE_GOAL..STAGE_BOUNDARY;
 
 /// Horizontal jumps a stage produced that its own velocity cannot
 /// explain, and their summed / worst magnitude in game units.
@@ -177,7 +180,7 @@ impl FlightDiag {
     /// what names the offending site when an apex comes back absurd —
     /// a bare count says a bug exists but not which kick wrote it.
     pub fn note_launch(vz: f32, z: f32, striker_state: Option<usize>) {
-        let apex = crate::r#match::engine::ball::ball::Ball::apex_for_launch(vz) + z.max(0.0);
+        let apex = Ball::apex_for_launch(vz) + z.max(0.0);
         LAUNCHES.fetch_add(1, Ordering::Relaxed);
         let band = APEX_BANDS.iter().position(|&b| apex < b).unwrap_or(7);
         APEX_HIST[band].fetch_add(1, Ordering::Relaxed);
@@ -195,7 +198,7 @@ impl FlightDiag {
     /// Per-state count of launches above 30 m, indexed by
     /// `PlayerState::compact_id`.
     pub fn absurd_by_state() -> [u64; PlayerState::COMPACT_SLOTS] {
-        std::array::from_fn(|i| ABSURD_BY_STATE[i].load(Ordering::Relaxed))
+        from_fn(|i| ABSURD_BY_STATE[i].load(Ordering::Relaxed))
     }
 
     /// Sample the ball's realised flight once per tick.
@@ -290,13 +293,13 @@ impl FlightDiag {
     }
 
     pub fn pass_completed_snapshot() -> [u64; 5] {
-        std::array::from_fn(|b| PASS_COMPLETED[b].load(Ordering::Relaxed))
+        from_fn(|b| PASS_COMPLETED[b].load(Ordering::Relaxed))
     }
 
     pub fn pass_snapshot() -> [PassShapeRow; 5] {
-        std::array::from_fn(|b| {
+        from_fn(|b| {
             (
-                std::array::from_fn(|s| PASS_SHAPE[b][s].load(Ordering::Relaxed)),
+                from_fn(|s| PASS_SHAPE[b][s].load(Ordering::Relaxed)),
                 PASS_TRAFFIC_LIFT[b].load(Ordering::Relaxed),
                 PASS_AIRBORNE[b].load(Ordering::Relaxed),
                 PASS_LIFTED[b].load(Ordering::Relaxed),
@@ -311,7 +314,7 @@ impl FlightDiag {
     pub fn launch_snapshot() -> (u64, [u64; 8], f32, f32, f32) {
         (
             LAUNCHES.load(Ordering::Relaxed),
-            std::array::from_fn(|i| APEX_HIST[i].load(Ordering::Relaxed)),
+            from_fn(|i| APEX_HIST[i].load(Ordering::Relaxed)),
             APEX_MAX_MM.load(Ordering::Relaxed) as f32 / 1000.0,
             PEAK_Z_MM.load(Ordering::Relaxed) as f32 / 1000.0,
             PEAK_SPEED_X1000.load(Ordering::Relaxed) as f32 / 1000.0,
@@ -320,7 +323,7 @@ impl FlightDiag {
 
     /// Per-stage `(count, mean_units, max_units, peak_speed)`.
     pub fn jump_snapshot() -> [(u64, f32, f32, f32); 13] {
-        std::array::from_fn(|i| {
+        from_fn(|i| {
             let n = JUMPS[i].load(Ordering::Relaxed);
             let mean = if n == 0 {
                 0.0

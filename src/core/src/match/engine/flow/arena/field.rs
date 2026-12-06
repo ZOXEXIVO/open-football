@@ -2,6 +2,8 @@ use crate::Tactics;
 use crate::club::staff::CoachMatchSnapshot;
 use crate::r#match::MATCH_TIME_INCREMENT_MS;
 use crate::r#match::ball::Ball;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus;
 use crate::r#match::engine::flow::arena::formation_variant::{
     FormationLine, FormationVariant, VacatedSlot,
 };
@@ -189,9 +191,7 @@ impl MatchField {
     /// see [`PLAYER_EXPECTED`](crate::r#match::engine::ball::ball::teleport::PLAYER_EXPECTED).
     pub fn reset_players_positions(&mut self, reason: ResetReason) {
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus::note_firing(
-            reason.census_site(),
-        );
+        PlayerTeleportCensus::note_firing(reason.census_site());
         let keep = reason.keeps_in_place();
         self.players.iter_mut().for_each(|p| {
             // ⚠ **A dismissed player does not come back on.**
@@ -210,11 +210,7 @@ impl MatchField {
                 return;
             }
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus::note(
-                reason.census_site(),
-                p.position,
-                p.start_position,
-            );
+            PlayerTeleportCensus::note(reason.census_site(), p.position, p.start_position);
             p.position = p.start_position;
             p.velocity = Vector3::zeros();
 

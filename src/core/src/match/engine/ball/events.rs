@@ -2,6 +2,8 @@ use crate::r#match::engine::ball::ball::PossessionSource;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::diagnostics::delivery_diag::TouchKind;
 use crate::r#match::engine::ball::ball::frame::FramePart;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::CREDIT_TARGET;
 use crate::r#match::engine::player::events::players::{FoulSource, PlayerEventDispatcher};
 use crate::r#match::engine::psychology::LapseFamily;
 use crate::r#match::engine::zones::Progression;
@@ -13,6 +15,8 @@ use crate::r#match::player::strategies::players::{
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use log::debug;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 #[derive(Copy, Clone, Debug)]
 pub enum BallEvent {
@@ -342,8 +346,7 @@ impl BallEventDispatcher {
         // handler sees an empty pass window and won't double-
         // credit.
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::ownership::reception_diag::CREDIT_TARGET
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        CREDIT_TARGET.fetch_add(1, Ordering::Relaxed);
         PlayerEventDispatcher::credit_completed_pass(receiver_id, passer_id, field, context);
         PlayerEventDispatcher::maybe_record_first_touch_loss(receiver_id, field, context);
         out.add(Event::PlayerEvent(PlayerEvent::ClaimBall(receiver_id)));

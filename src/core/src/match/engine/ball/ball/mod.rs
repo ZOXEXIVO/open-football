@@ -15,6 +15,10 @@
 //! grouping, so every `ball::ball::<module>::Item` path in the engine and
 //! in the dev harness keeps resolving.
 
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RestartCensus;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 pub mod boundary;
 pub mod contest;
 pub mod diagnostics;
@@ -1168,7 +1172,7 @@ impl Ball {
     /// Take the ball into `keeper_id`'s gloves.
     pub fn gather_in_hands(&mut self, keeper_id: u32, team_id: u32, tick: u64) {
         #[cfg(feature = "match-logs")]
-        ownership::reception_diag::GATHERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ownership::reception_diag::GATHERS.fetch_add(1, Ordering::Relaxed);
         self.record_touch(keeper_id, team_id, tick, true);
         self.held_in_hands = true;
         self.hands_since_tick = tick;
@@ -1394,7 +1398,7 @@ impl Ball {
         let is_the_throw = released && player_id == thrower && tick == self.last_release_tick;
         #[cfg(feature = "match-logs")]
         if !is_the_throw {
-            crate::mid_run_diag::RestartCensus::note_throw_outcome(
+            RestartCensus::note_throw_outcome(
                 released,
                 player_id == thrower,
                 team_id.is_some() && team_id == self.throw_in_team,

@@ -5,8 +5,10 @@
 #![cfg(all(test, feature = "match-logs"))]
 
 use super::goal_celebration_tests::squad;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::team_census::{LedgerState, PossessionEnd};
 use crate::r#match::engine::result::{MatchTally, PlayingTime};
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::teamplay::census::{TeamCensus, TeamCensusInputs};
 use crate::r#match::{DeadTime, MatchField, MatchState};
 

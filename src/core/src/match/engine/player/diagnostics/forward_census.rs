@@ -16,10 +16,12 @@ use crate::r#match::engine::teamplay::plans::attack::AttackPlan;
 use crate::r#match::engine::teamplay::possession::TeamPossession;
 use crate::r#match::forwarders::states::shared::ForwardRead;
 use crate::r#match::forwarders::states::{ForwardFamily, ForwardState};
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::{
     ChallengeOutcome, ChaseYield, DefenderCensus, DispatchRedirect, HeaderBooking, HeaderRule,
     SpellEnd,
 };
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::midfielder_census::BallHeld;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::box_movement::BoxMovement;
@@ -28,6 +30,7 @@ use crate::r#match::{
     MatchField, MatchPlayer, MatchTally, PlayerSide, StateProcessingContext, StateProcessingResult,
 };
 use nalgebra::Vector3;
+use std::array::from_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A forward's place in the front line, by his slot in the formation, on the
@@ -1800,17 +1803,17 @@ impl ForwardCensus {
     // ── Totals ───────────────────────────────────────────────────────
 
     fn read<const N: usize>(counters: &[AtomicU64; N]) -> [u64; N] {
-        std::array::from_fn(|i| counters[i].load(Ordering::Relaxed))
+        from_fn(|i| counters[i].load(Ordering::Relaxed))
     }
 
     fn read2<const N: usize, const M: usize>(counters: &[[AtomicU64; M]; N]) -> [[u64; M]; N] {
-        std::array::from_fn(|i| Self::read(&counters[i]))
+        from_fn(|i| Self::read(&counters[i]))
     }
 
     fn read3<const N: usize, const M: usize, const K: usize>(
         counters: &[[[AtomicU64; K]; M]; N],
     ) -> [[[u64; K]; M]; N] {
-        std::array::from_fn(|i| Self::read2(&counters[i]))
+        from_fn(|i| Self::read2(&counters[i]))
     }
 
     pub fn snapshot() -> ForwardCensusSnapshot {
@@ -1818,7 +1821,7 @@ impl ForwardCensus {
         ForwardCensusSnapshot {
             motion_ticks: Self::read3(&MOTION_TICKS),
             motion_path_mm: Self::read3(&MOTION_PATH_MM),
-            motion_bands: std::array::from_fn(|p| Self::read3(&MOTION_BANDS[p])),
+            motion_bands: from_fn(|p| Self::read3(&MOTION_BANDS[p])),
             sprints: Self::read3(&SPRINTS),
             state_ticks: Self::read(&STATE_TICKS),
             state_ball_ticks: Self::read(&STATE_BALL_TICKS),
@@ -1870,7 +1873,7 @@ impl ForwardCensus {
             approved: Self::read(&APPROVED),
             taken: Self::read(&TAKEN),
             refused: Self::read2(&REFUSED),
-            doors: std::array::from_fn(|s| Self::read2(&DOORS[s])),
+            doors: from_fn(|s| Self::read2(&DOORS[s])),
             phase_ticks: Self::read(&PHASE_TICKS),
             relaxed_alert_changes: load(&RELAXED_ALERT_CHANGES),
             relaxed_alert_reversed: load(&RELAXED_ALERT_REVERSED),

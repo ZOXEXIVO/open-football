@@ -24,6 +24,8 @@ use crate::r#match::player::diagnostics::motion_diag::DoorCensus;
 use crate::r#match::player::memory::PlayerMemory;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::state::PlayerState::{Defender, Forward, Goalkeeper, Midfielder};
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::shared::PlayerOperationsImpl;
 use crate::r#match::player::strategies::shared::PlayersOperationsImpl;
 use crate::r#match::player::strategies::shared::states::{
@@ -35,6 +37,10 @@ use crate::r#match::team::{ShapeDiscipline, TeamOperationsImpl};
 use crate::r#match::{
     BallOperationsImpl, ClaimIntent, GameTickContext, MatchContext, MatchPlayer, PlayerSide,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperMotionDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperPairDiag;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::ShapeCensus;
 use log::debug;
@@ -940,17 +946,15 @@ impl<'p> StateProcessor<'p> {
                     change.state.filter(|s| *s != processing_ctx.player.state)
                 {
                     let quick = processing_ctx.in_state_time <= 15;
-                    crate::mid_run_diag::KeeperMotionDiag::note_transition(quick);
+                    KeeperMotionDiag::note_transition(quick);
                     // …and WHICH two states, because the scalar above has
                     // never once been enough to act on. See `KeeperPairDiag`.
-                    crate::mid_run_diag::KeeperPairDiag::note(from as usize, to as usize, quick);
+                    KeeperPairDiag::note(from as usize, to as usize, quick);
                 } else if change
                     .state
                     .is_some_and(|s| s != processing_ctx.player.state)
                 {
-                    crate::mid_run_diag::KeeperMotionDiag::note_transition(
-                        processing_ctx.in_state_time <= 15,
-                    );
+                    KeeperMotionDiag::note_transition(processing_ctx.in_state_time <= 15);
                 }
             }
             // Fold the handler's result in. `merge_state_change` moves the
@@ -970,6 +974,7 @@ impl<'p> StateProcessor<'p> {
     /// answers is what he does while it is NOT, which is most of a match.
     #[cfg(feature = "match-logs")]
     fn note_keeper_motion(ctx: &StateProcessingContext, velocity: Option<Vector3<f32>>) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperMotionDiag;
 
         if !matches!(ctx.player.state, PlayerState::Goalkeeper(_)) {
@@ -1014,6 +1019,7 @@ impl<'p> StateProcessor<'p> {
     /// not what anybody watching sees.
     #[cfg(feature = "match-logs")]
     fn note_keeper_retreat(ctx: &StateProcessingContext, _velocity: Option<Vector3<f32>>) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperRetreatDiag;
 
         let PlayerState::Goalkeeper(gk_state) = ctx.player.state else {
@@ -1051,6 +1057,7 @@ impl<'p> StateProcessor<'p> {
     /// registers there as being on his goal line.
     #[cfg(feature = "match-logs")]
     fn note_keeper_excursion(ctx: &StateProcessingContext) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperExcursionDiag as D;
 
         let PlayerState::Goalkeeper(gk_state) = ctx.player.state else {
@@ -1142,6 +1149,7 @@ impl<'p> StateProcessor<'p> {
     /// numbers mean and why an event counter cannot answer the question.
     #[cfg(feature = "match-logs")]
     fn note_keeper_guard(ctx: &StateProcessingContext, moving: bool) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperGuardDiag;
 
         let PlayerState::Goalkeeper(gk_state) = ctx.player.state else {
@@ -1174,9 +1182,7 @@ impl<'p> StateProcessor<'p> {
         // Does reading the game buy anything? Split the same measurement
         // by the keeper's own positioning composite — the one that blends
         // positioning / anticipation / decisions / concentration.
-        let read = crate::r#match::player::strategies::players::ops::goalkeeper_skill::
-            GoalkeeperSkillProfile::from_ctx(ctx)
-            .positioning;
+        let read = GoalkeeperSkillProfile::from_ctx(ctx).positioning;
         let (ticks_slot, sum_slot) = if read >= 0.55 {
             (13, 14)
         } else if read <= 0.40 {

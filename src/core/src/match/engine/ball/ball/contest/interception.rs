@@ -18,6 +18,8 @@ use crate::r#match::player::diagnostics::defender_census::TakeRule;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::BoxPassDiag;
 use nalgebra::Vector3;
 
 /// **The interception duel, priced as a contest.**
@@ -512,7 +514,7 @@ impl Ball {
         {
             let in_box = context.penalty_area(true).contains(&self.position)
                 || context.penalty_area(false).contains(&self.position);
-            crate::mid_run_diag::BoxPassDiag::note_cut_out(in_box);
+            BoxPassDiag::note_cut_out(in_box);
             context.defender_census.borrow_mut().tag_take(
                 TakeRule::Interception,
                 player.id,

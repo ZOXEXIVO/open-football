@@ -20,6 +20,7 @@ use crate::{
 };
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::cmp::Ordering;
 
 type Engine = FootballEngine<840, 545>;
 type StatRead = fn(&PlayerMatchEndStats) -> f32;
@@ -244,9 +245,9 @@ fn equal_elevens_share_a_realistic_goal_count_and_the_home_side_wins_more() {
         let (h, a) = goals(&play(&home, &away, seed, false));
         total += (h + a) as u32;
         match h.cmp(&a) {
-            std::cmp::Ordering::Greater => home_wins += 1,
-            std::cmp::Ordering::Less => away_wins += 1,
-            std::cmp::Ordering::Equal => draws += 1,
+            Ordering::Greater => home_wins += 1,
+            Ordering::Less => away_wins += 1,
+            Ordering::Equal => draws += 1,
         }
     }
     let per_match = total as f32 / matches as f32;

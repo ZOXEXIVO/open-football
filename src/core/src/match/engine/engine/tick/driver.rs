@@ -12,6 +12,8 @@
 //! group; this file is the running order, not the work.
 
 #[cfg(feature = "match-logs")]
+use crate::r#match::PlayerSide;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::teleport as tc;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::engine::diagnostics::teleport_probe::TeleportProbe;
@@ -22,7 +24,11 @@ use crate::r#match::engine::player::events::players::FoulResolver;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag;
 #[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::POSSESSION_TICKS_BY_DIST;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
@@ -239,15 +245,14 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             && let Some(owner) = field.players.iter().find(|p| p.id == owner_id)
         {
             let goal_x = match owner.side {
-                Some(crate::r#match::PlayerSide::Left) => context.field_size.width as f32,
+                Some(PlayerSide::Left) => context.field_size.width as f32,
                 _ => 0.0,
             };
             let dx = owner.position.x - goal_x;
             let dy = owner.position.y - context.field_size.height as f32 / 2.0;
             let d = (dx * dx + dy * dy).sqrt();
             let band = TimeBandDiag::band_for_distance(d);
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::POSSESSION_TICKS_BY_DIST[band]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            POSSESSION_TICKS_BY_DIST[band].fetch_add(1, Ordering::Relaxed);
         }
 
         // Whole-tick relocation census. Every checkpoint below closes the

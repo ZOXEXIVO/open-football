@@ -2,10 +2,14 @@
 use self::shot_accuracy_diag::ShotAccuracyDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::PlayerTrait;
+#[cfg(feature = "match-logs")]
+use crate::lane_diag::LaneCensus;
 use crate::r#match::engine::ball::ball::AwaitedRestart;
 use crate::r#match::engine::ball::ball::FoulWalk;
 use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
 use crate::r#match::engine::ball::ball::RestartQuiet;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::block_diag::StrikeOrigin;
 use crate::r#match::engine::ball::ball::contest::save::SaveModel;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::diagnostics::block_diag::BlockDiag;
@@ -18,6 +22,24 @@ use crate::r#match::engine::ball::ball::diagnostics::goal_kick_diag::{
     GoalKickCensus, GoalKickRelease,
 };
 use crate::r#match::engine::ball::ball::motion::{Carrier, SpinModel};
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::CREDIT_CONTROL;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::FATE_STRUCK;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::FATE_STRUCK_DIST_X100;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::GRANT_OUT_OF_REACH;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::SECURE_OUT_OF_REACH;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_CLAIMED;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_NO_TARGET;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::strike_diag::GrantPath;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
 use crate::r#match::engine::ball::ball::{
     AerialReach, Ball, DeadBall, FlightProtection, GRAVITY_PER_TICK, GoalOrigin, PlayerReach,
     PossessionSource,
@@ -25,6 +47,8 @@ use crate::r#match::engine::ball::ball::{
 use crate::r#match::engine::environment::EnvModifiers;
 use crate::r#match::engine::flow::context::MATCH_TIME_INCREMENT_MS;
 use crate::r#match::engine::flow::context::PendingAdvantage;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::flow::goal::GOAL_HEIGHT;
 use crate::r#match::engine::flow::rng::MatchRng;
 use crate::r#match::engine::goal::GOAL_WIDTH as GOAL_MOUTH_HALF_WIDTH;
 use crate::r#match::engine::officiating::management::{
@@ -88,7 +112,15 @@ use crate::r#match::{
     ResultMatchPositionData, ShotTarget,
 };
 #[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CardDiag;
+#[cfg(feature = "match-logs")]
 use crate::mid_run_diag::FoulCensus;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperGatherDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RestartCensus;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SetPieceDiag;
 use log::debug;
 use nalgebra::Vector3;
 use std::cmp;
@@ -480,6 +512,7 @@ pub mod key_pass_diag {
 
 #[cfg(feature = "match-logs")]
 pub mod save_accounting_stats {
+    use std::array::from_fn;
     pub struct SaveAccountingStats;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -551,8 +584,7 @@ pub mod save_accounting_stats {
             ON_TARGET_FROM_GOAL.store(0, Ordering::Relaxed);
         }
         pub fn snapshot() -> Snapshot {
-            let read =
-                |arr: &[AtomicU64; 4]| std::array::from_fn(|i| arr[i].load(Ordering::Relaxed));
+            let read = |arr: &[AtomicU64; 4]| from_fn(|i| arr[i].load(Ordering::Relaxed));
             Snapshot {
                 saves: read(&SAVES_CREDITED),
                 on_target: read(&ON_TARGET_PAIRED),
@@ -1329,6 +1361,7 @@ impl StrikeKind {
     /// Row in [`strike_diag::Handler`](crate::r#match::engine::ball::ball::strike_diag::Handler).
     #[cfg(feature = "match-logs")]
     fn census_slot(self) -> usize {
+        #[cfg(feature = "match-logs")]
         use crate::r#match::engine::ball::ball::strike_diag::Handler;
         match self {
             StrikeKind::Pass => Handler::PASS,
@@ -1396,8 +1429,11 @@ impl PlayerEventDispatcher {
         }
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::arrival_diag::ArrivalCensus;
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::strike_diag::GrantPath;
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::teleport::TeleportCensus;
             let (slot, before, velocity, owner) = census;
             TeleportCensus::note_event(
@@ -1518,7 +1554,7 @@ impl PlayerEventDispatcher {
                     .iter()
                     .any(|p| p.id == id && p.tactical_position.current_position.is_goalkeeper())
             });
-            crate::mid_run_diag::RestartCensus::note_dead_ball_event(from_goalkeeper);
+            RestartCensus::note_dead_ball_event(from_goalkeeper);
         }
         DeadBall::armed().then_some("the ball is dead, waiting for its restart")
     }
@@ -1750,6 +1786,7 @@ impl PlayerEventDispatcher {
         // `pending_pass_passer` docs.
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::ownership::reception_diag;
             reception_diag::EMITTED.fetch_add(1, Ordering::Relaxed);
             if field.ball.pending_pass_passer.is_some() {
@@ -1811,6 +1848,7 @@ impl PlayerEventDispatcher {
             && field.get_player(passer_id).is_some()
             && let Some(side) = passer_side
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::block_diag::CrossPriceCensus;
             use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
             let minute = sc::minute_from_ticks(context.current_tick());
@@ -1914,7 +1952,7 @@ impl PlayerEventDispatcher {
                 ));
             }
         }
-        let mut census = crate::lane_diag::LaneCensus::open(passer_team, risk);
+        let mut census = LaneCensus::open(passer_team, risk);
         for (id, perp) in at_strike {
             census.note_at_strike(id, perp);
         }
@@ -1925,6 +1963,7 @@ impl PlayerEventDispatcher {
             && let Some(side) = passer.side
         {
             use crate::r#match::MatchPlayerLite;
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::block_diag::StrikeOrigin;
             use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
             let line = StrikeLine {
@@ -2267,12 +2306,15 @@ impl PlayerEventDispatcher {
         };
         #[cfg(feature = "match-logs")]
         if reached {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
             let keeper = player.tactical_position.current_position.is_goalkeeper();
             StrikeCensus::note_strike(kind.census_slot(), field.ball.position.z, aerial, keeper);
             StrikeCensus::note_restrike(striker_id, tick);
         } else {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::ownership::reception_diag;
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
             reception_diag::OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
             StrikeCensus::note_refusal(kind.census_slot(), striker_id, tick);
@@ -5024,8 +5066,7 @@ impl PlayerEventDispatcher {
             // — increments `passes_completed`, classifies progressive /
             // cross / box-entry, and clears the metadata.
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::ownership::reception_diag::CREDIT_CONTROL
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            CREDIT_CONTROL.fetch_add(1, Ordering::Relaxed);
             Self::credit_completed_pass(player_id, passer_id, field, context);
             Self::maybe_record_first_touch_loss(player_id, field, context);
             field
@@ -5181,15 +5222,11 @@ impl PlayerEventDispatcher {
         }
         if field.ball.within_possession_reach(player) {
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::strike_diag::StrikeCensus::note_grant(
-                crate::r#match::engine::ball::ball::strike_diag::GrantPath::EVENT,
-                field.ball.position.z,
-            );
+            StrikeCensus::note_grant(GrantPath::EVENT, field.ball.position.z);
             return true;
         }
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::ownership::reception_diag::GRANT_OUT_OF_REACH
-            .fetch_add(1, Ordering::Relaxed);
+        GRANT_OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
         false
     }
 
@@ -5256,8 +5293,7 @@ impl PlayerEventDispatcher {
         // [`PlayerReach::under_ceiling`].
         if !PlayerReach::under_ceiling(&field.ball, player) {
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::ownership::reception_diag::GRANT_OUT_OF_REACH
-                .fetch_add(1, Ordering::Relaxed);
+            GRANT_OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         // A grant to somebody who was never at the ball. It used to be
@@ -5267,8 +5303,7 @@ impl PlayerEventDispatcher {
             .hypot(player.position.y - field.ball.position.y);
         if gap > MAX_OWNER_TRACK_DISTANCE {
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::ownership::reception_diag::SECURE_OUT_OF_REACH
-                .fetch_add(1, Ordering::Relaxed);
+            SECURE_OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let touch = PlayerReach::can_touch(&field.ball, player).then(|| Carrier::of(player));
@@ -5299,8 +5334,7 @@ impl PlayerEventDispatcher {
         }
         #[cfg(feature = "match-logs")]
         if field.ball.cached_shot_target.is_some() {
-            crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_CLAIMED
-                .fetch_add(1, Ordering::Relaxed);
+            SHOT_CLAIMED.fetch_add(1, Ordering::Relaxed);
         }
         // ⚠ **The ball is never moved to him.** This used to be an
         // unconditional `ball.position = player.position; z = 0` — 41
@@ -5314,10 +5348,7 @@ impl PlayerEventDispatcher {
         let tick = field.ball.current_tick_cached;
         field.ball.settle_throw_in(player_id, team_id, tick);
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::strike_diag::StrikeCensus::note_grant(
-            crate::r#match::engine::ball::ball::strike_diag::GrantPath::EVENT,
-            field.ball.position.z,
-        );
+        StrikeCensus::note_grant(GrantPath::EVENT, field.ball.position.z);
         field.ball.previous_owner = field.ball.current_owner;
         field.ball.current_owner = Some(player_id);
         Self::touch_on_taking(player_id, field, tick);
@@ -6083,15 +6114,15 @@ impl PlayerEventDispatcher {
         execution_skill: f32,
     ) {
         const CONDITION_DRAG: f32 = 0.55;
-        shot_accuracy_diag::SHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        shot_accuracy_diag::SHOTS.fetch_add(1, Ordering::Relaxed);
         shot_accuracy_diag::EXECUTION_SUM.fetch_add(
             (execution_skill * 1000.0).max(0.0) as u64,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Relaxed,
         );
         ShotAccuracyDiag::note_edge(accuracy_edge, low_condition_penalty * CONDITION_DRAG);
         shot_accuracy_diag::FORCE_SUM.fetch_add(
             (shoot_event_model.force as f32 * 1000.0).max(0.0) as u64,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Relaxed,
         );
     }
 
@@ -6344,7 +6375,7 @@ impl PlayerEventDispatcher {
         let forced_wide = dead_ball.is_none() && rng.random_range(0.0f32..1.0) < wide_miss_chance;
         if forced_wide {
             #[cfg(feature = "match-logs")]
-            shot_accuracy_diag::WIDE_FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            shot_accuracy_diag::WIDE_FIRED.fetch_add(1, Ordering::Relaxed);
             let extra_wide = rng.random_range(GOAL_WIDTH * 0.2..GOAL_WIDTH * 1.5);
             if rng.random_range(0.0f32..1.0) < 0.5 {
                 actual_y_target = goal_right_post + extra_wide;
@@ -6365,13 +6396,13 @@ impl PlayerEventDispatcher {
                 );
         if miskicked {
             #[cfg(feature = "match-logs")]
-            shot_accuracy_diag::MISKICK_FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            shot_accuracy_diag::MISKICK_FIRED.fetch_add(1, Ordering::Relaxed);
             actual_y_target += rng.random_range(-GOAL_WIDTH * 1.5..GOAL_WIDTH * 1.5);
         }
 
         #[cfg(feature = "match-logs")]
         if (actual_y_target - goal_center_y).abs() <= GOAL_WIDTH {
-            shot_accuracy_diag::AIM_INSIDE_POSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            shot_accuracy_diag::AIM_INSIDE_POSTS.fetch_add(1, Ordering::Relaxed);
         }
         let _ = (shoot_event_model, accuracy_edge);
         (actual_y_target, forced_wide, miskicked)
@@ -6934,13 +6965,11 @@ impl PlayerEventDispatcher {
         context: &mut MatchContext,
     ) {
         use std::sync::atomic::Ordering;
-        crate::r#match::engine::ball::ball::ownership::reception_diag::FATE_STRUCK
-            .fetch_add(1, Ordering::Relaxed);
-        crate::r#match::engine::ball::ball::ownership::reception_diag::FATE_STRUCK_DIST_X100
-            .fetch_add(
-                (setup.horizontal_distance * 100.0) as u64,
-                Ordering::Relaxed,
-            );
+        FATE_STRUCK.fetch_add(1, Ordering::Relaxed);
+        FATE_STRUCK_DIST_X100.fetch_add(
+            (setup.horizontal_distance * 100.0) as u64,
+            Ordering::Relaxed,
+        );
         field.ball.census_shot_live = true;
         field.ball.census_shot_dist = setup.horizontal_distance;
         field.ball.census_shot_side = setup.shooter_side;
@@ -6969,8 +6998,7 @@ impl PlayerEventDispatcher {
             Self::shot_crossing(setup, placement, shoot_event_model, launch, field, context)
         else {
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_NO_TARGET
-                .fetch_add(1, Ordering::Relaxed);
+            SHOT_NO_TARGET.fetch_add(1, Ordering::Relaxed);
             field.ball.cached_shot_target = None;
             return;
         };
@@ -7497,6 +7525,7 @@ impl PlayerEventDispatcher {
         // know yet.
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::engine::ball::ball::arrival_diag::ShotTiming;
             let now = context.current_tick();
             let since_grant = (field.ball.current_owner == Some(shoot_event_model.from_player_id))
@@ -7643,7 +7672,7 @@ impl PlayerEventDispatcher {
             .hypot(player.position.y - field.ball.position.y);
         let diving = player.state == PlayerState::Goalkeeper(GoalkeeperState::Diving);
         if let PlayerState::Goalkeeper(s) = player.state {
-            crate::mid_run_diag::KeeperGatherDiag::note_state(s, player.is_airborne());
+            KeeperGatherDiag::note_state(s, player.is_airborne());
         }
         let shot = field.ball.cached_shot_target.as_ref().map(|t| {
             let (goal_x, goal_y) = match t.defending_side {
@@ -7656,16 +7685,17 @@ impl PlayerEventDispatcher {
             let (frame_y, frame_z) = field.ball.projected_crossing(goal_x);
             (
                 (frame_y - goal_y).abs() > GOAL_MOUTH_HALF_WIDTH,
-                frame_z > crate::r#match::engine::flow::goal::GOAL_HEIGHT,
+                frame_z > GOAL_HEIGHT,
             )
         });
-        crate::mid_run_diag::KeeperGatherDiag::note_grant(
+        KeeperGatherDiag::note_grant(
             gap,
             field.ball.velocity.norm(),
             player.is_airborne(),
             diving,
             shot,
         );
+        #[cfg(feature = "match-logs")]
         use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
         if FrameTrace::captures_gathers() {
             FrameTrace::open(format!(
@@ -7694,7 +7724,7 @@ impl PlayerEventDispatcher {
         // its calibrated 67%.
         if !Self::can_take_possession(player_id, field) {
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperGatherDiag::note_refused();
+            KeeperGatherDiag::note_refused();
             return;
         }
         #[cfg(feature = "match-logs")]
@@ -8470,6 +8500,7 @@ impl PlayerEventDispatcher {
 
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::CardDiag;
             CardDiag::note(0);
             CardDiag::note(match severity {
@@ -8510,7 +8541,7 @@ impl PlayerEventDispatcher {
                 player.statistics.add_yellow_card(match_second);
                 let promoted = player.yellow_cards >= 2;
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::CardDiag::note(if promoted { 2 } else { 1 });
+                CardDiag::note(if promoted { 2 } else { 1 });
                 context.tally.note_card(source, false);
                 if promoted {
                     context.tally.note_card(source, true);
@@ -8613,7 +8644,7 @@ impl PlayerEventDispatcher {
         );
         #[cfg(feature = "match-logs")]
         if snapshot.is_some() {
-            crate::mid_run_diag::RestartCensus::note_offside_snapshot();
+            RestartCensus::note_offside_snapshot();
             if let Some(setter) = field
                 .players
                 .iter()
@@ -8970,8 +9001,7 @@ impl PlayerEventDispatcher {
             .note_release(clearer_id, from, context.current_tick());
         #[cfg(feature = "match-logs")]
         {
-            field.ball.strike_origin =
-                Some(crate::r#match::engine::ball::ball::block_diag::StrikeOrigin::clearance());
+            field.ball.strike_origin = Some(StrikeOrigin::clearance());
         }
         Self::credit_clearance(
             field,
@@ -9187,6 +9217,7 @@ impl PlayerEventDispatcher {
         let in_penalty_area = pa.contains(&foul_pos);
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag;
             use std::sync::atomic::Ordering;
             if in_penalty_area {
@@ -9222,7 +9253,7 @@ impl PlayerEventDispatcher {
         #[cfg(feature = "match-logs")]
         if in_penalty_area && let Some(taker) = field.players.iter().find(|p| p.id == taker_id) {
             let minute = sc::minute_from_ms(context.total_match_time);
-            crate::mid_run_diag::SetPieceDiag::note_penalty(sc::penalty_execution(taker, minute));
+            SetPieceDiag::note_penalty(sc::penalty_execution(taker, minute));
         }
 
         let origin = if in_penalty_area {

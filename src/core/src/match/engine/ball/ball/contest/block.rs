@@ -27,6 +27,10 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchRng, PassOriginRestart, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::BLOCK_CORNER_FIRED;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SaveContactDiag;
 use nalgebra::Vector3;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
@@ -533,7 +537,7 @@ impl Ball {
         // the engine's existing answer to "close enough to have played it",
         // and beyond it the ball still deflects from its own position.
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::SaveContactDiag::note(
+        SaveContactDiag::note(
             3,
             blocker_gap,
             self.position.z,
@@ -805,7 +809,7 @@ impl Ball {
         #[cfg(not(feature = "match-logs"))]
         let _ = (blocker_pos, tick, context);
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::BLOCK_CORNER_FIRED.fetch_add(1, Ordering::Relaxed);
+        BLOCK_CORNER_FIRED.fetch_add(1, Ordering::Relaxed);
         let endline_x = match blocker_side {
             Some(PlayerSide::Left) => 0.0_f32,
             Some(PlayerSide::Right) => self.field_width,

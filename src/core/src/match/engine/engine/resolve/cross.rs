@@ -30,7 +30,21 @@ use crate::r#match::player::diagnostics::forward_census::FwdHeaderRule;
 use crate::r#match::player::diagnostics::keeper_census::{ClaimEnd, ClaimSite};
 use crate::r#match::player::strategies::passing::CrossType;
 #[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CORNER_CONTEST_FIRED;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CORNER_CONTEST_WON;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CROSS_CONTEST_FIRED;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CROSS_CONTEST_GK;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CROSS_CONTEST_SEEN;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CROSS_CONTEST_WON;
+#[cfg(feature = "match-logs")]
 use crate::mid_run_diag::CrossDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SetPieceDiag;
 use nalgebra::Vector3;
 use std::env::var;
 #[cfg(feature = "match-logs")]
@@ -340,10 +354,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             return;
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::CROSS_CONTEST_FIRED.fetch_add(1, Ordering::Relaxed);
+        CROSS_CONTEST_FIRED.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "match-logs")]
         if setup.corner {
-            crate::mid_run_diag::CORNER_CONTEST_FIRED.fetch_add(1, Ordering::Relaxed);
+            CORNER_CONTEST_FIRED.fetch_add(1, Ordering::Relaxed);
             Self::note_corner_box(field, setup.att_team, setup.attacked_goal.x);
         }
 
@@ -448,7 +462,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             return None;
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::CROSS_CONTEST_SEEN.fetch_add(1, Ordering::Relaxed);
+        CROSS_CONTEST_SEEN.fetch_add(1, Ordering::Relaxed);
 
         // Resolve at the point the ball is actually attackable — head
         // height on the way DOWN. Above that it is still travelling; below
@@ -666,7 +680,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 Self::note_corner_routine(field, context, setup.att_team, 0.0);
             }
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
+            CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
             Self::reserve_claim(field, context, k);
             field.ball.aerial_challengers = contestants
                 .best_att
@@ -681,7 +695,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             Self::note_corner_routine(field, context, setup.att_team, 0.0);
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
+        CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
         // ⚠ **…and only if he can actually get a glove to it.**
         //
         // He is elected from a 58 u (7.25 m) command radius — far
@@ -763,10 +777,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         att_idx: usize,
     ) {
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::CROSS_CONTEST_WON.fetch_add(1, Ordering::Relaxed);
+        CROSS_CONTEST_WON.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "match-logs")]
         if setup.corner {
-            crate::mid_run_diag::CORNER_CONTEST_WON.fetch_add(1, Ordering::Relaxed);
+            CORNER_CONTEST_WON.fetch_add(1, Ordering::Relaxed);
         }
         // Same kinematics as the corner contest:
         // z 2.5 sits one tick above the intercept window, -0.02 m/tick
@@ -1124,6 +1138,6 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 defenders += 1;
             }
         }
-        crate::mid_run_diag::SetPieceDiag::note_corner_box(defenders, attackers);
+        SetPieceDiag::note_corner_box(defenders, attackers);
     }
 }

@@ -21,6 +21,8 @@ use crate::r#match::player::transition::TransitionSource;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::SetPieceDiag;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::env::var;
 use std::mem::take;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
@@ -248,7 +250,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // fail — a station outside the box, a man who never arrives, and
         // a man whose state walked him out of it — and the box count
         // cannot tell them apart.
-        if std::env::var("OF_CORNER_PROBE").is_ok() {
+        if var("OF_CORNER_PROBE").is_ok() {
             let mut line = String::new();
             for p in field.players.iter() {
                 if p.side != attacking_side || p.tactical_position.current_position.is_goalkeeper()

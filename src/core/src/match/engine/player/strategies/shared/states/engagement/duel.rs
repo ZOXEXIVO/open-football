@@ -17,6 +17,10 @@ use crate::r#match::{
     MATCH_TIME_INCREMENT_MS, MatchContext, MatchPlayer, MatchPlayerLite, MatchRng, PlayerSide,
     StateProcessingContext,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::DuelDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RecoveryDiag;
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -421,7 +425,7 @@ impl TackleDecision {
     pub fn commit_probability(ctx: &StateProcessingContext, distance: f32) -> f32 {
         let p = Self::odds(&ChallengeMoment::of(ctx, distance));
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::DuelDiag::note_decision(p, PenaltyRisk::in_own_box(ctx));
+        DuelDiag::note_decision(p, PenaltyRisk::in_own_box(ctx));
         p
     }
 
@@ -1225,7 +1229,7 @@ impl RecoveryChallenge {
             * TackleDecision::trait_temper(ctx.player))
         .clamp(0.0, 0.45);
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::RecoveryDiag::note_decision(p);
+        RecoveryDiag::note_decision(p);
         p
     }
 
@@ -1308,7 +1312,7 @@ impl RecoveryChallenge {
         };
 
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::RecoveryDiag::note_attempt(won, fouled, distance, lead);
+        RecoveryDiag::note_attempt(won, fouled, distance, lead);
         TackleOutcome::of(won, fouled, severity)
     }
 

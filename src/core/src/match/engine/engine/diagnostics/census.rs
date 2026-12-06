@@ -16,6 +16,8 @@ use crate::r#match::forwarders::states::ForwardFamily;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::midfielders::states::MidfielderFamily;
 use crate::r#match::player::state::PlayerState;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::BoxPassDiag;
 use nalgebra::Vector3;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
@@ -78,6 +80,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
     #[cfg(feature = "match-logs")]
     fn note_back_line(field: &MatchField, attacking_team: u32) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::DefenceDiag;
 
         // ── Back-line shape ──────────────────────────────────────────
@@ -160,6 +163,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Is anybody meeting the attackers in the defending third?
     #[cfg(feature = "match-logs")]
     fn note_unmet_attackers(field: &MatchField, attacking_team: u32, own_goal_x: f32) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::DefenceDiag;
 
         /// A defender this close is contesting the attacker. 24u = 3 m.
@@ -202,6 +206,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// the evasion work moves or does not.
     #[cfg(feature = "match-logs")]
     fn note_marking_duels(field: &MatchField, context: &MatchContext, attacking_team: u32) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::DefenceDiag;
 
         let plan = context.defence_plan_for_team(
@@ -313,7 +318,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             // line — a man level with either end is not in the
             // way of anything.
             let in_lane = along > 0.0 && along < span && perp < 12.0;
-            crate::mid_run_diag::BoxPassDiag::note_mark_lane(perp, in_lane, voice);
+            BoxPassDiag::note_mark_lane(perp, in_lane, voice);
         }
     }
 
@@ -340,6 +345,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     #[cfg(feature = "match-logs")]
     pub(crate) fn sample_duel_gates(field: &MatchField, context: &MatchContext) {
         use crate::r#match::shared_states::TackleEngagement;
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::DuelDiag;
 
         /// Close enough to be in the picture the report describes. 24u = 3 m.
@@ -457,6 +463,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         nearest: Option<(f32, &MatchPlayer)>,
         defending_side: PlayerSide,
     ) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::DuelDiag;
 
         let carrier_v = carrier.velocity;
@@ -569,6 +576,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// is the quantity that separates an interception from a stern chase.
     #[cfg(feature = "match-logs")]
     pub(crate) fn sample_loose_chase(field: &MatchField) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::ChaseDiag;
 
         if field.ball.current_owner.is_some() {
@@ -646,6 +654,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// cross measured against its apex says nothing about who wins it.
     #[cfg(feature = "match-logs")]
     pub(crate) fn sample_box_delivery(field: &MatchField, context: &MatchContext) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::BoxBallDiag;
 
         // Only a ball nobody has. A carried ball is the closing census's
@@ -744,6 +753,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// why the LANE distance is the one that decides it.
     #[cfg(feature = "match-logs")]
     pub(crate) fn sample_box_pass(field: &MatchField, context: &MatchContext) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::BoxPassDiag;
 
         /// The radius `Ball::try_intercept` scores inside, quoted so the
@@ -941,6 +951,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Track the live box-possession episode and book it when it ends.
     #[cfg(feature = "match-logs")]
     pub(crate) fn sample_box_episode(field: &MatchField, context: &mut MatchContext) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::BoxEpisodeDiag;
 
         let tick = context.current_tick();

@@ -5,6 +5,7 @@
 //! still builds league tables, promotions, careers and the evidence clubs
 //! judge men on, at a fraction of the engine's cost.
 
+use std::cmp::Ordering;
 mod line;
 mod performance;
 #[cfg(test)]
@@ -551,9 +552,9 @@ impl<'a> StubMatch<'a> {
         let squad = if side.is_home { self.home } else { self.away };
         let coach = squad.coach_snapshot.as_ref();
         let need = match difference.cmp(&0) {
-            std::cmp::Ordering::Less => TacticalNeed::Chasing,
-            std::cmp::Ordering::Greater => TacticalNeed::ProtectingLead,
-            std::cmp::Ordering::Equal => TacticalNeed::Fatigue,
+            Ordering::Less => TacticalNeed::Chasing,
+            Ordering::Greater => TacticalNeed::ProtectingLead,
+            Ordering::Equal => TacticalNeed::Fatigue,
         };
         let outgoing = side.stints[off].player;
         let score = |p: &MatchPlayer| {

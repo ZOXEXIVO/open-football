@@ -27,8 +27,10 @@ use crate::r#match::ActivityIntensity;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;
 use nalgebra::Vector3;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::panic::Location;
+use std::ptr::eq;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -412,7 +414,7 @@ impl StateCensus {
                 (n > 0).then_some(((slot / STATE_SLOTS) as u16, (slot % STATE_SLOTS) as u16, n))
             })
             .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        rows.sort_by_key(|row| Reverse(row.2));
         rows
     }
 
@@ -592,7 +594,7 @@ impl StateCensus {
             ));
         }
         rows.retain(|r| r.ticks > 0);
-        rows.sort_by_key(|r| std::cmp::Reverse(r.ticks));
+        rows.sort_by_key(|r| Reverse(r.ticks));
         rows
     }
 
@@ -641,7 +643,7 @@ impl DoorCensus {
         let mut slot = Self::home_slot(site);
         loop {
             let held = DOOR_SITES[slot].get_or_init(|| site);
-            if std::ptr::eq(*held, site) {
+            if eq(*held, site) {
                 DOOR_COUNTS[slot].fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -670,7 +672,7 @@ impl DoorCensus {
             }
         }
         let mut rows: Vec<(String, u64)> = merged.into_iter().collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+        rows.sort_by_key(|row| Reverse(row.1));
         rows
     }
 

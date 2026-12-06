@@ -23,10 +23,14 @@ use crate::r#match::shared_states::{
     BlockChallenge, ChallengeKind, ChallengeMoment, TackleDecision, TackleOutcome,
 };
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 use std::env::var;
 use std::sync::OnceLock;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic;
 
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::{GrantPath, StrikeCensus};
@@ -44,6 +48,7 @@ use crate::r#match::player::diagnostics::defender_census::{
 /// as a completed pass and then immediately released as a loose ball.
 #[cfg(feature = "match-logs")]
 pub mod reception_diag {
+    use std::array::from_fn;
     pub struct ReceptionDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -243,7 +248,7 @@ pub mod reception_diag {
     pub static GATHER_SOURCE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     impl ReceptionDiag {
         pub fn gather_source_snapshot() -> [u64; 4] {
-            std::array::from_fn(|i| GATHER_SOURCE[i].load(Ordering::Relaxed))
+            from_fn(|i| GATHER_SOURCE[i].load(Ordering::Relaxed))
         }
         /// `(held, total, gathers)`
         pub fn hold_snapshot() -> (u64, u64, u64) {
@@ -300,7 +305,7 @@ pub mod reception_diag {
             KEEPER_BALL[slot].fetch_add(n, Ordering::Relaxed);
         }
         pub fn keeper_ball_snapshot() -> [u64; 22] {
-            std::array::from_fn(|i| KEEPER_BALL[i].load(Ordering::Relaxed))
+            from_fn(|i| KEEPER_BALL[i].load(Ordering::Relaxed))
         }
     }
 
@@ -318,7 +323,7 @@ pub mod reception_diag {
             }
         }
         pub fn keeper_feet_state_snapshot() -> [u64; 24] {
-            std::array::from_fn(|i| KEEPER_FEET_BY_STATE[i].load(Ordering::Relaxed))
+            from_fn(|i| KEEPER_FEET_BY_STATE[i].load(Ordering::Relaxed))
         }
     }
 
@@ -335,7 +340,7 @@ pub mod reception_diag {
             }
         }
         pub fn keeper_robbed_state_snapshot() -> [u64; 24] {
-            std::array::from_fn(|i| KEEPER_ROBBED_BY_STATE[i].load(Ordering::Relaxed))
+            from_fn(|i| KEEPER_ROBBED_BY_STATE[i].load(Ordering::Relaxed))
         }
     }
 
@@ -354,7 +359,7 @@ pub mod reception_diag {
             }
         }
         pub fn keeper_feet_start_snapshot() -> [u64; 24] {
-            std::array::from_fn(|i| KEEPER_FEET_START_BY_STATE[i].load(Ordering::Relaxed))
+            from_fn(|i| KEEPER_FEET_START_BY_STATE[i].load(Ordering::Relaxed))
         }
     }
 
@@ -748,7 +753,7 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             if roll < p_miscontrol + p_heavy {
-                reception_diag::TOUCH_SPILLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                reception_diag::TOUCH_SPILLED.fetch_add(1, atomic::Ordering::Relaxed);
             }
             LapseDiag::note(LapseFamily::Touch, roll < p_miscontrol + p_heavy);
         }
@@ -963,7 +968,7 @@ impl Ball {
         };
 
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::RestartCensus::note_offside_given();
+        RestartCensus::note_offside_given();
 
         // Dead, where it lies. The height is NOT written down with it: a
         // ball flagged out of the air settles onto the spot over the next
@@ -1258,7 +1263,7 @@ impl Ball {
         events: &mut EventCollection,
     ) {
         #[cfg(feature = "match-logs")]
-        reception_diag::DELIVERY_OVERRUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        reception_diag::DELIVERY_OVERRUN.fetch_add(1, atomic::Ordering::Relaxed);
         self.pass_target_player_id = None;
         // The exclusion window goes with the privilege it was
         // protecting. Left standing it would be strictly worse than

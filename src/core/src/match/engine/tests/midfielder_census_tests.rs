@@ -7,10 +7,13 @@
 
 use super::goal_celebration_tests::squad;
 use crate::PlayerFieldPositionGroup;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::diagnostics::lane_diag::LaneDiag;
 use crate::r#match::engine::teamplay::plans::attack::AttackPlan;
 use crate::r#match::midfielders::states::MidfielderState;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::{HeaderBooking, HeaderRule};
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::midfielder_census::{MidHeaderRule, MidfielderCensus};
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;

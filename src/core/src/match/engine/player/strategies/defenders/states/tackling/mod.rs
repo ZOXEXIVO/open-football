@@ -16,6 +16,10 @@ use crate::r#match::{
     StateProcessingHandler,
 };
 #[cfg(feature = "match-logs")]
+use crate::tackle_stats::DEF_ATTEMPTS;
+#[cfg(feature = "match-logs")]
+use crate::tackle_stats::DEF_SUCCESSES;
+#[cfg(feature = "match-logs")]
 use crate::tackle_stats::DEF_TICKS_IN_STATE;
 use nalgebra::Vector3;
 #[cfg(feature = "match-logs")]
@@ -40,7 +44,7 @@ impl StateProcessingHandler for DefenderTacklingState {
             return Some(DefenderRead::change(ctx));
         };
         #[cfg(feature = "match-logs")]
-        crate::tackle_stats::DEF_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        DEF_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
         let outcome = match kind {
             ChallengeKind::Block => self.attempt_block_tackle(ctx, &carrier),
             _ => {
@@ -94,7 +98,7 @@ impl DefenderTacklingState {
         match outcome {
             TackleOutcome::Won => {
                 #[cfg(feature = "match-logs")]
-                crate::tackle_stats::DEF_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+                DEF_SUCCESSES.fetch_add(1, Ordering::Relaxed);
                 StateChangeResult::with_defender_state_and_event(
                     DefenderState::Running,
                     Event::PlayerEvent(PlayerEvent::TacklingBall(ctx.player.id)),

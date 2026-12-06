@@ -5,6 +5,8 @@
 //! gathered here before he does anything with it. Nor is a high ball he
 //! came for: the aerial contest decides that claim as it reaches him.
 
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE;
 use crate::r#match::goalkeepers::states::GoalkeeperPunchingState;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperFeetDecision,
@@ -20,7 +22,11 @@ use crate::r#match::{
     ClaimOutcome, ConditionContext, StateChangeResult, StateProcessingContext,
     StateProcessingHandler, SteeringBehavior,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 #[derive(Default, Clone)]
 pub struct GoalkeeperCatchingState {}
@@ -107,13 +113,12 @@ impl StateProcessingHandler for GoalkeeperCatchingState {
 
             #[cfg(feature = "match-logs")]
             if ctx.tick_context.positions.ball.position.z > 1.35 {
-                crate::mid_run_diag::KeeperActionDiag::note(5);
+                KeeperActionDiag::note(5);
             }
 
             holding_result.events.add_player_event({
                 #[cfg(feature = "match-logs")]
-                crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE[0]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                GATHER_SOURCE[0].fetch_add(1, Ordering::Relaxed);
                 PlayerEvent::CaughtBall(ctx.player.id)
             });
 

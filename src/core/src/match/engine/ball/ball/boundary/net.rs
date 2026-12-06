@@ -43,6 +43,8 @@
 
 use crate::r#match::ball::events::GoalSide;
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
 use crate::r#match::engine::ball::ball::{Ball, GoalOrigin};
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
 
@@ -460,8 +462,8 @@ impl Ball {
     /// microseconds later.
     pub(crate) fn enter_net(&mut self, side: GoalSide, scorer_id: u32, auto_goal: bool) {
         #[cfg(feature = "match-logs")]
-        if crate::r#match::engine::ball::ball::frame_trace::FrameTrace::captures_goals() {
-            crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(
+        if FrameTrace::captures_goals() {
+            FrameTrace::open(format!(
                 "=== INTO THE NET ({side:?}) at ({:.2}, {:.2}, {:.2})  v ({:.2}, {:.2}, {:.2}) ===",
                 self.position.x,
                 self.position.y,

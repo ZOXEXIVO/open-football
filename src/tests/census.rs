@@ -1,3 +1,7 @@
+use simulator_core::utils::PerformanceProfiler;
+use std::cmp::Reverse;
+use std::env::var;
+use std::thread::available_parallelism;
 mod bands;
 
 use self::bands::SeasonBands;
@@ -359,7 +363,7 @@ impl SeniorSeason {
                 used += appearances.len();
                 let (first_choice, starts) = appearances
                     .iter()
-                    .max_by_key(|(id, starts)| (**starts, std::cmp::Reverse(**id)))
+                    .max_by_key(|(id, starts)| (**starts, Reverse(**id)))
                     .unwrap();
                 let fraction = f64::from(*starts) / f64::from(league_sheets);
                 share += fraction;
@@ -395,7 +399,7 @@ impl SeniorSeason {
 struct SeasonReadout {
     coaches: BTreeMap<u32, [f32; 3]>,
     limits: BTreeMap<String, u64>,
-    awaiting_next_sheet: std::collections::BTreeSet<(u32, u32)>,
+    awaiting_next_sheet: BTreeSet<(u32, u32)>,
     senior: SeniorSeason,
     rows: CensusRows,
     substituted: [u64; 4],
@@ -409,12 +413,7 @@ struct SeasonReadout {
 }
 
 impl SeasonReadout {
-    fn settle(
-        &mut self,
-        game: &MatchResult,
-        census: &Census,
-        world: &simulator_core::world::SimulatorData,
-    ) {
+    fn settle(&mut self, game: &MatchResult, census: &Census, world: &SimulatorData) {
         let Some(raw) = &game.details else { return };
         let goals = raw.goal_timeline();
         for sheet in [&raw.left_team_players, &raw.right_team_players] {
@@ -562,11 +561,11 @@ impl SeasonReadout {
 #[tokio::test]
 #[ignore = "advances the shipped world for a season in the optimized census"]
 async fn shipped_world_selection_census() {
-    let days = std::env::var("OF_CENSUS_DAYS").map_or(365, |value| {
+    let days = var("OF_CENSUS_DAYS").map_or(365, |value| {
         value.parse::<u32>().expect("positive day count")
     });
     assert!(days > 0);
-    let workers = std::thread::available_parallelism().unwrap().get();
+    let workers = available_parallelism().unwrap().get();
     RandomEngine::set_seed(17);
     WorldStart::pin_generation_date(NaiveDate::from_ymd_opt(2026, 8, 1).unwrap()).unwrap();
     MatchRuntime::set_recordings_mode(false);
@@ -606,7 +605,7 @@ async fn shipped_world_selection_census() {
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
-    simulator_core::utils::PerformanceProfiler::report("shipped-world census");
+    PerformanceProfiler::report("shipped-world census");
     println!(
         "seed=17 workers={workers} days={days} cases={matches} seconds_per_day={:.3} cases_per_second={:.2} goals={goals:?} draws={draws} goalless={goalless} sheets={} eligible={}",
         elapsed / f64::from(days),

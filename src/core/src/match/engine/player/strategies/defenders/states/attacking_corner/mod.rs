@@ -6,6 +6,12 @@ use crate::r#match::engine::ball::ball::KICKABLE_DISTANCE;
 use crate::r#match::events::Event;
 use crate::r#match::player::events::{PlayerEvent, ShootingEventContext};
 use crate::r#match::player::strategies::players::ShotType;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_ATTACK_TICKS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_HEAD_CHANCE;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_HEADER;
 use crate::r#match::{
     ConditionContext, PlayerSide, StateChangeResult, StateProcessingContext,
     StateProcessingHandler, SteeringBehavior,
@@ -43,7 +49,7 @@ impl StateProcessingHandler for DefenderAttackingCornerState {
         #[cfg(feature = "match-logs")]
         {
             use std::sync::atomic::Ordering;
-            crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_ATTACK_TICKS.fetch_add(1, Ordering::Relaxed);
+            DEF_CORNER_ATTACK_TICKS.fetch_add(1, Ordering::Relaxed);
         }
 
         // Received / won the ball in the box (cross controlled rather than
@@ -88,13 +94,13 @@ impl StateProcessingHandler for DefenderAttackingCornerState {
             #[cfg(feature = "match-logs")]
             {
                 use std::sync::atomic::Ordering;
-                crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_HEAD_CHANCE.fetch_add(1, Ordering::Relaxed);
+                DEF_CORNER_HEAD_CHANCE.fetch_add(1, Ordering::Relaxed);
             }
             if awarded || self.win_header(ctx) {
                 #[cfg(feature = "match-logs")]
                 {
                     use std::sync::atomic::Ordering;
-                    crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::DEF_CORNER_HEADER.fetch_add(1, Ordering::Relaxed);
+                    DEF_CORNER_HEADER.fetch_add(1, Ordering::Relaxed);
                 }
                 return Some(StateChangeResult::with_defender_state_and_event(
                     DefenderState::AttackingCorner,

@@ -63,6 +63,9 @@ pub mod helper_diag {
 ///   * `MID_CUTBACK`        — wide/advanced midfielder laid the cutback.
 #[cfg(feature = "match-logs")]
 pub mod mid_run_diag {
+    use crate::r#match::engine::ball::ball::frame::FramePart;
+    use std::array::from_fn;
+    use std::f32::consts::FRAC_PI_2;
     pub struct MidRunDiag;
     use crate::r#match::goalkeepers::states::state::GoalkeeperState;
     use crate::r#match::player::strategies::passing::{CrossModel, CrossType};
@@ -3688,7 +3691,7 @@ pub mod mid_run_diag {
     pub struct FrameDiag;
 
     impl FrameDiag {
-        pub fn note(part: crate::r#match::engine::ball::ball::frame::FramePart) {
+        pub fn note(part: FramePart) {
             use crate::r#match::engine::ball::ball::frame::FramePart as P;
             let slot = match part {
                 P::LeftPost => 0,
@@ -3808,7 +3811,7 @@ pub mod mid_run_diag {
         }
 
         pub fn state_snapshot() -> [u64; GoalkeeperState::SLOTS * 2] {
-            std::array::from_fn(|slot| GK_GATHER_STATE[slot].load(Ordering::Relaxed))
+            from_fn(|slot| GK_GATHER_STATE[slot].load(Ordering::Relaxed))
         }
 
         pub fn note_refused() {
@@ -3915,7 +3918,7 @@ pub mod mid_run_diag {
         }
 
         pub fn snapshot() -> [u64; Self::SLOTS] {
-            std::array::from_fn(|slot| GK_PAIRS[slot].load(Ordering::Relaxed))
+            from_fn(|slot| GK_PAIRS[slot].load(Ordering::Relaxed))
         }
     }
 
@@ -3985,7 +3988,7 @@ pub mod mid_run_diag {
         pub fn note_heading(change_rad: f32) {
             GK_MOTION[18].fetch_add((change_rad.abs() * 100.0) as u64, Ordering::Relaxed);
             GK_MOTION[19].fetch_add(1, Ordering::Relaxed);
-            if change_rad.abs() > std::f32::consts::FRAC_PI_2 {
+            if change_rad.abs() > FRAC_PI_2 {
                 GK_MOTION[20].fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -4118,7 +4121,7 @@ pub mod mid_run_diag {
         }
 
         pub fn snapshot() -> [u64; 8] {
-            std::array::from_fn(|slot| GK_DUEL_EXIT[slot].load(Ordering::Relaxed))
+            from_fn(|slot| GK_DUEL_EXIT[slot].load(Ordering::Relaxed))
         }
     }
 

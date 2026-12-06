@@ -169,6 +169,7 @@ impl<T: ActivityIntensityConfig> ConditionProcessor<T> {
 
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag;
             use std::sync::atomic::Ordering;
             let band = if intensity_ratio_sq < 0.0025 {

@@ -65,10 +65,16 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperBodyDiag;
+#[cfg(feature = "match-logs")]
+use crate::save_accounting_stats::PENDING_STAGED;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 use std::env::var;
 use std::sync::OnceLock;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic;
 
 /// Where the ball met the man, and which way it has to leave.
 #[derive(Debug, Clone, Copy)]
@@ -719,7 +725,7 @@ impl Ball {
                 Some(PlayerSide::Right) => context.goal_positions.right,
                 None => keeper.position,
             };
-            crate::mid_run_diag::KeeperBodyDiag::note_block(
+            KeeperBodyDiag::note_block(
                 self.velocity.norm(),
                 hit.along,
                 hit.position.z,
@@ -756,8 +762,7 @@ impl Ball {
             self.pending_save_credit = Some((keeper_id, shooter_id));
             self.pending_save_on_frame = true;
             #[cfg(feature = "match-logs")]
-            crate::save_accounting_stats::PENDING_STAGED
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            PENDING_STAGED.fetch_add(1, atomic::Ordering::Relaxed);
             // Its own accounting site: this is not a parry — a parry is a
             // save he MADE, and this is one made for him by standing in
             // the right place. See `save_accounting_stats::SITE_LABELS`.

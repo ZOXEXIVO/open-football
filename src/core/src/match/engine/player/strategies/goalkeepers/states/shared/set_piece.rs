@@ -55,6 +55,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::{
     PassOriginRestart, StateChangeResult, StateProcessingContext, SteeringBehavior,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -398,7 +400,7 @@ impl KeeperPenaltyStance {
         let mut result = StateChangeResult::with_goalkeeper_state(GoalkeeperState::Diving);
         result.dive_aim = Some(goal.y + side * corner);
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperActionDiag::note(18);
+        KeeperActionDiag::note(18);
         Some(result)
     }
 }

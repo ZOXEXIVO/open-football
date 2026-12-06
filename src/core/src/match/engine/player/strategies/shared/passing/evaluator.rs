@@ -15,6 +15,8 @@ use crate::r#match::player::strategies::shared::passing::CrossModel;
 use crate::r#match::{
     BallSideZone, GamePhase, MatchPlayer, MatchPlayerLite, PlayerSide, StateProcessingContext,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SetPieceDiag;
 use nalgebra::Vector3;
 
 /// Comprehensive pass evaluation result
@@ -1256,7 +1258,7 @@ impl PassEvaluator {
         match routine {
             ThrowRoutine::LongBox => {
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::SetPieceDiag::note_long_throw();
+                SetPieceDiag::note_long_throw();
                 Some(target)
             }
             ThrowRoutine::ShortRecycle => None,

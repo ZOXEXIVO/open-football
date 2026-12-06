@@ -10,6 +10,8 @@ use crate::r#match::player::strategies::shared::players::ops::forward_shot_decis
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
 
 const CROSS_EXECUTION_TIME: u64 = 5;
@@ -42,7 +44,7 @@ impl StateProcessingHandler for ForwardCrossingState {
                     CrossDiag::note(decision.cross_type);
                     {
                         let goal = ctx.player().opponent_goal_position();
-                        crate::mid_run_diag::WideDiag::note_delivery(
+                        WideDiag::note_delivery(
                             2,
                             (goal.x - ctx.player.position.x).abs(),
                             (ctx.player.position.y - goal.y).abs() < 165.0,

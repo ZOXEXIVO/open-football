@@ -170,6 +170,7 @@ impl SetPieceKick {
 
     #[cfg(feature = "match-logs")]
     fn note_corner_delivery(ctx: &StateProcessingContext, target_id: u32) {
+        #[cfg(feature = "match-logs")]
         use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::{
             CORNER_CROSS_SENT, CORNER_CROSS_TO_CB,
         };

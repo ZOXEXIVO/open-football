@@ -23,7 +23,10 @@
 use crate::r#match::player::state::PlayerState;
 use nalgebra::Vector3;
 use std::collections::VecDeque;
+use std::env::var;
+use std::mem::take;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 
 /// Ticks of run-up kept before the contact. 1.2 s — a shot crosses about
 /// twenty-five metres in that, so a capture triggered on the CONSEQUENCE of
@@ -125,8 +128,8 @@ impl FrameTrace {
     /// `match-logs` build measuring something else pays one cached read a
     /// tick and nothing more.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("OF_FRAME_TRACE").is_ok())
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| var("OF_FRAME_TRACE").is_ok())
     }
 
     /// Whether a goal opens a capture too (`OF_FRAME_TRACE=net`).
@@ -136,9 +139,9 @@ impl FrameTrace {
     /// match — far too rare a trigger to measure the netting with. Every
     /// goal is the same passage of play from the netting's point of view.
     pub fn captures_goals() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FRAME_TRACE")
+            var("OF_FRAME_TRACE")
                 .map(|v| v.contains("net"))
                 .unwrap_or(false)
         })
@@ -153,9 +156,9 @@ impl FrameTrace {
     /// ticks either side of it. The gather is the trigger because it is the
     /// moment the ball stops obeying its own velocity.
     pub fn captures_gathers() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FRAME_TRACE")
+            var("OF_FRAME_TRACE")
                 .map(|v| v.contains("gather"))
                 .unwrap_or(false)
         })
@@ -169,9 +172,9 @@ impl FrameTrace {
     /// passage from the wrong end — most gathers are not shots at all, so
     /// the miss has to be what opens the window.
     pub fn captures_misses() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FRAME_TRACE")
+            var("OF_FRAME_TRACE")
                 .map(|v| v.contains("miss"))
                 .unwrap_or(false)
         })
@@ -186,9 +189,9 @@ impl FrameTrace {
     /// it ends up — and what put it there — is to open the window on the
     /// award and read the whole descent.
     pub fn captures_over_the_bar() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FRAME_TRACE")
+            var("OF_FRAME_TRACE")
                 .map(|v| v.contains("over"))
                 .unwrap_or(false)
         })
@@ -204,9 +207,9 @@ impl FrameTrace {
     /// is the height itself. Fires on the RISING edge, so one flight opens
     /// one window.
     pub fn captures_skied() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FRAME_TRACE")
+            var("OF_FRAME_TRACE")
                 .map(|v| v.contains("sky"))
                 .unwrap_or(false)
         })
@@ -241,7 +244,7 @@ impl FrameTrace {
     /// raised during that tick alongside it.
     pub fn note_tick(sample: Sample) {
         Self::with(|store| {
-            let notes = std::mem::take(&mut store.pending);
+            let notes = take(&mut store.pending);
             let mut finished = Vec::new();
             for index in (0..store.open.len()).rev() {
                 let capture = &mut store.open[index];

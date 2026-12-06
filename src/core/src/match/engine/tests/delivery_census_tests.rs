@@ -8,6 +8,7 @@
 #![cfg(all(test, feature = "match-logs"))]
 
 use super::goal_celebration_tests::squad;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::delivery_diag::{DeliveryCensus, TouchKind};
 use crate::r#match::engine::result::Score;
 use crate::r#match::passing::CrossType;

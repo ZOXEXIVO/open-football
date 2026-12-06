@@ -13,6 +13,8 @@ use crate::r#match::engine::ball::ball::{
     AerialDelivery, AerialOutcome, AerialReach, DeliveryIntent, FlightProtection, KICKABLE_DISTANCE,
 };
 use crate::r#match::engine::engine::*;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::HEADED_BEHIND_FIRED;
 use nalgebra::Vector3;
 use std::env::var;
 #[cfg(feature = "match-logs")]
@@ -289,7 +291,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             } => {
                 b.record_aerial_contact(plan.winner_id);
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
+                HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
                 b.velocity = Ball::hook_behind_velocity(b.position, attacked_goal, field_height);
                 FlightProtection::for_launch(b.velocity, b.position.z)
             }
@@ -372,7 +374,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         attacked_goal: Vector3<f32>,
     ) {
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
+        HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
         let field_height = field.size.height as f32;
         // The geometry lives on `Ball` so this and the arrival of an
         // `AerialDelivery` that resolved to `HookedBehind` strike the

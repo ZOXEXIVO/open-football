@@ -15,7 +15,9 @@ use crate::PlayerFieldPositionGroup;
 use crate::PlayerPositionType;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::engine::teamplay::plans::defence::{DefensiveDuty, DefensivePlan};
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::forward_census::ForwardCensus;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::midfielder_census::MidfielderCensus;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::defending::defensive::DefensiveRole;
@@ -26,6 +28,7 @@ use crate::r#match::{
     StateProcessingContext, StateProcessingResult,
 };
 use nalgebra::Vector3;
+use std::array::from_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The rule that put the ball with the other side.
@@ -1469,11 +1472,11 @@ impl DefenderCensus {
     // ── Totals ───────────────────────────────────────────────────────
 
     fn read<const N: usize>(counters: &[AtomicU64; N]) -> [u64; N] {
-        std::array::from_fn(|i| counters[i].load(Ordering::Relaxed))
+        from_fn(|i| counters[i].load(Ordering::Relaxed))
     }
 
     fn read2<const N: usize, const M: usize>(counters: &[[AtomicU64; M]; N]) -> [[u64; M]; N] {
-        std::array::from_fn(|i| Self::read(&counters[i]))
+        from_fn(|i| Self::read(&counters[i]))
     }
 
     pub fn snapshot() -> DefenderCensusSnapshot {
@@ -1513,10 +1516,10 @@ impl DefenderCensus {
             plan_ticks: PLAN_TICKS.load(Ordering::Relaxed),
             carrier_ticks: Self::read(&CARRIER_TICKS),
             crowded_ticks: Self::read(&CROWDED_TICKS),
-            doors: std::array::from_fn(|s| Self::read2(&DOORS[s])),
+            doors: from_fn(|s| Self::read2(&DOORS[s])),
             motion_ticks: Self::read2(&MOTION_TICKS),
             motion_path_mm: Self::read2(&MOTION_PATH_MM),
-            motion_bands: std::array::from_fn(|l| Self::read2(&MOTION_BANDS[l])),
+            motion_bands: from_fn(|l| Self::read2(&MOTION_BANDS[l])),
             sprints: Self::read2(&SPRINTS),
             state_ticks: Self::read(&STATE_TICKS),
             state_ball_ticks: Self::read(&STATE_BALL_TICKS),

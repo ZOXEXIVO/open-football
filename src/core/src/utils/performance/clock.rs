@@ -73,7 +73,8 @@ impl ProcessClock {
     #[cfg(not(windows))]
     #[inline]
     pub fn cpu_nanos() -> u64 {
-        let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        use std::fs::read_to_string;
+        let Ok(stat) = read_to_string("/proc/self/stat") else {
             return 0;
         };
         // Field 2 is the comm, which may itself contain spaces — split after its

@@ -4,16 +4,30 @@ use crate::r#match::engine::ball::ball::Ball;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::PassOriginRestart;
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::flight_diag;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::flight_diag::FlightDiag;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::flight_diag::StageProbe;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::goal_kick_diag;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::HELD_TICKS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::TOTAL_TICKS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::teleport::BallPass;
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::keeper_census::ShotEnd;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::state::PlayerState;
 use crate::r#match::{GameTickContext, MatchContext, MatchPlayer};
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::AtomicU64;
 
 /// What the diagnostics need to walk `update` alongside the ball: the
 /// relocation census opened at the top, and the stage probe that compares
@@ -28,39 +42,37 @@ struct TickTrace {
 
 impl TickTrace {
     #[cfg(feature = "match-logs")]
-    const STAGE_BALL_NET: usize = crate::r#match::engine::ball::ball::teleport::STAGE_BALL_NET;
+    const STAGE_BALL_NET: usize = teleport::STAGE_BALL_NET;
     #[cfg(feature = "match-logs")]
-    const STAGE_BALL_RESTART: usize =
-        crate::r#match::engine::ball::ball::teleport::STAGE_BALL_RESTART;
+    const STAGE_BALL_RESTART: usize = teleport::STAGE_BALL_RESTART;
     #[cfg(feature = "match-logs")]
-    const STAGE_BALL_LIVE: usize = crate::r#match::engine::ball::ball::teleport::STAGE_BALL_LIVE;
+    const STAGE_BALL_LIVE: usize = teleport::STAGE_BALL_LIVE;
     #[cfg(feature = "match-logs")]
-    const STAGE_INTERCEPT: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_INTERCEPT;
+    const STAGE_INTERCEPT: usize = flight_diag::STAGE_INTERCEPT;
     #[cfg(feature = "match-logs")]
-    const STAGE_BLOCK: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_BLOCK;
+    const STAGE_BLOCK: usize = flight_diag::STAGE_BLOCK;
     #[cfg(feature = "match-logs")]
-    const STAGE_SAVE: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_SAVE;
+    const STAGE_SAVE: usize = flight_diag::STAGE_SAVE;
     #[cfg(feature = "match-logs")]
-    const STAGE_DEADLOCK: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_DEADLOCK;
+    const STAGE_DEADLOCK: usize = flight_diag::STAGE_DEADLOCK;
     #[cfg(feature = "match-logs")]
-    const STAGE_STALL: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_STALL;
+    const STAGE_STALL: usize = flight_diag::STAGE_STALL;
     #[cfg(feature = "match-logs")]
-    const STAGE_OWNERSHIP: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_OWNERSHIP;
+    const STAGE_OWNERSHIP: usize = flight_diag::STAGE_OWNERSHIP;
     #[cfg(feature = "match-logs")]
-    const STAGE_KEEPER_BODY: usize =
-        crate::r#match::engine::ball::ball::flight_diag::STAGE_KEEPER_BODY;
+    const STAGE_KEEPER_BODY: usize = flight_diag::STAGE_KEEPER_BODY;
     #[cfg(feature = "match-logs")]
-    const STAGE_MOVE: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_MOVE;
+    const STAGE_MOVE: usize = flight_diag::STAGE_MOVE;
     #[cfg(feature = "match-logs")]
-    const STAGE_GOAL: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_GOAL;
+    const STAGE_GOAL: usize = flight_diag::STAGE_GOAL;
     #[cfg(feature = "match-logs")]
-    const STAGE_OVER_BAR: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_OVER_BAR;
+    const STAGE_OVER_BAR: usize = flight_diag::STAGE_OVER_BAR;
     #[cfg(feature = "match-logs")]
-    const STAGE_WIDE: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_WIDE;
+    const STAGE_WIDE: usize = flight_diag::STAGE_WIDE;
     #[cfg(feature = "match-logs")]
-    const STAGE_THROW_IN: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_THROW_IN;
+    const STAGE_THROW_IN: usize = flight_diag::STAGE_THROW_IN;
     #[cfg(feature = "match-logs")]
-    const STAGE_BOUNDARY: usize = crate::r#match::engine::ball::ball::flight_diag::STAGE_BOUNDARY;
+    const STAGE_BOUNDARY: usize = flight_diag::STAGE_BOUNDARY;
 
     #[cfg(not(feature = "match-logs"))]
     const STAGE_BALL_NET: usize = 0;
@@ -144,6 +156,7 @@ impl Ball {
     /// so it samples itself — see `advance_goal_celebration`.
     #[cfg(feature = "match-logs")]
     pub(crate) fn trace_tick(&self, tick: u64, players: &[MatchPlayer]) {
+        #[cfg(feature = "match-logs")]
         use crate::r#match::engine::ball::ball::frame_trace::{FrameTrace, Sample};
 
         if !FrameTrace::armed() {
@@ -261,11 +274,7 @@ impl Ball {
                 .or(self.previous_owner)
                 .and_then(|id| players.iter().find(|p| p.id == id))
                 .map(|p| p.state.compact_id() as usize);
-            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_launch(
-                self.velocity.z,
-                self.position.z,
-                striker,
-            );
+            FlightDiag::note_launch(self.velocity.z, self.position.z, striker);
         }
     }
 
@@ -297,11 +306,9 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             use std::sync::atomic::Ordering;
-            crate::r#match::engine::ball::ball::ownership::reception_diag::TOTAL_TICKS
-                .fetch_add(1, Ordering::Relaxed);
+            TOTAL_TICKS.fetch_add(1, Ordering::Relaxed);
             if self.held_in_hands {
-                crate::r#match::engine::ball::ball::ownership::reception_diag::HELD_TICKS
-                    .fetch_add(1, Ordering::Relaxed);
+                HELD_TICKS.fetch_add(1, Ordering::Relaxed);
             }
         }
 
@@ -517,11 +524,7 @@ impl Ball {
         spell_at_entry: u32,
     ) {
         {
-            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_tick(
-                self.position,
-                self.velocity,
-                self.current_owner.is_some(),
-            );
+            FlightDiag::note_tick(self.position, self.velocity, self.current_owner.is_some());
             self.settled_vz = self.velocity.z;
 
             self.census_carrier_pressure(players);
@@ -581,7 +584,7 @@ impl Ball {
         dbd::CARRIER_PRESSURE[bucket].fetch_add(1, Ordering::Relaxed);
         // Thirds from the CARRIER's point of view, so "own third" means his
         // own regardless of which way he is playing.
-        let attacking_right = owner.side == Some(crate::r#match::PlayerSide::Left);
+        let attacking_right = owner.side == Some(PlayerSide::Left);
         let progress = if attacking_right {
             self.position.x / self.field_width
         } else {
@@ -760,7 +763,7 @@ impl Ball {
                 .is_some_and(|p| p.team_id != was.team_id);
             if stolen {
                 d::ReceptionDiag::keeper_ball_note(if held_at_entry { 9 } else { 8 });
-                if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = was.state {
+                if let PlayerState::Goalkeeper(gk) = was.state {
                     d::ReceptionDiag::keeper_robbed_state(gk as usize);
                 }
             }
@@ -827,7 +830,7 @@ impl Ball {
             && !self.awaiting_touch_after_release_by(keeper.id)
             && !self.is_backpass_to(keeper.id, keeper.team_id);
         d::ReceptionDiag::keeper_ball_note(0);
-        if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = keeper.state {
+        if let PlayerState::Goalkeeper(gk) = keeper.state {
             d::ReceptionDiag::keeper_feet_state(gk as usize);
         }
         if closest {
@@ -841,7 +844,7 @@ impl Ball {
         }
         if held_at_entry || owner_at_entry != self.current_owner {
             d::ReceptionDiag::keeper_ball_note(10);
-            if let crate::r#match::player::state::PlayerState::Goalkeeper(gk) = keeper.state {
+            if let PlayerState::Goalkeeper(gk) = keeper.state {
                 d::ReceptionDiag::keeper_feet_start_state(gk as usize);
             }
         }
@@ -866,7 +869,7 @@ impl Ball {
         d::FATE_LIVE_TICKS.fetch_add(1, Ordering::Relaxed);
 
         let dist_x100 = (self.census_shot_dist * 100.0) as u64;
-        let resolve = |counter: &'static std::sync::atomic::AtomicU64, reached_goal: bool| {
+        let resolve = |counter: &'static AtomicU64, reached_goal: bool| {
             counter.fetch_add(1, Ordering::Relaxed);
             if reached_goal {
                 d::FATE_REACHED_DIST_X100.fetch_add(dist_x100, Ordering::Relaxed);
@@ -926,7 +929,7 @@ impl Ball {
         // all, so before this the light tick — about half of them — was
         // outside every relocation census there was.
         #[cfg(feature = "match-logs")]
-        let census = crate::r#match::engine::ball::ball::teleport::BallPass::open(self);
+        let census = BallPass::open(self);
 
         // See `Ball::update` — the netting owns a ball that has gone in.
         if self.in_net.is_some() {
@@ -989,11 +992,7 @@ impl Ball {
 
         #[cfg(feature = "match-logs")]
         {
-            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_tick(
-                self.position,
-                self.velocity,
-                self.current_owner.is_some(),
-            );
+            FlightDiag::note_tick(self.position, self.velocity, self.current_owner.is_some());
             self.settled_vz = self.velocity.z;
         }
     }

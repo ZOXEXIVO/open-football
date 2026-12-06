@@ -12,9 +12,12 @@
 //! Split by [`GrantPath`], the same four rows the mid-air census uses.
 
 use crate::r#match::engine::ball::ball::Ball;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::GrantPath;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::teleport::{TOLERANCE, VISIBLE};
 use nalgebra::Vector3;
+use std::array::from_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A grant waiting for the ball's next move.
@@ -111,7 +114,7 @@ impl ArrivalCensus {
     pub fn snapshot() -> [ArrivalRow; N] {
         let read = |c: &AtomicU64| c.load(Ordering::Relaxed);
         let units = |c: &AtomicU64| read(c) as f64 / 1000.0;
-        std::array::from_fn(|p| ArrivalRow {
+        from_fn(|p| ArrivalRow {
             grants: read(&GRANTS[p]),
             pace_before: units(&PACE_BEFORE_X1000[p]),
             pace_after: units(&PACE_AFTER_X1000[p]),
@@ -188,7 +191,7 @@ impl ShotTiming {
     /// `(shots, goals)` by grant bucket, then by pass bucket.
     #[allow(clippy::type_complexity)]
     pub fn snapshot() -> ([u64; TIMING], [u64; TIMING], [u64; TIMING], [u64; TIMING]) {
-        let read = |c: &[AtomicU64; TIMING]| std::array::from_fn(|i| c[i].load(Ordering::Relaxed));
+        let read = |c: &[AtomicU64; TIMING]| from_fn(|i| c[i].load(Ordering::Relaxed));
         (
             read(&SHOTS_SINCE_GRANT),
             read(&GOALS_SINCE_GRANT),

@@ -9,6 +9,8 @@ use crate::r#match::SaveOutcome;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::psychology::PositiveEvent;
 use std::mem::take;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Consume `Ball::pending_save_credit` left behind by the physics
@@ -33,16 +35,14 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let Some((keeper_idx, shooter_idx)) = field.two_player_indices(keeper_id, shooter_id)
         else {
             #[cfg(feature = "match-logs")]
-            save_accounting_stats::PENDING_LOST_NO_PLAYER
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            save_accounting_stats::PENDING_LOST_NO_PLAYER.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let keeper_team = field.players[keeper_idx].team_id;
         let shooter_team = field.players[shooter_idx].team_id;
         if keeper_team == shooter_team {
             #[cfg(feature = "match-logs")]
-            save_accounting_stats::PENDING_LOST_SAME_TEAM
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            save_accounting_stats::PENDING_LOST_SAME_TEAM.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let shot_xg = field.ball.last_shot_xgot;
@@ -66,8 +66,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // Going wide or over: he still touched it, but it kept nothing out.
         if !on_frame {
             #[cfg(feature = "match-logs")]
-            save_accounting_stats::PENDING_OFF_FRAME
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            save_accounting_stats::PENDING_OFF_FRAME.fetch_add(1, Ordering::Relaxed);
             field.ball.clear_shot_metadata();
             return;
         }

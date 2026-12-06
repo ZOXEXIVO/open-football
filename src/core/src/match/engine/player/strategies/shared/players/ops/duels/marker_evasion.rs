@@ -44,6 +44,8 @@
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchPlayer, MatchPlayerLite, StateProcessingContext};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::EvasionDiag;
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -358,12 +360,12 @@ impl MarkerEvasion {
     /// motion for him would just make him harder to find.
     pub fn evade(ctx: &StateProcessingContext, base_target: Vector3<f32>) -> Vector3<f32> {
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::EvasionDiag::note_call();
+        EvasionDiag::note_call();
         let Some(read) = Self::read(ctx) else {
             return base_target;
         };
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::EvasionDiag::note_marked(read.tightness, read.edge);
+        EvasionDiag::note_marked(read.tightness, read.edge);
         let me = ctx.player.position;
         let ball = ctx.tick_context.positions.ball.position;
 

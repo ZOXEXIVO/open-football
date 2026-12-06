@@ -1,3 +1,21 @@
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::CREDITED;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::CREDITED_DELAY_TICKS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::EMPTY_CHAIN;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::GOALS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN_AGE;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN_HAS_TEAMMATE;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::SCORER_ONLY;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::assist_diag::STALE;
 use crate::r#match::engine::ball::ball::{ASSIST_WINDOW_TICKS, Ball};
 use crate::r#match::engine::ball::events::BallEvent;
 use crate::r#match::engine::psychology::LapseFamily;
@@ -174,7 +192,7 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         use std::sync::atomic::Ordering;
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::assist_diag::GOALS.fetch_add(1, Ordering::Relaxed);
+        GOALS.fetch_add(1, Ordering::Relaxed);
 
         for entry in self.recent_passers.iter().rev() {
             // Rule 2: an opponent touched the chain — earlier entries
@@ -182,16 +200,15 @@ impl Ball {
             if entry.team_id != scorer_team_id {
                 #[cfg(feature = "match-logs")]
                 {
-                    crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN
-                        .fetch_add(1, Ordering::Relaxed);
-                    crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN_AGE
+                    OPPONENT_CHAIN.fetch_add(1, Ordering::Relaxed);
+                    OPPONENT_CHAIN_AGE
                         .fetch_add(tick.saturating_sub(entry.tick), Ordering::Relaxed);
                     if self
                         .recent_passers
                         .iter()
                         .any(|e| e.team_id == scorer_team_id && e.player_id != scorer_id)
                     {
-                        crate::r#match::engine::ball::ball::assist_diag::OPPONENT_CHAIN_HAS_TEAMMATE.fetch_add(1, Ordering::Relaxed);
+                        OPPONENT_CHAIN_HAS_TEAMMATE.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 return None;
@@ -204,27 +221,22 @@ impl Ball {
             let delay = tick.saturating_sub(entry.tick);
             if delay > ASSIST_WINDOW_TICKS {
                 #[cfg(feature = "match-logs")]
-                crate::r#match::engine::ball::ball::assist_diag::STALE
-                    .fetch_add(1, Ordering::Relaxed);
+                STALE.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
             #[cfg(feature = "match-logs")]
             {
-                crate::r#match::engine::ball::ball::assist_diag::CREDITED
-                    .fetch_add(1, Ordering::Relaxed);
-                crate::r#match::engine::ball::ball::assist_diag::CREDITED_DELAY_TICKS
-                    .fetch_add(delay, Ordering::Relaxed);
+                CREDITED.fetch_add(1, Ordering::Relaxed);
+                CREDITED_DELAY_TICKS.fetch_add(delay, Ordering::Relaxed);
             }
             return Some(entry.player_id);
         }
         #[cfg(feature = "match-logs")]
         {
             if self.recent_passers.is_empty() {
-                crate::r#match::engine::ball::ball::assist_diag::EMPTY_CHAIN
-                    .fetch_add(1, Ordering::Relaxed);
+                EMPTY_CHAIN.fetch_add(1, Ordering::Relaxed);
             } else {
-                crate::r#match::engine::ball::ball::assist_diag::SCORER_ONLY
-                    .fetch_add(1, Ordering::Relaxed);
+                SCORER_ONLY.fetch_add(1, Ordering::Relaxed);
             }
         }
         None

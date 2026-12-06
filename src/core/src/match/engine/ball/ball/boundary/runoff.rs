@@ -67,6 +67,8 @@
 //!
 //! [`AwaitedRestart::CEILING`]: crate::r#match::engine::ball::ball::AwaitedRestart
 
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball};
 use crate::r#match::engine::goal::GOAL_WIDTH;
 #[cfg(feature = "match-logs")]
@@ -477,7 +479,7 @@ impl Ball {
         // carries a note, and this one is exactly the kind it exists to
         // tell apart from a bug.
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+        FrameTrace::note(format!(
             "run-out: nobody can fetch it — fresh ball on ({:.1}, {:.1})",
             await_state.spot.x, await_state.spot.y
         ));

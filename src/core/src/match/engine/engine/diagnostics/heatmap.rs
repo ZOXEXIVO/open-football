@@ -53,6 +53,8 @@ use crate::PlayerPositionType;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::result::PlayingTime;
 use nalgebra::Vector3;
+use std::array::from_fn;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Columns of the map, goal line to goal line. 84 over 105 m is 1.25 m a
@@ -130,11 +132,11 @@ static BOX_SPELL_TICKS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 thread_local! {
     /// The previous live sample of this match: the side on the ball, its
     /// depth in that side's frame, and who had it.
-    static PREVIOUS: std::cell::Cell<Option<(PlayerSide, f32, Option<u32>)>> =
-        const { std::cell::Cell::new(None) };
+    static PREVIOUS: Cell<Option<(PlayerSide, f32, Option<u32>)>> =
+        const { Cell::new(None) };
     /// The box spell running in this match: whose, and from which tick.
-    static BOX_SPELL: std::cell::Cell<Option<(PlayerSide, u64)>> =
-        const { std::cell::Cell::new(None) };
+    static BOX_SPELL: Cell<Option<(PlayerSide, u64)>> =
+        const { Cell::new(None) };
 }
 
 /// The window index of the last sample taken, compared with `swap` so a
@@ -568,18 +570,14 @@ impl HeatMapCensus {
             positions,
             ball: BALL.iter().map(|c| c.load(Ordering::Relaxed)).collect(),
             shape,
-            game_phase: std::array::from_fn(|i| PHASE_TICKS[i].load(Ordering::Relaxed)),
+            game_phase: from_fn(|i| PHASE_TICKS[i].load(Ordering::Relaxed)),
             live: LIVE.load(Ordering::Relaxed),
             live_near_touchline: LIVE_NEAR_TOUCHLINE.load(Ordering::Relaxed),
-            attack_lanes: std::array::from_fn(|i| ATTACK_LANES[i].load(Ordering::Relaxed)),
-            attack_held: std::array::from_fn(|g| {
-                std::array::from_fn(|l| ATTACK_HELD[g][l].load(Ordering::Relaxed))
-            }),
-            attack_entries: std::array::from_fn(|m| {
-                std::array::from_fn(|l| ATTACK_ENTRIES[m][l].load(Ordering::Relaxed))
-            }),
-            box_spells: std::array::from_fn(|i| BOX_SPELLS[i].load(Ordering::Relaxed)),
-            box_spell_ticks: std::array::from_fn(|i| BOX_SPELL_TICKS[i].load(Ordering::Relaxed)),
+            attack_lanes: from_fn(|i| ATTACK_LANES[i].load(Ordering::Relaxed)),
+            attack_held: from_fn(|g| from_fn(|l| ATTACK_HELD[g][l].load(Ordering::Relaxed))),
+            attack_entries: from_fn(|m| from_fn(|l| ATTACK_ENTRIES[m][l].load(Ordering::Relaxed))),
+            box_spells: from_fn(|i| BOX_SPELLS[i].load(Ordering::Relaxed)),
+            box_spell_ticks: from_fn(|i| BOX_SPELL_TICKS[i].load(Ordering::Relaxed)),
         }
     }
 }

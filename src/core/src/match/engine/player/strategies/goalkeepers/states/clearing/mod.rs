@@ -9,6 +9,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperReleaseDiag;
 use nalgebra::Vector3;
 
 /// Goalkeeper clearing state - emergency clearance of the ball away from danger
@@ -160,7 +162,7 @@ impl GoalkeeperClearingState {
         let ball_velocity = Ball::ballistic_launch(keeper_pos, target, apex_metres, launch_height)?;
 
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperReleaseDiag::note_clearance((target - keeper_pos).norm());
+        KeeperReleaseDiag::note_clearance((target - keeper_pos).norm());
 
         Some(Event::PlayerEvent(PlayerEvent::ClearBall(
             ctx.player.id,

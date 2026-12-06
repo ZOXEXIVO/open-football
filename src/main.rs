@@ -109,13 +109,11 @@ async fn main() {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .arg("http://localhost:18000")
-            .spawn();
+        let _ = Command::new("open").arg("http://localhost:18000").spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open")
+        let _ = Command::new("xdg-open")
             .arg("http://localhost:18000")
             .spawn();
     }

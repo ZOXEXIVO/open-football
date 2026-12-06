@@ -48,6 +48,8 @@ use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::engine::teamplay::plans::wide::{Flank, WideBuilder, WidePlan};
 use crate::r#match::player::strategies::players::ops::box_movement::BoxMovement;
 use crate::r#match::{MatchField, MatchPlayer, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::PlanDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 
@@ -413,12 +415,12 @@ impl AttackPlan {
                     builder.build_width(plan, &previous_wide, previous_runner);
                 }
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::PlanDiag::note_refresh(false, 0);
+                PlanDiag::note_refresh(false, 0);
                 continue;
             }
             builder.build(plan);
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::PlanDiag::note_refresh(
+            PlanDiag::note_refresh(
                 plan.active,
                 plan.box_slots.iter().filter(|s| s.is_some()).count(),
             );

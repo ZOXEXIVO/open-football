@@ -17,6 +17,8 @@ use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
 use crate::r#match::player::strategies::players::skills::SkillCurve;
 use crate::r#match::player::strategies::shared::passing::{FlankAction, FlankPlay};
 use crate::r#match::player::strategies::shared::players::ops::clearance::TouchlineCall;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::FWD_CUTBACK;
 use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::{
     BallCarry, ShotDecision,
 };
@@ -24,6 +26,8 @@ use crate::r#match::{
     ConditionContext, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
     StateProcessingHandler, SteeringBehavior,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 
@@ -631,7 +635,7 @@ impl ForwardRunningState {
             #[cfg(feature = "match-logs")]
             {
                 use std::sync::atomic::Ordering;
-                crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::FWD_CUTBACK.fetch_add(1, Ordering::Relaxed);
+                FWD_CUTBACK.fetch_add(1, Ordering::Relaxed);
                 ForwardCensus::note_pass_site(ctx, FwdRequest::Cutback);
             }
             return Some(StateChangeResult::with_forward_state_and_event(
@@ -776,7 +780,7 @@ impl ForwardRunningState {
                 Some(FlankAction::ReleaseOutside { target }) => {
                     #[cfg(feature = "match-logs")]
                     {
-                        crate::mid_run_diag::WideDiag::note(4);
+                        WideDiag::note(4);
                         ForwardCensus::note_pass_site(ctx, FwdRequest::FlankRelease);
                     }
                     return Some(StateChangeResult::with_forward_state_and_event(

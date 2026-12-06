@@ -56,6 +56,8 @@ use crate::r#match::events::Event;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::events::models::PassingEventContext;
 use crate::r#match::{MatchPlayerLite, StateProcessingContext};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
 
 /// The throw-in delivery: who he throws it to, and when he lets go.
@@ -132,7 +134,7 @@ impl ThrowInDelivery {
         let out_of_patience = held >= Self::PATIENCE_TICKS;
         let picked = Self::target(ctx, out_of_patience);
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::RestartCensus::note_throw_scan(picked.is_some());
+        RestartCensus::note_throw_scan(picked.is_some());
         // **Out of patience and still nobody in range: he throws it
         // anyway.** There is no third thing a man holding a ball on the
         // touchline may do — he may not carry it in, and standing there
@@ -158,7 +160,7 @@ impl ThrowInDelivery {
             pass = pass.with_target_point(ctx.player.position + to * (max_range / distance));
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::RestartCensus::note_throw_emitted();
+        RestartCensus::note_throw_emitted();
         Some(Event::PlayerEvent(PlayerEvent::PassTo(pass.build(ctx))))
     }
 

@@ -9,8 +9,12 @@ use crate::r#match::engine::player::strategies::shared::{
 };
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::RestartHold;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::DefenceDiag;
 use crate::r#match::player::strategies::shared::team::ShapeDiscipline;
 use crate::r#match::shared_states::{LooseBallChase, ShapeTempo};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperVoiceShapeDiag;
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -863,22 +867,13 @@ impl DefensiveLine {
         #[cfg(feature = "match-logs")]
         {
             let d = shaped - ctx.player.position;
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::DefenceDiag::note_shape_lag(
-                d.magnitude(),
-                ctx.in_state_time,
-                d.x.abs(),
-                d.y.abs(),
-            );
+            DefenceDiag::note_shape_lag(d.magnitude(), ctx.in_state_time, d.x.abs(), d.y.abs());
             let aggregates = if ctx.player.team_id == ctx.context.field_home_team_id {
                 &ctx.context.home_skill_aggregates
             } else {
                 &ctx.context.away_skill_aggregates
             };
-            crate::mid_run_diag::KeeperVoiceShapeDiag::note(
-                aggregates.keeper_voice,
-                d.magnitude(),
-                bounded,
-            );
+            KeeperVoiceShapeDiag::note(aggregates.keeper_voice, d.magnitude(), bounded);
         }
         shaped
     }

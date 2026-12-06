@@ -1,5 +1,7 @@
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::HandlingVerdict;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE;
 use crate::r#match::events::Event;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperFeetDecision, KeeperShotDive,
@@ -13,7 +15,11 @@ use crate::r#match::{
     ConditionContext, MAX_OWNER_TRACK_DISTANCE, StateChangeResult, StateProcessingContext,
     StateProcessingHandler,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 /// **The flight and the landing.** Once he is back on the turf he is a man
 /// on the floor, and that is `GettingUp`'s: how long he stays down, what he
@@ -60,7 +66,7 @@ impl StateProcessingHandler for GoalkeeperDivingState {
                 return None;
             }
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperActionDiag::note(1);
+            KeeperActionDiag::note(1);
             return Some(StateChangeResult::with_goalkeeper_state(
                 GoalkeeperState::GettingUp,
             ));
@@ -162,8 +168,7 @@ impl GoalkeeperDivingState {
             GoalkeeperState::Diving,
             Event::PlayerEvent({
                 #[cfg(feature = "match-logs")]
-                crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE[2]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                GATHER_SOURCE[2].fetch_add(1, Ordering::Relaxed);
                 PlayerEvent::CaughtBall(ctx.player.id)
             }),
         )

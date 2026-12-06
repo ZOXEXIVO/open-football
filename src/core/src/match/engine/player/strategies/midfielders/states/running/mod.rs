@@ -12,12 +12,20 @@ use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
 use crate::r#match::player::strategies::shared::passing::{FlankAction, FlankPlay, ThroughBall};
 use crate::r#match::player::strategies::shared::players::ops::clearance::TouchlineCall;
 use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::ShotDecision;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_CUTBACK;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_INRANGE_TICKS;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_SHOOT_FIRED;
 use crate::r#match::player::strategies::shared::players::ops::midfielder_skill::MidfielderSkillProfile;
 use crate::r#match::player::strategies::shared::players::ops::skill_composites as sc;
 use crate::r#match::{
     ConditionContext, MatchContext, MatchPlayerLite, PassEvaluator, StateChangeResult,
     StateProcessingContext, StateProcessingHandler, SteeringBehavior,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 use std::env::var;
@@ -585,7 +593,7 @@ impl MidfielderRunningState {
             #[cfg(feature = "match-logs")]
             {
                 use std::sync::atomic::Ordering;
-                crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_INRANGE_TICKS.fetch_add(1, Ordering::Relaxed);
+                MID_INRANGE_TICKS.fetch_add(1, Ordering::Relaxed);
             }
             // Tier 1 — a CLEAR, good-angle chance in range is taken by
             // ANY midfielder. This is chance-quality, NOT a skill gate:
@@ -851,7 +859,7 @@ impl MidfielderRunningState {
                 #[cfg(feature = "match-logs")]
                 {
                     use std::sync::atomic::Ordering;
-                    crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_SHOOT_FIRED.fetch_add(1, Ordering::Relaxed);
+                    MID_SHOOT_FIRED.fetch_add(1, Ordering::Relaxed);
                 }
                 OnBallDiag::record(Exit::ShootClearChance);
                 return Some(
@@ -881,7 +889,7 @@ impl MidfielderRunningState {
                 #[cfg(feature = "match-logs")]
                 {
                     use std::sync::atomic::Ordering;
-                    crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_SHOOT_FIRED.fetch_add(1, Ordering::Relaxed);
+                    MID_SHOOT_FIRED.fetch_add(1, Ordering::Relaxed);
                 }
                 // Beyond standard range, route to the dedicated
                 // long-range strike; closer is a normal finish.
@@ -1318,7 +1326,7 @@ impl MidfielderRunningState {
                 #[cfg(feature = "match-logs")]
                 {
                     use std::sync::atomic::Ordering;
-                    crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_CUTBACK.fetch_add(1, Ordering::Relaxed);
+                    MID_CUTBACK.fetch_add(1, Ordering::Relaxed);
                 }
                 OnBallDiag::record(Exit::Cutback);
                 return Some(StateChangeResult::with_midfielder_state_and_event(
@@ -1361,7 +1369,7 @@ impl MidfielderRunningState {
             match FlankPlay::decide(ctx) {
                 Some(FlankAction::ReleaseOutside { target }) => {
                     #[cfg(feature = "match-logs")]
-                    crate::mid_run_diag::WideDiag::note(4);
+                    WideDiag::note(4);
                     OnBallDiag::record(Exit::FlankRelease);
                     return Some(StateChangeResult::with_midfielder_state_and_event(
                         MidfielderRead::released(ctx),

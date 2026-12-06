@@ -14,8 +14,11 @@
 
 use crate::r#match::engine::ball::ball::{AwaitedRestart, ShotTarget};
 use crate::r#match::engine::corner_shape::CornerShape;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::keeper_census::KeeperCensus;
 use crate::r#match::{MatchPlayer, PlayerSide};
+use std::array::from_fn;
+use std::iter::once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How a goal kick left its taker.
@@ -573,14 +576,14 @@ impl GoalKickCensus {
             .chain(&INTRUDER_DEPTH_HIST)
             .chain(&INTRUDER_STATE)
             .chain(&FAST_MATE_STATE)
-            .chain(std::iter::once(&CLEAR_BY_A_STRIDE_TICKS))
+            .chain(once(&CLEAR_BY_A_STRIDE_TICKS))
         {
             counter.store(0, Ordering::Relaxed);
         }
     }
 
     fn read<const N: usize>(counters: &[AtomicU64; N]) -> [u64; N] {
-        std::array::from_fn(|i| counters[i].load(Ordering::Relaxed))
+        from_fn(|i| counters[i].load(Ordering::Relaxed))
     }
 
     pub fn snapshot() -> GoalKickSnapshot {

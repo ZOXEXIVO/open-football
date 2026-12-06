@@ -4,11 +4,13 @@
 //! result's tally at full time; it reads the match and never changes it.
 
 use crate::r#match::engine::ball::ball::OffsideLine;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::team_census::{
     LedgerState, PossessionEnd, PossessionTally, StateLedger, TeamCensusTally,
 };
 use crate::r#match::engine::result::{MatchTally, PlayingTime};
 use crate::r#match::{MatchField, MatchState, PlayerSide};
+use std::mem::take;
 
 /// One tick of the match as the census needs it.
 pub struct TeamCensusInputs<'a> {
@@ -146,7 +148,7 @@ impl TeamCensus {
 
     pub fn finish(&mut self, tally: &mut MatchTally) {
         self.close(PossessionEnd::PeriodEnd);
-        tally.team_census = std::mem::take(&mut self.tally);
+        tally.team_census = take(&mut self.tally);
     }
 
     fn track_possession(

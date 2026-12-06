@@ -6,6 +6,8 @@ use crate::r#match::defenders::states::shared::{
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::LaneAhead;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::shared::passing::{FlankAction, FlankPlay};
 use crate::r#match::player::strategies::shared::players::ops::clearance::{
@@ -19,6 +21,8 @@ use crate::r#match::{
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::DefenderShotDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
 
 /// Reachability cap only — the same 320u (40 m) the forwards and
@@ -453,7 +457,7 @@ impl DefenderRunningState {
                 ));
             }
             #[cfg(feature = "match-logs")]
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(2);
+            ClearDiag::note(2);
             return Some(StateChangeResult::with_defender_state(
                 DefenderState::Clearing,
             ));
@@ -473,7 +477,7 @@ impl DefenderRunningState {
         match FlankPlay::decide(ctx) {
             Some(FlankAction::ReleaseOutside { target }) => {
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::WideDiag::note(4);
+                WideDiag::note(4);
                 return Some(StateChangeResult::with_defender_state_and_event(
                     DefenderState::Running,
                     Event::PlayerEvent(PlayerEvent::PassTo(
@@ -550,7 +554,7 @@ impl DefenderRunningState {
                     || self.find_safe_buildup_pass(ctx, 150.0).is_none()
                 {
                     #[cfg(feature = "match-logs")]
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(3);
+                    ClearDiag::note(3);
                     return Some(StateChangeResult::with_defender_state(
                         DefenderState::Clearing,
                     ));
@@ -589,7 +593,7 @@ impl DefenderRunningState {
             const DANGER_RADIUS: f32 = 48.0;
             if ctx.players().opponents().exists(DANGER_RADIUS) || ctx.in_state_time > 750 {
                 #[cfg(feature = "match-logs")]
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(4);
+                ClearDiag::note(4);
                 return Some(StateChangeResult::with_defender_state(
                     DefenderState::Clearing,
                 ));
@@ -706,7 +710,7 @@ impl DefenderRunningState {
         let stuck = self.is_congested_near_boundary(ctx) || ctx.player().movement().is_congested();
         #[cfg(feature = "match-logs")]
         if stuck {
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(1);
+            ClearDiag::note(1);
         }
         stuck
     }

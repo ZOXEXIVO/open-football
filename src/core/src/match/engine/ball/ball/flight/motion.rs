@@ -17,6 +17,8 @@ use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
 use crate::r#match::engine::ball::ball::{
     Ball, GRAVITY_PER_TICK, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
 };
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::{GameTickContext, MatchContext, MatchPlayer};
 use nalgebra::Vector3;
 #[cfg(feature = "match-logs")]
@@ -624,7 +626,7 @@ impl Ball {
             return;
         }
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::strike_diag::StrikeCensus::note_control_lost();
+        StrikeCensus::note_control_lost();
         self.previous_owner = self.current_owner;
         self.current_owner = None;
         self.ownership_duration = 0;
@@ -799,9 +801,8 @@ impl Ball {
             } else {
                 context.goal_positions.right.y
             };
-            if (self.position.y - goal_center_y).abs() <= crate::r#match::engine::goal::GOAL_WIDTH {
-                crate::r#match::engine::ball::ball::ownership::reception_diag::ENDLINE_CLAMPED_IN_MOUTH
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if (self.position.y - goal_center_y).abs() <= GOAL_WIDTH {
+                reception_diag::ENDLINE_CLAMPED_IN_MOUTH.fetch_add(1, Ordering::Relaxed);
             }
         }
 
@@ -811,7 +812,7 @@ impl Ball {
             || self.position.y <= 0.0
             || self.position.y >= field_height
         {
-            crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+            ball::frame_trace::FrameTrace::note(format!(
                 "check_boundary_collision: CLAMP from ({:.1}, {:.1}, {:.2}) owner {:?}",
                 self.position.x, self.position.y, self.position.z, self.current_owner
             ));

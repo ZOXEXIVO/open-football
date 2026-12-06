@@ -15,6 +15,8 @@ use crate::r#match::ball::events::BallEvent;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::block_diag::PassBlockCensus;
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::goal_kick_diag::GoalKickCensus;
 use crate::r#match::engine::ball::ball::runoff::ExitAxis;
 use crate::r#match::engine::ball::ball::{
@@ -30,6 +32,8 @@ use crate::r#match::engine::set_pieces::ThrowAppetite;
 use crate::r#match::events::EventCollection;
 use crate::r#match::goalkeepers::states::shared::KeeperGoalKick;
 use crate::r#match::{MatchContext, MatchPlayer, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
@@ -100,7 +104,7 @@ impl Ball {
         // [`RunOff`]; `OF_RUN_OUT=off` restores the snap.
         let runs_out = RunOff::armed();
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+        FrameTrace::note(format!(
             "check_throw_in: THROW-IN, ball ({:.1}, {:.1}, {:.2}) {} ({:.1}, {:.1}) taker {thrower_id}",
             self.position.x,
             self.position.y,
@@ -772,7 +776,7 @@ impl Ball {
             return false;
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperActionDiag::note(19);
+        KeeperActionDiag::note(19);
         self.goal_kick_run_up = Some(GoalKickRunUp {
             mark: KeeperGoalKick::mark(await_state.spot, taker.side, self.field_height),
             phase: RunUpPhase::Backing,

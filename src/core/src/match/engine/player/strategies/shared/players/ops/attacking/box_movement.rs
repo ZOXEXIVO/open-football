@@ -70,6 +70,8 @@ use crate::r#match::player::strategies::shared::players::ops::marker_evasion::Ma
 use crate::r#match::{
     BoxSlot, MatchContext, PlayerSide, StateProcessingContext, SteeringBehavior, TeamShape,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::BoxSlotDiag;
 use nalgebra::Vector3;
 use std::env::var;
 use std::f32::consts::TAU;
@@ -444,7 +446,7 @@ impl BoxMovement {
         let forward_dir = ctx.player.side.map_or(1.0, |s| s.forward_dir_x());
         let ball = ctx.tick_context.positions.ball.position;
         let finish = slot.target(goal, ball.y, field_height, forward_dir);
-        crate::mid_run_diag::BoxSlotDiag::note(
+        BoxSlotDiag::note(
             out.norm() < 1e-4,
             out.norm(),
             (finish - ctx.player.position).magnitude(),

@@ -28,6 +28,8 @@ use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::LaneAhead;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag;
 use crate::r#match::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::player::strategies::shared::team::KeeperVoice;
 use crate::r#match::{MatchContext, MatchPlayerLite, StateChangeResult, StateProcessingContext};
@@ -60,7 +62,7 @@ impl DefensiveRelease {
         match self {
             Self::Clear => {
                 #[cfg(feature = "match-logs")]
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(0);
+                ClearDiag::note(0);
                 StateChangeResult::with_defender_state(DefenderState::Clearing)
             }
             Self::Outlet(target) => StateChangeResult::with_defender_state_and_event(

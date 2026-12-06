@@ -53,6 +53,8 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchPlayerLite, PassOriginRestart, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::BoxPassDiag;
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -483,7 +485,7 @@ impl Ball {
         self.pass_block_rolled |= bit;
         let fired = context.rng.unit_f32() < chance;
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::BoxPassDiag::note_block_roll(chance, fired);
+        BoxPassDiag::note_block_roll(chance, fired);
         if !fired {
             return;
         }
@@ -658,7 +660,7 @@ impl Ball {
         let controlled = Self::blocked_pass_controlled(outcome_roll, blocker, blocker_gap);
         #[cfg(feature = "match-logs")]
         if controlled {
-            crate::mid_run_diag::BoxPassDiag::note_block_controlled();
+            BoxPassDiag::note_block_controlled();
         }
 
         // He got something on it. That is a touch, and the touch is his —
@@ -668,7 +670,7 @@ impl Ball {
         if context.penalty_area(true).contains(&self.position)
             || context.penalty_area(false).contains(&self.position)
         {
-            crate::mid_run_diag::BoxPassDiag::note_block_in_box();
+            BoxPassDiag::note_block_in_box();
         }
         #[cfg(feature = "match-logs")]
         if let Some(origin) = self.strike_origin {

@@ -13,6 +13,8 @@ use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::{MatchField, MatchPlayer, MatchTally, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
+use std::array::from_fn;
+use std::mem::take;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How the ball-side save model settled a shot it rolled for.
@@ -455,7 +457,7 @@ impl KeeperCensus {
     }
 
     pub fn close_shot(&mut self, end: ShotEnd) {
-        if std::mem::take(&mut self.rebound_live) {
+        if take(&mut self.rebound_live) {
             Self::bump(&REBOUND_ENDS[end as usize]);
         }
     }
@@ -818,7 +820,7 @@ impl KeeperCensus {
     // ── Totals ───────────────────────────────────────────────────────
 
     fn read<const N: usize>(counters: &[AtomicU64; N]) -> [u64; N] {
-        std::array::from_fn(|i| counters[i].load(Ordering::Relaxed))
+        from_fn(|i| counters[i].load(Ordering::Relaxed))
     }
 
     pub fn snapshot() -> KeeperCensusSnapshot {
@@ -860,7 +862,7 @@ impl KeeperCensus {
             strike_shots: Self::read(&STRIKE_SHOTS),
             strike_speed_cmps: Self::read(&STRIKE_SPEED_CMPS),
             strike_off_line_cm: Self::read(&STRIKE_OFF_LINE_CM),
-            strike_pace: std::array::from_fn(|slot| Self::read(&STRIKE_PACE[slot])),
+            strike_pace: from_fn(|slot| Self::read(&STRIKE_PACE[slot])),
             phase_ticks: Self::read(&PHASE_TICKS),
             phase_changes: PHASE_CHANGES.load(Ordering::Relaxed),
             phase_reversed: PHASE_REVERSED.load(Ordering::Relaxed),

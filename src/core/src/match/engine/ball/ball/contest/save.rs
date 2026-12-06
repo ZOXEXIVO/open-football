@@ -6,6 +6,8 @@ use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::contest::body::{KeeperBody, KeeperSpread};
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::knock_diag::{KnockEnd, KnockSource};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::{GrantPath, StrikeCensus};
@@ -32,6 +34,24 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperCommitDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperDepthDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperGatherDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperGuardDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperHandlingDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SAVE_PARRY_FIRED;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::SaveContactDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::ShotHeightDiag;
 use nalgebra::Vector3;
 use std::env::var;
 use std::sync::OnceLock;
@@ -1519,13 +1539,13 @@ impl Ball {
         // arc every one of his height decisions reads — agree with the ball?
         // See `ShotHeightDiag`.
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::ShotHeightDiag::note(target.goal_line_z, frame_z, GOAL_HEIGHT);
+        ShotHeightDiag::note(target.goal_line_z, frame_z, GOAL_HEIGHT);
         let off_frame_high = frame_z > 2.8;
         let off_frame_wide = (frame_y - goal_y).abs() > GOAL_WIDTH + 1.0;
         if off_frame_high || off_frame_wide {
             #[cfg(feature = "match-logs")]
-            if crate::r#match::engine::ball::ball::frame_trace::FrameTrace::captures_misses() {
-                crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(
+            if FrameTrace::captures_misses() {
+                FrameTrace::open(format!(
                     "MISS {} crossing y={:+.1}u past the post, z={:.2} m; gk at gap {:.1}u ({:.2} m)",
                     if off_frame_wide { "WIDE" } else { "OVER" },
                     (frame_y - goal_y).abs() - GOAL_WIDTH,
@@ -1661,14 +1681,14 @@ impl Ball {
             // `KeeperGuardDiag`.
             #[cfg(feature = "match-logs")]
             {
-                crate::mid_run_diag::KeeperGuardDiag::note(10);
-                crate::mid_run_diag::KeeperGuardDiag::add(11, (lateral_error * 100.0) as u64);
+                KeeperGuardDiag::note(10);
+                KeeperGuardDiag::add(11, (lateral_error * 100.0) as u64);
                 KeeperCensus::note_beyond_reach();
             }
             return None;
         }
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperGuardDiag::note(12);
+        KeeperGuardDiag::note(12);
         Some(reach)
     }
 
@@ -1803,8 +1823,8 @@ impl Ball {
         let ball_speed = self.velocity.norm();
         #[cfg(feature = "match-logs")]
         {
-            crate::mid_run_diag::KeeperActionDiag::note(9);
-            crate::mid_run_diag::KeeperActionDiag::add(10, (ball_speed * 100.0).max(0.0) as u64);
+            KeeperActionDiag::note(9);
+            KeeperActionDiag::add(10, (ball_speed * 100.0).max(0.0) as u64);
         }
         let speed_penalty = SaveModel::speed_penalty(ball_speed, reach.scaled_reflexes);
 
@@ -1885,13 +1905,14 @@ impl Ball {
         save_accounting_stats::SAVE_PHYSICS_PASSED.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::{KeeperQualityDiag as Q, KeeperRangeDiag as R};
             let strike = (save.target.struck_from
                 - Vector3::new(save.goal_x, save.goal_y, save.target.struck_from.z))
             .magnitude();
             R::note(R::band(strike), 4);
             Q::note(Q::band(skill), 3);
-            crate::mid_run_diag::KeeperDepthDiag::note(reach.depth_band.unwrap_or(usize::MAX), 5);
+            KeeperDepthDiag::note(reach.depth_band.unwrap_or(usize::MAX), 5);
         }
         Some(ball_speed)
     }
@@ -2166,15 +2187,15 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             KeeperCensus::note_physics(SaveSettlement::Held);
-            crate::mid_run_diag::SaveContactDiag::note(
+            SaveContactDiag::note(
                 0,
                 plan.contact.gap,
                 plan.contact.height,
                 plan.contact.along,
                 plan.contact.across,
             );
-            crate::mid_run_diag::KeeperGatherDiag::note_physics(plan.contact.gap);
-            crate::mid_run_diag::KeeperHandlingDiag::note(
+            KeeperGatherDiag::note_physics(plan.contact.gap);
+            KeeperHandlingDiag::note(
                 save.keeper.skills.goalkeeping.handling,
                 0,
                 plan.ball_speed,
@@ -2211,15 +2232,15 @@ impl Ball {
         self.pending_save_site = 0; // parry — over the bar, round the post, or wide of it
         #[cfg(feature = "match-logs")]
         {
-            crate::mid_run_diag::SAVE_PARRY_FIRED.fetch_add(1, Ordering::Relaxed);
-            crate::mid_run_diag::KeeperHandlingDiag::note(
+            SAVE_PARRY_FIRED.fetch_add(1, Ordering::Relaxed);
+            KeeperHandlingDiag::note(
                 save.keeper.skills.goalkeeping.handling,
                 1,
                 plan.ball_speed,
                 plan.scaled_handling,
                 plan.hold_difficulty,
             );
-            crate::mid_run_diag::SaveContactDiag::note(
+            SaveContactDiag::note(
                 1,
                 plan.contact.gap,
                 plan.contact.height,
@@ -2271,7 +2292,7 @@ impl Ball {
     fn save_tip_over(&mut self, save: &ShotSave<'_>, plan: &SavePlan, exit_x: f32, share: f32) {
         #[cfg(feature = "match-logs")]
         {
-            crate::mid_run_diag::KeeperActionDiag::note(17);
+            KeeperActionDiag::note(17);
             KeeperCensus::note_physics(SaveSettlement::Tipped);
         }
         let spray = (share - 0.5) * 2.0 * SaveModel::TIP_SPRAY;
@@ -2435,14 +2456,14 @@ impl Ball {
             } else {
                 SaveSettlement::Spilled
             });
-            crate::mid_run_diag::SaveContactDiag::note(
+            SaveContactDiag::note(
                 2,
                 plan.contact.gap,
                 plan.contact.height,
                 plan.contact.along,
                 plan.contact.across,
             );
-            crate::mid_run_diag::KeeperHandlingDiag::note(
+            KeeperHandlingDiag::note(
                 save.keeper.skills.goalkeeping.handling,
                 2,
                 plan.ball_speed,
@@ -2609,11 +2630,11 @@ impl Ball {
             reach.extended,
             reach.late,
         );
-        crate::mid_run_diag::KeeperCommitDiag::note_physical(
+        KeeperCommitDiag::note_physical(
             self.position.y - keeper.position.y,
             reach.gap > reach.reach,
         );
-        crate::mid_run_diag::KeeperCommitDiag::note_arrival(
+        KeeperCommitDiag::note_arrival(
             believed_y - self.position.y,
             read_error,
             reach.lateral_error,
@@ -2632,8 +2653,8 @@ impl Ball {
         } else {
             (usize::MAX, usize::MAX)
         };
-        crate::mid_run_diag::KeeperGuardDiag::note(n_slot);
-        crate::mid_run_diag::KeeperGuardDiag::add(sum_slot, (reach.lateral_error * 100.0) as u64);
+        KeeperGuardDiag::note(n_slot);
+        KeeperGuardDiag::add(sum_slot, (reach.lateral_error * 100.0) as u64);
         // …and the same split by whether he had already left his feet
         // for it. See `KeeperShotDive`: a keeper who dives during the
         // flight ought to be NEARER the crossing point than one still
@@ -2641,8 +2662,8 @@ impl Ball {
         // the wrong place.
         let diving = keeper.state == PlayerState::Goalkeeper(GoalkeeperState::Diving);
         let (arrivals, error) = if diving { (22, 23) } else { (24, 25) };
-        crate::mid_run_diag::KeeperGuardDiag::note(arrivals);
-        crate::mid_run_diag::KeeperGuardDiag::add(error, (reach.lateral_error * 100.0) as u64);
+        KeeperGuardDiag::note(arrivals);
+        KeeperGuardDiag::add(error, (reach.lateral_error * 100.0) as u64);
     }
 
     #[cfg(feature = "match-logs")]
@@ -2651,6 +2672,7 @@ impl Ball {
         // whether he goes for it as well as in whether he stops it. See
         // `KeeperQualityDiag`; needs `SQUAD_SPREAD` set or every keeper in
         // the run is the same player.
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperQualityDiag as Q;
         let skill = sc::gk_shot_stopping(keeper, reach.minute);
         let band = Q::band(skill);
@@ -2670,6 +2692,7 @@ impl Ball {
         // …and the same arrival split by HOW FAR IT WAS STRUCK FROM.
         // "Beyond his reach" means one thing at six yards and the
         // opposite at twenty-five. See `KeeperRangeDiag`.
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperRangeDiag as R;
         let strike = (save.target.struck_from
             - Vector3::new(save.goal_x, save.goal_y, save.target.struck_from.z))
@@ -2701,6 +2724,7 @@ impl Ball {
     /// `SaveModel::FULL_STRETCH_TICKS` is derived against.
     #[cfg(feature = "match-logs")]
     fn note_keeper_depth_census(&self, save: &ShotSave<'_>, reach: &SaveReach) -> Option<usize> {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::KeeperDepthDiag as D;
         let depth = (save.keeper.position.x - save.goal_x).abs();
         let band = D::band(depth);

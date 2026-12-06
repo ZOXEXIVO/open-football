@@ -8,10 +8,12 @@
 
 use super::goal_celebration_tests::squad;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::keeper_census::KeeperCensus;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{MatchField, PlayerSide};
+#[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{KeeperGatherDiag, KeeperPairDiag};
 
 #[test]

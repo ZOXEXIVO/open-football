@@ -47,7 +47,10 @@
 //! Diagnostic infrastructure. Compiled only under `match-logs`; the call
 //! sites are `#[cfg]`-gated so a release build has no checkpoints at all.
 
+use crate::r#match::engine::ball::ball::Ball;
 use nalgebra::Vector3;
+use std::array::from_fn;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Units per metre on the horizontal axes. `position.z` is in metres, so
@@ -126,7 +129,7 @@ pub const STAGE_BALL_LIVE: usize = 19;
 /// The rows that break down `ball_update` rather than adding to it.
 /// Summing the table without excluding these double-counts the ball's
 /// own pass.
-pub const SUBROWS: std::ops::Range<usize> = STAGE_BALL_NET..(STAGE_BALL_LIVE + 1);
+pub const SUBROWS: Range<usize> = STAGE_BALL_NET..(STAGE_BALL_LIVE + 1);
 
 const N: usize = STAGES.len();
 
@@ -289,7 +292,7 @@ impl TeleportCensus {
     /// Per-stage `(count, mean_units, max_units, visible, dead,
     /// visible_and_vertical)`.
     pub fn snapshot() -> [(u64, f32, f32, u64, u64, u64); N] {
-        std::array::from_fn(|i| {
+        from_fn(|i| {
             let n = JUMPS[i].load(Ordering::Relaxed);
             let mean = if n == 0 {
                 0.0
@@ -309,7 +312,7 @@ impl TeleportCensus {
 
     /// Per-event `(count, mean_units, max_units)` inside `dispatch`.
     pub fn event_snapshot() -> [(u64, f32, f32); EVENTS] {
-        std::array::from_fn(|i| {
+        from_fn(|i| {
             let n = EVENT_JUMPS[i].load(Ordering::Relaxed);
             let mean = if n == 0 {
                 0.0
@@ -541,7 +544,7 @@ pub struct BallPass {
 }
 
 impl BallPass {
-    pub fn open(ball: &crate::r#match::engine::ball::ball::Ball) -> Self {
+    pub fn open(ball: &Ball) -> Self {
         Self {
             pos: ball.position,
             entry_velocity: ball.velocity,
@@ -551,7 +554,7 @@ impl BallPass {
 
     /// Book this pass against the exit it took. Consumes nothing — the
     /// three exits are mutually exclusive by construction.
-    pub fn close(&self, ball: &crate::r#match::engine::ball::ball::Ball, stage: usize) {
+    pub fn close(&self, ball: &Ball, stage: usize) {
         TeleportCensus::note_ball_update(
             stage,
             self.pos,
@@ -744,7 +747,7 @@ impl PlayerTeleportCensus {
 
     /// Per-site `(players moved, mean units, worst units, firings)`.
     pub fn snapshot() -> [(u64, f32, f32, u64); PN] {
-        std::array::from_fn(|i| {
+        from_fn(|i| {
             let n = PJUMPS[i].load(Ordering::Relaxed);
             let mean = if n == 0 {
                 0.0

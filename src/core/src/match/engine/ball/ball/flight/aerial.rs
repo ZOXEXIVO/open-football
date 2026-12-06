@@ -10,7 +10,11 @@ use crate::r#match::player::diagnostics::defender_census::{
     DefenderCensus, HeaderBooking, HeaderRule,
 };
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::HEADED_BEHIND_FIRED;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 /// How high a footballer can play the ball, and what it costs him to do
 /// it. All heights in metres, matching the ball's vertical axis (see
@@ -449,19 +453,14 @@ impl Ball {
             // band and this is asked again next tick; the deadline is what
             // ends it if he never comes.
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::teleport::TeleportCensus::note_delivery_waiting();
+            TeleportCensus::note_delivery_waiting();
             return;
         }
         // Booked HERE and not above the gate: the delivery arrives once,
         // and a census that counts every tick the ball spends over its aim
         // point waiting for him is counting ticks, not arrivals.
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::teleport::TeleportCensus::note_delivery_arrived(
-            gap,
-            to_winner,
-            self.position.z,
-            !in_reach,
-        );
+        TeleportCensus::note_delivery_arrived(gap, to_winner, self.position.z, !in_reach);
         self.apply_aerial_outcome(delivery, winner, events);
         self.aerial_delivery = None;
     }
@@ -519,8 +518,7 @@ impl Ball {
                 // booked as one: see [`BallEvent::HeadedClear`].
                 #[cfg(feature = "match-logs")]
                 {
-                    crate::mid_run_diag::HEADED_BEHIND_FIRED
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
                     if let Some(p) = winner {
                         DefenderCensus::note_header(
                             HeaderRule::CrossContest,

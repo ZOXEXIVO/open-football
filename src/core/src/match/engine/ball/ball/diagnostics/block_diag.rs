@@ -4,6 +4,8 @@
 //! the roll simply fails. `match-logs` only.
 
 use crate::r#match::defenders::states::DefenderState;
+use std::array::from_fn;
+use std::cmp::Reverse;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `try_block_shot` reached with a live shot in flight.
@@ -240,7 +242,7 @@ impl BlockDiag {
 
     /// Counts per [`Self::HEIGHT_BANDS`], both channels folded together.
     pub fn contact_height_snapshot() -> [u64; 5] {
-        std::array::from_fn(|i| CONTACT_HEIGHT_BANDS[i].load(Ordering::Relaxed))
+        from_fn(|i| CONTACT_HEIGHT_BANDS[i].load(Ordering::Relaxed))
     }
 
     /// Book one back-line defender's state at a strike.
@@ -252,7 +254,7 @@ impl BlockDiag {
 
     /// Per-state counts, in discriminant order.
     pub fn defender_state_snapshot() -> [u64; DefenderState::SLOTS] {
-        std::array::from_fn(|i| DEF_STATE_AT_STRIKE[i].load(Ordering::Relaxed))
+        from_fn(|i| DEF_STATE_AT_STRIKE[i].load(Ordering::Relaxed))
     }
 
     /// Book the nearest defending outfielder's distance to the
@@ -278,7 +280,7 @@ impl BlockDiag {
 
     /// Per-band counts, closest first.
     pub fn shot_pressure_snapshot() -> [u64; 6] {
-        std::array::from_fn(|i| NEAREST_DEF_AT_STRIKE[i].load(Ordering::Relaxed))
+        from_fn(|i| NEAREST_DEF_AT_STRIKE[i].load(Ordering::Relaxed))
     }
 
     /// Sample the defensive picture at the moment a shot is struck.
@@ -304,7 +306,7 @@ impl BlockDiag {
     /// `(shots struck, goal-side men summed)` by shot distance: under 6,
     /// 11, 16.5, 22 and 30 m, and beyond.
     pub fn strike_bands() -> [(u64, u64); 6] {
-        std::array::from_fn(|b| {
+        from_fn(|b| {
             (
                 STRUCK_BY_BAND[b].load(Ordering::Relaxed),
                 GOALSIDE_BY_BAND[b].load(Ordering::Relaxed),
@@ -469,11 +471,11 @@ impl PassBlockCensus {
 
     /// `(outcomes, gaps, kinds)` per strike, in [`Self::STRIKES`] order.
     pub fn snapshot() -> [([u64; 4], [u64; 5], [u64; 2]); 2] {
-        std::array::from_fn(|s| {
+        from_fn(|s| {
             (
-                std::array::from_fn(|o| PASS_BLOCK_OUTCOMES[s][o].load(Ordering::Relaxed)),
-                std::array::from_fn(|g| PASS_BLOCK_GAPS[s][g].load(Ordering::Relaxed)),
-                std::array::from_fn(|k| PASS_BLOCK_KINDS[s][k].load(Ordering::Relaxed)),
+                from_fn(|o| PASS_BLOCK_OUTCOMES[s][o].load(Ordering::Relaxed)),
+                from_fn(|g| PASS_BLOCK_GAPS[s][g].load(Ordering::Relaxed)),
+                from_fn(|k| PASS_BLOCK_KINDS[s][k].load(Ordering::Relaxed)),
             )
         })
     }
@@ -571,13 +573,13 @@ impl StrikeOrigin {
             })
             .filter(|(_, lunges, charges)| lunges + charges > 0)
             .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        rows.sort_by_key(|row| Reverse(row.2));
         rows
     }
 
     /// `(struck, charged down)` per price band.
     pub fn by_price() -> [(u64, u64); 5] {
-        std::array::from_fn(|b| {
+        from_fn(|b| {
             (
                 STRUCK_BY_PRICE[b].load(Ordering::Relaxed),
                 CHARGED_BY_PRICE[b].load(Ordering::Relaxed),
@@ -689,7 +691,7 @@ impl CrossPriceCensus {
 
     /// `(asked, struck)` per closer class.
     pub fn closers() -> [(u64, u64); 5] {
-        std::array::from_fn(|c| {
+        from_fn(|c| {
             (
                 CLOSER_ASKED[c].load(Ordering::Relaxed),
                 CLOSER_STRUCK[c].load(Ordering::Relaxed),
@@ -709,7 +711,7 @@ impl CrossPriceCensus {
             })
             .filter(|(_, off, on)| off + on > 0)
             .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.1 + row.2));
+        rows.sort_by_key(|row| Reverse(row.1 + row.2));
         rows
     }
 

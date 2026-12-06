@@ -43,6 +43,8 @@ use crate::r#match::MatchField;
 use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::engine::teamplay::plans::duties::DutyAssigner;
 use crate::r#match::engine::teamplay::plans::line_step::LineStepCall;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::DefenceDiag;
 
 /// Largest set of players we assign duties to — every outfielder.
 ///
@@ -263,7 +265,7 @@ impl DefensivePlan {
             if !defending {
                 *plan = DefensivePlan::idle();
                 #[cfg(feature = "match-logs")]
-                crate::mid_run_diag::DefenceDiag::note_plan(false, 0);
+                DefenceDiag::note_plan(false, 0);
                 continue;
             }
             DutyAssigner {
@@ -273,7 +275,7 @@ impl DefensivePlan {
             }
             .assign(plan, owner_team);
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::DefenceDiag::note_plan(plan.active, plan.individual_count());
+            DefenceDiag::note_plan(plan.active, plan.individual_count());
         }
     }
 }

@@ -17,6 +17,7 @@
 //! as its neighbours, so a parallel `dev_match` run aggregates by
 //! addition and `reset()` clears a campaign between arms.
 
+use std::array::from_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Height bands, in metres, that the whole census is cut by.
@@ -211,15 +212,15 @@ impl StrikeCensus {
         [u64; Handler::COUNT],
     ) {
         (
-            std::array::from_fn(|i| STRIKES[i].load(Ordering::Relaxed)),
-            std::array::from_fn(|i| HEAD_BAND_STRIKES[i].load(Ordering::Relaxed)),
-            std::array::from_fn(|i| GRANTS[i].load(Ordering::Relaxed)),
-            std::array::from_fn(|i| CONTROLS[i].load(Ordering::Relaxed)),
+            from_fn(|i| STRIKES[i].load(Ordering::Relaxed)),
+            from_fn(|i| HEAD_BAND_STRIKES[i].load(Ordering::Relaxed)),
+            from_fn(|i| GRANTS[i].load(Ordering::Relaxed)),
+            from_fn(|i| CONTROLS[i].load(Ordering::Relaxed)),
             CONTROL_HEIGHT_MM.load(Ordering::Relaxed),
             CONTROLS_LOST.load(Ordering::Relaxed),
-            std::array::from_fn(|i| REFUSED[i].load(Ordering::Relaxed)),
-            std::array::from_fn(|i| RESTRUCK[i].load(Ordering::Relaxed)),
-            std::array::from_fn(|i| RESTRIKE_TICKS[i].load(Ordering::Relaxed)),
+            from_fn(|i| REFUSED[i].load(Ordering::Relaxed)),
+            from_fn(|i| RESTRUCK[i].load(Ordering::Relaxed)),
+            from_fn(|i| RESTRIKE_TICKS[i].load(Ordering::Relaxed)),
         )
     }
 

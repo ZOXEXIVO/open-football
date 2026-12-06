@@ -8,6 +8,8 @@ use crate::r#match::{
     ConditionContext, MatchPlayerLite, PassEvaluator, StateChangeResult, StateProcessingContext,
     StateProcessingHandler,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperReleaseDiag;
 use nalgebra::Vector3;
 
 #[derive(Default, Clone)]
@@ -25,9 +27,7 @@ impl StateProcessingHandler for GoalkeeperThrowingState {
         // 2. Find the best teammate to throw the ball to
         if let Some((teammate, _reason)) = self.find_best_pass_option(ctx) {
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperReleaseDiag::note_throw(
-                (teammate.position - ctx.player.position).norm(),
-            );
+            KeeperReleaseDiag::note_throw((teammate.position - ctx.player.position).norm());
             return Some(StateChangeResult::with_goalkeeper_state_and_event(
                 GoalkeeperState::Standing,
                 Event::PlayerEvent(PlayerEvent::PassTo(

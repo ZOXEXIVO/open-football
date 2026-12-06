@@ -12,11 +12,21 @@
 use crate::r#match::PassOriginRestart;
 use crate::r#match::ball::events::{BallEvent, BallGoalEventMetadata, GoalSide};
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::arrival_diag::ShotTiming;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::block_diag::PassBlockCensus;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::delivery_diag::DeliveryCensus;
 #[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::knock_diag::KnockEnd;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::GOAL_REJECTED;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_OVER;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_WIDE;
 use crate::r#match::engine::ball::ball::runoff::ExitAxis;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, CornerWalk, RestartQuiet, RunOff};
 use crate::r#match::engine::corner_shape::{CornerShape, CornerShapeHold};
@@ -27,11 +37,19 @@ use crate::r#match::events::EventCollection;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PlayerSide};
 #[cfg(feature = "match-logs")]
+use crate::mid_run_diag::CORNERS_AWARDED;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::PASS_BLOCK_BEHIND_FIRED;
+#[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{EndlineCensus, RestartCensus};
+#[cfg(feature = "match-logs")]
+use crate::time_band_diag::GOALS_BY_DIST;
 #[cfg(feature = "match-logs")]
 use crate::time_band_diag::TimeBandDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic;
 
 /// What a ball across the goal line inside the frame is.
 enum GoalCredit {
@@ -148,10 +166,9 @@ impl Ball {
                 GoalCredit::Refused { no_shot } => {
                     #[cfg(feature = "match-logs")]
                     if no_shot {
-                        crate::r#match::engine::ball::ball::ownership::reception_diag::GOAL_REJECTED
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        GOAL_REJECTED.fetch_add(1, atomic::Ordering::Relaxed);
                         self.note_goal_line_crossing(conceding, DeliveryCensus::REFUSED, context);
-                        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(
+                        FrameTrace::note(
                             "check_goal: crossed the line, REFUSED (no shot behind it)",
                         );
                     }
@@ -199,8 +216,7 @@ impl Ball {
                     #[cfg(feature = "match-logs")]
                     if !own_goal && self.last_shot_struck_dist > 0.0 {
                         let band = TimeBandDiag::band_for_distance(self.last_shot_struck_dist);
-                        crate::time_band_diag::GOALS_BY_DIST[band]
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        GOALS_BY_DIST[band].fetch_add(1, atomic::Ordering::Relaxed);
                     }
 
                     // Hand the ball to the netting rather than teleporting it to
@@ -210,7 +226,7 @@ impl Ball {
                     // the line. The restart puts it back on the centre spot
                     // once the celebration is over.
                     #[cfg(feature = "match-logs")]
-                    crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+                    FrameTrace::note(format!(
                         "check_goal: GOAL ({goal_side:?}) credited to {scorer} -> enter_net"
                     ));
                     self.enter_net(goal_side, scorer, own_goal);
@@ -233,7 +249,7 @@ impl Ball {
             self.close_keeper_knock(KnockEnd::OutOfPlay);
             #[cfg(feature = "match-logs")]
             if let Some(buckets) = self.shot_timing.take() {
-                crate::r#match::engine::ball::ball::arrival_diag::ShotTiming::note_goal(buckets);
+                ShotTiming::note_goal(buckets);
             }
             // No scorer could be credited (a goal with no owner and no
             // previous owner — a ball that crossed the line off nobody).
@@ -779,7 +795,7 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         self.note_corner_source(players);
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+        FrameTrace::note(format!(
             "award_corner: CORNER, ball ({:.1}, {:.1}, {:.2}) dies there; taker {taker_id} fetches it and carries it to ({:.1}, {:.1})",
             self.position.x, self.position.y, self.position.z, arc.x, arc.y
         ));
@@ -856,9 +872,10 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             use crate::r#match::engine::set_pieces::CornerRoutine;
+            #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::SetPieceDiag;
             use std::sync::atomic::Ordering;
-            crate::mid_run_diag::CORNERS_AWARDED.fetch_add(1, Ordering::Relaxed);
+            CORNERS_AWARDED.fetch_add(1, Ordering::Relaxed);
             let slot = match chosen_routine {
                 CornerRoutine::NearPost => 0,
                 CornerRoutine::PenaltySpot => 1,
@@ -1046,8 +1063,7 @@ impl Ball {
 
         #[cfg(feature = "match-logs")]
         if self.cached_shot_target.is_some() {
-            crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_OVER
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            SHOT_OVER.fetch_add(1, atomic::Ordering::Relaxed);
         }
 
         // Determine which side's goalkeeper defends this goal
@@ -1083,7 +1099,7 @@ impl Ball {
                 PlayerSide::Right => PlayerSide::Left,
             };
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+            FrameTrace::note(format!(
                 "check_over_goal: over the bar at ({:.1}, {:.1}, {:.2}) off the DEFENDING side -> corner",
                 self.position.x, self.position.y, self.position.z
             ));
@@ -1120,9 +1136,8 @@ impl Ball {
                 .unwrap_or(self.position.y);
             let spot = self.goal_kick_spot(over_side, exit_y);
             #[cfg(feature = "match-logs")]
-            if crate::r#match::engine::ball::ball::frame_trace::FrameTrace::captures_over_the_bar()
-            {
-                crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(
+            if FrameTrace::captures_over_the_bar() {
+                FrameTrace::open(format!(
                     "OVER THE BAR at ({:.1}, {:.1}, {:.2}) v({:.2},{:.2},{:.3}) -> goal kick from ({:.1}, {:.1})",
                     self.position.x,
                     self.position.y,
@@ -1135,7 +1150,7 @@ impl Ball {
                 ));
             }
             #[cfg(feature = "match-logs")]
-            crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+            FrameTrace::note(format!(
                 "check_over_goal: over the bar at ({:.1}, {:.1}, {:.2}) -> goal kick, GK {} takes it from ({:.1}, {:.1})",
                 self.position.x, self.position.y, self.position.z, gk.id, spot.x, spot.y
             ));
@@ -1216,8 +1231,7 @@ impl Ball {
 
         #[cfg(feature = "match-logs")]
         if self.cached_shot_target.is_some() {
-            crate::r#match::engine::ball::ball::ownership::reception_diag::SHOT_WIDE
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            SHOT_WIDE.fetch_add(1, atomic::Ordering::Relaxed);
         }
 
         let defending_side = match side {
@@ -1297,8 +1311,7 @@ impl Ball {
         if let Some(census) = self.pass_block_census.take() {
             census.close(PassBlockCensus::BEHIND);
             if is_corner {
-                crate::mid_run_diag::PASS_BLOCK_BEHIND_FIRED
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                PASS_BLOCK_BEHIND_FIRED.fetch_add(1, atomic::Ordering::Relaxed);
             }
         }
         // …and when it is a goal kick, how far did the ball run after
@@ -1371,8 +1384,8 @@ impl Ball {
         // stadium. It has hit the net, so it stops where it hit it.
         let runs_out = RunOff::armed() && outside_posts;
         #[cfg(feature = "match-logs")]
-        if crate::r#match::engine::ball::ball::frame_trace::FrameTrace::captures_over_the_bar() {
-            crate::r#match::engine::ball::ball::frame_trace::FrameTrace::open(format!(
+        if FrameTrace::captures_over_the_bar() {
+            FrameTrace::open(format!(
                 "ENDLINE GOAL KICK at ({:.1}, {:.1}, {:.2}) v({:.2},{:.2},{:.3}) outside_posts={outside_posts} runs_out={runs_out} -> from ({:.1}, {:.1})",
                 self.position.x,
                 self.position.y,
@@ -1385,7 +1398,7 @@ impl Ball {
             ));
         }
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::frame_trace::FrameTrace::note(format!(
+        FrameTrace::note(format!(
             "check_wide_of_goal: GOAL KICK, ball ({:.1}, {:.1}, {:.2}) {}; GK {gk_id} takes it from ({:.1}, {:.1})",
             self.position.x,
             self.position.y,

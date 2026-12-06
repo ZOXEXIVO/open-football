@@ -1,7 +1,11 @@
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::skills::GoalkeeperSpeedContext;
+#[cfg(feature = "match-logs")]
+use crate::r#match::PlayerSide;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::engine::ball::ball::AerialReach;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::flight_diag::FlightDiag;
 use crate::r#match::engine::flow::goal::GOAL_HEIGHT;
 use crate::r#match::events::EventCollection;
 use crate::r#match::forwarders::states::ForwardState;
@@ -13,6 +17,8 @@ use crate::r#match::player::diagnostics::keeper_census::ClaimEnd;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::StateCensus;
 #[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::QUEUED_SHOT_LOST;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
@@ -20,6 +26,10 @@ use crate::r#match::shared_states::ChallengeKind;
 use crate::r#match::{
     ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort, StateProcessingResult,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperActionDiag;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::Ordering;
 
 use nalgebra::Vector3;
 use std::fmt::Display;
@@ -569,7 +579,7 @@ impl PlayerMatchState {
         } else {
             #[cfg(feature = "match-logs")]
             if player.state == PlayerState::Goalkeeper(GoalkeeperState::Diving) {
-                crate::mid_run_diag::KeeperActionDiag::note(7);
+                KeeperActionDiag::note(7);
             }
             player.in_state_time += 1;
         }
@@ -774,15 +784,14 @@ impl PlayerMatchState {
             #[cfg(feature = "match-logs")]
             if player.pending_shot_reason.is_some() && !state_change_result.events.has_events() {
                 let goal_x = match player.side {
-                    Some(crate::r#match::PlayerSide::Left) => context.field_size.width as f32,
+                    Some(PlayerSide::Left) => context.field_size.width as f32,
                     _ => 0.0,
                 };
                 let dx = player.position.x - goal_x;
                 let dy = player.position.y - context.field_size.height as f32 / 2.0;
                 let d = (dx * dx + dy * dy).sqrt();
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::QUEUED_SHOT_LOST
-                        [TimeBandDiag::band_for_distance(d)]
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                QUEUED_SHOT_LOST[TimeBandDiag::band_for_distance(d)]
+                    .fetch_add(1, Ordering::Relaxed);
             }
             player.pending_shot_reason = None;
         }
@@ -838,9 +847,7 @@ impl PlayerMatchState {
                 | PlayerState::Midfielder(MidfielderState::Heading)
                 | PlayerState::Forward(ForwardState::Heading)
         ) {
-            crate::r#match::engine::ball::ball::flight_diag::FlightDiag::note_header(
-                apex.is_some(),
-            );
+            FlightDiag::note_header(apex.is_some());
         }
         Self::note_keeper_entry(player, state);
         if let Some(apex) = apex {
@@ -880,16 +887,12 @@ impl PlayerMatchState {
         // once whoever decided it — including the physics save, which
         // transitions him from outside the state machine entirely.
         match state {
-            PlayerState::Goalkeeper(GoalkeeperState::Diving) => {
-                crate::mid_run_diag::KeeperActionDiag::note(0)
-            }
-            PlayerState::Goalkeeper(GoalkeeperState::Punching) => {
-                crate::mid_run_diag::KeeperActionDiag::note(2)
-            }
+            PlayerState::Goalkeeper(GoalkeeperState::Diving) => KeeperActionDiag::note(0),
+            PlayerState::Goalkeeper(GoalkeeperState::Punching) => KeeperActionDiag::note(2),
             // A missed punch comes down in `Jumping` on the leap it was
             // already on.
             PlayerState::Goalkeeper(GoalkeeperState::Jumping) if !player.is_airborne() => {
-                crate::mid_run_diag::KeeperActionDiag::note(4)
+                KeeperActionDiag::note(4)
             }
             _ => {}
         }
@@ -920,7 +923,7 @@ impl PlayerMatchState {
             && let Some(apex) = KeeperSplitStep::apex(player, tick_context)
         {
             #[cfg(feature = "match-logs")]
-            crate::mid_run_diag::KeeperActionDiag::note(16);
+            KeeperActionDiag::note(16);
             player.hop(apex);
         }
     }

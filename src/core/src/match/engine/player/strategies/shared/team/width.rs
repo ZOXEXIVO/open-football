@@ -31,6 +31,8 @@
 //! stays put.
 
 use crate::r#match::engine::ball::ball::OffsideLine;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::shared::passing::CrossModel;
 use crate::r#match::{Flank, MatchContext, StateProcessingContext, SteeringBehavior, WidePlan};
 use nalgebra::Vector3;
 
@@ -161,11 +163,9 @@ impl WideChannel {
     /// only the second one is football.
     #[cfg(feature = "match-logs")]
     pub fn note_tick(ctx: &StateProcessingContext) {
+        #[cfg(feature = "match-logs")]
         use crate::mid_run_diag::WideDiag;
-        let wide =
-            crate::r#match::player::strategies::shared::passing::CrossModel::is_in_wide_position(
-                ctx,
-            );
+        let wide = CrossModel::is_in_wide_position(ctx);
         let overlap = ctx.team().is_overlap_runner();
         let at_byline = ctx
             .player

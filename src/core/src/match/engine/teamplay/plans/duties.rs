@@ -14,24 +14,30 @@ use crate::r#match::MatchPlayer;
 use crate::r#match::engine::teamplay::plans::defence::{DefensiveDuty, DefensivePlan, MAX_UNIT};
 use crate::r#match::player::strategies::team::KeeperVoice;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::DefenceDiag;
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::KeeperOrgDiag;
 use nalgebra::Vector3;
+#[cfg(feature = "match-logs")]
+use std::sync::atomic::AtomicU64;
 
 /// Most opponents worth ranking as threats.
 const MAX_THREATS: usize = 10;
 
 #[cfg(feature = "match-logs")]
-static MARK_CENSUS: [std::sync::atomic::AtomicU64; 11] = [
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
+static MARK_CENSUS: [AtomicU64; 11] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 
 /// The defending unit this side can give jobs to.
@@ -238,7 +244,7 @@ impl DutyAssigner<'_> {
         self.hold_zones(plan, &unit, &taken);
 
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::DefenceDiag::note_plan_shape(
+        DefenceDiag::note_plan_shape(
             _census.markers,
             threats.len,
             _census.skipped_depth,
@@ -513,7 +519,7 @@ impl DutyAssigner<'_> {
             KeeperVoice::organise_reach_from(self.keeper_voice),
         );
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::KeeperOrgDiag::note(
+        KeeperOrgDiag::note(
             self.keeper_voice,
             call.reach,
             call.in_zone,

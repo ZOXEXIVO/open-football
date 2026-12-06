@@ -4,6 +4,8 @@ use crate::r#match::defenders::states::shared::{
 };
 use crate::r#match::events::Event;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag;
 use crate::r#match::player::strategies::shared::players::ops::clearance::{
     ClearanceCall, TouchlineCall,
 };
@@ -141,7 +143,7 @@ impl DefenderPassingState {
             let def_profile = DefenderSkillProfile::from_ctx(ctx);
             if def_profile.must_clear_under_pressure() {
                 #[cfg(feature = "match-logs")]
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(5);
+                ClearDiag::note(5);
                 return Some(StateChangeResult::with_defender_state(
                     DefenderState::Clearing,
                 ));
@@ -159,7 +161,7 @@ impl DefenderPassingState {
                 ))
             } else {
                 #[cfg(feature = "match-logs")]
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(6);
+                ClearDiag::note(6);
                 Some(StateChangeResult::with_defender_state(
                     DefenderState::Clearing,
                 ))
@@ -257,7 +259,7 @@ impl DefenderPassingState {
                 ));
             }
             #[cfg(feature = "match-logs")]
-            crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(7);
+            ClearDiag::note(7);
             return Some(StateChangeResult::with_defender_state(
                 DefenderState::Clearing,
             ));
@@ -295,7 +297,7 @@ impl DefenderPassingState {
             // If no safe option, clear the ball rather than making a wild pass
             if ctx.in_state_time > 65 {
                 #[cfg(feature = "match-logs")]
-                crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag::note(8);
+                ClearDiag::note(8);
                 return Some(StateChangeResult::with_defender_state(
                     DefenderState::Clearing,
                 ));

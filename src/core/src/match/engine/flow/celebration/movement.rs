@@ -10,6 +10,10 @@
 use super::choreography::GoalCelebration;
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::ball::ball::net::GoalNet;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport::PSITE_BOUNDARY;
+#[cfg(feature = "match-logs")]
+use crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus;
 use nalgebra::Vector3;
 use std::f32::consts::TAU;
 
@@ -65,11 +69,7 @@ impl GoalCelebration {
         // `boundary_clamp` control row as the match one: it can only undo
         // the step that took him out, so it should never appear either.
         #[cfg(feature = "match-logs")]
-        crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus::note(
-            crate::r#match::engine::ball::ball::teleport::PSITE_BOUNDARY,
-            before,
-            player.position,
-        );
+        PlayerTeleportCensus::note(PSITE_BOUNDARY, before, player.position);
     }
 
     /// A stable per-player offset direction, so the pile-on has a shape.

@@ -31,6 +31,7 @@ use nalgebra::Vector3;
 /// comment claims.
 #[cfg(feature = "match-logs")]
 pub mod dead_ball_diag {
+    use std::array::from_fn;
     pub struct DeadBallDiag;
     use crate::r#match::ActivityIntensity;
     use std::cmp::Reverse;
@@ -236,7 +237,7 @@ pub mod dead_ball_diag {
         /// `(km per 90, player-ticks)` by back-line place, the last row the
         /// rest of the outfield. The ticks sum to the pooled line's.
         pub fn back_line_split() -> [(f32, u64); Self::LINES] {
-            std::array::from_fn(|i| {
+            from_fn(|i| {
                 let ticks = MOTION_LINE_TICKS[i].load(Ordering::Relaxed);
                 (
                     Self::per_90(

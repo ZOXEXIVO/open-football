@@ -9,6 +9,7 @@
 //! per-match [`DeliveryTally`] goes back on the result, so the realism
 //! report reads it like any other line. `match-logs` only.
 
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::block_diag::CrossPriceCensus;
 use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
 use crate::r#match::engine::ball::ball::{AerialReach, Ball, PassOriginRestart};

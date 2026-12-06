@@ -5,6 +5,8 @@
 use crate::FormationFamiliarity;
 use crate::r#match::BallZone;
 use crate::r#match::CompetitionKind;
+#[cfg(feature = "match-logs")]
+use crate::r#match::TransitionGraph;
 use crate::r#match::engine::context::MatchEngineConfig;
 use crate::r#match::engine::engine::phase_prof::PhaseProf;
 #[cfg(feature = "match-stub")]
@@ -127,7 +129,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // never left, which reads identically to a dead end — see
         // `TransitionGraph::note_final_states`.
         #[cfg(feature = "match-logs")]
-        crate::r#match::TransitionGraph::note_final_states(field.players.iter().map(|p| p.state));
+        TransitionGraph::note_final_states(field.players.iter().map(|p| p.state));
 
         let result = Self::build_result(field, context, match_position_data);
         if PhaseProf::enabled() {
@@ -523,6 +525,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // every 5 sim-seconds, match-logs builds only.
         #[cfg(feature = "match-logs")]
         {
+            #[cfg(feature = "match-logs")]
             use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::{self, TimeBandDiag};
             use std::sync::atomic::Ordering;
             let band = TimeBandDiag::band_for_minute((context.total_match_time / 60_000) as u32);

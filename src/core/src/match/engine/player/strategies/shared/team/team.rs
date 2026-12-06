@@ -7,6 +7,8 @@ use crate::r#match::{
     AttackPlan, BoxSlot, DefensiveDuty, DefensivePlan, Flank, GamePhase, MatchCoach, MatchContext,
     MatchPlayerLite, PlayerSide, StateProcessingContext, TeamShape, TeamTacticalState, WidePlan,
 };
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::PlanDiag;
 use nalgebra::Vector3;
 
 pub struct TeamOperationsImpl<'b> {
@@ -239,7 +241,7 @@ impl<'b> TeamOperationsImpl<'b> {
     pub fn my_box_slot_target(&self) -> Option<Vector3<f32>> {
         let slot = self.my_box_slot()?;
         #[cfg(feature = "match-logs")]
-        crate::mid_run_diag::PlanDiag::note_slot_tick();
+        PlanDiag::note_slot_tick();
         Some(BoxMovement::hold(self.ctx, slot))
     }
 

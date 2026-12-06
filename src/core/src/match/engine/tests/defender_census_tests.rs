@@ -7,10 +7,14 @@
 #![cfg(all(test, feature = "match-logs"))]
 
 use super::goal_celebration_tests::squad;
+use crate::r#match::MatchPlayer;
 use crate::r#match::defenders::states::DefenderState;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::diagnostics::block_diag::BlockDiag;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::diagnostics::flight_diag::FlightDiag;
 use crate::r#match::engine::teamplay::plans::defence::DefensivePlan;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::{
     DefenderCensus, HeaderBooking, HeaderRule,
 };
@@ -19,7 +23,7 @@ use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{MatchField, PenaltyArea};
 use nalgebra::Vector3;
 
-fn defender_of(field: &mut MatchField) -> &mut crate::r#match::MatchPlayer {
+fn defender_of(field: &mut MatchField) -> &mut MatchPlayer {
     field
         .players
         .iter_mut()
