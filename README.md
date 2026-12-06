@@ -25,6 +25,7 @@ improving.
    download
 </a> for run it on your PC / Server
 
+
 Watch the video about it
 
 <a href="https://youtu.be/HYV0YQAaQe4">
@@ -47,6 +48,12 @@ The project is designed to answer questions like:
 - How does a transfer affect a player's career and a club's future?
 - Can data-driven match simulation produce believable league tables and results?
 - What happens when an entire football world keeps running without intervention?
+
+
+## Features
+
+
+[![Open Football simulation tree showing 192 mechanics and 384 examples across eight domains and 64 subsystems.](.docs/images/features.svg)](.docs/images/features.svg)
 
 ## For Football Manager Scouts and Database Editors
 
@@ -84,6 +91,8 @@ finances, and match engine can turn it into success.
 - Transfer and squad evaluation logic
 - Web UI with desktop and mobile layouts
 - High CPU scalability for large simulation workloads
+
+[Full feature list](.docs/images/features.svg)
 
 ## Screenshots
 
