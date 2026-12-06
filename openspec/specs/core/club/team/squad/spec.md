@@ -23,3 +23,40 @@ A contracted player already carrying a want-away status (listed/requested/unhapp
 #### Scenario: Unhappy but still-useful player is considered for demotion
 - **WHEN** the administrative sweep evaluates demoting a listed player from the main squad
 - **THEN** the demotion is blocked unless a specific qualifying reason is found, even though the player carries a want-away status
+
+### Requirement: A permanent senior promotion requires a credible playing role
+
+For an outfield development player the club SHALL assess the proposed first-team role against distinct senior options using dated observations, the standard of opposition, the minutes observed and the coach's confidence. A short position group, a roster below its target size, an unassessed incumbent or previous emergency inclusion alone SHALL be insufficient to establish the player's readiness. If the role is still beyond him and a suitable development side exists, the club SHALL provide a route back to regular development football at its ordinary squad review. An administrative move due to age SHALL respect the available age-eligible sides.
+
+#### Scenario: The squad drops below its target after a sale
+- **WHEN** a team loses a striker, its only available prospect has limited U19 evidence, and an eligible development side can field him
+- **THEN** the club retains his development placement, can borrow him for a genuine fixture shortage and continues to treat the senior role as open
+
+#### Scenario: A prospect already on the senior roster
+- **WHEN** a prospect carried for emergency cover has no continuing senior role after senior options recover and his development side can offer matches
+- **THEN** the next squad review restores a development placement or regular assignments there, including in an existing simulation
+
+#### Scenario: Sustained evidence earns a senior role
+- **WHEN** a teenager's performances and the club's training observations support the receiving side's standard in an available role
+- **THEN** he can earn permanent promotion even with older candidates at the club
+
+### Requirement: The club acts on the opportunities a developing player receives
+
+At the owner's review the club SHALL compare the intended role, any agreed coaching work and competitive opportunity with the work delivered, eligible starts or minutes, standard of opposition and the staff's confidence in the evidence. It SHALL distinguish a player who struggled when given the opportunity from one who could not play or whom the club failed to use. It SHALL choose an attainable next step and review point through the coach's existing plan, a suitable club side, a consented loan or an evidenced change of objective. A revised intention SHALL grant neither attribute gains nor automatic selection. Senior promotions, goalkeeper duties, loan terms and signed promises retain their existing sporting and eligibility checks.
+
+#### Scenario: Fit but repeatedly omitted
+
+- **WHEN** a fit development player with good training evidence receives little of the eligible competitive football planned for him and the incumbent still occupies the shirt
+- **THEN** the club commits a feasible opportunity at his level or seeks a borrower offering better football, and his unused minutes alone do not mark him as a failed prospect
+- **AND** if the loan produces no willing borrower or the player declines, he stays under the owner's plan with a viable interim placement or a dated reassessment
+
+#### Scenario: The same number of minutes after injury
+
+- **WHEN** another player misses the same fixtures through injury and returns with little new playing evidence
+- **THEN** the club bases the milestone on the opportunities he could take, arranges an appropriate reassessment after recovery, and can arrange temporary cover while retaining his longer-term role
+
+#### Scenario: A loan changes a real squad decision
+
+- **WHEN** an owned loanee returns with sustained competitive starts at the required level and the named home role is available
+- **THEN** the club considers him in the next allocation of that role and revises any overlapping outside search
+- **AND** integration is evidenced by his subsequent eligible home appearances and minutes

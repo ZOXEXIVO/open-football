@@ -1,5 +1,7 @@
 //! The staff, money and competitive places available to the next development signing.
 
+use crate::club::board::mandate::PlannedShirt;
+
 use crate::TeamType;
 use crate::club::board::mandate::{MandatePurpose, ProspectDestination};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
@@ -27,6 +29,7 @@ struct Placement {
     group: Group,
     borrower: u32,
     registration: LoanRegistration,
+    home_shirt: Option<PlannedShirt>,
 }
 
 #[derive(Default)]
@@ -140,6 +143,14 @@ pub(crate) struct DevelopmentMarket {
 }
 
 impl DevelopmentMarket {
+    pub(super) fn returning_shirts(&self, owner: u32) -> impl Iterator<Item = PlannedShirt> + '_ {
+        self.placements
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.home_shirt)
+    }
+
     pub(crate) fn loans_at(&self, owner: u32) -> impl Iterator<Item = LoanRegistration> + '_ {
         self.placements
             .get(&owner)
@@ -209,6 +220,7 @@ impl DevelopmentMarket {
                             group: player.position().position_group(),
                             borrower: club.id,
                             registration: LoanRegistration::new(player, loan),
+                            home_shirt: PlannedShirt::promised(player, date),
                         });
                 }
             }
@@ -337,20 +349,7 @@ impl<'a> DevelopmentCapacity<'a> {
     }
 
     fn at_club(club: &Club, except: Option<u32>, date: NaiveDate) -> Self {
-        let staff = club
-            .teams
-            .iter()
-            .flat_map(|t| t.staffs.iter())
-            .filter(|s| {
-                s.contract
-                    .as_ref()
-                    .is_some_and(|c| c.position.is_coaching())
-            })
-            .map(|s| 1.0 + f32::from(s.staff_attributes.coaching.working_with_youngsters) / 20.0)
-            .sum::<f32>();
-        // The academy staff are supervised by the head of youth; the club's
-        // academy level is its capacity even when its coaches are ungenerated.
-        let staff_places = 1.0 + f32::from(club.academy.level()) / 2.0 + staff;
+        let staff_places = Self::supervision_places(club);
         let transfer = club
             .finance
             .transfer_budget
@@ -407,6 +406,19 @@ impl<'a> DevelopmentCapacity<'a> {
                 }
                 if !p.is_on_loan() && (staged.contains(&p.id) || Self::project(p, date)) {
                     cap.groups[group.index()].waiting += 1;
+                    if staged.contains(&p.id)
+                        && let Some(place) = p
+                            .plan()
+                            .and_then(|p| p.mandate.prospect_appraisal)
+                            .and_then(|a| {
+                                a.destinations
+                                    .into_iter()
+                                    .flatten()
+                                    .find(|d| d.through >= date)
+                            })
+                    {
+                        cap.groups[group.index()].occupied.insert(place.club);
+                    }
                     cap.workload += 1.0;
                 }
             }
@@ -429,6 +441,23 @@ impl<'a> DevelopmentCapacity<'a> {
                 .unwrap_or(0);
         }
         cap
+    }
+
+    fn supervision_places(club: &Club) -> f32 {
+        let staff = club
+            .teams
+            .iter()
+            .flat_map(|t| t.staffs.iter())
+            .filter(|s| {
+                s.contract
+                    .as_ref()
+                    .is_some_and(|c| c.position.is_coaching())
+            })
+            .map(|s| 1.0 + f32::from(s.staff_attributes.coaching.working_with_youngsters) / 20.0)
+            .sum::<f32>();
+        // The academy staff are supervised by the head of youth; the club's
+        // academy level is its capacity even when its coaches are ungenerated.
+        1.0 + f32::from(club.academy.level()) / 2.0 + staff
     }
 
     fn project(p: &Player, date: NaiveDate) -> bool {
@@ -490,6 +519,9 @@ impl<'a> DevelopmentCapacity<'a> {
                     == TransferNeedReason::DevelopmentSigning.as_signing_reason_key());
             if let Some(group) = group {
                 self.groups[group.index()].reserve_arrival(development);
+                if let Some(place) = terms.and_then(|t| t.possible_placement) {
+                    self.groups[group.index()].occupied.insert(place.club);
+                }
                 self.workload += if development { 1.0 } else { 0.25 };
             }
         }
@@ -823,5 +855,14 @@ mod tests {
         assert_eq!(after.groups[group.index()].waiting, 2);
         assert!(!after.external_place(group, 100, 1, 20_000, 10_000.0));
         assert_eq!(after.budget(group, 100, 1, 1.0, 10_000.0, 0.0), 0.0);
+        country
+            .transfer_market
+            .negotiations
+            .get_mut(&20)
+            .unwrap()
+            .reject();
+        let reopened =
+            DevelopmentCapacity::read(&country.clubs[0], Some(&country), &market, None, date);
+        assert!(reopened.external_place(group, 100, 1, 20_000, 10_000.0));
     }
 }

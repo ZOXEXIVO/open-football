@@ -1,3 +1,6 @@
+pub use super::intention::{
+    IntentionRevision, OwnershipIntention, OwnershipObjective, PlanMilestone, PlanReason,
+};
 use crate::club::board::mandate::{MandateAuthor, MandatePurpose, MinutesCurve, SigningMandate};
 use crate::club::player::happiness::LoanSpellVerdict;
 use crate::club::player::mind::MindSituation;
@@ -144,6 +147,12 @@ pub struct PlayerPlan {
     /// that money off over. Every question the plan used to answer from
     /// (age, fee > 0) is answered from here instead.
     pub mandate: SigningMandate,
+    pub owner: Option<u32>,
+    pub(crate) last_context: Option<super::intention::OwnershipContext>,
+    pub intention: OwnershipIntention,
+    pub revisions: Vec<IntentionRevision>,
+    /// Historical terms are unknown for a squad that predates ownership planning.
+    pub acquisition_known: bool,
 
     pub stage: PathwayStage,
     pub stage_since: NaiveDate,
@@ -166,6 +175,12 @@ pub struct PlayerPlan {
     pub asking_multiple: Option<f32>,
     /// The band the club means him to reach HERE.
     pub band_target: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClosedPlayerPlan {
+    pub plan: PlayerPlan,
+    pub closed: NaiveDate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,7 +234,7 @@ impl PlayerPlan {
     /// The pathway an academy graduate starts on: a boy with a senior
     /// contract and no senior football yet.
     pub fn from_graduation(group: crate::PlayerFieldPositionGroup, date: NaiveDate) -> Self {
-        PlayerPlan::at_stage(
+        let mut plan = PlayerPlan::at_stage(
             PlayerPlanRole::Development,
             SigningMandate::new(
                 MandatePurpose::Prospect,
@@ -230,7 +245,9 @@ impl PlayerPlan {
             ),
             PathwayStage::Academy,
             date,
-        )
+        );
+        plan.intention.reason = PlanReason::Graduation;
+        plan
     }
 
     /// The pathway derived once for a squad that existed before the club
@@ -254,25 +271,16 @@ impl PlayerPlan {
             date - Duration::days(MinutesCurve::MAX_HORIZON as i64 * 365),
             MandateAuthor::Board,
         );
-        PlayerPlan {
-            role,
-            started: mandate.issued,
-            mandate,
-            stage,
-            stage_since: date,
-            review_on: mandate
-                .prospect_appraisal
-                .map_or(date + Duration::days(Self::REVIEW_DAYS), |a| {
-                    a.review_on.max(date)
-                }),
-            loan_purpose: None,
-            loan_subsidy: None,
-            loans_used: 0,
-            last_loan_reviewed_on: None,
-            last_verdict: None,
-            asking_multiple: None,
-            band_target: stage.band_target(),
+        let mut plan = Self::at_stage(role, mandate, stage, date);
+        plan.started = mandate.issued;
+        plan.acquisition_known = false;
+        plan.intention.reason = PlanReason::ExistingRole;
+        if stage.is_terminal() {
+            plan.intention.objective = OwnershipObjective::Sell;
+            plan.intention.horizon = date;
+            plan.intention.milestone = PlanMilestone::SaleWindow;
         }
+        plan
     }
 
     fn at_stage(
@@ -284,6 +292,11 @@ impl PlayerPlan {
         PlayerPlan {
             role,
             started: date,
+            intention: OwnershipIntention::opening(mandate, stage, date),
+            owner: None,
+            last_context: None,
+            revisions: Vec::new(),
+            acquisition_known: true,
             mandate,
             stage,
             stage_since: date,
@@ -302,6 +315,33 @@ impl PlayerPlan {
         }
     }
 
+    /// Identical evidence leaves the effective decision and its history in place.
+    pub fn revise_intention(&mut self, intention: OwnershipIntention, date: NaiveDate) -> bool {
+        self.revise_with_evidence(intention, date, None)
+    }
+
+    pub(crate) fn revise_with_evidence(
+        &mut self,
+        intention: OwnershipIntention,
+        date: NaiveDate,
+        evidence: Option<super::intention::IntentionEvidence>,
+    ) -> bool {
+        if self.intention == intention {
+            return false;
+        }
+        if self.revisions.len() == 8 {
+            self.revisions.remove(0);
+        }
+        self.revisions.push(IntentionRevision {
+            date,
+            evidence,
+            previous: self.intention,
+            current: intention,
+        });
+        self.intention = intention;
+        true
+    }
+
     /// Move him to a new stage, restating the band and the clock. Returns
     /// the stage he was on, so the caller can tell the player what changed.
     pub fn move_to(
@@ -311,9 +351,12 @@ impl PlayerPlan {
         review_in_days: i64,
     ) -> PathwayStage {
         let from = self.stage;
+        self.review_on = self.intention.next_review(date, review_in_days);
+        if from == stage {
+            return from;
+        }
         self.stage = stage;
         self.stage_since = date;
-        self.review_on = date + Duration::days(review_in_days);
         self.band_target = stage.band_target();
         if stage != PathwayStage::LoanOut {
             self.loan_purpose = None;
@@ -374,6 +417,16 @@ impl PlayerPlan {
 }
 
 impl Player {
+    pub(crate) fn close_ownership(&mut self, date: NaiveDate) {
+        if let Some(plan) = self.plan.take() {
+            if self.closed_plans.len() == 8 {
+                self.closed_plans.remove(0);
+            }
+            self.closed_plans
+                .push(ClosedPlayerPlan { plan, closed: date });
+        }
+    }
+
     /// True while the club is still inside the evaluation commitment it made
     /// when signing this player — the plan window is neither served (time +
     /// appearances) nor expired. Every automatic surplus mechanism (weekly
@@ -444,13 +497,66 @@ impl Player {
         stage: PathwayStage,
         date: NaiveDate,
     ) -> PlayerPlan {
-        PlayerPlan::from_existing(
+        let mut plan = PlayerPlan::from_existing(
             role,
             stage,
             self.position().position_group(),
             self.age(date),
             date,
-        )
+        );
+        if let Some(days) =
+            crate::club::player::statistics::StuckCareerScan::club_tenure_days(self, date)
+        {
+            plan.started = date - Duration::days(days.max(0));
+        }
+        plan.intention.shirt = Some(self.position());
+        plan
+    }
+
+    pub(crate) fn review_contract_control(&mut self, date: NaiveDate) {
+        let Some(contract) = &self.contract else {
+            return;
+        };
+        let expiry = contract.expiration;
+        let Some(plan) = self.plan.as_mut() else {
+            return;
+        };
+        plan.review_on = date;
+        if (expiry - date).num_days() > 365 || !plan.intention.wants_extension(expiry) {
+            return;
+        }
+        let current = plan.intention;
+        let campaign = OwnershipIntention::campaign_end(date);
+        let keep = plan.stage.is_first_team()
+            && matches!(
+                current.objective,
+                OwnershipObjective::Retain | OwnershipObjective::Bridge
+            )
+            && campaign >= expiry - Duration::days(31);
+        plan.revise_with_evidence(
+            OwnershipIntention {
+                objective: if keep {
+                    OwnershipObjective::RunDown
+                } else {
+                    OwnershipObjective::Sell
+                },
+                horizon: if keep { expiry } else { date },
+                milestone: if keep {
+                    PlanMilestone::ContractExpiry
+                } else {
+                    PlanMilestone::SaleWindow
+                },
+                reason: PlanReason::ContractControl,
+                ..current
+            },
+            date,
+            Some(super::intention::IntentionEvidence::Contract { expiry }),
+        );
+    }
+
+    pub(crate) fn held_for_campaign(&self, date: NaiveDate) -> bool {
+        !self.statuses.has(PlayerStatusType::Req)
+            && self.plan().is_some_and(|p| p.intention.holds_through(date))
     }
 
     /// Where the club has him on its pathway. `Prospect` when it has not
@@ -482,13 +588,55 @@ impl Player {
     }
 
     /// The club states the pathway; the player is told.
-    pub fn assign_pathway(&mut self, club_id: u32, plan: PlayerPlan, date: NaiveDate) {
-        let from = self.plan.as_ref().map(|p| p.stage);
-        let to = plan.stage;
-        self.plan = Some(plan);
-        if from != Some(to) {
-            self.on_pathway_stage_changed(club_id, from, to, date);
+    pub fn assign_pathway(&mut self, club_id: u32, mut plan: PlayerPlan, date: NaiveDate) {
+        if self.plan.is_some() || self.is_on_loan() {
+            return;
         }
+        plan.owner = Some(club_id);
+        plan.intention.shirt.get_or_insert_with(|| self.position());
+        let stage = plan.stage;
+        self.plan = Some(plan);
+        self.on_pathway_stage_changed(club_id, None, stage, date);
+    }
+
+    /// The current contract and observable role provide a first case when a decision
+    /// falls before the first monthly review. No retroactive promise is installed.
+    pub fn reconcile_ownership(&mut self, owner: u32, date: NaiveDate) {
+        if self.is_on_loan() {
+            return;
+        }
+        if let Some(plan) = self.plan.as_mut() {
+            plan.owner.get_or_insert(owner);
+            if plan.intention.shirt.is_none() {
+                plan.intention.shirt = self.positions.primary();
+            }
+            return;
+        }
+        if self.positions.primary().is_none() {
+            return;
+        }
+        let Some(contract) = &self.contract else {
+            return;
+        };
+        let status = &contract.squad_status;
+        let stage = match status {
+            crate::PlayerSquadStatus::KeyPlayer => PathwayStage::Core,
+            crate::PlayerSquadStatus::FirstTeamRegular => PathwayStage::Starter,
+            crate::PlayerSquadStatus::FirstTeamSquadRotation => PathwayStage::Rotation,
+            _ => PathwayStage::Reassess,
+        };
+        let role = if stage.is_first_team() {
+            PlayerPlanRole::CompeteForStarting
+        } else {
+            PlayerPlanRole::Development
+        };
+        let mut plan = self.default_plan(role, stage, date);
+        plan.owner = Some(owner);
+        if stage == PathwayStage::Reassess {
+            plan.intention.objective = OwnershipObjective::Assess;
+            plan.intention.milestone = PlanMilestone::SeniorStandard;
+        }
+        self.plan = Some(plan);
     }
 
     /// The club has moved him along its pathway. The club states the
@@ -542,19 +690,17 @@ impl Player {
         review_in_days: i64,
         date: NaiveDate,
     ) {
+        if self.is_on_loan() {
+            return;
+        }
         let from = self.plan.as_ref().map(|p| p.stage);
         match self.plan.as_mut() {
             Some(plan) => {
                 plan.move_to(stage, date, review_in_days);
             }
             None => {
-                self.plan = Some(PlayerPlan::from_existing(
-                    PlayerPlanRole::CompeteForStarting,
-                    stage,
-                    self.position().position_group(),
-                    self.age(date),
-                    date,
-                ));
+                let plan = self.default_plan(PlayerPlanRole::CompeteForStarting, stage, date);
+                self.assign_pathway(club_id, plan, date);
             }
         }
         self.on_pathway_stage_changed(club_id, from, stage, date);

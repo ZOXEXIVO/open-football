@@ -121,15 +121,6 @@ impl Country {
             }
         }
 
-        // Monthly parent-side renewal pass. Mirrors the per-club
-        // `ContractRenewalManager::run` that runs inside `Club::simulate`,
-        // but reaches across rosters to find players this club has loaned
-        // out — those are invisible to the per-club loop because they
-        // physically live at the borrower.
-        if DateUtils::is_month_beginning(date) {
-            CountryResult::process_parent_loan_renewals(self, date);
-        }
-
         // Promotion/relegation: runs on the 1st of the month AFTER the latest
         // non-friendly league in the country has finished its season. Using
         // the tier-1 end date alone can fire before lower tiers are done,

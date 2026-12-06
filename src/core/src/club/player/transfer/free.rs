@@ -446,6 +446,7 @@ pub struct FreeAgentStatusExplanation {
 /// that prices and later executes it.
 #[derive(Debug, Clone)]
 pub struct PreContractAgreement {
+    pub mandate: Option<Box<crate::club::board::mandate::SigningMandate>>,
     pub signing_reason: Option<&'static str>,
     pub request_id: Option<u32>,
     pub pitch: Option<RecruitmentPitch>,

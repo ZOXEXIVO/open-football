@@ -1,4 +1,8 @@
 pub mod routes;
+mod statistics;
+#[cfg(test)]
+mod tests;
+use statistics::SquadStatistics;
 
 use crate::leagues::address::LeagueAddress;
 use crate::player::PlayerStatusDto;
@@ -77,6 +81,8 @@ pub struct TeamPlayer {
     pub current_ability: StarRating,
     pub potential_ability: StarRating,
     pub age: u8,
+    pub incomplete: bool,
+    pub total_without_split: Option<u16>,
     pub played: u16,
     pub played_subs: u16,
     pub goals: u16,
@@ -217,9 +223,8 @@ impl TeamGetPage {
                     .map(|c| c.contract_type == ContractType::Youth)
                     .unwrap_or(false);
 
-                // Apps, goals and rating all read from one all-competition
-                // (league + cup + friendly) season sample so the columns agree.
-                let season_stats = p.current_season_all_statistics();
+                let season = SquadStatistics::read(data, team, p, now);
+                let season_stats = season.totals;
 
                 let stars = PotentialStarsView::for_club(
                     p,
@@ -253,6 +258,9 @@ impl TeamGetPage {
                     current_ability: stars.current,
                     potential_ability: stars.potential,
                     age: DateUtils::age(p.birth_date, now),
+                    incomplete: season.incomplete,
+                    total_without_split: (season.unsplit > 0)
+                        .then(|| season_stats.total_games().saturating_add(season.unsplit)),
                     played: season_stats.played,
                     played_subs: season_stats.played_subs,
                     goals: season_stats.goals,
@@ -294,7 +302,7 @@ impl TeamGetPage {
                             }
 
                             players.push(Self::loaned_out_player(
-                                data, player, now, league_rep, club_rep, head_coach,
+                                data, player, other_team, now, league_rep, club_rep, head_coach,
                             ));
                         }
                     }
@@ -308,6 +316,7 @@ impl TeamGetPage {
     fn loaned_out_player(
         data: &SimulatorData,
         player: &core::Player,
+        borrower: &Team,
         now: chrono::NaiveDate,
         league_rep: u16,
         club_rep: u16,
@@ -317,9 +326,8 @@ impl TeamGetPage {
             Self::country_info(data, player.country_id);
         let position = player.positions.display_positions_compact();
 
-        // Same all-competition season sample as the squad block above, so
-        // loaned-out rows are consistent too.
-        let season_stats = player.current_season_all_statistics();
+        let season = SquadStatistics::read(data, borrower, player, now);
+        let season_stats = season.totals;
 
         let stars = PotentialStarsView::for_club(player, head_coach, None, None, now);
         TeamPlayer {
@@ -349,6 +357,9 @@ impl TeamGetPage {
             current_ability: stars.current,
             potential_ability: stars.potential,
             age: DateUtils::age(player.birth_date, now),
+            incomplete: season.incomplete,
+            total_without_split: (season.unsplit > 0)
+                .then(|| season_stats.total_games().saturating_add(season.unsplit)),
             played: season_stats.played,
             played_subs: season_stats.played_subs,
             goals: season_stats.goals,

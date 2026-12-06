@@ -287,6 +287,19 @@ impl ProcessContractHandler {
         }
         Self::emit_rejected_contract_offer(player, proposal, reason);
         Self::log_rejection(player, proposal, now);
+        if let Some(plan) = player.plan.as_mut() {
+            plan.review_on = now;
+        }
+        if player
+            .decision_history
+            .items
+            .iter()
+            .filter(|d| d.decision == RENEWAL_REJECTED_LABEL && (now - d.date).num_days() <= 365)
+            .count()
+            >= 2
+        {
+            player.review_contract_control(now);
+        }
     }
 
     fn process_renewal(

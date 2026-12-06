@@ -85,6 +85,7 @@ impl MatchdayPhase {
         let phase = PerformanceProfiler::phase_scope("A0_world_snapshots", 0);
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
+        crate::country::result::transfers::NegotiationPass::decide_seller_fees(data, today);
         let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
         let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);

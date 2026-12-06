@@ -137,7 +137,9 @@ The outfield places SHALL first cover the starting XI: each line of the team on 
 defenders, central midfield, the wide and attacking players, the forward line) SHALL have a substitute the coach
 would use there before any place is filled on quality alone. The remaining places SHALL consider tactical balance,
 the planned match scenarios and the football the plan owes. When the fixture leaves room, one place SHALL go to a
-player on a development role in the plan who is eligible.
+player on a development role in the plan who is eligible and has a credible case for the job in this fixture.
+
+For routine competitive selection the coach SHALL compare a developmental outfielder with eligible alternatives for the same job, whether the player is offered by a feeder side or already on the main roster. An unknown comparison, a vacant roster place, a single strong youth performance or an unused bench seat alone SHALL confer no readiness credit. When established players lack current graded displays, the coach SHALL consider their documented senior involvement, role and training. Selection SHALL respect existing fixture rules, manager pins and goalkeeper cover. If credible eligible options cannot cover a required line or complete the legal squad, the coach SHALL be able to select the best eligible emergency option for that fixture.
 
 #### Scenario: Position coverage on the bench
 - **WHEN** the starting XI is thin at a given position group relative to the rest of the squad
@@ -152,12 +154,20 @@ player on a development role in the plan who is eligible.
 - **THEN** the bench names nine players
 
 #### Scenario: A prospect's seat on a quiet night
-- **WHEN** a fixture leaves a lot of room and the plan holds a fit prospect on a development role
+- **WHEN** a fixture leaves a lot of room and the plan holds a fit prospect on a development role with credible evidence for the job
 - **THEN** he is named on the bench ahead of a senior player who covers a line already covered
 
 #### Scenario: No seat on a night that matters
 - **WHEN** the fixture is a must-win
 - **THEN** every bench place is filled for the match in front of the team
+
+#### Scenario: Opening day with incomplete assessments
+- **WHEN** the senior side can cover the XI and bench with fit players experienced at this standard and the only evidence for a development striker is a handful of lower-level appearances
+- **THEN** the striker stays out of the routine senior squad, both when offered by a feeder team and when temporarily carried on the main roster
+
+#### Scenario: A genuine shortage ends
+- **WHEN** injuries leave a striker prospect as the best legal cover for a required role in a domestic or continental fixture and the established players return for the following game
+- **THEN** he can travel for the first fixture and the coach reassesses him against the returning players for the next one
 
 ### Requirement: Rotation follows football owed, not the competition's name
 How much of a first-choice XI a club fields SHALL follow from three readings only: the stakes of the fixture for that

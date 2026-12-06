@@ -17,7 +17,6 @@ use super::execution::{
 use super::types::{CountryRoster, DeferredTransfer};
 use crate::Club;
 use crate::Player;
-use crate::PlayerPlan;
 use crate::club::board::mandate::SigningMandate;
 use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
 use crate::club::player::mailbox::handlers::contract_proposal::ProcessContractHandler;
@@ -3371,6 +3370,7 @@ impl GlobalFreeAgentPool {
             signing,
             date,
             reserved.is_some() || signing.negotiation_id.is_some(),
+            reserved.as_ref().and_then(|r| r.request_id),
         );
         if let Some(destination) = data.country_mut(country) {
             if signed
@@ -3436,6 +3436,7 @@ impl GlobalFreeAgentPool {
         signing: &GlobalFreeAgentSigning,
         date: NaiveDate,
         reserved: bool,
+        request: Option<u32>,
     ) -> bool {
         // Pre-check 1: is the player still in the global pool? Where he came
         // FROM is read now, before the signing clears his market state. A
@@ -3460,15 +3461,30 @@ impl GlobalFreeAgentPool {
         // the contract, so the role the club pitched him is the one his
         // plan is formed from.
         let terms = signing.personal_terms();
+        if let Some(agreed) = &terms
+            && !data
+                .country(signing.buying_country_id)
+                .is_some_and(|country| {
+                    ArrivalProjection::still_offered(country, signing.buying_club_id, agreed, date)
+                })
+        {
+            return false;
+        }
         let candidate = ArrivalCandidate::observed(&data.free_agents[player_idx], date);
         let mandate = data.country(signing.buying_country_id).and_then(|c| {
-            ArrivalProjection::free_mandate(
-                c,
-                signing.buying_club_id,
-                candidate,
-                &signing.reason.key,
-                date,
-            )
+            let talk = signing
+                .negotiation_id
+                .and_then(|id| c.transfer_market.negotiations.get(&id));
+            talk.and_then(|n| n.mandate).or_else(|| {
+                ArrivalProjection::free_mandate(
+                    c,
+                    signing.buying_club_id,
+                    candidate,
+                    &signing.reason.key,
+                    request.or_else(|| talk.and_then(|n| n.shortlist_request_id)),
+                    date,
+                )
+            })
         });
         let mandate = match (mandate, data.country(signing.buying_country_id)) {
             (Some(proposed), Some(country)) if terms.is_some() => {
@@ -3587,24 +3603,14 @@ impl GlobalFreeAgentPool {
             .and_then(|state| state.last_country_id)
             .unwrap_or(0);
 
-        player.complete_free_agent_signing(
+        player.register_free_signing(
             &snapshot.to_info,
             date,
             buying_club_id,
             snapshot.league_reputation,
             terms,
+            mandate,
         );
-
-        if let Some(mandate) = mandate {
-            let wage = player
-                .contract
-                .as_ref()
-                .map_or(0.0, |c| f64::from(c.salary));
-            player.plan = Some(PlayerPlan::from_mandate(
-                mandate.with_money(0.0, wage),
-                date,
-            ));
-        }
 
         // Now place the player at the buying club. Re-borrow mutably; the
         // snapshot above guarantees the country/club lookup will succeed,

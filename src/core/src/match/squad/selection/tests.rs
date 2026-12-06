@@ -1,3 +1,4 @@
+mod opening;
 mod replay;
 
 use super::scoring::ScoringEngine;
@@ -20,6 +21,17 @@ use chrono::{Datelike, Duration, NaiveTime, Utc};
 
 /// The bench of a competition that says nothing else.
 const BENCH: usize = 7;
+
+fn starting_pool<'a>(
+    team: &Team,
+    available: &[&'a Player],
+    ctx: &SelectionContext,
+    tactics: &Tactics,
+) -> Vec<&'a Player> {
+    let mut engine = ScoringEngine::from_staff_for_team(team.staffs.head_coach(), true);
+    engine.prepare(available, team.club_id, team.id, ctx.date);
+    FixtureCandidates::read(team, available, ctx, tactics, &engine).starters(tactics)
+}
 
 fn call_up_fixture() -> (Team, Player) {
     let date = Utc::now().date_naive();
@@ -70,7 +82,7 @@ fn senior_call_up_gate_preserves_ready_players_pins_and_emergency_starts() {
     let mut available = team.players.players();
     available.push(&youth);
     assert!(
-        !SquadSelector::starting_pool(&team, &available, &ctx, team.tactics.as_ref().unwrap())
+        !starting_pool(&team, &available, &ctx, team.tactics.as_ref().unwrap())
             .iter()
             .any(|p| p.id == youth.id)
     );
@@ -105,16 +117,25 @@ fn call_up_readiness_does_not_use_a_weak_fringe_player_or_empty_group_as_a_pass(
             )
         })
         .collect();
-    let roster: Vec<&Player> = seniors.iter().collect();
+    let main = cup_team(seniors);
+    let standard = crate::club::staff::perception::SeniorStandard::of(&main, date);
+    let admits = |p: &Player| {
+        standard.admits(
+            &main,
+            p,
+            crate::club::staff::perception::SeniorRole::read(p, p.position(), &main, date),
+            25,
+        )
+    };
     let mut youth = make_test_player(900, &[(PlayerPositionType::MidfielderCenter, 18)], 80, date);
-    assert!(!CallUpReadiness::meets_level(&youth, &roster, 25));
+    assert!(!admits(&youth));
     youth.positions = PlayerPositions {
         positions: vec![PlayerPosition {
             position: PlayerPositionType::Striker,
             level: 18,
         }],
     };
-    assert!(!CallUpReadiness::meets_level(&youth, &roster, 25));
+    assert!(!admits(&youth));
 }
 
 #[test]
@@ -122,7 +143,7 @@ fn call_up_starting_standard_tightens_for_important_matches() {
     let (team, mut youth) = call_up_fixture();
     // A 20-level gap in observed form passes the routine band (24), but not the must-win
     // band (10), independently of the attribute-to-ability calibration.
-    let reference = CallUpReadiness::reference(&youth, &team.players.players()).unwrap();
+    let reference = 160;
     TestDisplay::at_level(&mut youth, Utc::now().date_naive(), reference - 20);
     let mut available = team.players.players();
     available.push(&youth);
@@ -132,7 +153,7 @@ fn call_up_starting_standard_tightens_for_important_matches() {
             is_friendly: friendly,
             ..Default::default()
         };
-        SquadSelector::starting_pool(&team, &available, &ctx, team.tactics.as_ref().unwrap())
+        starting_pool(&team, &available, &ctx, team.tactics.as_ref().unwrap())
             .iter()
             .any(|p| p.id == youth.id)
     };
@@ -5277,7 +5298,7 @@ mod bench_order {
         let prospect = make_test_player(
             PROSPECT,
             &[(PlayerPositionType::MidfielderCenter, 18)],
-            112,
+            145,
             date,
         );
         team.players.players.push(prospect);

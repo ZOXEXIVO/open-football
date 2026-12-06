@@ -18,6 +18,7 @@ mod loans;
 pub(crate) use loan_return::ReturnBid;
 mod matchday;
 mod parked;
+mod ownership;
 mod pathway;
 mod promotion;
 mod rebalance;

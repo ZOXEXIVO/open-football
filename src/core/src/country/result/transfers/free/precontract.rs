@@ -74,6 +74,38 @@ struct StagedPreContract {
 }
 
 impl StagedPreContract {
+    fn record_mandate(
+        &mut self,
+        country: &Country,
+        terms: &PersonalTermsOffer,
+        date: NaiveDate,
+    ) -> bool {
+        let mandate = ArrivalProjection::free_mandate(
+            country,
+            self.to_club_id,
+            self.arrival,
+            self.agreement.signing_reason.unwrap_or_default(),
+            Some(self.request_id),
+            date,
+        );
+        if let Some(mandate) = mandate {
+            let offer = TransferOffer::new(
+                CurrencyValue::new(0.0, Currency::Usd),
+                self.to_club_id,
+                date,
+            )
+            .with_personal_terms(terms.clone());
+            let Some(mut assessed) =
+                ArrivalProjection::project_prospect(country, self.arrival, &offer, mandate, date)
+            else {
+                return false;
+            };
+            assessed.bridge = terms.bridge;
+            self.agreement.mandate = Some(Box::new(assessed));
+        }
+        true
+    }
+
     fn offered_terms(&self, country: &Country, date: NaiveDate) -> Option<PersonalTermsOffer> {
         let terms = PersonalTermsOffer {
             annual_wage: Some(self.agreement.annual_wage),
@@ -316,6 +348,9 @@ impl PreContractManager {
                 })
             })
         {
+            return false;
+        }
+        if !decision.record_mandate(country, &terms, date) {
             return false;
         }
         let (eligible, pitch) = RecruitmentPitch::for_arrival(
@@ -665,6 +700,7 @@ impl PreContractManager {
                         to_club_id,
                         from_club_id: player.current_club_id,
                         agreement: PreContractAgreement {
+                            mandate: None,
                             signing_reason: Some(request.reason.as_signing_reason_key()),
                             request_id: Some(request.id),
                             pitch: None,
@@ -1131,6 +1167,7 @@ mod tests {
         let mut leaver = PreContractFixtures::leaving_player(1, today, 0);
         leaver.stage_pre_contract(
             PreContractAgreement {
+                mandate: None,
                 signing_reason: None,
                 request_id: None,
                 pitch: None,
@@ -1206,6 +1243,7 @@ mod tests {
         /// A standard staged agreement pointing at `to_club_id`.
         fn agreement_to(to_club_id: u32, today: NaiveDate) -> PreContractAgreement {
             PreContractAgreement {
+                mandate: None,
                 signing_reason: None,
                 request_id: None,
                 pitch: None,
@@ -1930,6 +1968,7 @@ mod pre_contract_badge_tests {
         let mut player = player_with_contract(NaiveDate::from_ymd_opt(2026, 6, 30).unwrap());
         player.stage_pre_contract(
             PreContractAgreement {
+                mandate: None,
                 signing_reason: None,
                 request_id: None,
                 pitch: None,

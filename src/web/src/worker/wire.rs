@@ -356,33 +356,20 @@ impl LeagueMatchWire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::performance_fixture::PerformanceFixture;
     use crate::worker::transport::Frame;
-    use chrono::NaiveDate;
     use core::r#match::{FootballEngine, MatchEngineConfig, MatchResultRaw};
-    use core::{
-        AcademyGenerationContext, MatchTacticType, PeopleNameGeneratorData, PlayerGenerator,
-        PlayerPositionType,
-    };
+    use core::{MatchTacticType, PlayerPositionType, PlayerSkills};
     use std::fmt::Write as _;
 
     fn player(id: u32, team_id: u32, position: PlayerPositionType) -> MatchPlayer {
-        let names = PeopleNameGeneratorData {
-            first_names: Vec::new(),
-            last_names: Vec::new(),
-            nicknames: Vec::new(),
-        };
-        let mut player = PlayerGenerator::generate_with_context(
-            1,
-            "",
-            NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-            position,
-            &names,
-            &AcademyGenerationContext::average(),
-            25,
-            28,
-            None,
-        );
-        player.id = id;
+        let mut player = PerformanceFixture::player(id, "Player", position);
+        // Keep the worker's test match identical regardless of the harness thread.
+        let ability = if team_id == 1 { 105 } else { 145 };
+        player.traits.clear();
+        player.skills = PlayerSkills::flat_for_ability(ability);
+        player.player_attributes.current_ability = ability;
+        player.player_attributes.condition = 10_000;
         MatchPlayer::from_player(team_id, &player, position, false, None)
     }
 
@@ -495,7 +482,6 @@ mod tests {
 
     #[test]
     fn a_fixture_plays_the_same_locally_and_through_the_wire() {
-        core::utils::random::engine::RandomEngine::set_seed(0x5EED_0002);
         // A sharp, adaptable man in the home dugout, so the plan changes in
         // play as well as the talks.
         let mut card = CoachCard::from_pin("risktaker").unwrap();
@@ -540,21 +526,17 @@ mod tests {
             remote_home.substitutes[2].bench_assessment,
             home.substitutes[2].bench_assessment
         );
+        let config = MatchEngineConfig {
+            today: seen.date,
+            ..MatchEngineConfig::seeded(0x5EED_0003)
+        };
         let retry = FootballEngine::<840, 545>::play_with_config(
             home.clone(),
             away.clone(),
-            MatchEngineConfig::seeded(0x5EED_0002),
+            config.clone(),
         );
-        let local = FootballEngine::<840, 545>::play_with_config(
-            home,
-            away,
-            MatchEngineConfig::seeded(0x5EED_0002),
-        );
-        let remote = FootballEngine::<840, 545>::play_with_config(
-            remote_home,
-            remote_away,
-            MatchEngineConfig::seeded(0x5EED_0002),
-        );
+        let local = FootballEngine::<840, 545>::play_with_config(home, away, config.clone());
+        let remote = FootballEngine::<840, 545>::play_with_config(remote_home, remote_away, config);
         assert!(
             local.coach_home.half_time_talk.is_some() && local.coach_away.half_time_talk.is_some(),
             "both coaches gave their talk"

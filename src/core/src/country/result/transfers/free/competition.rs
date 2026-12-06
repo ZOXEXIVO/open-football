@@ -641,17 +641,17 @@ mod tests {
         club.finance.wage_budget = Some(CurrencyValue::new(200_000.0, Currency::Usd));
         club.finance.transfer_budget = Some(CurrencyValue::new(0.0, Currency::Usd));
         assert!(!GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false
+            &mut world, &offer, date, false, None
         ));
         assert!(world.free_agents.find(12).is_some());
         world.club_mut(200).unwrap().finance.transfer_budget =
             Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
         let balance = world.club(200).unwrap().finance.balance.balance;
         assert!(GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false
+            &mut world, &offer, date, false, None
         ));
         assert!(!GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false
+            &mut world, &offer, date, false, None
         ));
         let club = world.club_mut(200).unwrap();
         assert_eq!(balance - club.finance.balance.balance, 1_000);

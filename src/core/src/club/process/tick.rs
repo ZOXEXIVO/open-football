@@ -112,6 +112,12 @@ impl Club {
             );
         }
 
+        if (ctx.simulation.is_week_beginning() || ctx.simulation.is_month_beginning())
+            && self.teams.ensure_coach_state(date)
+        {
+            self.open_manager_review_window(date);
+        }
+        self.refresh_ownership(date);
         self.run_weekly_operations(&ctx, date, table, &mut result);
 
         self.run_monthly_operations(&ctx, date);
@@ -135,9 +141,6 @@ impl Club {
         result: &mut ClubResult,
     ) {
         if ctx.simulation.is_week_beginning() {
-            if self.teams.ensure_coach_state(date) {
-                self.open_manager_review_window(date);
-            }
             self.teams.update_all_impressions(date);
 
             // The manager's situated think. Runs after the coach state
@@ -168,32 +171,10 @@ impl Club {
 
     fn run_monthly_operations(&mut self, ctx: &GlobalContext<'_>, date: NaiveDate) {
         if ctx.simulation.is_month_beginning() {
-            if self.teams.ensure_coach_state(date) {
-                self.open_manager_review_window(date);
-            }
             // Which of the manager's views about his players their careers
             // have now answered. The loop that turns being wrong about
             // somebody into something he learns from.
             self.audit_manager_judgements(date);
-            // Offer proactive contract renewals. Pass the chairman's wage
-            // cap and league prestige so the renewal pass sizes its offers
-            // correctly.
-            let wage_budget = self
-                .finance
-                .wage_budget
-                .as_ref()
-                .map(|b| b.amount.max(0.0) as u32);
-            // Use the team's world reputation as a proxy for league prestige
-            // — `CountryContext` doesn't carry the league table here, and the
-            // two correlate strongly (top-rep teams play in top-rep leagues).
-            let league_rep = self
-                .teams
-                .main()
-                .map(|t| t.reputation.world)
-                .unwrap_or(5_000);
-            self.teams
-                .run_contract_renewals_with_budget(date, wage_budget, league_rep);
-
             // Monthly: process wages (annual salary / 12) and income
             self.process_monthly_finances(ctx.clone());
 
@@ -207,6 +188,15 @@ impl Club {
             // player's pathway. Before the utilization audit, so the
             // sweeps act on this month's stages rather than last
             // month's.
+            for idx in [self.teams.main_index(), self.teams.reserve_index()]
+                .into_iter()
+                .flatten()
+            {
+                crate::club::team::squad::ContractRenewalManager::apply_team_level_clauses(
+                    &mut self.teams.teams[idx],
+                    date,
+                );
+            }
             self.review_philosophy();
             self.review_pathways(date);
 

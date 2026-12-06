@@ -559,7 +559,7 @@ impl<'a> SquadReview<'a> {
             .iter()
             .map(|vacancy| {
                 let departed = &vacancy.departed;
-                let holder = self.club.shirt_holder(departed.shirt, departed.date);
+                let holder = self.club.shirt_holder(departed, self.date);
                 (*vacancy, vacancy.judge(holder, self.date))
             })
             .collect();
@@ -821,6 +821,7 @@ impl<'a> SquadReview<'a> {
             ReputationLevel::Elite | ReputationLevel::Continental
         );
         if does_succession {
+            let mut successors = rustc_hash::FxHashSet::default();
             for player_info in squad {
                 if budget_used >= available_budget {
                     break;
@@ -848,9 +849,20 @@ impl<'a> SquadReview<'a> {
                 if player_info.current_ability + 4 < best_in_group {
                     continue;
                 }
-                // The heir may already be in the building — don't shop
-                // for what the academy or an earlier window delivered.
-                if SuccessionAudit::heir_in_place(squad, player_info) {
+                if let Some(heir) = squad.iter().find(|heir| {
+                    !successors.contains(&heir.player_id)
+                        && self.team.players.find(heir.player_id).is_some_and(|p| {
+                            !p.is_on_loan()
+                                && !p.move_is_agreed()
+                                && !p.player_attributes.is_injured
+                                && RoleFamiliarity::level_for_slot(
+                                    &p.positions,
+                                    player_info.primary_position,
+                                ) >= 14.0
+                        })
+                        && SuccessionAudit::heir_in_place(std::slice::from_ref(*heir), player_info)
+                }) {
+                    successors.insert(heir.player_id);
                     continue;
                 }
 
@@ -883,11 +895,7 @@ impl<'a> SquadReview<'a> {
                     ),
                 };
 
-                // Only if we don't already have a request for this position
-                if !requests
-                    .iter()
-                    .any(|r| r.position == player_info.primary_position)
-                {
+                if let Some(player) = self.players.iter().find(|p| p.id == player_info.player_id) {
                     requests.push(
                         TransferRequest::new(
                             next_id,
@@ -903,10 +911,7 @@ impl<'a> SquadReview<'a> {
                         // generic upgrade, and it is what the goalkeeping
                         // department later reads off the plan instead of
                         // inferring a successor from birth years.
-                        .about(MandateIncumbent {
-                            player_id: player_info.player_id,
-                            age: player_info.age,
-                        }),
+                        .for_handover(player, self.team, self.date),
                     );
                     next_id += 1;
                     budget_used += alloc;
@@ -976,12 +981,9 @@ impl<'a> SquadReview<'a> {
             if player_info.current_ability + 4 < best_in_group {
                 continue;
             }
-            if SuccessionAudit::heir_in_place(squad, player_info) {
-                continue;
-            }
             if requests
                 .iter()
-                .any(|r| r.position.position_group() == group)
+                .any(|r| r.handover.is_some_and(|job| job.incumbent == player.id))
             {
                 continue;
             }
@@ -990,15 +992,18 @@ impl<'a> SquadReview<'a> {
                 break;
             }
             let baseline = TierBands::tier_starter_ca_score(rep_score, group);
-            requests.push(TransferRequest::new(
-                next_id,
-                player_info.primary_position,
-                TransferNeedPriority::Important,
-                TransferNeedReason::QualityUpgrade,
-                baseline.saturating_sub(8),
-                baseline.saturating_add(5),
-                alloc,
-            ));
+            requests.push(
+                TransferRequest::new(
+                    next_id,
+                    player_info.primary_position,
+                    TransferNeedPriority::Important,
+                    TransferNeedReason::QualityUpgrade,
+                    baseline.saturating_sub(8),
+                    baseline.saturating_add(5),
+                    alloc,
+                )
+                .for_handover(player, self.team, self.date),
+            );
             next_id += 1;
             budget_used += alloc;
         }

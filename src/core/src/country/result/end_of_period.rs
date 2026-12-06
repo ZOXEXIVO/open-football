@@ -1,6 +1,7 @@
 use super::CountryResult;
 use super::transfers::settlement::TransferClauseSettler;
-use crate::PlayerContractProposal;
+#[cfg(test)]
+use crate::PlayerMessageType;
 use crate::club::CareerRunway;
 use crate::club::SquadDepartures;
 use crate::club::board::mandate::SigningMandate;
@@ -15,7 +16,8 @@ use crate::club::staff::SeparationCause;
 use crate::club::staff::SpellCloser;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::reputation::{Achievement, AchievementType};
-use crate::club::team::squad::{ContractRenewalManager, WageStructureSnapshot};
+#[cfg(test)]
+use crate::club::team::squad::ContractRenewalManager;
 use crate::country::process::PromotionRelegationSwap;
 use crate::league::LeagueLadder;
 use crate::shared::{Currency, CurrencyValue};
@@ -34,15 +36,14 @@ use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::value::wage::BuyerLevelWage;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
-use crate::utils::{DateUtils, FormattingUtils};
+use crate::utils::DateUtils;
 use crate::world::bootstrap::ClubIdentity;
 use crate::world::{ExternalRegistration, ExternalSale, SimulatorData};
 use crate::{
     Club, ClubResult, Country, HappinessEventCause, HappinessEventContext, HappinessEventScope,
     HappinessEventSeverity, HappinessEventType, LoanEventContext, LoanEventKind, LoanSpellRecord,
-    Person, Player, PlayerFieldPositionGroup, PlayerHappiness, PlayerMessage, PlayerMessageType,
-    PlayerSquadStatus, RetirementReason, SeasonOutcomeContext, SeasonOutcomeKind, StaffPosition,
-    Team, TeamInfo, TeamType,
+    Person, Player, PlayerFieldPositionGroup, PlayerHappiness, PlayerSquadStatus, RetirementReason,
+    SeasonOutcomeContext, SeasonOutcomeKind, StaffPosition, Team, TeamInfo, TeamType,
 };
 use chrono::{Datelike, NaiveDate};
 use log::{debug, info};
@@ -123,9 +124,9 @@ struct LoanBuyout {
 }
 
 /// The borrower's answer to a stored option or obligation to buy.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum LoanBuyoutDecision {
-    Buy(LoanBuyout),
+    Buy(Box<LoanBuyout>),
     /// The board heard the option and would not buy him.
     TurnedDown(BoardTransferConcern),
 }
@@ -466,125 +467,6 @@ impl CountryResult {
         }
     }
 
-    /// Monthly parent-side renewal pass for loaned-out players.
-    ///
-    /// `ContractRenewalManager::run` only sees the club's own roster, so
-    /// loaned-out players (who live at the borrowing club) are invisible
-    /// to the per-club renewal loop. This pass closes that gap: for each
-    /// club in `country`, scan every other club's roster for players whose
-    /// permanent contract is owned by this club and whose loan agreement
-    /// points back at it via `loan_from_club_id`. Build the proposal
-    /// using the parent's wage structure / budget context, then push the
-    /// offer into the loanee's mailbox at the borrower.
-    ///
-    /// Same-country only by design (matching `process_loan_returns`'s
-    /// initial scan scope). Cross-country loanees are picked up when
-    /// their loan ends and they return home — at which point the regular
-    /// per-club renewal loop runs normally.
-    pub(crate) fn process_parent_loan_renewals(country: &mut Country, date: NaiveDate) {
-        if !DateUtils::is_month_beginning(date) {
-            return;
-        }
-
-        // Phase 1 (immutable): for each club, snapshot the wage structure
-        // and league context, then walk every club's roster looking for
-        // players this club has loaned out. Builds a (loanee_id, proposal,
-        // coach_name) queue without mutating anything.
-        struct LoaneeOffer {
-            loanee_id: u32,
-            proposal: PlayerContractProposal,
-            coach_name: String,
-        }
-        let mut queue: Vec<LoaneeOffer> = Vec::new();
-
-        for parent_club in country.clubs.iter() {
-            let parent_main_idx = match parent_club
-                .teams
-                .teams
-                .iter()
-                .position(|t| t.team_type == TeamType::Main)
-            {
-                Some(i) => i,
-                None => continue,
-            };
-            let parent_main = &parent_club.teams.teams[parent_main_idx];
-            let wage_budget = parent_club
-                .finance
-                .wage_budget
-                .as_ref()
-                .map(|b| b.amount.max(0.0) as u32);
-            let league_rep = parent_main.reputation.world;
-            // Caps anchor on the parent main team's hierarchy; the budget
-            // gate compares against the club-wide bill (shared pot).
-            let mut structure = WageStructureSnapshot::from_team(parent_main);
-            structure.current_bill =
-                WageStructureSnapshot::club_wide_bill(&parent_club.teams.teams);
-            let parent_club_id = parent_club.id;
-
-            // Walk every roster in the country looking for loanees owned
-            // by this parent. Self-rosters are skipped — `is_loaned_out_from`
-            // returns false for players physically still at the parent
-            // (their `contract_loan` would be None or pointing elsewhere).
-            for other_club in country.clubs.iter() {
-                for team in other_club.teams.iter() {
-                    for player in team.players.iter() {
-                        if !player.is_loaned_out_from(parent_club_id) {
-                            continue;
-                        }
-                        if let Some((proposal, coach_name)) =
-                            ContractRenewalManager::try_build_loanee_offer(
-                                parent_main,
-                                player,
-                                date,
-                                wage_budget,
-                                league_rep,
-                                &structure,
-                            )
-                        {
-                            queue.push(LoaneeOffer {
-                                loanee_id: player.id,
-                                proposal,
-                                coach_name,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        // Phase 2 (mutable): apply each queued proposal at the loanee's
-        // current location. Mirrors the wire-up the in-house monthly pass
-        // does — decision-history row + mailbox push.
-        for offer in queue {
-            'apply: for club in country.clubs.iter_mut() {
-                for team in club.teams.iter_mut() {
-                    if let Some(player) = team
-                        .players
-                        .players
-                        .iter_mut()
-                        .find(|p| p.id == offer.loanee_id)
-                    {
-                        let movement = format!(
-                            "{}y · ${}/y",
-                            offer.proposal.years,
-                            FormattingUtils::format_money(offer.proposal.salary as f64)
-                        );
-                        player.decision_history.add(
-                            date,
-                            movement,
-                            "dec_contract_renewal_offered".to_string(),
-                            offer.coach_name.clone(),
-                        );
-                        player.mailbox.push(PlayerMessage {
-                            message_type: PlayerMessageType::ContractProposal(offer.proposal),
-                        });
-                        break 'apply;
-                    }
-                }
-            }
-        }
-    }
-
     /// Process loan returns — must run AFTER club_result.process() so that
     /// ClubResult player references remain valid during contract processing.
     pub(super) fn process_loan_returns(data: &mut SimulatorData, country_id: u32, date: NaiveDate) {
@@ -766,7 +648,7 @@ impl CountryResult {
                 event.turned_down = Some(concern);
             }
             Some(LoanBuyoutDecision::Buy(buyout)) if buyout.obligation => {
-                event.buyout = Some(buyout);
+                event.buyout = Some(*buyout);
             }
             Some(LoanBuyoutDecision::Buy(buyout)) => match Self::buyout_refusal(
                 data,
@@ -778,7 +660,7 @@ impl CountryResult {
                 date,
             ) {
                 Some(cause) => event.declined_buyout = Some(cause),
-                None => event.buyout = Some(buyout),
+                None => event.buyout = Some(*buyout),
             },
             None => {}
         }
@@ -800,20 +682,20 @@ impl CountryResult {
     ) -> LoanBuyoutDecision {
         if obligation {
             let club_reputation = club.teams.main().map(|t| t.reputation.world).unwrap_or(0);
-            return LoanBuyoutDecision::Buy(LoanBuyout {
+            return LoanBuyoutDecision::Buy(Box::new(LoanBuyout {
                 fee,
                 obligation: true,
                 mandate: SigningMandate::unnegotiated(player, club_reputation, date),
-            });
+            }));
         }
         let (proposal, decision) = club.hear_option_to_buy(player, fee as f64, date);
         match decision {
             BoardTransferDecision::Vetoed(concern) => LoanBuyoutDecision::TurnedDown(concern),
-            _ => LoanBuyoutDecision::Buy(LoanBuyout {
+            _ => LoanBuyoutDecision::Buy(Box::new(LoanBuyout {
                 fee,
                 obligation: false,
                 mandate: proposal.mandate,
-            }),
+            })),
         }
     }
 
@@ -3030,11 +2912,7 @@ mod tests {
         assert!(
             matches!(
                 decision,
-                LoanBuyoutDecision::Buy(LoanBuyout {
-                    fee: 2_000_000,
-                    obligation: true,
-                    ..
-                })
+                LoanBuyoutDecision::Buy(ref buyout) if buyout.fee == 2_000_000 && buyout.obligation
             ),
             "{decision:?}"
         );
@@ -3055,7 +2933,7 @@ mod tests {
         assert!(
             matches!(
                 decision,
-                LoanBuyoutDecision::Buy(buyout)
+                LoanBuyoutDecision::Buy(ref buyout)
                     if !buyout.obligation && buyout.mandate.purpose == MandatePurpose::Starter
             ),
             "a loan that worked is heard and bought as a starter: {decision:?}"
@@ -5001,9 +4879,23 @@ mod tests {
         let borrower_team = make_team(200, 200, 1, vec![loanee]);
         let borrower_club = make_club(200, vec![borrower_team]);
         let league = make_league_with_table(1, 7000, vec![]);
-        let mut country = build_country(vec![parent_club, borrower_club], vec![league]);
+        let local = build_country(vec![parent_club], vec![league]);
+        let mut foreign = build_country(vec![borrower_club], vec![]);
+        foreign.id = 2;
+        let mut world = SimulatorData::new(
+            today.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(
+                1,
+                "Europe".into(),
+                vec![local, foreign],
+                vec![],
+            )],
+            GlobalCompetitions::new(vec![]),
+        );
 
-        CountryResult::process_parent_loan_renewals(&mut country, today);
+        ContractRenewalManager::review_owners(&mut world, today);
+        ContractRenewalManager::review_owners(&mut world, today);
+        let country = world.country(2).unwrap();
 
         // Loanee at borrower club 200 must now have a ContractProposal
         // in their mailbox AND a decision-history row stamped by the
@@ -5019,6 +4911,7 @@ mod tests {
             .mailbox
             .pending()
             .any(|m| matches!(m.message_type, PlayerMessageType::ContractProposal(_)));
+        assert_eq!(loanee.mailbox.pending().count(), 1);
         assert!(has_proposal, "parent club must push a renewal proposal");
         let has_decision = loanee
             .decision_history
@@ -5028,6 +4921,92 @@ mod tests {
         assert!(
             has_decision,
             "renewal decision must be recorded on the loanee"
+        );
+    }
+
+    #[test]
+    fn retained_parent_players_and_a_delayed_bridge_share_one_wage_budget() {
+        use crate::club::player::OwnershipObjective;
+        let date = d(2026, 5, 1);
+        let expiry = d(2026, 8, 31);
+        let player = |id, objective| {
+            let mut p = make_loanee(id, expiry, 100, 200, d(2026, 7, 31));
+            p.contract_loan = None;
+            p.reconcile_ownership(100, date);
+            let plan = p.plan.as_mut().unwrap();
+            plan.intention.objective = objective;
+            plan.intention.horizon = d(2027, 3, 1);
+            p
+        };
+        let mut away = player(7, OwnershipObjective::Retain);
+        away.contract_loan = Some(crate::PlayerClubContract::new_loan(
+            50_000,
+            d(2026, 7, 31),
+            100,
+            1,
+            200,
+        ));
+        let bridge = player(8, OwnershipObjective::Bridge);
+        let exit = player(9, OwnershipObjective::Sell);
+        let mut parent = make_club(100, vec![make_team(100, 100, 1, vec![bridge, exit])]);
+        parent.finance.wage_budget = Some(crate::shared::CurrencyValue::new(
+            256_000.0,
+            crate::shared::Currency::Usd,
+        ));
+        let local = build_country(vec![parent], vec![make_league_with_table(1, 7000, vec![])]);
+        let mut foreign = build_country(
+            vec![make_club(200, vec![make_team(200, 200, 1, vec![away])])],
+            vec![],
+        );
+        foreign.id = 2;
+        let mut world = SimulatorData::new(
+            date.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(
+                1,
+                "Europe".into(),
+                vec![local, foreign],
+                vec![],
+            )],
+            GlobalCompetitions::new(vec![]),
+        );
+        ContractRenewalManager::review_owners(&mut world, date);
+        let terms = |id| {
+            world
+                .player(id)
+                .unwrap()
+                .mailbox
+                .pending()
+                .map(|message| {
+                    let PlayerMessageType::ContractProposal(p) = &message.message_type;
+                    (p.salary, p.years)
+                })
+                .collect::<Vec<_>>()
+        };
+        let retained = terms(7);
+        let bridge = terms(8);
+        assert_eq!(retained.len(), 1);
+        assert!(terms(9).is_empty());
+        let delta: u32 = retained
+            .iter()
+            .chain(&bridge)
+            .map(|p| p.0.saturating_sub(100_000))
+            .sum();
+        assert!(delta <= 6000);
+        if let Some((_, years)) = bridge.first() {
+            assert_eq!(*years, 1);
+        }
+        let mut tested = world.player(8).unwrap().clone();
+        tested.review_contract_control(date);
+        assert_eq!(
+            tested.plan().unwrap().intention.objective,
+            OwnershipObjective::Sell
+        );
+        let mut campaign = world.player(7).unwrap().clone();
+        campaign.contract.as_mut().unwrap().expiration = d(2026, 6, 30);
+        campaign.review_contract_control(date);
+        assert_eq!(
+            campaign.plan().unwrap().intention.objective,
+            OwnershipObjective::RunDown
         );
     }
 
@@ -5043,9 +5022,23 @@ mod tests {
         let borrower_team = make_team(200, 200, 1, vec![loanee]);
         let borrower_club = make_club(200, vec![borrower_team]);
         let league = make_league_with_table(1, 7000, vec![]);
-        let mut country = build_country(vec![parent_club, borrower_club], vec![league]);
+        let local = build_country(vec![parent_club], vec![league]);
+        let mut foreign = build_country(vec![borrower_club], vec![]);
+        foreign.id = 2;
+        let mut world = SimulatorData::new(
+            today.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(
+                1,
+                "Europe".into(),
+                vec![local, foreign],
+                vec![],
+            )],
+            GlobalCompetitions::new(vec![]),
+        );
 
-        CountryResult::process_parent_loan_renewals(&mut country, today);
+        ContractRenewalManager::review_owners(&mut world, today);
+        ContractRenewalManager::review_owners(&mut world, today);
+        let country = world.country(2).unwrap();
 
         let borrower = country.clubs.iter().find(|c| c.id == 200).unwrap();
         let loanee = borrower.teams.teams[0]
@@ -5212,6 +5205,7 @@ mod tests {
         mandate.prospect_objective = Some(ProspectObjective::Resale);
         let p = loanee_mut(&mut data);
         p.plan = Some(crate::PlayerPlan::from_mandate(mandate, acquired));
+        p.player_attributes.condition = 10_000;
         p.skills = crate::PlayerSkills::flat_for_ability(150);
         crate::club::player::statistics::TestDisplay::at_level(p, date, 150);
         p.statistics.played = 32;
@@ -5265,8 +5259,84 @@ mod tests {
             home.transfer_plan.transfer_requests[1].status,
             TransferRequestStatus::Pending
         );
-        assert_eq!(player.plan.as_ref().unwrap().loans_used, 1);
+        let plan = player.plan().unwrap();
+        assert_eq!(plan.loans_used, 1);
+        assert_eq!(plan.mandate, mandate);
+        assert_eq!(
+            plan.intention.objective,
+            crate::club::player::OwnershipObjective::Retain
+        );
+        assert_eq!(
+            plan.intention.reason,
+            crate::club::player::PlanReason::EarnedRole
+        );
         assert_eq!(player.statistics_history.completed_loans.len(), 1);
+        #[cfg(feature = "match-stub")]
+        ReturnFixture::verify_minutes(&mut data, date.succ_opt().unwrap());
+    }
+
+    #[cfg(feature = "match-stub")]
+    struct ReturnFixture;
+
+    #[cfg(feature = "match-stub")]
+    impl ReturnFixture {
+        fn verify_minutes(data: &mut SimulatorData, date: NaiveDate) {
+            use crate::league::simulation::context::MatchdaySide;
+            use crate::league::simulation::matchday::{MatchdayCommitments, MatchdayPool};
+            use crate::r#match::{CompetitionKind, FixtureContext, Match, SelectionCompetition};
+            use crate::transfers::tests::kit::TestPlayer;
+
+            let tactics = crate::Tactics::new(crate::MatchTacticType::T4231);
+            for club_id in [100, 200] {
+                let team = data.club_mut(club_id).unwrap().teams.main_mut().unwrap();
+                for (i, &position) in tactics.positions().iter().enumerate() {
+                    if club_id == 100 && position == PlayerPositionType::MidfielderCenter {
+                        continue;
+                    }
+                    let player = TestPlayer::new(club_id * 100 + i as u32)
+                        .on(date)
+                        .position(position)
+                        .fit()
+                        .ability(110)
+                        .proven()
+                        .contract_until(30_000, d(2029, 6, 30))
+                        .build();
+                    team.players.add(player);
+                }
+                team.tactics = Some(tactics.clone());
+                team.revise_coach_squad_plan(date, None);
+            }
+
+            let parent = data.club(100).unwrap();
+            let opponent = data.club(200).unwrap().teams.main().unwrap();
+            let side = MatchdaySide {
+                team: parent.teams.main().unwrap(),
+                club: Some(parent),
+                opponent,
+                home: true,
+                stakes: 0.6,
+                competition: SelectionCompetition::League,
+                derby: false,
+                friendly: false,
+                date,
+                season_matches_played: Some(0.0),
+                cup_slug: None,
+                bench_size: 7,
+            };
+            let home =
+                MatchdayPool::competitive_squad(&side, &MatchdayCommitments::gather([], date));
+            let away = opponent.get_enhanced_match_squad(&[], &side.selection_context());
+            let starters: Vec<_> = home.main_squad.iter().map(|p| p.id).collect();
+            let bench: Vec<_> = home.substitutes.iter().map(|p| p.id).collect();
+            let mut fixture = FixtureContext::new("return", date, CompetitionKind::League, false);
+            fixture.seed = 55100;
+            let result = Match::make("return".into(), 1, "return", home, away, fixture).play();
+            let stats = result.details.unwrap().player_stats;
+            assert!(
+                stats.get(&55).is_some_and(|p| p.minutes_played > 0),
+                "returnee 55 earned a home role; starters {starters:?}, substitutes {bench:?}"
+            );
+        }
     }
 
     #[test]

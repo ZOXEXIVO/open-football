@@ -1,7 +1,7 @@
 use super::pathway::{LoanReturnVerdict, PathwayReview};
 use crate::LoanSpellVerdict;
-use crate::club::board::mandate::ProspectObjective;
 use crate::club::finance::DevelopmentReturnReview;
+use crate::club::player::squad::plan::OwnershipObjective;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::pipeline::{
@@ -48,6 +48,14 @@ impl ReturnMarket {
             .filter(|r| {
                 r.horizon() == RecruitmentHorizon::Immediate
                     && r.position.position_group() == player.position().position_group()
+                    && r.handover.is_none_or(|job| {
+                        player
+                            .contract
+                            .as_ref()
+                            .is_some_and(|c| c.expiration > job.due.max(day))
+                            && crate::RoleFamiliarity::level_for_slot(&player.positions, job.shirt)
+                                >= 14.0
+                    })
                     && matches!(
                         r.status,
                         TransferRequestStatus::Pending
@@ -120,7 +128,7 @@ impl ReturnMarket {
                 a.expected_cost.max(plan.mandate.approved_fee)
             });
         let blocked = self.request.is_none() && home_share < 0.45;
-        let trading = plan.mandate.prospect_objective == Some(ProspectObjective::Resale);
+        let trading = plan.intention.objective == OwnershipObjective::DevelopForSale;
         (self.wants_out || bid.personal_terms_agreed || blocked && trading)
             && bid.fee as f64 >= basis.max(1.0)
     }

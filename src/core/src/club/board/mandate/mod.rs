@@ -79,6 +79,12 @@ impl MandatePurpose {
         slot: Option<&BriefSlot>,
         date: NaiveDate,
     ) -> Self {
+        if let Some(job) = request.handover {
+            return Self::Heir {
+                incumbent_id: job.incumbent,
+                handover: job.due,
+            };
+        }
         let tier = slot.map(|s| s.tier).unwrap_or(request.tier);
         match request.reason {
             TransferNeedReason::SuccessionPlanning => match request.incumbent {
@@ -394,9 +400,19 @@ impl ProspectAppraisal {
     }
 }
 
+/// An owned player's dated claim on the shirt offered to a temporary signing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedShirt {
+    pub player: u32,
+    pub shirt: crate::PlayerPositionType,
+    pub available: NaiveDate,
+}
+
 /// What the board signed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SigningMandate {
+    pub group: PlayerFieldPositionGroup,
+    pub bridge: Option<PlannedShirt>,
     pub purpose: MandatePurpose,
     pub prospect_objective: Option<ProspectObjective>,
     pub prospect_appraisal: Option<ProspectAppraisal>,
@@ -422,6 +438,8 @@ impl SigningMandate {
         author: MandateAuthor,
     ) -> Self {
         SigningMandate {
+            group,
+            bridge: None,
             purpose,
             prospect_appraisal: None,
             prospect_objective: (purpose == MandatePurpose::Prospect)

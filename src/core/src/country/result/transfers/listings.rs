@@ -811,6 +811,9 @@ impl ListingPass {
         current_window: Option<(NaiveDate, NaiveDate)>,
         presence: MarketPresence,
     ) -> ListingDecision {
+        if player.held_for_campaign(date) && player.pathway_stage() != PathwayStage::LoanOut {
+            return ListingDecision::Keep;
+        }
         if let Some(decision) = Self::already_settled(player, presence) {
             return decision;
         }

@@ -26,3 +26,30 @@ tenure.
 #### Scenario: The expiry-day offer is unaffected
 - **WHEN** a contract reaches its expiry day before the tenure requirement is met
 - **THEN** the club's last-chance offer is still evaluated
+
+### Requirement: Renewal decisions support the player's intended future
+
+Once a proactive renewal is eligible, the owner SHALL consider the player's intended duration of service, successor readiness, loss of bargaining power before the next viable window, cost under the wage budget, the role it can promise and the player's willingness. It SHALL prioritise an affordable retention need over discretionary extensions. A bridge player can earn a short extension through a delayed handover. Extending a player for resale SHALL require contract control and a credible expected benefit after additional wages and costs. The decision to market now or to let a deal expire SHALL suppress incompatible proactive offers while that decision holds. The existing tenure rule, renewal cooldowns, expiry-day evaluation and the player's decision on terms SHALL continue to apply.
+
+#### Scenario: The starter and the cover both want an extension
+
+- **WHEN** both are eligible for renewal, only one increase fits within the club's wage budget, and it needs its starter through the following campaign while the cover's job ends this season
+- **THEN** the starter's affordable offer takes priority and the club can allow the cover's contract to lapse
+- **AND** if the expiry-day review still finds his job has ended, it lets the contract expire
+
+#### Scenario: A development loan would run past the parent's control
+
+- **WHEN** the parent intends to develop a player for a later sale, the proposed spell would use up his remaining contract and an extension could cover the spell and a later sale window
+- **THEN** the parent weighs the realistic net return before offering eligible terms, and pursues that route only if it can secure the required control
+- **AND** refusal or unaffordable terms reopen the choice between a shorter placement, a sale while under contract and accepting expiry
+
+#### Scenario: A refusal before a key player's final window
+
+- **WHEN** an important player declines the best credible renewal the club can afford and his last viable sale window approaches
+- **THEN** the owner prepares succession and weighs a sale against keeping his services until expiry
+- **AND** it can deliberately keep him for a promotion run and accept losing him for free
+
+#### Scenario: The parent needs to act while the player is abroad
+
+- **WHEN** a contracted loanee reaches the parent's renewal decision date while registered at a foreign borrower and the owner has wages for one offer
+- **THEN** the owner can make the eligible offer there using its own wage budget, the borrower gains no claim on his permanent contract, and another renewal cannot spend the reserved increase

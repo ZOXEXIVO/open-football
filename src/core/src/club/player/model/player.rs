@@ -289,6 +289,7 @@ pub struct Player {
     /// Set when a player is permanently transferred. Protects the player from
     /// being sold before the club has given them a fair evaluation.
     pub plan: Option<PlayerPlan>,
+    pub closed_plans: Vec<crate::club::player::squad::plan::ClosedPlayerPlan>,
 
     /// Clubs this player supports or has an affinity for (like FM's "Favoured Clubs").
     /// Affects willingness to join, morale when playing for them, etc.
@@ -510,6 +511,7 @@ impl Player {
             last_transfer_date: None,
             registered_in_place: None,
             plan: None,
+            closed_plans: Vec::new(),
             favorite_clubs: Vec::new(),
             sold_from: None,
             sell_on_obligations: Vec::new(),

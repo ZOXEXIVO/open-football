@@ -1296,6 +1296,7 @@ impl FreeAgentMarketPass {
             signing.to_club_id,
             candidate,
             &signing.reason.key,
+            signing.request_id,
             date,
         ) && !ArrivalProjection::supports_prospect(country, candidate, &offer, &mandate, date)
         {
@@ -1362,29 +1363,8 @@ impl FreeAgentMarketPass {
         let buying_league_reputation = Self::buying_league_reputation(country, signing.to_club_id);
         let mut deferred =
             Self::free_agent_transfer(&signing, country.id, buying_league_reputation);
-        if let Some(player) = CountryRoster::find(country, signing.player_id) {
-            let candidate = ArrivalCandidate::observed(player, date);
-            deferred.mandate = ArrivalProjection::free_mandate(
-                country,
-                signing.to_club_id,
-                candidate,
-                &signing.reason.key,
-                date,
-            );
-            // The buyer already committed its wage and shirt on a pre-contract.
-            // A new prospect purchase still needs its acquisition appraisal.
-            if !is_pre_contract && let Some(mandate) = deferred.mandate {
-                let mut offer = TransferOffer::new(
-                    CurrencyValue::new(0.0, Currency::Usd),
-                    signing.to_club_id,
-                    date,
-                );
-                offer.personal_terms = deferred.personal_terms.clone();
-                if !ArrivalProjection::supports_prospect(country, candidate, &offer, &mandate, date)
-                {
-                    return;
-                }
-            }
+        if !Self::project_domestic_arrival(country, &signing, &mut deferred, date) {
+            return;
         }
 
         if !TransferExecutor::permanent(country, &deferred, date) {
@@ -1442,6 +1422,58 @@ impl FreeAgentMarketPass {
             })
             .map(|league| league.reputation)
             .unwrap_or(0)
+    }
+
+    fn project_domestic_arrival(
+        country: &Country,
+        signing: &FreeAgentSigning,
+        deferred: &mut DeferredTransfer,
+        date: NaiveDate,
+    ) -> bool {
+        if let Some(player) = CountryRoster::find(country, signing.player_id) {
+            let candidate = ArrivalCandidate::observed(player, date);
+            let prior = player
+                .pending_pre_contract()
+                .filter(|a| a.to_club_id == signing.to_club_id);
+            deferred.mandate = prior
+                .and_then(|a| a.mandate.as_deref().copied())
+                .or_else(|| {
+                    ArrivalProjection::free_mandate(
+                        country,
+                        signing.to_club_id,
+                        candidate,
+                        &signing.reason.key,
+                        signing.request_id,
+                        date,
+                    )
+                });
+            if let Some(agreement) = prior {
+                if let Some(terms) = &mut deferred.personal_terms {
+                    terms.playing_time = agreement.playing_time.clone();
+                    terms.bridge = deferred.mandate.and_then(|m| m.bridge);
+                }
+            } else {
+                let mut offer = TransferOffer::new(
+                    CurrencyValue::new(0.0, Currency::Usd),
+                    signing.to_club_id,
+                    date,
+                );
+                offer.personal_terms = deferred.personal_terms.take();
+                if !ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date) {
+                    return false;
+                }
+                if let Some(mandate) = deferred.mandate {
+                    let Some(assessed) = ArrivalProjection::project_prospect(
+                        country, candidate, &offer, mandate, date,
+                    ) else {
+                        return false;
+                    };
+                    deferred.mandate = Some(assessed);
+                }
+                deferred.personal_terms = offer.personal_terms;
+            }
+        }
+        true
     }
 
     fn free_agent_transfer(

@@ -224,6 +224,8 @@ struct SellerPosition {
 /// A negotiation from the first approach to the medical.
 pub struct NegotiationPass;
 
+mod seller;
+
 impl NegotiationPass {
     pub(crate) fn resolve_pending_negotiations(
         country: &mut Country,
@@ -242,6 +244,9 @@ impl NegotiationPass {
         let ready_to_resolve: Vec<u32> = SellerBidOrdering::order(country, date);
 
         for neg_id in ready_to_resolve {
+            if country.transfer_market.negotiations[&neg_id].seller_decided_on == Some(date) {
+                continue;
+            }
             if RecruitmentPitch::reopen_after_manager_change(country, neg_id, date) {
                 continue;
             }
@@ -313,7 +318,8 @@ impl NegotiationPass {
         let listing_ref = country
             .transfer_market
             .listings
-            .get(negotiation.listing_id as usize);
+            .get(negotiation.listing_id as usize)
+            .filter(|listing| listing.player_id == negotiation.player_id);
         let asking_price = listing_ref.map(|l| l.asking_price.amount).unwrap_or(0.0);
         let has_market_listing = listing_ref
             .map(|listing| listing.status.is_open())
@@ -945,7 +951,12 @@ impl NegotiationPass {
         // and the negotiation jumps straight to personal terms. Buy-back
         // clauses and division-tier variants are not modelled yet (they
         // need richer context than NegotiationData carries today).
-        if neg_data.selling_country_id.is_none() && Self::clause_triggers_sale(country, neg_data) {
+        if neg_data
+            .foreign_seller_cover
+            .is_some_and(|c| c.release_clause)
+            || (neg_data.selling_country_id.is_none()
+                && Self::clause_triggers_sale(country, neg_data))
+        {
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 negotiation.advance_to_personal_terms(date);
             }
@@ -974,7 +985,6 @@ impl NegotiationPass {
             urgency,
             buyer_transfer_budget,
         } = Self::seller_position(country, neg_data, round, date);
-        // every domestic sale and priced ordinary business out of reach.
         let deadline_window = PlanningCadence::deadline_window(country, date);
         let (adjusted_reservation, seller_holds_him) = Self::seller_hold_adjustment(
             country,
@@ -983,6 +993,7 @@ impl NegotiationPass {
             importance,
             ratio,
             deadline_window,
+            date,
         );
         seller_reservation = adjusted_reservation;
         if seller_holds_him {
@@ -1080,6 +1091,7 @@ impl NegotiationPass {
         importance: f32,
         ratio: f64,
         deadline_window: DeadlineWindow,
+        date: NaiveDate,
     ) -> (f64, bool) {
         if neg_data.is_loan {
             return (seller_reservation, false);
@@ -1088,28 +1100,27 @@ impl NegotiationPass {
             .clubs
             .iter()
             .find(|club| club.id == neg_data.selling_club_id);
-        let marketed = seller
-            .map(|club| club.transfer_plan.is_marketed(neg_data.player_id))
-            .unwrap_or(false);
-        let cover = match neg_data.selling_country_id {
-            None => seller.map(|club| {
+        let cover = neg_data.foreign_seller_cover.or_else(|| {
+            seller.map(|club| {
                 club.seller_cover(
                     neg_data.player_id,
                     neg_data.offer_amount,
                     deadline_window.days_left,
+                    date,
+                    &[],
+                    false,
                 )
-            }),
-            Some(_) => neg_data.foreign_seller_cover,
-        };
+            })
+        });
         let mut holds = false;
-        if let Some(cover) = cover
-            && !neg_data.player_is_available
-            && !marketed
-        {
+        if let Some(cover) = cover {
+            let seller_deadline = DeadlineWindow {
+                days_left: cover.days_left,
+                ..deadline_window
+            };
             seller_reservation +=
-                ReplacementScarcity::lift(cover.readiness, importance, deadline_window.pressure());
-            let forced = Self::player_is_forcing_it(country, neg_data);
-            holds = cover.declines(deadline_window.days_left, ratio, forced);
+                ReplacementScarcity::lift(cover.readiness, importance, seller_deadline.pressure());
+            holds = cover.declines(ratio, cover.forced);
         }
         seller_reservation += Self::fresh_income_lift(country, neg_data);
         (seller_reservation, holds)
@@ -1815,6 +1826,10 @@ impl NegotiationPass {
         } else {
             1.0
         };
+        let ratio = neg_data
+            .foreign_seller_cover
+            .and_then(|c| c.fair_ratio)
+            .unwrap_or(ratio);
         let mut seller_reservation = if neg_data.player_is_available {
             0.82
         } else {
@@ -2208,25 +2223,6 @@ impl NegotiationPass {
         );
     }
 
-    /// The player has asked to go: a club cannot hold a man who is forcing
-    /// a move.
-    fn player_is_forcing_it(country: &Country, neg_data: &NegotiationData) -> bool {
-        country
-            .clubs
-            .iter()
-            .find(|c| c.id == neg_data.selling_club_id)
-            .and_then(|club| {
-                club.teams
-                    .iter()
-                    .find_map(|t| t.players.find(neg_data.player_id))
-            })
-            .is_some_and(|p| p.statuses.has(PlayerStatusType::Req))
-            || neg_data
-                .staged_stance
-                .as_ref()
-                .is_some_and(|stance| stance.requested)
-    }
-
     /// What the buyer has banked this window, against the price.
     fn fresh_income_lift(country: &Country, neg_data: &NegotiationData) -> f64 {
         let Some(buyer) = country
@@ -2399,7 +2395,7 @@ impl NegotiationPass {
                 })
         });
         let role_withdrawn = neg_data.personal_terms.as_ref().is_some_and(|terms| {
-            (neg_data.is_loan || terms.squad_status_promise.is_some())
+            (neg_data.is_loan || terms.bridge.is_some() || terms.squad_status_promise.is_some())
                 && !ArrivalProjection::still_offered(country, neg_data.buying_club_id, terms, date)
         });
         let project_closed = country
@@ -3776,7 +3772,8 @@ impl SellerBidOrdering {
         // best bid first; outside a group, order preserved.
         entries.sort_by(|a, b| {
             a.1.cmp(&b.1)
-                .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
         });
         entries.into_iter().map(|(id, _, _)| id).collect()
     }
@@ -3812,7 +3809,11 @@ impl SellerBidValuation {
             .clauses
             .iter()
             .any(|c| matches!(c, TransferClause::Installments(_, _)));
-        let upfront_factor = if has_installments { 0.92 } else { 1.0 };
+        let upfront_factor = if has_installments && negotiation.selling_country_id.is_none() {
+            0.92
+        } else {
+            1.0
+        };
 
         let upfront = TransferClause::upfront_after_installments(
             base,
@@ -4013,6 +4014,18 @@ mod seller_bid_valuation_tests {
         assert!(
             SellerBidValuation::score(&upfront) > SellerBidValuation::score(&in_install),
             "upfront should outrank installment-heavy at equal fee"
+        );
+    }
+
+    #[test]
+    fn foreign_instalments_rank_as_the_full_registration_payment() {
+        let mut cash = negotiation(5_000_000.0, false, false);
+        let mut staged = negotiation(5_000_000.0, false, true);
+        cash.selling_country_id = Some(2);
+        staged.selling_country_id = Some(2);
+        assert_eq!(
+            SellerBidValuation::score(&cash),
+            SellerBidValuation::score(&staged)
         );
     }
 
@@ -4406,6 +4419,7 @@ mod development_pathway_protection_tests {
 #[cfg(test)]
 mod seller_fee_floor_tests {
     use super::*;
+    use crate::SimulatorData;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings, Season};
@@ -4662,6 +4676,427 @@ mod seller_fee_floor_tests {
             v.min_fee
         );
         assert_eq!(v.reason, NegotiationRejectionReason::PlayerTooImportant);
+    }
+
+    impl Ff {
+        fn opening_seller(date: NaiveDate) -> Country {
+            use crate::club::player::statistics::TestDisplay;
+            use crate::{MatchTacticType, Tactics};
+            let tactics = Tactics::new(MatchTacticType::T442);
+            let squad = tactics
+                .positions()
+                .iter()
+                .enumerate()
+                .map(|(i, &shirt)| {
+                    let mut p = Ff::player(
+                        100 + i as u32,
+                        140,
+                        27,
+                        5000,
+                        PlayerSquadStatus::FirstTeamRegular,
+                        Ff::far_contract(),
+                    );
+                    p.positions.positions[0].position = shirt;
+                    p.player_attributes.condition = 10000;
+                    TestDisplay::at_level(&mut p, date, 140);
+                    p
+                })
+                .collect();
+            let mut country = Ff::country(squad);
+            let seller = &mut country.clubs[0];
+            let main = seller.teams.main_mut().unwrap();
+            main.tactics = Some(tactics);
+            main.revise_coach_squad_plan(date, None);
+            country
+        }
+    }
+
+    impl Ff {
+        fn foreign_round(
+            date: NaiveDate,
+            offer: f64,
+            committed: bool,
+            clause: bool,
+        ) -> SimulatorData {
+            use crate::club::player::statistics::TestDisplay;
+            use crate::continent::Continent;
+            use crate::transfers::market::{TransferListingOrigin, TransferListingType};
+            use crate::{ContractClause, ContractClauseType, GlobalCompetitions};
+            let mut seller = Self::opening_seller(date);
+            seller.code = "en".into();
+            let buyer_club = seller.clubs.pop().unwrap();
+            let club = &mut seller.clubs[0];
+            let main = club.teams.main_mut().unwrap();
+            let shirt = main.players.find(109).unwrap().position();
+            if clause {
+                main.players
+                    .find_mut(109)
+                    .unwrap()
+                    .contract
+                    .as_mut()
+                    .unwrap()
+                    .clauses
+                    .push(ContractClause::new(
+                        15_000_000,
+                        ContractClauseType::MinimumFeeReleaseToForeignClubs,
+                    ));
+            }
+            let mut heir = Self::player(
+                199,
+                170,
+                24,
+                5000,
+                PlayerSquadStatus::FirstTeamRegular,
+                Self::far_contract(),
+            );
+            heir.positions.positions[0].position = shirt;
+            TestDisplay::at_level(&mut heir, date, 170);
+            main.players.add(heir);
+            let staged = club.seller_cover(109, offer, Some(12), date, &[], true);
+            assert!(staged.viable_route);
+            let mut buyer = Self::country(Vec::new());
+            buyer.id = 2;
+            buyer.clubs = vec![buyer_club];
+            buyer.leagues.leagues.clear();
+            buyer
+                .transfer_market
+                .add_listing(TransferListing::new_with_origin(
+                    109,
+                    1,
+                    1,
+                    CurrencyValue::new(20_000_000.0, Currency::Usd),
+                    date,
+                    TransferListingType::Transfer,
+                    TransferListingOrigin::SyntheticUnsolicited,
+                ));
+            Self::insert_negotiation(&mut buyer, offer);
+            let n = buyer
+                .transfer_market
+                .negotiations
+                .get_mut(&Self::NEG_ID)
+                .unwrap();
+            n.player_id = 109;
+            n.phase = NegotiationPhase::ClubNegotiation {
+                started: date,
+                round: 3,
+            };
+            n.phase_expiry = date;
+            n.selling_country_id = Some(1);
+            n.foreign_seller_cover = Some(staged);
+            if committed {
+                let mut other = n.clone();
+                other.id = 78;
+                other.player_id = 199;
+                other.advance_to_personal_terms(date);
+                seller.transfer_market.negotiations.insert(other.id, other);
+            }
+            SimulatorData::new(
+                date.and_hms_opt(12, 0, 0).unwrap(),
+                vec![Continent::new(
+                    1,
+                    "Europe".into(),
+                    vec![seller, buyer],
+                    Vec::new(),
+                )],
+                GlobalCompetitions::new(Vec::new()),
+            )
+        }
+    }
+
+    #[test]
+    fn foreign_fee_commitment_refreshes_the_seller_window_and_another_agreement() {
+        use crate::transfers::deal::negotiation::SellerAgreement;
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let date = Ff::d(2026, 8, 30);
+        for (committed, clause, fee, reason) in [
+            (true, false, 28_000_000.0, None),
+            (false, false, 28_000_000.0, Some(SellerAgreement::Covered)),
+            (
+                true,
+                true,
+                20_000_000.0,
+                Some(SellerAgreement::ReleaseClause),
+            ),
+            (
+                true,
+                false,
+                60_000_000.0,
+                Some(SellerAgreement::ExceptionalFee),
+            ),
+        ] {
+            let mut world = Ff::foreign_round(date, fee, committed, clause);
+            assert_eq!(
+                PlanningCadence::deadline_window(world.country(2).unwrap(), date).days_left,
+                Some(8)
+            );
+            NegotiationPass::decide_seller_fees(&mut world, date);
+            let n = &world.country(2).unwrap().transfer_market.negotiations[&Ff::NEG_ID];
+            let cover = n.foreign_seller_cover.unwrap();
+            assert_eq!(cover.days_left, Some(1));
+            assert_eq!(cover.viable_route, !committed);
+            assert_eq!(
+                n.seller_agreement, reason,
+                "fee={fee} phase={:?} rejection={:?}",
+                n.phase, n.rejection_reason
+            );
+            if reason.is_none() {
+                assert_eq!(
+                    n.rejection_reason,
+                    Some(NegotiationRejectionReason::PlayerTooImportant)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_current_mandate_for_this_player_or_his_own_request_overrides_the_hold() {
+        use crate::club::board::sale::ForcedSaleTarget;
+        use crate::transfers::deal::negotiation::SellerAgreement;
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let date = Ff::d(2026, 8, 30);
+        let fee = 28_000_000.0;
+        for (target, ask, requested, expected) in [
+            (199, fee, false, None),
+            (109, fee + 1.0, false, None),
+            (109, fee, false, Some(SellerAgreement::BoardMandate)),
+            (199, fee, true, Some(SellerAgreement::RequestedMove)),
+        ] {
+            let mut world = Ff::foreign_round(date, fee, true, false);
+            let club = world.club_mut(1).unwrap();
+            club.board.open_sale_mandate(
+                ForcedSaleTarget {
+                    player_id: target,
+                    asking_price: ask,
+                },
+                0.0,
+                date,
+            );
+            if requested {
+                club.teams
+                    .main_mut()
+                    .unwrap()
+                    .players
+                    .find_mut(109)
+                    .unwrap()
+                    .statuses
+                    .add(date, PlayerStatusType::Req);
+            }
+            NegotiationPass::decide_seller_fees(&mut world, date);
+            let talk = &world.country(2).unwrap().transfer_market.negotiations[&Ff::NEG_ID];
+            assert_eq!(talk.seller_agreement, expected);
+        }
+    }
+
+    #[test]
+    fn failed_terms_and_medicals_release_the_same_seller_commitment() {
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let date = Ff::d(2026, 8, 30);
+        for reason in [
+            NegotiationRejectionReason::MedicalFailed,
+            NegotiationRejectionReason::PlayerRejectedPersonalTerms,
+        ] {
+            let mut world = Ff::foreign_round(date, 28_000_000.0, true, false);
+            let balance = world.club(1).unwrap().finance.balance.balance;
+            let other = world
+                .country_mut(1)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .get_mut(&78)
+                .unwrap();
+            if reason == NegotiationRejectionReason::MedicalFailed {
+                other.phase = NegotiationPhase::MedicalAndFinalization { started: date };
+            }
+            let deal = NegotiationPass::negotiation_data(world.country(1).unwrap(), 78).unwrap();
+            let country = world.country_mut(1).unwrap();
+            if reason == NegotiationRejectionReason::MedicalFailed {
+                let mut outcomes = NegotiationOutcomes {
+                    deferred: Vec::new(),
+                    free_agent_signings: Vec::new(),
+                    free_agent_rejected_ids: Vec::new(),
+                    player_signals: Vec::new(),
+                };
+                NegotiationPass::medical_failed(country, &deal, 78, &mut outcomes);
+            } else {
+                country
+                    .transfer_market
+                    .negotiations
+                    .get_mut(&78)
+                    .unwrap()
+                    .reject_with_reason(reason);
+            }
+            NegotiationPass::decide_seller_fees(&mut world, date);
+            let talk = &world.country(2).unwrap().transfer_market.negotiations[&Ff::NEG_ID];
+            assert!(talk.seller_agreement.is_some());
+            assert!(world.club(1).unwrap().transfer_plan.vacancies.is_empty());
+            assert_eq!(world.club(1).unwrap().finance.balance.balance, balance);
+        }
+    }
+
+    #[test]
+    fn a_listed_captain_is_repriced_on_net_cash_and_actual_cover() {
+        use crate::club::player::model::player::SellOnObligation;
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let date = Ff::d(2026, 8, 30);
+        let fee = 28_000_000.0;
+        let base = Ff::foreign_round(date, fee, false, false);
+        for foreign in [true, false] {
+            for injured in [true, false] {
+                let mut world = base.clone();
+                let buyer = if foreign { 2 } else { 1 };
+                if !foreign {
+                    let origin = world.country_mut(2).unwrap();
+                    let club = origin.clubs.pop().unwrap();
+                    let market = std::mem::take(&mut origin.transfer_market);
+                    let domestic = world.country_mut(1).unwrap();
+                    domestic.clubs.push(club);
+                    domestic.transfer_market = market;
+                    world =
+                        SimulatorData::new(world.date, world.continents, world.global_competitions);
+                }
+                let team = world.country_mut(1).unwrap().clubs[0]
+                    .teams
+                    .main_mut()
+                    .unwrap();
+                team.captain_id = Some(109);
+                team.players
+                    .find_mut(199)
+                    .unwrap()
+                    .player_attributes
+                    .is_injured = injured;
+                let captain = team.players.find_mut(109).unwrap();
+                captain.contract.as_mut().unwrap().is_transfer_listed = true;
+                captain.statuses.add(date, PlayerStatusType::Lst);
+                captain.sell_on_obligations.push(SellOnObligation {
+                    beneficiary_club_id: Ff::BUYER_ID,
+                    percentage: 0.125,
+                });
+                let country = world.country_mut(buyer).unwrap();
+                let talk = country
+                    .transfer_market
+                    .negotiations
+                    .get_mut(&Ff::NEG_ID)
+                    .unwrap();
+                talk.selling_country_id = foreign.then_some(1);
+                talk.current_offer
+                    .clauses
+                    .push(TransferClause::Installments(
+                        CurrencyValue::new(8_000_000.0, Currency::Usd),
+                        2,
+                    ));
+                NegotiationPass::decide_seller_fees(&mut world, date);
+                let talk = &world.country(buyer).unwrap().transfer_market.negotiations[&Ff::NEG_ID];
+                let cover = talk.foreign_seller_cover.unwrap();
+                assert!(cover.first_choice && cover.marketed);
+                assert_eq!(cover.viable_route, !injured);
+                assert_eq!(
+                    cover.net_cash,
+                    if foreign { 24_500_000.0 } else { 16_500_000.0 }
+                );
+                if injured {
+                    assert_eq!(
+                        talk.rejection_reason,
+                        Some(NegotiationRejectionReason::PlayerTooImportant)
+                    );
+                    assert!(talk.seller_agreement.is_none());
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "match-stub")]
+    mod seasons {
+        use super::*;
+        include!("negotiations/season.rs");
+    }
+
+    #[test]
+    fn opening_window_seller_replay() {
+        use crate::club::process::{DepartedPlayer, DepartureKind};
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        for foreign in [false, true] {
+            for offer in [20_000_000.0, 40_000_000.0] {
+                RandomEngine::with_country_stream(1701, || {
+                    let date = Ff::d(2026, 8, 1);
+                    let mut country = Ff::opening_seller(date);
+                    let seller = &mut country.clubs[0];
+                    let target = 109;
+                    let mut departed =
+                        DepartedPlayer::read(seller, target, DepartureKind::Sold, date).unwrap();
+                    let cover = seller.seller_cover(target, offer, Some(30), date, &[], foreign);
+                    let asking = 20_000_000.0;
+                    let mut nd = Ff::neg_data(target, offer, asking);
+                    if foreign {
+                        nd.selling_country_id = Some(2);
+                        nd.foreign_seller_cover = Some(cover);
+                    }
+                    Ff::insert_negotiation(&mut country, offer);
+                    let negotiation = country
+                        .transfer_market
+                        .negotiations
+                        .get_mut(&Ff::NEG_ID)
+                        .unwrap();
+                    negotiation.player_id = target;
+                    negotiation.phase = NegotiationPhase::ClubNegotiation {
+                        started: date,
+                        round: 3,
+                    };
+                    nd.foreign_seller_cover = Some(cover);
+                    let mut outcomes = NegotiationOutcomes {
+                        deferred: vec![],
+                        free_agent_signings: vec![],
+                        free_agent_rejected_ids: vec![],
+                        player_signals: vec![],
+                    };
+                    NegotiationPass::resolve_club_negotiation(
+                        &mut country,
+                        Ff::NEG_ID,
+                        &nd,
+                        3,
+                        date,
+                        &mut outcomes,
+                    );
+                    let deal = &country.transfer_market.negotiations[&Ff::NEG_ID];
+                    let agreed = matches!(deal.phase, NegotiationPhase::PersonalTerms { .. });
+                    println!(
+                        "seed=1701 date={date} foreign={foreign} seller_days=30 committed=[] forwards=[109,110] level={} asking={asking} offer={offer} forced=false cover={cover:?} phase={:?} reason={:?}",
+                        departed.level, deal.phase, deal.rejection_reason
+                    );
+                    assert_eq!(agreed, offer == 40_000_000.0);
+                    if !agreed {
+                        assert_eq!(
+                            deal.rejection_reason,
+                            Some(NegotiationRejectionReason::PlayerTooImportant)
+                        );
+                    }
+                    let seller = &mut country.clubs[0];
+                    if agreed {
+                        departed.fee = offer;
+                        seller
+                            .teams
+                            .main_mut()
+                            .unwrap()
+                            .players
+                            .take_player(&target);
+                        seller.on_player_departed(&departed);
+                    }
+                    for v in &seller.transfer_plan.vacancies {
+                        let holder = seller.shirt_holder(&departed, date.succ_opt().unwrap());
+                        println!(
+                            "next review={:?} reserve={}",
+                            v.judge(holder, date.succ_opt().unwrap()),
+                            v.reserve
+                        );
+                    }
+                    assert_eq!(!seller.transfer_plan.vacancies.is_empty(), agreed);
+                });
+            }
+        }
     }
 
     /// Shared seller squad for the end-to-end floor tests: a recent regular

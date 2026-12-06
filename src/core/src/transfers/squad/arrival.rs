@@ -2,7 +2,8 @@
 
 use super::development::DevelopmentCapacity;
 use crate::club::board::mandate::{
-    MandatePurpose, ProspectAppraisal, ProspectObjective, SigningMandate,
+    MandatePurpose, PlannedShirt, ProspectAppraisal, ProspectDestination, ProspectObjective,
+    SigningMandate,
 };
 use crate::club::player::calculators::WageCalculator;
 use crate::club::staff::CoachProfile;
@@ -72,6 +73,14 @@ impl LoanPromise {
     ) -> Option<PersonalTermsOffer> {
         let parent = country.clubs.iter().find(|c| c.id == seller)?;
         let player = PlayerView::find_player_in_club(parent, player_id)?;
+        if development
+            && player
+                .contract
+                .as_ref()
+                .is_none_or(|c| c.expiration <= until + chrono::Duration::days(90))
+        {
+            return None;
+        }
         let mut terms = Self::terms(
             country,
             buyer,
@@ -104,6 +113,11 @@ impl LoanPromise {
         until: NaiveDate,
         date: NaiveDate,
     ) -> Option<PersonalTermsOffer> {
+        if development
+            && i64::from(player.contract_months_remaining) * 30 <= (until - date).num_days() + 90
+        {
+            return None;
+        }
         let candidate = ArrivalCandidate::from_market(player);
         let mut terms = Self::terms(country, buyer, candidate, development, until, date)?;
         terms.home_share = player.planned_share;
@@ -157,6 +171,7 @@ impl LoanPromise {
         let appearances = (projection.fixtures * projection.role.share).floor() as u16;
         Some(PersonalTermsOffer {
             arrival_assessment: Some(candidate),
+            development_loan: development,
             loan_end: Some(until),
             squad_status_promise: PromisedSquadStatus::of_status(&projection.role.status),
             playing_time: Some(projection.role),
@@ -319,15 +334,25 @@ impl ArrivalProjection {
         buyer: u32,
         candidate: ArrivalCandidate,
         reason: &str,
+        request: Option<u32>,
         date: NaiveDate,
     ) -> Option<SigningMandate> {
-        if reason != TransferNeedReason::DevelopmentSigning.as_signing_reason_key() {
-            return None;
-        }
         let club = country.clubs.iter().find(|c| c.id == buyer)?;
+        let purpose = if let Some(request) = request.and_then(|id| {
+            club.transfer_plan
+                .transfer_requests
+                .iter()
+                .find(|r| r.id == id)
+        }) {
+            MandatePurpose::from_request(request, None, date)
+        } else if reason == TransferNeedReason::DevelopmentSigning.as_signing_reason_key() {
+            MandatePurpose::Prospect
+        } else {
+            return None;
+        };
         Some(
             SigningMandate::new(
-                MandatePurpose::Prospect,
+                purpose,
                 candidate.position.position_group(),
                 candidate.age,
                 date,
@@ -415,6 +440,37 @@ impl ArrivalProjection {
         (successor.map(|i| i.player_id), required)
     }
 
+    fn development_delivery(
+        club: &Club,
+        destination: Option<ProspectDestination>,
+        date: NaiveDate,
+    ) -> f32 {
+        let recent = club.board.mandate_ledger.rows().iter().filter(|row| {
+            matches!(
+                row.purpose,
+                MandatePurpose::Prospect | MandatePurpose::Heir { .. }
+            ) && (0..=730).contains(&(date - row.closed).num_days())
+        });
+        let mut outcomes = 2.0;
+        let mut total = 2.0;
+        for row in recent {
+            if row.minutes_promised > 0.0 {
+                total += 1.0;
+                outcomes += (row.minutes_delivered / row.minutes_promised).clamp(0.0, 1.0);
+            }
+        }
+        let placement = destination
+            .and_then(|d| {
+                club.loan_placements
+                    .entries()
+                    .iter()
+                    .find(|e| e.country_id == d.country)
+            })
+            .filter(|e| e.signings >= 2 && (0..=730).contains(&(date - e.last_signing).num_days()))
+            .map_or(1.0, |e| 0.5 + e.outcomes.clamp(0.0, 0.5));
+        (outcomes / total) * placement
+    }
+
     fn resale_receipts(
         country: &Country,
         owner: u32,
@@ -461,6 +517,21 @@ impl ArrivalProjection {
         }
     }
 
+    fn project_cost(offer: &TransferOffer, mandate: &SigningMandate) -> (f64, f64) {
+        let fee = offer.base_fee.amount;
+        let terms = offer.personal_terms.as_ref();
+        let agent = terms
+            .and_then(|t| t.agent_fee)
+            .map_or_else(|| UpgradeMath::agent_fee(fee), f64::from);
+        let bonus = terms.and_then(|t| t.signing_bonus).map_or(0.0, f64::from);
+
+        let wage = offer
+            .resolved_annual_wage()
+            .map(f64::from)
+            .unwrap_or(mandate.approved_wage);
+        (fee + agent + bonus, wage)
+    }
+
     pub(crate) fn project_prospect(
         country: &Country,
         candidate: ArrivalCandidate,
@@ -472,20 +543,14 @@ impl ArrivalProjection {
             .clubs
             .iter()
             .find(|c| c.id == offer.offering_club_id)?;
+        if mandate.purpose != MandatePurpose::Prospect {
+            return Some(mandate);
+        }
         let capacity = DevelopmentCapacity::in_country(club, country, Some(candidate.id), date);
         let (level, ceiling, confidence, market_value) =
             Self::prospect_reading(club, candidate, date);
         let fee = offer.base_fee.amount;
-        let terms = offer.personal_terms.as_ref();
-        let agent = terms
-            .and_then(|t| t.agent_fee)
-            .map_or_else(|| UpgradeMath::agent_fee(fee), f64::from);
-        let bonus = terms.and_then(|t| t.signing_bonus).map_or(0.0, f64::from);
-        let acquisition = fee + agent + bonus;
-        let wage = offer
-            .resolved_annual_wage()
-            .map(f64::from)
-            .unwrap_or(mandate.approved_wage);
+        let (acquisition, wage) = Self::project_cost(offer, &mandate);
         let group = candidate.position.position_group();
         let room = capacity.acquisition_room(
             group,
@@ -507,6 +572,8 @@ impl ArrivalProjection {
             &[],
         );
         let (successor, required) = Self::succession_at(club, candidate, date);
+        let delivery = Self::development_delivery(club, destinations[0], date);
+        let confidence = confidence * delivery;
         let growth = f64::from(ceiling.saturating_sub(level)) * f64::from(confidence);
         let expected_level = f64::from(level) + growth;
         let home_share = Self::read(
@@ -537,7 +604,7 @@ impl ArrivalProjection {
             confidence,
             market_value,
             growth,
-        );
+        ) * club.finance.development.resale_confidence(group, date);
         let resale =
             expected_receipts > expected_cost && (home_share >= 0.30 || destinations[0].is_some());
         let objective = match (service, resale) {
@@ -646,9 +713,25 @@ impl ArrivalProjection {
                     matches!(role, PromisedSquadStatus::HotProspectForTheFuture)
                 });
         };
+        let starter = matches!(
+            projection.role.status,
+            PlayerSquadStatus::FirstTeamRegular | PlayerSquadStatus::KeyPlayer
+        );
+        let bridge = starter
+            .then(|| PlannedShirt::for_shirt(country, club, projection.role.position, date))
+            .flatten();
+        if let Some(job) = bridge
+            && (job.available <= term.start
+                || term
+                    .end
+                    .is_none_or(|end| end > job.available + chrono::Duration::days(60)))
+        {
+            return false;
+        }
         let terms = offer
             .personal_terms
             .get_or_insert_with(PersonalTermsOffer::default);
+        terms.bridge = bridge;
         terms.arrival_assessment = Some(candidate);
         if is_loan {
             terms.loan_end = until;
@@ -717,6 +800,15 @@ impl ArrivalProjection {
         else {
             return true;
         };
+        if matches!(
+            original.status,
+            PlayerSquadStatus::FirstTeamRegular | PlayerSquadStatus::KeyPlayer
+        ) && let Some(club) = country.clubs.iter().find(|c| c.id == buyer)
+            && let Some(job) = PlannedShirt::for_shirt(country, club, original.position, date)
+            && (job.available <= date || terms.bridge != Some(job))
+        {
+            return false;
+        }
         let days = terms.loan_end.map_or(365, |end| {
             (end - date).num_days().clamp(0, i64::from(u16::MAX)) as u16
         });
@@ -868,6 +960,7 @@ mod tests {
                 .ability(135)
                 .skills_match_ability()
                 .proven()
+                .contract_until(20_000, date + Duration::days(1000))
                 .country_id(1)
                 .build()
         };
@@ -881,6 +974,7 @@ mod tests {
         };
         future.stage_pre_contract(
             PreContractAgreement {
+                mandate: None,
                 signing_reason: None,
                 request_id: None,
                 pitch: None,
@@ -921,6 +1015,132 @@ mod tests {
         .role
         .share;
         assert!((full_overlap - 0.10).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_development_loan_waits_until_the_parent_has_secured_control() {
+        let date = TestDate::today();
+        let end = date + chrono::Duration::days(180);
+        let player = TestPlayer::new(12)
+            .age(19)
+            .position(PlayerPositionType::Goalkeeper)
+            .contract_until(20_000, end)
+            .ability(115)
+            .skills_match_ability()
+            .proven()
+            .build();
+        let mut country = TestCountry::new(1)
+            .clubs(vec![
+                TestClub::new(1).players(vec![player]).build(),
+                TestClub::new(2).build(),
+            ])
+            .build();
+        assert!(LoanPromise::domestic(&country, 2, 1, 12, true, end, date).is_none());
+        assert!(LoanPromise::domestic(&country, 2, 1, 12, false, end, date).is_some());
+        country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(12)
+            .unwrap()
+            .contract
+            .as_mut()
+            .unwrap()
+            .expiration = end + chrono::Duration::days(365);
+        assert!(LoanPromise::domestic(&country, 2, 1, 12, true, end, date).is_some());
+    }
+
+    #[test]
+    fn a_veteran_can_bridge_the_graduates_shirt_until_he_is_ready() {
+        use crate::PlayerPlan;
+        use crate::club::board::mandate::MandateAuthor;
+        use crate::club::player::OwnershipObjective;
+        let date = TestDate::today();
+        let pos = PlayerPositionType::Goalkeeper;
+        let graduate = TestPlayer::new(33)
+            .age(19)
+            .position(pos)
+            .ability(65)
+            .contract_until(10_000, date + chrono::Duration::days(1400))
+            .build();
+        let mut country = TestCountry::new(1)
+            .clubs(vec![TestClub::new(2).players(vec![graduate]).build()])
+            .build();
+        let graduate = country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(33)
+            .unwrap();
+        graduate.reconcile_ownership(2, date);
+        let plan = graduate.plan.as_mut().unwrap();
+        plan.intention.objective = OwnershipObjective::Succeed;
+        plan.intention.horizon = date + chrono::Duration::days(365);
+        let veteran = TestPlayer::new(99)
+            .age(34)
+            .position(pos)
+            .position_level(20)
+            .ability(150)
+            .skills_match_ability()
+            .proven()
+            .build();
+        let observed = ArrivalCandidate::observed(&veteran, date);
+        let propose = |years, fee| {
+            TransferOffer::new(CurrencyValue::new(fee, Currency::Usd), 2, date).with_personal_terms(
+                PersonalTermsOffer {
+                    contract_years: Some(years),
+                    annual_wage: Some(1000),
+                    squad_status_promise: Some(PromisedSquadStatus::FirstTeamRegular),
+                    ..Default::default()
+                },
+            )
+        };
+        let mut short = propose(1, 1000.0);
+        assert!(ArrivalProjection::prepare(
+            &country, observed, &mut short, false, false, date
+        ));
+        let terms = short.personal_terms.unwrap();
+        let bridge = terms
+            .bridge
+            .expect("veteran was offered the graduate's future shirt");
+        assert_eq!(bridge.player, 33);
+        let mut mandate = SigningMandate::new(
+            MandatePurpose::Starter,
+            pos.position_group(),
+            34,
+            date,
+            MandateAuthor::Manager,
+        );
+        mandate.bridge = terms.bridge;
+        let arrival = PlayerPlan::from_mandate(mandate, date);
+        assert_eq!(
+            (arrival.intention.objective, arrival.intention.horizon),
+            (OwnershipObjective::Bridge, bridge.available)
+        );
+        assert!(ArrivalProjection::still_offered(&country, 2, &terms, date));
+        assert!(!ArrivalProjection::prepare(
+            &country,
+            observed,
+            &mut propose(3, 0.0),
+            false,
+            false,
+            date
+        ));
+        country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(33)
+            .unwrap()
+            .plan
+            .as_mut()
+            .unwrap()
+            .intention
+            .horizon = date;
+        assert!(!ArrivalProjection::still_offered(&country, 2, &terms, date));
     }
 
     #[test]
@@ -967,7 +1187,7 @@ mod tests {
                 7_000_000.0,
             ));
         let world = TestCountry::new(1).clubs(vec![investor, other]).build();
-        let assess = |id, fee| {
+        let assess = |world: &Country, id, fee| {
             let player = TestPlayer::new(id)
                 .age(19)
                 .position(pos)
@@ -977,10 +1197,11 @@ mod tests {
                 .build();
             let candidate = ArrivalCandidate::observed(&player, date);
             let mandate = ArrivalProjection::free_mandate(
-                &world,
+                world,
                 1,
                 candidate,
                 TransferNeedReason::DevelopmentSigning.as_signing_reason_key(),
+                None,
                 date,
             )
             .unwrap();
@@ -990,10 +1211,10 @@ mod tests {
                 contract_years: Some(4),
                 ..Default::default()
             });
-            ArrivalProjection::project_prospect(&world, candidate, &offer, mandate, date)
+            ArrivalProjection::project_prospect(world, candidate, &offer, mandate, date)
         };
-        let football = assess(7, 300_000.0).unwrap();
-        let trade = assess(8, 300_000.0).unwrap();
+        let football = assess(&world, 7, 300_000.0).unwrap();
+        let trade = assess(&world, 8, 300_000.0).unwrap();
         assert_eq!(
             football.prospect_objective,
             Some(ProspectObjective::FirstTeam)
@@ -1002,7 +1223,31 @@ mod tests {
         let forecast = trade.prospect_appraisal.unwrap();
         assert!(forecast.expected_receipts > forecast.expected_cost);
         assert!(forecast.destinations.iter().flatten().any(|d| d.club == 2));
-        assert!(assess(8, 30_000_000.0).is_none());
+        assert!(assess(&world, 8, 30_000_000.0).is_none());
+        let mut losses = world.clone();
+        let club = &mut losses.clubs[0];
+        let earlier = date - chrono::Duration::days(60);
+        for id in [21, 22] {
+            club.finance
+                .development
+                .acquire(id, earlier, Some(trade), Some(300_000), 15_000);
+            club.finance.development.sold(id, date, 90_000);
+        }
+        let revised = assess(&losses, 8, 300_000.0)
+            .unwrap()
+            .prospect_appraisal
+            .unwrap();
+        assert!(revised.expected_receipts < forecast.expected_receipts * 0.5);
+        assert_eq!(revised.expected_cost, forecast.expected_cost);
+        let place = forecast.destinations[0].unwrap();
+        let before = ArrivalProjection::development_delivery(&losses.clubs[0], Some(place), date);
+        for _ in 0..3 {
+            losses.clubs[0].on_loanee_placed(place.country, date);
+            losses.clubs[0].on_loanee_returned_from(place.country, 0.0);
+        }
+        assert!(
+            ArrivalProjection::development_delivery(&losses.clubs[0], Some(place), date) < before
+        );
     }
 
     #[test]
@@ -1033,6 +1278,7 @@ mod tests {
                 2,
                 candidate,
                 TransferNeedReason::DevelopmentSigning.as_signing_reason_key(),
+                None,
                 date,
             )
             .unwrap();
@@ -1061,6 +1307,7 @@ mod tests {
                     .ability(135)
                     .skills_match_ability()
                     .proven()
+                    .contract_until(20_000, date + chrono::Duration::days(1000))
                     .country_id(9)
                     .build()
             })

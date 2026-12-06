@@ -572,7 +572,7 @@ impl SelectionScoringContext<'_> {
             let covered = used_ids
                 .iter()
                 .filter_map(|id| by_id.get(id))
-                .any(|p| !p.positions.is_goalkeeper() && line.is_covered_by(p));
+                .any(|p| !p.positions.is_goalkeeper() && line.covered_in(p, self.tactics));
             if covered {
                 continue;
             }
@@ -580,7 +580,7 @@ impl SelectionScoringContext<'_> {
                 .iter()
                 .copied()
                 .filter(|p| !used_ids.contains(&p.id) && !p.positions.is_goalkeeper())
-                .filter(|p| line.is_covered_by(p))
+                .filter(|p| line.covered_in(p, self.tactics))
                 .max_by(|a, b| self.bench_value(a).total_cmp(&self.bench_value(b)));
             if let Some(player) = cover {
                 seat(&mut subs, &mut used_ids, player);

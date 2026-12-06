@@ -1,3 +1,4 @@
+pub(crate) mod coverage;
 pub mod instructions;
 pub mod set_pieces;
 pub mod tactics;

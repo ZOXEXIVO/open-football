@@ -8,6 +8,8 @@
 //! hearing's rope, the manager's standing with the board, and the financial
 //! gauge.
 
+use crate::club::player::plan::IntentionRevision;
+
 use chrono::NaiveDate;
 
 use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
@@ -98,6 +100,7 @@ impl MandateOutcome {
 #[derive(Debug, Clone, Default)]
 pub struct MandateLedger {
     rows: Vec<MandateOutcome>,
+    pub revisions: Vec<(u32, NaiveDate, IntentionRevision)>,
 }
 
 impl MandateLedger {
@@ -107,6 +110,27 @@ impl MandateLedger {
     /// Closed mandates the ledger carries. Past this the oldest go; a
     /// board argues about its recent record, not its whole history.
     const MAX_ROWS: usize = 24;
+
+    pub(crate) fn record_revision(
+        &mut self,
+        player: u32,
+        spell: NaiveDate,
+        revision: IntentionRevision,
+    ) {
+        if self
+            .revisions
+            .iter()
+            .rev()
+            .take_while(|r| r.2.date == revision.date)
+            .any(|r| *r == (player, spell, revision))
+        {
+            return;
+        }
+        self.revisions.push((player, spell, revision));
+        if self.revisions.len() > 96 {
+            self.revisions.remove(0);
+        }
+    }
 
     pub fn rows(&self) -> &[MandateOutcome] {
         &self.rows

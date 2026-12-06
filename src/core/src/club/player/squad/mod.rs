@@ -1,3 +1,4 @@
+pub mod intention;
 pub mod plan;
 pub mod status;
 

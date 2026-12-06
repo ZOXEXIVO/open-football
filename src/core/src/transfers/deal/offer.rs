@@ -1,4 +1,5 @@
 use super::retention::LoanBack;
+use crate::club::board::mandate::PlannedShirt;
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
@@ -96,6 +97,7 @@ pub struct TransferOffer {
 /// default if absent" — the execution layer fills only what is staged.
 #[derive(Debug, Clone, Default)]
 pub struct PersonalTermsOffer {
+    pub bridge: Option<PlannedShirt>,
     pub pitch: Option<super::pitch::RecruitmentPitch>,
     pub pitch_eligible: Option<bool>,
     /// Purchased registration is conditional on returning to the seller on these terms.
@@ -104,6 +106,8 @@ pub struct PersonalTermsOffer {
     pub possible_placement: Option<ProspectDestination>,
     /// When the parent and player will review his home and placement options.
     pub placement_review_on: Option<NaiveDate>,
+    /// The parent expects to own the player after this development spell.
+    pub development_loan: bool,
     /// Last day of the loan when the parties agreed an end date.
     pub loan_end: Option<NaiveDate>,
     /// Football reserved for this arrival. On a loan these are the terms the borrower offers.

@@ -1,12 +1,14 @@
 //! A player has left the club: the one fact every part of it reacts to.
 
+use super::coverage::FormationCover;
+use crate::club::staff::perception::SeniorRole;
+use crate::r#match::squad::selection::PitchLine;
 use chrono::{Duration, NaiveDate};
 
 use crate::club::person::Person;
 use crate::club::player::squad::PathwayStage;
 use crate::club::staff::coach::{PlannedRole, PlayerPlanEntry};
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
-use crate::r#match::squad::selection::PitchLine;
 use crate::transfers::pipeline::ShirtHolder;
 use crate::{
     Club, ClubDirectionContext, ClubDirectionEvidence, ClubDirectionKind, ClubFinances, Player,
@@ -73,7 +75,11 @@ impl DepartedPlayer {
         let entry = first_team
             .then(|| team.staffs.head_coach().squad_plan.entry(player_id))
             .flatten();
-        Some(Self::of(player, entry, kind, date))
+        let mut departed = Self::of(player, entry, kind, date);
+        departed.level = SeniorRole::read(player, departed.shirt, team, date)
+            .level(team, departed.shirt)
+            .unwrap_or_default();
+        Some(departed)
     }
 
     /// A man the club owned and was not picking: out on loan when he went.
@@ -246,30 +252,23 @@ impl Club {
             .map(|(_, _, id)| id)
     }
 
-    /// Who holds a shirt a man left on `since`: the first choice's level
-    /// as the staff perceive it, and whether anybody planned for the shirt
-    /// has joined the club after him.
-    pub fn shirt_holder(&self, shirt: PlayerPositionType, since: NaiveDate) -> Option<ShirtHolder> {
-        let holder = self.holder_of(shirt)?;
-        let main = self.teams.main()?;
-        let plan = &main.staffs.head_coach().squad_plan;
-        let signed_since = main.players.iter().any(|p| {
-            p.last_transfer_date.is_some_and(|joined| joined >= since)
-                && plan.entry(p.id).is_some_and(|e| e.shirt == Some(shirt))
-        });
+    pub fn shirt_holder(&self, departed: &DepartedPlayer, today: NaiveDate) -> Option<ShirtHolder> {
+        let formation = FormationCover::read(self, departed.player_id, departed.shirt, today, &[])?;
+        let (holder, level) = formation.successor()?;
+        let joined = |p: &Player| {
+            p.last_transfer_date
+                .is_some_and(|d| d >= departed.date && d <= today)
+        };
+        let signed_since = joined(holder)
+            || (formation.has_signing_since(departed.date, today)
+                && !formation
+                    .successor_from(|p| !joined(p))
+                    .is_some_and(|(_, prior)| {
+                        prior.saturating_add(KeyDeparture::ABOUT_HIS_LEVEL) >= departed.level
+                    }));
         Some(ShirtHolder {
-            level: AbilityEstimator::observable_level(holder),
+            level,
             signed_since,
-        })
-    }
-
-    /// The first team's first choice for a shirt, as the plan stands.
-    fn holder_of(&self, shirt: PlayerPositionType) -> Option<&Player> {
-        let main = self.teams.main()?;
-        let plan = &main.staffs.head_coach().squad_plan;
-        main.players.iter().find(|p| {
-            plan.entry(p.id)
-                .is_some_and(|e| e.shirt == Some(shirt) && e.place == 0)
         })
     }
 
@@ -283,7 +282,7 @@ impl Club {
             self.key_departures.drain(..).partition(|d| d.due <= today);
         self.key_departures = waiting;
         for staged in due {
-            let verdict = self.departure_verdict(&staged.departed);
+            let verdict = self.departure_verdict(&staged.departed, today);
             self.tell_the_dressing_room(&staged.departed, verdict);
         }
     }
@@ -292,41 +291,26 @@ impl Club {
     /// anywhere on his line answers too, because the plan may have moved
     /// the men round to fit him in, and the dressing room sees the club
     /// went and got somebody.
-    fn departure_verdict(&self, departed: &DepartedPlayer) -> DepartureVerdict {
-        let Some(main) = self.teams.main() else {
+    fn departure_verdict(&self, departed: &DepartedPlayer, today: NaiveDate) -> DepartureVerdict {
+        let Some((holder, level)) =
+            FormationCover::read(self, departed.player_id, departed.shirt, today, &[])
+                .and_then(|c| c.successor())
+        else {
             return DepartureVerdict::Concern;
         };
-        let plan = &main.staffs.head_coach().squad_plan;
-        let line = PitchLine::of(departed.shirt);
-        let holder = self.holder_of(departed.shirt);
-        let signing = main
-            .players
-            .iter()
-            .filter(|p| {
-                p.last_transfer_date
-                    .is_some_and(|joined| joined >= departed.date)
-            })
-            .filter(|p| {
-                plan.entry(p.id)
-                    .is_some_and(|e| e.shirt.is_some_and(|shirt| PitchLine::of(shirt) == line))
-            })
-            .max_by_key(|p| AbilityEstimator::observable_level(p));
-        let level_of = |p: &Player| AbilityEstimator::observable_level(p);
-        if let Some(signing) = signing
-            && level_of(signing) >= departed.level.saturating_add(KeyDeparture::CLEARLY_BETTER)
+        if departed.level == 0
+            || level.saturating_add(KeyDeparture::ABOUT_HIS_LEVEL) < departed.level
         {
-            return DepartureVerdict::Encouraged {
-                signing: signing.id,
-            };
+            return DepartureVerdict::Concern;
         }
-        let answered = holder
-            .into_iter()
-            .chain(signing)
-            .any(|p| level_of(p).saturating_add(KeyDeparture::ABOUT_HIS_LEVEL) >= departed.level);
-        if answered {
-            DepartureVerdict::Settled
+        if holder
+            .last_transfer_date
+            .is_some_and(|d| d >= departed.date)
+            && level >= departed.level.saturating_add(KeyDeparture::CLEARLY_BETTER)
+        {
+            DepartureVerdict::Encouraged { signing: holder.id }
         } else {
-            DepartureVerdict::Concern
+            DepartureVerdict::Settled
         }
     }
 
@@ -538,7 +522,7 @@ mod tests {
             believed_ability: believed,
             estimated_value: value,
             score: 10.0,
-            availability: WatchAvailability::None,
+            availability: WatchAvailability::Listed,
             slot_position: position,
             slot_tier: BriefTier::B,
             last_refreshed: Sale::day(),
@@ -558,30 +542,122 @@ mod tests {
     #[test]
     fn an_heir_at_his_level_makes_a_willing_seller() {
         let club = Sale::club(vec![Sale::player(30, DefenderLeft, 148, 21)]);
-        let cover = club.seller_cover(Sale::LEFT_BACK, 20_000_000.0, Some(3));
+        let cover = club.seller_cover(
+            Sale::LEFT_BACK,
+            20_000_000.0,
+            Some(3),
+            Sale::day(),
+            &[],
+            false,
+        );
         assert!(cover.first_choice);
         assert!(cover.readiness > 0.95, "{}", cover.readiness);
-        assert!(!cover.declines(Some(0), 1.0, false));
+        assert!(!cover.declines(1.0, false));
     }
 
     #[test]
     fn with_nobody_behind_him_the_club_holds_its_first_choice_on_deadline_day() {
         let club = Sale::club(Vec::new());
-        let cover = club.seller_cover(Sale::STRIKER, 20_000_000.0, Some(0));
+        let cover = club.seller_cover(
+            Sale::STRIKER,
+            20_000_000.0,
+            Some(0),
+            Sale::day(),
+            &[],
+            false,
+        );
         assert_eq!(cover.readiness, 0.0);
-        assert!(cover.declines(Some(0), 1.0, false), "an offer at his value");
+        assert!(cover.declines(1.0, false), "an offer at his value");
         assert!(
-            !cover.declines(Some(21), 1.0, false),
-            "three weeks left: he is priced, not held"
+            club.seller_cover(
+                Sale::STRIKER,
+                20_000_000.0,
+                Some(21),
+                Sale::day(),
+                &[],
+                false
+            )
+            .declines(1.0, false),
+            "an early voluntary sale still needs a replacement route"
         );
-        assert!(
-            !cover.declines(Some(0), 1.6, false),
-            "an offer it cannot refuse"
-        );
-        assert!(
-            !cover.declines(Some(0), 1.0, true),
-            "a player forcing the move"
-        );
+        assert!(!cover.declines(1.6, false), "an offer it cannot refuse");
+        assert!(!cover.declines(1.0, true), "a player forcing the move");
+    }
+
+    #[test]
+    fn two_forwards_need_a_distinct_heir_and_a_reshuffle_needs_the_vacated_shirt() {
+        let day = Sale::day();
+        let mut fringe = Sale::player(92, ForwardLeft, 180, 19);
+        fringe.statistics = Default::default();
+        let mut absent = Sale::player(93, ForwardLeft, 160, 26);
+        absent.contract_loan = Some(PlayerClubContract::new_loan(
+            20_000,
+            day + Duration::days(300),
+            1,
+            1,
+            2,
+        ));
+        let mut club = Sale::club(Vec::new());
+        let main = club.teams.main_mut().unwrap();
+        main.players.add(fringe);
+        main.players.add(absent);
+        let cover = |club: &Club, committed: &[u32]| {
+            club.seller_cover(Sale::STRIKER, 20_000_000.0, Some(21), day, committed, true)
+        };
+        let before = cover(&club, &[]);
+        assert!(before.declines(1.0, false), "{before:?}");
+        let reserve = club.teams.main_mut().unwrap().players.find_mut(92).unwrap();
+        reserve.player_attributes.current_ability = 1;
+        reserve.player_attributes.potential_ability = 200;
+        assert_eq!(cover(&club, &[]), before);
+        let wide = id_at(&club, MidfielderRight);
+        club.teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(wide)
+            .unwrap()
+            .positions
+            .positions
+            .push(PlayerPosition {
+                position: ForwardLeft,
+                level: 18,
+            });
+        assert!(!cover(&club, &[]).viable_route);
+        Sale::sign(&mut club, Sale::player(94, MidfielderRight, 160, 25), day);
+        assert!(cover(&club, &[]).viable_route);
+        assert!(!cover(&club, &[94]).viable_route);
+    }
+
+    #[test]
+    fn weekly_vacancy_reviews_keep_the_reservation_until_the_shirt_is_filled() {
+        use crate::transfers::pipeline::VacancyOutcome;
+        let day = Sale::day();
+        let mut club = Sale::club(Vec::new());
+        let departed = Sale::sell(&mut club, Sale::STRIKER, Some(day + Duration::days(27)));
+        let reserve = club.transfer_plan.vacancies[0].reserve;
+        let mut prospect = Sale::player(70, departed.shirt, 110, 18);
+        prospect.statistics = Default::default();
+        Sale::sign(&mut club, prospect, day);
+        club.transfer_plan
+            .watchlist
+            .push(filed(departed.shirt, 155, 15_000_000.0));
+        for offset in [1, 8, 15] {
+            let on = day + Duration::days(offset);
+            let outcome =
+                club.transfer_plan.vacancies[0].judge(club.shirt_holder(&departed, on), on);
+            assert_eq!(outcome, VacancyOutcome::Search);
+            club.transfer_plan
+                .on_vacancy_reviewed(departed.player_id, outcome);
+            assert_eq!(club.transfer_plan.vacancies[0].reserve, reserve);
+        }
+        let on = day + Duration::days(18);
+        Sale::sign(&mut club, Sale::player(71, departed.shirt, 173, 25), on);
+        let outcome = club.transfer_plan.vacancies[0].judge(club.shirt_holder(&departed, on), on);
+        assert_eq!(outcome, VacancyOutcome::Filled);
+        club.transfer_plan
+            .on_vacancy_reviewed(departed.player_id, outcome);
+        assert!(club.transfer_plan.vacancies.is_empty());
     }
 
     #[test]
@@ -591,18 +667,21 @@ mod tests {
         club.transfer_plan
             .watchlist
             .push(filed(DefenderLeft, 110, 1_000_000.0));
-        let before = club.replacement_readiness(centre_back, 20_000_000.0, Some(30));
+        let before =
+            club.replacement_readiness(centre_back, 20_000_000.0, Some(30), Sale::day(), &[]);
         assert_eq!(before.names, 0.0);
 
         club.transfer_plan
             .watchlist
             .push(filed(DefenderCenterLeft, 146, 15_000_000.0));
-        let after = club.replacement_readiness(centre_back, 20_000_000.0, Some(30));
+        let after =
+            club.replacement_readiness(centre_back, 20_000_000.0, Some(30), Sale::day(), &[]);
         assert!(
             after.names > 0.0,
             "a centre-back near his level that the fee would buy"
         );
-        let dear = club.replacement_readiness(centre_back, 10_000_000.0, Some(30));
+        let dear =
+            club.replacement_readiness(centre_back, 10_000_000.0, Some(30), Sale::day(), &[]);
         assert_eq!(dear.names, 0.0, "one the fee would not buy is no help");
     }
 

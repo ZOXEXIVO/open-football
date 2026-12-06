@@ -16,6 +16,7 @@
 //! a gate.
 
 use super::loan_return::ReturnMarket;
+use super::ownership::FootballReview;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -485,6 +486,7 @@ struct PathwayContext<'a> {
     pressure: &'a LedgerPressure,
     league_rep: u16,
     club_rep: u16,
+    football: &'a rustc_hash::FxHashMap<u32, FootballReview>,
     not_lent: &'a FxHashSet<u32>,
     kept_in_side: &'a FxHashSet<u32>,
 }
@@ -522,7 +524,7 @@ impl Club {
         };
         let anchor =
             ClubLevelAnchor::for_reputation(self.teams.teams[main_idx].reputation.overall_score());
-        let bar = PromotionBar::snapshot(&self.teams.teams[main_idx]);
+        let bar = PromotionBar::snapshot(&self.teams.teams[main_idx], date);
         let philosophy = self.philosophy;
         let club_id = self.id;
         // The club's own books, read once: what it is prepared to write
@@ -530,13 +532,22 @@ impl Club {
         let board = self.board.clone();
         let pressure = LedgerPressure::of(&LedgerContext::of(self));
         let (league_rep, club_rep) = PlayerValuationCalculator::seller_context_from_club(self);
+        let football = FootballReview::squad(self, &self.teams.teams[main_idx], date, &pressure);
+        let due = |p: &Player| {
+            p.plan.as_ref().is_some_and(|plan| {
+                plan.review_due(date)
+                    || football
+                        .get(&p.id)
+                        .is_some_and(|r| plan.last_context.is_some_and(|c| c != r.context))
+            })
+        };
         let mut staged_loans: Vec<(u32, LoanOutReason)> = Vec::new();
         // Read before the walk takes the squad mutably.
         let not_lent: FxHashSet<u32> = self
             .teams
             .iter()
             .flat_map(|team| team.players.iter())
-            .filter(|p| p.plan.as_ref().is_some_and(|plan| plan.review_due(date)))
+            .filter(|p| due(p))
             .filter(|p| !LoanAssetGuard::willingness_for(self, p, date).entertains())
             .map(|p| p.id)
             .collect();
@@ -551,6 +562,13 @@ impl Club {
 
         for team_idx in 0..self.teams.teams.len() {
             let is_youth_squad = self.teams.teams[team_idx].team_type.is_youth();
+            if !self.teams.teams[team_idx]
+                .players
+                .iter()
+                .any(|p| football.contains_key(&p.id))
+            {
+                continue;
+            }
             let ranks = Self::group_standing(&self.teams.teams[team_idx]);
             let context = PathwayContext {
                 club_id,
@@ -562,11 +580,15 @@ impl Club {
                 pressure: &pressure,
                 league_rep,
                 club_rep,
+                football: &football,
                 not_lent: &not_lent,
                 kept_in_side: &kept_in_side,
             };
             for player in self.teams.teams[team_idx].players.players.iter_mut() {
-                if player.contract.is_none() || player.is_on_loan() {
+                if player.contract.is_none()
+                    || player.is_on_loan()
+                    || player.positions.primary().is_none()
+                {
                     continue;
                 }
                 let (rank, best) = ranks
@@ -580,6 +602,13 @@ impl Club {
                     .unwrap_or((0, 0));
                 if let Some(purpose) = player.review_pathway(&context, date, rank, best) {
                     staged_loans.push((player.id, purpose));
+                }
+                if let Some(plan) = &player.plan
+                    && let Some(&revision) = plan.revisions.last().filter(|r| r.date == date)
+                {
+                    self.board
+                        .mandate_ledger
+                        .record_revision(player.id, plan.started, revision);
                 }
             }
         }
@@ -597,7 +626,13 @@ impl Player {
         rank: u8,
         best: u8,
     ) -> Option<LoanOutReason> {
-        let signals = PathwayReview::signals(self, date, ctx.anchor, ctx.bar, rank, best);
+        let football = ctx.football.get(&self.id)?;
+        let mut signals = PathwayReview::signals(self, date, ctx.anchor, ctx.bar, rank, best);
+        let usage = crate::club::player::PlayerUsage::at_club(self);
+        if usage.tracked {
+            signals.appearances_tracked = usage.eligible.min(255) as u8;
+            signals.starter_share = f32::from(usage.starts) / f32::from(usage.eligible);
+        }
 
         let Some(plan) = self.plan.as_ref() else {
             let role = Club::role_for_existing(&signals);
@@ -611,10 +646,15 @@ impl Player {
                 .statistics_history
                 .loan_spells_at_current_club(ctx.club_id);
             fresh.last_verdict = self.statistics_history.recent_loan_verdict(ctx.club_id);
+            fresh.intention.shirt = Some(football.context.shirt);
+            fresh.last_context = Some(football.context);
             self.assign_pathway(ctx.club_id, fresh, date);
             return None;
         };
-        if !plan.review_due(date) {
+        if !plan.review_due(date) && plan.last_context.is_none_or(|c| c == football.context) {
+            if let Some(plan) = self.plan.as_mut() {
+                plan.last_context = Some(football.context);
+            }
             return None;
         }
         let next = PathwayReview::next_stage(
@@ -626,6 +666,7 @@ impl Player {
             self.mind.career.plan_view(MindClock::day(date)).loan_push(),
             date,
         );
+        let next = football.stage(plan, next, ctx.is_youth_squad);
         let from = plan.stage;
         // The board kept him off a listing nobody answered because it plays
         // him; while it does, his pathway here is not over.
@@ -665,12 +706,13 @@ impl Player {
         } else {
             next
         };
-        let review_days = if next == from {
+        let review_days = if next == from && !self.player_attributes.is_injured {
             PlayerPlan::REVIEW_DAYS
         } else {
             PlayerPlan::SHORT_REVIEW_DAYS
         };
         if let Some(plan) = self.plan.as_mut() {
+            football.review(plan, next, date);
             plan.move_to(next, date, review_days);
         }
         if next != from {
@@ -678,7 +720,7 @@ impl Player {
             // …and `MoveOn` is a decision with a market consequence, exactly
             // as it is on the return path. Without this the monthly pass
             // produced a stage that nothing downstream acted on.
-            if next == PathwayStage::MoveOn {
+            if next == PathwayStage::MoveOn && !self.held_for_campaign(date) {
                 self.on_listed_by_club("dec_reason_pathway_exhausted", date);
                 if let Some(plan) = self.plan.as_mut() {
                     plan.asking_multiple = Some(PathwayReview::MOVE_ON_MULTIPLE);
@@ -688,7 +730,7 @@ impl Player {
         // A staged loan is only an intention until the market can see it. The
         // monthly pass produced the stage and nothing put the man on the loan
         // list.
-        if next == PathwayStage::LoanOut {
+        if next == PathwayStage::LoanOut && (next != from || self.loan_purpose().is_none()) {
             return Some(PathwayReview::exit_loan_reason(&signals));
         }
         None
@@ -700,16 +742,40 @@ impl Player {
         &mut self,
         club_id: u32,
         decision: LoanReturnVerdict,
-        verdict: LoanSpellVerdict,
+        spell: &LoanSpellRecord,
         date: NaiveDate,
     ) {
         if self.plan.is_none() {
-            self.plan =
-                Some(self.default_plan(PlayerPlanRole::Development, PathwayStage::Reassess, date));
+            let plan = self.default_plan(PlayerPlanRole::Development, PathwayStage::Reassess, date);
+            self.assign_pathway(club_id, plan, date);
         }
         if let Some(plan) = self.plan.as_mut() {
+            use crate::club::player::squad::plan::{
+                OwnershipIntention, OwnershipObjective, PlanMilestone, PlanReason,
+            };
+            if decision.stage.is_some_and(PathwayStage::is_first_team) && decision.promise.is_some()
+            {
+                let current = plan.intention;
+                plan.revise_with_evidence(
+                    OwnershipIntention {
+                        objective: OwnershipObjective::Retain,
+                        milestone: PlanMilestone::CompetitiveMinutes,
+                        horizon: OwnershipIntention::campaign_end(date),
+                        reason: PlanReason::EarnedRole,
+                        ..current
+                    },
+                    date,
+                    Some(
+                        crate::club::player::squad::intention::IntentionEvidence::Loan {
+                            eligible: spell.eligible_fixtures,
+                            minutes: spell.minutes,
+                            verdict: spell.verdict,
+                        },
+                    ),
+                );
+            }
             plan.last_loan_reviewed_on = Some(date);
-            plan.last_verdict = Some(verdict);
+            plan.last_verdict = Some(spell.verdict);
             plan.loans_used = plan.loans_used.saturating_add(1);
         }
         match decision.stage {
@@ -760,7 +826,7 @@ impl Club {
         };
         let anchor =
             ClubLevelAnchor::for_reputation(self.teams.teams[main_idx].reputation.overall_score());
-        let bar = PromotionBar::snapshot(&self.teams.teams[main_idx]);
+        let bar = PromotionBar::snapshot(&self.teams.teams[main_idx], date);
         let philosophy = self.philosophy;
         let club_id = self.id;
 
@@ -831,7 +897,14 @@ impl Club {
         let Some(player) = self.teams.teams[team_idx].players.find_mut(player_id) else {
             return;
         };
-        player.review_returned_spell(club_id, decision, verdict, date);
+        player.review_returned_spell(club_id, decision, spell, date);
+        if let Some(plan) = player.plan()
+            && let Some(&revision) = plan.revisions.last().filter(|r| r.date == date)
+        {
+            self.board
+                .mandate_ledger
+                .record_revision(player_id, plan.started, revision);
+        }
         if let Some(purpose) = decision.loan_purpose {
             match decision.loan_band_target {
                 Some(band) => self.on_pathway_loan_staged_at(player_id, purpose, band, date),
@@ -899,7 +972,12 @@ impl Club {
         if self.teams.teams[team_idx]
             .players
             .find(player_id)
-            .is_some_and(|p| !LoanAssetGuard::willingness_for(self, p, date).entertains())
+            .is_some_and(|p| {
+                p.is_on_loan()
+                    || self.transfer_plan.keeps_in_the_side(p, date)
+                    || (p.held_for_campaign(date) && p.pathway_stage().is_first_team())
+                    || !LoanAssetGuard::willingness_for(self, p, date).entertains()
+            })
         {
             return;
         }
@@ -915,7 +993,7 @@ impl Club {
                 }
                 None => {
                     fresh.loan_purpose = Some(purpose);
-                    player.plan = Some(fresh);
+                    player.assign_pathway(club_id, fresh, date);
                 }
             }
             if from != Some(PathwayStage::LoanOut) {
@@ -1044,7 +1122,8 @@ impl Club {
                 // a staged loan is a decision in flight that a sale
                 // elsewhere does not quietly undo.
                 let stage = player.pathway_stage();
-                if stage.is_terminal()
+                if player.is_on_loan()
+                    || stage.is_terminal()
                     || matches!(
                         stage,
                         PathwayStage::Starter | PathwayStage::Core | PathwayStage::LoanOut
@@ -1060,7 +1139,7 @@ impl Club {
                         plan.move_to(to, date, PlayerPlan::SHORT_REVIEW_DAYS);
                     }
                     None => {
-                        player.plan = Some(fresh);
+                        player.assign_pathway(club_id, fresh, date);
                     }
                 }
                 if from != Some(to) {
@@ -1108,7 +1187,12 @@ impl Club {
                 let levels: Vec<u8> = team
                     .players
                     .iter()
-                    .filter(|p| p.position().position_group() == group && !p.is_on_loan())
+                    .filter(|p| {
+                        p.positions
+                            .primary()
+                            .is_some_and(|s| s.position_group() == group)
+                            && !p.is_on_loan()
+                    })
                     .map(AbilityEstimator::observable_level)
                     .collect();
                 let best = levels.iter().copied().max().unwrap_or(0);
@@ -1514,6 +1598,100 @@ mod tests {
                 "every contracted player carries the intention the club has for him"
             );
         }
+    }
+
+    #[test]
+    fn new_shape_refreshes_the_shirt_before_the_monthly_deadline() {
+        let date = Fx::date();
+        let mut club = Fx::club(vec![Fx::player(1, 120, 21)]);
+        let main = club.teams.main_mut().unwrap();
+        main.tactics = Some(crate::Tactics::new(crate::MatchTacticType::T442));
+        main.revise_coach_squad_plan(date, None);
+        club.refresh_ownership(date);
+        let before = club
+            .teams
+            .main()
+            .unwrap()
+            .players
+            .find(1)
+            .unwrap()
+            .plan()
+            .unwrap()
+            .clone();
+        let tomorrow = date + chrono::Duration::days(1);
+        let main = club.teams.main_mut().unwrap();
+        main.tactics = Some(crate::Tactics::new(crate::MatchTacticType::T4231));
+        main.revise_coach_squad_plan(tomorrow, None);
+        club.refresh_ownership(tomorrow);
+        let player = club.teams.main().unwrap().players.find(1).unwrap();
+        let plan = player.plan().unwrap();
+        assert_ne!(before.last_context, plan.last_context);
+        let shirt = club
+            .teams
+            .main()
+            .unwrap()
+            .staffs
+            .head_coach()
+            .squad_plan
+            .entry(1)
+            .and_then(|e| e.shirt)
+            .unwrap_or_else(|| player.position());
+        assert_eq!(plan.intention.shirt, Some(shirt));
+        assert_ne!(before.intention.shirt, plan.intention.shirt);
+        assert_eq!(plan.mandate, before.mandate);
+    }
+
+    #[test]
+    fn ownership_review_depends_only_on_observed_football_and_preserves_a_confirmed_stage() {
+        let date = Fx::date();
+        let mut club = Fx::club(vec![Fx::player(1, 120, 21), Fx::player(2, 140, 28)]);
+        let player = club.teams.main_mut().unwrap().players.find_mut(1).unwrap();
+        player.on_squad_role_promised(PromisedSquadStatus::FirstTeamRegular, date, 180);
+        player.happiness.official_minutes_since_join = 247;
+        player.happiness.eligible_official_matches_since_join = 4;
+        club.review_pathways(date);
+        let mut copy = club.clone();
+        let p = copy.teams.teams[0].players.find_mut(1).unwrap();
+        p.player_attributes.current_ability = 1;
+        p.player_attributes.potential_ability = 200;
+        let due = date + chrono::Duration::days(PlayerPlan::REVIEW_DAYS);
+        for c in [&mut club, &mut copy] {
+            c.review_pathways(due);
+        }
+        let player = club.teams.teams[0].players.find(1).unwrap();
+        let plan = player.plan().unwrap();
+        let other = copy.teams.teams[0].players.find(1).unwrap().plan().unwrap();
+        assert_eq!((plan.intention, plan.stage), (other.intention, other.stage));
+        let snapshot = (
+            plan.stage_since,
+            plan.intention,
+            plan.revisions.len(),
+            player.happiness.official_minutes_since_join,
+            player
+                .contract
+                .as_ref()
+                .unwrap()
+                .promised_squad_status
+                .clone(),
+        );
+        club.review_pathways(due);
+        let player = club.teams.teams[0].players.find(1).unwrap();
+        let plan = player.plan().unwrap();
+        assert_eq!(
+            snapshot,
+            (
+                plan.stage_since,
+                plan.intention,
+                plan.revisions.len(),
+                player.happiness.official_minutes_since_join,
+                player
+                    .contract
+                    .as_ref()
+                    .unwrap()
+                    .promised_squad_status
+                    .clone(),
+            )
+        );
     }
 
     /// The other half of the Vítek shape, seen from the pathway.

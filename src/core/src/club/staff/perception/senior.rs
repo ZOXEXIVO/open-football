@@ -1,0 +1,187 @@
+use super::{CoachProfile, FootballObserver, RoleAssessment, RoleReading};
+use crate::club::player::statistics::AppearanceCompetition;
+use crate::r#match::squad::selection::TacticalDuty;
+use crate::{ClubLevelAnchor, Person, Player, PlayerPlanRole, PlayerPositionType, Team, TeamType};
+use chrono::{Datelike, NaiveDate};
+use rustc_hash::FxHashMap;
+
+/// The coach's evidence for a senior shirt on the day of a decision.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SeniorRole {
+    pub reading: Option<RoleReading>,
+    pub involvement: f32,
+    known_standard: f32,
+    standard_weight: f32,
+}
+
+impl SeniorRole {
+    pub fn read(player: &Player, shirt: PlayerPositionType, main: &Team, date: NaiveDate) -> Self {
+        let profile = CoachProfile::from_staff(main.staffs.head_coach());
+        let observer = FootballObserver::Staff {
+            profile: &profile,
+            club: Some(main.club_id),
+            team: Some(main.id),
+        };
+        let duty = TacticalDuty::for_shirt(shirt, main.tactics.as_ref());
+        Self::from_assessment(
+            player,
+            shirt,
+            main,
+            date,
+            RoleAssessment::read(player, shirt, duty, observer, date),
+        )
+    }
+
+    pub fn from_assessment(
+        player: &Player,
+        shirt: PlayerPositionType,
+        main: &Team,
+        date: NaiveDate,
+        assessment: RoleAssessment,
+    ) -> Self {
+        let mut involvement = 0.0;
+        let mut known_standard = 0.0;
+        let mut standard_weight = 0.0;
+        for row in player.public_appearances(date) {
+            let context = &row.context;
+            if context.team_type != Some(TeamType::Main)
+                || context.national_side.is_some()
+                || context.competition == Some(AppearanceCompetition::Friendly)
+                || row
+                    .position
+                    .is_some_and(|p| p.position_group() != shirt.position_group())
+            {
+                continue;
+            }
+            // Ungraded imports can document participation without documenting starts or minutes.
+            let games = f32::from(row.appearances);
+            let exposure = row.minutes.map_or_else(
+                || {
+                    row.starts
+                        .map_or(games * 0.4, |starts| f32::from(starts) * 0.7 + games * 0.3)
+                },
+                |minutes| (minutes as f32 / 90.0).min(games * 1.35),
+            );
+            let standard = context
+                .standard
+                .or_else(|| context.league_reputation.map(|r| f32::from(r) / 10000.0));
+            let comparable = standard.map_or(
+                if context.club_id == Some(main.club_id) {
+                    1.0
+                } else {
+                    0.65
+                },
+                |level| (1.0 + level - main.reputation.overall_score()).clamp(0.25, 1.0),
+            );
+            let seasons_ago = (date.year() - i32::from(context.season)).max(0) as f32;
+            let weight = exposure * comparable / (1.0 + seasons_ago * 0.35);
+            involvement += weight;
+            if let Some(level) = standard.or_else(|| {
+                (context.club_id == Some(main.club_id)).then(|| main.reputation.overall_score())
+            }) {
+                known_standard += weight * level;
+                standard_weight += weight;
+            }
+        }
+        Self {
+            reading: assessment.for_shirt(),
+            involvement,
+            known_standard,
+            standard_weight,
+        }
+    }
+
+    /// The playing standard he has demonstrated. A career of ungraded senior football
+    /// supports a rotation role; the club does not invent a match rating for that career.
+    pub fn level(self, main: &Team, shirt: PlayerPositionType) -> Option<u8> {
+        if let Some(reading) = self.reading.filter(|r| r.confidence >= 0.20) {
+            return Some(reading.level.round() as u8);
+        }
+        (self.involvement >= 4.0).then(|| {
+            let standard = if self.standard_weight > 0.0 {
+                self.known_standard / self.standard_weight
+            } else {
+                main.reputation.overall_score() * 0.75
+            };
+            ClubLevelAnchor::for_reputation(standard)
+                .regular_floor(shirt.position_group())
+                .clamp(1, 200) as u8
+        })
+    }
+
+    pub fn developmental(player: &Player, date: NaiveDate) -> bool {
+        player.age(date) <= 21
+            || player
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.role == PlayerPlanRole::Development)
+    }
+}
+
+/// Best two distinct positional peers. In their absence the club still knows
+/// the standard of the competition it is preparing to play in.
+pub(crate) struct SeniorStandard {
+    best: [[Option<u8>; 2]; 4],
+    known: FxHashMap<u32, u8>,
+    anchor: ClubLevelAnchor,
+}
+
+impl SeniorStandard {
+    pub fn of(main: &Team, date: NaiveDate) -> Self {
+        Self::from_players(
+            main,
+            main.players
+                .iter()
+                .map(|p| (p, SeniorRole::read(p, p.position(), main, date))),
+        )
+    }
+
+    pub fn from_players<'a>(
+        main: &Team,
+        players: impl Iterator<Item = (&'a Player, SeniorRole)>,
+    ) -> Self {
+        let mut best = [[None; 2]; 4];
+        let mut known = FxHashMap::default();
+        for (player, evidence) in players {
+            let shirt = player.position();
+            let Some(level) = evidence.level(main, shirt) else {
+                continue;
+            };
+            known.insert(player.id, level);
+            let pair = &mut best[shirt.position_group().index()];
+            if Some(level) >= pair[0] {
+                pair[1] = pair[0];
+                pair[0] = Some(level);
+            } else if Some(level) > pair[1] {
+                pair[1] = Some(level);
+            }
+        }
+        Self {
+            best,
+            known,
+            anchor: ClubLevelAnchor::for_reputation(main.reputation.overall_score()),
+        }
+    }
+
+    pub fn known(&self, player: u32) -> Option<u8> {
+        self.known.get(&player).copied()
+    }
+
+    pub fn at(&self, shirt: PlayerPositionType) -> u8 {
+        match self.best[shirt.position_group().index()] {
+            [Some(a), Some(b)] => u8::midpoint(a, b),
+            [Some(a), None] => a,
+            _ => self
+                .anchor
+                .regular_floor(shirt.position_group())
+                .clamp(1, 200) as u8,
+        }
+    }
+
+    pub fn admits(&self, main: &Team, player: &Player, evidence: SeniorRole, band: u8) -> bool {
+        let shirt = player.position();
+        evidence
+            .level(main, shirt)
+            .is_some_and(|level| level.saturating_add(band) >= self.at(shirt))
+    }
+}

@@ -66,6 +66,7 @@ pub struct VacancyReading {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VacancyBrief {
     pub player_id: u32,
+    pub departing_age: u8,
     pub position: PlayerPositionType,
     /// The level sought, and the least the search will look at.
     pub level: u8,
@@ -111,11 +112,17 @@ impl Vacancy {
             return VacancyOutcome::Lapsed;
         }
         match holder {
-            Some(holder) if holder.signed_since => VacancyOutcome::Filled,
             Some(holder)
-                if holder.level.saturating_add(Self::ABOUT_HIS_LEVEL) >= self.departed.level =>
+                if holder.level > 0
+                    && self.departed.level > 0
+                    && holder.level.saturating_add(Self::ABOUT_HIS_LEVEL)
+                        >= self.departed.level =>
             {
-                VacancyOutcome::HeldFromWithin
+                if holder.signed_since {
+                    VacancyOutcome::Filled
+                } else {
+                    VacancyOutcome::HeldFromWithin
+                }
             }
             _ if self.departed.importance() < Self::ASKS_FOR_LITTLE => {
                 VacancyOutcome::AsksForLittle
@@ -141,8 +148,13 @@ impl Vacancy {
         } else {
             1.0
         };
-        let floor = reading.baseline_level.min(departed.level);
-        let level = (f32::from(departed.level) - (1.0 - reach) * Self::OUT_OF_REACH)
+        let target = if departed.level > 0 {
+            departed.level
+        } else {
+            reading.baseline_level
+        };
+        let floor = reading.baseline_level.min(target);
+        let level = (f32::from(target) - (1.0 - reach) * Self::OUT_OF_REACH)
             .round()
             .max(f32::from(floor)) as u8;
 
@@ -156,6 +168,7 @@ impl Vacancy {
         let urgency = self.urgency(reading);
         VacancyBrief {
             player_id: departed.player_id,
+            departing_age: departed.age,
             position: departed.shirt,
             level,
             min_level: level.saturating_sub(below).max(1),
@@ -326,7 +339,7 @@ mod tests {
         );
         assert_eq!(
             vacancy.judge(holder(140, true), Gone::day()),
-            VacancyOutcome::Filled
+            VacancyOutcome::Search
         );
     }
 

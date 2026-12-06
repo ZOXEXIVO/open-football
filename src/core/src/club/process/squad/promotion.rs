@@ -101,22 +101,22 @@ impl PromotionEvidence {
     /// Extra aggressiveness for a develop-and-sell club.
     const DEVELOP_AND_SELL_DISCOUNT: u8 = 4;
 
-    /// Senior appearances a youth-rostered player has already made.
-    /// Youth-league fixtures are friendly-flagged and book into the
-    /// friendly bucket, so for an age-restricted squad the official
-    /// league + cup counters only move when the player turns out for a
-    /// senior side — they ARE his senior-cameo record. Senior reserve
-    /// squads (B/Second/Reserve) play official football of their own, so
-    /// no such read exists for them.
-    pub(crate) fn cameo_discount(player: &Player, team_type: TeamType) -> u8 {
-        if !team_type.is_youth() {
-            return 0;
-        }
-        let senior_apps = player.statistics.played
-            + player.statistics.played_subs
-            + player.cup_statistics.played
-            + player.cup_statistics.played_subs;
-        (senior_apps * Self::PER_SENIOR_APP).min(Self::CAMEO_DISCOUNT_CAP) as u8
+    /// Senior exposure on the field for this side, including guest appearances.
+    pub(crate) fn cameo_discount(player: &Player, main: u32, date: NaiveDate) -> u8 {
+        let games: f32 = player
+            .public_appearances(date)
+            .filter(|r| {
+                r.context.team_id == Some(main)
+                    && r.context.team_type == Some(TeamType::Main)
+                    && r.context.competition
+                        != Some(crate::club::player::statistics::AppearanceCompetition::Friendly)
+            })
+            .map(|r| {
+                r.minutes
+                    .map_or(0.0, |m| (m as f32 / 45.0).min(f32::from(r.appearances)))
+            })
+            .sum();
+        (games * f32::from(Self::PER_SENIOR_APP)).min(f32::from(Self::CAMEO_DISCOUNT_CAP)) as u8
     }
 
     /// Club-level bar discount from the head coach's potential judgement

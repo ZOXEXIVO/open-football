@@ -12,7 +12,8 @@ use std::cmp::Reverse;
 use chrono::NaiveDate;
 use log::debug;
 
-use crate::club::staff::perception::{AbilityEstimator, CoachProfile};
+use crate::club::staff::perception::{AbilityEstimator, CoachProfile, SeniorRole, SeniorStandard};
+use crate::r#match::squad::selection::{PitchLine, helpers::PlayerAvailability};
 use crate::transfers::pipeline::{LoanOutReason, TransferTrace};
 use crate::{
     Club, Person, Player, PlayerFieldPositionGroup, PlayerPlan, PlayerStatusType, Team, TeamType,
@@ -30,6 +31,7 @@ enum MoveReason {
     PromotionReady,
     /// Too old for the age-limited squad he is on.
     Overage,
+    DevelopmentMinutes,
     /// Beyond the first team's depth cap at his position.
     SurplusAtPosition,
     /// Registered above the youngest squad he is eligible for while that
@@ -43,13 +45,17 @@ impl MoveReason {
     fn ignores_squad_minimum(self) -> bool {
         matches!(
             self,
-            MoveReason::Overage | MoveReason::SurplusAtPosition | MoveReason::AgeGroup
+            MoveReason::DevelopmentMinutes
+                | MoveReason::Overage
+                | MoveReason::SurplusAtPosition
+                | MoveReason::AgeGroup
         )
     }
 
     fn label(self) -> &'static str {
         match self {
             MoveReason::PromotionReady => "skill level ready for first team",
+            MoveReason::DevelopmentMinutes => "regular development football",
             MoveReason::Overage => "overage for current team",
             MoveReason::SurplusAtPosition => "surplus at position",
             MoveReason::AgeGroup => "back to his age group",
@@ -97,8 +103,10 @@ impl Club {
             return;
         };
 
-        let mut moves = self.collect_progression_moves(date, main_idx);
+        let standard = SeniorStandard::of(&self.teams.teams[main_idx], date);
+        let mut moves = self.collect_progression_moves(date, main_idx, &standard);
         self.collect_surplus_demotions(date, main_idx, &mut moves);
+        self.return_fringe_players(date, main_idx, &standard, &mut moves);
         self.collect_age_group_moves(date, main_idx, &mut moves);
         let taken = self.execute_moves(date, main_idx, moves);
         self.backfill_main_squad(date, main_idx, &taken);
@@ -106,8 +114,14 @@ impl Club {
 
     /// Phase 1: every non-main player who should step up a level, jump to the
     /// first team, or graduate out of an age-limited squad.
-    fn collect_progression_moves(&self, date: NaiveDate, main_idx: usize) -> Vec<PendingMove> {
-        let bar = PromotionBar::snapshot(&self.teams.teams[main_idx]);
+    fn collect_progression_moves(
+        &self,
+        date: NaiveDate,
+        main_idx: usize,
+        standard: &SeniorStandard,
+    ) -> Vec<PendingMove> {
+        let main = &self.teams.teams[main_idx];
+        let bar = PromotionBar::from_standard(main, standard);
 
         // Club-level promotion aggressiveness, computed once: a head coach
         // who judges potential well moves on a prospect earlier, and a
@@ -136,7 +150,8 @@ impl Club {
 
             for p in team.players.iter() {
                 let age = p.age(date);
-                let level = AbilityEstimator::observable_level(p);
+                let evidence = SeniorRole::read(p, p.position(), main, date);
+                let level = evidence.level(main, p.position()).unwrap_or_default();
                 let overage = graduate_out_age.is_some_and(|limit| age > limit);
 
                 // Never promote a player the club has decided to SELL —
@@ -153,7 +168,7 @@ impl Club {
                 // promotion) converges instead of waiting for the kid to
                 // out-level a senior on the training pitch alone.
                 let group = p.position().position_group();
-                let cameo_discount = PromotionEvidence::cameo_discount(p, team.team_type);
+                let cameo_discount = PromotionEvidence::cameo_discount(p, main.id, date);
                 let floor = bar
                     .floor(group)
                     .saturating_sub(club_discount + cameo_discount);
@@ -190,7 +205,12 @@ impl Club {
                 } else {
                     None
                 };
-                if level >= floor && !listed && (!loan_intent || clears_by_margin) && displaces {
+                if (p.positions.is_goalkeeper() || standard.admits(main, p, evidence, 15))
+                    && level >= floor
+                    && !listed
+                    && (!loan_intent || clears_by_margin)
+                    && displaces
+                {
                     promotions.push(PromotionCandidate {
                         group,
                         level,
@@ -263,7 +283,9 @@ impl Club {
         let mut admitted = [0usize; PlayerFieldPositionGroup::COUNT];
         for c in promotions {
             let slot = &mut admitted[c.group.index()];
-            if *slot < bar.room(c.group) || bar.displaces_worst(c.group, c.level) {
+            if *slot < bar.room(c.group)
+                || (!bar.main_short(c.group) && bar.displaces_worst(c.group, c.level))
+            {
                 *slot += 1;
                 moves.push(c.promote);
             } else {
@@ -402,6 +424,86 @@ impl Club {
         // borrower, and the pathway has to know he is on his way out.
         for player_id in loan_out_intents {
             self.on_pathway_loan_staged(player_id, LoanOutReason::Surplus, date);
+        }
+    }
+
+    fn return_fringe_players(
+        &self,
+        date: NaiveDate,
+        main_idx: usize,
+        standard: &SeniorStandard,
+        moves: &mut Vec<PendingMove>,
+    ) {
+        let main = &self.teams.teams[main_idx];
+        let tactics = main.tactics();
+        for p in main
+            .players
+            .iter()
+            .filter(|p| !p.positions.is_goalkeeper() && SeniorRole::developmental(p, date))
+        {
+            if p.is_force_match_selection
+                || p.is_on_loan()
+                || (p.last_transfer_date.is_some_and(|joined| {
+                    p.plan.as_ref().is_some_and(|plan| plan.started == joined)
+                }) && p.signing_protection_active(date))
+                || moves.iter().any(|m| m.player_id == p.id)
+            {
+                continue;
+            }
+            if standard
+                .known(p.id)
+                .is_some_and(|level| level.saturating_add(20) >= standard.at(p.position()))
+            {
+                continue;
+            }
+            let Some(line) = PitchLine::of(p.position()) else {
+                continue;
+            };
+            let alternatives = main
+                .players
+                .iter()
+                .filter(|other| {
+                    other.id != p.id
+                        && line.covered_in(other, &tactics)
+                        && !moves
+                            .iter()
+                            .any(|m| m.from == main_idx && m.player_id == other.id)
+                        && PlayerAvailability::is_available(other, false)
+                        && standard.known(other.id).is_some_and(|level| {
+                            level.saturating_add(20) >= standard.at(other.position())
+                        })
+                })
+                .count();
+            let needed = tactics
+                .positions()
+                .iter()
+                .filter(|s| PitchLine::of(**s) == Some(line))
+                .count();
+            if alternatives < needed.max(1) {
+                continue;
+            }
+            let dest = self
+                .teams
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    t.team_type != TeamType::Main
+                        && t.league_id.is_some()
+                        && t.team_type
+                            .development_age_cap()
+                            .is_none_or(|cap| p.age(date) <= cap)
+                })
+                .min_by_key(|(_, t)| (t.team_type.development_age_cap().unwrap_or(u8::MAX), t.id));
+            if let Some((to, _)) = dest {
+                moves.push(PendingMove {
+                    from: main_idx,
+                    to,
+                    player_id: p.id,
+                    reason: MoveReason::DevelopmentMinutes,
+                    clears_by_margin: false,
+                    withdraws_loan: false,
+                });
+            }
         }
     }
 
@@ -671,6 +773,8 @@ impl Club {
             return;
         }
 
+        let main = &self.teams.teams[main_idx];
+        let standard = SeniorStandard::of(main, date);
         let deficit = SquadSize::MIN_MAIN - main_count;
         let mut candidates: Vec<(usize, u32, u8)> = Vec::new();
 
@@ -689,7 +793,14 @@ impl Club {
                 if p.is_force_match_selection {
                     continue;
                 }
-                candidates.push((ti, p.id, AbilityEstimator::observable_level(p)));
+                let evidence = SeniorRole::read(p, p.position(), main, date);
+                if p.positions.is_goalkeeper() || standard.admits(main, p, evidence, 15) {
+                    candidates.push((
+                        ti,
+                        p.id,
+                        evidence.level(main, p.position()).unwrap_or_default(),
+                    ));
+                }
             }
         }
 
@@ -697,6 +808,13 @@ impl Club {
         candidates.truncate(deficit);
 
         for (team_idx, player_id, _) in candidates {
+            if TransferTrace::is(player_id) {
+                TransferTrace::line(
+                    player_id,
+                    "squad",
+                    format!("move=headcount_backfill date={date}"),
+                );
+            }
             let from_info = self.teams.teams[team_idx].history_info();
             let to_info = self.teams.teams[main_idx].history_info();
             let from_senior = self.teams.teams[team_idx].team_type.is_own_team();
@@ -945,9 +1063,21 @@ mod promotion_evidence_tests {
     #[test]
     fn senior_cameos_accelerate_promotion() {
         let mut candidate = Fx::player(1, PlayerPositionType::MidfielderCenter, 112, 17);
-        candidate.statistics.played = 5;
-        for _ in 0..5 {
-            candidate.statistics.record_match_rating(7.0, 90, true);
+        let shirt = candidate.position();
+        for day in 1..=5 {
+            let at = Fx::date() - chrono::Duration::days(day * 5);
+            let line =
+                crate::r#match::PlayerMatchEndStats::neutral(shirt.position_group(), 40, 8.5);
+            crate::club::player::statistics::TestDisplay::fixture(
+                &mut candidate,
+                at,
+                shirt,
+                &line,
+                TeamType::Main,
+                &format!("guest-{day}"),
+                10,
+                false,
+            );
         }
         let mut club = Fx::club(candidate);
 
@@ -1985,7 +2115,7 @@ mod squad_balance_tests {
     /// best candidate fills it and the rest stay where they play.
     #[test]
     fn a_hole_in_the_first_team_takes_one_man_not_every_youth_above_the_gap_floor() {
-        let second = Fx::many(500, PlayerPositionType::MidfielderCenter, 22, 70, 22);
+        let second = Fx::many(500, PlayerPositionType::MidfielderCenter, 22, 111, 22);
         let mut club = Fx::club(vec![
             Fx::team(10, TeamType::Main, true, Fx::main_roster(5)),
             Fx::team(80, TeamType::Second, true, second),

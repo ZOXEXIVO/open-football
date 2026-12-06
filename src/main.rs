@@ -4,6 +4,7 @@
 #[cfg(all(test, feature = "match-stub"))]
 mod tests {
     mod census;
+    mod opening;
 }
 
 #[cfg(target_os = "windows")]

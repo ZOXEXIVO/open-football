@@ -1,5 +1,5 @@
 use crate::club::PlayerPositionType;
-use crate::{Player, Tactics};
+use crate::{Player, RoleFamiliarity, Tactics};
 
 /// The five lines of an outfield, as a bench covers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,17 @@ impl PitchLine {
             }
         }
         lines
+    }
+
+    /// Includes established role conversions for the shirts this formation uses,
+    /// such as a natural right winger covering the right-hand forward slot.
+    pub fn covered_in(self, player: &Player, tactics: &Tactics) -> bool {
+        self.is_covered_by(player)
+            || tactics.positions().iter().any(|&slot| {
+                Self::of(slot) == Some(self)
+                    && RoleFamiliarity::level_for_slot(&player.positions, slot)
+                        >= f32::from(Self::COVER_LEVEL)
+            })
     }
 
     pub fn is_covered_by(self, player: &Player) -> bool {

@@ -157,6 +157,9 @@ impl Club {
             return false;
         };
 
+        if player.held_for_campaign(date) || self.transfer_plan.keeps_in_the_side(player, date) {
+            return false;
+        }
         // Already on the market from an earlier pass — the transfer pipeline
         // owns this player now. Counts as actioned surplus.
         let already_listed = player.statuses.has(PlayerStatusType::Lst)

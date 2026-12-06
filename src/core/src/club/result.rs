@@ -238,6 +238,16 @@ impl ClubResult {
         let Some(player) = data.player(player_id) else {
             return false;
         };
+        if player.is_on_loan()
+            || player.mailbox.pending().next().is_some()
+            || player
+                .contract
+                .as_ref()
+                .zip(player.plan())
+                .is_some_and(|(c, p)| !p.intention.wants_extension(c.expiration))
+        {
+            return false;
+        }
         let last =
             player.decision_history.items.iter().rev().find(|d| {
                 d.decision == RENEWAL_OFFERED_LABEL || d.decision == RENEWAL_REJECTED_LABEL
@@ -754,7 +764,7 @@ impl ClubResult {
         }
         // Manager-pinned players: skip the salary-dispute fallback entirely.
         // Neither transfer-list nor free-release applies.
-        if player.is_force_match_selection {
+        if player.is_force_match_selection || player.held_for_campaign(date) {
             return false;
         }
         // Defence in depth: loaned players are handled by their parent club,

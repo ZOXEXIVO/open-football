@@ -40,6 +40,7 @@ impl WorldPass {
         let today = data.date.date();
 
         LoanWageSettlement::settle(data);
+        crate::club::team::squad::ContractRenewalManager::review_owners(data, today);
 
         // Long-unemployed free agents eventually hang up the boots.
         // Gated internally on `free_since` >= 12mo, with a deterministic

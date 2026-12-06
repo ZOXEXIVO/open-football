@@ -162,3 +162,39 @@ Across comparable seasons, well-resourced clubs with funded development places a
 
 - **WHEN** matched multi-season runs compare the original market with the revised one across equivalent club budgets, prospects and available borrowers
 - **THEN** the comparison shows purchases followed by actual loans per eligible buying-club window, how often the borrower played the prospect, subsequent first-team use at the owner and net results of completed sales, with losses and unfinished careers visible
+
+### Requirement: A recruitment decision carries its intended use into ownership
+
+For a paid transfer or a free signing the club SHALL compare the candidate's attainable job over the intended term with the players who could do it from within, including graduates, eligible returnees and arrivals already agreed. It SHALL consider who gives up minutes, when any future opening is expected, commitments already made, and the fee, wages and registration room the role consumes. A bid for immediate service, succession or resale SHALL retain its distinct justification. A material change before agreement SHALL trigger a review of the proposed job and fresh consent to any weakened promise. Completion SHALL carry the agreed terms and acquisition objective into the owner's plan. A permanent arrival without a negotiated case SHALL still receive the existing role-derived mandate.
+
+#### Scenario: A veteran can bridge one campaign
+
+- **WHEN** an academy defender is credibly on course for next season, needs senior evidence this season, and a veteran will accept an affordable short deal for the current vacancy
+- **THEN** the club can prefer the veteran to an otherwise similar signing demanding several seasons as first choice
+- **AND** the veteran's plan identifies the handover and the graduate keeps his route to assessed senior football
+
+#### Scenario: A cheap signing would consume a promised shirt
+
+- **WHEN** an affordable free agent needs the same starting role the club has committed to a returning player who will be available and ready by registration
+- **THEN** the club offers only a supportable alternative, keeps watching or withdraws, and an incompatible promise cannot reach signature
+
+#### Scenario: A trading club makes two different bets
+
+- **WHEN** the same club can afford a young starter it needs for its own side and a second prospect blocked at home with a credible borrower and a positive expected net return
+- **THEN** it can give the first a future in its team and the second a resale objective, each with a separate route to football
+- **AND** if the second player's only placement falls through before agreement, the club revises or drops his acquisition case
+
+### Requirement: The desk checks its past delivery before committing to the same route
+
+When a proposed acquisition depends on the club's ability to develop, place or replace a player, the desk SHALL use recent comparable outcomes it can substantiate. Relevant evidence includes the minutes it actually provided, placements that succeeded or fell through, a handover still outstanding, and net receipts already realised on comparable sales. Forecast fees and unplayed promised minutes SHALL remain forecasts. A credible change in capacity or opportunity SHALL allow the club to pursue the route again.
+
+#### Scenario: An apparent development place has repeatedly failed to materialise
+
+- **WHEN** an earlier signing is still waiting for the only plausible borrower or the same share of a first-team shirt, and the desk considers another prospect depending on that opportunity
+- **THEN** the club discounts that route and defers the second deal unless it can provide a distinct credible place
+- **AND** a later affordable placement with actual capacity can reopen the case
+
+#### Scenario: Apparent profits did not survive settlement
+
+- **WHEN** two clubs consider comparable resale projects and one has repeatedly realised much less from similar deals after retained wages and sell-on obligations than its forecasts assumed
+- **THEN** its desk gives the same optimistic resale forecast less weight, can bid less or pass, and can still pursue the player for a justified first-team role

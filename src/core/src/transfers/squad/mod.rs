@@ -9,6 +9,7 @@
 pub(crate) mod arrival;
 pub mod bands;
 pub(crate) mod development;
+mod handover;
 pub mod ledger;
 mod loans;
 pub mod minutes;
@@ -44,7 +45,8 @@ use crate::club::board::mandate::MandateIncumbent;
 use crate::club::player::contract::{AffordabilityInput, ContractStalemate, StalemateLevel};
 use crate::club::staff::goalkeeping::KeeperAdvice;
 use crate::club::staff::perception::AbilityEstimator;
-use crate::club::team::squad::{SquadAssetClass, SquadAssetContext};
+use crate::club::team::squad::SquadAssetClass;
+use crate::club::team::squad::SquadAssetContext;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
 use crate::transfers::pipeline::trace::TransferTrace;
@@ -944,6 +946,7 @@ impl SquadReviewPass {
         eval: SquadEvaluation,
     ) {
         let loan_outs = eval.loan_outs;
+        let requests = handover::HandoverReview::reconcile(club, eval.requests, date);
         let plan = &mut club.transfer_plan;
 
         // Only fully reset plans at window start or first initialization
@@ -972,11 +975,11 @@ impl SquadReviewPass {
         Self::apply_sell_list(plan, eval.sell_list, date);
 
         // Track the highest request ID so re-evaluations don't create duplicate IDs
-        if let Some(max_id) = eval.requests.iter().map(|r| r.id).max() {
+        if let Some(max_id) = requests.iter().map(|r| r.id).max() {
             plan.next_request_id = max_id + 1;
         }
 
-        Self::apply_need_requests(plan, eval.vacancies, eval.requests);
+        Self::apply_need_requests(plan, eval.vacancies, requests);
         plan.last_evaluation_date = Some(date);
         plan.initialized = true;
 
@@ -1052,10 +1055,7 @@ impl SquadReviewPass {
             plan.open_replacement_search(replacement);
         }
         for active in &mut plan.transfer_requests {
-            let reassessed = ordinary.iter().find(|new| {
-                new.reason == active.reason
-                    && new.position.position_group() == active.position.position_group()
-            });
+            let reassessed = ordinary.iter().find(|new| new.same_job(active));
             if let Some(new) = reassessed.filter(|new| new.division_shortfall > 0) {
                 active.min_ability = new.min_ability;
                 active.ideal_ability = new.ideal_ability;
@@ -1067,8 +1067,7 @@ impl SquadReviewPass {
             .into_iter()
             .filter(|new_req| {
                 !plan.transfer_requests.iter().any(|existing| {
-                    existing.position.position_group() == new_req.position.position_group()
-                        && existing.reason == new_req.reason
+                    existing.same_job(new_req)
                         && existing.status != TransferRequestStatus::Fulfilled
                         && existing.status != TransferRequestStatus::Abandoned
                 })
@@ -1087,6 +1086,8 @@ impl SquadReviewPass {
         {
             for player_id in players {
                 if let Some(player) = main_team.players.find_mut(player_id)
+                    && !player.held_for_campaign(date)
+                    && !club.transfer_plan.keeps_in_the_side(player, date)
                     && !player.statuses.has(PlayerStatusType::Lst)
                 {
                     player.statuses.add(date, PlayerStatusType::Lst);
@@ -1206,6 +1207,9 @@ impl SquadReviewPass {
         let rows: Vec<AssetRow> = players
             .iter()
             .filter(|p| !p.is_on_loan())
+            .filter(|p| {
+                club.can_market_plan(p, date) && !club.transfer_plan.keeps_in_the_side(p, date)
+            })
             .filter_map(|player| {
                 let info = squad.iter().find(|s| s.player_id == player.id)?;
                 let group = player.position().position_group();
@@ -1228,11 +1232,7 @@ impl SquadReviewPass {
                         player, date, league_rep, club_rep,
                     )
                     .amount,
-                    annual_wage: player
-                        .contract
-                        .as_ref()
-                        .map(|c| c.salary as f64 * 12.0)
-                        .unwrap_or(0.0),
+                    annual_wage: f64::from(player.owner_wage()),
                     asset_class: info.asset_class,
                     observable_level,
                     squad_average_level,
@@ -3070,9 +3070,26 @@ mod goalkeeper_prospect_tests {
         fn club(heir_level: u8) -> Club {
             let mut club = GkFx::continental_club();
             let main = &mut club.teams.teams[0];
+            // The seller plays two forwards. Document a distinct player for each other shirt.
+            let tactics = Tactics::new(MatchTacticType::T442);
+            for (id, &shirt) in [1, 10, 11, 12, 13, 30, 31, 32, 33, 40, 42]
+                .iter()
+                .zip(tactics.positions())
+            {
+                main.players.find_mut(*id).unwrap().positions.positions[0].position = shirt;
+            }
+            main.players
+                .find_mut(Self::HEIR)
+                .unwrap()
+                .positions
+                .positions[0]
+                .position = tactics.positions()[9];
+            main.tactics = Some(tactics);
             for player in main.players.players.iter_mut() {
                 let level = if player.id == Self::HEIR {
                     heir_level
+                } else if player.id == Self::STRIKER {
+                    160
                 } else {
                     player.player_attributes.current_ability
                 };
@@ -3163,6 +3180,119 @@ mod goalkeeper_prospect_tests {
     }
 
     #[test]
+    fn a_future_sale_waits_for_the_run_in_and_a_transfer_request_reopens_it() {
+        use crate::club::player::OwnershipObjective;
+        let date = SaleFx::tuesday();
+        let mut club = SaleFx::club(140);
+        let id = SaleFx::STRIKER;
+        let p = club.teams.main_mut().unwrap().players.find_mut(id).unwrap();
+        p.reconcile_ownership(club.id, date);
+        let plan = p.plan.as_mut().unwrap();
+        plan.intention.objective = OwnershipObjective::Sell;
+        plan.intention.horizon = date + chrono::Duration::days(120);
+        let held = SaleFx::review(&club, date);
+        assert!(held.sell_list.iter().all(|e| e.player_id != id));
+        SquadReviewPass::apply_forced_transfer_list(&mut club, date, vec![id, SaleFx::HEIR]);
+        let main = club.teams.main_mut().unwrap();
+        assert!(
+            !main
+                .players
+                .find(id)
+                .unwrap()
+                .statuses
+                .has(PlayerStatusType::Lst)
+        );
+        assert!(
+            main.players
+                .find(SaleFx::HEIR)
+                .unwrap()
+                .statuses
+                .has(PlayerStatusType::Lst)
+        );
+        main.players
+            .find_mut(id)
+            .unwrap()
+            .statuses
+            .add(date, PlayerStatusType::Req);
+        SquadReviewPass::apply_forced_transfer_list(&mut club, date, vec![id]);
+        assert!(
+            club.teams
+                .main()
+                .unwrap()
+                .players
+                .find(id)
+                .unwrap()
+                .statuses
+                .has(PlayerStatusType::Lst)
+        );
+    }
+
+    #[test]
+    fn two_handover_requests_cannot_both_close_on_the_same_deputy() {
+        let date = SaleFx::tuesday();
+        let mut club = SaleFx::club(174);
+        let main = club.teams.main().unwrap();
+        let jobs = [SaleFx::STRIKER, 42]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let p = main.players.find(id).unwrap();
+                TransferRequest::new(
+                    901 + i as u32,
+                    p.position(),
+                    TransferNeedPriority::Important,
+                    TransferNeedReason::SuccessionPlanning,
+                    135,
+                    150,
+                    1_000_000.0,
+                )
+                .for_handover(p, main, date)
+            })
+            .collect::<Vec<_>>();
+        let pending = handover::HandoverReview::reconcile(&mut club, jobs, date);
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn window_reset_restores_distinct_handover_jobs_without_the_old_target() {
+        let date = SaleFx::tuesday();
+        let mut club = SaleFx::club(140);
+        let main = club.teams.main().unwrap();
+        let job = |id, incumbent| {
+            let p = main.players.find(incumbent).unwrap();
+            TransferRequest::new(
+                id,
+                p.position(),
+                TransferNeedPriority::Important,
+                TransferNeedReason::SuccessionPlanning,
+                150,
+                195,
+                1_000_000.0,
+            )
+            .for_handover(p, main, date)
+        };
+        let first = job(881, SaleFx::STRIKER);
+        let second = job(882, 42);
+        assert!(!first.same_job(&second));
+        let apply = |club: &mut Club, reset| {
+            let mut evaluation = SaleFx::review(club, date);
+            evaluation.requests = vec![first.clone(), second.clone()];
+            SquadReviewPass::apply_plan_evaluation(club, date, reset, evaluation);
+        };
+        apply(&mut club, false);
+        club.transfer_plan.transfer_requests[0].named_target = Some(999);
+        apply(&mut club, false);
+        assert_eq!(club.transfer_plan.transfer_requests.len(), 2);
+        apply(&mut club, true);
+        let requests = &club.transfer_plan.transfer_requests;
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| r.named_target.is_none()));
+        for original in [first, second] {
+            assert!(requests.iter().any(|r| r.same_job(&original)));
+        }
+    }
+
+    #[test]
     fn a_striker_sold_on_tuesday_has_a_search_open_on_wednesday() {
         let mut club = SaleFx::club(140);
         let departed = SaleFx::sell(&mut club, SaleFx::STRIKER, 40_000_000.0);
@@ -3195,11 +3325,12 @@ mod goalkeeper_prospect_tests {
     #[test]
     fn an_heir_seen_at_his_level_closes_the_vacancy_and_frees_its_money() {
         let mut club = SaleFx::club(180);
-        SaleFx::sell(&mut club, SaleFx::STRIKER, 40_000_000.0);
+        let departed = SaleFx::sell(&mut club, SaleFx::STRIKER, 40_000_000.0);
         let eval = SaleFx::review(&club, SaleFx::tuesday() + chrono::Duration::days(1));
         assert!(
             SaleFx::replacements(&eval).is_empty(),
-            "no search for the shirt"
+            "departed={departed:?} holder={:?}",
+            club.shirt_holder(&departed, SaleFx::tuesday())
         );
         assert_eq!(
             eval.vacancies,

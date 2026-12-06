@@ -26,6 +26,18 @@ pub enum NegotiationPhase {
     MedicalAndFinalization { started: NaiveDate },
 }
 
+/// The sporting basis on which the selling club agreed a permanent fee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SellerAgreement {
+    ReleaseClause,
+    BoardMandate,
+    RequestedMove,
+    ExceptionalFee,
+    Marketed,
+    Covered,
+    SquadDepth,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum NegotiationRejectionReason {
     SellerRefusedToNegotiate,
@@ -184,15 +196,12 @@ pub struct TransferNegotiation {
     pub player_name: String,
     /// Cached selling club name (resolved at negotiation start)
     pub selling_club_name: String,
-    /// Foreign moves only: the seller-side player importance captured at
-    /// creation (the buyer's country can't recompute it once the deal is in
-    /// flight). The club-fee resolver reads this instead of a flat constant
-    /// so forcing a deal through abroad is no easier/cheaper than the
-    /// equivalent domestic move. `None` for domestic moves, whose importance
-    /// recomputes live.
+    /// The foreign seller's estimate of his importance, refreshed when it answers the fee round.
     pub foreign_seller_importance: Option<f32>,
-    /// Foreign moves only: the seller's cover for him, read at creation.
+    /// Seller-side reading staged for a foreign approach and refreshed at the fee decision.
     pub foreign_seller_cover: Option<SellerCover>,
+    pub seller_agreement: Option<SellerAgreement>,
+    pub(crate) seller_decided_on: Option<NaiveDate>,
     /// Foreign moves only: the absolute floor the SELLER's own books put
     /// under the fee, captured at creation. The seller lives in another
     /// country's borrow at resolution time, so what he still carries this
@@ -351,6 +360,8 @@ impl TransferNegotiation {
             selling_club_name: String::new(),
             foreign_seller_importance: None,
             foreign_seller_cover: None,
+            seller_decided_on: None,
+            seller_agreement: None,
             foreign_seller_floor: None,
             foreign_seller_finances: None,
             loan_target_profile: None,

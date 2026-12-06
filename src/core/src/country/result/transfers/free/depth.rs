@@ -243,19 +243,23 @@ impl FreeAgentNegotiationStager {
                 action.to_club_id,
                 action.observed,
                 &action.reason.key,
+                Some(action.request_id),
                 date,
             );
-            if let Some(mandate) = mandate
-                && !ArrivalProjection::supports_prospect(
+            let mandate = if let Some(original) = mandate {
+                let Some(assessed) = ArrivalProjection::project_prospect(
                     country,
                     action.observed,
                     &offer,
-                    &mandate,
+                    original,
                     date,
-                )
-            {
-                continue;
-            }
+                ) else {
+                    continue;
+                };
+                Some(assessed)
+            } else {
+                None
+            };
             if !ArrivalProjection::prepare(country, action.observed, &mut offer, false, false, date)
             {
                 continue;

@@ -54,6 +54,41 @@ pub struct DevelopmentAccounts {
 }
 
 impl DevelopmentAccounts {
+    /// Recent, settled comparable projects temper the next resale forecast.
+    pub(crate) fn resale_confidence(
+        &self,
+        group: crate::PlayerFieldPositionGroup,
+        date: NaiveDate,
+    ) -> f64 {
+        let mut realised = 0i64;
+        let mut forecast = 0i64;
+        for spell in self.players.values().flatten() {
+            if spell.original.group != group
+                || spell
+                    .sold
+                    .or(spell.released)
+                    .is_none_or(|day| !(0..=730).contains(&(date - day).num_days()))
+            {
+                continue;
+            }
+            if let (Some(net), Some(appraisal)) =
+                (spell.realised_net(), spell.original.prospect_appraisal)
+            {
+                let expected =
+                    (appraisal.expected_receipts - appraisal.expected_cost).round() as i64;
+                if expected > 0 {
+                    realised = realised.saturating_add(net.clamp(0, expected));
+                    forecast = forecast.saturating_add(expected);
+                }
+            }
+        }
+        if forecast == 0 {
+            1.0
+        } else {
+            0.4 + 0.6 * realised as f64 / forecast as f64
+        }
+    }
+
     pub(crate) fn acquire(
         &mut self,
         player: u32,

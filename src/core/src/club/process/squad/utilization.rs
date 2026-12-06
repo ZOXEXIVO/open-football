@@ -134,7 +134,7 @@ impl Club {
         // development-loan pass only fires BELOW it, and the parked-prime pass
         // only above it, so a promotion-bound player is left for the rebalance
         // to call up rather than shipped out the week before.
-        let promotion_bar = PromotionBar::snapshot(&self.teams.teams[main_idx]);
+        let promotion_bar = PromotionBar::snapshot(&self.teams.teams[main_idx], date);
 
         // The goalkeeping department's say over its own keepers. Two things
         // this audit cannot work out on its own: that the boy it is about to
@@ -304,7 +304,7 @@ impl Club {
         }
         // The board kept him off a listing nobody answered because it plays
         // him, and it still does.
-        if self.transfer_plan.keeps_in_the_side(player, date) {
+        if player.held_for_campaign(date) || self.transfer_plan.keeps_in_the_side(player, date) {
             return None;
         }
         // Missing minutes that aren't a squad-management signal: a player out
@@ -534,6 +534,7 @@ impl Club {
                 if already.contains(&player.id)
                     || player.is_on_loan()
                     || player.is_force_match_selection
+                    || player.held_for_campaign(date)
                     || self.transfer_plan.keeps_in_the_side(player, date)
                     || player.statuses.has(PlayerStatusType::Lst)
                     || player
@@ -659,6 +660,7 @@ impl Club {
                 if already.contains(&player.id)
                     || player.is_on_loan()
                     || player.is_force_match_selection
+                    || player.held_for_campaign(date)
                     || self.transfer_plan.keeps_in_the_side(player, date)
                     || player.statuses.has(PlayerStatusType::Lst)
                     || player

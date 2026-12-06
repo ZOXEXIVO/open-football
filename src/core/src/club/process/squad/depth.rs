@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use chrono::NaiveDate;
 
 use crate::club::staff::goalkeeping::{KeeperAdvice, KeeperRoomPlan};
-use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::perception::SeniorStandard;
 use crate::{PlayerFieldPositionGroup, Team};
 
 /// Squad sizes below which a pass stops taking players out of a team.
@@ -105,23 +105,23 @@ struct GroupBar {
 }
 
 impl PromotionBar {
-    pub(crate) fn snapshot(main: &Team) -> Self {
+    pub(crate) fn snapshot(main: &Team, date: NaiveDate) -> Self {
+        Self::from_standard(main, &SeniorStandard::of(main, date))
+    }
+
+    pub(crate) fn from_standard(main: &Team, standard: &SeniorStandard) -> Self {
         PromotionBar {
             groups: PlayerFieldPositionGroup::ALL.map(|group| {
-                let (count, worst) = main
-                    .players
-                    .iter()
-                    .filter(|p| p.position().position_group() == group)
-                    .map(AbilityEstimator::observable_level)
-                    .fold((0usize, u8::MAX), |(c, w), a| (c + 1, w.min(a)));
+                let peers = || {
+                    main.players
+                        .iter()
+                        .filter(|p| p.position().position_group() == group)
+                };
+                let count = peers().count();
+                let known = peers().filter_map(|p| standard.known(p.id)).min();
+                let worst = known.unwrap_or(u8::MAX);
                 let short = count < MainSquadDepth::min_for(group);
-                // A group short of bodies (retirement, transfer, release) takes
-                // any youth above the gap floor to plug the hole; otherwise the
-                // bar is strictly above the current worst — an equal level
-                // wouldn't improve depth but would still trigger the demotion
-                // cycle. An empty group is always short, so `worst` is never
-                // read at its `u8::MAX` seed.
-                let floor = if short {
+                let floor = if short || known.is_none() {
                     MainSquadDepth::GAP_FLOOR
                 } else {
                     worst.saturating_add(1)

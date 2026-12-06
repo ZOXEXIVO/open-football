@@ -23,6 +23,7 @@
 //! and a sale the manager asked for leave a coach feeling very differently,
 //! and guessing between them would be worse than not recording it.
 
+mod coverage;
 mod departed;
 mod readiness;
 

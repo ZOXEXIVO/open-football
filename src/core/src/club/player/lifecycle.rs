@@ -199,6 +199,7 @@ impl Player {
             happiness_ctx,
         );
 
+        self.close_ownership(date);
         self.statuses.add(date, PlayerStatusType::Ret);
         self.contract = None;
         self.contract_loan = None;

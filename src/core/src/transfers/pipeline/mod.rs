@@ -668,6 +668,15 @@ pub enum TransferRequestSource {
 
 use crate::transfers::deal::pitch::ManagerContact;
 
+/// A dated recruitment job survives window-local request identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handover {
+    pub incumbent: u32,
+    pub owned_since: Option<NaiveDate>,
+    pub shirt: PlayerPositionType,
+    pub due: NaiveDate,
+}
+
 #[derive(Debug, Clone)]
 pub struct TransferRequest {
     pub duty: TacticalDuty,
@@ -732,6 +741,7 @@ pub struct TransferRequest {
     /// an heir rather than a generic upgrade — see
     /// [`crate::club::board::mandate::MandatePurpose::from_request`].
     pub incumbent: Option<MandateIncumbent>,
+    pub handover: Option<Handover>,
     /// The stronger foot the shirt asks for, when the search has a view.
     pub preferred_foot: Option<PlayerPreferredFoot>,
     /// How pressing the search is beside others of the same priority,
@@ -853,6 +863,7 @@ impl TransferRequest {
             min_gain: 0,
             promised_status: PlayerSquadStatus::FirstTeamSquadRotation,
             incumbent: None,
+            handover: None,
             preferred_foot: None,
             urgency: 0.0,
         }
@@ -874,6 +885,7 @@ impl TransferRequest {
         self.preferred_foot = other.preferred_foot;
         self.urgency = other.urgency;
         self.incumbent = other.incumbent;
+        self.handover = other.handover;
     }
 
     /// Take the terms of a vacancy's brief: the level measured from the
@@ -881,6 +893,10 @@ impl TransferRequest {
     /// money his sale reserved and the urgency of the time left.
     pub fn for_vacancy(mut self, brief: &VacancyBrief) -> Self {
         self.reason = TransferNeedReason::Replacement;
+        self.incumbent = Some(MandateIncumbent {
+            player_id: brief.player_id,
+            age: brief.departing_age,
+        });
         self.priority = brief.priority.clone();
         self.min_ability = brief.min_level;
         self.ideal_ability = brief.level;
@@ -894,6 +910,14 @@ impl TransferRequest {
     }
 
     /// Name the man whose shirt the club is shopping for.
+    pub(crate) fn same_job(&self, other: &Self) -> bool {
+        if self.handover.is_some() || other.handover.is_some() {
+            return self.handover.is_some() && self.handover == other.handover;
+        }
+        self.position.position_group() == other.position.position_group()
+            && self.reason == other.reason
+    }
+
     pub fn about(mut self, incumbent: MandateIncumbent) -> Self {
         self.incumbent = Some(incumbent);
         self
@@ -2162,6 +2186,13 @@ impl ClubTransferPlan {
     pub fn open_replacement_search(&mut self, request: TransferRequest) {
         let open = self.transfer_requests.iter_mut().find(|existing| {
             existing.position == request.position
+                && existing.handover.is_none_or(|job| {
+                    request
+                        .incumbent
+                        .is_some_and(|p| p.player_id == job.incumbent)
+                })
+                && (existing.reason != TransferNeedReason::Replacement
+                    || existing.incumbent == request.incumbent)
                 && existing.horizon() == request.horizon()
                 && existing.status != TransferRequestStatus::Fulfilled
                 && existing.status != TransferRequestStatus::Abandoned

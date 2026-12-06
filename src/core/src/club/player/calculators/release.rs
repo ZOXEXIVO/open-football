@@ -213,6 +213,9 @@ impl AutomaticReleaseEligibility {
         if player.signing_protection_active(ctx.date) {
             return Some(AutomaticReleaseBlock::ProtectedSigning);
         }
+        if player.held_for_campaign(ctx.date) {
+            return Some(AutomaticReleaseBlock::ProtectedRole);
+        }
         let contract = match player.contract.as_ref() {
             Some(c) => c,
             None => return Some(AutomaticReleaseBlock::NoContract),

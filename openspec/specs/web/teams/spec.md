@@ -11,6 +11,8 @@ own newspaper — each identified by the team's URL slug.
 The system SHALL provide, for a team identified by slug, a page listing every non-retired squad player plus any
 players out on loan from this team, with per-player identity, ability, status and season-statistic fields.
 
+For a rostered player the appearances, goals and average rating SHALL use the same current-season matches for the side displayed, across its competitions. A match counts for the side that fielded the player, including a guest appearance before a permanent promotion. The displayed loan rows SHALL use the borrower's fielding side. The view SHALL exclude unused bench selections from appearances and preserve uncertainty for historical totals whose side cannot be established.
+
 #### Scenario: Requesting a team's squad
 - **WHEN** a user requests the team page for a valid team slug
 - **THEN** the system SHALL return each squad player with name, position, nationality, age, current/potential
@@ -25,6 +27,14 @@ players out on loan from this team, with per-player identity, ability, status an
 #### Scenario: Unknown team slug
 - **WHEN** the requested team slug does not resolve to a team
 - **THEN** the system SHALL return a not-found error
+
+#### Scenario: Senior substitute with two youth starts
+- **WHEN** a player starts twice, appears twice as a substitute and scores twice for the U19s, then makes three league and two continental substitute appearances without scoring for the first team
+- **THEN** his first-team row shows zero starts, five substitute appearances, zero goals and a rating calculated only from his senior appearances
+
+#### Scenario: A promoted player has an unattributed historical aggregate
+- **WHEN** the side that fielded the player is known for some matches and an older aggregate spans multiple sides with no reliable split
+- **THEN** the row uses attributable records and indicates incomplete coverage where needed, without assigning ambiguous games to his current side
 
 ### Requirement: Team academy page
 The system SHALL provide, for a Main or U18 team, an academy page summarizing the club's academy: level, tier,

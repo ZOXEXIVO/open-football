@@ -39,13 +39,21 @@ The existing transformative, upgrade and cover tiers SHALL set the budget and re
 ### Requirement: Squad review classifies players onto a continuous sell list with a readiness score
 The system SHALL score every contracted player against six additive sell motives (peak value, expiring contract, wage relief, cash need, plan surplus, and the player pushing to leave, plus a pathway-driven "mature sale" motive) and SHALL only market a player to outside buyers once his combined score clears a minimum readiness bar, capped at a maximum number of marketed players per club.
 
+For discretionary marketing the club SHALL also read the player's current ownership plan. It SHALL keep a player it needs through a dated milestone off its voluntary sell list while the reason to retain him holds. It can invite offers for a planned sale when his conditions for going to market are met, including a credible handover for an important role. The list SHALL rank players eligible for voluntary marketing by combined readiness. A formal player request or a qualifying board demand SHALL retain its own origin and follow its own rules. A longer-term resale objective alone SHALL confer no public availability.
+
 #### Scenario: A player below the readiness bar stays privately held
 - **WHEN** a player's combined sell-motive score is below 0.35
 - **THEN** he is not marketed to buyers even if one or more individual sell motives apply to him
 
 #### Scenario: Marketed roster is capped
-- **WHEN** more than 6 players at a club would otherwise clear the readiness bar in the same pass
+- **WHEN** more than 6 eligible players at a club would otherwise clear the readiness bar in the same pass
 - **THEN** only the top 6 by score are marketed, sorted by combined readiness
+
+#### Scenario: A winger was bought to sell eventually
+
+- **WHEN** a trading club's leading winger reaches the sell-score threshold during a promotion run, his plan is to finish the campaign, and his intended successor is still on loan
+- **THEN** he stays off the voluntary sell list and available to the coach while the club prepares the handover
+- **AND** after the campaign, a ready successor and credible demand can place him on the list at the ordinary review
 
 ### Requirement: Emergency squad fill applies looser but still bounded eligibility gates
 The system SHALL trigger an emergency signing search when a position group falls below its minimum required size (goalkeeper 2, defender 7, midfielder 7, forward 4) or the total senior squad falls below 11 players, and SHALL score emergency candidates against reputation-gap and ability-band criteria that are looser than ordinary recruitment but still enforce a minimum acceptable score.
@@ -70,6 +78,8 @@ role and the share of football he was taking. A departing cover player SHALL ope
 A vacancy SHALL be closed when a signing fills the shirt, or when the review judges that a player already at the
 club holds the shirt at the departed player's level.
 
+For an important departure the club SHALL verify that distinct available players can perform the required jobs at the intended standard after any reshuffle. An unresolved assessment, an emergency call-up, a scout report or the mere arrival of a player in the same position SHALL leave the replacement need and its existing recruitment budget in force.
+
 #### Scenario: A sale on a Tuesday in August
 - **WHEN** a club sells its first-choice striker on a Tuesday inside the transfer window
 - **THEN** a search for a striker is open by Wednesday
@@ -81,6 +91,14 @@ club holds the shirt at the departed player's level.
 #### Scenario: A squad player leaves
 - **WHEN** a club sells its fourth-choice centre-back
 - **THEN** the vacancy asks for cover at most, and nothing if the squad still has enough defenders
+
+#### Scenario: The search survives a stopgap
+- **WHEN** a youth striker makes an emergency appearance after a key sale and the club scouts two replacements but secures neither
+- **THEN** the vacancy still requires recruitment and retains its reserved funds on the next review
+
+#### Scenario: A signing actually covers the job
+- **WHEN** a signing or an evidenced internal successor lets the club fill the departed player's role at the required standard without leaving another starting shirt uncovered
+- **THEN** the club closes the vacancy once and releases the reservation
 
 ### Requirement: A vacancy is briefed against the man who left
 A search opened by a vacancy SHALL look for a like-for-like replacement: a player for the same shirt, at a level
@@ -193,3 +211,23 @@ When its first team rises a rung on the country's senior league ladder, the club
 
 - **WHEN** only a reserve side changes rung or the main side moves between equivalent groups
 - **THEN** the first team receives no promotion-specific recruitment signal
+
+### Requirement: A planned handover survives a change of window
+
+Where an important player's likely departure or planned change of role opens a future shirt, the club SHALL track the incumbent, the job, when it expects to need cover and the route it can support. It SHALL consider a distinct available internal player, a returning loanee and attainable outside candidates on their evidence, timing, budget, registration and existing commitments. A scouting file can justify preparing a search. The club SHALL distinguish readiness to pursue someone from secured cover, and SHALL count a player's minutes, a registration place and available funds once across simultaneous needs. An impending exit SHALL spend no expected sale proceeds. On an actual exit the existing vacancy and reinvestment rules SHALL take over once.
+
+#### Scenario: A successor falls through between windows
+
+- **WHEN** a club retains its first-choice striker for the spring while scouting his eventual successor, and the preferred candidate signs elsewhere before the summer window
+- **THEN** the club preserves the reason and timing for the search, drops that candidate as cover and reopens or redirects one search for the job within its available budget
+
+#### Scenario: Two players would hand over to the same deputy
+
+- **WHEN** two starters could depart in the same window and a versatile deputy or one affordable outside target is the proposed replacement for both
+- **THEN** the first supported handover consumes that player's availability and the associated resources, and the other handover requires a different route or a later date
+
+#### Scenario: A graduate wins the job before the planned sale
+
+- **WHEN** a graduate meets the staff's senior standard and can take the intended role without exposing another required shirt
+- **THEN** the club can stop the overlapping purchase and direct discretionary funds elsewhere
+- **AND** any later actual sale and resulting vacancy use the ordinary departure accounting once

@@ -1,11 +1,14 @@
 use crate::club::finance::RevenueModel;
-use crate::club::staff::perception::{AbilityEstimator, DevelopmentFormEvidence};
+use crate::club::staff::perception::{
+    AbilityEstimator, DevelopmentFormEvidence, SeniorRole, SeniorStandard,
+};
 use crate::context::GlobalContext;
 use crate::league::simulation::context::MatchdaySide;
 use crate::league::{
     KnockoutStakes, KnockoutTieReading, League, LeagueMatch, LeagueMatchResultResult, LeagueTable,
     Schedule, TableStakes,
 };
+use crate::r#match::squad::selection::PitchLine;
 use crate::r#match::squad::selection::helpers::{KeeperAvailability, PlayerAvailability};
 use crate::r#match::squad::selection::model::{EligibilityDecision, EligibilityEvaluator};
 use crate::r#match::{
@@ -857,7 +860,7 @@ impl MatchdayPool {
         // in the senior matchday pool (near-senior observable level, or
         // breakout youth-league form).
         if for_main_team {
-            YouthSeniorCallUp::sweep(club, team_id, is_friendly, &spoken_for, &mut reserves);
+            YouthSeniorCallUp::sweep(club, team_id, ctx, &spoken_for, &mut reserves);
             // Keepers come up a different way, because the judgement is a
             // different one: not "is he as good as the man ahead of him"
             // — he never is — but "is he ready to be around it". That is
@@ -938,7 +941,7 @@ impl YouthSeniorCallUp {
     fn sweep<'a>(
         club: &'a Club,
         main_team_id: u32,
-        is_friendly: bool,
+        ctx: &SelectionContext,
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
     ) {
@@ -946,8 +949,7 @@ impl YouthSeniorCallUp {
             return;
         };
 
-        use crate::r#match::squad::selection::helpers::CallUpReadiness;
-        let senior_roster = main.players.players();
+        let standard = SeniorStandard::of(main, ctx.date);
 
         let mut candidates: Vec<(&'a Player, u8)> = Vec::new();
         for team in club
@@ -960,20 +962,20 @@ impl YouthSeniorCallUp {
                 if p.positions.is_goalkeeper() {
                     continue;
                 }
-                if !League::is_player_available(p, is_friendly) {
+                if !League::is_player_available(p, ctx.is_friendly) {
                     continue;
                 }
                 if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
                     continue;
                 }
-                let level = CallUpReadiness::level(p);
+                let evidence = SeniorRole::read(p, p.position(), main, ctx.date);
                 let band = if Self::breakout_form(p) {
                     Self::BREAKOUT_LEVEL_BAND
                 } else {
                     Self::LEVEL_BAND
                 };
-                if CallUpReadiness::meets_level(p, &senior_roster, band) {
-                    candidates.push((p, level));
+                if standard.admits(main, p, evidence, band) {
+                    candidates.push((p, evidence.level(main, p.position()).unwrap_or_default()));
                 }
             }
         }
@@ -1017,10 +1019,6 @@ impl YouthSeniorCallUp {
 struct MatchdayShortfall;
 
 impl MatchdayShortfall {
-    /// A starting eleven plus a full bench — what the selector is asked for
-    /// and what it silently gave up on when the pool could not reach it.
-    const MATCHDAY_SQUAD: usize = 18;
-
     /// The selector's own availability read, not the matchday one.
     ///
     /// This sweep exists to answer "will the selector be able to name
@@ -1051,22 +1049,49 @@ impl MatchdayShortfall {
     ) {
         let is_friendly = ctx.is_friendly;
         let mut offered: FxHashSet<u32> = reserves.iter().map(|p| p.id).collect();
-        let own = club
-            .teams
-            .teams
+        let Some(main) = club.teams.iter().find(|t| t.id == team_id) else {
+            return;
+        };
+        let selectable = |p: &&Player| {
+            Self::fit(p, is_friendly)
+                && !matches!(
+                    EligibilityEvaluator::evaluate(p, &ctx.eligibility, ctx.date, is_friendly),
+                    EligibilityDecision::HardBlocked { .. } | EligibilityDecision::Withheld { .. }
+                )
+        };
+        let eligible: Vec<_> = main
+            .players
             .iter()
-            .find(|t| t.id == team_id)
-            .map(|t| {
-                t.players
+            .filter(|p| !offered.contains(&p.id))
+            .chain(reserves.iter().copied())
+            .filter(selectable)
+            .collect();
+        let size = 11 + ctx.bench_size;
+        let keepers = eligible
+            .iter()
+            .filter(|p| p.positions.is_goalkeeper())
+            .count();
+        let mut have = eligible
+            .len()
+            .saturating_sub(keepers.saturating_sub(if ctx.bench_size >= 12 { 3 } else { 2 }));
+        let tactics = main.tactics();
+        let mut gaps: Vec<_> = PitchLine::on_the_pitch(&tactics)
+            .into_iter()
+            .map(|line| {
+                let shirts = tactics
+                    .positions()
                     .iter()
-                    .filter(|p| Self::fit(p, is_friendly))
-                    .filter(|p| !offered.contains(&p.id))
-                    .count()
+                    .filter(|s| PitchLine::of(**s) == Some(line))
+                    .count();
+                let available = eligible
+                    .iter()
+                    .filter(|p| line.covered_in(p, &tactics))
+                    .count();
+                (line, (shirts + 1).saturating_sub(available))
             })
-            .unwrap_or(0);
-
-        let mut have = own + offered.len();
-        if have >= Self::MATCHDAY_SQUAD {
+            .filter(|(_, deficit)| *deficit > 0)
+            .collect();
+        if have >= size && gaps.is_empty() {
             return;
         }
 
@@ -1078,7 +1103,7 @@ impl MatchdayShortfall {
                 .filter(|t| t.id != team_id && t.team_type == tier)
                 .flat_map(|t| t.players.iter())
                 .filter(|p| !p.positions.is_goalkeeper())
-                .filter(|p| Self::fit(p, is_friendly))
+                .filter(selectable)
                 .filter(|p| !offered.contains(&p.id) && !spoken_for.contains(&p.id))
                 .collect();
             pool.sort_by_cached_key(|player| {
@@ -1092,9 +1117,20 @@ impl MatchdayShortfall {
                 )
             });
             for player in pool {
-                if have >= Self::MATCHDAY_SQUAD {
-                    return;
+                if have >= size
+                    && !gaps
+                        .iter()
+                        .any(|(line, _)| line.covered_in(player, &tactics))
+                {
+                    continue;
                 }
+                if let Some((_, deficit)) = gaps
+                    .iter_mut()
+                    .find(|(line, _)| line.covered_in(player, &tactics))
+                {
+                    *deficit -= 1;
+                }
+                gaps.retain(|(_, deficit)| *deficit > 0);
                 offered.insert(player.id);
                 reserves.push(player);
                 have += 1;
@@ -1182,6 +1218,11 @@ mod tests {
         let mut p =
             PlayerGenerator::generate(1, Utc::now().date_naive(), position, 15, &gk_names());
         p.id = id;
+        p.positions.positions = vec![crate::PlayerPosition {
+            position,
+            level: 18,
+        }];
+        p.player_attributes.condition = 10000;
         p.player_attributes.current_ability = ability;
         // The generator's academy skills are random — stamp them from the
         // intended ability so observable-level reads (the call-up gate)
@@ -1509,9 +1550,9 @@ mod tests {
             100,
             TeamType::U19,
             vec![
-                md_player(30, PlayerPositionType::MidfielderCenter, 95),
-                md_player(31, PlayerPositionType::MidfielderCenter, 96),
-                md_player(32, PlayerPositionType::MidfielderCenter, 97),
+                md_player(30, PlayerPositionType::MidfielderCenter, 115),
+                md_player(31, PlayerPositionType::MidfielderCenter, 116),
+                md_player(32, PlayerPositionType::MidfielderCenter, 117),
             ],
         );
         let club = md_club(100, vec![main, u19]);

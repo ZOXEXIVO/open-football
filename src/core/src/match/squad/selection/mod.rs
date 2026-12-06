@@ -7,7 +7,9 @@ pub mod model;
 pub mod observation;
 mod omissions;
 mod opponent;
+mod readiness;
 mod role_duty;
+use readiness::FixtureCandidates;
 mod room;
 mod rotation;
 pub(crate) mod scoring;
@@ -201,52 +203,6 @@ impl Default for SelectionContext {
 }
 
 impl SquadSelector {
-    /// Travelling as emergency cover does not automatically qualify a player
-    /// to start. Protect the XI from development/status bonuses crossing a
-    /// large ability gap, while retaining enough cover to field eleven.
-    fn starting_pool<'a>(
-        team: &Team,
-        available: &[&'a Player],
-        ctx: &SelectionContext,
-        tactics: &Tactics,
-    ) -> Vec<&'a Player> {
-        if team.team_type != TeamType::Main || ctx.is_friendly {
-            return available.to_vec();
-        }
-        let roster = team.players.players();
-        let own_ids: FxHashSet<u32> = roster.iter().map(|p| p.id).collect();
-        let band = (25.0 - 15.0 * ctx.pressure()).round() as u8;
-        let mut starting = Vec::with_capacity(available.len());
-        let mut emergency = Vec::new();
-        for &player in available {
-            if own_ids.contains(&player.id)
-                || player.positions.is_goalkeeper()
-                || player.is_force_match_selection
-                || CallUpReadiness::meets_level(player, &roster, band)
-            {
-                starting.push(player);
-            } else {
-                emergency.push(player);
-            }
-        }
-        let outfield = starting
-            .iter()
-            .filter(|p| !p.positions.is_goalkeeper())
-            .count();
-        // Without a keeper an outfielder must cover goal as well.
-        let keeper_slots = usize::from(starting.iter().any(|p| p.positions.is_goalkeeper()));
-        let needed = (DEFAULT_SQUAD_SIZE - keeper_slots).saturating_sub(outfield);
-        emergency.sort_by(|a, b| {
-            let merit = |p: &Player| {
-                let slot = SlotFit::best_tactical_position(p, tactics);
-                CallUpReadiness::level(p) as f32 * SlotFit::position_fit_score(p, slot) / 20.0
-            };
-            merit(b).total_cmp(&merit(a)).then_with(|| a.id.cmp(&b.id))
-        });
-        starting.extend(emergency.into_iter().take(needed));
-        starting
-    }
-
     /// The fixture's blocks apply before counting depth or borrowing
     /// reserves, and also to emergency keepers and manager-pinned players.
     fn eligible_under_rules(player: &Player, ctx: &SelectionContext) -> bool {
@@ -435,15 +391,9 @@ impl SquadSelector {
             keeper_brief: ctx.keeper_brief,
         };
 
-        let starting_pool = Self::starting_pool(team, &available, ctx, tactics);
-        let main_squad = scx.select_starting_eleven(team.id, &starting_pool);
-
-        let main_squad_ids: FxHashSet<u32> = main_squad.iter().map(|mp| mp.id).collect();
-        let remaining: Vec<&Player> = available
-            .iter()
-            .filter(|p| !main_squad_ids.contains(&p.id))
-            .copied()
-            .collect();
+        let candidates = FixtureCandidates::read(team, &available, ctx, tactics, &engine);
+        let main_squad = scx.select_starting_eleven(team.id, &candidates.starters(tactics));
+        let remaining = candidates.bench(&main_squad, tactics, ctx.bench_size);
 
         let mut substitutes = scx.select_substitutes(team.id, &remaining);
         Self::force_populate_bench(team, tactics, ctx, &remaining, &mut substitutes, &engine);
@@ -774,14 +724,10 @@ impl SquadSelector {
             &available,
         );
 
-        let main_squad = development.select_starting_eleven(&available);
-
-        let main_squad_ids: FxHashSet<u32> = main_squad.iter().map(|mp| mp.id).collect();
-        let remaining: Vec<&Player> = available
-            .iter()
-            .filter(|p| !main_squad_ids.contains(&p.id))
-            .copied()
-            .collect();
+        let candidates =
+            FixtureCandidates::read(team, &available, ctx, &tactics, &development.engine);
+        let main_squad = development.select_starting_eleven(&candidates.starters(&tactics));
+        let remaining = candidates.bench(&main_squad, &tactics, ctx.bench_size);
 
         let mut substitutes = development.select_substitutes(&remaining);
         Self::force_populate_rotation_bench(
@@ -886,6 +832,14 @@ impl SquadSelector {
         available_ids: &mut FxHashSet<u32>,
         guest_ids: &mut Vec<u32>,
     ) {
+        if is_main_team && !ctx.is_friendly {
+            for &p in reserve_players {
+                if Self::push_if_selectable(available, available_ids, p, ctx, true) {
+                    guest_ids.push(p.id);
+                }
+            }
+            return;
+        }
         if available.len() >= DEFAULT_SQUAD_SIZE + ctx.bench_size {
             return;
         }

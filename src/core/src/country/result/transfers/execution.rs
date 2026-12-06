@@ -36,7 +36,7 @@ use crate::world::SimulatorData;
 use crate::{
     ChangeType, Club, ClubDirectionContext, ClubDirectionEvidence, ClubDirectionKind, ClubFinances,
     Country, NewSigningThreatContext, NewSigningThreatReason, Player, PlayerClubContract,
-    PlayerFieldPositionGroup, PlayerPlanRole, PlayerSquadStatus, RelationshipChange,
+    PlayerFieldPositionGroup, PlayerPlan, PlayerPlanRole, PlayerSquadStatus, RelationshipChange,
     RivalThreatResponse, TeamInfo, TeamType,
 };
 use chrono::Duration;
@@ -115,7 +115,14 @@ impl TransferExecution {
         if !player.is_on_loan()
             && let Some(plan) = &mut player.plan
         {
-            plan.mandate = plan.mandate.for_owner(&club.philosophy);
+            let mandate = plan.mandate.for_owner(&club.philosophy);
+            if mandate != plan.mandate {
+                let shirt = plan.intention.shirt;
+                let mut arrival = PlayerPlan::from_mandate(mandate, plan.started);
+                arrival.intention.shirt = shirt;
+                arrival.owner = Some(club.id);
+                *plan = arrival;
+            }
         }
         Self::add_to_main_team(club, player);
     }
@@ -1270,6 +1277,30 @@ impl TransferExecutor {
             .as_ref()
             .and_then(|terms| terms.loan_end)
             .unwrap_or(loan_end);
+        let owner = data
+            .country(selling_country_id)?
+            .clubs
+            .iter()
+            .find(|c| c.id == selling_club_id)?;
+        let development =
+            transfer
+                .personal_terms
+                .as_ref()
+                .is_some_and(|t| t.development_loan)
+                || owner.transfer_plan.loan_out_candidates.iter().any(|c| {
+                    c.player_id == player_id && c.reason == LoanOutReason::DevelopmentPathway
+                });
+        if development
+            && !transfer.loan_future_fee.is_some_and(|(_, binding)| binding)
+            && owner
+                .teams
+                .iter()
+                .find_map(|team| team.players.find(player_id))
+                .and_then(|p| p.contract.as_ref())
+                .is_none_or(|c| c.expiration <= loan_end + chrono::Duration::days(90))
+        {
+            return None;
+        }
         if loan_end <= date {
             return None;
         }

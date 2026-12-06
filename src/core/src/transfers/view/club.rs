@@ -624,6 +624,7 @@ mod tests {
         future.contract = Some(PlayerClubContract::new(10_000, arrival));
         future.stage_pre_contract(
             PreContractAgreement {
+                mandate: None,
                 signing_reason: None,
                 request_id: None,
                 pitch: None,

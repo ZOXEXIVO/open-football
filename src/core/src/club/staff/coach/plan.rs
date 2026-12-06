@@ -552,7 +552,20 @@ impl CoachSquadPlan {
             .iter()
             .map(|&i| ShirtCandidate {
                 standing: depth.men[i].1,
-                belief: PotentialEstimator::believed_growth(men[i], today),
+                belief: {
+                    let observed = PotentialEstimator::believed_growth(men[i], today);
+                    if !keeper
+                        && !men[i].is_on_loan()
+                        && men[i].plan.as_ref().is_some_and(|p| {
+                            p.intention.reason == crate::club::player::plan::PlanReason::EarnedRole
+                                && p.intention.shirt == Some(depth.slot)
+                        })
+                    {
+                        observed.max(0.5)
+                    } else {
+                        observed
+                    }
+                },
             })
             .collect();
         // The gloves are shared as the goalkeeping order declares them,

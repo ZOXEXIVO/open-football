@@ -1,3 +1,4 @@
+mod ownership;
 use crate::ContractClauseType;
 use crate::club::person::Person;
 use crate::club::player::calculators::{ContractValuation, ValuationContext};
@@ -128,8 +129,9 @@ impl ContractRenewalManager {
         candidates.sort_by(|a, b| {
             let a_urgent = a.final_panic || a.bosman_pressure;
             let b_urgent = b.final_panic || b.bosman_pressure;
-            b_urgent
-                .cmp(&a_urgent)
+            b.plan_priority
+                .cmp(&a.plan_priority)
+                .then(b_urgent.cmp(&a_urgent))
                 .then(a.months_remaining.cmp(&b.months_remaining))
                 .then(
                     Self::status_priority(&b.effective_status)
@@ -179,30 +181,45 @@ impl ContractRenewalManager {
         structure: &WageStructureSnapshot,
         match_highest_used: bool,
     ) -> Option<PlayerContractProposal> {
-        let attempts = team
-            .players
-            .players
+        let player = team.players.find(candidate.player_id)?;
+        Self::offer_for(
+            player,
+            candidate,
+            date,
+            negotiation_skill,
+            judging_ability,
+            team_rep_factor,
+            league_reputation,
+            wage_budget,
+            structure,
+            match_highest_used,
+        )
+    }
+
+    fn offer_for(
+        player_ref: &Player,
+        candidate: &RenewalCandidate,
+        date: NaiveDate,
+        negotiation_skill: u8,
+        judging_ability: u8,
+        team_rep_factor: f32,
+        league_reputation: u16,
+        wage_budget: Option<u32>,
+        structure: &WageStructureSnapshot,
+        match_highest_used: bool,
+    ) -> Option<PlayerContractProposal> {
+        let attempts = player_ref
+            .decision_history
+            .items
             .iter()
-            .find(|p| p.id == candidate.player_id)
-            .map(|p| {
-                p.decision_history
-                    .items
-                    .iter()
-                    .filter(|d| d.decision == DECISION_LABEL && (date - d.date).num_days() < 365)
-                    .count()
-            })
-            .unwrap_or(0);
+            .filter(|d| d.decision == DECISION_LABEL && (date - d.date).num_days() < 365)
+            .count();
 
         let over_cap = attempts >= MAX_RENEWAL_ATTEMPTS_PER_YEAR;
         if over_cap && !candidate.override_attempts_cap {
             return None;
         }
 
-        let player_ref = team
-            .players
-            .players
-            .iter()
-            .find(|p| p.id == candidate.player_id)?;
         let proposal = Self::build_offer(
             player_ref,
             negotiation_skill,
@@ -271,21 +288,30 @@ impl ContractRenewalManager {
             .iter_mut()
             .find(|p| p.id == candidate.player_id)
         {
-            let movement = format!(
-                "{}y · ${}/y",
-                proposal.years,
-                FormattingUtils::format_money(proposal.salary as f64)
-            );
-            player.decision_history.add(
-                date,
-                movement,
-                DECISION_LABEL.to_string(),
-                coach_name.to_string(),
-            );
-            player.mailbox.push(PlayerMessage {
-                message_type: PlayerMessageType::ContractProposal(proposal),
-            });
+            Self::deliver(player, date, proposal, coach_name);
         }
+    }
+
+    fn deliver(
+        player: &mut Player,
+        date: NaiveDate,
+        proposal: PlayerContractProposal,
+        coach_name: &str,
+    ) {
+        let movement = format!(
+            "{}y · ${}/y",
+            proposal.years,
+            FormattingUtils::format_money(proposal.salary as f64)
+        );
+        player.decision_history.add(
+            date,
+            movement,
+            DECISION_LABEL.to_string(),
+            coach_name.to_string(),
+        );
+        player.mailbox.push(PlayerMessage {
+            message_type: PlayerMessageType::ContractProposal(proposal),
+        });
     }
 
     /// Apply the clause helpers that need team-level context once per
@@ -299,7 +325,7 @@ impl ContractRenewalManager {
     /// when the player is still a first-team contributor with
     /// >= 1 appearance per ~5 weeks of the contract window. Otherwise the
     /// > option lapses and the clause is consumed.
-    fn apply_team_level_clauses(team: &mut Team, date: NaiveDate) {
+    pub(crate) fn apply_team_level_clauses(team: &mut Team, date: NaiveDate) {
         // Snapshot ids + salaries so we can compute "top excluding self"
         // without holding two mutable borrows simultaneously.
         let snapshot: Vec<(u32, u32)> = team
@@ -514,7 +540,11 @@ impl ContractRenewalManager {
         // walks for free. Checked on the contract flag as well as the
         // statuses because club-side listers set `is_transfer_listed`
         // without stamping `Lst`.
-        if contract.is_transfer_listed {
+        if contract.is_transfer_listed
+            || player
+                .plan()
+                .is_some_and(|p| !p.intention.wants_extension(contract.expiration))
+        {
             return None;
         }
 
@@ -531,6 +561,9 @@ impl ContractRenewalManager {
 
         Some(RenewalCandidate {
             player_id: player.id,
+            plan_priority: player
+                .plan()
+                .map_or(0, |p| p.intention.renewal_priority(contract.expiration)),
             effective_status: Self::effective_squad_status(player, &contract.squad_status),
             has_market_interest,
             final_panic: true,
@@ -573,7 +606,11 @@ impl ContractRenewalManager {
         // contract flag matters as much as the statuses: club-side
         // listers (surplus trim, salary fallback) set `is_transfer_listed`
         // without stamping `Lst`.
-        if contract.is_transfer_listed {
+        if contract.is_transfer_listed
+            || player
+                .plan()
+                .is_some_and(|p| !p.intention.wants_extension(contract.expiration))
+        {
             return None;
         }
 
@@ -612,12 +649,20 @@ impl ContractRenewalManager {
 
         let override_cap = final_panic || bosman_pressure;
 
-        if !override_cap && Self::recently_offered(player, date) {
+        if player
+            .mailbox
+            .pending()
+            .any(|m| matches!(m.message_type, PlayerMessageType::ContractProposal(_)))
+            || (!override_cap && Self::recently_offered(player, date))
+        {
             return None;
         }
 
         Some(RenewalCandidate {
             player_id: player.id,
+            plan_priority: player
+                .plan()
+                .map_or(0, |p| p.intention.renewal_priority(contract.expiration)),
             effective_status,
             has_market_interest,
             final_panic,
@@ -862,7 +907,41 @@ impl ContractRenewalManager {
 
         Self::honour_demanded_terms(&mut proposal, player, &contract.squad_status);
 
-        Some(proposal)
+        if proposal.years > years
+            && player.plan().is_some_and(|p| {
+                p.intention.objective == crate::club::player::OwnershipObjective::Bridge
+            })
+        {
+            return None;
+        }
+        Self::resale_extension_funded(player, &proposal, date).then_some(proposal)
+    }
+
+    fn resale_extension_funded(
+        player: &Player,
+        proposal: &PlayerContractProposal,
+        date: NaiveDate,
+    ) -> bool {
+        let Some(plan) = player.plan().filter(|p| {
+            p.intention.objective == crate::club::player::OwnershipObjective::DevelopForSale
+        }) else {
+            return true;
+        };
+        let Some(appraisal) = plan.mandate.prospect_appraisal else {
+            return false;
+        };
+        let Some(contract) = player.contract.as_ref() else {
+            return false;
+        };
+        let years = f64::from(proposal.years);
+        let already_owned =
+            ((contract.expiration - date).num_days().max(0) as f64 / 365.25).min(years);
+        let extra_wages =
+            f64::from(proposal.salary) * years - f64::from(contract.salary) * already_owned;
+        let extra_cost = extra_wages.max(0.0)
+            + f64::from(proposal.signing_bonus)
+            + f64::from(proposal.loyalty_bonus);
+        appraisal.expected_receipts > appraisal.expected_cost + extra_cost
     }
 
     fn negotiated_salary(
@@ -882,8 +961,8 @@ impl ContractRenewalManager {
 
         // Anchor never below current salary plus a token bump.
         offered = offered
-            .max(contract.salary + contract.salary / 20)
-            .max(contract.salary + 1);
+            .max(contract.salary.saturating_add(contract.salary / 20))
+            .max(contract.salary.saturating_add(1));
 
         // Urgency escalation: +8% per prior rejection, plus a jolt when
         // Bosman / final-year kicks in. Capped by max_acceptable.
@@ -903,7 +982,7 @@ impl ContractRenewalManager {
         if let Some(ask) = &player.pending_contract_ask
             && ask.desired_salary > offered
         {
-            offered = (offered + ask.desired_salary) / 2;
+            offered = offered.midpoint(ask.desired_salary);
         }
 
         // The club's own sanity ceiling: escalation and ask-convergence never
@@ -911,7 +990,8 @@ impl ContractRenewalManager {
         // possibly be worth. An already-overpaid player still gets the token
         // anchor bump rather than a forced cut — the club just stops chasing
         // the agent's ratchet beyond that.
-        let token_raise = (contract.salary + contract.salary / 20).max(contract.salary + 1);
+        let token_raise = (contract.salary.saturating_add(contract.salary / 20))
+            .max(contract.salary.saturating_add(1));
         offered = offered.min(valuation.max_acceptable.max(token_raise));
 
         // Wage structure protection: only KeyPlayer can break the top-earner
@@ -933,9 +1013,9 @@ impl ContractRenewalManager {
         // player rejects on sight, wasting an attempt).
         if let Some(budget) = wage_budget {
             let salary_delta = offered.saturating_sub(contract.salary);
-            if structure.current_bill + salary_delta > budget {
+            if structure.current_bill.saturating_add(salary_delta) > budget {
                 let remaining = budget.saturating_sub(structure.current_bill);
-                let capped = (contract.salary + remaining).max(contract.salary);
+                let capped = contract.salary.saturating_add(remaining);
                 if capped < valuation.min_acceptable && !candidate.final_panic {
                     // Defer: budget can't fund a credible offer right now.
                     // Final-panic players (last-month expiry) still get
@@ -950,10 +1030,10 @@ impl ContractRenewalManager {
         let budget_pressure = wage_budget
             .map(|b| {
                 let target_delta = offered.saturating_sub(contract.salary);
-                let projected = structure.current_bill + target_delta;
-                if b > 0 && projected > (b * 95 / 100) {
+                let projected = u64::from(structure.current_bill) + u64::from(target_delta);
+                if b > 0 && projected > (u64::from(b) * 95 / 100) {
                     1.0
-                } else if b > 0 && projected > (b * 85 / 100) {
+                } else if b > 0 && projected > (u64::from(b) * 85 / 100) {
                     0.5
                 } else {
                     0.0
@@ -965,9 +1045,16 @@ impl ContractRenewalManager {
         // bonuses + clauses below.
         if budget_pressure > 0.5 {
             offered = ((offered as f32) * (1.0 - 0.05 * budget_pressure)) as u32;
-            offered = offered.max(contract.salary + 1);
+            offered = offered.max(contract.salary.saturating_add(1));
         }
 
+        if let Some(budget) = wage_budget {
+            offered = offered.min(
+                contract
+                    .salary
+                    .saturating_add(budget.saturating_sub(structure.current_bill)),
+            );
+        }
         Some((offered, budget_pressure))
     }
 
@@ -1024,34 +1111,17 @@ impl ContractRenewalManager {
         // return to.
         let candidate = Self::evaluate_for_parent(loanee, date, parent_team.team_type)?;
 
-        let attempts = loanee
-            .decision_history
-            .items
-            .iter()
-            .filter(|d| d.decision == DECISION_LABEL && (date - d.date).num_days() < 365)
-            .count();
-        if attempts >= MAX_RENEWAL_ATTEMPTS_PER_YEAR && !candidate.override_attempts_cap {
-            return None;
-        }
-
-        let (coach_name, negotiation_skill, judging_ability) = Self::resolve_staff(parent_team);
-        let team_rep_factor = parent_team.reputation.overall_score();
-
-        let proposal = Self::build_offer(
+        let (coach_name, skill, judgement) = Self::resolve_staff(parent_team);
+        let proposal = Self::offer_for(
             loanee,
-            negotiation_skill,
-            judging_ability,
+            &candidate,
             date,
-            attempts,
-            team_rep_factor,
+            skill,
+            judgement,
+            parent_team.reputation.overall_score(),
             league_reputation,
             wage_budget,
             structure,
-            &candidate,
-            // Loanee offers run one-at-a-time on the country pass, so
-            // match-highest-earner is allowed in isolation. The parent's
-            // monthly proactive pass already used (or didn't use) the slot
-            // for in-house candidates; loanees shouldn't be starved of it.
             false,
         )?;
         Some((proposal, coach_name))
@@ -1454,6 +1524,7 @@ impl PlayerProfile {
 struct RenewalCandidate {
     player_id: u32,
     effective_status: PlayerSquadStatus,
+    plan_priority: u8,
     has_market_interest: bool,
     final_panic: bool,
     bosman_pressure: bool,
@@ -1470,6 +1541,13 @@ impl ContractRenewalManager {
         player: &Player,
         date: NaiveDate,
     ) -> u8 {
+        if let Some(plan) = player.plan()
+            && plan.intention.objective == crate::club::player::OwnershipObjective::Bridge
+        {
+            return ((plan.intention.horizon - date).num_days().max(1) as u64)
+                .div_ceil(365)
+                .clamp(1, 5) as u8;
+        }
         let mut years: f32 = match squad_status {
             PlayerSquadStatus::KeyPlayer => 4.0,
             PlayerSquadStatus::FirstTeamRegular => 3.5,
@@ -2037,6 +2115,43 @@ mod loanee_evaluate_tests {
         assert!(!case(24, 2), "two are not yet a verdict in his prime");
         assert!(!case(20, 3), "at twenty the club waits a season longer");
         assert!(case(20, 4));
+    }
+
+    #[test]
+    fn ownership_for_resale_requires_enough_return_to_pay_for_new_terms() {
+        use crate::club::board::mandate::ProspectAppraisal;
+        use crate::club::player::OwnershipObjective;
+        let date = d(2030, 1, 1);
+        let mut player = make_loanee(d(2030, 6, 30), d(2030, 5, 1));
+        player.contract_loan = None;
+        player.reconcile_ownership(99, date);
+        let plan = player.plan.as_mut().unwrap();
+        plan.intention.objective = OwnershipObjective::DevelopForSale;
+        plan.mandate.prospect_appraisal = Some(ProspectAppraisal {
+            incumbent: None,
+            home_share: 0.1,
+            confidence: 0.8,
+            expected_receipts: 400_000.0,
+            expected_cost: 350_000.0,
+            destinations: [None; 3],
+            review_on: date,
+        });
+        let proposal = PlayerContractProposal::basic(110_000, 2, 12, 10_000, 0, None);
+        assert!(!ContractRenewalManager::resale_extension_funded(
+            &player, &proposal, date
+        ));
+        player
+            .plan
+            .as_mut()
+            .unwrap()
+            .mandate
+            .prospect_appraisal
+            .as_mut()
+            .unwrap()
+            .expected_receipts = 900_000.0;
+        assert!(ContractRenewalManager::resale_extension_funded(
+            &player, &proposal, date
+        ));
     }
 
     #[test]

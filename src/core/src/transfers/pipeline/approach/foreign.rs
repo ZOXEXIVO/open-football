@@ -445,7 +445,8 @@ impl ForeignApproachPass {
         let (seller_league_rep, seller_club_rep) =
             PlayerValuationCalculator::seller_context_from_club(sell_club);
         let his_value = player.value(date, seller_league_rep, seller_club_rep);
-        let seller_cover = sell_club.seller_cover(player.id, his_value, seller_days_left);
+        let seller_cover =
+            sell_club.seller_cover(player.id, his_value, seller_days_left, date, &[], true);
         // The seller's books, staged now: at resolution time this club
         // sits inside another country's borrow, so the windfall model
         // could not otherwise ask what the fee is worth to him.

@@ -5,6 +5,8 @@ pub mod mindset;
 
 pub mod noise;
 mod performance;
+mod senior;
+pub(crate) use senior::{SeniorRole, SeniorStandard};
 pub mod potential;
 pub mod profile;
 

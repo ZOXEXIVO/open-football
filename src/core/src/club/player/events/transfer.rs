@@ -98,6 +98,12 @@ impl Player {
     /// a loanee walking back into the club that has employed him all
     /// along, which is not signing for anyone.
     pub fn on_spell_change(&mut self, change: SpellChange, joining_club_id: u32, date: NaiveDate) {
+        if change
+            .changed
+            .contains(crate::club::mind::organs::GoalSubject::OwningClub)
+        {
+            self.close_ownership(date);
+        }
         self.mind.on_spell_change(change);
         if joining_club_id != 0 {
             let arriving = self.mind_context(date, Some(joining_club_id));
@@ -126,7 +132,9 @@ impl Player {
     /// what the fallback reads.
     fn install_mandate(
         &mut self,
+        owner: u32,
         mandate: Option<SigningMandate>,
+        terms: Option<&PersonalTermsOffer>,
         fee: f64,
         club_reputation: u16,
         date: NaiveDate,
@@ -136,7 +144,15 @@ impl Player {
         let annual_wage = self.contract.as_ref().map_or(0.0, |c| f64::from(c.salary));
         let mut stamped = mandate.with_money(fee, annual_wage);
         stamped.issued = date;
-        self.plan = Some(PlayerPlan::from_mandate(stamped, date));
+        stamped.bridge = terms.and_then(|t| t.bridge).or(stamped.bridge);
+        let mut plan = PlayerPlan::from_mandate(stamped, date);
+        plan.owner = Some(owner);
+        plan.intention.shirt = plan
+            .intention
+            .shirt
+            .or_else(|| terms.and_then(|t| t.playing_time.as_ref().map(|r| r.position)))
+            .or_else(|| self.positions.primary());
+        self.plan = Some(plan);
     }
 
     /// React to a completed permanent transfer. Resets stats history,
@@ -158,6 +174,9 @@ impl Player {
         // is what phase 1b of `docs/player_mind.md` was waiting on — and
         // recorded *first*, before `reset_on_club_change` wipes the
         // state that decides whether he wanted to go.
+        if t.selling_club_id != 0 {
+            self.reconcile_ownership(t.selling_club_id, t.date);
+        }
         if squad == PlayingSquad::Joining {
             self.remember_the_move(&t);
         } else {
@@ -198,7 +217,14 @@ impl Player {
             t.agreed_wage,
             t.personal_terms.as_ref(),
         );
-        self.install_mandate(t.mandate, t.fee, t.to.reputation, t.date);
+        self.install_mandate(
+            t.buying_club_id,
+            t.mandate,
+            t.personal_terms.as_ref(),
+            t.fee,
+            t.to.reputation,
+            t.date,
+        );
         if let Some(pct) = t.record_sell_on
             && pct > 0.0
             && self.sell_on_obligations.len() < 3
@@ -253,6 +279,25 @@ impl Player {
         buying_league_reputation: u16,
         personal_terms: Option<&PersonalTermsOffer>,
     ) {
+        self.register_free_signing(
+            to,
+            date,
+            buying_club_id,
+            buying_league_reputation,
+            personal_terms,
+            None,
+        );
+    }
+
+    pub(crate) fn register_free_signing(
+        &mut self,
+        to: &TeamInfo,
+        date: NaiveDate,
+        buying_club_id: u32,
+        buying_league_reputation: u16,
+        personal_terms: Option<&PersonalTermsOffer>,
+        mandate: Option<SigningMandate>,
+    ) {
         let previous_salary = self.contract.as_ref().map(|c| c.salary);
         let desire_carry = self.snapshot_desire_carry();
         // Source rep derived from the player's most recent senior club
@@ -283,7 +328,14 @@ impl Player {
             None,
             personal_terms,
         );
-        self.install_mandate(None, 0.0, to.reputation, date);
+        self.install_mandate(
+            buying_club_id,
+            mandate,
+            personal_terms,
+            0.0,
+            to.reputation,
+            date,
+        );
         self.pending_signing = Some(PendingSigning {
             previous_salary,
             fee: 0.0,
@@ -332,6 +384,9 @@ impl Player {
     }
 
     pub(crate) fn register_loan(&mut self, l: LoanCompletion<'_>, squad: PlayingSquad) {
+        if let Some(owner) = l.loan_contract.loan_from_club_id {
+            self.reconcile_ownership(owner, l.date);
+        }
         let borrowing_id = l.borrowing_club_id;
         let desire_carry = self.snapshot_desire_carry();
         let source_club_reputation = l.from.reputation;
@@ -1185,6 +1240,78 @@ mod free_agent_source_aware_tests {
                 loan_buyout: false,
             }
         }
+    }
+
+    #[test]
+    fn ownership_backfill_keeps_served_tenure_and_signed_promises() {
+        let date = FreeAgentFixtures::d(2030, 7, 1);
+        let mut player = FreeAgentFixtures::player(22, 10.0, 3000);
+        let started = FreeAgentFixtures::d(2027, 7, 1);
+        let mut contract =
+            PlayerClubContract::new(50_000, date + Duration::days(200)).starting_on(started);
+        contract.promised_squad_status = Some((PlayerSquadStatus::FirstTeamRegular, date));
+        player.contract = Some(contract);
+        player.reconcile_ownership(10, date);
+        player.reconcile_ownership(10, date + Duration::days(1));
+        let plan = player.plan.as_ref().unwrap();
+        assert_eq!(plan.owner, Some(10));
+        assert_eq!(plan.started, started);
+        assert!(!plan.acquisition_known);
+        assert!(!player.signing_protection_active(date));
+        assert!(plan.revisions.is_empty());
+        assert_eq!(
+            player.contract.as_ref().unwrap().promised_squad_status,
+            Some((PlayerSquadStatus::FirstTeamRegular, date))
+        );
+    }
+
+    #[test]
+    fn ownership_survives_a_foreign_loan_and_closes_once_on_each_permanent_move() {
+        let start = FreeAgentFixtures::d(2026, 8, 1);
+        let end = FreeAgentFixtures::d(2027, 6, 1);
+        let mut parent = MoveFixtures::team("Parent");
+        let mut borrower = MoveFixtures::team("Borrower");
+        parent.league_slug = "england".into();
+        borrower.league_slug = "spain".into();
+        let mut p = FreeAgentFixtures::player(20, 10.0, 3000);
+        p.complete_free_agent_signing(&parent, start, 10, 5000, None);
+        let original = p.plan.as_ref().unwrap().intention;
+        p.complete_loan(LoanCompletion {
+            from: &parent,
+            history_source: &parent,
+            to: &borrower,
+            loan_fee: 0.0,
+            date: start + Duration::days(5),
+            borrowing_club_id: 20,
+            parent_league_reputation: 5000,
+            loan_contract: PlayerClubContract::new_loan(10_000, end, 10, 101, 20),
+        });
+        p.on_pathway_advanced(20, crate::PathwayStage::MoveOn, 60, end);
+        assert_eq!(p.plan.as_ref().unwrap().intention, original);
+        assert_ne!(p.pathway_stage(), crate::PathwayStage::MoveOn);
+        let mut buy = MoveFixtures::completion(&parent, &borrower, 100_000.0, end, false);
+        buy.loan_buyout = true;
+        p.complete_transfer(buy);
+        assert_eq!(p.closed_plans.len(), 1);
+        assert_eq!(p.plan.as_ref().unwrap().owner, Some(20));
+        let later = end + Duration::days(370);
+        let mut repurchase = MoveFixtures::completion(&borrower, &parent, 250_000.0, later, true);
+        repurchase.selling_club_id = 20;
+        repurchase.buying_club_id = 10;
+        p.complete_transfer(repurchase);
+        assert_eq!(p.closed_plans.len(), 2);
+        let active = p.plan.as_ref().unwrap();
+        assert_eq!((active.owner, active.started), (Some(10), later));
+        assert!(active.revisions.is_empty());
+        assert_eq!(p.closed_plans[0].plan.intention, original);
+        let mut retired = p.clone();
+        retired.announce_retirement(later, RetirementReason::Age);
+        retired.announce_retirement(later, RetirementReason::Age);
+        assert_eq!(retired.closed_plans.len(), 3);
+        p.on_spell_change(SpellChange::release(10), 0, later);
+        p.on_spell_change(SpellChange::release(10), 0, later);
+        assert_eq!(p.closed_plans.len(), 3);
+        assert!(p.plan.is_none());
     }
 
     #[test]
