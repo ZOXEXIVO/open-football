@@ -124,6 +124,7 @@ impl Club {
 mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
+    use crate::r#match::SelectionContext;
     use crate::shared::Location;
     use crate::{
         ClubColors, ClubFacilities, ClubFinances, ClubStatus, PeopleNameGeneratorData,
@@ -350,7 +351,7 @@ mod tests {
         let youth = &club.teams.teams[1];
         assert_eq!(youth.players.len(), 23);
         assert_eq!(club.academy.players.len(), 27);
-        let ctx = crate::r#match::SelectionContext {
+        let ctx = SelectionContext {
             date,
             is_friendly: true,
             ..Default::default()

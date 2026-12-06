@@ -1,5 +1,6 @@
 use crate::Tactics;
 use crate::club::staff::CoachMatchSnapshot;
+use crate::r#match::MATCH_TIME_INCREMENT_MS;
 use crate::r#match::ball::Ball;
 use crate::r#match::engine::flow::arena::formation_variant::{
     FormationLine, FormationVariant, VacatedSlot,
@@ -10,6 +11,8 @@ use crate::r#match::{
     FieldSquad, MatchFieldSize, MatchPlayer, MatchSquad, PlayerSide, TransitionSource,
 };
 use nalgebra::Vector3;
+use std::mem::replace;
+use std::mem::swap;
 
 /// Which restart is re-forming the teams, for
 /// [`MatchField::reset_players_positions`].
@@ -331,8 +334,8 @@ impl MatchField {
     }
 
     pub fn swap_squads(&mut self) {
-        std::mem::swap(&mut self.left_side_players, &mut self.right_side_players);
-        std::mem::swap(&mut self.left_team_tactics, &mut self.right_team_tactics);
+        swap(&mut self.left_side_players, &mut self.right_side_players);
+        swap(&mut self.left_team_tactics, &mut self.right_team_tactics);
 
         self.players.iter_mut().for_each(|p| {
             if let Some(side) = &p.side {
@@ -555,7 +558,7 @@ impl MatchField {
 
         // Replace the outgoing player in the field
         if let Some(out_slot) = self.players.iter_mut().find(|p| p.id == player_out_id) {
-            let mut player_out = std::mem::replace(out_slot, player_in);
+            let mut player_out = replace(out_slot, player_in);
 
             // Clear any ball references to the substituted-out player
             self.ball.clear_player_reference(player_out_id);
@@ -600,7 +603,7 @@ impl MatchField {
     /// not drawn, and a figure standing alone in the run-off for the rest of
     /// the match is exactly the scenery this is here to avoid.
     pub fn settle_touchline(&mut self, elapsed_ms: u64) {
-        let ticks = elapsed_ms as f32 / crate::r#match::MATCH_TIME_INCREMENT_MS as f32;
+        let ticks = elapsed_ms as f32 / MATCH_TIME_INCREMENT_MS as f32;
         for player in self.departed.iter_mut() {
             if let Some(stand) = player.touchline.as_mut() {
                 // ⚠ **A man still ON the pitch is jogging off, not strolling

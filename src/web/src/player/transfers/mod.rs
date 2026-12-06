@@ -1,3 +1,4 @@
+use core::transfers::TransferType;
 mod development;
 pub mod routes;
 use development::DevelopmentCareer;
@@ -616,9 +617,9 @@ impl TransfersView {
                     .unwrap_or_default();
 
                 let transfer_type_key = match &t.transfer_type {
-                    core::transfers::TransferType::Permanent => "transfer_type_permanent",
-                    core::transfers::TransferType::Loan(_) => "transfer_type_loan",
-                    core::transfers::TransferType::Free => "transfer_type_free",
+                    TransferType::Permanent => "transfer_type_permanent",
+                    TransferType::Loan(_) => "transfer_type_loan",
+                    TransferType::Free => "transfer_type_free",
                 };
 
                 (
@@ -663,6 +664,7 @@ impl TransfersView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::events::routes::PlayerEventsRoutes;
     use crate::teams::transfers::routes::TeamTransfersRoutes;
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
@@ -691,6 +693,7 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::sync::Arc;
+    use tokio::runtime::Builder;
     use tower::ServiceExt;
 
     fn en_map() -> HashMap<String, String> {
@@ -1415,10 +1418,7 @@ mod tests {
 
     #[test]
     fn transfer_routes_render_localized_club_flags_and_monitoring() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
+        let runtime = Builder::new_current_thread().enable_time().build().unwrap();
         let _runtime_guard = runtime.enter();
         let i18n = Arc::new(crate::I18nManager::new());
         let mut world = monitoring_world();
@@ -1460,7 +1460,7 @@ mod tests {
         };
         let world = state.world.clone();
         let app = routes::PlayerTransfersRoutes::create()
-            .merge(crate::player::events::routes::PlayerEventsRoutes::create())
+            .merge(PlayerEventsRoutes::create())
             .merge(TeamTransfersRoutes::router())
             .with_state(state);
         let country_labels = [

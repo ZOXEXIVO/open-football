@@ -501,6 +501,7 @@ type _RelationshipChangeAlias = RelationshipChange;
 mod tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::personality::language::Language;
     use crate::club::player::personality::language::PlayerLanguage;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -565,9 +566,7 @@ mod tests {
                 .unwrap();
             // Shared native language so MentorshipScorer::compatibility
             // grants the +15 language bonus.
-            p.languages.push(PlayerLanguage::native(
-                crate::club::player::personality::language::Language::English,
-            ));
+            p.languages.push(PlayerLanguage::native(Language::English));
             p
         }
 

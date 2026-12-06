@@ -1,4 +1,5 @@
 use super::{ContinentResult, ContinentalCompetitionResults};
+use crate::continent::Continent;
 use crate::continent::{
     CompetitionTier, ContinentalCompetitions, ContinentalMatchResult, ContinentalMatchday,
     ContinentalQualification, EuropeanLeague, EuropeanLeagueProfile,
@@ -25,7 +26,7 @@ struct DrawPlan {
 }
 
 impl DrawPlan {
-    fn for_date(continent: &crate::continent::Continent, date: NaiveDate) -> Option<Self> {
+    fn for_date(continent: &Continent, date: NaiveDate) -> Option<Self> {
         let is_europe = continent.is_europe();
         let is_south_america = continent.is_south_america();
 
@@ -107,7 +108,7 @@ impl DrawPlan {
         }
     }
 
-    fn conduct(&self, continent: &mut crate::continent::Continent, date: NaiveDate) {
+    fn conduct(&self, continent: &mut Continent, date: NaiveDate) {
         match self.which {
             0 => {
                 debug!(

@@ -1,3 +1,4 @@
+use core::continent::competitions::EuropaLeague;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
@@ -135,7 +136,7 @@ impl EuropaLeagueGet {
     fn build(
         data: &core::SimulatorData,
         i18n: &I18n,
-        el: Option<&core::continent::competitions::EuropaLeague>,
+        el: Option<&EuropaLeague>,
     ) -> (&'static str, Vec<GroupDto>, Vec<KnockoutTieDto>) {
         let mut groups = Vec::new();
         let mut knockout_ties = Vec::new();

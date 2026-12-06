@@ -4,6 +4,7 @@ use crate::r#match::engine::flow::field::ResetReason;
 use crate::r#match::engine::flow::goal;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use nalgebra::Vector3;
+use std::cmp::Ordering;
 
 /// A goal that has been scored and is being celebrated.
 ///
@@ -294,7 +295,7 @@ impl GoalCelebration {
             .min_by(|a, b| {
                 let da = (a.position - ball).norm_squared();
                 let db = (b.position - ball).norm_squared();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                da.partial_cmp(&db).unwrap_or(Ordering::Equal)
             })
             .map(|p| p.id)
     }

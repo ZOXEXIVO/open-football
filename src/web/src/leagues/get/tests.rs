@@ -1,4 +1,5 @@
 use super::fixtures::LeagueFixtures;
+use crate::i18n::SUPPORTED_LANG_CODES;
 use crate::routes::ServerRoutes;
 use crate::{
     AiConfig, EventI18nManager, GameAppData, I18nManager, NewsI18nManager, WorkerRegistry, World,
@@ -26,8 +27,10 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::runtime::Builder;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tower::ServiceExt;
 
 const PAGE: &str = "/fr/leagues/france/ligue-1";
@@ -171,7 +174,7 @@ impl LeagueFixture {
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -266,7 +269,7 @@ impl DecisionFixture {
     }
 
     async fn received(&mut self) -> DecisionRequest {
-        tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+        timeout(Duration::from_secs(5), self.requests.recv())
             .await
             .unwrap()
             .unwrap()
@@ -469,12 +472,11 @@ fn a_delayed_answer_does_not_hold_the_page_or_survive_a_replaced_connection() {
         decision.received().await;
         assert!(!result.is_finished());
 
-        let refreshed =
-            tokio::time::timeout(Duration::from_secs(2), LeagueFixture::get(&app, PAGE))
-                .await
-                .unwrap();
+        let refreshed = timeout(Duration::from_secs(2), LeagueFixture::get(&app, PAGE))
+            .await
+            .unwrap();
         assert_eq!(LeagueFixture::body(refreshed).await, html);
-        tokio::time::timeout(
+        timeout(
             Duration::from_secs(2),
             LeagueFixture::replace_world(&state, LeagueFixture::world()),
         )
@@ -586,7 +588,7 @@ fn lookup_selects_the_best_match_and_rejects_incomplete_or_invalid_batches() {
 #[test]
 fn the_match_marker_has_a_label_in_every_language() {
     let i18n = I18nManager::new();
-    for &lang in crate::i18n::SUPPORTED_LANG_CODES {
+    for &lang in SUPPORTED_LANG_CODES {
         let locale = i18n.for_lang(lang);
         let label = locale.t("match_highlight");
         assert_ne!(label, "match_highlight");

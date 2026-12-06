@@ -16,6 +16,7 @@ use crate::r#match::{
     PlanChange, PlayerSide, ReadCounters, Situation, SquadFit, TacticalFamiliarity,
 };
 use crate::{FormationFamiliarity, MatchTacticType, PlayerPositionType, RoleLevels, Tactics};
+use std::iter::repeat_n;
 
 const HOME: u32 = 1;
 
@@ -154,7 +155,7 @@ fn refresh(field: &mut MatchField, context: &mut MatchContext) {
 fn a_shape_the_side_rarely_plays_is_played_at_a_lower_familiarity_and_its_line_steps_later() {
     let (mut field, mut context) = kickoff();
     context.familiarity_home = FormationFamiliarity::from_starts(
-        std::iter::repeat_n((MatchTacticType::T442, 1.0), 9).chain([(MatchTacticType::T352, 1.0)]),
+        repeat_n((MatchTacticType::T442, 1.0), 9).chain([(MatchTacticType::T352, 1.0)]),
         10,
     );
     refresh(&mut field, &mut context);

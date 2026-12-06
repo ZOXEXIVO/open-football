@@ -45,6 +45,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::ActionCon
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchPlayer, MatchPlayerLite, StateProcessingContext};
 use nalgebra::Vector3;
+use std::env::var;
 
 /// What the attacker can see of the man marking him.
 #[derive(Clone, Copy)]
@@ -107,7 +108,7 @@ impl MarkerEvasion {
         use std::sync::OnceLock;
         static R: OnceLock<f32> = OnceLock::new();
         *R.get_or_init(|| {
-            std::env::var("OF_EVASION_OFFSET")
+            var("OF_EVASION_OFFSET")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::MAX_OFFSET)
@@ -126,7 +127,7 @@ impl MarkerEvasion {
         use std::sync::OnceLock;
         static R: OnceLock<f32> = OnceLock::new();
         *R.get_or_init(|| {
-            std::env::var("OF_EVASION_EDGE")
+            var("OF_EVASION_EDGE")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::EDGE_SPREAD)
@@ -193,7 +194,7 @@ impl MarkerEvasion {
     fn live_cadence() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        !*LEGACY.get_or_init(|| std::env::var("OF_EVASION_LEGACY").is_ok())
+        !*LEGACY.get_or_init(|| var("OF_EVASION_LEGACY").is_ok())
     }
 
     /// Swing of the tracking-read duel, in AI ticks either side of the
@@ -216,7 +217,7 @@ impl MarkerEvasion {
         use std::sync::OnceLock;
         static V: OnceLock<f32> = OnceLock::new();
         *V.get_or_init(|| {
-            std::env::var("OF_READ_SPAN")
+            var("OF_READ_SPAN")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(24.0)

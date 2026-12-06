@@ -4,6 +4,9 @@
 //! painter mixes colours the way a browser composites them, so a tone worked
 //! out here lands on screen the same as it would if it were painted by hand.
 
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb {
     pub r: f32,
@@ -123,8 +126,8 @@ impl Rgb {
     }
 }
 
-impl std::fmt::Display for Rgb {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Rgb {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(&self.css())
     }
 }

@@ -325,6 +325,7 @@ mod tests {
     use crate::academy::ClubAcademy;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::country::result::transfers::ListingPass;
     use crate::country::result::transfers::types::TransferActivitySummary;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
@@ -374,7 +375,7 @@ mod tests {
                 .contract(Some(PlayerClubContract::new(salary, expiration)))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 

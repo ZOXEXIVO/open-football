@@ -1,6 +1,7 @@
 use super::super::HappinessEventContext;
 use super::HappinessEventType;
 use crate::club::player::behaviour_config::HappinessConfig;
+use crate::club::player::happiness::LoanPerformance;
 use chrono::NaiveDate;
 
 #[derive(Debug, Clone)]
@@ -58,7 +59,7 @@ pub struct PlayerHappiness {
     /// Actual official minutes, across league and cup, reset on club change.
     pub official_minutes_since_join: u32,
     /// Competitive performances at the borrower, retained across season rollovers.
-    pub loan_performance: Option<Box<crate::club::player::happiness::LoanPerformance>>,
+    pub loan_performance: Option<Box<LoanPerformance>>,
     /// …the ones the player came on as a substitute.
     pub sub_apps_since_join: u16,
     /// …the ones the player was named to the bench but never used.

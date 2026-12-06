@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 pub mod goalkeeping;
 pub mod routes;
 
@@ -151,8 +152,7 @@ impl TeamStaffPage {
 
 impl StaffGroup {
     fn collect(data: &SimulatorData, team: &core::Team, now: chrono::NaiveDate) -> Vec<StaffGroup> {
-        let mut groups_map: std::collections::HashMap<&str, Vec<StaffMember>> =
-            std::collections::HashMap::new();
+        let mut groups_map: HashMap<&str, Vec<StaffMember>> = HashMap::new();
 
         for staff in team.staffs.iter() {
             let Some(contract) = &staff.contract else {

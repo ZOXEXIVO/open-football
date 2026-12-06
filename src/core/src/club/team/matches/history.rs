@@ -4,6 +4,7 @@ use crate::PlayerPositionType;
 use crate::r#match::TeamScore;
 use chrono::{NaiveDateTime, NaiveTime};
 use std::cmp::Ordering;
+use std::iter::repeat_n;
 use std::sync::Arc;
 
 const DEFAULT_MATCH_LIST_SIZE: usize = 10;
@@ -109,7 +110,7 @@ impl MatchHistory {
                 SHAPE_ALONE + (1.0 - SHAPE_ALONE) * together,
             )
         });
-        let unplayed = std::iter::repeat_n((current, 1.0), Self::RECORD - recent.len());
+        let unplayed = repeat_n((current, 1.0), Self::RECORD - recent.len());
         FormationFamiliarity::from_starts(played.chain(unplayed), Self::RECORD)
     }
 

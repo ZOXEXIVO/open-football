@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
+use std::mem::take;
 
 use crate::club::staff::{CoachDecisionEngine, CoachLiveMatchContext};
 use crate::r#match::engine::coach::TacticalNeed;
@@ -105,8 +106,8 @@ impl Substitutions {
         // pass on the same field still sees it) avoids cloning the memory
         // map twice per match. Empty snapshots (tests / dev_match /
         // wire-format reconstruction) keep the legacy memory-less path.
-        let home_snapshot = std::mem::take(&mut field.home_coach_snapshot);
-        let away_snapshot = std::mem::take(&mut field.away_coach_snapshot);
+        let home_snapshot = take(&mut field.home_coach_snapshot);
+        let away_snapshot = take(&mut field.away_coach_snapshot);
         let home_engine = home_snapshot.as_ref().map(|s| {
             CoachDecisionEngine::new(&s.memory, &s.profile, s.strategy)
                 .with_player_intents(&s.player_intents)

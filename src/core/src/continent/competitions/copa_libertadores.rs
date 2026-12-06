@@ -11,6 +11,7 @@ use crate::r#match::{Match, MatchResult};
 use chrono::{Datelike, NaiveDate, Weekday};
 use log::{debug, info};
 use rustc_hash::FxHashMap;
+use std::mem::discriminant;
 
 pub const COPA_LIBERTADORES_SLUG: &str = "copa-libertadores";
 
@@ -294,10 +295,10 @@ impl CopaLibertadores {
 
     /// True once every fixture scheduled at `stage` has a recorded result.
     fn stage_matches_played(&self, stage: &CompetitionStage) -> bool {
-        let want = std::mem::discriminant(stage);
+        let want = discriminant(stage);
         let mut found = false;
         for m in self.matches.iter() {
-            if std::mem::discriminant(&m.stage) == want {
+            if discriminant(&m.stage) == want {
                 found = true;
                 if m.result.is_none() {
                     return false;
@@ -481,6 +482,7 @@ impl CopaLibertadores {
 mod lifecycle_tests {
     use super::*;
     use crate::continent::ContinentalRankings;
+    use std::mem::discriminant;
 
     fn draw_date() -> NaiveDate {
         NaiveDate::from_ymd_opt(2025, 9, 1).unwrap()
@@ -506,9 +508,9 @@ mod lifecycle_tests {
             copa.apply_match_result(&stage, home, away, 2, 0, None); // leg 1
             copa.apply_match_result(&stage, away, home, 0, 0, None); // leg 2
         }
-        let want = std::mem::discriminant(&stage);
+        let want = discriminant(&stage);
         for m in copa.matches.iter_mut() {
-            if std::mem::discriminant(&m.stage) == want {
+            if discriminant(&m.stage) == want {
                 m.result.get_or_insert((1, 0));
             }
         }
@@ -551,11 +553,11 @@ mod lifecycle_tests {
                 CompetitionStage::QuarterFinals,
                 CompetitionStage::SemiFinals,
             ] {
-                let want = std::mem::discriminant(&stage);
+                let want = discriminant(&stage);
                 let legs: Vec<&ContinentalMatch> = copa
                     .matches
                     .iter()
-                    .filter(|m| std::mem::discriminant(&m.stage) == want)
+                    .filter(|m| discriminant(&m.stage) == want)
                     .collect();
                 for pair in legs.chunks(2) {
                     let (first, ret) = (pair[0], pair[1]);

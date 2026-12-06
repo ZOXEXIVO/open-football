@@ -72,6 +72,8 @@ use crate::r#match::engine::goal::GOAL_WIDTH;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
+use std::env::var;
+use std::sync::OnceLock;
 
 /// Which of the two horizontal axes a boundary plane lies across.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,9 +182,9 @@ impl RunOff {
     /// [`CornerWalk`](crate::r#match::engine::ball::ball::CornerWalk), and for the same reason: the
     /// harness has to be able to measure the arm without a rebuild.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_RUN_OUT")
+            var("OF_RUN_OUT")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })

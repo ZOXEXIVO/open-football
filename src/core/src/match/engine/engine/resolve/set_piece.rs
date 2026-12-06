@@ -21,6 +21,7 @@ use crate::r#match::player::transition::TransitionSource;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::SetPieceDiag;
 use nalgebra::Vector3;
+use std::mem::take;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Corner kicks and goal kicks rewrite ball ownership inside `ball.update`,
@@ -85,7 +86,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // under `SetPieceHold` exactly as they do in the thirty seconds
         // before a real one. Writing the positions on top of that is the
         // last of the corner's three teleports.
-        for station in std::mem::take(&mut field.ball.pending_restart_stations) {
+        for station in take(&mut field.ball.pending_restart_stations) {
             if let Some(idx) = field.player_index(station.player_id) {
                 field.players[idx].set_piece_station = Some(station.position);
             }
@@ -96,7 +97,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             if !CornerWalk::armed() {
                 tc::PlayerTeleportCensus::note_firing(tc::PSITE_CORNER_STATION);
             }
-            let stations = std::mem::take(&mut field.ball.pending_corner_teleports);
+            let stations = take(&mut field.ball.pending_corner_teleports);
             for station in stations {
                 if let Some(idx) = field.player_index(station.player_id) {
                     let p = &mut field.players[idx];

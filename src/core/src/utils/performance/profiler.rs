@@ -1,7 +1,9 @@
 //! The profiler itself: the recording API and the report.
 
+use std::env::var_os;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread::available_parallelism;
 use std::time::Instant;
 
 use super::clock::ProcessClock;
@@ -105,7 +107,7 @@ impl PerformanceProfiler {
     /// tick, and costs one `OnceLock` load after the first.
     pub fn init_from_env() {
         INITIALISED.get_or_init(|| {
-            if std::env::var_os("OF_PERFORMANCE").is_some() {
+            if var_os("OF_PERFORMANCE").is_some() {
                 ENABLED.store(true, Ordering::Relaxed);
                 PerformanceSampler::spawn();
             }
@@ -339,7 +341,7 @@ impl PerformanceProfiler {
         }
         // How much wall time would vanish if every phase ran at the box's
         // full width — the number this whole module exists to shrink.
-        let width = std::thread::available_parallelism()
+        let width = available_parallelism()
             .map(|n| n.get() as f64)
             .unwrap_or(1.0);
         let ideal: f64 = regions

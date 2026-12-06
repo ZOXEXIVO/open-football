@@ -6,9 +6,12 @@
 //! them back through this loader.
 
 use chrono::NaiveDate;
+use core::club::player::statistics::AppearanceCompetition;
+use core::continent::competitions::CompetitionStage;
 use log::info;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use super::compiled::CompiledDatabase;
 use crate::generators::world_start::WorldStart;
@@ -385,11 +388,11 @@ pub struct OdbHistoryItem {
     #[serde(default)]
     pub minutes: Option<u32>,
     #[serde(default)]
-    pub competition_kind: Option<core::club::player::statistics::AppearanceCompetition>,
+    pub competition_kind: Option<AppearanceCompetition>,
     #[serde(default)]
     pub competition_slug: String,
     #[serde(default)]
-    pub round: Option<core::continent::competitions::CompetitionStage>,
+    pub round: Option<CompetitionStage>,
     #[serde(default, rename = "g")]
     pub goals: u16,
     /// Average match rating 0.0–10.0. Zero renders as "-".
@@ -490,11 +493,11 @@ impl PlayersOdb {
                 p.loan = None;
             }
             match slot_of.entry(p.id) {
-                std::collections::hash_map::Entry::Vacant(e) => {
+                Entry::Vacant(e) => {
                     e.insert(kept.len());
                     kept.push(p);
                 }
-                std::collections::hash_map::Entry::Occupied(e) => {
+                Entry::Occupied(e) => {
                     let slot = &mut kept[*e.get()];
                     if Self::authority(&p, opening) > Self::authority(slot, opening) {
                         *slot = p;

@@ -35,6 +35,8 @@ use crate::r#match::{
     MatchPlayerCollection, PlayerSide, StateProcessingContext, StateProcessingHandler,
 };
 use nalgebra::Vector3;
+use std::fs::read_dir;
+use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 
 fn pitch() -> (MatchField, MatchContext) {
@@ -81,7 +83,7 @@ fn every_tackling_door_asks_the_shared_contract() {
         }
 
         fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
+            let Ok(entries) = read_dir(dir) else {
                 return;
             };
             for entry in entries.flatten() {
@@ -109,7 +111,7 @@ fn every_tackling_door_asks_the_shared_contract() {
         if is_declaration(&path) {
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(&path) else {
+        let Ok(src) = read_to_string(&path) else {
             continue;
         };
         let lines: Vec<&str> = src.lines().collect();

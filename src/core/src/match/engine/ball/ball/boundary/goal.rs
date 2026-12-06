@@ -21,6 +21,7 @@ use crate::r#match::engine::ball::ball::runoff::ExitAxis;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, CornerWalk, RestartQuiet, RunOff};
 use crate::r#match::engine::corner_shape::{CornerShape, CornerShapeHold};
 use crate::r#match::engine::goal::GOAL_WIDTH;
+use crate::r#match::engine::set_pieces::CornerRoutine;
 use crate::r#match::engine::set_pieces::SetPieces;
 use crate::r#match::events::EventCollection;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
@@ -954,7 +955,7 @@ impl Ball {
         minute: u32,
         context: &MatchContext,
         players: &[MatchPlayer],
-    ) -> crate::r#match::engine::set_pieces::CornerRoutine {
+    ) -> CornerRoutine {
         let taker_team = taker.team_id;
         let is_home_attacking = taker_team == context.field_home_team_id;
         let (att_goals, def_goals) = if is_home_attacking {

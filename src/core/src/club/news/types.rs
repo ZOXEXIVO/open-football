@@ -1,4 +1,5 @@
 use chrono::{Datelike, NaiveDate};
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -3847,15 +3848,8 @@ impl MatchPerformance {
         u32::from(self.goals) + u32::from(self.assists)
     }
 
-    pub(crate) fn selection_key(
-        &self,
-        tally: impl Fn(&Self) -> u32,
-    ) -> (std::cmp::Reverse<u32>, &str, u32) {
-        (
-            std::cmp::Reverse(tally(self)),
-            &self.fixture_id,
-            self.team_id,
-        )
+    pub(crate) fn selection_key(&self, tally: impl Fn(&Self) -> u32) -> (Reverse<u32>, &str, u32) {
+        (Reverse(tally(self)), &self.fixture_id, self.team_id)
     }
 }
 

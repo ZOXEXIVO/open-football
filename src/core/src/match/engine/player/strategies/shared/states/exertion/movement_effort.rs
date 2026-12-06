@@ -5,6 +5,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use nalgebra::Vector3;
+use std::env::var;
 
 /// Translates a player's current exertion level — the same
 /// [`ActivityIntensity`] the fatigue model reads each tick — into a
@@ -227,13 +228,13 @@ impl MovementEffort {
     fn wr_effort_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_WR_EFFORT_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_WR_EFFORT_OFF").is_ok())
     }
 
     fn det_late_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_DET_LATE_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_DET_LATE_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_CHASE_LEGACY` set, the chase model
@@ -266,7 +267,7 @@ impl MovementEffort {
     pub fn chase_legacy() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        *LEGACY.get_or_init(|| std::env::var("OF_CHASE_LEGACY").is_ok())
+        *LEGACY.get_or_init(|| var("OF_CHASE_LEGACY").is_ok())
     }
 
     /// One AI tick of the velocity ramp — the momentum model that makes
@@ -397,7 +398,7 @@ impl MovementEffort {
     pub fn ramp_legacy() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        *LEGACY.get_or_init(|| std::env::var("OF_RAMP_LEGACY").is_ok())
+        *LEGACY.get_or_init(|| var("OF_RAMP_LEGACY").is_ok())
     }
 
     #[inline]

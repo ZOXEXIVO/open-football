@@ -6,6 +6,7 @@
 //! seeds from OS entropy and keeps its historical unseeded behaviour.
 
 use core::utils::random::engine::RandomEngine;
+use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Splitmix64-based generator. Small, fast, and statistically fine for
@@ -75,7 +76,7 @@ impl HydrationRng {
     pub fn normal(&mut self) -> f32 {
         let u1 = self.f32().max(1e-10);
         let u2 = self.f32();
-        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+        (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos()
     }
 }
 

@@ -58,6 +58,7 @@
 use crate::PlayerPositionType;
 use crate::r#match::StateProcessingContext;
 use crate::r#match::player::strategies::players::ops::midfielder_skill::MidfielderSkillProfile;
+use std::env::var;
 
 /// **Control arm for the whole role layer.**
 ///
@@ -84,7 +85,7 @@ impl MidfieldPlay {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
         *LEGACY.get_or_init(|| {
-            std::env::var("OF_MID_LEGACY")
+            var("OF_MID_LEGACY")
                 .map(|v| v != "0" && !v.is_empty())
                 .unwrap_or(false)
         })

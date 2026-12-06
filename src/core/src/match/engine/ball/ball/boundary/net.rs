@@ -42,6 +42,7 @@
 //! times harder than the back one.
 
 use crate::r#match::ball::events::GoalSide;
+use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{Ball, GoalOrigin};
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
 
@@ -241,8 +242,7 @@ impl GoalNet {
     /// captured goals. Read off [`GoalFrame`](crate::r#match::engine::ball::ball::frame::GoalFrame) so
     /// the woodwork and the netting can never disagree about how big a
     /// football is.
-    const BALL_RADIUS_UNITS: f32 =
-        crate::r#match::engine::ball::ball::frame::GoalFrame::BALL_RADIUS * 8.0;
+    const BALL_RADIUS_UNITS: f32 = GoalFrame::BALL_RADIUS * 8.0;
 
     /// Contact with the mesh scrubs rotation off almost completely.
     const SPIN_RETAINED: f32 = 0.45;
@@ -359,8 +359,8 @@ impl GoalNet {
         }
 
         // Roof netting, sloping back from the crossbar.
-        let roof_plane = self.roof_at(self.depth_at(ball.position.x).max(0.0))
-            - crate::r#match::engine::ball::ball::frame::GoalFrame::BALL_RADIUS;
+        let roof_plane =
+            self.roof_at(self.depth_at(ball.position.x).max(0.0)) - GoalFrame::BALL_RADIUS;
         let over_roof = ball.position.z - roof_plane;
         let on_roof = over_roof > -Self::CONTACT_SKIN_METRES;
         if over_roof > 0.0 {

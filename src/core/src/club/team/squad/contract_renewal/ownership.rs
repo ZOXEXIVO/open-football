@@ -1,4 +1,5 @@
 use super::*;
+use crate::transfers::view::club::ClubView;
 use crate::{Club, SimulatorData};
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
@@ -26,9 +27,7 @@ impl ContractRenewalManager {
         let mut decisions = Vec::new();
         for country in countries {
             for club in &country.clubs {
-                let pending =
-                    crate::transfers::view::club::ClubView::incoming_payroll(country, club.id, 0)
-                        as u32;
+                let pending = ClubView::incoming_payroll(country, club.id, 0) as u32;
                 Self::owner_decisions(
                     club,
                     loans.get(&club.id).map_or(&[], Vec::as_slice),

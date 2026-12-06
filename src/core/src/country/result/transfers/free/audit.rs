@@ -23,6 +23,7 @@ use crate::world::{FreeAgentFlowCounters, SimulatorData};
 use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::FxHashMap;
+use std::array::from_fn;
 
 /// One player's full market-stall picture. Mirrors the fields the
 /// matcher decides on, plus the world-scan eligibility counters that
@@ -423,7 +424,7 @@ impl FreeAgentMarketAuditor {
             }
         }
 
-        let buckets = std::array::from_fn(|i| FreeAgentPoolBucketStat {
+        let buckets = from_fn(|i| FreeAgentPoolBucketStat {
             label: LABELS[i],
             count: counts[i],
             avg_career_pressure: if counts[i] > 0 {

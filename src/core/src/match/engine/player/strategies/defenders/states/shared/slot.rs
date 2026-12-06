@@ -6,6 +6,8 @@ use crate::r#match::DefensiveDuty;
 use crate::r#match::StateProcessingContext;
 use crate::r#match::defenders::states::shared::{DefensiveLine, LineStep};
 use nalgebra::Vector3;
+use std::env::var;
+use std::iter::once;
 
 pub struct DefensiveSlot;
 
@@ -37,7 +39,7 @@ impl DefensiveSlot {
     pub fn line_drop_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_DEFENDER_LINE_DROP").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_DEFENDER_LINE_DROP").is_ok_and(|v| v == "off"))
     }
 
     /// How far the line drops off the carrier, in units: growing with the
@@ -54,7 +56,7 @@ impl DefensiveSlot {
             .players()
             .teammates()
             .all()
-            .chain(std::iter::once(ctx.player.into()))
+            .chain(once(ctx.player.into()))
             .map(|mate| (mate.position - carrier.position).xy().norm())
             .fold(f32::MAX, f32::min);
         let time = ((pressure - Self::PRESSED) / (Self::UNPRESSED - Self::PRESSED)).clamp(0.0, 1.0);

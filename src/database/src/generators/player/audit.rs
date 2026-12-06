@@ -5,11 +5,17 @@
 
 use super::*;
 use std::collections::{BTreeMap, HashSet};
+use std::env::var;
+use std::fs::File;
+use std::fs::read;
+use std::fs::read_dir;
+use std::io::BufWriter;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 
-fn player_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read source database") {
+fn player_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in read_dir(dir).expect("read source database") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             player_files(&path, files);
@@ -27,18 +33,18 @@ fn player_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
 #[test]
 #[ignore = "requires the external source database via OPEN_FOOTBALL_DATA"]
 fn audit_source_ability() {
-    let root = std::env::var("OPEN_FOOTBALL_DATA").expect("set OPEN_FOOTBALL_DATA");
+    let root = var("OPEN_FOOTBALL_DATA").expect("set OPEN_FOOTBALL_DATA");
     let mut files = Vec::new();
     player_files(Path::new(&root), &mut files);
     files.sort();
-    let mut output = std::env::var("ABILITY_AUDIT_OUTPUT").ok().map(|path| {
-        std::io::BufWriter::new(std::fs::File::create(path).expect("create audit output"))
-    });
+    let mut output = var("ABILITY_AUDIT_OUTPUT")
+        .ok()
+        .map(|path| BufWriter::new(File::create(path).expect("create audit output")));
     let mut seen = HashSet::new();
     let mut errors: BTreeMap<String, Vec<i32>> = BTreeMap::new();
     let (mut partial, mut invalid) = (0, 0);
     for path in &files {
-        let bytes = std::fs::read(path).expect("read player");
+        let bytes = read(path).expect("read player");
         let record: OdbPlayer = match serde_json::from_slice(&bytes) {
             Ok(record) => record,
             Err(err) => panic!("{}: {err}", path.display()),

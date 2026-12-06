@@ -1,4 +1,5 @@
 use crate::club::board::mandate::{MandatePurpose, ProspectObjective, SigningMandate};
+use crate::club::player::happiness::LoanSpellVerdict;
 use crate::league::Season;
 use crate::{ClubPhilosophy, MatchTacticType, PathwayStage, PlayerPositionType};
 use chrono::{Duration, NaiveDate};
@@ -171,7 +172,7 @@ pub enum IntentionEvidence {
     Loan {
         eligible: u16,
         minutes: u32,
-        verdict: crate::club::player::happiness::LoanSpellVerdict,
+        verdict: LoanSpellVerdict,
     },
     Contract {
         expiry: NaiveDate,

@@ -119,6 +119,8 @@ impl CountryWorkers {
 mod tests {
     use super::*;
     use rayon::prelude::*;
+    use std::panic::AssertUnwindSafe;
+    use std::panic::catch_unwind;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -216,7 +218,7 @@ mod tests {
             RandomEngine::with_country_stream(100, || {
                 let first = RandomEngine::gen_f64().to_bits();
                 if panic_inside {
-                    let _ = std::panic::catch_unwind(|| {
+                    let _ = catch_unwind(|| {
                         RandomEngine::with_country_stream(200, || {
                             RandomEngine::gen_f32();
                             panic!("failed country");
@@ -230,7 +232,7 @@ mod tests {
         let workers = CountryWorkers::new(3).unwrap();
         let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
         let finished = AtomicU32::new(0);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| {
             workers.map(
                 vec![0, 1, 2],
                 date,

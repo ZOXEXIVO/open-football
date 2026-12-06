@@ -12,6 +12,7 @@ use crate::r#match::player::strategies::RestartHold;
 use crate::r#match::player::strategies::shared::team::ShapeDiscipline;
 use crate::r#match::shared_states::{LooseBallChase, ShapeTempo};
 use nalgebra::Vector3;
+use std::env::var;
 
 mod line_step;
 mod read;
@@ -402,7 +403,7 @@ impl DefensiveRecovery {
     pub fn loose_recovery_legacy() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        *LEGACY.get_or_init(|| std::env::var("OF_LOOSE_RECOVERY_LEGACY").is_ok())
+        *LEGACY.get_or_init(|| var("OF_LOOSE_RECOVERY_LEGACY").is_ok())
     }
 }
 

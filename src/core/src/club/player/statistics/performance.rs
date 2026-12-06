@@ -5,6 +5,12 @@ use crate::r#match::engine::ball::ball::GoalOrigin;
 use crate::r#match::engine::result::player_stats::AerialDuels;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::{MatchResultRaw, PlayerMatchEndStats};
+#[cfg(test)]
+use std::mem::replace;
+#[cfg(test)]
+use std::mem::take;
+#[cfg(test)]
+use std::sync::Arc;
 
 /// Individual facts retained from a settled stat line. An absent line or
 /// rating is distinct from a recorded match in which the player had no shots.
@@ -108,11 +114,11 @@ pub(crate) struct TestDisplay;
 #[cfg(test)]
 impl TestDisplay {
     pub(crate) fn preseason(player: &mut crate::Player, date: chrono::NaiveDate, level: u8) {
-        let official = std::mem::take(&mut player.statistics);
+        let official = take(&mut player.statistics);
         Self::at_level(player, date, level);
-        let preseason = std::mem::replace(&mut player.statistics, official);
+        let preseason = replace(&mut player.statistics, official);
         for mut evidence in preseason.appearance_evidence().iter().cloned() {
-            std::sync::Arc::make_mut(&mut evidence.context).competition =
+            Arc::make_mut(&mut evidence.context).competition =
                 Some(super::AppearanceCompetition::Friendly);
             player.friendly_statistics.add_appearance_evidence(evidence);
         }

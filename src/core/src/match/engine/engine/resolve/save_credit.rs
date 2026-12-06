@@ -8,6 +8,7 @@
 use crate::r#match::SaveOutcome;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::psychology::PositiveEvent;
+use std::mem::take;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// Consume `Ball::pending_save_credit` left behind by the physics
@@ -24,7 +25,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let Some((keeper_id, shooter_id)) = field.ball.pending_save_credit.take() else {
             return;
         };
-        let on_frame = std::mem::take(&mut field.ball.pending_save_on_frame);
+        let on_frame = take(&mut field.ball.pending_save_on_frame);
         // One pass over the 22-player list resolves both ids. The team-
         // mismatch guard is defence in depth against any accidental
         // same-team shooter — deflections through the save handler
@@ -61,7 +62,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let save_site = field.ball.pending_save_site;
         field.ball.pending_save_site = 1;
         let _ = save_site; // only read by the `match-logs` accounting below
-        let spot_kick = std::mem::take(&mut field.ball.pending_save_spot_kick);
+        let spot_kick = take(&mut field.ball.pending_save_spot_kick);
         // Going wide or over: he still touched it, but it kept nothing out.
         if !on_frame {
             #[cfg(feature = "match-logs")]

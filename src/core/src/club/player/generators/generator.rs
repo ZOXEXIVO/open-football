@@ -11,6 +11,8 @@ use crate::{
 };
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
+use std::cmp;
+use std::f32::consts::PI;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -104,7 +106,7 @@ impl PlayerGenerator {
     fn random_normal() -> f32 {
         let u1 = RandomEngine::gen_f32().max(1e-10);
         let u2 = RandomEngine::gen_f32();
-        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+        (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos()
     }
 }
 
@@ -1177,12 +1179,12 @@ impl PlayerGenerator {
         indices[..mid].sort_by(|&a, &b| {
             weights[b]
                 .partial_cmp(&weights[a])
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(cmp::Ordering::Equal)
         });
         indices[mid..].sort_by(|&a, &b| {
             weights[a]
                 .partial_cmp(&weights[b])
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(cmp::Ordering::Equal)
         });
 
         let n_strengths = 2 + (RandomEngine::gen_f32() * 3.0) as usize; // 2-4
@@ -1614,6 +1616,7 @@ impl PlayerGenerator {
 mod academy_realism_tests {
     use super::{AcademyGenerationContext, AcademyIntakeState, PlayerGenerator};
     use crate::club::player::registry::{SkillCategory, SkillId};
+    use crate::utils::DateUtils;
     use crate::{PeopleNameGeneratorData, PlayerPositionType};
     use chrono::NaiveDate;
 
@@ -1906,7 +1909,7 @@ mod academy_realism_tests {
                             Some(u32::from(age)),
                             "a player recruited at age {age} on {now} was born on {birth}"
                         );
-                        assert_eq!(crate::utils::DateUtils::age(birth, now), age);
+                        assert_eq!(DateUtils::age(birth, now), age);
                     }
                 }
             }

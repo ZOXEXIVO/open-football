@@ -1,11 +1,15 @@
 //! How ready a club is to replace a player it is being asked to sell.
 
 use super::coverage::FormationCover;
+use crate::club::board::promise::PromiseType;
+use crate::club::player::PlanMilestone;
 use crate::club::player::squad::PathwayStage;
 use crate::club::staff::PlannedRole;
 use crate::club::staff::perception::SeniorRole;
+use crate::transfers::pipeline::Handover;
 use crate::transfers::pipeline::WatchAvailability;
-use crate::{Club, PlayerPositionType, PlayerSquadStatus};
+use crate::transfers::value::PlayerValuationCalculator;
+use crate::{Club, PlayerSquadStatus};
 use chrono::NaiveDate;
 
 /// The pieces of a club's readiness to replace one man, each 0..1.
@@ -105,13 +109,11 @@ impl Club {
             return false;
         }
         if player.plan().is_none_or(|p| {
-            !p.stage.is_first_team()
-                || p.intention.milestone != crate::club::player::PlanMilestone::ReadySuccessor
+            !p.stage.is_first_team() || p.intention.milestone != PlanMilestone::ReadySuccessor
         }) {
             return true;
         }
-        let (league, club) =
-            crate::transfers::value::PlayerValuationCalculator::seller_context_from_club(self);
+        let (league, club) = PlayerValuationCalculator::seller_context_from_club(self);
         let estimate = player.value(date, league, club);
         self.seller_cover(player.id, estimate, None, date, &[], false)
             .viable_route
@@ -119,7 +121,7 @@ impl Club {
 
     pub(crate) fn handover_successor(
         &self,
-        job: crate::transfers::pipeline::Handover,
+        job: Handover,
         required: u8,
         reserved: &[u32],
         date: NaiveDate,
@@ -195,10 +197,11 @@ impl Club {
                 .board
                 .sale_mandate
                 .is_some_and(|m| m.player_id == player_id && offer >= m.asking_price)
-                && self.board.promises.active().any(|p| {
-                    p.promise_type == crate::club::board::promise::PromiseType::SaleMandate
-                        && date <= p.due_date
-                }),
+                && self
+                    .board
+                    .promises
+                    .active()
+                    .any(|p| p.promise_type == PromiseType::SaleMandate && date <= p.due_date),
             net_cash: offer,
             fair_ratio: None,
             replacement: readiness.replacement,
@@ -231,7 +234,7 @@ impl Club {
         let Some(player) = main.players.find(player_id) else {
             return none;
         };
-        let shirt: PlayerPositionType = main
+        let shirt = main
             .staffs
             .head_coach()
             .squad_plan

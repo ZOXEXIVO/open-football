@@ -13,6 +13,7 @@ use crate::utils::PerformanceProfiler;
 use crate::{Club, ClubResult, PlayerResult, SimulationResult};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::prelude::IntoParallelRefMutIterator;
+use std::mem::take;
 
 /// The per-club result fan-out: reconcile the lookup once, run every club
 /// worker in parallel, then merge the staged operations serially in club
@@ -21,7 +22,7 @@ pub struct CountryClubFanout;
 
 impl CountryClubFanout {
     pub fn reconcile(country: &mut Country) -> CountryLookupIndex {
-        let mut lookup = std::mem::take(&mut country.lookup);
+        let mut lookup = take(&mut country.lookup);
         PerformanceProfiler::stage("country_lookup_reconcile", 3, || lookup.reconcile(country));
         lookup
     }
@@ -71,7 +72,7 @@ impl CountryClubFanout {
             if !result.academy_released_players.is_empty() {
                 deferred
                     .free_agent_players
-                    .extend(std::mem::take(&mut result.academy_released_players));
+                    .extend(take(&mut result.academy_released_players));
             }
         }
     }

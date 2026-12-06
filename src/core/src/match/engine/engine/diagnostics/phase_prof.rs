@@ -13,6 +13,7 @@
 //! summed per worker thread and reported per match.
 
 use std::cell::RefCell;
+use std::env::var_os;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -63,7 +64,7 @@ impl PhaseProf {
     /// Read `OF_PHASE_PROF` once and latch the global flag. Cheap to call
     /// on every match start (a single env read + atomic store).
     pub fn init_from_env() {
-        if std::env::var_os("OF_PHASE_PROF").is_some() {
+        if var_os("OF_PHASE_PROF").is_some() {
             ENABLED.store(true, Ordering::Relaxed);
         }
     }

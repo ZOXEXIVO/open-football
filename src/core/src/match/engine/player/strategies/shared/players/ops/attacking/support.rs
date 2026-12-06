@@ -56,6 +56,7 @@
 
 use crate::r#match::StateProcessingContext;
 use nalgebra::Vector3;
+use std::cmp::Ordering;
 
 pub struct SupportOffer;
 
@@ -173,7 +174,7 @@ impl SupportOffer {
             .opponents()
             .all()
             .map(|o| (o.position, (o.position - carrier).magnitude()))
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
             .map(|(pos, _)| pos)
     }
 

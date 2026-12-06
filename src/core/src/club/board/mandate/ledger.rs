@@ -110,6 +110,8 @@ impl MandateLedger {
     /// Closed mandates the ledger carries. Past this the oldest go; a
     /// board argues about its recent record, not its whole history.
     const MAX_ROWS: usize = 24;
+    /// Intention revisions the ledger carries, across every player.
+    const MAX_REVISIONS: usize = 96;
 
     pub(crate) fn record_revision(
         &mut self,
@@ -127,7 +129,7 @@ impl MandateLedger {
             return;
         }
         self.revisions.push((player, spell, revision));
-        if self.revisions.len() > 96 {
+        if self.revisions.len() > Self::MAX_REVISIONS {
             self.revisions.remove(0);
         }
     }

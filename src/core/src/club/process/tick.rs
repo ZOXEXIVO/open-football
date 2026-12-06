@@ -11,6 +11,7 @@ use crate::club::ClubResult;
 use crate::club::board::FfpStatus;
 use crate::club::board::context::BoardContext;
 use crate::club::news::ClubAffair;
+use crate::club::team::squad::ContractRenewalManager;
 use crate::context::GlobalContext;
 use chrono::NaiveDate;
 
@@ -192,10 +193,7 @@ impl Club {
                 .into_iter()
                 .flatten()
             {
-                crate::club::team::squad::ContractRenewalManager::apply_team_level_clauses(
-                    &mut self.teams.teams[idx],
-                    date,
-                );
+                ContractRenewalManager::apply_team_level_clauses(&mut self.teams.teams[idx], date);
             }
             self.review_philosophy();
             self.review_pathways(date);

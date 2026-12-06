@@ -19,7 +19,14 @@ use core::r#match::{
 use log::{debug, error, info, warn};
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::io;
+use std::io::ErrorKind;
+use std::mem::discriminant;
+use std::mem::replace;
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::spawn_blocking;
+use tokio::time::sleep;
 
 pub struct WorkerServer {
     port: u16,
@@ -71,7 +78,7 @@ impl WorkerServer {
                     error!("worker: accept error: {}", e);
                     // Don't tight-loop on a persistent accept failure;
                     // give the listener a moment to recover.
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    sleep(Duration::from_millis(250)).await;
                 }
             }
         }
@@ -107,14 +114,14 @@ impl WorkerConnection {
         WorkerConnection { stream }
     }
 
-    async fn serve(mut self) -> std::io::Result<()> {
+    async fn serve(mut self) -> io::Result<()> {
         if !self.handshake().await? {
             return Ok(());
         }
         self.service_loop().await
     }
 
-    async fn handshake(&mut self) -> std::io::Result<bool> {
+    async fn handshake(&mut self) -> io::Result<bool> {
         // Handshake is the mandatory first frame on every connection.
         let first: Request = Frame::read(&mut self.stream).await?;
         match first {
@@ -168,7 +175,7 @@ impl WorkerConnection {
             other => {
                 let reason = format!(
                     "expected Handshake as first message, got {:?}",
-                    std::mem::discriminant(&other)
+                    discriminant(&other)
                 );
                 warn!("worker: protocol violation — {}", reason);
                 Frame::write(&mut self.stream, &Response::HandshakeRejected { reason }).await?;
@@ -178,20 +185,20 @@ impl WorkerConnection {
         Ok(true)
     }
 
-    async fn service_loop(&mut self) -> std::io::Result<()> {
+    async fn service_loop(&mut self) -> io::Result<()> {
         // Service loop — one Request → one Response, in order, until
         // the coordinator drops the connection.
         loop {
             let req: Request = match Frame::read(&mut self.stream).await {
                 Ok(r) => r,
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
             };
             self.handle_request(req).await?;
         }
     }
 
-    async fn handle_request(&mut self, req: Request) -> std::io::Result<()> {
+    async fn handle_request(&mut self, req: Request) -> io::Result<()> {
         match req {
             Request::PlayBatch { items } => self.handle_play_batch(items).await?,
             Request::Ping => {
@@ -215,7 +222,7 @@ impl WorkerConnection {
         Ok(())
     }
 
-    async fn handle_play_batch(&mut self, items: Vec<MatchEnvelope>) -> std::io::Result<()> {
+    async fn handle_play_batch(&mut self, items: Vec<MatchEnvelope>) -> io::Result<()> {
         // `play_batch` is CPU-bound (it runs the full match
         // engine for every item). Run it on the blocking
         // pool so this connection's tokio worker thread
@@ -228,17 +235,16 @@ impl WorkerConnection {
         // write) for the completion log below.
         let count = items.len();
         let timer = LatencyTimer::start();
-        let (outcomes, replays) =
-            match tokio::task::spawn_blocking(move || Self::play_batch(items)).await {
-                Ok(o) => o,
-                Err(e) => {
-                    let resp = Response::Error {
-                        reason: format!("worker task panicked: {}", e),
-                    };
-                    Frame::write(&mut self.stream, &resp).await?;
-                    return Ok(());
-                }
-            };
+        let (outcomes, replays) = match spawn_blocking(move || Self::play_batch(items)).await {
+            Ok(o) => o,
+            Err(e) => {
+                let resp = Response::Error {
+                    reason: format!("worker task panicked: {}", e),
+                };
+                Frame::write(&mut self.stream, &resp).await?;
+                return Ok(());
+            }
+        };
         let replay_bytes: usize = replays.iter().map(|(_, a)| a.byte_len()).sum();
         info!(
             "worker: processed batch matches={} in {} ms ({} replay(s), {} KiB)",
@@ -387,7 +393,7 @@ impl WorkerConnection {
     /// `empty()` in place, which bakes to the empty segment list that makes the
     /// viewer say so instead.
     fn take_track(result: &mut MatchResultRaw) -> Option<ResultMatchPositionData> {
-        let data = std::mem::replace(&mut result.position_data, ResultMatchPositionData::empty());
+        let data = replace(&mut result.position_data, ResultMatchPositionData::empty());
         (!data.is_empty()).then_some(data)
     }
 }

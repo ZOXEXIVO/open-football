@@ -20,6 +20,7 @@ use super::recording_globals::RecordingGlobals;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::{PlayerPosition, PlayerPositions};
 use crate::club::team::tactics::MatchTacticType;
+use crate::r#match::MatchPlayer;
 use crate::r#match::engine::context::MatchEngineConfig;
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::goal::GoalSequence;
@@ -116,7 +117,7 @@ fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> MatchSquad {
                 .player_attributes(attributes)
                 .build()
                 .unwrap();
-            crate::r#match::MatchPlayer::from_player(team_id, &player, *position, false, None)
+            MatchPlayer::from_player(team_id, &player, *position, false, None)
         })
         .collect();
 

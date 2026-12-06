@@ -1,5 +1,6 @@
 use crate::InternationalCalendar;
 use chrono::{Duration, NaiveDate};
+use std::cmp::Reverse;
 
 /// How far a domestic fixture moves to give both clubs a rest between their
 /// matches — the rearrangement a league makes when a club is in Europe.
@@ -58,7 +59,7 @@ impl FixtureRest {
         candidates
             .iter()
             .enumerate()
-            .max_by_key(|(order, day)| (gap(**day), std::cmp::Reverse(*order)))
+            .max_by_key(|(order, day)| (gap(**day), Reverse(*order)))
             .map(|(_, day)| *day)
             .unwrap_or(nominal)
     }

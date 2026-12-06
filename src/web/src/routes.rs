@@ -27,7 +27,9 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::http::header::ACCEPT_LANGUAGE;
+use axum::http::header::CONTENT_TYPE;
 use axum::middleware::Next;
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use core::SimulatorData;
@@ -49,7 +51,7 @@ impl ServerRoutes {
         let world = state.world.snapshot();
         let xml = Sitemap::render(world.as_deref(), &date);
 
-        ([(axum::http::header::CONTENT_TYPE, "application/xml")], xml)
+        ([(CONTENT_TYPE, "application/xml")], xml)
     }
 }
 
@@ -183,7 +185,7 @@ impl ServerRoutes {
             .merge(WorkersRoutes::routes())
             .merge(AiRoutes::routes())
             .fallback(DefaultHandler::serve)
-            .layer(axum::middleware::from_fn(Self::redirect_on_error))
+            .layer(from_fn(Self::redirect_on_error))
     }
 }
 

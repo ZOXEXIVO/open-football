@@ -6,6 +6,7 @@ use crate::club::news::{
 use crate::continent::competitions::{
     CHAMPIONS_LEAGUE_ID, CONFERENCE_LEAGUE_ID, COPA_LIBERTADORES_ID, EUROPA_LEAGUE_ID,
 };
+use crate::league::LeaguePlayoff;
 use crate::league::PlayoffRoundLabel;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::{FieldSquad, MatchResult, PlayerMatchEndStats, SubstitutionReason};
@@ -13,6 +14,7 @@ use crate::world::SimulatorData;
 use chrono::NaiveDate;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp::Reverse;
 
 impl WeeklyMatchFacts {
     /// Read the week's completed matches once and keep only the things
@@ -404,7 +406,7 @@ impl WeeklyMatchFacts {
     /// week and decided nothing.
     fn absorb_playoff(
         &mut self,
-        playoff: &crate::league::LeaguePlayoff,
+        playoff: &LeaguePlayoff,
         week_start: NaiveDate,
         week_end: NaiveDate,
     ) {
@@ -468,7 +470,7 @@ impl WeeklyMatchFacts {
             tally
                 .iter()
                 .min_by_key(|(player_id, (goals, first_strike))| {
-                    (std::cmp::Reverse(*goals), *first_strike, **player_id)
+                    (Reverse(*goals), *first_strike, **player_id)
                 })
         else {
             return;

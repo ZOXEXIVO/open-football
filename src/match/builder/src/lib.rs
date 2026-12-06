@@ -13,6 +13,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -470,7 +471,7 @@ impl MatchViewer {
     /// contents still moves its mtime, and that alone is enough to recompile
     /// the web crate and re-link the binary behind it — two minutes of LTO to
     /// arrive back at the same bytes.
-    fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
         if fs::read(path).is_ok_and(|existing| existing == bytes) {
             return Ok(());
         }

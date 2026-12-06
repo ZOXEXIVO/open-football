@@ -24,6 +24,7 @@ use crate::r#match::shared_states::{
 };
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
 use nalgebra::Vector3;
+use std::cmp::Ordering;
 use std::env::var;
 use std::sync::OnceLock;
 
@@ -631,9 +632,9 @@ impl Ball {
     /// difficulty blend. `OF_TOUCH_STRETCH=<f32>` overrides for
     /// titration; `0` restores the pre-change difficulty exactly.
     fn touch_stretch_weight() -> f32 {
-        static W: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static W: OnceLock<f32> = OnceLock::new();
         *W.get_or_init(|| {
-            std::env::var("OF_TOUCH_STRETCH")
+            var("OF_TOUCH_STRETCH")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.30)
@@ -947,7 +948,7 @@ impl Ball {
             .min_by(|a, b| {
                 let da = (a.position - spot).norm_squared();
                 let db = (b.position - spot).norm_squared();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                da.partial_cmp(&db).unwrap_or(Ordering::Equal)
             })
             .map(|p| p.id);
 

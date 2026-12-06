@@ -2,6 +2,7 @@ use crate::league::Season;
 use crate::r#match::PlayerMatchEndStats;
 use crate::{NationalTeamLevel, PlayerFieldPositionGroup};
 use chrono::NaiveDate;
+use std::sync::Arc;
 
 /// Info about a team context for recording history events.
 #[derive(Debug, Clone)]
@@ -16,7 +17,7 @@ pub struct TeamInfo {
 #[derive(Debug, Clone, Default)]
 pub struct PlayerStatistics {
     /// Fixture evidence is shared by the live, frozen and display copies of a stat slice.
-    pub appearances: Option<std::sync::Arc<Vec<super::AppearanceEvidence>>>,
+    pub appearances: Option<Arc<Vec<super::AppearanceEvidence>>>,
     pub played: u16,
     pub played_subs: u16,
 

@@ -1,6 +1,7 @@
 use crate::shared::default_handler::Assets;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 /// One language's key→text map within a single scope.
@@ -76,8 +77,8 @@ impl LocaleCatalog {
                 continue;
             };
 
-            let json_str = std::str::from_utf8(&data.data)
-                .unwrap_or_else(|_| panic!("Invalid UTF-8 in {}", path));
+            let json_str =
+                from_utf8(&data.data).unwrap_or_else(|_| panic!("Invalid UTF-8 in {}", path));
             // Tolerate a UTF-8 BOM at the start of the file — Windows
             // editors / PowerShell sometimes prepend one and serde_json
             // rejects it as "expected value at line 1 column 1".

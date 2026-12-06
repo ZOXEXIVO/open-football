@@ -6,7 +6,9 @@
 //! leaving, dream-move collapse, bid rejection) lives in
 //! [`super::transfer_social`].
 
+use crate::club::mind::organs::GoalSubject;
 use chrono::{Duration, NaiveDate};
+use std::mem::take;
 
 use super::types::{LoanCompletion, PlayingSquad, TransferCompletion};
 use crate::TeamInfo;
@@ -98,10 +100,7 @@ impl Player {
     /// a loanee walking back into the club that has employed him all
     /// along, which is not signing for anyone.
     pub fn on_spell_change(&mut self, change: SpellChange, joining_club_id: u32, date: NaiveDate) {
-        if change
-            .changed
-            .contains(crate::club::mind::organs::GoalSubject::OwningClub)
-        {
+        if change.changed.contains(GoalSubject::OwningClub) {
             self.close_ownership(date);
         }
         self.mind.on_spell_change(change);
@@ -370,7 +369,7 @@ impl Player {
     /// the player. Used by execution to route money to past beneficiaries
     /// before crediting the current seller.
     pub fn drain_sell_on_obligations(&mut self) -> Vec<SellOnObligation> {
-        std::mem::take(&mut self.sell_on_obligations)
+        take(&mut self.sell_on_obligations)
     }
 
     /// React to a completed loan. The parent contract is preserved; the

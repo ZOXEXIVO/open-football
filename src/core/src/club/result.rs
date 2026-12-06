@@ -891,7 +891,7 @@ impl ClubResult {
         date: NaiveDate,
         ability: i16,
         market_value: f64,
-        asset_class: crate::club::team::squad::SquadAssetClass,
+        asset_class: SquadAssetClass,
         asset_ctx: SquadAssetContext,
         squad_tier: crate::TeamType,
         facts: &SalaryFallbackFacts,
@@ -1084,7 +1084,9 @@ mod tests {
     use crate::club::player::mailbox::{PlayerContractAsk, RejectionReason};
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::player::personality::PlayerDecisionHistory;
+    use crate::club::player::statistics::TestDisplay;
     use crate::competitions::global::GlobalCompetitions;
+    use crate::continent::Continent;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -1154,7 +1156,7 @@ mod tests {
             .contract(contract)
             .build()
             .unwrap();
-        crate::club::player::statistics::TestDisplay::at_level(&mut player, d(2026, 1, 1), ability);
+        TestDisplay::at_level(&mut player, d(2026, 1, 1), ability);
         player
     }
 
@@ -1239,8 +1241,7 @@ mod tests {
     }
 
     fn make_sim(country: Country, today: NaiveDate) -> SimulatorData {
-        let continent =
-            crate::continent::Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
+        let continent = Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
         SimulatorData::new(
             today.and_hms_opt(12, 0, 0).unwrap(),
             vec![continent],

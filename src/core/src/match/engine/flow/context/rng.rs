@@ -12,6 +12,8 @@
 //! `MatchRng::from_entropy()`, which derives a single seed at context
 //! construction so live production matches stay non-deterministic
 //! without a global RNG inside the tick loop.
+use rand::distr::Distribution;
+use rand::distr::StandardUniform;
 use rand::distr::uniform::{SampleRange, SampleUniform};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::cell::RefCell;
@@ -148,7 +150,7 @@ impl MatchRng {
     #[inline]
     pub fn random<T>(&self) -> T
     where
-        rand::distr::StandardUniform: rand::distr::Distribution<T>,
+        StandardUniform: Distribution<T>,
     {
         self.inner.borrow_mut().random::<T>()
     }

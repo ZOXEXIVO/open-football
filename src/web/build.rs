@@ -5,6 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -155,7 +156,7 @@ fn main() {
 /// list. Rewriting one with identical contents still moves its mtime, and that
 /// alone recompiles `web` and re-links the binary behind it under fat LTO. The
 /// read costs microseconds; the write it avoids costs two minutes.
-fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read(path).is_ok_and(|existing| existing == bytes) {
         return Ok(());
     }

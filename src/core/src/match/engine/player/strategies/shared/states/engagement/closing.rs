@@ -2,6 +2,7 @@ use super::distances::TackleEngagement;
 use crate::r#match::player::strategies::shared::passing::FlankPlay;
 use crate::r#match::{MatchPlayerLite, StateProcessingContext, SteeringBehavior};
 use nalgebra::Vector3;
+use std::env::var;
 
 /// Where a man closing the ball carrier stands: a stride off him,
 /// goal-side, across the line from the carrier to the danger in our box,
@@ -66,8 +67,8 @@ impl ClosingPoint {
         *V.get_or_init(|| Self::titrated("OF_CLOSE_RACE_GAIN", 2.5))
     }
 
-    fn titrated(var: &str, default: f32) -> f32 {
-        std::env::var(var)
+    fn titrated(key: &str, default: f32) -> f32 {
+        var(key)
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(default)
@@ -252,6 +253,7 @@ impl StationKeeping {
 mod tests {
     use super::ClosingPoint;
     use nalgebra::Vector3;
+    use std::iter::empty;
 
     const W: f32 = 840.0;
     const H: f32 = 545.0;
@@ -336,7 +338,7 @@ mod tests {
     fn with_nobody_in_the_box_he_stands_on_the_line_to_goal() {
         let carrier = Vector3::new(740.0, 120.0, 0.0);
         let standing = Vector3::zeros();
-        let point = closing(carrier, standing, 0.9).point(std::iter::empty());
+        let point = closing(carrier, standing, 0.9).point(empty());
         let to_goal = heading(goal(), carrier);
         let run = Vector3::new(1.0, 0.0, 0.0);
         let along = heading(point, carrier);

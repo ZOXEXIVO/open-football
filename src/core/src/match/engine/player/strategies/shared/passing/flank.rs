@@ -58,6 +58,7 @@ use crate::r#match::{MatchContext, MatchPlayerLite, PlayerSide, StateProcessingC
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
+use std::cmp::Ordering;
 
 /// What the wide area is offering the carrier.
 #[derive(Debug, Clone, Copy)]
@@ -466,7 +467,7 @@ impl FlankPlay {
             .max_by(|a, b| {
                 side.forward_delta(me.x, a.position.x)
                     .partial_cmp(&side.forward_delta(me.x, b.position.x))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
                     .then(b.id.cmp(&a.id))
             })
     }

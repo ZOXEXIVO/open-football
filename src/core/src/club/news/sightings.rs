@@ -1,5 +1,6 @@
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 /// A scout's individual observation of a player who took the field.
@@ -82,7 +83,7 @@ impl<'a> WeeklyScoutVisits<'a> {
                 visits.sort_unstable_by_key(|entry| {
                     let visit = entry.visit;
                     (
-                        std::cmp::Reverse(visit.date),
+                        Reverse(visit.date),
                         visit.club_id,
                         visit.fixture_id.as_ref(),
                     )

@@ -1,3 +1,5 @@
+use core::continent::Continent;
+use std::cmp::Ordering;
 pub mod routes;
 
 use crate::countries::{CountryLookup, CountryMenu};
@@ -120,7 +122,7 @@ impl CountrySquadPage {
     fn template(
         data: &core::SimulatorData,
         country: &Country,
-        continent: &core::continent::Continent,
+        continent: &Continent,
         i18n: I18n,
         route_params: &CountrySquadRequest,
         level: NationalTeamLevel,
@@ -217,7 +219,7 @@ impl SquadRows {
         players.sort_by(|a, b| {
             a.position_sort
                 .partial_cmp(&b.position_sort)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
         });
 
         players

@@ -1,6 +1,9 @@
 #![cfg_attr(not(test), forbid(clippy::too_many_lines))]
 #![cfg_attr(test, allow(clippy::too_many_lines))]
 
+use simulator_core::utils::cpu::CpuFeatures;
+use std::process::Command;
+use tokio::runtime::Handle;
 #[cfg(all(test, feature = "match-stub"))]
 mod tests {
     mod census;
@@ -42,10 +45,7 @@ async fn main() {
 
     env_logger::Builder::from_env(Env::default().default_filter_or("debug")).init();
 
-    info!(
-        "SIMD: {}",
-        simulator_core::utils::cpu::CpuFeatures::simd_kernel_name()
-    );
+    info!("SIMD: {}", CpuFeatures::simd_kernel_name());
 
     let settings = Settings::from_env();
 
@@ -71,7 +71,7 @@ async fn main() {
     // the same match_threads value as the local rayon pool.
     MatchDispatcherRegistry::set(Box::new(DistributedDispatcher::new(
         workers.clone(),
-        tokio::runtime::Handle::current(),
+        Handle::current(),
         settings.match_threads,
     )));
 
@@ -103,7 +103,7 @@ async fn main() {
     // Open browser
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = Command::new("cmd")
             .args(["/C", "start", "http://localhost:18000"])
             .spawn();
     }

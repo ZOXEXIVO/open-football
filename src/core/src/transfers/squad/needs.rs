@@ -25,6 +25,7 @@
 use crate::club::Club;
 use crate::club::team::squad::MIN_FIRST_TEAM_SQUAD;
 use crate::{PlayerFieldPositionGroup, PlayerPositionType};
+use std::cmp::Ordering;
 
 /// Minimum goalkeepers a first team should carry — one starter plus
 /// at least one credible deputy. Below this the club can't survive a
@@ -721,7 +722,7 @@ impl EmergencyProjectedSquad {
             .iter()
             .min_by(|a, b| {
                 a.1.partial_cmp(&b.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
                     .then_with(|| a.2.cmp(&b.2))
             })
             .map(|(g, _, _)| *g)

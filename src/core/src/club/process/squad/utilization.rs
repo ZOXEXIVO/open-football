@@ -708,6 +708,7 @@ mod tests {
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::player::plan::PlayerPlan;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -779,7 +780,7 @@ mod tests {
                 .build()
                 .unwrap();
             p.statistics.played = played;
-            crate::club::player::statistics::TestDisplay::at_level(&mut p, Self::date(), ca);
+            TestDisplay::at_level(&mut p, Self::date(), ca);
             p
         }
 
@@ -812,7 +813,7 @@ mod tests {
                 .contract(Some(contract))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            TestDisplay::at_level(&mut player, Self::date(), ca);
             player
         }
 

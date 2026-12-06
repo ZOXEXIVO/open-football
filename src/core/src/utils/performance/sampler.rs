@@ -13,6 +13,8 @@
 //! phase — how much wall time was spent at each width.
 
 use std::sync::{Mutex, OnceLock};
+use std::thread::Builder;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::clock::ProcessClock;
@@ -69,14 +71,14 @@ impl PerformanceSampler {
     /// Start the sampling thread. Called once, from the profiler's env latch.
     pub fn spawn() {
         Self::origin();
-        std::thread::Builder::new()
+        Builder::new()
             .name("performance_sampler".into())
             .spawn(|| {
                 let start = Self::origin();
                 let mut last_wall = start.elapsed().as_nanos() as u64;
                 let mut last_cycles = ProcessClock::cycles();
                 loop {
-                    std::thread::sleep(SAMPLE_INTERVAL);
+                    sleep(SAMPLE_INTERVAL);
                     let wall = start.elapsed().as_nanos() as u64;
                     let cycles = ProcessClock::cycles();
                     let dt = wall.saturating_sub(last_wall);

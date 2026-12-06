@@ -1,4 +1,5 @@
 use crate::club::board::manager::ManagerMarketTick;
+use crate::club::team::squad::ContractRenewalManager;
 use crate::competitions::simulation::GlobalCompetitionSimulator;
 use crate::country::result::transfers::free::audit::FreeAgentMarketAuditor;
 use crate::utils::PerformanceProfiler;
@@ -40,7 +41,7 @@ impl WorldPass {
         let today = data.date.date();
 
         LoanWageSettlement::settle(data);
-        crate::club::team::squad::ContractRenewalManager::review_owners(data, today);
+        ContractRenewalManager::review_owners(data, today);
 
         // Long-unemployed free agents eventually hang up the boots.
         // Gated internally on `free_since` >= 12mo, with a deterministic

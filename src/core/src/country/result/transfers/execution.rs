@@ -2738,6 +2738,7 @@ mod development_pathway_tests {
         PlayerSkills, StaffCollection, Team, TeamCollection, TeamReputation, TrainingSchedule,
     };
     use chrono::NaiveTime;
+    use std::slice::from_ref;
 
     /// Domestic prospect-purchase world: a National-tier seller holds the
     /// young player; an Elite buyer with a deep forward group buys him.
@@ -3730,7 +3731,7 @@ mod development_pathway_tests {
                 sale.player_id,
                 Some(sale.buying_club_id),
             );
-            let moves = TransferExecutor::move_all(&mut data, std::slice::from_ref(&sale), date);
+            let moves = TransferExecutor::move_all(&mut data, from_ref(&sale), date);
             assert_eq!(moves.moved, [sale.player_id]);
             ApproachPass::cleanup_player_transfer_interest_batch(&mut data, &moves.moved);
             assert!(
@@ -3743,7 +3744,7 @@ mod development_pathway_tests {
             TransferExecutor::stage_pathways(
                 &mut data,
                 &OnceCell::new(),
-                std::slice::from_ref(&sale),
+                from_ref(&sale),
                 &moves,
                 date,
             );

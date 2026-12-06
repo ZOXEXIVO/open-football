@@ -358,6 +358,8 @@ mod tests {
     use super::*;
     use crate::shared::performance_fixture::PerformanceFixture;
     use crate::worker::transport::Frame;
+    use core::club::staff::CoachMemory;
+    use core::club::staff::perception::RoleReading;
     use core::r#match::{FootballEngine, MatchEngineConfig, MatchResultRaw};
     use core::{MatchTacticType, PlayerPositionType, PlayerSkills};
     use std::fmt::Write as _;
@@ -507,17 +509,16 @@ mod tests {
                 succeeds: None,
             },
         );
-        let mut memory = core::club::staff::CoachMemory::default();
+        let mut memory = CoachMemory::default();
         memory.player_id = id;
         memory.tactical_trust = 0.81;
         memory.training_trust = 0.9;
         coach.memory.seed(memory);
         home.coach_snapshot = Some(coach);
-        home.substitutes[2].bench_assessment.duties[2] =
-            Some(core::club::staff::perception::RoleReading {
-                level: 139.0,
-                confidence: 0.74,
-            });
+        home.substitutes[2].bench_assessment.duties[2] = Some(RoleReading {
+            level: 139.0,
+            confidence: 0.74,
+        });
         let (remote_home, remote_away) = (across_the_wire(&home), across_the_wire(&away));
         let seen = remote_home.coach_snapshot.as_ref().unwrap();
         assert_eq!(seen.player_intents[&id].owed, 1.2);

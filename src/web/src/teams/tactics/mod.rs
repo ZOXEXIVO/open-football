@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
@@ -341,7 +342,7 @@ impl TacticsLineupBuilder {
             .max_by_key(|p| {
                 let pos_level = p.positions.get_level(*slot) as i32;
                 let level = Self::fit(p, *slot, observer, date).map_or(0, |v| v.round() as i32);
-                (pos_level * 10 + level, std::cmp::Reverse(p.id))
+                (pos_level * 10 + level, Reverse(p.id))
             })
             .copied()
     }

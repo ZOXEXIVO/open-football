@@ -158,6 +158,9 @@ impl CountryLoader {
 #[cfg(test)]
 mod tests {
     use super::CountryLoader;
+    use crate::loaders::CompiledDatabase;
+    use core::league::LeagueCollection;
+    use core::transfers::gate::OfferView;
 
     #[test]
     fn named_domestic_cups_resolve_onto_countries() {
@@ -203,7 +206,7 @@ mod tests {
             );
         }
 
-        let raw: HashSet<&str> = crate::loaders::CompiledDatabase::get()
+        let raw: HashSet<&str> = CompiledDatabase::get()
             .countries
             .iter()
             .map(|c| c.slug.as_str())
@@ -407,7 +410,7 @@ mod tests {
             .slug("brazil".into())
             .name("Brazil".into())
             .continent_id(3)
-            .leagues(core::league::LeagueCollection::new(vec![]))
+            .leagues(LeagueCollection::new(vec![]))
             .clubs(vec![])
             .build()
             .unwrap();
@@ -473,9 +476,8 @@ mod tests {
                 );
                 assert_eq!(ordinary.language_affinity, 1.0);
                 assert!(ordinary.place_familiarity < preferred.place_familiarity);
-                let assess = |offer: &core::transfers::gate::OfferView| {
-                    PlayerOfferAppraisal::appraise(&stance, offer, 0.0, &cfg)
-                };
+                let assess =
+                    |offer: &OfferView| PlayerOfferAppraisal::appraise(&stance, offer, 0.0, &cfg);
                 let ordinary_demand = assess(&ordinary).reservation_wage;
                 let preferred_demand = assess(&preferred).reservation_wage;
                 assert!(ordinary_demand > preferred_demand);

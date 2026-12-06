@@ -27,6 +27,7 @@
 use rustc_hash::FxHashMap;
 #[cfg(test)]
 use std::cell::Cell;
+use std::cmp;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::club::player::personality::Language;
@@ -369,7 +370,7 @@ impl MarketMap {
         let mut ranked: Vec<(u32, f32)> = totals.into_iter().collect();
         ranked.sort_by(|a, b| {
             b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
         ranked.truncate(limit);
@@ -532,6 +533,7 @@ impl RegionPrestigeTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn facts(
         id: u32,
@@ -687,7 +689,7 @@ mod tests {
     /// window is never open while another such test is running. Memory
     /// `core_suite_rng_flakiness` already records one class of
     /// order-dependent failure in this suite; this is not a second.
-    static PRESTIGE_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static PRESTIGE_TABLE_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn published_prestige_wins_over_the_authored_constant() {

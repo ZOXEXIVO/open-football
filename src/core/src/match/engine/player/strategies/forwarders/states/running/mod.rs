@@ -624,9 +624,9 @@ impl ForwardRunningState {
         // and the runner converts via the box-arrival carve-out.
         let fwd_stuck = ctx.player().pressure().is_under_immediate_pressure()
             || !self.has_open_space_ahead(ctx);
-        if distance_to_goal < 130.0 && fwd_stuck
-        && let Some(runner) =
-            crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::ShotDecision::cutback_to_arriving_runner(ctx)
+        if distance_to_goal < 130.0
+            && fwd_stuck
+            && let Some(runner) = ShotDecision::cutback_to_arriving_runner(ctx)
         {
             #[cfg(feature = "match-logs")]
             {

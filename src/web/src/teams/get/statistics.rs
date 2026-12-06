@@ -88,7 +88,7 @@ impl SquadStatistics {
         date: NaiveDate,
     ) {
         let records = stats.appearance_evidence();
-        let documented: u32 = records.iter().map(|r| u32::from(r.appearances)).sum();
+        let documented = records.iter().map(|r| u32::from(r.appearances)).sum();
         if records.is_empty() && side == Some(&team.slug) {
             self.totals.merge_from(stats);
             return;
@@ -114,8 +114,8 @@ impl SquadStatistics {
                 self.incomplete = true;
                 self.unsplit = self.unsplit.saturating_add(r.appearances);
                 self.totals.merge_from(stats);
-                self.totals.played -= stats.played;
-                self.totals.played_subs -= stats.played_subs;
+                self.totals.played = self.totals.played.saturating_sub(stats.played);
+                self.totals.played_subs = self.totals.played_subs.saturating_sub(stats.played_subs);
                 return;
             }
             self.totals.merge_from(&aggregate);

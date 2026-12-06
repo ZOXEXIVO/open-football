@@ -19,6 +19,7 @@ use crate::r#match::{
 };
 use nalgebra::Vector3;
 use std::cell::RefCell;
+use std::slice::Iter;
 
 pub struct GameTickContext {
     pub positions: MatchObjectsPositions,
@@ -742,7 +743,7 @@ impl RosterJoin {
     }
 
     #[inline]
-    pub fn iter(&self) -> std::slice::Iter<'_, RosterEntryLive> {
+    pub fn iter(&self) -> Iter<'_, RosterEntryLive> {
         self.entries.iter()
     }
 }

@@ -6,6 +6,7 @@ use core::PeopleNameGeneratorData;
 use core::utils::IntegerUtils;
 use core::{AcademyGenerationContext, AcademyIntakeState, PlayerGenerator as CorePlayerGenerator};
 use core::{Player, TeamType};
+use std::cmp::Ordering;
 
 /// Per-position role allocation. Each position bucket (GK/DEF/MID/ST)
 /// carries its own queue of `SquadRole` slots so role quality is spread
@@ -575,7 +576,7 @@ impl CountryCardFiller {
                 (row.weight > 0.0 && id != country_id).then_some((id, row.weight))
             })
             .collect();
-        sources.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        sources.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
         sources.truncate(Self::MAX_SOURCES);
         Self::allocate(&sources, foreign_percent)
     }

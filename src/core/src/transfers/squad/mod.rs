@@ -3674,6 +3674,7 @@ mod investment_appetite_tests {
         TrainingSchedule,
     };
     use chrono::NaiveTime;
+    use std::slice::from_ref;
 
     struct AppetiteFx;
 
@@ -3790,7 +3791,7 @@ mod investment_appetite_tests {
             watched.age = age;
             club.transfer_plan.remember_known_player(watched.clone());
             assert_eq!(
-                InvestmentWatch::build(&club, std::slice::from_ref(&incumbent), date)
+                InvestmentWatch::build(&club, from_ref(&incumbent), date)
                     .targets()
                     .len(),
                 1

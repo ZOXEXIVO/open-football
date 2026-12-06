@@ -227,6 +227,7 @@ impl DivisionSides {
 mod tests {
     use super::{DivisionSides, LeagueNewsroomTick};
     use crate::PlayerFieldPositionGroup;
+    use crate::club::news::NewsDesk;
     use crate::club::news::{NewsEditor, NewsStory, NewsStoryKind, NewspaperIssue, PressMood};
     use crate::league::awards::{MonthlyAwardsSnapshot, MonthlyStatLeader};
     use crate::league::{ChartsDesk, LeagueNewsroom};
@@ -318,11 +319,11 @@ mod tests {
 
         let charts = edition
             .iter()
-            .filter(|story| story.desk() == crate::club::news::NewsDesk::Charts)
+            .filter(|story| story.desk() == NewsDesk::Charts)
             .count();
         let market = edition
             .iter()
-            .filter(|story| story.desk() == crate::club::news::NewsDesk::Market)
+            .filter(|story| story.desk() == NewsDesk::Market)
             .count();
 
         assert_eq!(charts, 5, "the whole five-man chart prints, not four of it");
@@ -428,9 +429,7 @@ mod tests {
             number: 1,
             date: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
             mood: PressMood::Steady,
-            stories: vec![
-                crate::club::news::NewsStory::new(NewsStoryKind::LeagueTopScorer, march).about(9),
-            ],
+            stories: vec![NewsStory::new(NewsStoryKind::LeagueTopScorer, march).about(9)],
             results: Vec::new(),
         });
         room.close_month(march);

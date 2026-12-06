@@ -900,7 +900,9 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::league::Season;
+    use crate::r#match::PlayerMatchEndStats;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -969,7 +971,7 @@ mod tests {
                 .contract(Some(contract))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            TestDisplay::at_level(&mut player, Self::date(), ca);
             player
         }
 
@@ -984,7 +986,7 @@ mod tests {
             p.player_attributes.potential_ability = ca.saturating_add(40);
             p.attributes.professionalism = 18.0;
             p.attributes.ambition = 18.0;
-            crate::club::player::statistics::TestDisplay::at_level(
+            TestDisplay::at_level(
                 &mut p,
                 Self::date() - chrono::Duration::days(145),
                 ca.saturating_sub(38),
@@ -1002,7 +1004,7 @@ mod tests {
             p.statistics.average_rating = rating;
             let position = p.position();
             for game in 0..games {
-                crate::club::player::statistics::TestDisplay::record(
+                TestDisplay::record(
                     &mut p,
                     Self::date() - chrono::Duration::days(2 * i64::from(game)),
                     position,
@@ -1145,8 +1147,8 @@ mod tests {
         let slot = PlayerPositionType::Striker;
         let mut prospect = Fx::player(92, slot, 60, 18, 30, PlayerSquadStatus::NotNeeded);
         prospect.statistics = PlayerStatistics::default();
-        let line = crate::r#match::PlayerMatchEndStats::neutral(slot.position_group(), 7, 5.2);
-        crate::club::player::statistics::TestDisplay::record_line(&mut prospect, date, slot, &line);
+        let line = PlayerMatchEndStats::neutral(slot.position_group(), 7, 5.2);
+        TestDisplay::record_line(&mut prospect, date, slot, &line);
         let club = Fx::club(Fx::squad_with(vec![prospect]));
         let context = SquadAssetContext::build(&club, date);
         let prospect = club.teams.main().unwrap().players.find(92).unwrap();

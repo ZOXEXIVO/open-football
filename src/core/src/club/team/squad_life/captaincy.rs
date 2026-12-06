@@ -44,6 +44,7 @@ use crate::{
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use std::cmp::Ordering;
+use std::mem::take;
 
 /// Cooldown (days) on each captaincy event so monthly recalculation
 /// oscillation around an evenly-matched leadership group doesn't spam
@@ -399,7 +400,7 @@ impl<'a> CaptaincyModel<'a> {
                 .map(|p| self.evaluate(p))
                 .collect()
         } else {
-            std::mem::take(&mut primary)
+            take(&mut primary)
         };
 
         pool.sort_by(Self::cmp_candidates);

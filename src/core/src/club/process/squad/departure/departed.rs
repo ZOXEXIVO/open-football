@@ -372,6 +372,7 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::transfers::pipeline::{WatchAvailability, WatchlistEntry};
@@ -423,7 +424,7 @@ mod tests {
                 .contract(Some(contract))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::day(), level);
+            TestDisplay::at_level(&mut player, Self::day(), level);
             player
         }
 

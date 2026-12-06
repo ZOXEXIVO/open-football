@@ -22,6 +22,7 @@ use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::{PlayerFieldPositionGroup, PlayerSquadStatus};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::env::var;
 
 /// His belief in himself as a player.
 #[derive(Debug, Clone, Copy)]
@@ -189,7 +190,7 @@ impl MindSwitch {
         use std::sync::OnceLock;
         static ARMED: OnceLock<bool> = OnceLock::new();
         *ARMED.get_or_init(|| {
-            std::env::var("OF_MIND_OFF")
+            var("OF_MIND_OFF")
                 .map(|v| v.is_empty() || v == "0")
                 .unwrap_or(true)
         })

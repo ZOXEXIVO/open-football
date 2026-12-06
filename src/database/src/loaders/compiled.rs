@@ -7,6 +7,8 @@
 //! Parsing happens exactly once per process via [`OnceLock`]; every `*Loader`
 //! reads from the cached [`CompiledDatabase`].
 
+use flate2::read::GzDecoder;
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
 
@@ -67,7 +69,7 @@ impl CompiledDatabase {
     }
 
     fn decode(compressed: &[u8]) -> Result<CompiledDatabase, String> {
-        let mut dec = flate2::read::GzDecoder::new(compressed);
+        let mut dec = GzDecoder::new(compressed);
         let mut json = String::new();
         dec.read_to_string(&mut json)
             .map_err(|e| format!("gunzip: {e}"))?;
@@ -100,7 +102,7 @@ impl CompiledDatabase {
     /// id → display name for clubs that only appear in player career
     /// history. Empty when the database predates the section, which just
     /// restores the old blank-club rendering.
-    pub fn history_club_names(&self) -> std::collections::HashMap<u32, String> {
+    pub fn history_club_names(&self) -> HashMap<u32, String> {
         self.history_clubs
             .iter()
             .map(|c| (c.id, c.name.clone()))

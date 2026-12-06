@@ -1,5 +1,6 @@
 use super::observation::{SessionAttribution, TrainingObservation};
 use crate::HappinessEventType;
+use crate::club::player::condition::load::RECOVERY_DEBT_HEAVY;
 use crate::club::player::development::{SessionWork, SkillKey};
 use crate::club::player::training::result::{PlayerTrainingResult, TrainingOutcomeBreakdown};
 use crate::transfers::deal::coaching::CoachingBlock;
@@ -934,9 +935,7 @@ impl PlayerTraining {
         if effects.fatigue_change > 100.0 {
             push(TrainingEventEvidence::HighWorkload, &mut evidence);
         }
-        if recovery_debt >= crate::club::player::condition::load::RECOVERY_DEBT_HEAVY
-            || workload_spike
-        {
+        if recovery_debt >= RECOVERY_DEBT_HEAVY || workload_spike {
             push(TrainingEventEvidence::Overloaded, &mut evidence);
         }
         if cond_pct_u < 60

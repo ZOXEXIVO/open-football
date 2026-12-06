@@ -1,5 +1,6 @@
 use super::{NewsStory, NewsStoryDetail, NewsStoryKind, PlayingTimeConcern};
 use crate::{TransferInterestSource, TransferInterestStage};
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewsAngle {
@@ -112,9 +113,9 @@ impl NewsStory {
         match (self.kind, self.detail.as_deref()) {
             (NewsStoryKind::HatTrick, Some(NewsStoryDetail::Performance(deed))) => {
                 Some(match deed.goals_for.cmp(&deed.goals_against) {
-                    std::cmp::Ordering::Greater => HatTrickWin,
-                    std::cmp::Ordering::Equal => HatTrickDraw,
-                    std::cmp::Ordering::Less => HatTrickDefeat,
+                    Ordering::Greater => HatTrickWin,
+                    Ordering::Equal => HatTrickDraw,
+                    Ordering::Less => HatTrickDefeat,
                 })
             }
             (NewsStoryKind::SuperSub, Some(NewsStoryDetail::Performance(deed))) => {

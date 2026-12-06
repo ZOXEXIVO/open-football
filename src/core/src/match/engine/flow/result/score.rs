@@ -7,6 +7,7 @@
 
 use super::highlights::GoalDetail;
 use serde::{Deserialize, Serialize};
+use std::cmp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,7 +155,7 @@ impl PartialEq<Self> for TeamScore {
 }
 
 impl PartialOrd for TeamScore {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
         let left_score = self.score.load(Ordering::Relaxed);
         let other_score = other.score.load(Ordering::Relaxed);
 

@@ -4,6 +4,7 @@ use crate::r#match::MatchResultRaw;
 use crate::r#match::PlayerMatchEndStats;
 use crate::{NationalTeamLevel, Player, PlayerPositionType, TeamType};
 use chrono::{Datelike, NaiveDate};
+use std::iter::once;
 use std::sync::Arc;
 
 /// The facts that every entrant on one side of a fixture shares. A historical
@@ -279,7 +280,7 @@ impl Player {
         &self,
     ) -> impl Iterator<Item = &Arc<Vec<AppearanceEvidence>>> {
         self.club_stat_slices(true)
-            .chain(std::iter::once(&self.friendly_statistics))
+            .chain(once(&self.friendly_statistics))
             .chain(self.international_statistics.iter().map(|s| &s.statistics))
             .filter_map(|slice| slice.appearances.as_ref())
     }
@@ -297,7 +298,7 @@ impl Player {
         let frozen = history.season_ledger.iter().filter(move |row| {
             include_friendly || row.competition_kind.counts_toward_career_history()
         });
-        std::iter::once(&self.statistics)
+        once(&self.statistics)
             .chain(
                 self.cup_statistics_by_competition
                     .iter()

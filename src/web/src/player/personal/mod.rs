@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::PI;
 pub mod routes;
 
 use crate::player::events::CareerPlace;
@@ -422,8 +424,7 @@ impl PersonalityRadar {
     const LABEL_R: f32 = 114.0;
 
     fn angle_at(i: usize) -> f32 {
-        std::f32::consts::PI * 2.0 * (i as f32) / (Self::NAMES.len() as f32)
-            - std::f32::consts::FRAC_PI_2
+        PI * 2.0 * (i as f32) / (Self::NAMES.len() as f32) - FRAC_PI_2
     }
 
     fn grid_polygon(radius: f32) -> String {
@@ -1373,11 +1374,15 @@ mod career_anchors_card_tests {
     use core::club::player::mind::{
         CareerAnchors, CareerChapter, CareerDream, CareerSummit, ChapterKind, DreamKind, MindClock,
     };
+    use std::env::var;
+    use std::fs::create_dir_all;
+    use std::fs::read_to_string;
+    use std::path::Path;
 
     const REAL: u32 = 7;
 
     fn i18n(lang: &str) -> I18n {
-        let raw = std::fs::read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
+        let raw = read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
         I18n::for_test(serde_json::from_str(&raw).expect("a flat map"))
     }
 
@@ -1530,10 +1535,10 @@ mod career_anchors_card_tests {
     #[test]
     #[ignore]
     fn career_anchors_preview() {
-        let Ok(dir) = std::env::var("PERSONAL_PREVIEW_DIR") else {
+        let Ok(dir) = var("PERSONAL_PREVIEW_DIR") else {
             return;
         };
-        std::fs::create_dir_all(&dir).expect("preview dir");
+        create_dir_all(&dir).expect("preview dir");
         let long_names = CareerNames {
             dream_club: "Borussia Mönchengladbach".to_string(),
             summit_club: "Olympique Gymnaste Club de Nice Côte d’Azur".to_string(),
@@ -1578,7 +1583,7 @@ mod career_anchors_card_tests {
                 page.i18n = i18n(lang);
                 page_tests::Fixture::write_preview(
                     page,
-                    &std::path::Path::new(&dir).join(format!("{name}-{lang}.html")),
+                    &Path::new(&dir).join(format!("{name}-{lang}.html")),
                 );
             }
         }
@@ -1629,6 +1634,11 @@ mod career_anchors_card_tests {
 mod page_tests {
     use super::*;
     use std::collections::HashMap;
+    use std::env::var;
+    use std::fs::create_dir_all;
+    use std::fs::read_to_string;
+    use std::fs::write;
+    use std::path::Path;
 
     /// Matías Daniele's page as it stood in June 2034: every block of
     /// the layout populated, including the branches a settled player
@@ -1637,7 +1647,7 @@ mod page_tests {
 
     impl Fixture {
         fn i18n() -> I18n {
-            let raw = std::fs::read_to_string("assets/i18n/en.json").expect("en bundle");
+            let raw = read_to_string("assets/i18n/en.json").expect("en bundle");
             let map: HashMap<String, String> =
                 serde_json::from_str(&raw).expect("en bundle is a flat map");
             I18n::for_test(map)
@@ -1998,26 +2008,26 @@ mod page_tests {
     #[test]
     #[ignore]
     fn player_personal_preview() {
-        let Ok(dir) = std::env::var("PERSONAL_PREVIEW_DIR") else {
+        let Ok(dir) = var("PERSONAL_PREVIEW_DIR") else {
             return;
         };
-        std::fs::create_dir_all(&dir).expect("preview dir");
+        create_dir_all(&dir).expect("preview dir");
         Fixture::write_preview(
             Fixture::template(),
-            &std::path::Path::new(&dir).join("player-personal.html"),
+            &Path::new(&dir).join("player-personal.html"),
         );
     }
 
     impl Fixture {
-        pub(super) fn write_preview(template: PlayerPersonalTemplate, path: &std::path::Path) {
+        pub(super) fn write_preview(template: PlayerPersonalTemplate, path: &Path) {
             let page = template.render().expect("render");
 
             // The rendered page links assets by absolute URL, which a
             // `file://` load cannot resolve — inline the two stylesheets the
             // layout actually depends on and drop the rest.
             let bootstrap =
-                std::fs::read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
-            let style = std::fs::read_to_string("assets/static/css/style.css").expect("stylesheet");
+                read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
+            let style = read_to_string("assets/static/css/style.css").expect("stylesheet");
 
             let mut html = page;
             for link in [
@@ -2037,7 +2047,7 @@ mod page_tests {
                 &format!("<style>{bootstrap}</style><style>{style}</style></head>"),
             );
 
-            std::fs::write(path, html).expect("write preview");
+            write(path, html).expect("write preview");
         }
     }
 }

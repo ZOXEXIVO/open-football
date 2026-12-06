@@ -9,6 +9,7 @@ use crate::r#match::{
     Ball, ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
 use nalgebra::Vector3;
+use std::f32::consts::FRAC_PI_4;
 
 /// How long the contact and the landing take.
 ///
@@ -34,7 +35,7 @@ impl GoalkeeperPunchingState {
     const MIN_APEX: f32 = 4.0;
     /// Off the goal's own axis toward the nearer touchline, before the
     /// spray: 45°.
-    const WIDE: f32 = std::f32::consts::FRAC_PI_4;
+    const WIDE: f32 = FRAC_PI_4;
     /// A punch is a deflection under pressure, not an aimed pass: ±20°.
     const SPRAY: f32 = 0.35;
 

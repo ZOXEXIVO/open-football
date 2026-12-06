@@ -5,6 +5,7 @@ use crate::club::board::mandate::{MandateAuthor, MandatePurpose, MinutesCurve, S
 use crate::club::player::happiness::LoanSpellVerdict;
 use crate::club::player::mind::MindSituation;
 use crate::club::player::mind::{ActorRef, EpisodeKind, MindClock};
+use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::loan::agreement::LoanMoney;
 use crate::transfers::pipeline::{LoanDestinationPreference, LoanOutReason};
@@ -204,6 +205,9 @@ impl PlayerPlan {
     pub const SHORT_REVIEW_DAYS: i64 = 60;
     /// Days a promoted returnee is given to hold the shirt he was promised.
     pub const PROMISE_REVIEW_DAYS: i64 = 180;
+    /// Intention revisions a plan keeps. The board argues about a player's
+    /// recent history, not his whole career.
+    pub const MAX_INTENTION_REVISIONS: usize = 8;
 
     /// The pathway a mandate implies.
     ///
@@ -329,7 +333,7 @@ impl PlayerPlan {
         if self.intention == intention {
             return false;
         }
-        if self.revisions.len() == 8 {
+        if self.revisions.len() == Self::MAX_INTENTION_REVISIONS {
             self.revisions.remove(0);
         }
         self.revisions.push(IntentionRevision {
@@ -417,9 +421,13 @@ impl PlayerPlan {
 }
 
 impl Player {
+    /// Closed ownership plans the player keeps. Enough to answer "what did
+    /// the last club want from me?" without carrying a whole career.
+    const MAX_CLOSED_PLANS: usize = 8;
+
     pub(crate) fn close_ownership(&mut self, date: NaiveDate) {
         if let Some(plan) = self.plan.take() {
-            if self.closed_plans.len() == 8 {
+            if self.closed_plans.len() == Self::MAX_CLOSED_PLANS {
                 self.closed_plans.remove(0);
             }
             self.closed_plans
@@ -504,9 +512,7 @@ impl Player {
             self.age(date),
             date,
         );
-        if let Some(days) =
-            crate::club::player::statistics::StuckCareerScan::club_tenure_days(self, date)
-        {
+        if let Some(days) = StuckCareerScan::club_tenure_days(self, date) {
             plan.started = date - Duration::days(days.max(0));
         }
         plan.intention.shirt = Some(self.position());

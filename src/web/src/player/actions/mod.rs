@@ -1,3 +1,4 @@
+use core::club::team::squad_life::SquadLadder;
 pub mod routes;
 
 use crate::{ApiResult, GameAppData};
@@ -724,7 +725,7 @@ impl TransferPlan {
         .ok_or(StatusCode::NOT_FOUND)?;
         let dest_team = &sim.continents[dci].countries[dcoi].clubs[dcli].teams.teams[dti];
         let group = player.position().position_group();
-        let ladder = core::club::team::squad_life::SquadLadder::on(dest_team, date);
+        let ladder = SquadLadder::on(dest_team, date);
         let role = ladder
             .assess(player)
             .map_or(PlayerSquadStatus::NotYetSet, |level| {
@@ -1000,7 +1001,7 @@ impl ManualLoanPlan {
         let team = &sim.continents[dest_pos.0].countries[dest_pos.1].clubs[dest_pos.2]
             .teams
             .teams[dest_pos.3];
-        let ladder = core::club::team::squad_life::SquadLadder::on(team, sim.date.date());
+        let ladder = SquadLadder::on(team, sim.date.date());
         let Some(level) = ladder.assess(player) else {
             return Ok((player_group, 0, 0));
         };
@@ -1249,8 +1250,10 @@ impl PlayerActions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::performance_fixture::PerformanceFixture;
     use axum::body::Body;
     use axum::http::Request;
+    use axum::http::StatusCode;
     use chrono::Duration;
     use chrono::{NaiveDate, NaiveTime};
     use core::club::ClubAcademy;
@@ -1270,6 +1273,7 @@ mod tests {
         TeamBuilder, TeamCollection, TeamReputation, TeamType, TrainingSchedule, TransferItem,
     };
     use std::sync::Arc;
+    use tokio::runtime::Builder;
     use tower::ServiceExt;
 
     /// World fixture for the manual-release action: one country (id 1)
@@ -1460,10 +1464,7 @@ mod tests {
         let attributes = &mut sim.player_mut(1).unwrap().player_attributes;
         attributes.is_injured = true;
         attributes.injury_days_remaining = 12;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let _runtime_guard = runtime.enter();
         let i18n = Arc::new(crate::I18nManager::new());
         let state = GameAppData {
@@ -1482,7 +1483,7 @@ mod tests {
 
         let response = runtime.block_on(app.oneshot(request)).unwrap();
 
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let world = state.world.snapshot().unwrap();
         let attributes = &world.player(1).unwrap().player_attributes;
         assert!(!attributes.is_injured);
@@ -1530,7 +1531,7 @@ mod tests {
                 .unwrap();
             for week in 1..=8 {
                 let date = Fixture::date() - Duration::weeks(week);
-                crate::shared::performance_fixture::PerformanceFixture::played(
+                PerformanceFixture::played(
                     &mut player,
                     date,
                     &format!("season-{id}-{week}"),

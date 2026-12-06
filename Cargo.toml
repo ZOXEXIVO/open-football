@@ -38,6 +38,11 @@ edition = "2024"
 # not a code fix: the tree nests `ball/ball.rs`-style modules on purpose, and
 # the simulation's context passing is wide by nature.
 #
+# `absolute_paths` keeps every type and item named by an import rather than an
+# inline `crate::…` / `std::…` path, so a signature stays readable and a move
+# only rewrites the import. It is a restriction lint (not in `all`), hence the
+# explicit level.
+#
 # Clippy has no lint for module-level `fn`s, so that rule is enforced by the
 # architecture test instead: `cargo test -p core --test function_structure`
 # fails on a new free function in production code. Grandfathered entries live
@@ -45,6 +50,7 @@ edition = "2024"
 # moves onto a type.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+absolute_paths = "deny"
 module_inception = "allow"
 too_many_arguments = "allow"
 too_many_lines = "deny"

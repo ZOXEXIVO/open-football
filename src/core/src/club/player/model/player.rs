@@ -25,6 +25,7 @@ use crate::club::player::mind::{
 };
 use crate::club::player::plan::PlayerPlan;
 use crate::club::player::rapport::PlayerRapport;
+use crate::club::player::squad::plan::ClosedPlayerPlan;
 use crate::club::player::statistics::{
     AppearanceContext, MatchExperienceBackground, StuckCareerScan,
 };
@@ -289,7 +290,7 @@ pub struct Player {
     /// Set when a player is permanently transferred. Protects the player from
     /// being sold before the club has given them a fair evaluation.
     pub plan: Option<PlayerPlan>,
-    pub closed_plans: Vec<crate::club::player::squad::plan::ClosedPlayerPlan>,
+    pub closed_plans: Vec<ClosedPlayerPlan>,
 
     /// Clubs this player supports or has an affinity for (like FM's "Favoured Clubs").
     /// Affects willingness to join, morale when playing for them, etc.
@@ -2443,6 +2444,7 @@ impl PartialEq for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::discriminant;
 
     #[test]
     fn player_is_correct() {
@@ -2520,8 +2522,8 @@ mod tests {
         ] {
             let derived = PlayerFoots::from_preferred(&foot).preferred();
             assert_eq!(
-                std::mem::discriminant(&derived),
-                std::mem::discriminant(&foot),
+                discriminant(&derived),
+                discriminant(&foot),
                 "from_preferred({foot:?}) → preferred() must return {foot:?}, got {derived:?}"
             );
         }

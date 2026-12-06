@@ -28,6 +28,7 @@
 
 use crate::club::player::happiness::LoanSpellVerdict;
 use chrono::NaiveDate;
+use std::cmp::Ordering;
 
 use crate::club::board::ClubBoard;
 use crate::club::board::mandate::ReservationVerdict;
@@ -547,7 +548,7 @@ impl AssetLedger {
         entries.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
                 .then_with(|| a.player_id.cmp(&b.player_id))
         });
         entries.retain(|e| e.is_marketed());

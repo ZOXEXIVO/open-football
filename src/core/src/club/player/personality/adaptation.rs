@@ -4,6 +4,7 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::language::Language;
 use crate::club::player::player::{ManagerPromiseKind, Player};
 use crate::club::{Person, PlayerPositionType};
+use crate::transfers::TransferRoutePolicy;
 use crate::utils::DateUtils;
 use crate::{
     CareerDesireEventContext, CareerDesireEvidence, CareerDesireKind, ContractEventContext,
@@ -1138,8 +1139,7 @@ impl Player {
         // desire, no matter its reputation. The Libertadores branch is
         // South-American so suspension doesn't apply, but the European
         // one is gated specifically by the club's country.
-        if pending.had_european_desire
-            && crate::transfers::TransferRoutePolicy::is_uefa_suspended(country_code, now)
+        if pending.had_european_desire && TransferRoutePolicy::is_uefa_suspended(country_code, now)
         {
             return;
         }
@@ -3831,6 +3831,7 @@ mod dream_move_gating_tests {
 mod transfer_environment_tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::model::player::SquadSocialView;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerPosition, PlayerPositionType, PlayerPositions,
@@ -4152,7 +4153,7 @@ mod transfer_environment_tests {
         // SeniorMentorSupport beats RolePathBlocked / Overawed in the
         // Flavor slot (priority 70 vs 65/50).
         let mut p = player_with(24, 14.0, 1000, 1000, 80, 5.0, 10.0, 10.0);
-        p.squad_social_view = Some(crate::club::player::model::player::SquadSocialView {
+        p.squad_social_view = Some(SquadSocialView {
             same_nationality_teammates: 2,
             same_language_teammates: 2,
         });

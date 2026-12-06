@@ -33,6 +33,8 @@ use crate::r#match::{MatchContext, MatchPlayer, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
+use std::env::var;
+use std::sync::OnceLock;
 
 /// A throw-in the touchline resolver has awarded but not staged: where it
 /// is taken from, who takes it, and who last touched it.
@@ -1221,9 +1223,9 @@ impl DeadBall {
     /// False when `OF_DEAD_BALL=off` — a dead ball is touchable again,
     /// exactly as it used to be.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_DEAD_BALL")
+            var("OF_DEAD_BALL")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })
@@ -1334,9 +1336,9 @@ pub struct FoulWalk;
 impl FoulWalk {
     /// False only when `OF_FOUL_WALK=off`.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_FOUL_WALK")
+            var("OF_FOUL_WALK")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })
@@ -1349,9 +1351,9 @@ impl CornerWalk {
     /// False only when `OF_CORNER_WALK=off` — the ball, the taker and the
     /// shape are all placed again, exactly as they used to be.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_CORNER_WALK")
+            var("OF_CORNER_WALK")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })
@@ -1382,9 +1384,9 @@ impl ThrowIn {
     /// thrown**, and of the 0.3% that were thrown, **100% were first
     /// touched again by the thrower himself**.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_THROW_IN")
+            var("OF_THROW_IN")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })

@@ -1433,6 +1433,7 @@ mod state_id_tests {
     use crate::r#match::forwarders::states::ForwardState;
     use crate::r#match::goalkeepers::states::state::GoalkeeperState;
     use crate::r#match::midfielders::states::MidfielderState;
+    use std::collections::BTreeSet;
 
     #[test]
     fn role_discriminants_are_strictly_increasing_and_unique() {
@@ -1496,7 +1497,7 @@ mod state_id_tests {
         assert_eq!(ForwardState::ALL.len(), 20);
 
         let mut ids: Vec<u16> = all.iter().map(|s| s.compact_id()).collect();
-        let unique: std::collections::BTreeSet<u16> = ids.iter().copied().collect();
+        let unique: BTreeSet<u16> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "compact_ids must be unique");
 
         ids.sort_unstable();

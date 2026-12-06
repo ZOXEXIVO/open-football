@@ -1,4 +1,5 @@
 use crate::MatchRuntime;
+use crate::club::news::sightings::ScoutVisitLog;
 use crate::club::team::NearestFixtures;
 use crate::context::GlobalContext;
 use crate::context::{HomeLeagueTable, TournamentClocks};
@@ -104,7 +105,7 @@ pub struct Country {
     pub economic_factors: CountryEconomicFactors,
     pub international_competitions: Vec<InternationalCompetition>,
     pub media_coverage: MediaCoverage,
-    pub(crate) scout_visits: crate::club::news::sightings::ScoutVisitLog,
+    pub(crate) scout_visits: ScoutVisitLog,
     pub regulations: CountryRegulations,
 
     /// The country's transfer-market card: who its clubs import from, where
@@ -990,6 +991,7 @@ pub(crate) mod fixture_calendar_tests {
     };
     use chrono::{NaiveDateTime, NaiveTime};
     use rustc_hash::FxHashSet;
+    use std::ops::RangeInclusive;
 
     fn names() -> PeopleNameGeneratorData {
         PeopleNameGeneratorData {
@@ -999,7 +1001,7 @@ pub(crate) mod fixture_calendar_tests {
         }
     }
 
-    fn players(ids: std::ops::RangeInclusive<u32>) -> Vec<Player> {
+    fn players(ids: RangeInclusive<u32>) -> Vec<Player> {
         let now = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
         ids.map(|id| {
             let position = if id % 11 == 0 {

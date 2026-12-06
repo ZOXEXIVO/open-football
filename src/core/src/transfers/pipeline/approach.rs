@@ -14,6 +14,7 @@ use chrono::NaiveDate;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map::Entry;
+use std::slice::from_ref;
 
 use crate::SimulatorData;
 use crate::club::CareerRunway;
@@ -1872,7 +1873,7 @@ impl ApproachPass {
     /// helper closes that gap by sweeping the whole world after the move
     /// actually completes.
     pub fn cleanup_player_transfer_interest(data: &mut SimulatorData, player_id: u32) {
-        Self::cleanup_player_transfer_interest_batch(data, std::slice::from_ref(&player_id));
+        Self::cleanup_player_transfer_interest_batch(data, from_ref(&player_id));
     }
 
     /// Release-side variant of the world cleanup: same sweep, but open
@@ -1881,7 +1882,7 @@ impl ApproachPass {
     /// listing's terminal status. Used by the free-agent release sweep
     /// and the manual move-on-free editor action.
     pub fn cleanup_player_release_interest(data: &mut SimulatorData, player_id: u32) {
-        Self::cleanup_player_release_interest_batch(data, std::slice::from_ref(&player_id));
+        Self::cleanup_player_release_interest_batch(data, from_ref(&player_id));
     }
 
     /// Batched [`cleanup_player_release_interest`] — one world walk for

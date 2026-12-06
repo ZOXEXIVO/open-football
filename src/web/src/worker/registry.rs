@@ -13,11 +13,14 @@ use core::MatchRuntime;
 use core::r#match::RecordingScope;
 use log::{info, warn};
 use serde::Serialize;
+use std::mem::discriminant;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::MissedTickBehavior;
+use tokio::time::interval;
+use tokio::time::timeout;
 
 /// How often the health monitor wakes. Each pass redials every
 /// non-`Ready` worker (fast auto-rejoin after a drop) and actively pings
@@ -343,7 +346,7 @@ impl WorkerRegistry {
     fn spawn_health_monitor(&self) {
         let registry = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(HEALTH_INTERVAL);
+            let mut ticker = interval(HEALTH_INTERVAL);
             // A slow round (a redial can sit on CONNECT_TIMEOUT) must not
             // make ticks pile up and fire back-to-back — wait the full
             // interval after each round instead.
@@ -489,12 +492,11 @@ impl WorkerRegistry {
             Frame::write(&mut stream, &Request::Ping).await?;
             Frame::read::<Response>(&mut stream).await
         };
-        match tokio::time::timeout(PING_TIMEOUT, exchange).await {
+        match timeout(PING_TIMEOUT, exchange).await {
             Ok(Ok(Response::Pong)) => PingOutcome::Pong,
-            Ok(Ok(other)) => PingOutcome::Dead(format!(
-                "unexpected ping reply: {:?}",
-                std::mem::discriminant(&other)
-            )),
+            Ok(Ok(other)) => {
+                PingOutcome::Dead(format!("unexpected ping reply: {:?}", discriminant(&other)))
+            }
             Ok(Err(e)) => PingOutcome::Dead(format!("ping io: {}", e)),
             Err(_) => PingOutcome::Dead("ping timeout".to_string()),
         }
@@ -515,7 +517,7 @@ impl WorkerRegistry {
     }
 
     async fn connect(address: &str) -> Result<TcpStream, String> {
-        let connect = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await;
+        let connect = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await;
         match connect {
             Ok(Ok(stream)) => Ok(stream),
             Ok(Err(e)) => Err(e.to_string()),
@@ -539,7 +541,7 @@ impl WorkerRegistry {
             Frame::write(&mut *stream, &handshake).await?;
             Frame::read::<Response>(&mut *stream).await
         };
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, exchange).await {
+        match timeout(HANDSHAKE_TIMEOUT, exchange).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(e)) => Err(format!("handshake io: {}", e)),
             Err(_) => Err("handshake timeout".to_string()),
@@ -623,10 +625,7 @@ impl WorkerRegistry {
             }
             other => Self::unreachable(
                 address,
-                format!(
-                    "unexpected handshake reply: {:?}",
-                    std::mem::discriminant(&other)
-                ),
+                format!("unexpected handshake reply: {:?}", discriminant(&other)),
             ),
         }
     }
@@ -788,12 +787,13 @@ impl LatencyTimer {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+    use tokio::runtime::Builder;
 
     // `#[tokio::test]` expands to `::core::future`, and this workspace has its
     // own `core` crate, so the runtime is built by hand.
     #[test]
     fn a_worker_on_an_earlier_protocol_is_not_given_matches() {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()

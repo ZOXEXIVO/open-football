@@ -109,6 +109,7 @@ mod tests {
     use super::*;
     use crate::club::board::BoardTransferConcern;
     use crate::club::board::mandate::MandateStretch;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::tests::kit::{TestClub, TestDate, TestPlayer};
     use crate::{
@@ -135,11 +136,7 @@ mod tests {
                 .contract_until(30_000, TestDate::on(2029, 6, 30))
                 .squad_status(role)
                 .build();
-            crate::club::player::statistics::TestDisplay::at_level(
-                &mut player,
-                Self::date(),
-                level,
-            );
+            TestDisplay::at_level(&mut player, Self::date(), level);
             player
         }
 

@@ -59,6 +59,7 @@ mod tests {
     };
     use super::squad::SquadDesk;
     use super::{MarketDesk, MatchDesk, TableDesk};
+    use crate::club::news;
     use crate::club::news::types::{
         IssueResult, MatchPerformance, NewsStory, NewsStoryDetail, NewsStoryKind, ResultCompetition,
     };
@@ -979,9 +980,9 @@ mod tests {
             let mut keepers: FxHashMap<(u32, u32), KeeperMatchFacts> = FxHashMap::default();
             keepers.insert((1, Fixture::OUR_SIDE), facts);
 
-            let week = crate::club::news::WeeklyMatchFacts {
+            let week = news::WeeklyMatchFacts {
                 keepers,
-                ..crate::club::news::WeeklyMatchFacts::empty()
+                ..news::WeeklyMatchFacts::empty()
             };
 
             let mut out = Vec::new();
@@ -1057,9 +1058,9 @@ mod tests {
             },
         );
 
-        let week = crate::club::news::WeeklyMatchFacts {
+        let week = news::WeeklyMatchFacts {
             keepers,
-            ..crate::club::news::WeeklyMatchFacts::empty()
+            ..news::WeeklyMatchFacts::empty()
         };
 
         let mut out = Vec::new();
@@ -1096,9 +1097,9 @@ mod tests {
             let mut keepers: FxHashMap<(u32, u32), KeeperMatchFacts> = FxHashMap::default();
             keepers.insert((1, side), masterclass);
 
-            let week = crate::club::news::WeeklyMatchFacts {
+            let week = news::WeeklyMatchFacts {
                 keepers,
-                ..crate::club::news::WeeklyMatchFacts::empty()
+                ..news::WeeklyMatchFacts::empty()
             };
 
             let mut out = Vec::new();

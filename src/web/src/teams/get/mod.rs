@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 pub mod routes;
 mod statistics;
 #[cfg(test)]
@@ -192,7 +193,7 @@ impl TeamGetPage {
         players.sort_by(|a, b| {
             a.position_sort
                 .partial_cmp(&b.position_sort)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
         });
 
         players

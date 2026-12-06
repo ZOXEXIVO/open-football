@@ -1722,6 +1722,7 @@ mod tests {
     use super::*;
     use crate::club::player::transfer::{AvailabilityBlockReason, StandingReading};
     use crate::transfers::scouting::exposure::MarketDiscoveryDiagnosis;
+    use std::mem::swap;
 
     fn base_inputs() -> TransferPlausibilityInputs {
         TransferPlausibilityInputs {
@@ -2938,9 +2939,9 @@ mod tests {
 
         // Reverse: buyer is bigger — drop should be negative.
         let mut up = base_inputs();
-        std::mem::swap(&mut up.buyer_rep, &mut up.seller_rep);
-        std::mem::swap(&mut up.buyer_world_rep, &mut up.seller_world_rep);
-        std::mem::swap(&mut up.buyer_league_rep, &mut up.seller_league_rep);
+        swap(&mut up.buyer_rep, &mut up.seller_rep);
+        swap(&mut up.buyer_world_rep, &mut up.seller_world_rep);
+        swap(&mut up.buyer_league_rep, &mut up.seller_league_rep);
         let up_drop = TransferPlausibilityEvaluator::sporting_drop(&up);
         assert!(up_drop < 0.0, "expected negative drop, got {}", up_drop);
     }

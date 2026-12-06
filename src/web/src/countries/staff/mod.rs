@@ -1,3 +1,4 @@
+use core::continent::Continent;
 pub mod routes;
 
 use crate::countries::{CountryLookup, CountryMenu};
@@ -122,7 +123,7 @@ impl CountryStaffPage {
     fn template(
         data: &core::SimulatorData,
         country: &Country,
-        continent: &core::continent::Continent,
+        continent: &Continent,
         i18n: I18n,
         route_params: &CountryStaffRequest,
         level: NationalTeamLevel,

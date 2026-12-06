@@ -24,6 +24,8 @@ pub use transfer::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::panic::AssertUnwindSafe;
+    use std::panic::catch_unwind;
 
     /// Total number of specialized payload `Option<…>` fields on
     /// [`HappinessEventContext`]. Kept in lockstep with the struct
@@ -354,7 +356,7 @@ mod tests {
         let mut h = PlayerHappiness::new();
         // debug_assertions panic in test builds — wrap in catch_unwind so
         // we can assert that the event is not silently committed.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| {
             let ctx = HappinessEventContext::new(
                 HappinessEventCause::PersonalityClash,
                 HappinessEventSeverity::Minor,

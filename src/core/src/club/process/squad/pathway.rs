@@ -17,6 +17,9 @@
 
 use super::loan_return::ReturnMarket;
 use super::ownership::FootballReview;
+use crate::club::board::ClubBoard;
+use crate::club::player::PlayerUsage;
+use crate::club::player::squad::intention::IntentionEvidence;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -482,7 +485,7 @@ struct PathwayContext<'a> {
     anchor: &'a ClubLevelAnchor,
     bar: &'a PromotionBar,
     philosophy: ClubPhilosophy,
-    board: &'a crate::club::board::ClubBoard,
+    board: &'a ClubBoard,
     pressure: &'a LedgerPressure,
     league_rep: u16,
     club_rep: u16,
@@ -628,7 +631,7 @@ impl Player {
     ) -> Option<LoanOutReason> {
         let football = ctx.football.get(&self.id)?;
         let mut signals = PathwayReview::signals(self, date, ctx.anchor, ctx.bar, rank, best);
-        let usage = crate::club::player::PlayerUsage::at_club(self);
+        let usage = PlayerUsage::at_club(self);
         if usage.tracked {
             signals.appearances_tracked = usage.eligible.min(255) as u8;
             signals.starter_share = f32::from(usage.starts) / f32::from(usage.eligible);
@@ -765,13 +768,11 @@ impl Player {
                         ..current
                     },
                     date,
-                    Some(
-                        crate::club::player::squad::intention::IntentionEvidence::Loan {
-                            eligible: spell.eligible_fixtures,
-                            minutes: spell.minutes,
-                            verdict: spell.verdict,
-                        },
-                    ),
+                    Some(IntentionEvidence::Loan {
+                        eligible: spell.eligible_fixtures,
+                        minutes: spell.minutes,
+                        verdict: spell.verdict,
+                    }),
                 );
             }
             plan.last_loan_reviewed_on = Some(date);
@@ -1222,6 +1223,7 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::process::squad::{DepartedPlayer, DepartureKind};
     use crate::league::Season;
     use crate::shared::Location;
@@ -1298,7 +1300,7 @@ mod tests {
                 .contract(Some(contract))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, Self::date(), ca);
+            TestDisplay::at_level(&mut player, Self::date(), ca);
             player
         }
 

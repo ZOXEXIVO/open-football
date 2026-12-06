@@ -60,14 +60,14 @@ pub struct RecruitmentMeetingRowView {
 }
 
 pub struct MeetingDecisionRowView {
-    pub row: core::shared::indexes::accessors::MeetingDecisionRow,
+    pub row: MeetingDecisionRow,
     pub consensus_display: String,
     pub board_risk_display: String,
     pub budget_fit_display: String,
 }
 
 pub struct MeetingVoteRowView {
-    pub row: core::shared::indexes::accessors::MeetingVoteRow,
+    pub row: MeetingVoteRow,
     pub score_display: String,
 }
 

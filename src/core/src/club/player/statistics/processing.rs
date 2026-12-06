@@ -8,6 +8,7 @@ use crate::continent::competitions::{
 };
 use crate::league::Season;
 use chrono::{Datelike, NaiveDate};
+use std::mem::take;
 
 impl PlayerStatistics {
     /// True for the four continental club competitions whose per-season
@@ -253,7 +254,7 @@ impl Player {
             .or(recorded_source)
             .unwrap_or_else(|| effective_team.league_slug.clone());
         self.record_friendly_spell_with_source(season_year, effective_team, friendly_slug);
-        let stats = std::mem::take(&mut self.statistics);
+        let stats = take(&mut self.statistics);
         self.friendly_statistics = Default::default();
         self.reset_cup_statistics();
         stats
@@ -328,7 +329,7 @@ impl Player {
         // squad; leave them in place so the next senior or non-senior
         // season-end drain routes them into the Main-alias row.
         let stats = if from_senior {
-            std::mem::take(&mut self.statistics)
+            take(&mut self.statistics)
         } else {
             PlayerStatistics::default()
         };
@@ -677,7 +678,7 @@ impl Player {
             self.friendly_statistics.total_games(),
             self.cup_statistics_by_competition.len(),
         );
-        let stats = std::mem::take(&mut self.statistics);
+        let stats = take(&mut self.statistics);
         self.friendly_statistics = Default::default();
         self.reset_cup_statistics();
         self.statistics_history
@@ -4795,8 +4796,10 @@ mod drain_invariants_tests {
     use crate::PlayerStatCompetitionKind;
     use crate::club::player::builder::PlayerBuilder;
     use crate::club::player::events::TransferCompletion;
+    use crate::club::player::statistics::history::CurrentSeasonEntry;
     use crate::club::player::statistics::projection::PlayerStatisticsProjection;
     use crate::continent::competitions::CHAMPIONS_LEAGUE_SLUG;
+    use crate::continent::competitions::EUROPA_LEAGUE_SLUG;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerPositions, PlayerSkills, PlayerStatistics,
@@ -5078,21 +5081,19 @@ mod drain_invariants_tests {
         });
 
         // Existing borrowing-club current entry so the League snapshot lands somewhere.
-        p.statistics_history.current.push(
-            crate::club::player::statistics::history::CurrentSeasonEntry {
-                team_name: borrowing.name.clone(),
-                team_slug: borrowing.slug.clone(),
-                team_reputation: borrowing.reputation,
-                league_name: borrowing.league_name.clone(),
-                league_slug: borrowing.league_slug.clone(),
-                is_loan: true,
-                transfer_fee: Some(0.0),
-                statistics: PlayerStatistics::default(),
-                joined_date: d(2026, 8, 1),
-                departed_date: None,
-                seq_id: 1,
-            },
-        );
+        p.statistics_history.current.push(CurrentSeasonEntry {
+            team_name: borrowing.name.clone(),
+            team_slug: borrowing.slug.clone(),
+            team_reputation: borrowing.reputation,
+            league_name: borrowing.league_name.clone(),
+            league_slug: borrowing.league_slug.clone(),
+            is_loan: true,
+            transfer_fee: Some(0.0),
+            statistics: PlayerStatistics::default(),
+            joined_date: d(2026, 8, 1),
+            departed_date: None,
+            seq_id: 1,
+        });
 
         p.on_cancel_loan(&borrowing, &parent, d(2026, 12, 1));
 
@@ -5141,21 +5142,19 @@ mod drain_invariants_tests {
             competition_slug: "copa-argentina".to_string(),
             statistics: stats(2, 1),
         });
-        p.statistics_history.current.push(
-            crate::club::player::statistics::history::CurrentSeasonEntry {
-                team_name: borrowing.name.clone(),
-                team_slug: borrowing.slug.clone(),
-                team_reputation: borrowing.reputation,
-                league_name: borrowing.league_name.clone(),
-                league_slug: borrowing.league_slug.clone(),
-                is_loan: true,
-                transfer_fee: Some(0.0),
-                statistics: PlayerStatistics::default(),
-                joined_date: d(2027, 2, 14),
-                departed_date: None,
-                seq_id: 1,
-            },
-        );
+        p.statistics_history.current.push(CurrentSeasonEntry {
+            team_name: borrowing.name.clone(),
+            team_slug: borrowing.slug.clone(),
+            team_reputation: borrowing.reputation,
+            league_name: borrowing.league_name.clone(),
+            league_slug: borrowing.league_slug.clone(),
+            is_loan: true,
+            transfer_fee: Some(0.0),
+            statistics: PlayerStatistics::default(),
+            joined_date: d(2027, 2, 14),
+            departed_date: None,
+            seq_id: 1,
+        });
 
         p.on_cancel_loan(&borrowing, &parent, d(2027, 8, 22));
 
@@ -5239,7 +5238,7 @@ mod drain_invariants_tests {
         p.statistics = stats(4, 1);
         p.friendly_statistics = stats(2, 0);
         p.cup_statistics_by_competition.push(CompetitionStatistics {
-            competition_slug: crate::continent::competitions::EUROPA_LEAGUE_SLUG.to_string(),
+            competition_slug: EUROPA_LEAGUE_SLUG.to_string(),
             statistics: stats(3, 0),
         });
 
@@ -5257,7 +5256,7 @@ mod drain_invariants_tests {
             &p,
             "marseille",
             PlayerStatCompetitionKind::ContinentalCup,
-            crate::continent::competitions::EUROPA_LEAGUE_SLUG,
+            EUROPA_LEAGUE_SLUG,
             3,
         ));
     }

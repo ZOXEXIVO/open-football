@@ -1,6 +1,7 @@
 //! The staff, money and competitive places available to the next development signing.
 
 use crate::club::board::mandate::PlannedShirt;
+use std::array::from_fn;
 
 use crate::TeamType;
 use crate::club::board::mandate::{MandatePurpose, ProspectDestination};
@@ -603,7 +604,7 @@ impl<'a> DevelopmentCapacity<'a> {
                 .then_with(|| a.club.cmp(&b.club))
         });
         let mut places = places.into_iter();
-        std::array::from_fn(|_| {
+        from_fn(|_| {
             let mut place = places.next()?;
             if let Some(quoted) = original.iter().flatten().find(|p| p.club == place.club) {
                 place.loan_fee = place.loan_fee.min(quoted.loan_fee);

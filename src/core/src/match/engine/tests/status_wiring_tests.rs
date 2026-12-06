@@ -7,6 +7,7 @@
 use super::goal_celebration_tests::{squad, squad_in};
 use crate::MatchTacticType;
 use crate::PlayerPositionType;
+use crate::r#match::PlayerSide;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::DefenderRead;
 use crate::r#match::engine::engine::FootballEngine;
@@ -101,7 +102,7 @@ fn a_tired_midfielder_is_relaxed_where_a_fresh_one_is_alert() {
 /// on its slots: the phase a home centre-back at `condition` reads.
 fn phase_of_a_defender_at(condition: i16) -> DefenderState {
     let (mut field, context) = pitch();
-    let home_left = field.side_of(1) == crate::r#match::PlayerSide::Left;
+    let home_left = field.side_of(1) == PlayerSide::Left;
     let x = |from_home_goal: f32| {
         if home_left {
             from_home_goal

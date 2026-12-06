@@ -1,7 +1,10 @@
 use crate::i18n::{DEFAULT_LANGUAGE, I18nManager};
+use axum::body::Bytes;
+use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use flate2::read::GzDecoder;
+use std::thread::available_parallelism;
 
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
@@ -29,11 +32,8 @@ pub static COMPUTER_NAME: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Logical CPU thread count, resolved once at startup.
-pub static CPU_CORES: LazyLock<usize> = LazyLock::new(|| {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-});
+pub static CPU_CORES: LazyLock<usize> =
+    LazyLock::new(|| available_parallelism().map(|n| n.get()).unwrap_or(1));
 
 /// CPU brand string (e.g. "AMD Ryzen 9 7950X 16-Core Processor"), resolved once at startup.
 pub static CPU_BRAND: LazyLock<String> = LazyLock::new(|| {
@@ -128,7 +128,7 @@ impl Assets {
                 (header::CONTENT_TYPE, "text/plain".to_string()),
                 (header::CACHE_CONTROL, "no-cache".to_string()),
             ],
-            axum::body::Bytes::from_static(b"404 Not Found"),
+            Bytes::from_static(b"404 Not Found"),
         )
             .into_response()
     }
@@ -138,10 +138,7 @@ pub struct DefaultHandler;
 
 impl DefaultHandler {
     /// Serves static files from the embedded assets, or redirects lang-less page routes
-    pub async fn serve(
-        uri: axum::http::Uri,
-        headers: axum::http::HeaderMap,
-    ) -> axum::response::Response {
+    pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
         let path_str = uri.path().trim_start_matches('/');
 
         if let Some(response) = Assets::embedded_asset(path_str, &headers) {
@@ -174,6 +171,7 @@ impl DefaultHandler {
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue, Uri};
+    use tokio::runtime::Builder;
 
     /// Exactly as `index.html` asks for them. These must stay off
     /// `/static/match/`: static files reach this handler only as the router's
@@ -188,7 +186,7 @@ mod tests {
     // own crate called `core`, which shadows the standard one — hence the
     // hand-rolled runtime.
     fn serve(path: &str, headers: HeaderMap) -> Response {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .build()
             .expect("test runtime")
             .block_on(DefaultHandler::serve(path.parse::<Uri>().unwrap(), headers))

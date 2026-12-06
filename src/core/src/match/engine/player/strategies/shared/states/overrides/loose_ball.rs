@@ -2,6 +2,7 @@ use crate::r#match::engine::ball::ball::{BallRoll, CONTROL_DISTANCE, RunOff};
 use crate::r#match::position_ball::BallFieldData;
 use crate::r#match::{StateProcessingContext, SteeringBehavior};
 use nalgebra::Vector3;
+use std::env::var;
 
 /// The ball's projected path, sampled once a tick, that every chase
 /// cost is read off.
@@ -510,7 +511,7 @@ impl LooseBallChase {
     pub fn tail_chase() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        *LEGACY.get_or_init(|| std::env::var("OF_TAIL_CHASE").is_ok())
+        *LEGACY.get_or_init(|| var("OF_TAIL_CHASE").is_ok())
     }
 
     /// Diagnostic switch: with `OF_CONCEDE` set, a chase the bearing-hold
@@ -532,7 +533,7 @@ impl LooseBallChase {
     pub fn concede() -> bool {
         use std::sync::OnceLock;
         static CONCEDE: OnceLock<bool> = OnceLock::new();
-        *CONCEDE.get_or_init(|| std::env::var("OF_CONCEDE").is_ok())
+        *CONCEDE.get_or_init(|| var("OF_CONCEDE").is_ok())
     }
 
     /// Where this player and a rolling ball can actually meet.

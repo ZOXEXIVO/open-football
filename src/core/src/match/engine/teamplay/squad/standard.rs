@@ -59,6 +59,7 @@
 use crate::club::player::mind::MindSwitch;
 use crate::r#match::MatchSquad;
 use crate::r#match::engine::teamplay::tactical::TeamSkillAggregates;
+use std::env::var;
 use std::sync::OnceLock;
 
 /// The two standards as the squads brought them, read once at kickoff:
@@ -198,7 +199,7 @@ impl MatchStandard {
     fn keeper_slope() -> f32 {
         static S: OnceLock<f32> = OnceLock::new();
         *S.get_or_init(|| {
-            std::env::var("OF_STANDARD_GK_SLOPE")
+            var("OF_STANDARD_GK_SLOPE")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::KEEPER_SLOPE)
@@ -209,7 +210,7 @@ impl MatchStandard {
     fn disabled() -> bool {
         static OFF: OnceLock<bool> = OnceLock::new();
         *OFF.get_or_init(|| {
-            std::env::var("OF_STANDARD_OFF")
+            var("OF_STANDARD_OFF")
                 .map(|v| v != "0" && !v.is_empty())
                 .unwrap_or(false)
         })
@@ -219,7 +220,7 @@ impl MatchStandard {
     fn reference() -> f32 {
         static R: OnceLock<f32> = OnceLock::new();
         *R.get_or_init(|| {
-            std::env::var("OF_STANDARD_REF")
+            var("OF_STANDARD_REF")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::CALIBRATION)
@@ -230,7 +231,7 @@ impl MatchStandard {
     fn keeper_reference() -> f32 {
         static R: OnceLock<f32> = OnceLock::new();
         *R.get_or_init(|| {
-            std::env::var("OF_STANDARD_GK_REF")
+            var("OF_STANDARD_GK_REF")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::KEEPER_CALIBRATION)

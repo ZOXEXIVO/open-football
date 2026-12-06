@@ -133,6 +133,7 @@ impl LeagueAddress<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::ServerRoutes;
 
     #[test]
     fn a_league_lives_under_its_country() {
@@ -163,6 +164,6 @@ mod tests {
     /// router rejects an ambiguous pair at registration, not at request.
     #[test]
     fn the_site_router_accepts_the_legacy_and_country_routes_together() {
-        let _ = crate::routes::ServerRoutes::create();
+        let _ = ServerRoutes::create();
     }
 }

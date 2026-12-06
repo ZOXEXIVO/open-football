@@ -10,6 +10,7 @@
 //! | [`world_status`] | World-wide `PlayerStatusType::Int` apply/release passes     |
 //! | [`calendar`]     | International windows and tournament-window predicates      |
 
+use std::cmp::Reverse;
 mod calendar;
 mod callup;
 mod matchday;
@@ -546,7 +547,7 @@ impl NationalTeam {
             if let Some(player) = players
                 .iter()
                 .filter(|p| !used_ids.contains(&p.id))
-                .max_by_key(|p| (p.positions.get_level(pos), std::cmp::Reverse(p.id)))
+                .max_by_key(|p| (p.positions.get_level(pos), Reverse(p.id)))
             {
                 main_squad.push(MatchPlayer::from_player(team_id, player, pos, false, None));
                 used_ids.push(player.id);

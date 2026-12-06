@@ -1,6 +1,8 @@
 use crate::Club;
 use crate::context::GlobalContext;
 use crate::league::League;
+use crate::league::LeagueTableRow;
+use crate::league::awards::CandidateAggregate;
 use crate::league::awards::{
     AwardAggregator, MonthlyAwardSelector, SeasonAwardSelector, SeasonAwardsSnapshot,
     TeamOfTheWeekSelector,
@@ -22,7 +24,7 @@ struct SeasonFinishOutcome {
 }
 
 impl SeasonFinishOutcome {
-    fn from_table(rows: &[crate::league::LeagueTableRow], relegation_spots: usize) -> Self {
+    fn from_table(rows: &[LeagueTableRow], relegation_spots: usize) -> Self {
         let mut champion_team_id: Option<u32> = None;
         let mut top_four: Vec<u32> = Vec::new();
         let mut relegated: Vec<u32> = Vec::new();
@@ -62,7 +64,7 @@ struct SeasonAwardPicker;
 impl SeasonAwardPicker {
     #[allow(clippy::too_many_arguments)]
     fn pick(
-        scores: &FxHashMap<u32, crate::league::awards::CandidateAggregate>,
+        scores: &FxHashMap<u32, CandidateAggregate>,
         player_meta: &FxHashMap<u32, (u8, Option<u32>)>,
         league_reputation: u16,
         finish: &SeasonFinishOutcome,
@@ -98,7 +100,7 @@ impl SeasonAwardPicker {
     /// candidate set.
     #[allow(clippy::too_many_arguments)]
     fn players_of_season(
-        scores: &FxHashMap<u32, crate::league::awards::CandidateAggregate>,
+        scores: &FxHashMap<u32, CandidateAggregate>,
         player_meta: &FxHashMap<u32, (u8, Option<u32>)>,
         league_reputation: u16,
         finish: &SeasonFinishOutcome,

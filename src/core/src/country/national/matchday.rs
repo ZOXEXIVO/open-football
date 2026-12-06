@@ -31,6 +31,7 @@ use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType};
 use chrono::{Datelike, NaiveDate};
+use std::cmp::Ordering;
 
 pub(super) struct NationalMatchday {
     levels: rustc_hash::FxHashMap<u32, [f32; 4]>,
@@ -70,7 +71,7 @@ impl NationalMatchday {
         a: &Player,
         b: &Player,
         slot: Option<PlayerPositionType>,
-    ) -> std::cmp::Ordering {
+    ) -> Ordering {
         self.score(a, slot)
             .total_cmp(&self.score(b, slot))
             .then_with(|| b.id.cmp(&a.id))

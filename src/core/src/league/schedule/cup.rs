@@ -183,6 +183,7 @@ mod tests {
     use super::*;
     use crate::r#match::{Score, TeamScore};
     use chrono::{NaiveDateTime, NaiveTime};
+    use std::slice::from_ref;
 
     fn dt() -> NaiveDateTime {
         NaiveDateTime::new(
@@ -292,7 +293,7 @@ mod tests {
                 played(pairings[1].0, pairings[1].1, 1, 1, 2, 4),
             ],
         );
-        let alive = CupBracket::advancing_teams(std::slice::from_ref(&r1), &field).unwrap();
+        let alive = CupBracket::advancing_teams(from_ref(&r1), &field).unwrap();
         // 2 winners + 2 byes = 4 alive (a power of two).
         assert_eq!(alive.len(), 4);
         assert!(alive.contains(&1) && alive.contains(&2));
@@ -326,7 +327,7 @@ mod tests {
                 played(p[1].0, p[1].1, 0, 2, 0, 0),
             ],
         );
-        let semis_winners = CupBracket::advancing_teams(std::slice::from_ref(&r1), &field).unwrap();
+        let semis_winners = CupBracket::advancing_teams(from_ref(&r1), &field).unwrap();
         assert_eq!(semis_winners.len(), 2);
         // Final.
         let (pf, _) = CupBracket::pair_knockout_round(&semis_winners);

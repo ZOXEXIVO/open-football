@@ -46,6 +46,7 @@ use crate::{
     SupportTrigger,
 };
 use chrono::NaiveDate;
+use std::cmp::Ordering;
 
 /// One side of the weekly manager-trust read, split by the kind of
 /// evidence behind it so the row can say what the aggregate was made
@@ -384,7 +385,7 @@ impl Player {
 
         let (reason, severity_score) = candidates
             .into_iter()
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))?;
         if severity_score <= 0.0 {
             return None;
         }

@@ -58,6 +58,7 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchPlayerLite, StateProcessingContext};
 use nalgebra::Vector3;
+use std::env::var;
 
 /// How the ball comes off his foot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +183,7 @@ impl KeeperPunt {
     pub fn armed() -> bool {
         use std::sync::OnceLock;
         static ARMED: OnceLock<bool> = OnceLock::new();
-        *ARMED.get_or_init(|| std::env::var("OF_KEEPER_PUNT").as_deref() != Ok("off"))
+        *ARMED.get_or_init(|| var("OF_KEEPER_PUNT").as_deref() != Ok("off"))
     }
 
     /// Is a punt physically available? Only out of the gloves — a ball on

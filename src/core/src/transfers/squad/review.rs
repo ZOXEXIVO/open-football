@@ -18,6 +18,8 @@ use crate::transfers::squad::SquadReviewPass;
 use crate::transfers::squad::bands::TierBands;
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::mem::take;
+use std::slice::from_ref;
 
 use crate::club::board::mandate::{MandateIncumbent, MandatePurpose, MinutesCurve};
 use crate::club::staff::Staff;
@@ -638,7 +640,7 @@ impl<'a> SquadReview<'a> {
         let available_budget = ledger.available_budget;
         let mut budget_used = ledger.budget_used;
         let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
+        let mut requests = take(&mut ledger.requests);
 
         for slot in ledger.brief.slots.iter() {
             // A shirt with a vacancy is searched for as the vacancy asks,
@@ -698,7 +700,7 @@ impl<'a> SquadReview<'a> {
         let group_needs = &ledger.group_needs;
         let mut budget_used = ledger.budget_used;
         let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
+        let mut requests = take(&mut ledger.requests);
 
         // ──────────────────────────────────────────────────────────
         // STEP 3b: Squad investment — buying to get better, not to patch
@@ -805,7 +807,7 @@ impl<'a> SquadReview<'a> {
         let discretionary_unit = ledger.discretionary_unit;
         let mut budget_used = ledger.budget_used;
         let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
+        let mut requests = take(&mut ledger.requests);
 
         // ──────────────────────────────────────────────────────────
         // STEP 4: Succession planning for aging key players
@@ -860,7 +862,7 @@ impl<'a> SquadReview<'a> {
                                     player_info.primary_position,
                                 ) >= 14.0
                         })
-                        && SuccessionAudit::heir_in_place(std::slice::from_ref(*heir), player_info)
+                        && SuccessionAudit::heir_in_place(from_ref(*heir), player_info)
                 }) {
                     successors.insert(heir.player_id);
                     continue;
@@ -932,7 +934,7 @@ impl<'a> SquadReview<'a> {
         let discretionary_unit = ledger.discretionary_unit;
         let mut budget_used = ledger.budget_used;
         let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
+        let mut requests = take(&mut ledger.requests);
 
         // ──────────────────────────────────────────────────────────
         // STEP 4a: Pre-departure replacement for expiring key players
@@ -1200,7 +1202,7 @@ impl<'a> SquadReview<'a> {
         let discretionary_unit = ledger.discretionary_unit;
         let mut budget_used = ledger.budget_used;
         let mut next_id = ledger.next_id;
-        let mut requests = std::mem::take(&mut ledger.requests);
+        let mut requests = take(&mut ledger.requests);
 
         // ──────────────────────────────────────────────────────────
         // STEP 5: Small club squad padding & loan needs

@@ -10,6 +10,7 @@ use super::color::Rgb;
 use super::geometry::Landmarks;
 use super::identity::Identity;
 use super::tones::Tones;
+use std::f32::consts::TAU;
 
 pub struct Features;
 
@@ -568,7 +569,7 @@ impl EyePaint {
         // Fibres: radial strands of the stroma, alternating light and
         // dark, no two eyes the same
         for k in 0..14 {
-            let a = (k as f32 / 14.0) * std::f32::consts::TAU + id.jitter(k, 30 + self.index) * 0.4;
+            let a = (k as f32 / 14.0) * TAU + id.jitter(k, 30 + self.index) * 0.4;
             let r0 = self.es.pupil_r + 0.4;
             let r1 = ir - 0.5;
             let d = PathBuilder::line(

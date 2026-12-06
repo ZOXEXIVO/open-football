@@ -4,6 +4,8 @@ use crate::club::player::training::SessionReport;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType, TrainingType};
 use chrono::NaiveDate;
+use std::array::from_fn;
+use std::sync::LazyLock;
 
 #[cfg(test)]
 mod tests;
@@ -424,8 +426,8 @@ impl RoleSamples {
         self.established.add(level, weight);
         // Fixture age is a whole day. Most reads come from the same few hundred
         // ages across every player and duty in a simulation tick.
-        static RECENCY: std::sync::LazyLock<[f32; 731]> =
-            std::sync::LazyLock::new(|| std::array::from_fn(|day| (-(day as f32) / 28.0).exp()));
+        static RECENCY: LazyLock<[f32; 731]> =
+            LazyLock::new(|| from_fn(|day| (-(day as f32) / 28.0).exp()));
         let recency = RECENCY
             .get(days as usize)
             .copied()

@@ -3,6 +3,7 @@
 use crate::PlayerPositionType;
 use crate::club::player::maturation::SkillMaturation;
 use crate::utils::random::engine::RandomEngine;
+use std::f32::consts::TAU;
 
 /// An offset in years added to a player's age on every curve his
 /// development reads. It fades to nothing between 22 and 26: timing changes
@@ -30,7 +31,7 @@ impl MaturationTiming {
     pub fn draw() -> Self {
         let u1 = RandomEngine::gen_f32().max(1e-6);
         let u2 = RandomEngine::gen_f32();
-        let normal = (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos();
+        let normal = (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos();
         Self::new(normal * Self::DRAWN_SD)
     }
 

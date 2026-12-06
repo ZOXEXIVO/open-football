@@ -9,6 +9,7 @@
 //! lowers wage demands, widens acceptable destinations, and (eventually)
 //! triggers retirement.
 
+use crate::club::board::mandate::SigningMandate;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::player::Player;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
@@ -446,7 +447,7 @@ pub struct FreeAgentStatusExplanation {
 /// that prices and later executes it.
 #[derive(Debug, Clone)]
 pub struct PreContractAgreement {
-    pub mandate: Option<Box<crate::club::board::mandate::SigningMandate>>,
+    pub mandate: Option<Box<SigningMandate>>,
     pub signing_reason: Option<&'static str>,
     pub request_id: Option<u32>,
     pub pitch: Option<RecruitmentPitch>,

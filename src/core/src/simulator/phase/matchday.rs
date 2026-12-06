@@ -1,7 +1,10 @@
 use crate::context::GlobalContext;
 use crate::continent::ContinentBuildOutput;
+use crate::country::result::transfers::NegotiationPass;
 use crate::country::result::transfers::{GlobalFreeAgentPool, GlobalFreeAgentSummary};
 use crate::league::result::WorldSnapshot;
+use crate::simulator::CountryPhase;
+use crate::simulator::CountryWorkers;
 use crate::simulator::{ContinentPanicMetrics, PhaseObserver, WorldMatchdayResult};
 use crate::transfers::market::knowledge::PlacementReachIndex;
 use crate::transfers::pipeline::PlayerSummary;
@@ -58,13 +61,13 @@ impl MatchdayPhase {
         let summaries = |country: &crate::Country| {
             ScoutingPass::collect_player_pool(country, today, window_open)
         };
-        if let Some(workers) = crate::simulator::CountryWorkers::configured() {
+        if let Some(workers) = CountryWorkers::configured() {
             let countries = data.continents.iter().flat_map(|c| &c.countries).collect();
             return workers
                 .map(
                     countries,
                     today,
-                    crate::simulator::CountryPhase::Snapshot,
+                    CountryPhase::Snapshot,
                     |country| country.id,
                     summaries,
                 )
@@ -85,7 +88,7 @@ impl MatchdayPhase {
         let phase = PerformanceProfiler::phase_scope("A0_world_snapshots", 0);
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
-        crate::country::result::transfers::NegotiationPass::decide_seller_fees(data, today);
+        NegotiationPass::decide_seller_fees(data, today);
         let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
         let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);

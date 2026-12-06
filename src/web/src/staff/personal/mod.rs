@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::PI;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
@@ -299,9 +301,7 @@ impl PersonalityDto {
         let label_r: f32 = 90.0;
         let n = values.len();
 
-        let angle_at = |i: usize| -> f32 {
-            std::f32::consts::PI * 2.0 * (i as f32) / (n as f32) - std::f32::consts::FRAC_PI_2
-        };
+        let angle_at = |i: usize| -> f32 { PI * 2.0 * (i as f32) / (n as f32) - FRAC_PI_2 };
 
         let grid_polygon = |radius: f32| -> String {
             (0..n)

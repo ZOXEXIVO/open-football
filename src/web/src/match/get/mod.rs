@@ -1,3 +1,10 @@
+use crate::face::FACE_VERSION;
+use crate::face::PHOTO_LIBRARY;
+use core::league::League;
+use core::r#match::ChanceDetail;
+use core::r#match::Score;
+use core::r#match::SubstitutionInfo;
+use shared::field::FieldStyle;
 pub mod routes;
 
 use crate::face::skin::CountrySkin;
@@ -188,7 +195,7 @@ impl VenueJson {
     /// there is no ground to look up: those are played at a national stadium,
     /// which is what the default already describes.
     fn for_fixture(data: &SimulatorData, home_team_id: u32, away_team_id: u32) -> Self {
-        let field_style = shared::field::FieldStyle::for_home_team(home_team_id);
+        let field_style = FieldStyle::for_home_team(home_team_id);
         let Some(home) = data.team(home_team_id) else {
             return VenueJson {
                 field_style,
@@ -364,12 +371,10 @@ impl PlayerJson {
             skin: look.skin as u8,
             hair: look.hair as u8,
             eyes: look.eyes as u8,
-            photo: (!player.is_generated())
-                .then(|| format!("{}/{}.png", crate::face::PHOTO_LIBRARY, player.id)),
+            photo: (!player.is_generated()).then(|| format!("{}/{}.png", PHOTO_LIBRARY, player.id)),
             face: format!(
                 "/api/players/{}/face.svg?cutout=1&v={}",
-                player.id,
-                crate::face::FACE_VERSION
+                player.id, FACE_VERSION
             ),
         }
     }
@@ -519,7 +524,7 @@ impl<'a> MatchGetPage<'a> {
         &self,
         match_result: &MatchResult,
         result_details: &MatchResultRaw,
-        score: &core::r#match::Score,
+        score: &Score,
         teams: &MatchTeams,
         is_international: bool,
     ) -> ViewerConfigJson {
@@ -560,11 +565,7 @@ impl<'a> MatchGetPage<'a> {
         (id, name, slug)
     }
 
-    fn competition(
-        &self,
-        league: Option<&core::league::League>,
-        match_result: &MatchResult,
-    ) -> (String, String) {
+    fn competition(&self, league: Option<&League>, match_result: &MatchResult) -> (String, String) {
         // What the header's left rail names the match after. This used to be the
         // layout's sub-title, and the scoreboard that replaced it inherits the
         // sub-title's resolution rather than the raw league name: the display name
@@ -832,7 +833,7 @@ impl GoalEventDisplay {
         data: &SimulatorData,
         i18n: &I18n,
         result_details: &MatchResultRaw,
-        score: &core::r#match::Score,
+        score: &Score,
         home: bool,
     ) -> Vec<GoalEventDisplay> {
         score
@@ -882,7 +883,7 @@ impl GoalEventDisplay {
 }
 
 impl GoalEventJson {
-    fn from_score(score: &core::r#match::Score) -> Vec<GoalEventJson> {
+    fn from_score(score: &Score) -> Vec<GoalEventJson> {
         score
             .detail()
             .iter()
@@ -897,7 +898,7 @@ impl GoalEventJson {
 }
 
 impl ChanceEventJson {
-    fn from_chance(chance: &core::r#match::ChanceDetail) -> ChanceEventJson {
+    fn from_chance(chance: &ChanceDetail) -> ChanceEventJson {
         ChanceEventJson {
             player_id: chance.player_id,
             time: chance.time,
@@ -906,7 +907,7 @@ impl ChanceEventJson {
 }
 
 impl SubstitutionEventJson {
-    fn from_change(change: &core::r#match::SubstitutionInfo) -> SubstitutionEventJson {
+    fn from_change(change: &SubstitutionInfo) -> SubstitutionEventJson {
         SubstitutionEventJson {
             player_in_id: change.player_in_id,
             player_out_id: change.player_out_id,
@@ -987,9 +988,7 @@ impl ViewerConfigJson {
             labels: ViewerLabelsJson::of(&page.i18n),
             venue: if is_international {
                 VenueJson {
-                    field_style: shared::field::FieldStyle::for_home_team(
-                        match_result.home_team_id,
-                    ),
+                    field_style: FieldStyle::for_home_team(match_result.home_team_id),
                     ..VenueJson::default()
                 }
             } else {

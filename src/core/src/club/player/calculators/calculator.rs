@@ -593,6 +593,7 @@ impl PlayerValueCalculator {
 mod tests {
     use super::*;
     use chrono::Datelike;
+    use std::mem::take;
 
     #[test]
     fn base_value_low_ability_is_cheap() {
@@ -840,7 +841,7 @@ mod tests {
             20,
         );
         let mut moved = settled.clone();
-        let spell = std::mem::take(&mut moved.statistics);
+        let spell = take(&mut moved.statistics);
         moved.statistics_history.current.push(CurrentSeasonEntry {
             team_name: "Old".to_string(),
             team_slug: "old".to_string(),

@@ -49,6 +49,7 @@ use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::pitch::{PitchClaim, PitchResponse, RecruitmentPitch};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::minutes::PlayingTimeExpectation;
+use std::f64::consts::TAU;
 
 /// What is being offered — a move, or a season somewhere else.
 ///
@@ -907,7 +908,7 @@ impl PlayerDisposition {
         // genuine normal rather than a triangular sum-of-uniforms.
         let u1 = (((mixed >> 32) as u32 as f64) / (u32::MAX as f64)).max(1e-9);
         let u2 = ((mixed as u32 as f64) / (u32::MAX as f64)).clamp(0.0, 1.0);
-        let z = (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+        let z = (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos();
         // Three sigma is as far as a disposition ever reaches; beyond that
         // it stops being a temperament and starts being a bug.
         (z as f32 * sigma).clamp(-3.0 * sigma, 3.0 * sigma)
@@ -1322,6 +1323,7 @@ mod tests {
     use super::*;
     use crate::club::player::mind::{CareerArc, DreamKind, PlanStage};
     use crate::club::player::transfer::StandingReading;
+    use std::f32::consts::SQRT_2;
 
     /// The Part V money-move profile: a Premier League key player weighing
     /// a Gulf offer. Drop 0.40, prestige drop 0.6, English bridge language,
@@ -2314,7 +2316,7 @@ mod tests {
         let z = utility / AppraisalConfig::default().disposition_sigma;
         // Abramowitz & Stegun 7.1.26 error function, plenty for a band
         // assertion.
-        let x = z / std::f32::consts::SQRT_2;
+        let x = z / SQRT_2;
         let sign = if x < 0.0 { -1.0 } else { 1.0 };
         let x = x.abs();
         let t = 1.0 / (1.0 + 0.3275911 * x);

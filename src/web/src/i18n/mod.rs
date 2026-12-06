@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 mod catalog;
 pub mod events;
 pub mod news;
@@ -306,7 +307,7 @@ impl I18nManager {
         }
 
         // Highest quality first; on tie, keep original order (already stable)
-        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
 
         candidates
             .first()
@@ -319,6 +320,7 @@ impl I18nManager {
 pub(crate) mod bundle_tests {
     use super::DEFAULT_LANGUAGE;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::str::from_utf8;
 
     /// A value is treated as prose — and therefore must be localised — once it
     /// is long enough to be a phrase rather than a code. Short labels ("Pts",
@@ -327,8 +329,8 @@ pub(crate) mod bundle_tests {
     const PROSE_MIN_LEN: usize = 12;
 
     pub(crate) fn parse(scope: &str, lang: &str, bytes: &[u8]) -> BTreeMap<String, String> {
-        let text = std::str::from_utf8(bytes)
-            .unwrap_or_else(|_| panic!("{}/{}.json is not UTF-8", scope, lang));
+        let text =
+            from_utf8(bytes).unwrap_or_else(|_| panic!("{}/{}.json is not UTF-8", scope, lang));
         assert!(
             !text.starts_with('\u{feff}'),
             "{}/{}.json starts with a UTF-8 BOM — strip it, Windows editors add it back on save",

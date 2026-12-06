@@ -1,3 +1,5 @@
+use core::transfers::NegotiationStatus;
+use std::cmp::Ordering;
 pub mod routes;
 
 use crate::leagues::address::{LeagueAddress, LeaguePage};
@@ -249,10 +251,10 @@ impl<'a> LeagueTransfersPage<'a> {
 
         // Squad-style ordering: GK -> Def -> Mid -> Fwd, with unresolved players last.
         transfer_rows.sort_by(|a, b| match (a.0, b.0) {
-            (Some(pa), Some(pb)) => pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
+            (Some(pa), Some(pb)) => pa.partial_cmp(&pb).unwrap_or(Ordering::Equal),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
         });
 
         transfer_rows.into_iter().map(|(_, item)| item).collect()
@@ -268,8 +270,7 @@ impl<'a> LeagueTransfersPage<'a> {
                     || league_club_ids.contains(&n.buying_club_id)
             })
             .filter(|n| {
-                n.status == core::transfers::NegotiationStatus::Pending
-                    || n.status == core::transfers::NegotiationStatus::Countered
+                n.status == NegotiationStatus::Pending || n.status == NegotiationStatus::Countered
             })
             .filter_map(|n| NegotiationItem::from_negotiation(self, n))
             .collect()

@@ -740,6 +740,7 @@ mod countryman_tests {
     use crate::club::player::transfer::LevelFloor;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestSummary};
     use crate::{PlayerPositionType, PlayerSquadStatus};
+    use std::iter::empty;
 
     #[test]
     fn a_reachable_unassessed_left_back_can_be_watched_and_hidden_swaps_preserve_the_candidates() {
@@ -796,7 +797,7 @@ mod countryman_tests {
                 .clubs(vec![buyer, seller])
                 .build();
             let summary = ScoutingPass::collect_player_pool(&country, date, false);
-            let players = CandidatePool::new(summary.iter(), std::iter::empty());
+            let players = CandidatePool::new(summary.iter(), empty());
             let job = ScoutingAssignment::new(2, 1, None, slot, 82, 16, 32, 2_000_000.0);
             let look = LeaguePerformanceLookup::build(&country);
             let cfg = ScoutingConfig::default();
@@ -872,7 +873,7 @@ mod countryman_tests {
             TestDate::today(),
             &map,
         );
-        let pool = CandidatePool::new(std::iter::empty(), foreign.iter());
+        let pool = CandidatePool::new(empty(), foreign.iter());
         let candidates = scan.candidates(&assignment, &[], &pool);
         assert_eq!(
             candidates.iter().map(|p| p.player_id).collect::<Vec<_>>(),

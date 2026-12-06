@@ -5,10 +5,12 @@ use super::store::WorldStore;
 use crate::I18nManager;
 use core::SimulatorData;
 use log::error;
+use std::mem::take;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread::Builder;
 use std::time::Duration;
 
 pub(super) enum WorldCommand {
@@ -51,7 +53,7 @@ impl WorldWriter {
 
     /// The writer runs until every handle to the world is gone.
     pub(super) fn spawn(self) {
-        std::thread::Builder::new()
+        Builder::new()
             .name("world-writer".to_string())
             .spawn(move || self.serve())
             .expect("the world writer thread starts");
@@ -153,7 +155,7 @@ impl WorldWriter {
     /// Frees every superseded world no request still reads. The release runs
     /// on rayon, so the writer goes straight on to the next day or edit.
     pub(super) fn reclaim(&mut self) {
-        for world in std::mem::take(&mut self.retired) {
+        for world in take(&mut self.retired) {
             match Arc::try_unwrap(world) {
                 Ok(world) => rayon::spawn(move || world.release()),
                 Err(world) => self.retired.push(world),

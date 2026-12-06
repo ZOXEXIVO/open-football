@@ -10,6 +10,7 @@
 //!
 //! See [`shape`](super::shape) for why the block exists at all.
 
+use crate::r#match::MatchPlayer;
 use crate::r#match::engine::teamplay::plans::shape::{MAX_ON_PITCH, TeamShape};
 use crate::r#match::engine::teamplay::tactical::TeamTacticalState;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
@@ -514,7 +515,7 @@ impl ShapeBuilder<'_> {
         Vector3::new(x, y, 0.0)
     }
 
-    fn outfielders(&self) -> impl Iterator<Item = &crate::r#match::MatchPlayer> {
+    fn outfielders(&self) -> impl Iterator<Item = &MatchPlayer> {
         self.field
             .players
             .iter()

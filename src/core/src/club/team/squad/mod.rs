@@ -263,7 +263,12 @@ impl SquadManager {
 #[cfg(test)]
 mod execute_moves_tests {
     use super::*;
+    use crate::club::StaffStub;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::club::staff::StaffClubContract;
+    use crate::club::staff::StaffPosition;
+    use crate::club::staff::StaffStatus;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerCollection, PlayerPosition, PlayerPositionType,
@@ -508,7 +513,7 @@ mod execute_moves_tests {
         let mut contract = PlayerClubContract::new(50_000, d(2030, 6, 30));
         contract.squad_status = status;
         p.contract = Some(contract);
-        crate::club::player::statistics::TestDisplay::at_level(&mut p, d(2025, 6, 1), 130);
+        TestDisplay::at_level(&mut p, d(2025, 6, 1), 130);
         p
     }
 
@@ -798,14 +803,14 @@ mod execute_moves_tests {
             ));
         }
         let mut senior = make_team(10, "Main", "main", TeamType::Main, main);
-        let mut manager = crate::club::StaffStub::build();
+        let mut manager = StaffStub::build();
         manager.id = 55421;
         manager.full_name = FullName::new("Islom".into(), "Masharipov".into());
-        manager.contract = Some(crate::club::staff::StaffClubContract::new(
+        manager.contract = Some(StaffClubContract::new(
             50_000,
             d(2030, 6, 30),
-            crate::club::staff::StaffPosition::Manager,
-            crate::club::staff::StaffStatus::Active,
+            StaffPosition::Manager,
+            StaffStatus::Active,
         ));
         senior.staffs = StaffCollection::new(vec![manager]);
         let mut u20 = make_team(11, "U20", "u20", TeamType::U20, Vec::new());

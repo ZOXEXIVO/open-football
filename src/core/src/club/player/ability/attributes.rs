@@ -1,5 +1,6 @@
 use crate::club::player::events::discipline::PlayerDiscipline;
 use crate::club::player::injury::{InjuryRecoverySpeed, InjurySeverity, InjuryType};
+use crate::transfers::gate::EffectivePlayerReputation;
 use serde::{Deserialize, Serialize};
 
 pub const CONDITION_MAX_VALUE: i16 = 10000;
@@ -251,7 +252,7 @@ impl PlayerAttributes {
     /// Delegates to the market's own blend so the player-side gates and
     /// the transfer pipeline can never drift apart.
     pub fn effective_reputation(&self, domestic: bool) -> i16 {
-        crate::transfers::gate::EffectivePlayerReputation::compute(
+        EffectivePlayerReputation::compute(
             self.world_reputation,
             self.current_reputation,
             self.home_reputation,

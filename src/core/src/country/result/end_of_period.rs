@@ -9,6 +9,7 @@ use crate::club::board::{BoardTransferConcern, BoardTransferDecision};
 use crate::club::player::SellOnObligation;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::events::TransferCompletion;
+use crate::club::player::happiness::PlayingTimeFrustrationConfig;
 use crate::club::player::mind::SpellChange;
 use crate::club::process::squad::ReturnBid;
 use crate::club::process::{DepartedPlayer, DepartureKind};
@@ -19,6 +20,7 @@ use crate::club::team::reputation::{Achievement, AchievementType};
 #[cfg(test)]
 use crate::club::team::squad::ContractRenewalManager;
 use crate::country::process::PromotionRelegationSwap;
+use crate::league::League;
 use crate::league::LeagueLadder;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
@@ -201,7 +203,7 @@ impl WarehousedLoans {
         // left each weaken the case for disrupting the spell.
         let confidence = settled_days / (settled_days + 35.0);
         let time_to_redeploy = remaining_days / (remaining_days + 21.0);
-        let cfg = crate::club::player::happiness::PlayingTimeFrustrationConfig::default();
+        let cfg = PlayingTimeFrustrationConfig::default();
         cfg.owed_severity(unused) * confidence * time_to_redeploy > 0.22
     }
 }
@@ -1429,7 +1431,7 @@ impl CountryResult {
             "Loan return: player {} from club {} back to club {}",
             event.player_id, event.borrowing_club_id, event.parent_club_id
         );
-        let home_share = crate::transfers::squad::arrival::ArrivalProjection::home_share(
+        let home_share = ArrivalProjection::home_share(
             &data.continents[pci].countries[pcoi],
             event.parent_club_id,
             &player,
@@ -1901,7 +1903,7 @@ impl CountryResult {
     /// the table takes the place.
     #[allow(clippy::type_complexity)]
     fn boundary_swap(
-        leagues: &[crate::league::League],
+        leagues: &[League],
         tier1_id: u32,
         reserve_ceilings: &FxHashMap<u32, u8>,
     ) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
@@ -2055,12 +2057,12 @@ impl CountryResult {
     /// the generic per-league loop skips them.
     #[allow(clippy::type_complexity)]
     fn split_competition_swap_pairs(
-        leagues: &[crate::league::League],
+        leagues: &[League],
     ) -> (Vec<(u32, u32, Vec<u32>, Vec<u32>)>, FxHashSet<u32>) {
         use std::collections::BTreeMap;
 
         // competition name → zone leagues (tier-1, split, grouped).
-        let mut competitions: BTreeMap<&str, Vec<&crate::league::League>> = BTreeMap::new();
+        let mut competitions: BTreeMap<&str, Vec<&League>> = BTreeMap::new();
         for l in leagues {
             if !l.settings.split_season || l.settings.relegation_spots == 0 {
                 continue;
@@ -2311,24 +2313,36 @@ mod tests {
     use crate::club::board::mandate::MandatePurpose;
     use crate::club::finance::ParachuteEntitlement;
     use crate::club::mind::organs::memory::EpisodeKind;
+    use crate::club::player::ManagerPromiseKind;
+    use crate::club::player::OwnershipObjective;
+    use crate::club::player::PlanReason;
     use crate::club::player::builder::PlayerBuilder;
     use crate::club::player::happiness::LoanPerformance;
     use crate::club::player::mind::CareerArc;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::staff::coach::projection::BorrowerPlayingTime;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
+    use crate::league::LeagueGroup;
     use crate::league::{
         DayMonthPeriod, DomesticCup, League, LeagueCollection, LeagueSettings, LeagueTableRow,
         ScheduleItem, ScheduleTour,
     };
+    use crate::r#match::FieldSquad;
+    use crate::r#match::MatchResult;
+    use crate::r#match::MatchResultRaw;
     use crate::r#match::{Score, SelectionContext, TeamScore};
+    use crate::shared::Currency;
+    use crate::shared::CurrencyValue;
     use crate::shared::Location;
+    use crate::shared::fullname::FullName;
     use crate::{
         Club, ClubColors, ClubFinances, ClubFinancialBalance, ClubStatus, LoanSpellVerdict,
         MatchTacticType, PersonAttributes, PlayerAttributes, PlayerCollection, PlayerPosition,
         PlayerPositionType, PlayerPositions, PlayerSkills, StaffCollection, Tactics, TeamBuilder,
         TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
+    use std::mem::take;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -2337,10 +2351,7 @@ mod tests {
     fn make_player(id: u32) -> Player {
         let mut p = PlayerBuilder::new()
             .id(id)
-            .full_name(crate::shared::fullname::FullName::new(
-                "Test".to_string(),
-                format!("Player{}", id),
-            ))
+            .full_name(FullName::new("Test".to_string(), format!("Player{}", id)))
             .birth_date(d(2000, 1, 1))
             .country_id(1)
             .attributes(PersonAttributes::default())
@@ -2447,7 +2458,7 @@ mod tests {
                 tier,
                 promotion_spots: promo,
                 relegation_spots: releg,
-                league_group: competition.map(|c| crate::league::LeagueGroup {
+                league_group: competition.map(|c| LeagueGroup {
                     name: group_name.to_string(),
                     competition: c.to_string(),
                     total_groups: 2,
@@ -2460,8 +2471,8 @@ mod tests {
         )
     }
 
-    fn table_row_for(team_id: u32, points: u8) -> crate::league::LeagueTableRow {
-        crate::league::LeagueTableRow {
+    fn table_row_for(team_id: u32, points: u8) -> LeagueTableRow {
+        LeagueTableRow {
             team_id,
             played: 32,
             win: points / 3,
@@ -2863,7 +2874,7 @@ mod tests {
         p.player_attributes.current_ability = level;
         p.skills = PlayerSkills::flat_for_ability(level);
         p.contract = Some(PlayerClubContract::new(30_000, d(2028, 6, 30)));
-        crate::club::player::statistics::TestDisplay::at_level(&mut p, d(2026, 6, 1), level);
+        TestDisplay::at_level(&mut p, d(2026, 6, 1), level);
         p
     }
 
@@ -3312,7 +3323,7 @@ mod tests {
         player.contract_loan.as_mut().unwrap().loan_future_fee = None;
         let wage = player.contract.as_ref().unwrap().salary;
         let date = initial.date;
-        let mut continents = std::mem::take(&mut initial.continents);
+        let mut continents = take(&mut initial.continents);
         let parent = continents[0].countries[0].clubs.remove(0);
         let mut foreign = build_country(vec![parent], vec![]);
         foreign.id = 2;
@@ -3520,7 +3531,7 @@ mod tests {
         loanee.happiness.starts_since_join = 43;
         loanee.happiness.official_minutes_since_join = 3816;
         loanee.record_promise_full(
-            crate::club::player::ManagerPromiseKind::StartingRole,
+            ManagerPromiseKind::StartingRole,
             promised,
             90,
             Some(77),
@@ -4646,7 +4657,7 @@ mod tests {
             ),
         ];
         for (group, name) in groups.iter_mut().zip(["Grupo 1", "Grupo 2"]) {
-            group.settings.league_group = Some(crate::league::LeagueGroup {
+            group.settings.league_group = Some(LeagueGroup {
                 name: name.to_string(),
                 competition: "Primera Federación".to_string(),
                 total_groups: 2,
@@ -4787,7 +4798,7 @@ mod tests {
             ),
         ];
         for (group, name) in groups.iter_mut().zip(["Grupo 1", "Grupo 2"]) {
-            group.settings.league_group = Some(crate::league::LeagueGroup {
+            group.settings.league_group = Some(LeagueGroup {
                 name: name.to_string(),
                 competition: "Primera Federación".to_string(),
                 total_groups: 2,
@@ -4949,10 +4960,7 @@ mod tests {
         let bridge = player(8, OwnershipObjective::Bridge);
         let exit = player(9, OwnershipObjective::Sell);
         let mut parent = make_club(100, vec![make_team(100, 100, 1, vec![bridge, exit])]);
-        parent.finance.wage_budget = Some(crate::shared::CurrencyValue::new(
-            256_000.0,
-            crate::shared::Currency::Usd,
-        ));
+        parent.finance.wage_budget = Some(CurrencyValue::new(256_000.0, Currency::Usd));
         let local = build_country(vec![parent], vec![make_league_with_table(1, 7000, vec![])]);
         let mut foreign = build_country(
             vec![make_club(200, vec![make_team(200, 200, 1, vec![away])])],
@@ -5207,7 +5215,7 @@ mod tests {
         p.plan = Some(crate::PlayerPlan::from_mandate(mandate, acquired));
         p.player_attributes.condition = 10_000;
         p.skills = crate::PlayerSkills::flat_for_ability(150);
-        crate::club::player::statistics::TestDisplay::at_level(p, date, 150);
+        TestDisplay::at_level(p, date, 150);
         p.statistics.played = 32;
         p.statistics.rating_points = 7.8 * 32.0;
         p.statistics.rating_weight = 32.0;
@@ -5262,14 +5270,8 @@ mod tests {
         let plan = player.plan().unwrap();
         assert_eq!(plan.loans_used, 1);
         assert_eq!(plan.mandate, mandate);
-        assert_eq!(
-            plan.intention.objective,
-            crate::club::player::OwnershipObjective::Retain
-        );
-        assert_eq!(
-            plan.intention.reason,
-            crate::club::player::PlanReason::EarnedRole
-        );
+        assert_eq!(plan.intention.objective, OwnershipObjective::Retain);
+        assert_eq!(plan.intention.reason, PlanReason::EarnedRole);
         assert_eq!(player.statistics_history.completed_loans.len(), 1);
         #[cfg(feature = "match-stub")]
         ReturnFixture::verify_minutes(&mut data, date.succ_opt().unwrap());
@@ -5700,7 +5702,7 @@ mod tests {
         let position = p.position();
         let loan = p.contract_loan.as_mut().unwrap();
         loan.started = Some(start);
-        loan.loan_playing_time = Some(crate::club::staff::coach::projection::BorrowerPlayingTime {
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
             position,
             position_slot: 0,
             status: PlayerSquadStatus::FirstTeamRegular,
@@ -6292,13 +6294,13 @@ mod tests {
         let final_item = &cup.league.schedule.tours.last().unwrap().items[0];
         let final_date = final_item.date.date();
         let final_id = final_item.id.clone();
-        let mut details = crate::r#match::MatchResultRaw::with_match_time(0);
-        let mut home_squad = crate::r#match::FieldSquad::new();
+        let mut details = MatchResultRaw::with_match_time(0);
+        let mut home_squad = FieldSquad::new();
         home_squad.team_id = 10;
         home_squad.main = vec![1]; // only player 1 started the final
-        let away_squad = crate::r#match::FieldSquad::new();
+        let away_squad = FieldSquad::new();
         details.write_team_players(&home_squad, &away_squad);
-        let mr = crate::r#match::MatchResult {
+        let mr = MatchResult {
             id: final_id,
             league_id: cup.league.id,
             league_slug: cup.league.slug.clone(),

@@ -27,6 +27,7 @@ use crate::{
 };
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashMap;
+use std::iter::once;
 
 /// The squad's match sample over a rolling window — this season and the
 /// last completed one — so the honesty cap on a label can read what a
@@ -220,10 +221,7 @@ impl SquadLadder {
         if observed_level == 0 {
             return PlayerSquadStatus::NotYetSet;
         }
-        let with_him = self
-            .group(group)
-            .iter()
-            .chain(std::iter::once(&observed_level));
+        let with_him = self.group(group).iter().chain(once(&observed_level));
         PlayerSquadStatus::calculate_at_level(
             observed_level,
             age,
@@ -637,6 +635,7 @@ impl SquadStatusUpdater {
 mod development_squad_tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::fullname::FullName;
     use crate::{
         AcceptContractHandler, PersonAttributes, PlayerAttributes, PlayerClubContract,
@@ -675,7 +674,7 @@ mod development_squad_tests {
             .build()
             .unwrap();
         p.contract = Some(contract);
-        crate::club::player::statistics::TestDisplay::at_level(&mut p, today(), ca);
+        TestDisplay::at_level(&mut p, today(), ca);
         p
     }
 
@@ -987,6 +986,7 @@ mod development_squad_tests {
 mod club_level_tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerClubContract, PlayerCollection, PlayerPosition,
@@ -1027,7 +1027,7 @@ mod club_level_tests {
             .build()
             .unwrap();
         p.contract = Some(contract);
-        crate::club::player::statistics::TestDisplay::at_level(&mut p, today(), ca);
+        TestDisplay::at_level(&mut p, today(), ca);
         p
     }
 

@@ -49,6 +49,7 @@ use chrono::Datelike;
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
+use std::slice::from_mut;
 use std::sync::Arc;
 
 use crate::Team;
@@ -1331,7 +1332,7 @@ impl LeagueResult {
     ) {
         for pid in player_ids {
             if let Some(player) = data.player_mut(*pid) {
-                let single = std::slice::from_mut(player);
+                let single = from_mut(player);
                 TeamTalkApplier::apply_dated(single.iter_mut(), manager, tone, ctx, Some(now));
             }
         }

@@ -109,6 +109,8 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::competitions::GlobalCompetitions;
+    use crate::continent::Continent;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -240,13 +242,13 @@ mod tests {
                 d(2032, 8, 1),
                 chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
             ),
-            vec![crate::continent::Continent::new(
+            vec![Continent::new(
                 1,
                 "Europe".to_string(),
                 vec![country],
                 Vec::new(),
             )],
-            crate::competitions::GlobalCompetitions::new(Vec::new()),
+            GlobalCompetitions::new(Vec::new()),
         );
 
         sim.enforce_squad_registration(1, d(2032, 8, 1));

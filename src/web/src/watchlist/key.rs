@@ -1,4 +1,5 @@
 use core::Player;
+use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
@@ -37,7 +38,7 @@ impl WatchKey {
 }
 
 impl Display for WatchKey {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}-{:016x}", self.id, self.fingerprint)
     }
 }

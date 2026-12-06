@@ -71,6 +71,8 @@ use crate::r#match::{
     BoxSlot, MatchContext, PlayerSide, StateProcessingContext, SteeringBehavior, TeamShape,
 };
 use nalgebra::Vector3;
+use std::env::var;
+use std::f32::consts::TAU;
 
 pub struct BoxMovement;
 
@@ -133,7 +135,7 @@ impl BoxMovement {
     }
 
     fn env_f32(key: &str, fallback: f32) -> f32 {
-        std::env::var(key)
+        var(key)
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(fallback)
@@ -324,7 +326,7 @@ impl BoxMovement {
     fn staging_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_BOX_STAGE_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_BOX_STAGE_OFF").is_ok())
     }
 
     /// Is the ball already on its way into the area? Nobody owns a ball
@@ -535,7 +537,7 @@ impl BoxMovement {
         let offset = (ctx.player.id % 16) as f32 / 16.0;
         let cycle = (ctx.context.total_match_time % Self::WORK_PERIOD_MS) as f32
             / Self::WORK_PERIOD_MS as f32;
-        let phase = (cycle + offset).fract() * std::f32::consts::TAU;
+        let phase = (cycle + offset).fract() * TAU;
 
         // Lateral is `y` for both sides — the pitch runs along `x`, so
         // across the goal is across the pitch whichever end he attacks.

@@ -20,6 +20,7 @@
 //! keeps the plan honest and removable: with an empty plan every consumer
 //! falls back to exactly the behaviour it had before.
 
+use crate::club::player::plan::PlanReason;
 use rustc_hash::FxHashMap;
 
 use chrono::NaiveDate;
@@ -557,7 +558,7 @@ impl CoachSquadPlan {
                     if !keeper
                         && !men[i].is_on_loan()
                         && men[i].plan.as_ref().is_some_and(|p| {
-                            p.intention.reason == crate::club::player::plan::PlanReason::EarnedRole
+                            p.intention.reason == PlanReason::EarnedRole
                                 && p.intention.shirt == Some(depth.slot)
                         })
                     {

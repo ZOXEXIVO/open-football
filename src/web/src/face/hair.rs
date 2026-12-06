@@ -14,6 +14,7 @@ use super::color::Rgb;
 use super::geometry::Landmarks;
 use super::identity::{HairStyle, Hairline, Identity};
 use super::tones::Tones;
+use std::f32::consts::TAU;
 
 /// How a style combs: the direction its strands run.
 #[derive(Clone, Copy)]
@@ -488,7 +489,7 @@ impl Hair {
                 }
                 Comb::Back => (jx * len * 0.3, -len * 0.9, jx * 2.0),
                 Comb::Curl => {
-                    let a = id.jitter(k, 73) * std::f32::consts::TAU;
+                    let a = id.jitter(k, 73) * TAU;
                     (a.cos() * len * 0.45, a.sin() * len * 0.45, 3.0)
                 }
                 Comb::Down => {

@@ -10,6 +10,7 @@
 //! construction needs read access to clubs in every continent —
 //! something a continent-local pass cannot provide.
 
+use crate::r#match::Score;
 use chrono::NaiveDate;
 use log::info;
 use std::cmp::Reverse;
@@ -348,7 +349,7 @@ impl WorldNationalCompetitions {
     fn penalty_winner(
         continents: &[Continent],
         fixture: &NationalCompetitionFixture,
-        score: &crate::r#match::Score,
+        score: &Score,
     ) -> Option<u32> {
         if !fixture.phase.is_knockout() || score.home_team.get() != score.away_team.get() {
             return None;

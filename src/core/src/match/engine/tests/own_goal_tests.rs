@@ -14,6 +14,7 @@ use crate::r#match::ball::events::{BallEvent, BallEventDispatcher, GoalSide};
 use crate::r#match::engine::ball::ball::contest::pass_block::PassBlockCommit;
 use crate::r#match::engine::player::events::players::PlayerEventDispatcher;
 use crate::r#match::engine::result::Score;
+use crate::r#match::events::Event;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::{
     MatchContext, MatchField, MatchPlayerCollection, MatchRng, PlayerSide, ResultMatchPositionData,
@@ -100,7 +101,7 @@ fn into_the_net(
     let mut events = EventCollection::with_capacity(4);
     field.ball.check_goal(context, &mut events);
     events.drain().into_iter().find_map(|event| match event {
-        crate::r#match::events::Event::BallEvent(BallEvent::Goal(goal)) => {
+        Event::BallEvent(BallEvent::Goal(goal)) => {
             assert_eq!(goal.side, GoalSide::Away, "the right side's goal");
             Some((
                 goal.goalscorer_player_id,

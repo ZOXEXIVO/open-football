@@ -10,6 +10,7 @@
 //!
 //! See [`defence`](super::defence) for why any of this exists.
 
+use crate::r#match::MatchPlayer;
 use crate::r#match::engine::teamplay::plans::defence::{DefensiveDuty, DefensivePlan, MAX_UNIT};
 use crate::r#match::player::strategies::team::KeeperVoice;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
@@ -306,7 +307,7 @@ impl DutyAssigner<'_> {
 
     fn attack_point(
         &self,
-        carrier: Option<&crate::r#match::MatchPlayer>,
+        carrier: Option<&MatchPlayer>,
         plan: &mut DefensivePlan,
     ) -> Option<Vector3<f32>> {
         // ── Where the next touch is going to happen ──────────────────

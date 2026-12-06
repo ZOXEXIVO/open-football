@@ -20,6 +20,8 @@ use crate::r#match::{
 };
 use nalgebra::Vector3;
 use std::cmp::Ordering;
+use std::env::var;
+use std::f32::consts::TAU;
 
 /// **The arriving runner's shot, as a licence rather than a rule.**
 ///
@@ -171,7 +173,7 @@ impl ArrivingRunner {
         use std::sync::OnceLock;
         static E: OnceLock<f32> = OnceLock::new();
         *E.get_or_init(|| {
-            std::env::var("OF_CLEAR_TIGHTNESS")
+            var("OF_CLEAR_TIGHTNESS")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::TIGHTNESS_EXPONENT)
@@ -1309,9 +1311,9 @@ impl MidfielderRunningState {
             // carrier is always far from centre), so key off byline X.
             let carrier_byline = (mid_goal.x - ctx.player.position.x).abs() < 90.0;
             let carrier_offcenter = (ctx.player.position.y - field_h / 2.0).abs() > field_h * 0.15;
-            if carrier_byline && carrier_offcenter
-            && let Some(runner) =
-                crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::ShotDecision::cutback_to_arriving_runner(ctx)
+            if carrier_byline
+                && carrier_offcenter
+                && let Some(runner) = ShotDecision::cutback_to_arriving_runner(ctx)
             {
                 #[cfg(feature = "match-logs")]
                 {
@@ -1820,7 +1822,7 @@ impl MidfielderRunningState {
         let to_goal = (goal_pos - player_pos).normalize();
 
         // Smooth sinusoidal lateral sway instead of binary flip
-        let phase = (ctx.in_state_time as f32) * std::f32::consts::TAU / 60.0;
+        let phase = (ctx.in_state_time as f32) * TAU / 60.0;
         let sway = phase.sin() * 0.2;
         let mut lateral = Vector3::new(-to_goal.y * sway, to_goal.x * sway, 0.0);
         let mut forward = 1.0f32;
@@ -2238,7 +2240,7 @@ impl MidfielderRunningState {
         // Move laterally rather than directly toward goal
         // Wider sinusoidal sway with slower forward progress
         let to_goal = (goal_pos - player_pos).normalize();
-        let phase = (ctx.in_state_time as f32) * std::f32::consts::TAU / 100.0; // Slower period
+        let phase = (ctx.in_state_time as f32) * TAU / 100.0; // Slower period
         let sway = phase.sin() * 0.5; // Wider lateral sway
         let lateral = Vector3::new(-to_goal.y * sway, to_goal.x * sway, 0.0);
 

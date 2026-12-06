@@ -5,6 +5,7 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::{NegotiationPhase, NegotiationStatus, TransferNegotiation};
 use crate::transfers::gate::stance::OfferViewBuilder;
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy)]
 pub(crate) struct FreeAgentQuote {
@@ -118,7 +119,7 @@ impl FreeAgentQuote {
             + 0.4 * self.support
     }
 
-    fn compare(self, other: Self, ambition: f32, max_wage: u32) -> std::cmp::Ordering {
+    fn compare(self, other: Self, ambition: f32, max_wage: u32) -> Ordering {
         self.agreed
             .cmp(&other.agreed)
             .then_with(|| {
@@ -479,6 +480,7 @@ mod tests {
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+    use std::iter::once;
 
     struct Offers;
 
@@ -680,9 +682,7 @@ mod tests {
         Offers::pending(&mut world, 100, 20_000, BuyerRoleFit::Backup, true);
         let quick = Offers::offer(200, 25_000, BuyerRoleFit::Starter);
         assert!(quick.viable(&world, date));
-        assert!(
-            GlobalFreeAgentPool::settle_offers(&mut world, std::iter::once(quick), date).is_empty()
-        );
+        assert!(GlobalFreeAgentPool::settle_offers(&mut world, once(quick), date).is_empty());
         assert!(world.free_agents.find(12).is_some());
         assert!(
             world.country(1).unwrap().transfer_market.negotiations[&1]

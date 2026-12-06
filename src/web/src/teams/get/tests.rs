@@ -4,6 +4,7 @@ use crate::shared::performance_fixture::PerformanceFixture;
 use crate::teams::newspaper::enriched_tests::PressFixture;
 use chrono::{Duration, NaiveDate};
 use core::club::player::statistics::{AppearanceCompetition, CompetitionStatistics};
+use core::league::Season;
 use std::sync::Arc;
 
 struct SquadPage;
@@ -47,7 +48,7 @@ impl SquadPage {
             );
             let mut row = sample.statistics.appearance_evidence()[0].clone();
             let context = Arc::make_mut(&mut row.context);
-            context.season = core::league::Season::from_date(date).start_year;
+            context.season = Season::from_date(date).start_year;
             context.team_id = Some(if senior { 10 } else { 20 });
             context.team_type = Some(if senior {
                 TeamType::Main
@@ -136,7 +137,7 @@ fn rendered_squad_counts_the_fielding_side_before_and_after_a_move_and_on_loan()
     let mut record = sample.statistics.appearance_evidence()[0].clone();
     let ctx = Arc::make_mut(&mut record.context);
     ctx.team_id = Some(30);
-    ctx.season = core::league::Season::from_date(date).start_year;
+    ctx.season = Season::from_date(date).start_year;
     player.statistics.add_appearance_evidence(record);
     world.team_mut(30).unwrap().players.add(player);
     SquadPage::assert_cells(&SquadPage::render(&world, 30), "1", 0, "7.50");
@@ -161,7 +162,7 @@ fn legacy_appearances_preserve_the_known_side_and_unknown_start_count() {
     PerformanceFixture::played(player, date, "import", 7.5);
     let mut row = player.statistics.appearance_evidence()[0].clone();
     let ctx = Arc::make_mut(&mut row.context);
-    ctx.season = core::league::Season::from_date(date).start_year;
+    ctx.season = Season::from_date(date).start_year;
     ctx.fixture_id = None;
     ctx.team_id = Some(10);
     ctx.date = None;

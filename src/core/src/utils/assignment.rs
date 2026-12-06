@@ -1,3 +1,4 @@
+use std::mem::swap;
 /// Maximum-total assignment of candidates to slots by bitmask DP: each
 /// candidate takes at most one slot, and as many slots are filled as there
 /// are candidates to fill them.
@@ -44,7 +45,7 @@ impl SlotAssignment {
             for (slot, &score) in scores[i * slots..(i + 1) * slots].iter().enumerate() {
                 Self::place(&dp, &mut next, decisions, slot, score);
             }
-            std::mem::swap(&mut dp, &mut next);
+            swap(&mut dp, &mut next);
         }
 
         // Every slot when there are candidates enough; otherwise the best

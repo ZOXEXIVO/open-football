@@ -56,6 +56,7 @@ use crate::r#match::{
     PassOriginRestart, StateChangeResult, StateProcessingContext, SteeringBehavior,
 };
 use nalgebra::Vector3;
+use std::env::var;
 
 /// The dead balls a keeper takes a stance for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +110,7 @@ impl KeeperSetPieceStance {
     pub fn armed() -> bool {
         use std::sync::OnceLock;
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("OF_KEEPER_SETPIECE").as_deref() != Ok("off"))
+        *ON.get_or_init(|| var("OF_KEEPER_SETPIECE").as_deref() != Ok("off"))
     }
 
     /// The dead ball at his goal that has not been struck, if there is

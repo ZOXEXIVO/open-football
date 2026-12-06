@@ -19,6 +19,7 @@ use crate::{TransferInterestSource, TransferInterestStage};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::club::player::calculators::{ContractValuation, ValuationContext};
@@ -337,7 +338,7 @@ impl<'a> SummaryInputs<'a> {
                 .mandate()
                 .and_then(|m| m.prospect_appraisal)
                 .filter(|a| a.destinations.iter().flatten().any(|d| d.through > date))
-                .map(|a| std::sync::Arc::new(a.destinations)),
+                .map(|a| Arc::new(a.destinations)),
             loan_parent: player.parent_club_id(),
             experience,
             completed_loans: player.statistics_history.completed_loans.clone(),

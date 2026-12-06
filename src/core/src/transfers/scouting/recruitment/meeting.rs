@@ -25,6 +25,7 @@
 
 use chrono::{Datelike, NaiveDate};
 use log::debug;
+use std::collections::BTreeSet;
 
 use crate::club::staff::StaffPosition;
 use crate::transfers::gate::PursuitAction;
@@ -543,7 +544,7 @@ impl MeetingPass {
         let matches_watched = monitorings
             .iter()
             .flat_map(|m| &m.attended_fixtures)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .len()
             .min(usize::from(u16::MAX)) as u16;
 

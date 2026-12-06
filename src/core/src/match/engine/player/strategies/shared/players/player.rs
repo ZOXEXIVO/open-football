@@ -8,6 +8,7 @@ use crate::r#match::{
 };
 use crate::{PlayerAttributes, PlayerPositionType, PlayerSkills};
 use nalgebra::Vector3;
+use std::env::var;
 use std::sync::OnceLock;
 
 /// What a player can see of the opposition goal from where he is
@@ -477,7 +478,7 @@ impl<'p> PlayerOperationsImpl<'p> {
         use std::sync::OnceLock;
         static V: OnceLock<f32> = OnceLock::new();
         *V.get_or_init(|| {
-            std::env::var("OF_CLEAR_LANE")
+            var("OF_CLEAR_LANE")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.25)

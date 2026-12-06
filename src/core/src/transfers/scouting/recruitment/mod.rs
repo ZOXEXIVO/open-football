@@ -19,6 +19,7 @@
 //! All types are `Clone` because the simulation occasionally clones
 //! club transfer plans for diagnostics, and `Debug` for log output.
 
+use std::sync::Arc;
 pub mod meeting;
 
 use crate::club::player::statistics::RecruitmentObservation;
@@ -97,7 +98,7 @@ pub enum ScoutMonitoringSource {
 pub struct ScoutPlayerMonitoring {
     pub basis: Option<ReportBasis>,
     /// Identified matches on this observer's file, including visits before the report threshold.
-    pub attended_fixtures: Vec<std::sync::Arc<str>>,
+    pub attended_fixtures: Vec<Arc<str>>,
     pub appearance_at_discovery: Option<(NaiveDate, RecruitmentObservation)>,
     pub id: u32,
     pub scout_staff_id: u32,

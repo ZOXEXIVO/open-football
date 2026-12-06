@@ -19,6 +19,7 @@ use crate::Tactics;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::{PlayerPosition, PlayerPositions};
 use crate::club::team::tactics::MatchTacticType;
+use crate::r#match::MatchPlayer;
 use crate::r#match::ball::events::GoalSide;
 use crate::r#match::engine::ball::ball::net::GoalNet;
 use crate::r#match::engine::goal::GoalSequence;
@@ -104,7 +105,7 @@ pub(super) fn squad_in(
                 .player_attributes(attributes)
                 .build()
                 .unwrap();
-            crate::r#match::MatchPlayer::from_player(team_id, &player, *position, false, None)
+            MatchPlayer::from_player(team_id, &player, *position, false, None)
         })
         .collect();
 

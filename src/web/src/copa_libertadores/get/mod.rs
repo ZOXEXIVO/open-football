@@ -1,3 +1,4 @@
+use core::continent::competitions::CopaLibertadores;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
@@ -137,7 +138,7 @@ impl CopaLibertadoresGet {
     fn build(
         data: &core::SimulatorData,
         i18n: &I18n,
-        copa: Option<&core::continent::competitions::CopaLibertadores>,
+        copa: Option<&CopaLibertadores>,
     ) -> (&'static str, Vec<CopaGroupDto>, Vec<KnockoutTieDto>) {
         let mut groups = Vec::new();
         let mut knockout_ties = Vec::new();

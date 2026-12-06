@@ -1756,6 +1756,7 @@ mod severity_cap_tests {
     use super::*;
     use crate::Staff;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::model::settlement::AssuranceOutcome;
     use crate::league::League;
     use crate::league::result::{DeferredContractInteraction, LeagueProcessAccess};
     use crate::shared::fullname::FullName;
@@ -1838,10 +1839,7 @@ mod severity_cap_tests {
         fn player_mut(&mut self, id: u32) -> Option<&mut Player> {
             self.find(id).map(move |i| &mut self.players[i])
         }
-        fn deliver_football_assurance(
-            &mut self,
-            _: crate::club::player::model::settlement::AssuranceOutcome,
-        ) {
+        fn deliver_football_assurance(&mut self, _: AssuranceOutcome) {
             unreachable!()
         }
         fn admit_free_agent_staff(&mut self, _staff: Staff) {

@@ -7,12 +7,14 @@
 
 #![cfg(test)]
 
+use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::development::DevelopmentRead;
 use crate::club::player::mind::{
     ActorRef, CareerArc, EpisodeKind, FactClaim, GoalBlocker, GoalBridge, GoalEvidence, GoalKind,
     GoalOrigin, GoalStatus, MindClock, MindSituation, RecallCue, SpellChange,
 };
+use crate::club::player::model::player::SquadStandingView;
 use crate::club::player::model::player::{
     ManagerPromise, ManagerPromiseKind, TransferRequestReason,
 };
@@ -1050,7 +1052,7 @@ fn the_appraisal_runs_alongside_the_existing_morale_rather_than_replacing_it() {
     // ...and `PlayerHappiness` is untouched by any of it.
     assert_eq!(
         p.happiness.morale,
-        crate::club::player::behaviour_config::HappinessConfig::default().default_morale,
+        HappinessConfig::default().default_morale,
         "phase 4 builds the replacement; it does not switch anything over"
     );
 }
@@ -1747,7 +1749,7 @@ fn a_homegrown_boy_with_no_transfer_on_record_can_still_decide_something() {
     // Fourth choice, never picked, and a season of evidence for it.
     p.happiness.starter_ratio = 0.05;
     p.happiness.appearances_tracked = 8;
-    p.squad_standing_view = Some(crate::club::player::model::player::SquadStandingView {
+    p.squad_standing_view = Some(SquadStandingView {
         pecking_rank: 4,
         rivals_at_position: 5,
         top_rival_age: 26,
@@ -1781,7 +1783,7 @@ fn a_one_club_man_at_his_own_level_means_to_stay_and_lead() {
     p.attributes.loyalty = 18.0;
     p.happiness.starter_ratio = 0.8;
     p.happiness.appearances_tracked = 30;
-    p.squad_standing_view = Some(crate::club::player::model::player::SquadStandingView {
+    p.squad_standing_view = Some(SquadStandingView {
         pecking_rank: 1,
         rivals_at_position: 2,
         observable_level: 125,

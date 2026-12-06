@@ -50,6 +50,7 @@ use crate::PlayerFieldPositionGroup;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::{MatchPlayer, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
+use std::env::var;
 
 pub struct KeeperGoalKick;
 
@@ -86,7 +87,7 @@ impl KeeperGoalKick {
     pub fn armed() -> bool {
         use std::sync::OnceLock;
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("OF_KEEPER_RUNUP").as_deref() != Ok("off"))
+        *ON.get_or_init(|| var("OF_KEEPER_RUNUP").as_deref() != Ok("off"))
     }
 
     /// Goal kick: go long, or play short to a defender?

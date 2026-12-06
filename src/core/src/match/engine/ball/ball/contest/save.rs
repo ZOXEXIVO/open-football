@@ -33,6 +33,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
 use nalgebra::Vector3;
+use std::env::var;
+use std::sync::OnceLock;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
 
@@ -538,7 +540,7 @@ impl SaveModel {
     pub(crate) fn tip_over_armed() -> bool {
         use std::sync::OnceLock;
         static ARMED: OnceLock<bool> = OnceLock::new();
-        *ARMED.get_or_init(|| std::env::var("OF_KEEPER_TIP").as_deref() != Ok("off"))
+        *ARMED.get_or_init(|| var("OF_KEEPER_TIP").as_deref() != Ok("off"))
     }
 
     /// Does a safe parry from `contact_z` on a shot crossing at
@@ -916,7 +918,7 @@ impl SaveModel {
     pub(crate) fn settle_armed() -> bool {
         use std::sync::OnceLock;
         static ARMED: OnceLock<bool> = OnceLock::new();
-        *ARMED.get_or_init(|| std::env::var("OF_SAVE_SETTLE").as_deref() != Ok("off"))
+        *ARMED.get_or_init(|| var("OF_SAVE_SETTLE").as_deref() != Ok("off"))
     }
 
     /// Position of a flight on that curve, 0..1 and strictly increasing.
@@ -1215,8 +1217,8 @@ impl Ball {
     /// pattern and purpose as `OF_SHAPE_OFF` / `OF_KEEPER_SERVO`; read once
     /// per process. Debug infrastructure — do not remove.
     fn save_at_line() -> bool {
-        static AT_LINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *AT_LINE.get_or_init(|| std::env::var("OF_SAVE_AT_LINE").is_ok())
+        static AT_LINE: OnceLock<bool> = OnceLock::new();
+        *AT_LINE.get_or_init(|| var("OF_SAVE_AT_LINE").is_ok())
     }
 
     /// Diagnostic switch: with `OF_SAVE_BEATEN` set, a keeper the ball has
@@ -1228,8 +1230,8 @@ impl Ball {
     /// diff. Same pattern and purpose as [`Self::save_at_line`]. Debug
     /// infrastructure — do not remove.
     fn save_when_beaten() -> bool {
-        static BEATEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *BEATEN.get_or_init(|| std::env::var("OF_SAVE_BEATEN").is_ok())
+        static BEATEN: OnceLock<bool> = OnceLock::new();
+        *BEATEN.get_or_init(|| var("OF_SAVE_BEATEN").is_ok())
     }
 
     /// Where the ball is projected to cross `goal_x`, as `(y, z)`.

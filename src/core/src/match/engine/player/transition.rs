@@ -345,6 +345,8 @@ mod tests {
     use super::{GraphEdge, GraphInvariantViolation, TransitionGraph, TransitionSource};
     use crate::r#match::forwarders::states::ForwardState;
     use crate::r#match::player::state::PlayerState;
+    use std::fs::read_dir;
+    use std::fs::read_to_string;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -422,7 +424,7 @@ mod tests {
         }
 
         fn walk(dir: &Path, hits: &mut Vec<(PathBuf, usize)>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
+            let Ok(entries) = read_dir(dir) else {
                 return;
             };
             for entry in entries.flatten() {
@@ -439,7 +441,7 @@ mod tests {
                 if path.file_name().and_then(|f| f.to_str()) == Some("transition.rs") {
                     continue;
                 }
-                let Ok(src) = std::fs::read_to_string(&path) else {
+                let Ok(src) = read_to_string(&path) else {
                     continue;
                 };
                 let count = src.lines().filter(|l| Self::is_state_assignment(l)).count();

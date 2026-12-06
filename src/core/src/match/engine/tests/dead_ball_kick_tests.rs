@@ -23,6 +23,8 @@ use crate::r#match::{
 };
 use crate::{PlayerFieldPositionGroup, PlayerSkills};
 use nalgebra::Vector3;
+use std::env::var;
+use std::ops::Range;
 use std::thread;
 
 const WIDTH: f32 = 840.0;
@@ -288,7 +290,7 @@ struct Census {
 
 impl Census {
     /// Every kick is its own match, so they are played four at a time.
-    fn of(level: f32, seeds: std::ops::Range<u64>) -> Self {
+    fn of(level: f32, seeds: Range<u64>) -> Self {
         let seeds: Vec<u64> = seeds.collect();
         let kicks: Vec<Kick> = thread::scope(|scope| {
             let workers: Vec<_> = seeds
@@ -403,7 +405,7 @@ fn penalties_go_in_about_four_times_in_five() {
 #[test]
 #[ignore = "census: PK_LEVEL=14 cargo test -p core --lib penalty_census -- --ignored --nocapture"]
 fn penalty_census() {
-    let level = std::env::var("PK_LEVEL")
+    let level = var("PK_LEVEL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(14.0);
@@ -507,7 +509,7 @@ struct FreeKickCensus {
 }
 
 impl FreeKickCensus {
-    fn of(level: f32, seeds: std::ops::Range<u64>) -> Self {
+    fn of(level: f32, seeds: Range<u64>) -> Self {
         let mut c = Self::default();
         for seed in seeds {
             c.kicks += 1;
@@ -535,7 +537,7 @@ impl FreeKickCensus {
 #[test]
 #[ignore = "census: PK_LEVEL=14 cargo test --release -p core --lib free_kick_census -- --ignored --nocapture"]
 fn free_kick_census() {
-    let level = std::env::var("PK_LEVEL")
+    let level = var("PK_LEVEL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(14.0);
@@ -718,7 +720,7 @@ struct CornerCensus {
 }
 
 impl CornerCensus {
-    fn of(level: f32, seeds: std::ops::Range<u64>) -> Self {
+    fn of(level: f32, seeds: Range<u64>) -> Self {
         let mut c = Self::default();
         for seed in seeds {
             let corner = take_corner(level, 0x9E4A_0000 + seed);
@@ -755,7 +757,7 @@ impl CornerCensus {
 #[test]
 #[ignore = "census: PK_LEVEL=14 cargo test --release -p core --lib corner_census -- --ignored --nocapture"]
 fn corner_census() {
-    let level = std::env::var("PK_LEVEL")
+    let level = var("PK_LEVEL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(14.0);

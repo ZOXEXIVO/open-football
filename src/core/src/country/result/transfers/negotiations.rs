@@ -4435,6 +4435,7 @@ mod seller_fee_floor_tests {
         StaffCollection, Team, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
     use chrono::{Datelike, NaiveTime};
+    use std::mem::take;
 
     /// Fixtures for the fee-floor tests. Spartak-like seller (id 1, strong
     /// league/club reputation) and Baltika-like buyer (id 2, smaller).
@@ -4951,7 +4952,7 @@ mod seller_fee_floor_tests {
                 if !foreign {
                     let origin = world.country_mut(2).unwrap();
                     let club = origin.clubs.pop().unwrap();
-                    let market = std::mem::take(&mut origin.transfer_market);
+                    let market = take(&mut origin.transfer_market);
                     let domestic = world.country_mut(1).unwrap();
                     domestic.clubs.push(club);
                     domestic.transfer_market = market;

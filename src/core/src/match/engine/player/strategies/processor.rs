@@ -2,6 +2,7 @@ use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::shared::DefenderRead;
 use crate::r#match::defenders::states::{DefenderState, DefenderStrategies};
 use crate::r#match::engine::ball::ball::Ball;
+use crate::r#match::engine::engine::MATCH_HALF_TIME_MS;
 use crate::r#match::engine::environment::EnvModifiers;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::forwarders::states::shared::ForwardRead;
@@ -38,8 +39,10 @@ use crate::r#match::{
 use crate::mid_run_diag::ShapeCensus;
 use log::debug;
 use nalgebra::Vector3;
+use std::env::var;
 #[cfg(feature = "match-logs")]
 use std::panic::Location;
+use std::sync::OnceLock;
 
 /// Whether the loose-ball election stands down while the ball is out of
 /// play, and who is exempt from it.
@@ -62,9 +65,9 @@ impl RestartHold {
     /// False when `OF_RESTART_HOLD=off` — the election runs on dead balls
     /// exactly as it used to.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_RESTART_HOLD")
+            var("OF_RESTART_HOLD")
                 .map(|v| v != "off" && v != "0")
                 .unwrap_or(true)
         })
@@ -812,7 +815,7 @@ impl<'p> StateProcessor<'p> {
         // Match progress drives the late-game fatigue curve. Uses the
         // match half-time constant so debug / release builds both give
         // the correct 0..1 progression over their configured match length.
-        let half_ms = crate::r#match::engine::engine::MATCH_HALF_TIME_MS as f32;
+        let half_ms = MATCH_HALF_TIME_MS as f32;
         let full_ms = half_ms * 2.0;
         let match_progress = (self.context.total_match_time as f32 / full_ms).clamp(0.0, 1.0);
         let side_on_ball = self.tick_context.possession.held_by(self.player.team_id);
@@ -1619,6 +1622,9 @@ mod merge_tests {
     use crate::r#match::forwarders::states::ForwardState;
     use crate::r#match::player::events::PlayerEvent;
     use crate::r#match::player::state::PlayerState;
+    use std::fs::read_dir;
+    use std::fs::read_to_string;
+    use std::path::Path;
 
     #[test]
     fn state_transition_with_event_propagates_both() {
@@ -1666,7 +1672,7 @@ mod merge_tests {
         // may construct one. `ForwardCrossReceivingState` used to, and its
         // ground-ball receive request vanished every time — cutbacks
         // rolled straight through the forward.
-        let states_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let states_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("match")
             .join("engine")
@@ -1675,8 +1681,8 @@ mod merge_tests {
 
         struct Scanner;
         impl Scanner {
-            fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
-                let Ok(entries) = std::fs::read_dir(dir) else {
+            fn walk(dir: &Path, hits: &mut Vec<String>) {
+                let Ok(entries) = read_dir(dir) else {
                     return;
                 };
                 for entry in entries.flatten() {
@@ -1692,7 +1698,7 @@ mod merge_tests {
                     if path.file_name().and_then(|f| f.to_str()) == Some("processor.rs") {
                         continue;
                     }
-                    let Ok(src) = std::fs::read_to_string(&path) else {
+                    let Ok(src) = read_to_string(&path) else {
                         continue;
                     };
                     if src.contains("StateChangeResult::with_event(")

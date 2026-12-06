@@ -8,6 +8,7 @@ use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
 use crate::r#match::{MatchContext, StateProcessingContext, SteeringBehavior};
 use nalgebra::Vector3;
+use std::f32::consts::PI;
 
 /// Operations for shooting decision-making
 pub struct ShootingOperationsImpl<'p> {
@@ -178,7 +179,7 @@ impl<'p> ShootingOperationsImpl<'p> {
     pub fn has_good_angle(&self) -> bool {
         let goal_angle = self.ctx.player().goal_angle();
         // Good angle is less than 45 degrees off center
-        goal_angle < std::f32::consts::PI / 4.0
+        goal_angle < PI / 4.0
     }
 
     /// Determine if should shoot instead of looking for pass

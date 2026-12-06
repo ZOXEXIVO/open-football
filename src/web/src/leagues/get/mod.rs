@@ -1,3 +1,8 @@
+use axum::response::Redirect;
+use axum::response::Response;
+use std::cmp::Ordering;
+use std::cmp::max;
+use std::collections::HashSet;
 mod fixtures;
 mod highlights;
 pub mod routes;
@@ -223,7 +228,7 @@ impl<'a> LeagueGetPage<'a> {
     pub async fn action(
         State(state): State<GameAppData>,
         Path(route_params): Path<LeagueGetRequest>,
-    ) -> ApiResult<axum::response::Response> {
+    ) -> ApiResult<Response> {
         let i18n = state.i18n.for_lang(&route_params.lang);
         let highlights_enabled = state.ai.connection().await.is_some();
         let world = state.world.snapshot();
@@ -251,7 +256,7 @@ impl<'a> LeagueGetPage<'a> {
             } else {
                 "cups"
             };
-            return Ok(axum::response::Redirect::to(&format!(
+            return Ok(Redirect::to(&format!(
                 "/{}/{}/{}",
                 route_params.lang, section, league.slug
             ))
@@ -718,7 +723,7 @@ impl LeaguePlayerStats {
         apps: &HashMap<u32, u16>,
     ) -> Vec<(u32, String, String, String, u16, f32)> {
         let mut rating_data: Vec<(u32, String, String, String, u16, f32)> = Vec::new();
-        let mut seen_in_table: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut seen_in_table: HashSet<u32> = HashSet::new();
         for table_row in league_table {
             if let Some(team) = page.data.team(table_row.team_id) {
                 let team_name = team.name.clone();
@@ -770,9 +775,9 @@ impl LeaguePlayerStats {
         // Threshold scales with the league's leader so the cut adapts
         // to season progress (low early, strict late).
         let max_played_in_league = apps.values().copied().max().unwrap_or(0);
-        let min_rated_apps = std::cmp::max(5, max_played_in_league / 2);
+        let min_rated_apps = max(5, max_played_in_league / 2);
         rating_data.retain(|(_, _, _, _, played, _)| *played >= min_rated_apps);
-        rating_data.sort_by(|a, b| b.5.partial_cmp(&a.5).unwrap_or(std::cmp::Ordering::Equal));
+        rating_data.sort_by(|a, b| b.5.partial_cmp(&a.5).unwrap_or(Ordering::Equal));
         rating_data
     }
 }

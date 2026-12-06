@@ -5,6 +5,7 @@ use crate::continent::{
     ContinentalCompetitions, ContinentalQualification, ContinentalRankings, ContinentalRegulations,
     EconomicZone,
 };
+use crate::country::process::CountryMatchdayResults;
 use crate::country::{CountryPendingState, CountryResult};
 use crate::league::FixtureRest;
 use crate::league::result::WorldSnapshot;
@@ -88,7 +89,7 @@ pub struct CountryWork<'a, 'gc> {
 pub(crate) struct CountryMarketWork<'a> {
     country: &'a mut Country,
     date: NaiveDate,
-    results: crate::country::process::CountryMatchdayResults,
+    results: CountryMatchdayResults,
 }
 
 impl CountryMarketWork<'_> {
@@ -375,6 +376,7 @@ mod continental_night_tests {
     use crate::transfers::market::map::MarketMap;
     use crate::transfers::view::world::WorldPool;
     use rustc_hash::FxHashMap;
+    use std::iter::once;
 
     fn d(m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, m, day).unwrap()
@@ -388,7 +390,7 @@ mod continental_night_tests {
         // Club 100 (first team 10) is drawn into the Europa League with 31
         // clubs from elsewhere. Matchday one's nominal date is Saturday the
         // 19th — the same day as its league round.
-        let field: Vec<u32> = std::iter::once(100).chain(9_001..=9_031).collect();
+        let field: Vec<u32> = once(100).chain(9_001..=9_031).collect();
         continent
             .continental_competitions
             .europa_league

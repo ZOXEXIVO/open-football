@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), forbid(clippy::too_many_lines))]
 #![cfg_attr(test, allow(clippy::too_many_lines))]
 
+use axum::http::StatusCode;
 mod about;
 mod ai;
 mod champions_league;
@@ -68,7 +69,7 @@ impl FootballSimulatorServer {
                     // Catch panics in handlers and convert them to 500 errors
                     .layer(CatchPanicLayer::custom(|_err| {
                         (
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            StatusCode::INTERNAL_SERVER_ERROR,
                             "Internal server error - handler panicked".to_string(),
                         )
                             .into_response()

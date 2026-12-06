@@ -8,6 +8,7 @@ use crate::club::person::Person;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::calculators::{ContractValuation, PackageInputs, ValuationContext};
 use crate::club::player::contract::stalemate::{AffordabilityInput, ContractStalemate};
+use crate::club::player::events::scaling::HappinessScaling;
 use crate::club::player::happiness::PlayingTimeFrustrationConfig;
 use crate::club::player::lifecycle::CareerStageDetector;
 use crate::club::player::mind::{CareerArc, MindClock, PlanStage};
@@ -607,10 +608,7 @@ impl Player {
         // Cooldown 60d so a recurring offender's history is layered, not
         // flooded.
         if bust_up_eligible {
-            let prof_dampen =
-                crate::club::player::events::scaling::HappinessScaling::criticism_dampener(
-                    self.attributes.professionalism,
-                );
+            let prof_dampen = HappinessScaling::criticism_dampener(self.attributes.professionalism);
             let cfg = HappinessConfig::default();
             let mag = cfg.catalog.training_ground_bust_up * prof_dampen;
             let bust_up_ctx = HappinessEventContext::new(
@@ -3370,8 +3368,10 @@ mod tests {
     use super::*;
     use crate::club::context::ClubContext;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::happiness::LoanPerformance;
     use crate::club::player::mind::{CareerMind, CareerPlan, GoalOrigin};
     use crate::club::player::statistics::CurrentSeasonEntry;
+    use crate::club::staff::coach::projection::BorrowerPlayingTime;
     use crate::context::SimulationContext;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -3469,7 +3469,7 @@ mod tests {
             200,
         );
         loan.started = Some(loan_start);
-        loan.loan_playing_time = Some(crate::club::staff::coach::projection::BorrowerPlayingTime {
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
             position: p.position(),
             position_slot: 0,
             share: 0.60,
@@ -3603,12 +3603,11 @@ mod tests {
         p.statistics.average_rating = 5.6;
         p.happiness.starts_since_join = 3;
         p.happiness.official_minutes_since_join = 270;
-        p.happiness.loan_performance =
-            Some(Box::new(crate::club::player::happiness::LoanPerformance {
-                statistics: p.statistics.clone(),
-                standard_minutes: 135.0,
-                ..Default::default()
-            }));
+        p.happiness.loan_performance = Some(Box::new(LoanPerformance {
+            statistics: p.statistics.clone(),
+            standard_minutes: 135.0,
+            ..Default::default()
+        }));
         let mut players = PlayerCollection::new(vec![p]);
         TeamBehaviour::process_loan_development_audit(&mut players, &month_ctx(today));
         assert_eq!(

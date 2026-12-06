@@ -1,3 +1,4 @@
+use crate::club::player::OwnershipObjective;
 mod ownership;
 use crate::ContractClauseType;
 use crate::club::person::Person;
@@ -908,9 +909,9 @@ impl ContractRenewalManager {
         Self::honour_demanded_terms(&mut proposal, player, &contract.squad_status);
 
         if proposal.years > years
-            && player.plan().is_some_and(|p| {
-                p.intention.objective == crate::club::player::OwnershipObjective::Bridge
-            })
+            && player
+                .plan()
+                .is_some_and(|p| p.intention.objective == OwnershipObjective::Bridge)
         {
             return None;
         }
@@ -922,9 +923,10 @@ impl ContractRenewalManager {
         proposal: &PlayerContractProposal,
         date: NaiveDate,
     ) -> bool {
-        let Some(plan) = player.plan().filter(|p| {
-            p.intention.objective == crate::club::player::OwnershipObjective::DevelopForSale
-        }) else {
+        let Some(plan) = player
+            .plan()
+            .filter(|p| p.intention.objective == OwnershipObjective::DevelopForSale)
+        else {
             return true;
         };
         let Some(appraisal) = plan.mandate.prospect_appraisal else {
@@ -1542,7 +1544,7 @@ impl ContractRenewalManager {
         date: NaiveDate,
     ) -> u8 {
         if let Some(plan) = player.plan()
-            && plan.intention.objective == crate::club::player::OwnershipObjective::Bridge
+            && plan.intention.objective == OwnershipObjective::Bridge
         {
             return ((plan.intention.horizon - date).num_days().max(1) as u64)
                 .div_ceil(365)

@@ -26,6 +26,10 @@ use log::{debug, error};
 use serde::Serialize;
 use std::io::Write;
 use std::path::PathBuf;
+use tokio::fs::create_dir_all;
+use tokio::fs::read;
+use tokio::fs::write;
+use tokio::task::spawn_blocking;
 
 const MATCH_DIRECTORY: &str = "match_results";
 const CHUNK_DURATION_MS: u64 = 300_000; // 5 minutes per chunk
@@ -47,7 +51,7 @@ impl MatchStore {
             .join(league_slug)
             .join(format!("{}_chunk_{}.json.gz", match_id, chunk_number));
 
-        match tokio::fs::read(&chunk_file).await {
+        match read(&chunk_file).await {
             Ok(bytes) => Some(bytes),
             Err(_) => {
                 debug!("Chunk file not found: {}", chunk_file.display());
@@ -61,7 +65,7 @@ impl MatchStore {
             .join(league_slug)
             .join(format!("{}_metadata.json", match_id));
 
-        let contents = match tokio::fs::read(&metadata_file).await {
+        let contents = match read(&metadata_file).await {
             Ok(bytes) => bytes,
             Err(_) => {
                 debug!("Metadata file not found: {}", metadata_file.display());
@@ -134,20 +138,20 @@ impl MatchStore {
     pub async fn write(league_slug: &str, match_id: &str, artifacts: &RecordingArtifacts) {
         let out_dir = PathBuf::from(MATCH_DIRECTORY).join(league_slug);
 
-        if let Err(e) = tokio::fs::create_dir_all(&out_dir).await {
+        if let Err(e) = create_dir_all(&out_dir).await {
             error!("failed to create {}: {}", out_dir.display(), e);
             return;
         }
 
         for (idx, bytes) in &artifacts.chunks {
             let chunk_file = out_dir.join(format!("{}_chunk_{}.json.gz", match_id, idx));
-            if let Err(e) = tokio::fs::write(&chunk_file, bytes).await {
+            if let Err(e) = write(&chunk_file, bytes).await {
                 error!("failed to write {}: {}", chunk_file.display(), e);
             }
         }
 
         let metadata_file = out_dir.join(format!("{}_metadata.json", match_id));
-        if let Err(e) = tokio::fs::write(&metadata_file, &artifacts.metadata).await {
+        if let Err(e) = write(&metadata_file, &artifacts.metadata).await {
             error!("failed to write {}: {}", metadata_file.display(), e);
             return;
         }
@@ -173,7 +177,7 @@ impl MatchStore {
             // track takes to gzip, so it must not run on a runtime thread.
             None => {
                 let data = details.position_data;
-                match tokio::task::spawn_blocking(move || Self::bake(&data)).await {
+                match spawn_blocking(move || Self::bake(&data)).await {
                     Ok(artifacts) => artifacts,
                     Err(e) => {
                         error!("baking the replay for match {} panicked: {}", result.id, e);

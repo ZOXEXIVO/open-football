@@ -9,6 +9,7 @@ use crate::r#match::MatchResult;
 use crate::utils::PerformanceProfiler;
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::mem::take;
 
 /// The day's match results as the country routes them: league, cup and
 /// playoff results plus the processed-match and deferred-op state that
@@ -188,11 +189,11 @@ impl CountryMatchdayResults {
     }
 
     pub fn take_clubs(&mut self) -> Vec<ClubResult> {
-        std::mem::take(&mut self.clubs_results)
+        take(&mut self.clubs_results)
     }
 
     pub fn take_league_results(&mut self) -> Vec<LeagueResult> {
-        std::mem::take(&mut self.league_results)
+        take(&mut self.league_results)
     }
 
     pub fn set_league_results(&mut self, league_results: Vec<LeagueResult>) {

@@ -33,6 +33,7 @@ use crate::transfers::scouting::watch::FormWatch;
 use crate::transfers::view::world::WorldPool;
 use chrono::{Datelike, NaiveDate, Weekday};
 use rayon::prelude::*;
+use std::cmp::Ordering;
 use std::cmp::Reverse;
 
 use crate::club::player::personality::Language;
@@ -364,7 +365,7 @@ impl<'a> TopBoard<'a> {
     fn into_sorted(mut self) -> Vec<(&'a WatchCandidate<'a>, f32, f32, FileReading)> {
         self.rows.sort_by(|a, b| {
             b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
                 .then_with(|| a.0.player_id.cmp(&b.0.player_id))
         });
         self.rows
@@ -688,7 +689,7 @@ impl MarketKnowledge {
         ordered.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
                 .then_with(|| a.player_id.cmp(&b.player_id))
         });
 
@@ -1117,6 +1118,7 @@ mod standing_board_tests {
     use super::*;
     use crate::PlayerPositionType;
     use crate::PlayerSquadStatus;
+    use crate::r#match::squad::selection::TacticalDuty;
     use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason};
     use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestSummary};
@@ -1126,7 +1128,7 @@ mod standing_board_tests {
     impl Fx {
         fn slot(envelope: f64) -> BriefSlot {
             BriefSlot {
-                duty: crate::r#match::squad::selection::TacticalDuty::Support,
+                duty: TacticalDuty::Support,
                 internal_cover: None,
                 position: PlayerPositionType::MidfielderCenter,
                 group: PlayerFieldPositionGroup::Midfielder,

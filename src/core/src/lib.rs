@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), forbid(clippy::too_many_lines))]
 #![cfg_attr(test, allow(clippy::too_many_lines))]
 
+use std::thread::available_parallelism;
 pub(crate) mod awards;
 pub mod club;
 pub mod competitions;
@@ -534,9 +535,7 @@ impl MatchRuntime {
     /// available parallelism if `init_engine_pool` was never called.
     pub fn engine_pool() -> &'static r#match::MatchPlayEnginePool {
         MATCH_ENGINE_POOL.get_or_init(|| {
-            let cpus = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4);
+            let cpus = available_parallelism().map(|n| n.get()).unwrap_or(4);
             r#match::MatchPlayEnginePool::new(cpus)
         })
     }

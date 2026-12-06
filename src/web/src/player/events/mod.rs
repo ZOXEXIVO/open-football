@@ -4515,8 +4515,11 @@ mod tests {
         PlayerPosition, PlayerPositionType, PlayerPositions, PlayerSkills, StaffCollection,
         TeamBuilder, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
     };
+    use std::collections::HashMap;
+    use std::collections::HashSet;
     use std::env;
     use std::fs;
+    use std::str::from_utf8;
 
     /// The English event bundle, verbatim — for the audits that assert on
     /// the file's text rather than on a resolved key.
@@ -4527,8 +4530,8 @@ mod tests {
     /// reuses a handful of generic chrome labels (award names, "now"), so
     /// a fixture built from the event bundle alone would report them
     /// missing.
-    fn en_map() -> std::collections::HashMap<String, String> {
-        let parse = |scope: &str, text: &str| -> std::collections::HashMap<String, String> {
+    fn en_map() -> HashMap<String, String> {
+        let parse = |scope: &str, text: &str| -> HashMap<String, String> {
             serde_json::from_str(text)
                 .unwrap_or_else(|e| panic!("{} en.json is not valid JSON: {}", scope, e))
         };
@@ -5249,7 +5252,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 loc
             );
-            let raw = std::fs::read_to_string(&path_full)
+            let raw = fs::read_to_string(&path_full)
                 .unwrap_or_else(|e| panic!("could not read {}: {}", path_full, e));
             for key in REPRESENTATIVES {
                 assert!(
@@ -5951,7 +5954,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 loc
             );
-            let raw = std::fs::read_to_string(&path_full)
+            let raw = fs::read_to_string(&path_full)
                 .unwrap_or_else(|e| panic!("could not read {}: {}", path_full, e));
             for key in REPRESENTATIVES {
                 assert!(
@@ -5969,7 +5972,7 @@ mod tests {
     /// `EventI18n.t` semantics so the renderer's "fall back to the raw
     /// key" branch can still be exercised without standing up the full
     /// bundle loader.
-    fn test_i18n_from(map: std::collections::HashMap<String, String>) -> EventI18n {
+    fn test_i18n_from(map: HashMap<String, String>) -> EventI18n {
         EventI18n::for_test(map)
     }
 
@@ -6282,7 +6285,7 @@ mod tests {
                 "event_loan_level_mismatch",
             ),
         ];
-        let mut keys: std::collections::HashSet<&'static str> = Default::default();
+        let mut keys: HashSet<&'static str> = Default::default();
         for (variant, expected) in &pairs {
             let got = EventKey::i18n_key(variant);
             assert_eq!(got, *expected, "{:?} routed to wrong i18n key", variant);
@@ -6400,7 +6403,7 @@ mod tests {
             ("zh", include_bytes!("../../../assets/i18n/events/zh.json")),
         ];
         for (locale, bytes) in locales {
-            let raw = std::str::from_utf8(bytes).unwrap();
+            let raw = from_utf8(bytes).unwrap();
             for key in KEYS {
                 assert!(
                     raw.contains(key),
@@ -6501,7 +6504,7 @@ mod tests {
             ("zh", include_bytes!("../../../assets/i18n/events/zh.json")),
         ];
         for (locale, bytes) in locales {
-            let raw = std::str::from_utf8(bytes).unwrap();
+            let raw = from_utf8(bytes).unwrap();
             for key in KEYS {
                 assert!(
                     raw.contains(key),
@@ -6822,7 +6825,7 @@ mod tests {
         use crate::i18n::I18nManager;
         use crate::i18n::events::EventI18nManager;
 
-        let chrome: std::collections::HashMap<String, String> =
+        let chrome: HashMap<String, String> =
             serde_json::from_str(include_str!("../../../assets/i18n/en.json"))
                 .expect("chrome en.json is not valid JSON");
         let register: Vec<&str> = chrome
@@ -6837,7 +6840,7 @@ mod tests {
         );
 
         let events = EventI18nManager::new(&I18nManager::new());
-        for lang in crate::i18n::SUPPORTED_LANG_CODES {
+        for lang in SUPPORTED_LANG_CODES {
             let i18n = events.for_lang(lang);
             for key in &register {
                 assert_ne!(
@@ -6901,7 +6904,7 @@ mod tests {
     }
 
     fn chapter_i18n(lang: &str) -> I18n {
-        let raw = std::fs::read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
+        let raw = fs::read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
         I18n::for_test(serde_json::from_str(&raw).expect("a flat map"))
     }
 

@@ -25,6 +25,7 @@ use crate::{
     TrainingSchedule,
 };
 use chrono::NaiveTime;
+use std::slice::from_ref;
 
 /// Test fixtures grouped on a unit struct so the test module
 /// stays free of loose helper fns (project convention — see
@@ -1504,11 +1505,8 @@ fn an_emergency_depth_slot_cannot_see_a_market_nobody_here_works() {
             days_free,
             pressure,
         );
-        let visibility = FreeAgentMarketVisibility::build(
-            EmergencyMarketFixtures::BR,
-            &map,
-            std::slice::from_ref(&russian),
-        );
+        let visibility =
+            FreeAgentMarketVisibility::build(EmergencyMarketFixtures::BR, &map, from_ref(&russian));
         assert!(
             !EmergencyRealismGates::passes_market(&russian, &brazil, &visibility),
             "a Russian journeyman must stay invisible to a Brazilian depth slot \
@@ -1531,11 +1529,8 @@ fn an_emergency_depth_slot_sees_a_market_its_league_actually_works() {
         0.58,
     );
     let russian = EmergencyMarketFixtures::russian(901, PlayerFieldPositionGroup::Defender, 0, 0.2);
-    let visibility = FreeAgentMarketVisibility::build(
-        EmergencyMarketFixtures::TR,
-        &map,
-        std::slice::from_ref(&russian),
-    );
+    let visibility =
+        FreeAgentMarketVisibility::build(EmergencyMarketFixtures::TR, &map, from_ref(&russian));
     assert!(
         EmergencyRealismGates::passes_market(&russian, &turkey, &visibility),
         "Russia → Turkey is the corridor the cards name; day one must be visible"
@@ -1558,11 +1553,8 @@ fn the_no_keeper_carve_out_loosens_the_market_gate_without_opening_it() {
     );
     let keeper =
         EmergencyMarketFixtures::russian(902, PlayerFieldPositionGroup::Goalkeeper, 400, 0.95);
-    let visibility = FreeAgentMarketVisibility::build(
-        EmergencyMarketFixtures::CM,
-        &map,
-        std::slice::from_ref(&keeper),
-    );
+    let visibility =
+        FreeAgentMarketVisibility::build(EmergencyMarketFixtures::CM, &map, from_ref(&keeper));
     assert!(
         !EmergencyRealismGates::passes_market(&keeper, &cameroon, &visibility),
         "the Flexible relief is two stages of the ladder, not the removal of it"
@@ -1576,11 +1568,8 @@ fn the_no_keeper_carve_out_loosens_the_market_gate_without_opening_it() {
         EmergencyStrictness::Flexible,
         0.58,
     );
-    let turkish_view = FreeAgentMarketVisibility::build(
-        EmergencyMarketFixtures::TR,
-        &map,
-        std::slice::from_ref(&keeper),
-    );
+    let turkish_view =
+        FreeAgentMarketVisibility::build(EmergencyMarketFixtures::TR, &map, from_ref(&keeper));
     assert!(EmergencyRealismGates::passes_market(
         &keeper,
         &turkey,
@@ -1600,11 +1589,8 @@ fn an_emergency_slot_will_not_sign_a_foreigner_it_cannot_register() {
         0.58,
     );
     let russian = EmergencyMarketFixtures::russian(903, PlayerFieldPositionGroup::Defender, 0, 0.9);
-    let visibility = FreeAgentMarketVisibility::build(
-        EmergencyMarketFixtures::TR,
-        &map,
-        std::slice::from_ref(&russian),
-    );
+    let visibility =
+        FreeAgentMarketVisibility::build(EmergencyMarketFixtures::TR, &map, from_ref(&russian));
     turkey.foreign_slots_free = Some(1);
     assert!(
         EmergencyRealismGates::evaluate(

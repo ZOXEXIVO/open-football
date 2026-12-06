@@ -949,12 +949,7 @@ impl PlanBuilder<'_> {
     /// is made by whoever is placed to make it), attributes decide how
     /// good the occupancy is, and position group keeps defenders out of
     /// the box in open play.
-    fn slot_fit(
-        &self,
-        player: &crate::r#match::MatchPlayer,
-        slot: BoxSlot,
-        target: Vector3<f32>,
-    ) -> f32 {
+    fn slot_fit(&self, player: &MatchPlayer, slot: BoxSlot, target: Vector3<f32>) -> f32 {
         let gap = (player.position - target).magnitude();
         // A run of ~25 m is the outer limit of "he can make it in time".
         let reach = (1.0 - gap / 200.0).clamp(0.0, 1.0);

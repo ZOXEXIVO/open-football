@@ -1,9 +1,12 @@
 use super::ledger::{PlayerStatCompetitionKind, PlayerStatLedgerEntry};
 use super::types::{CompetitiveTally, PlayerStatistics, SecondaryTeamStatistics, TeamInfo};
+use crate::club::player::happiness::CompletedLoanSpell;
+use crate::club::player::happiness::LoanSpellVerdict;
 use crate::league::Season;
 use crate::shared::AppendLog;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
+use std::mem::take;
 
 #[derive(Debug, Clone)]
 pub struct PlayerStatisticsHistory {
@@ -38,7 +41,7 @@ pub struct PlayerStatisticsHistory {
     /// for the overwhelming common case (one team).
     pub current_secondary: Vec<SecondaryTeamStatistics>,
     /// One observation per completed loan, independent of season and competition rows.
-    pub completed_loans: Vec<crate::club::player::happiness::CompletedLoanSpell>,
+    pub completed_loans: Vec<CompletedLoanSpell>,
     next_seq: u32,
 }
 
@@ -564,7 +567,7 @@ impl PlayerStatisticsHistory {
     /// turned out for two of the club's teams keeps a separate
     /// completed-season row for each.
     pub fn freeze_secondary_into_ledger(&mut self) {
-        let slices = std::mem::take(&mut self.current_secondary);
+        let slices = take(&mut self.current_secondary);
         for slice in slices {
             if slice.statistics.total_games() == 0 {
                 continue;
@@ -1751,7 +1754,7 @@ impl PlayerStatisticsHistory {
         // data (transfer fees or games) but don't yet exist in frozen items.
         // Without this, a cross-country season-end can silently drop entries
         // created by mid-season transfers (e.g. transfer fee lost).
-        let entries = std::mem::take(&mut self.current);
+        let entries = take(&mut self.current);
         for entry in entries {
             if carried.is_entry(entry.seq_id) {
                 continue;
@@ -1840,7 +1843,7 @@ impl PlayerStatisticsHistory {
 
         // Drain everything into frozen items
         let season_end = season.end_date();
-        let entries = std::mem::take(&mut self.current);
+        let entries = take(&mut self.current);
 
         // The very first career record (no prior history) is always kept,
         // even with 0 games — it's the player's starting club.
@@ -2292,10 +2295,7 @@ impl PlayerStatisticsHistory {
     /// boolean about a whole career and was standing in for this, so a
     /// backfilled pathway read every player as having had nought spells
     /// or two.
-    pub fn recent_loan_verdict(
-        &self,
-        parent_id: u32,
-    ) -> Option<crate::club::player::happiness::LoanSpellVerdict> {
+    pub fn recent_loan_verdict(&self, parent_id: u32) -> Option<LoanSpellVerdict> {
         self.completed_loans
             .iter()
             .rev()

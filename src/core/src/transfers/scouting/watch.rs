@@ -1189,6 +1189,7 @@ mod breakout_watch_tests {
     };
     use crate::{PathwayStage, PlayerPreferredFoot, SimulatorData};
     use chrono::NaiveTime;
+    use std::slice::from_ref;
 
     use crate::club::player::statistics::TestDisplay;
 
@@ -1770,8 +1771,8 @@ mod breakout_watch_tests {
         let ability =
             TierBands::tier_starter_ca_score(rep_score, PlayerFieldPositionGroup::Midfielder);
         let star = Fx::massalyga(ability);
-        let index = WorldPoolIndex::build(std::slice::from_ref(&star));
-        let pool = WorldPool::new(std::slice::from_ref(&star), &index).foreign(country.id);
+        let index = WorldPoolIndex::build(from_ref(&star));
+        let pool = WorldPool::new(from_ref(&star), &index).foreign(country.id);
 
         FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
 
@@ -1803,8 +1804,8 @@ mod breakout_watch_tests {
             TierBands::tier_starter_ca_score(rep_score, PlayerFieldPositionGroup::Midfielder);
         let mut star = Fx::massalyga(ability);
         star.asking_wage = 1.0e10;
-        let index = WorldPoolIndex::build(std::slice::from_ref(&star));
-        let pool = WorldPool::new(std::slice::from_ref(&star), &index).foreign(country.id);
+        let index = WorldPoolIndex::build(from_ref(&star));
+        let pool = WorldPool::new(from_ref(&star), &index).foreign(country.id);
 
         FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
 
@@ -1828,8 +1829,8 @@ mod breakout_watch_tests {
         let ability =
             TierBands::tier_starter_ca_score(rep_score, PlayerFieldPositionGroup::Midfielder);
         let star = Fx::massalyga(ability);
-        let index = WorldPoolIndex::build(std::slice::from_ref(&star));
-        let pool = WorldPool::new(std::slice::from_ref(&star), &index).foreign(country.id);
+        let index = WorldPoolIndex::build(from_ref(&star));
+        let pool = WorldPool::new(from_ref(&star), &index).foreign(country.id);
 
         FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
         assert!(country.clubs[0].transfer_plan.transfer_requests.is_empty());
@@ -1868,8 +1869,8 @@ mod breakout_watch_tests {
         let ability =
             TierBands::tier_starter_ca_score(rep_score, PlayerFieldPositionGroup::Midfielder);
         let plain = Fx::ordinary_foreigner(ability);
-        let index = WorldPoolIndex::build(std::slice::from_ref(&plain));
-        let pool = WorldPool::new(std::slice::from_ref(&plain), &index).foreign(country.id);
+        let index = WorldPoolIndex::build(from_ref(&plain));
+        let pool = WorldPool::new(from_ref(&plain), &index).foreign(country.id);
 
         FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
 
@@ -1894,8 +1895,8 @@ mod breakout_watch_tests {
             s.region = ScoutingRegion::from_country(3, "BR");
             s
         };
-        let index = WorldPoolIndex::build(std::slice::from_ref(&star));
-        let pool = WorldPool::new(std::slice::from_ref(&star), &index).foreign(country.id);
+        let index = WorldPoolIndex::build(from_ref(&star));
+        let pool = WorldPool::new(from_ref(&star), &index).foreign(country.id);
 
         FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
 

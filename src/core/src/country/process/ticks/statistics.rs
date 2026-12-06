@@ -251,7 +251,9 @@ mod tests {
     use crate::academy::ClubAcademy;
     use crate::club::player::builder::PlayerBuilder;
     use crate::competitions::global::GlobalCompetitions;
+    use crate::continent::Continent;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
+    use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};
     use crate::transfers::{TransferListing, TransferListingStatus, TransferListingType};
     use crate::{
@@ -269,7 +271,7 @@ mod tests {
     fn make_player(id: u32, played: u16, goals: u16) -> crate::Player {
         let mut player = PlayerBuilder::new()
             .id(id)
-            .full_name(crate::shared::fullname::FullName::new(
+            .full_name(FullName::new(
                 "Test".to_string(),
                 format!("Player{}", id),
             ))
@@ -375,8 +377,7 @@ mod tests {
     }
 
     fn make_simulator_data(date: NaiveDate, country: crate::Country) -> SimulatorData {
-        let continent =
-            crate::continent::Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
+        let continent = Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
         SimulatorData::new(
             date.and_hms_opt(12, 0, 0).unwrap(),
             vec![continent],

@@ -1,3 +1,5 @@
+use core::continent::Continent;
+use std::cmp::Ordering;
 pub mod routes;
 
 use crate::countries::{CountryLookup, CountryMenu};
@@ -111,7 +113,7 @@ impl CountryFreeAgentsPage {
     fn template(
         data: &core::SimulatorData,
         country: &core::Country,
-        continent: &core::continent::Continent,
+        continent: &Continent,
         i18n: I18n,
         route_params: &CountryFreeAgentsRequest,
     ) -> CountryFreeAgentsTemplate {
@@ -126,7 +128,7 @@ impl CountryFreeAgentsPage {
         players.sort_by(|a, b| {
             a.position_sort
                 .partial_cmp(&b.position_sort)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
                 .then_with(|| b.current_ability.cmp(&a.current_ability))
         });
 

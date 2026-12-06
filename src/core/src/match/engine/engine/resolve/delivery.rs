@@ -14,6 +14,7 @@ use crate::r#match::engine::ball::ball::{
 };
 use crate::r#match::engine::engine::*;
 use nalgebra::Vector3;
+use std::env::var;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
 
@@ -439,7 +440,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         use std::sync::OnceLock;
         static V: OnceLock<f32> = OnceLock::new();
         *V.get_or_init(|| {
-            std::env::var("OF_BEHIND_LINE")
+            var("OF_BEHIND_LINE")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1.0)

@@ -4,6 +4,7 @@ use crate::r#match::squad::selection::PitchLine;
 use crate::{Club, ClubLevelAnchor, Player, PlayerPositionType, PlayerStatusType, RoleFamiliarity};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 
 /// Distinct players for the simultaneous shirts in the seller's formation.
 pub(super) struct FormationCover<'a> {
@@ -119,7 +120,7 @@ impl<'a> FormationCover<'a> {
             .enumerate()
             .filter_map(|(i, level)| level.map(|l| (i, l)))
             .collect();
-        candidates.sort_by_key(|&(i, l)| (std::cmp::Reverse(l), self.players[i].id));
+        candidates.sort_by_key(|&(i, l)| (Reverse(l), self.players[i].id));
         candidates
             .into_iter()
             .find(|&(i, level)| {

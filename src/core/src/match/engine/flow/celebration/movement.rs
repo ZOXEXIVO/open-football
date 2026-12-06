@@ -11,6 +11,7 @@ use super::choreography::GoalCelebration;
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::ball::ball::net::GoalNet;
 use nalgebra::Vector3;
+use std::f32::consts::TAU;
 
 impl GoalCelebration {
     /// Nobody walks through a touchline, even in a celebration.
@@ -80,7 +81,7 @@ impl GoalCelebration {
         let mixed = player_id
             .wrapping_mul(2_654_435_761)
             .wrapping_add(index as u32);
-        let angle = (mixed % 3600) as f32 * (std::f32::consts::TAU / 3600.0);
+        let angle = (mixed % 3600) as f32 * (TAU / 3600.0);
         let radius = 0.5 + ((mixed >> 12) % 100) as f32 / 100.0;
         Vector3::new(angle.cos() * radius, angle.sin() * radius, 0.0)
     }

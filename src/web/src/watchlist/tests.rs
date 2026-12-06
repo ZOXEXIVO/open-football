@@ -1,5 +1,10 @@
 use super::*;
+use crate::i18n::SUPPORTED_LANG_CODES;
+use crate::player::get::routes::PlayerGetRoutes;
+use crate::search::routes::SearchGetRoutes;
 use crate::shared::performance_fixture::PerformanceFixture;
+use crate::teams::scouting::routes::TeamScoutingRoutes;
+use crate::teams::tactics::routes::TeamTacticsRoutes;
 use crate::watchlist::routes::WatchlistRoutes;
 use crate::{AiConfig, EventI18nManager, I18nManager, NewsI18nManager, WorkerRegistry, World};
 use axum::body::{Body, to_bytes};
@@ -16,7 +21,9 @@ use core::{
 };
 use core::{TeamType, club::ClubAcademy};
 use serde_json::json;
+use std::slice::from_ref;
 use std::sync::{Arc, OnceLock};
+use tokio::runtime::Builder;
 use tower::ServiceExt;
 
 const ON_TEAM: u32 = 1;
@@ -130,7 +137,7 @@ impl WatchlistFixture {
     // `#[tokio::test]` expands to `::core::future`, which this workspace's
     // own `core` crate shadows, so the runtime is built by hand.
     fn post_rows(keys: &[String]) -> String {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -152,7 +159,7 @@ impl WatchlistFixture {
 fn a_matching_key_yields_a_team_row() {
     let data = WatchlistFixture::world();
     let key = WatchlistFixture::key(&data, ON_TEAM);
-    let rows = WatchlistFixture::rows(&data, std::slice::from_ref(&key));
+    let rows = WatchlistFixture::rows(&data, from_ref(&key));
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].watch_key, key);
     assert_eq!(rows[0].team_name, "Paris");
@@ -336,10 +343,10 @@ impl PerformancePages {
     }
 
     fn router(world: SimulatorData) -> axum::Router {
-        crate::search::routes::SearchGetRoutes::router()
-            .merge(crate::player::get::routes::PlayerGetRoutes::create())
-            .merge(crate::teams::tactics::routes::TeamTacticsRoutes::router())
-            .merge(crate::teams::scouting::routes::TeamScoutingRoutes::router())
+        SearchGetRoutes::router()
+            .merge(PlayerGetRoutes::create())
+            .merge(TeamTacticsRoutes::router())
+            .merge(TeamScoutingRoutes::router())
             .with_state(WatchlistFixture::state(world))
     }
 }
@@ -436,7 +443,7 @@ fn watchlist_distinguishes_unavailable_and_zero_star_ratings() {
 
 #[test]
 fn rendered_search_debug_tactics_and_localised_reports_follow_the_same_performances() {
-    tokio::runtime::Builder::new_current_thread()
+    Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -496,7 +503,7 @@ fn rendered_search_debug_tactics_and_localised_reports_follow_the_same_performan
                         .join("\n"),
                 ));
                 if !swapped {
-                    for &lang in crate::i18n::SUPPORTED_LANG_CODES {
+                    for &lang in SUPPORTED_LANG_CODES {
                         let i18n = languages.for_lang(lang);
                         let html =
                             PerformancePages::get(&app, &format!("/{lang}/teams/paris/scouting"))

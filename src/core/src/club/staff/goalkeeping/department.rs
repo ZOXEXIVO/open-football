@@ -15,6 +15,7 @@
 //! goalkeeping coach says out loud.
 
 use chrono::NaiveDate;
+use std::cmp::Ordering;
 
 use crate::club::StaffPosition;
 use crate::club::staff::perception::CoachProfile;
@@ -521,7 +522,7 @@ impl GoalkeepingDepartment {
             .max_by(|a, b| {
                 a.projected_level(Self::HEIR_HORIZON_YEARS)
                     .partial_cmp(&b.projected_level(Self::HEIR_HORIZON_YEARS))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             })
             .map(|k| k.player_id)
     }
@@ -602,7 +603,7 @@ impl GoalkeepingDepartment {
             .max_by(|a, b| {
                 Self::pathway_priority(a)
                     .partial_cmp(&Self::pathway_priority(b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             })
             .map(|k| k.player_id)
     }

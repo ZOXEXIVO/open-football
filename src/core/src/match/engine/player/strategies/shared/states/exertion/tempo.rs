@@ -15,6 +15,7 @@
 use crate::r#match::player::strategies::RestartHold;
 use crate::r#match::{ActivityIntensity, ConditionContext, MovementEffort, StateProcessingContext};
 use nalgebra::Vector3;
+use std::env::var;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ShapeTempo {
@@ -47,7 +48,7 @@ impl ShapeTempo {
     pub fn defenders_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_DEFENDER_TEMPO").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_DEFENDER_TEMPO").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_MIDFIELDER_TEMPO=off` a midfielder's shape and
@@ -56,7 +57,7 @@ impl ShapeTempo {
     pub fn midfielders_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_MIDFIELDER_TEMPO").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_MIDFIELDER_TEMPO").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_FORWARD_TEMPO=off` a forward's shape and
@@ -65,7 +66,7 @@ impl ShapeTempo {
     pub fn forwards_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_FORWARD_TEMPO").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_FORWARD_TEMPO").is_ok_and(|v| v == "off"))
     }
 
     /// Does the play wait on a defender's side: his side on the ball, or

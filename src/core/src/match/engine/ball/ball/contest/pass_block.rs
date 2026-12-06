@@ -54,6 +54,7 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchPlayerLite, PassOriginRestart, PlayerSide};
 use nalgebra::Vector3;
+use std::env::var;
 
 /// A ball about to be struck, as its striker prices it.
 pub(crate) struct StrikeLine {
@@ -239,7 +240,7 @@ impl PassBlock {
         use std::sync::OnceLock;
         static V: OnceLock<f32> = OnceLock::new();
         *V.get_or_init(|| {
-            std::env::var("OF_CHARGE_GAIN")
+            var("OF_CHARGE_GAIN")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.11)

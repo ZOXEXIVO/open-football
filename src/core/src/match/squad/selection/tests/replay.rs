@@ -20,6 +20,8 @@ use crate::utils::random::engine::RandomEngine;
 use crate::world::SimulatorData;
 use crate::{Country, StaffClubContract, StaffPosition, StaffStatus};
 use rayon::prelude::*;
+use std::env::var;
+use std::thread::available_parallelism;
 use std::time::Instant;
 
 type ScoutReading = (u32, u8, u8, u32);
@@ -499,8 +501,8 @@ impl TouchlineCase {
 fn controlled_selection_replay() {
     let _seed = RandomEngine::hold_seed_for_test(17);
     let inputs = RandomEngine::with_country_stream(1, TouchlineCase::new);
-    let workers = std::thread::available_parallelism().unwrap().get();
-    let case = std::env::var("OF_REPLAY_SEED")
+    let workers = available_parallelism().unwrap().get();
+    let case = var("OF_REPLAY_SEED")
         .ok()
         .map(|s| s.parse().expect("case seed"));
     let first = case.unwrap_or(TouchlineCase::DATE_SEED);

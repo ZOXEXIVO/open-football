@@ -416,7 +416,7 @@ impl League {
         ctx: &GlobalContext<'_>,
         friendly: bool,
         commitments: &MatchdayCommitments,
-    ) -> (crate::r#match::MatchSquad, crate::r#match::MatchSquad) {
+    ) -> (MatchSquad, MatchSquad) {
         if friendly {
             Self::select_friendly_match_squads(home_side, away_side, clubs, ctx, commitments)
         } else {
@@ -433,7 +433,7 @@ impl League {
         clubs: &'a [Club],
         ctx: &GlobalContext<'_>,
         commitments: &MatchdayCommitments,
-    ) -> (crate::r#match::MatchSquad, crate::r#match::MatchSquad) {
+    ) -> (MatchSquad, MatchSquad) {
         let home_team = home_side.team;
         let away_team = away_side.team;
         let mut home_ctx = home_side.selection_context();
@@ -1183,6 +1183,8 @@ impl KeeperCallUp {
 #[cfg(test)]
 mod tests {
     use super::{League, MatchdayCommitments};
+    use crate::club::player::statistics::TestDisplay;
+    use crate::league::Season;
 
     // ========== Backup-goalkeeper borrowing ==========
     //
@@ -1228,11 +1230,7 @@ mod tests {
         // intended ability so observable-level reads (the call-up gate)
         // order fixture players the way the test means them to be ordered.
         p.skills = PlayerSkills::flat_for_ability(ability);
-        crate::club::player::statistics::TestDisplay::at_level(
-            &mut p,
-            Utc::now().date_naive(),
-            ability,
-        );
+        TestDisplay::at_level(&mut p, Utc::now().date_naive(), ability);
         p
     }
 
@@ -2224,7 +2222,7 @@ mod tests {
 
         let away = md_first_team(2, 200, 5000);
         let old_side = away.history_info();
-        let edition = crate::league::Season::from_date(md_date()).start_year;
+        let edition = Season::from_date(md_date()).start_year;
         let mut cup = md_fixture(1, 2, Some((4, 6)));
         cup.cup_edition = Some(edition);
         let tie_keeper = |player: &mut Player| {

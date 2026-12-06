@@ -48,6 +48,7 @@
 
 use super::goal_celebration_tests::squad;
 use crate::PlayerFieldPositionGroup;
+use crate::r#match;
 use crate::r#match::engine::ball::ball::{
     Ball, BallRoll, CONTROL_DISTANCE, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE,
 };
@@ -673,7 +674,7 @@ fn a_ball_in_the_air_is_priced_at_its_landing_spot() {
 /// places, and a tick context built off it.
 fn election(
     place: impl Fn(&mut MatchPlayer),
-    ball: impl Fn(&mut crate::r#match::Ball),
+    ball: impl Fn(&mut r#match::Ball),
 ) -> (MatchField, MatchContext, GameTickContext) {
     let home = squad(1, 100);
     let away = squad(2, 200);

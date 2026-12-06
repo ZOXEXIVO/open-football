@@ -5,6 +5,7 @@
 
 use crate::r#match::engine::teamplay::coach::card::CoachCard;
 use crate::r#match::engine::teamplay::coach::plan::GamePlan;
+use std::env::var;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -51,8 +52,8 @@ impl TeamPins {
         static PINS: OnceLock<Result<TeamPins, String>> = OnceLock::new();
         PINS.get_or_init(|| {
             Self::parse(
-                std::env::var("OF_COACH").ok().as_deref(),
-                std::env::var("OF_PLAN").ok().as_deref(),
+                var("OF_COACH").ok().as_deref(),
+                var("OF_PLAN").ok().as_deref(),
             )
         })
     }

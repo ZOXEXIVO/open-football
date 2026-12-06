@@ -25,6 +25,7 @@ use crate::{Player, PlayerCollection, Staff};
 use chrono::Duration;
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp::Ordering;
 
 /// Cutoff window for the "recent signing" turnover signal. Anyone whose
 /// last transfer falls inside this window contributes to the turnover
@@ -873,13 +874,13 @@ impl UnionFind {
         let rank_a = *self.rank.get(&ra).unwrap_or(&0);
         let rank_b = *self.rank.get(&rb).unwrap_or(&0);
         match rank_a.cmp(&rank_b) {
-            std::cmp::Ordering::Less => {
+            Ordering::Less => {
                 self.parent.insert(ra, rb);
             }
-            std::cmp::Ordering::Greater => {
+            Ordering::Greater => {
                 self.parent.insert(rb, ra);
             }
-            std::cmp::Ordering::Equal => {
+            Ordering::Equal => {
                 self.parent.insert(rb, ra);
                 self.rank.insert(ra, rank_a + 1);
             }
@@ -1027,7 +1028,7 @@ impl LeadershipParts {
             .filter(|p| Some(p.id) != team.captain_id && Some(p.id) != team.vice_captain_id)
             .map(|p| p.skills.mental.leadership.clamp(0.0, 20.0))
             .collect();
-        senior_pool.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        senior_pool.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
         let top_senior_avg = if senior_pool.is_empty() {
             10.0
         } else {
@@ -1166,7 +1167,7 @@ impl TeamSocialDebug {
         risk_entries.sort_by(|a, b| {
             b.effective_conflict_risk
                 .partial_cmp(&a.effective_conflict_risk)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
         });
         risk_entries.truncate(3);
 
@@ -1217,6 +1218,7 @@ mod tests {
     //! plumbing is exercised indirectly by the chemistry test.
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::staff::StaffStatus;
     use crate::club::team::TeamBuilder;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -1525,7 +1527,7 @@ mod tests {
                 50_000,
                 SnapshotFixture::today() + chrono::Duration::days(365),
                 StaffPosition::Manager,
-                crate::club::staff::StaffStatus::Active,
+                StaffStatus::Active,
             ));
             staff
         }
@@ -1596,7 +1598,7 @@ mod tests {
                 30_000,
                 SnapshotFixture::today() + chrono::Duration::days(180),
                 StaffPosition::CaretakerManager,
-                crate::club::staff::StaffStatus::Active,
+                StaffStatus::Active,
             ));
             staff
         }

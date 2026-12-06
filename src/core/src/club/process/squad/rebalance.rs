@@ -903,6 +903,8 @@ mod promotion_evidence_tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::r#match::PlayerMatchEndStats;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -955,7 +957,7 @@ mod promotion_evidence_tests {
                 )))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 
@@ -1066,9 +1068,8 @@ mod promotion_evidence_tests {
         let shirt = candidate.position();
         for day in 1..=5 {
             let at = Fx::date() - chrono::Duration::days(day * 5);
-            let line =
-                crate::r#match::PlayerMatchEndStats::neutral(shirt.position_group(), 40, 8.5);
-            crate::club::player::statistics::TestDisplay::fixture(
+            let line = PlayerMatchEndStats::neutral(shirt.position_group(), 40, 8.5);
+            TestDisplay::fixture(
                 &mut candidate,
                 at,
                 shirt,
@@ -1119,6 +1120,7 @@ mod rebalance_patience_tests {
     use crate::academy::ClubAcademy;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
     use crate::country::result::transfers::{DeferredTransfer, TransferExecutor};
@@ -1177,7 +1179,7 @@ mod rebalance_patience_tests {
                 )))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 
@@ -1441,6 +1443,7 @@ mod overage_graduation_tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -1493,7 +1496,7 @@ mod overage_graduation_tests {
                 )))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 
@@ -1665,6 +1668,7 @@ mod promotion_guard_tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::transfers::pipeline::{
@@ -1725,7 +1729,7 @@ mod promotion_guard_tests {
                 )))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 
@@ -1918,6 +1922,7 @@ mod squad_balance_tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::{
@@ -1963,7 +1968,7 @@ mod squad_balance_tests {
                 )))
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(&mut player, date, ability);
+            TestDisplay::at_level(&mut player, date, ability);
             player
         }
 

@@ -25,6 +25,7 @@ use crate::r#match::{
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{KeeperActionDiag, KeeperDiveDiag};
 use nalgebra::Vector3;
+use std::env::var;
 
 mod goal_kick;
 mod mind;
@@ -115,7 +116,7 @@ impl KeeperDebug {
     pub fn calm_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_KEEPER_CALM_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_KEEPER_CALM_OFF").is_ok())
     }
 
     /// `OF_KEEPER_SET_PACE=off`: `PreparingForSave` without a shot back on
@@ -143,7 +144,7 @@ impl KeeperDebug {
     }
 
     fn off(switch: &str) -> bool {
-        std::env::var(switch).is_ok_and(|value| value.eq_ignore_ascii_case("off"))
+        var(switch).is_ok_and(|value| value.eq_ignore_ascii_case("off"))
     }
 }
 
@@ -209,7 +210,7 @@ impl KeeperDelivery {
     pub fn follow_allowed() -> bool {
         use std::sync::OnceLock;
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("OF_KEEPER_FOLLOW").is_ok())
+        *ON.get_or_init(|| var("OF_KEEPER_FOLLOW").is_ok())
     }
 
     /// Is this ball still the one HE put into play?
@@ -2211,7 +2212,7 @@ impl KeeperOneOnOne {
     pub fn held_back() -> bool {
         use std::sync::OnceLock;
         static HELD: OnceLock<bool> = OnceLock::new();
-        *HELD.get_or_init(|| std::env::var("OF_KEEPER_HOLD").is_ok())
+        *HELD.get_or_init(|| var("OF_KEEPER_HOLD").is_ok())
     }
 
     /// How far from him a man through on goal is met, before his appetite
@@ -2651,7 +2652,7 @@ impl KeeperShotReaction {
     pub fn servo() -> bool {
         use std::sync::OnceLock;
         static SERVO: OnceLock<bool> = OnceLock::new();
-        *SERVO.get_or_init(|| std::env::var("OF_KEEPER_SERVO").is_ok())
+        *SERVO.get_or_init(|| var("OF_KEEPER_SERVO").is_ok())
     }
 
     /// Ticks of flight already elapsed, from the geometry of the shot.

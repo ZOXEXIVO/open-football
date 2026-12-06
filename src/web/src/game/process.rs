@@ -165,11 +165,12 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
     use tokio::runtime::Runtime;
+    use tokio::time::sleep;
 
     fn day_of_baking(written: &Arc<AtomicU32>) -> impl Future<Output = ()> + Send + 'static {
         let written = Arc::clone(written);
         async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            sleep(Duration::from_millis(30)).await;
             written.fetch_add(1, Ordering::SeqCst);
         }
     }

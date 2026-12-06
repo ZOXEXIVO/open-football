@@ -26,6 +26,7 @@ use crate::transfers::view::world::ForeignPool;
 use crate::transfers::{TransferRoutePolicy, TransferWindowManager};
 use chrono::NaiveDate;
 use log::debug;
+use std::cell::RefCell;
 
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::shared::{Currency, CurrencyValue};
@@ -117,7 +118,7 @@ struct ForeignBorrower<'a> {
     /// memoises the CORRIDOR per (passport, league), and knowledge is the
     /// other half of the reach and belongs to the club rather than the
     /// country.
-    knowledge: std::cell::RefCell<FxHashMap<u32, f32>>,
+    knowledge: RefCell<FxHashMap<u32, f32>>,
     market_map: &'a MarketMap,
     /// Every lending club's placement map — the lender's own half of the
     /// geography, which this country's borrow cannot read live.
@@ -1169,7 +1170,7 @@ impl ForeignLoanScan {
                 .count(club),
             pending_foreign: load.pending_foreign.get(&club.id).copied().unwrap_or(0),
             scout_countries,
-            knowledge: std::cell::RefCell::new(FxHashMap::default()),
+            knowledge: RefCell::new(FxHashMap::default()),
             market_map,
             placement_reach,
             date,

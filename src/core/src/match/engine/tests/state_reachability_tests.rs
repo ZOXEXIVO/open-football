@@ -38,6 +38,8 @@ use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::player::state::PlayerState;
 use std::collections::BTreeSet;
+use std::fs::read_dir;
+use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 
 /// Source scanner for state-transition sites.
@@ -75,7 +77,7 @@ impl TransitionSiteScanner {
     }
 
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
@@ -101,7 +103,7 @@ impl TransitionSiteScanner {
             "ForwardState",
         ];
         for path in Self::source_files() {
-            let Ok(src) = std::fs::read_to_string(&path) else {
+            let Ok(src) = read_to_string(&path) else {
                 continue;
             };
             for line in src.lines() {
@@ -174,7 +176,7 @@ fn static_reachability() {
             // above doesn't cover. Check it directly.
             let name = format!("PlayerState::{state:?}");
             let wired = TransitionSiteScanner::source_files().iter().any(|p| {
-                std::fs::read_to_string(p)
+                read_to_string(p)
                     .map(|s| s.contains(&name))
                     .unwrap_or(false)
             });

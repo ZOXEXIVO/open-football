@@ -6,6 +6,7 @@
 //! how a club hires the scout that covers a market it does not work, and
 //! [`recruitment`] is the department that meets and votes.
 
+use std::cmp::Reverse;
 mod assignment;
 pub mod breakout;
 pub mod config;
@@ -1705,7 +1706,7 @@ impl ScoutingPass {
                 .max_by_key(|s| {
                     (
                         s.staff_attributes.knowledge.judging_player_ability,
-                        std::cmp::Reverse(s.id),
+                        Reverse(s.id),
                     )
                 });
             let profile = scout.map(CoachProfile::from_staff);
@@ -1902,6 +1903,7 @@ mod match_scouting_gate_tests {
     use crate::PlayerPositionType;
     use crate::club::player::statistics::TestDisplay;
     use crate::club::team::MatchHistoryItem;
+    use crate::r#match::PlayerMatchEndStats;
     use crate::r#match::TeamScore;
     use crate::transfers::pipeline::ScoutingAssignment;
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
@@ -1916,8 +1918,7 @@ mod match_scouting_gate_tests {
         fn appearance(country: &mut Country, player: u32, date: NaiveDate, id: &str, minutes: u16) {
             let shirt = PlayerPositionType::MidfielderCenter;
             let team = &mut country.clubs[1].teams.teams[0];
-            let line =
-                crate::r#match::PlayerMatchEndStats::neutral(shirt.position_group(), minutes, 7.3);
+            let line = PlayerMatchEndStats::neutral(shirt.position_group(), minutes, 7.3);
             TestDisplay::fixture(
                 team.players.find_mut(player).unwrap(),
                 date,

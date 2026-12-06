@@ -84,6 +84,7 @@
 //! A keeper's shout is worth about a metre of standing position, so it
 //! is now expressed in metres.
 
+use crate::r#match::PlayerSide;
 use crate::r#match::engine::teamplay::tactical::inputs::TeamSkillAggregates;
 use crate::r#match::{MatchContext, MatchField, StateProcessingContext};
 use nalgebra::Vector3;
@@ -330,8 +331,8 @@ impl KeeperVoice {
             .and_then(|p| p.side)?;
         Some(Vector3::new(
             match side {
-                crate::r#match::PlayerSide::Left => 0.0,
-                crate::r#match::PlayerSide::Right => context.field_size.width as f32,
+                PlayerSide::Left => 0.0,
+                PlayerSide::Right => context.field_size.width as f32,
             },
             context.field_size.height as f32 / 2.0,
             0.0,

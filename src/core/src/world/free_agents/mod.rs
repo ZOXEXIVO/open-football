@@ -11,6 +11,8 @@
 //! * [`loan_wages`] — the parent club's residual share of a loanee's
 //!   primary contract.
 
+use std::slice::Iter;
+use std::slice::IterMut;
 mod intake;
 mod loan_wages;
 mod retirement;
@@ -108,7 +110,7 @@ impl DerefMut for FreeAgentPool {
 
 impl<'a> IntoIterator for &'a FreeAgentPool {
     type Item = &'a Player;
-    type IntoIter = std::slice::Iter<'a, Player>;
+    type IntoIter = Iter<'a, Player>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.players.iter()
@@ -117,7 +119,7 @@ impl<'a> IntoIterator for &'a FreeAgentPool {
 
 impl<'a> IntoIterator for &'a mut FreeAgentPool {
     type Item = &'a mut Player;
-    type IntoIter = std::slice::IterMut<'a, Player>;
+    type IntoIter = IterMut<'a, Player>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.players.iter_mut()

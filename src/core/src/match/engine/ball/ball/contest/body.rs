@@ -66,6 +66,9 @@ use crate::r#match::player::strategies::players::ops::effective_skill::{
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
 use nalgebra::Vector3;
+use std::cmp::Ordering;
+use std::env::var;
+use std::sync::OnceLock;
 
 /// Where the ball met the man, and which way it has to leave.
 #[derive(Debug, Clone, Copy)]
@@ -220,9 +223,9 @@ impl KeeperBody {
     /// `OF_SAVE_AT_LINE`; read once per process. Debug infrastructure — do
     /// not remove.
     pub fn disabled() -> bool {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static OFF: OnceLock<bool> = OnceLock::new();
         *OFF.get_or_init(|| {
-            std::env::var("OF_KEEPER_BODY")
+            var("OF_KEEPER_BODY")
                 .map(|v| v == "off" || v == "0")
                 .unwrap_or(false)
         })
@@ -588,9 +591,9 @@ impl KeeperSpread {
     /// pattern and purpose as [`KeeperBody::disabled`]; read once per
     /// process. Debug infrastructure — do not remove.
     pub fn disabled() -> bool {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static OFF: OnceLock<bool> = OnceLock::new();
         *OFF.get_or_init(|| {
-            std::env::var("OF_KEEPER_SPREAD")
+            var("OF_KEEPER_SPREAD")
                 .map(|v| v == "off" || v == "0")
                 .unwrap_or(false)
         })
@@ -670,7 +673,7 @@ impl Ball {
             .min_by(|a, b| {
                 a.1.travel
                     .partial_cmp(&b.1.travel)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             })
         else {
             return;

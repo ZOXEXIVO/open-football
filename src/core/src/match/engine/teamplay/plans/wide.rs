@@ -50,6 +50,7 @@
 
 use crate::r#match::{MatchField, MatchPlayer, PlayerSide};
 use nalgebra::Vector3;
+use std::cmp::Ordering;
 
 /// Which touchline something is nearest.
 ///
@@ -292,7 +293,7 @@ impl WideBuilder<'_> {
                 // Ties break by id so the assignment is reproducible.
                 .max_by(|a, b| {
                     a.1.partial_cmp(&b.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .unwrap_or(Ordering::Equal)
                         .then(b.0.cmp(&a.0))
                 });
             plan.holders[flank.index()] = best.map(|(id, _)| id);
@@ -350,7 +351,7 @@ impl WideBuilder<'_> {
             })
             .max_by(|a, b| {
                 a.1.partial_cmp(&b.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
                     .then(b.0.cmp(&a.0))
             })
             .map(|(id, _)| id);

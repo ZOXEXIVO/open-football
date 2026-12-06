@@ -1,6 +1,7 @@
 use crate::r#match::ball::events::{BallEvent, BallEventDispatcher};
 use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::{MatchContext, MatchField, ResultMatchPositionData};
+use std::array::from_fn;
 use std::vec::IntoIter;
 
 pub enum Event {
@@ -45,7 +46,7 @@ impl EventCollection {
     #[inline]
     pub fn new() -> Self {
         EventCollection {
-            inline: std::array::from_fn(|_| None),
+            inline: from_fn(|_| None),
             inline_len: 0,
             overflow: None,
         }
@@ -57,7 +58,7 @@ impl EventCollection {
     pub fn with_capacity(cap: usize) -> Self {
         let extra = cap.saturating_sub(INLINE_EVENT_CAP);
         EventCollection {
-            inline: std::array::from_fn(|_| None),
+            inline: from_fn(|_| None),
             inline_len: 0,
             overflow: (extra > 0).then(|| Box::new(Vec::with_capacity(extra))),
         }

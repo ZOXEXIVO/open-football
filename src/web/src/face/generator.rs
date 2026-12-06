@@ -158,6 +158,9 @@ impl FacePortrait {
 mod tests {
     use super::*;
     use shared::{Appearance, Region, SkinBucket};
+    use std::env::var;
+    use std::fs::write;
+    use std::path::Path;
 
     /// The tone this paints and the tone the match page sends to the replay
     /// viewer are meant to be one draw off one stream. The only thing holding
@@ -286,10 +289,10 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_contact_sheet() {
-        let Ok(dir) = std::env::var("FACE_PREVIEW_DIR") else {
+        let Ok(dir) = var("FACE_PREVIEW_DIR") else {
             return;
         };
-        let root = std::path::Path::new(&dir);
+        let root = Path::new(&dir);
 
         // One section per phenotype showcase: pure-bucket dists route each
         // section straight into a single class via Phenotype::classify
@@ -347,7 +350,7 @@ mod tests {
                         FaceFrame::Portrait,
                     );
                     let fname = format!("face_{dist_name}_{age}_{i}.svg");
-                    std::fs::write(root.join(&fname), svg).expect("write face svg");
+                    write(root.join(&fname), svg).expect("write face svg");
                     html.push_str(&format!(
                         "<div class=\"cell\"><img src=\"{fname}\"><div>age {age} #{i}</div></div>"
                     ));
@@ -365,6 +368,6 @@ mod tests {
         }
         html.push_str("</body></html>");
 
-        std::fs::write(root.join("faces.html"), html).expect("write contact sheet");
+        write(root.join("faces.html"), html).expect("write contact sheet");
     }
 }

@@ -25,6 +25,7 @@
 use crate::club::board::mandate::MandateIncumbent;
 use crate::transfers::squad::bands::TierBands;
 use rustc_hash::FxHashMap;
+use std::cmp::Ordering;
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
@@ -692,7 +693,7 @@ impl SquadPlanner {
         candidates.sort_by(|a, b| {
             b.demand
                 .partial_cmp(&a.demand)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
                 .then_with(|| (a.position as u8).cmp(&(b.position as u8)))
         });
 

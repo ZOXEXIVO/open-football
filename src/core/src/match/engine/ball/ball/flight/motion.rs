@@ -4,6 +4,10 @@
 //! that pushes the ball back inside the field after it crosses a
 //! touchline.
 
+use crate::r#match::engine::ball::ball;
+use crate::r#match::engine::ball::ball::CONTROL_DISTANCE;
+use crate::r#match::engine::ball::ball::GROUND_FRICTION;
+use crate::r#match::engine::ball::ball::flight::ballistics::AIR_DRAG_FLOOR;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::ownership::reception_diag;
 #[cfg(feature = "match-logs")]
@@ -293,23 +297,21 @@ impl Ball {
         // binds on a legitimate strike, and it is a hard ceiling on how
         // wrong a future unit slip can go.
         const MAX_APEX_METRES: f32 = 40.0;
-        let max_vertical =
-            crate::r#match::engine::ball::ball::Ball::launch_speed_for_apex(MAX_APEX_METRES);
+        let max_vertical = Ball::launch_speed_for_apex(MAX_APEX_METRES);
 
         // Air drag: affects aerial balls (proportional to v²). Lives on
         // the ball module beside gravity and rolling friction so the
         // trajectory SOLVERS can invert the same number the physics
         // applies — see `crate::r#match::engine::ball::ball::AIR_DRAG_PER_TICK`, which folds the
         // coefficient, the mass and the sub-step into one decay.
-        const AIR_DRAG_PER_TICK: f32 = crate::r#match::engine::ball::ball::AIR_DRAG_PER_TICK;
+        const AIR_DRAG_PER_TICK: f32 = ball::AIR_DRAG_PER_TICK;
 
         // Velocity-proportional rolling decay per 10ms tick. The value now
         // lives on the ball module so the physics and the pass-weighting
         // that inverts it cannot drift apart — see `GROUND_FRICTION` for
         // the derivation from the real 15%-per-second figure, and for why
         // the previous 0.006 forced the pass-overshoot hack.
-        const GROUND_FRICTION_COEFFICIENT: f32 =
-            crate::r#match::engine::ball::ball::GROUND_FRICTION;
+        const GROUND_FRICTION_COEFFICIENT: f32 = GROUND_FRICTION;
 
         // CRITICAL: Global velocity sanity check - prevent cosmic-speed balls
         // Check for NaN or infinity and reset to zero
@@ -453,9 +455,7 @@ impl Ball {
                 // shared per-tick constant so the pass solver and the
                 // landing projection cannot drift away from the physics
                 // (see `crate::r#match::engine::ball::ball::GRAVITY_PER_TICK`).
-                if velocity_norm
-                    > crate::r#match::engine::ball::ball::flight::ballistics::AIR_DRAG_FLOOR
-                {
+                if velocity_norm > AIR_DRAG_FLOOR {
                     self.velocity -= (AIR_DRAG_PER_TICK * velocity_norm) * self.velocity;
                 }
                 self.velocity.z -= GRAVITY_PER_TICK;
@@ -620,10 +620,7 @@ impl Ball {
         }
         let dx = owner_position.x - self.position.x;
         let dy = owner_position.y - self.position.y;
-        if dx * dx + dy * dy
-            <= crate::r#match::engine::ball::ball::CONTROL_DISTANCE
-                * crate::r#match::engine::ball::ball::CONTROL_DISTANCE
-        {
+        if dx * dx + dy * dy <= CONTROL_DISTANCE * CONTROL_DISTANCE {
             return;
         }
         #[cfg(feature = "match-logs")]
@@ -841,6 +838,7 @@ impl Ball {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::PI;
 
     /// Fly a ball to a given horizontal distance and report how far it
     /// drifted sideways, using the real integrator.
@@ -1199,7 +1197,7 @@ mod tests {
         ball.touch(7, man);
         for tick in 0..80 {
             if tick < 10 {
-                let (sin, cos) = (std::f32::consts::PI / 10.0).sin_cos();
+                let (sin, cos) = (PI / 10.0).sin_cos();
                 let v = man.velocity;
                 man.velocity = Vector3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, 0.0);
             }

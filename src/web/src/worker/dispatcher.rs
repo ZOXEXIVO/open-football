@@ -56,6 +56,9 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
+use tokio::task::block_in_place;
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 /// Upper bound on a single remote batch round-trip (request write +
 /// response read). A stopped or wedged worker that never delivers a
@@ -165,7 +168,7 @@ impl DistributedDispatcher {
         F: Future,
     {
         if Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| self.runtime.block_on(fut))
+            block_in_place(|| self.runtime.block_on(fut))
         } else {
             self.runtime.block_on(fut)
         }
@@ -289,10 +292,9 @@ impl DistributedDispatcher {
                 missing.len()
             );
             let chunk: Vec<Match> = missing.iter().map(|&i| matches[i].clone()).collect();
-            let local =
-                tokio::task::spawn_blocking(move || MatchRuntime::engine_pool().play_local(chunk))
-                    .await
-                    .unwrap_or_default();
+            let local = spawn_blocking(move || MatchRuntime::engine_pool().play_local(chunk))
+                .await
+                .unwrap_or_default();
             for (i, r) in missing.into_iter().zip(local) {
                 results[i] = Some(r);
             }
@@ -333,11 +335,10 @@ impl DistributedDispatcher {
             match &slot.target {
                 Target::Local => {
                     let timer = LatencyTimer::start();
-                    let results = tokio::task::spawn_blocking(move || {
-                        MatchRuntime::engine_pool().play_local(chunk)
-                    })
-                    .await
-                    .unwrap_or_default();
+                    let results =
+                        spawn_blocking(move || MatchRuntime::engine_pool().play_local(chunk))
+                            .await
+                            .unwrap_or_default();
                     let elapsed = timer.elapsed();
                     info!(
                         "local: completed league chunk matches={} in {} ms",
@@ -394,7 +395,7 @@ impl DistributedDispatcher {
         stream: &mut TcpStream,
         req: &Request,
     ) -> io::Result<(Response, HashMap<usize, RecordingArtifacts>)> {
-        match tokio::time::timeout(REMOTE_BATCH_TIMEOUT, async {
+        match timeout(REMOTE_BATCH_TIMEOUT, async {
             Frame::write(stream, req).await?;
             let mut replays = HashMap::new();
             loop {
@@ -530,11 +531,10 @@ impl DistributedDispatcher {
                 missing.len()
             );
             let chunk: Vec<SquadFixture> = missing.iter().map(|&p| matches[p].clone()).collect();
-            let local = tokio::task::spawn_blocking(move || {
-                MatchRuntime::engine_pool().play_squads_local(chunk)
-            })
-            .await
-            .unwrap_or_default();
+            let local =
+                spawn_blocking(move || MatchRuntime::engine_pool().play_squads_local(chunk))
+                    .await
+                    .unwrap_or_default();
             out.extend(local);
         }
 
@@ -561,7 +561,7 @@ impl DistributedDispatcher {
             match &slot.target {
                 Target::Local => {
                     let timer = LatencyTimer::start();
-                    let results = tokio::task::spawn_blocking(move || {
+                    let results = spawn_blocking(move || {
                         MatchRuntime::engine_pool().play_squads_local(chunk)
                     })
                     .await

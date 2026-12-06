@@ -8,6 +8,10 @@
 feature set. Measured on a one-line `core` edit under `--profile fast`, this
 adds no time that rises above the noise (about 64 s with or without it).
 
+Clippy also denies `absolute_paths`: every type or item is named through a
+`use` import, never an inline `crate::…` or `std::…` path, so a signature
+reads the same wherever the item moves to.
+
 Every crate root forbids the line cap outside test builds, so no `allow` or
 `expect` can lift it. A new crate takes `[lints] workspace = true` and:
 

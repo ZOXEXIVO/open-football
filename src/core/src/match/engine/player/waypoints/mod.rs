@@ -1,4 +1,6 @@
 use nalgebra::Vector3;
+use std::env::var;
+use std::sync::OnceLock;
 
 /// Route-usage census. Dev diagnostic only — compiles out without
 /// `match-logs`.
@@ -145,9 +147,9 @@ impl TacticalRoutes {
     /// True only when `OF_ROUTES=on` — the legacy arm, kept so the
     /// change stays A/B-measurable against the tables above.
     pub fn armed() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var("OF_ROUTES")
+            var("OF_ROUTES")
                 .map(|v| v == "on" || v == "1")
                 .unwrap_or(false)
         })

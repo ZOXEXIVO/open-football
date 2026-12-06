@@ -215,6 +215,7 @@ mod tests {
     };
     use chrono::NaiveDate;
     use std::collections::VecDeque;
+    use std::iter::once;
 
     /// Builds the fixtures the editor tests need without leaking loose
     /// helpers into the module.
@@ -300,7 +301,7 @@ mod tests {
             (candidate(1, 4).phrasing_seed() % 2) as u8
         );
 
-        let cut = std::iter::once(candidate(1, 3).weighted(-1000))
+        let cut = once(candidate(1, 3).weighted(-1000))
             .chain((2..=5).map(|player| candidate(player, 3)))
             .collect();
         let cut_issue = NewsEditor::compile(cut, &empty);

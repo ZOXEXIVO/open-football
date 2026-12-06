@@ -3,6 +3,7 @@ use chrono::NaiveDate;
 use core::club::board::mandate::ProspectObjective;
 use core::club::finance::DevelopmentHolding;
 use core::{Club, Player, SimulatorData, TeamType};
+use std::cmp::Reverse;
 
 pub struct DevelopmentCareer {
     pub date: NaiveDate,
@@ -49,7 +50,7 @@ impl DevelopmentCareer {
                 });
             }
         }
-        rows.sort_by_key(|s| std::cmp::Reverse(s.date));
+        rows.sort_by_key(|s| Reverse(s.date));
         rows
     }
 

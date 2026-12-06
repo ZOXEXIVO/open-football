@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+use std::mem::take;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
@@ -1047,7 +1049,7 @@ impl StoryComposer {
                 Slot::Text(text) => plain.push_str(&text),
                 Slot::Prose(prose) => {
                     if !plain.is_empty() {
-                        spans.push(Span::text(std::mem::take(&mut plain)));
+                        spans.push(Span::text(take(&mut plain)));
                     }
                     spans.extend(prose.spans);
                 }
@@ -1059,7 +1061,7 @@ impl StoryComposer {
                     let span = Span::link(text, section, slug);
                     if span.is_link() {
                         if !plain.is_empty() {
-                            spans.push(Span::text(std::mem::take(&mut plain)));
+                            spans.push(Span::text(take(&mut plain)));
                         }
                         spans.push(span);
                     } else {
@@ -1275,9 +1277,9 @@ impl StoryComposer {
 
     fn fixture_result(data: &SimulatorData, deed: &MatchPerformance, news: &NewsI18n) -> Prose {
         let key = match deed.goals_for.cmp(&deed.goals_against) {
-            std::cmp::Ordering::Greater => "newspaper_fixture_win",
-            std::cmp::Ordering::Equal => "newspaper_fixture_draw",
-            std::cmp::Ordering::Less => "newspaper_fixture_defeat",
+            Ordering::Greater => "newspaper_fixture_win",
+            Ordering::Equal => "newspaper_fixture_draw",
+            Ordering::Less => "newspaper_fixture_defeat",
         };
         Self::interpolate(news.t(key), |name| {
             Self::performance_slot(name, data, deed, news).unwrap_or(Slot::Unknown)
@@ -1451,6 +1453,8 @@ impl PlayerName {
 mod tests {
     use core::club::news::{NewsAngle, NewsDesk, NewsStoryKind, PressMood};
     use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
+    use std::collections::HashMap;
 
     /// Every locale the newspaper has to print in.
     const BUNDLES: &[(&str, &[u8])] = &[
@@ -1757,7 +1761,7 @@ mod tests {
 
     #[test]
     fn enriched_copy_pairs_use_the_same_evidence_with_different_leads() {
-        let fields = |text: &str| -> std::collections::BTreeSet<String> {
+        let fields = |text: &str| -> BTreeSet<String> {
             text.split('{')
                 .skip(1)
                 .filter_map(|part| part.split_once('}'))
@@ -1970,7 +1974,7 @@ mod tests {
     /// The i18n fixture the eligibility tests run against: one stem
     /// with two plain phrasings and one that names the scorer.
     fn press_with_player_variant() -> crate::NewsI18n {
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         map.insert(
             "news_h_league_win".to_string(),
             "{club} beat {opponent}".to_string(),
@@ -2064,7 +2068,7 @@ mod tests {
         use chrono::NaiveDate;
         use core::club::news::{NewsStory, NewsStoryKind};
 
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         map.insert(
             "news_h_league_win".to_string(),
             "{player} wins it".to_string(),
@@ -2383,6 +2387,11 @@ mod render_tests {
     use crate::I18n;
     use askama::Template;
     use std::collections::HashMap;
+    use std::env::var;
+    use std::fs::create_dir_all;
+    use std::fs::read_to_string;
+    use std::fs::write;
+    use std::path::Path;
 
     /// Fixture copy with the page's cross-references written into it.
     /// `{player}` and `{club}` come out as the link spans the composer
@@ -3022,10 +3031,10 @@ mod render_tests {
     #[test]
     #[ignore]
     fn newspaper_preview() {
-        let Ok(dir) = std::env::var("NEWSPAPER_PREVIEW_DIR") else {
+        let Ok(dir) = var("NEWSPAPER_PREVIEW_DIR") else {
             return;
         };
-        std::fs::create_dir_all(&dir).expect("preview dir");
+        create_dir_all(&dir).expect("preview dir");
 
         let page = Page::template(vec![
             Page::full_issue(),
@@ -3038,9 +3047,8 @@ mod render_tests {
         // The rendered page links assets by absolute URL, which a
         // `file://` load cannot resolve — inline the two stylesheets the
         // layout actually depends on and drop the rest.
-        let bootstrap =
-            std::fs::read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
-        let style = std::fs::read_to_string("assets/static/css/style.css").expect("stylesheet");
+        let bootstrap = read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
+        let style = read_to_string("assets/static/css/style.css").expect("stylesheet");
 
         let mut html = page;
         for link in [
@@ -3060,8 +3068,7 @@ mod render_tests {
             &format!("<style>{bootstrap}</style><style>{style}</style></head>"),
         );
 
-        std::fs::write(std::path::Path::new(&dir).join("newspaper.html"), html)
-            .expect("write preview");
+        write(Path::new(&dir).join("newspaper.html"), html).expect("write preview");
     }
 }
 

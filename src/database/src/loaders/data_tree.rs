@@ -7,6 +7,7 @@ use super::compiled::CompiledDatabase;
 use super::country::CountryEntity;
 use super::league::LeagueEntity;
 use super::names::NamesByCountryEntity;
+use std::collections::HashSet;
 
 pub struct DataTreeResult {
     pub leagues: Vec<LeagueEntity>,
@@ -38,7 +39,7 @@ impl DataTreeLoader {
             .collect();
 
         // Which league ids survived filtering — clubs of disabled leagues get dropped.
-        let enabled_ids: std::collections::HashSet<u32> = leagues.iter().map(|l| l.id).collect();
+        let enabled_ids: HashSet<u32> = leagues.iter().map(|l| l.id).collect();
 
         let mut clubs: Vec<ClubEntity> = db
             .clubs
@@ -86,6 +87,7 @@ impl DataTreeLoader {
 mod tests {
     use super::*;
     use crate::loaders::country::CountryLoader;
+    use std::collections::HashSet;
 
     #[test]
     fn embedded_tree_loads_leagues_and_clubs() {
@@ -129,8 +131,7 @@ mod tests {
             (58127493, "Second", 2000272306), // Orenburg → russian-second-division-b-group-4
             (130509, "Second", 2000272306), // Rubin  → russian-second-division-b-group-4
         ];
-        let enabled_league_ids: std::collections::HashSet<u32> =
-            tree.leagues.iter().map(|l| l.id).collect();
+        let enabled_league_ids: HashSet<u32> = tree.leagues.iter().map(|l| l.id).collect();
 
         for (parent_id, want_type, want_league) in expected {
             let parent = tree

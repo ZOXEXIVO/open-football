@@ -18,6 +18,7 @@ use crate::r#match::{
     StateProcessingContext,
 };
 use nalgebra::Vector3;
+use std::env::var;
 
 /// How far behind a challenging player a team-mate can be and still count
 /// as cover (~30 m). Wide, because the question is "will somebody deal
@@ -800,7 +801,7 @@ impl BlockChallenge {
     pub fn duel_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_DEFENDER_DUEL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_DEFENDER_DUEL").is_ok_and(|v| v == "off"))
     }
 
     /// How much he is still diving in as he challenges, 0..1: his closing
@@ -1352,7 +1353,7 @@ impl RecoveryChallenge {
     pub fn legacy() -> bool {
         use std::sync::OnceLock;
         static LEGACY: OnceLock<bool> = OnceLock::new();
-        *LEGACY.get_or_init(|| std::env::var("OF_NO_RECOVERY_TACKLE").is_ok())
+        *LEGACY.get_or_init(|| var("OF_NO_RECOVERY_TACKLE").is_ok())
     }
 }
 

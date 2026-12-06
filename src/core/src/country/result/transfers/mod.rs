@@ -1,3 +1,4 @@
+use std::mem::take;
 pub(crate) mod config;
 pub(crate) mod execution;
 pub mod free;
@@ -332,9 +333,7 @@ impl TransferTick {
         mut tails: Vec<TransferTail>,
         date: NaiveDate,
     ) {
-        let offers = tails
-            .iter_mut()
-            .flat_map(|t| std::mem::take(&mut t.global_signings));
+        let offers = tails.iter_mut().flat_map(|t| take(&mut t.global_signings));
         let pool_signings = GlobalFreeAgentPool::settle_offers(data, offers, date);
         let swept: Vec<u32> = signed
             .into_iter()

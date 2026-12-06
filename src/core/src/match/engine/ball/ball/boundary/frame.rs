@@ -49,9 +49,15 @@
 //! recoverable as `position - velocity` because the frame check runs
 //! immediately after the move.
 
+use crate::r#match::MatchContext;
+use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::Ball;
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
+use crate::r#match::events::EventCollection;
 use nalgebra::Vector3;
+use std::cmp::Ordering;
+use std::env::var;
+use std::sync::OnceLock;
 
 /// Which member of the frame the ball struck. Carried on the event so the
 /// commentary, the stat line and the replay can all say which it was —
@@ -132,8 +138,8 @@ impl GoalFrame {
     /// and `OF_KEEPER_SERVO`; read once per process. Debug infrastructure —
     /// do not remove.
     fn disabled() -> bool {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_FRAME_OFF").is_ok())
+        static OFF: OnceLock<bool> = OnceLock::new();
+        *OFF.get_or_init(|| var("OF_FRAME_OFF").is_ok())
     }
 
     /// The frame at the left-hand (`x = 0`) or right-hand goal.
@@ -396,11 +402,7 @@ impl Ball {
         let hit = GoalFrame::both(goals)
             .iter()
             .filter_map(|frame| frame.sweep(from, to))
-            .min_by(|a, b| {
-                a.travel
-                    .partial_cmp(&b.travel)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
+            .min_by(|a, b| a.travel.partial_cmp(&b.travel).unwrap_or(Ordering::Equal))?;
         GoalFrame::rebound(self, &hit);
         Some(hit)
     }
@@ -422,8 +424,8 @@ impl Ball {
     /// six-yard box.
     pub(crate) fn check_frame_rebound(
         &mut self,
-        context: &crate::r#match::MatchContext,
-        events: &mut crate::r#match::events::EventCollection,
+        context: &MatchContext,
+        events: &mut EventCollection,
     ) {
         #[cfg(feature = "match-logs")]
         let approach = self.velocity;
@@ -458,10 +460,7 @@ impl Ball {
         self.flags.in_flight_state = 20;
         self.claim_cooldown = 0;
         self.pass_target_player_id = None;
-        events.add_ball_event(crate::r#match::ball::events::BallEvent::HitFrame(
-            hit.part,
-            hit.position,
-        ));
+        events.add_ball_event(BallEvent::HitFrame(hit.part, hit.position));
     }
 }
 

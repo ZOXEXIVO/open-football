@@ -1541,6 +1541,7 @@ mod released_appearance_tests {
     use crate::{PlayerPositionType, SimulatorData, StaffCollection, StaffPosition, StaffStub};
     use crate::{StaffClubContract, StaffStatus};
     use rustc_hash::FxHashMap;
+    use std::collections::BTreeMap;
 
     #[test]
     fn a_foreign_national_available_locally_still_needs_a_foreign_slot() {
@@ -1679,7 +1680,7 @@ mod released_appearance_tests {
                 config: &config,
             };
             let mut counts = [0; 3];
-            let mut approaches = std::collections::BTreeMap::new();
+            let mut approaches = BTreeMap::new();
             for country in &mut world.continents[0].countries {
                 let id = country.id;
                 let candidates = FreeAgentMarketPass::candidates(country, released, &foreign);

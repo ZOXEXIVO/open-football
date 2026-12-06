@@ -1,3 +1,4 @@
+use crate::club::staff::StaffPool;
 mod end_of_period;
 pub mod transfers;
 
@@ -82,7 +83,7 @@ impl CountryResult {
         // no-op; left in place so the Phase-A ↔ Phase-C handshake
         // is wired end-to-end.
         for staff in self.deferred_global_ops.free_agent_staff {
-            crate::club::staff::StaffPool::admit(&mut data.free_agent_staff, staff, current_date);
+            StaffPool::admit(&mut data.free_agent_staff, staff, current_date);
         }
         for receipt in self.deferred_global_ops.football_assurances {
             receipt.deliver(data);

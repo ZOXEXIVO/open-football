@@ -1,4 +1,5 @@
 use crate::club::player::model::usage::PlayerUsage;
+use crate::club::player::squad::intention::IntentionEvidence;
 use crate::club::player::squad::intention::OwnershipContext;
 use crate::club::player::squad::plan::{
     OwnershipIntention, OwnershipObjective, PlanMilestone, PlanReason,
@@ -7,10 +8,12 @@ use crate::club::staff::perception::{
     CoachProfile, FootballObserver, RoleAssessment, SeniorRole, SeniorStandard,
 };
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::squad::ledger::LedgerContext;
 use crate::transfers::squad::ledger::LedgerPressure;
 use crate::{Club, PathwayStage, Player, PlayerPlan, PlayerStatusType, Team};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy)]
 pub(super) struct FootballReview {
@@ -65,8 +68,7 @@ impl Club {
         let Some(main) = self.teams.main() else {
             return;
         };
-        let pressure =
-            LedgerPressure::of(&crate::transfers::squad::ledger::LedgerContext::of(self));
+        let pressure = LedgerPressure::of(&LedgerContext::of(self));
         let changed = self
             .teams
             .iter()
@@ -103,7 +105,7 @@ impl FootballReview {
         date: NaiveDate,
         pressure: &LedgerPressure,
     ) -> FxHashMap<u32, Self> {
-        let standard = std::cell::OnceCell::new();
+        let standard = OnceCell::new();
         let coach = main.staffs.head_coach();
         let profile = CoachProfile::from_staff(coach);
         let observer = FootballObserver::Staff {
@@ -122,9 +124,6 @@ impl FootballReview {
                 continue;
             };
             let entry = coach.squad_plan.entry(player.id);
-            let shirt = entry
-                .and_then(|e| e.shirt)
-                .unwrap_or_else(|| player.position());
             let context = OwnershipContext::read(club, main, player, contract.expiration, pressure);
             if player
                 .plan
@@ -133,6 +132,7 @@ impl FootballReview {
             {
                 continue;
             }
+            let shirt = context.shirt;
             let duty = TacticalDuty::for_shirt(shirt, main.tactics.as_ref());
             let assessment = RoleAssessment::read(player, shirt, duty, observer, date);
             let senior = SeniorRole::from_assessment(player, shirt, main, date, assessment);
@@ -275,15 +275,13 @@ impl FootballReview {
         plan.revise_with_evidence(
             next,
             date,
-            Some(
-                crate::club::player::squad::intention::IntentionEvidence::Home {
-                    eligible: self.eligible,
-                    minutes: self.minutes,
-                    shortfall_percent: (self.shortfall.clamp(0.0, 1.0) * 100.0).round() as u8,
-                    coaching_owed: self.training_owed,
-                    at_standard: self.ready,
-                },
-            ),
+            Some(IntentionEvidence::Home {
+                eligible: self.eligible,
+                minutes: self.minutes,
+                shortfall_percent: (self.shortfall.clamp(0.0, 1.0) * 100.0).round() as u8,
+                coaching_owed: self.training_owed,
+                at_standard: self.ready,
+            }),
         );
         plan.last_context = Some(self.context);
     }

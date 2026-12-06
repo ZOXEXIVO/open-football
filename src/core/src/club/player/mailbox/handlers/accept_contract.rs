@@ -275,6 +275,7 @@ mod tests {
         PersonAttributes, PlayerAttributes, PlayerContractProposal, PlayerPosition,
         PlayerPositionType, PlayerPositions, PlayerSkills,
     };
+    use std::mem::discriminant;
 
     fn rich_proposal() -> PlayerContractProposal {
         let mut p = PlayerContractProposal::basic(150_000, 4, 12, 30_000, 15_000, Some(25_000_000));
@@ -304,7 +305,7 @@ mod tests {
         let bonuses = AcceptContractHandler::build_bonuses(&proposal);
         let kinds: Vec<_> = bonuses
             .iter()
-            .map(|b| std::mem::discriminant(&b.bonus_type))
+            .map(|b| discriminant(&b.bonus_type))
             .collect();
         // Signing + loyalty + appearance + unused_sub + goal + promotion +
         // avoid_relegation + international_cap = 8 (clean_sheet=0 skipped)

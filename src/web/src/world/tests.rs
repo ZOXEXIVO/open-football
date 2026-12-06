@@ -5,8 +5,11 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use core::{GlobalCompetitions, SimulatorData};
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tokio::runtime::Builder;
 use tokio::runtime::Runtime;
+use tokio::time::timeout;
 
 fn day(n: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 8, n)
@@ -24,10 +27,7 @@ fn world(n: u32) -> World {
 }
 
 fn runtime() -> Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 fn mark(sim: &mut SimulatorData, by: u32) {
@@ -44,7 +44,7 @@ fn freed_within(world: &Weak<SimulatorData>, limit: Duration) -> bool {
         if world.upgrade().is_none() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        sleep(Duration::from_millis(10));
     }
     false
 }
@@ -130,9 +130,8 @@ fn a_stalled_reader_does_not_hold_up_an_edit() {
     let world = world(1);
     let stalled = world.snapshot().unwrap();
 
-    let answer = runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), world.edit(|sim| mark(sim, 1))).await
-    });
+    let answer = runtime()
+        .block_on(async { timeout(Duration::from_secs(2), world.edit(|sim| mark(sim, 1))).await });
 
     assert!(answer.expect("the edit is answered").unwrap().is_some());
     assert_eq!(marks(&world.snapshot().unwrap()), 1);

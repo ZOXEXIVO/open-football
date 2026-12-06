@@ -1,6 +1,7 @@
 //! Earning a professional contract, and the evidence that brings the
 //! first-team promotion bar down.
 
+use crate::club::player::statistics::AppearanceCompetition;
 use chrono::{Datelike, NaiveDate};
 use log::debug;
 
@@ -108,8 +109,7 @@ impl PromotionEvidence {
             .filter(|r| {
                 r.context.team_id == Some(main)
                     && r.context.team_type == Some(TeamType::Main)
-                    && r.context.competition
-                        != Some(crate::club::player::statistics::AppearanceCompetition::Friendly)
+                    && r.context.competition != Some(AppearanceCompetition::Friendly)
             })
             .map(|r| {
                 r.minutes

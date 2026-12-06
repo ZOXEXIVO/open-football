@@ -1,5 +1,6 @@
 use super::edition::{TeamPressRun, TransferSplit};
 use super::{WeeklyDugout, WeeklyLoanWatch, WeeklyMarket};
+use crate::club::news::PlayerStanding;
 use crate::club::news::sightings::WeeklyScoutVisits;
 use crate::club::news::{
     IssueResult, NewspaperIssue, NextFixture, ResultCompetition, StandingSnapshot, WeeklyMatchFacts,
@@ -272,12 +273,7 @@ impl ClubPressRun {
                             .career_team_slugs()
                             .contains(&slug)
                     })
-                    .max_by_key(|player| {
-                        (
-                            crate::club::news::PlayerStanding::importance(player),
-                            player.id,
-                        )
-                    })
+                    .max_by_key(|player| (PlayerStanding::importance(player), player.id))
                     .map(|player| player.id)
             })
             .unwrap_or(0);
@@ -370,6 +366,7 @@ impl ClubPressRun {
 mod sighting_tests {
     use super::*;
     use crate::GlobalCompetitions;
+    use crate::club::news::ScoutSighting;
     use crate::club::news::{NewsStoryDetail, NewsStoryKind, ScoutVisit};
     use crate::continent::Continent;
     use crate::news::club::ClubNewsroomTick;
@@ -424,7 +421,7 @@ mod sighting_tests {
             )
         }
 
-        fn run(visits: Vec<ScoutVisit>) -> Vec<crate::club::news::ScoutSighting> {
+        fn run(visits: Vec<ScoutVisit>) -> Vec<ScoutSighting> {
             let mut world = Self::world(visits);
             let today = TestDate::today();
             ClubNewsroomTick::run(

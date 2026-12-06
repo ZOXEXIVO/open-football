@@ -128,6 +128,7 @@ mod tests {
     use core::r#match::{MatchPlayer, MatchResultRaw};
     use core::{PersonAttributes, PlayerAttributes, PlayerPositionType, PlayerSkills, RoleLevels};
     use tokio::net::TcpListener;
+    use tokio::runtime::Builder;
 
     fn handshake() -> Request {
         Request::Handshake {
@@ -262,7 +263,7 @@ mod tests {
     // own `core` crate, so the runtime is built by hand.
     #[test]
     fn frames_cross_a_socket() {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()

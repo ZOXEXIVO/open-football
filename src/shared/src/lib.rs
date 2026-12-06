@@ -473,6 +473,7 @@ impl Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const CLASSES: [Phenotype; 13] = [
         Phenotype::NorthEuropean,
@@ -554,7 +555,7 @@ mod tests {
             metis: 47,
             region: Region::for_code("br"),
         };
-        let tones: std::collections::HashSet<usize> = (1..500u32)
+        let tones: HashSet<usize> = (1..500u32)
             .map(|id| Appearance::of(id, brazil).skin)
             .collect();
         assert!(tones.len() > 4, "Brazil came out monochrome");

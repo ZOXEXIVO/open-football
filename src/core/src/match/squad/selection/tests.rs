@@ -1,3 +1,5 @@
+use crate::club::staff::perception::SeniorRole;
+use crate::club::staff::perception::SeniorStandard;
 mod opening;
 mod replay;
 
@@ -118,15 +120,9 @@ fn call_up_readiness_does_not_use_a_weak_fringe_player_or_empty_group_as_a_pass(
         })
         .collect();
     let main = cup_team(seniors);
-    let standard = crate::club::staff::perception::SeniorStandard::of(&main, date);
-    let admits = |p: &Player| {
-        standard.admits(
-            &main,
-            p,
-            crate::club::staff::perception::SeniorRole::read(p, p.position(), &main, date),
-            25,
-        )
-    };
+    let standard = SeniorStandard::of(&main, date);
+    let admits =
+        |p: &Player| standard.admits(&main, p, SeniorRole::read(p, p.position(), &main, date), 25);
     let mut youth = make_test_player(900, &[(PlayerPositionType::MidfielderCenter, 18)], 80, date);
     assert!(!admits(&youth));
     youth.positions = PlayerPositions {

@@ -579,6 +579,7 @@ mod tests {
     use super::*;
     use crate::{PersonAttributes, PlayerAttributes, PlayerPositionType, PlayerSkills, RoleLevels};
     use chrono::NaiveDate;
+    use std::slice::from_ref;
 
     fn mind(assurance: f32) -> KickoffMind {
         KickoffMind {
@@ -725,7 +726,7 @@ mod tests {
         tick: u64,
         moment: &PressureMoment,
     ) -> f32 {
-        p.refresh(std::slice::from_ref(player), tick, moment);
+        p.refresh(from_ref(player), tick, moment);
         p.get(player.id).unwrap().nervousness
     }
 

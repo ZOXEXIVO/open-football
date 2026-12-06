@@ -1,3 +1,4 @@
+use core::continent::Continent;
 pub mod routes;
 
 use crate::countries::{CountryLookup, CountryMenu};
@@ -142,7 +143,7 @@ impl CountryGetPage {
 
     fn template(
         country: &Country,
-        continent: &core::continent::Continent,
+        continent: &Continent,
         i18n: I18n,
         route_params: &CountryGetRequest,
     ) -> CountryGetTemplate {

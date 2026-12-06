@@ -3,6 +3,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use std::io::Error;
 
 /// Custom error type for API handlers
 #[derive(Debug)]
@@ -28,8 +29,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<std::io::Error> for ApiError {
-    fn from(err: std::io::Error) -> Self {
+impl From<Error> for ApiError {
+    fn from(err: Error) -> Self {
         ApiError::InternalError(format!("IO error: {}", err))
     }
 }

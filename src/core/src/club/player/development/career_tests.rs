@@ -14,6 +14,11 @@ use super::ledger::GrowthSource;
 use super::skills_array::SkillKey;
 use super::skills_array::{SK_GK_AERIAL_REACH, SK_GK_THROWING, SK_MATCH_READINESS, SKILL_COUNT};
 use super::timing::MaturationTiming;
+use flate2::read::GzDecoder;
+use std::f32::consts::TAU;
+use std::fs::File;
+use std::mem::size_of;
+use std::ops::RangeInclusive;
 
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
@@ -52,7 +57,7 @@ impl Stream {
     fn normal(&mut self) -> f32 {
         let u1 = self.unit().max(1e-7);
         let u2 = self.unit();
-        (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
+        (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos()
     }
 }
 
@@ -564,7 +569,7 @@ impl RealWorld {
     }
 
     /// The ages a career of this position kind is checked at.
-    fn ages(position: PlayerPositionType) -> std::ops::RangeInclusive<u8> {
+    fn ages(position: PlayerPositionType) -> RangeInclusive<u8> {
         if position == PlayerPositionType::Goalkeeper {
             22..=30
         } else {
@@ -1319,9 +1324,9 @@ impl DatabaseRecord {
             env!("CARGO_MANIFEST_DIR"),
             "/../database/src/data/database.db"
         );
-        let file = std::fs::File::open(path).expect("the shipped database");
+        let file = File::open(path).expect("the shipped database");
         let mut json = String::new();
-        flate2::read::GzDecoder::new(file)
+        GzDecoder::new(file)
             .read_to_string(&mut json)
             .expect("a gzipped database");
         serde_json::from_str::<DatabaseFile>(&json)
@@ -3361,7 +3366,7 @@ fn an_outfielders_goalkeeping_stays_absent() {
 #[test]
 #[ignore]
 fn player_size() {
-    println!("size_of::<Player>() = {}", std::mem::size_of::<Player>());
+    println!("size_of::<Player>() = {}", size_of::<Player>());
 }
 
 // ── A player's own record ──────────────────────────────────────────────

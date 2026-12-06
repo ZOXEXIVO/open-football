@@ -9,9 +9,11 @@ use crate::r#match::engine::psychology::Psychology;
 use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::teamplay::standard::MatchStandard;
+use crate::r#match::midfielders::states::shared::MidfieldPlay;
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use nalgebra::Vector3;
+use std::env::var;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
 
@@ -5762,7 +5764,7 @@ impl ShotBarPopulation {
         use std::sync::OnceLock;
         static SLOPE: OnceLock<f32> = OnceLock::new();
         *SLOPE.get_or_init(|| {
-            std::env::var("OF_BAR_POPQ")
+            var("OF_BAR_POPQ")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(Self::SLOPE)
@@ -6019,7 +6021,7 @@ impl ShotBarPopulation {
         use std::sync::OnceLock;
         static R: OnceLock<f32> = OnceLock::new();
         *R.get_or_init(|| {
-            std::env::var("OF_SHOT_BAR")
+            var("OF_SHOT_BAR")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(SHOT_BAR_BASE)
@@ -7403,7 +7405,7 @@ impl ShotDecision {
                 .grid
                 .opponents(
                     t.id,
-                    if crate::r#match::midfielders::states::shared::MidfieldPlay::legacy() {
+                    if MidfieldPlay::legacy() {
                         CROWD_ROOM
                     } else {
                         STRIKE_ROOM

@@ -11,6 +11,10 @@
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use std::cell::RefCell;
+#[cfg(test)]
+use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Global sim seed. Generation bumps whenever `RandomEngine::set_seed` is called so
@@ -145,14 +149,14 @@ impl RandomEngine {
 }
 
 #[cfg(test)]
-static HELD_SEED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static HELD_SEED: Mutex<()> = Mutex::new(());
 
 /// The process-global sim seed, held for one test. Tests that pin a seed,
 /// or that depend on none being pinned, take it so a sibling running
 /// alongside cannot change the seed underneath them. Dropping it unpins.
 #[cfg(test)]
 pub struct HeldSeed {
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: MutexGuard<'static, ()>,
 }
 
 #[cfg(test)]

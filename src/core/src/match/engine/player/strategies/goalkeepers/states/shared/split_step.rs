@@ -45,6 +45,7 @@
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::{GameTickContext, MatchPlayer};
+use std::env::var;
 
 pub struct KeeperSplitStep;
 
@@ -96,7 +97,7 @@ impl KeeperSplitStep {
     pub fn armed() -> bool {
         use std::sync::OnceLock;
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("OF_KEEPER_HOP").as_deref() != Ok("off"))
+        *ON.get_or_init(|| var("OF_KEEPER_HOP").as_deref() != Ok("off"))
     }
 
     /// Is a shot at his goal in the first `STRIKE_WINDOW` ticks of its

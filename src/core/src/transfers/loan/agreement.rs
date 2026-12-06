@@ -1065,6 +1065,8 @@ impl LoanAgreement {
 mod tests {
     use super::*;
     use crate::club::player::mind::{CareerArc, PlanStage};
+    use std::iter::empty;
+    use std::iter::repeat_n;
 
     struct Fx;
 
@@ -1285,7 +1287,7 @@ mod tests {
             assert!(!fourth.entertains(), "{stage:?}: {:.3}", fourth.score);
         }
         let second = ParentWillingness::of(&ParentReading {
-            placement_cost: ParentReading::placement_cost(1, std::iter::empty()),
+            placement_cost: ParentReading::placement_cost(1, empty()),
             ..Fx::fringe()
         });
         assert!(second.entertains(), "{:.3}", second.score);
@@ -1294,7 +1296,7 @@ mod tests {
     #[test]
     fn a_third_spell_is_priced_rather_than_blocked() {
         let third = ParentWillingness::of(&ParentReading {
-            placement_cost: ParentReading::placement_cost(2, std::iter::empty()),
+            placement_cost: ParentReading::placement_cost(2, empty()),
             ..Fx::fringe()
         });
         let first = ParentWillingness::of(&Fx::fringe());
@@ -1308,7 +1310,7 @@ mod tests {
             ParentWillingness::of(&ParentReading {
                 placement_cost: ParentReading::placement_cost(
                     loans_used,
-                    std::iter::repeat_n(LoanSpellVerdict::Successful, usize::from(loans_used)),
+                    repeat_n(LoanSpellVerdict::Successful, usize::from(loans_used)),
                 ),
                 development: false,
                 runway: 0.6,
@@ -1324,7 +1326,7 @@ mod tests {
         });
         assert!(senior_cover.entertains());
         let boy = ParentWillingness::of(&ParentReading {
-            placement_cost: ParentReading::placement_cost(2, std::iter::empty()),
+            placement_cost: ParentReading::placement_cost(2, empty()),
             ..Fx::fringe()
         });
         assert!(

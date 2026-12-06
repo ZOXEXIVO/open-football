@@ -159,6 +159,7 @@ impl SquadStandingViewBuilder {
 mod tests {
     use super::*;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::shared::fullname::FullName;
     use crate::{
         PersonAttributes, PlayerAttributes, PlayerPosition, PlayerPositions, PlayerSkills,
@@ -188,7 +189,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        crate::club::player::statistics::TestDisplay::at_level(&mut player, today(), quality);
+        TestDisplay::at_level(&mut player, today(), quality);
         player
     }
 

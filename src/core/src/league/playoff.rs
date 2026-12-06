@@ -47,6 +47,7 @@ use crate::r#match::{MatchResult, Score};
 use chrono::{Datelike, Duration, NaiveDate};
 use log::debug;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp::Ordering;
 
 /// One team's line in a group standings snapshot — enough to seed a
 /// bracket and settle "better regular-season record" questions (final
@@ -185,13 +186,13 @@ impl PlayoffSeries {
             (score.away_shootout, score.home_shootout)
         };
         match hs.cmp(&as_) {
-            std::cmp::Ordering::Greater => Some(home_team_id),
-            std::cmp::Ordering::Less => Some(away_team_id),
+            Ordering::Greater => Some(home_team_id),
+            Ordering::Less => Some(away_team_id),
             // A knockout game can't truly end level (extra time + penalties
             // decide); the host is an arbitrary but deterministic guard so a
             // degenerate result (e.g. the 0-0 match stub) can't stall the
             // bracket — mirrors `CupBracket::tie_winner`.
-            std::cmp::Ordering::Equal => Some(home_team_id),
+            Ordering::Equal => Some(home_team_id),
         }
     }
 }

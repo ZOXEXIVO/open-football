@@ -315,6 +315,7 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::statistics::TestDisplay;
     use crate::club::staff::PlanReading;
     use crate::club::team::fitness::fixture_window::FixtureRun;
     use crate::r#match::squad::selection::model::{
@@ -367,11 +368,7 @@ mod tests {
                 })
                 .build()
                 .unwrap();
-            crate::club::player::statistics::TestDisplay::at_level(
-                &mut player,
-                Self::today(),
-                level,
-            );
+            TestDisplay::at_level(&mut player, Self::today(), level);
             player
         }
 

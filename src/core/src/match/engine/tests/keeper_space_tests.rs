@@ -2,8 +2,10 @@
 //! teammates, without making a live ball at his feet unchallengeable.
 
 use super::goal_celebration_tests::squad;
+use crate::r#match::DefensivePlan;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::teamplay::possession::TeamPossession;
+use crate::r#match::events::EventCollection;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::KeeperReleaseSpace;
@@ -48,7 +50,7 @@ fn setup(side: PlayerSide) -> (MatchField, MatchContext, u32, u32, u32, u32) {
     field.ball.velocity = Vector3::zeros();
     field.ball.current_owner = Some(keeper);
     assert_eq!(field.get_player(keeper).unwrap().side, Some(side));
-    crate::r#match::DefensivePlan::refresh(
+    DefensivePlan::refresh(
         &mut context.defence_home,
         &mut context.defence_away,
         &crate::r#match::DefenceRefreshInputs {
@@ -204,7 +206,7 @@ fn keeper_space_teammate_physically_leaves_the_keeper() {
     for side in [PlayerSide::Left, PlayerSide::Right] {
         let (mut field, context, keeper, teammate, _, _) = setup(side);
         let at = field.get_player(keeper).unwrap().position;
-        let mut events = crate::r#match::events::EventCollection::with_capacity(8);
+        let mut events = EventCollection::with_capacity(8);
         // Keep possession fixed to isolate movement through the real
         // state, effort cap and acceleration integration for two seconds.
         for _ in 0..100 {

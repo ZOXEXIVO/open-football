@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 pub mod key;
 pub mod routes;
 #[cfg(test)]
@@ -177,7 +178,7 @@ impl<'a> WatchlistRows<'a> {
         players.sort_by(|a, b| {
             a.position_sort
                 .partial_cmp(&b.position_sort)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
         });
         players
     }

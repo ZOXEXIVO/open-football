@@ -246,11 +246,13 @@ mod tests {
     use std::future::Future;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::runtime::Builder;
+    use tokio::task::JoinHandle;
 
     // `#[tokio::test]` expands to `::core::future`, and this workspace has its
     // own `core` crate, so the runtime is built by hand.
     fn block_on<F: Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
+        Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -259,7 +261,7 @@ mod tests {
 
     /// Answers one HTTP request with `status_line` and hands back the raw
     /// request it received.
-    async fn serve_once(status_line: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    async fn serve_once(status_line: &'static str) -> (String, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1/systemone", listener.local_addr().unwrap());
         let handle = tokio::spawn(async move {

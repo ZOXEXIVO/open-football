@@ -31,6 +31,7 @@
 
 use std::any::Any;
 use std::cmp::Reverse;
+use std::mem::take;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::thread;
@@ -125,7 +126,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
     /// `continents` is `&mut data.continents` — taken as a split
     /// borrow alongside the immutable `world` snapshot.
     pub fn process(&mut self, continents: &mut [Continent], world: WorldSnapshot<'_>) {
-        let builds = std::mem::take(&mut self.builds);
+        let builds = take(&mut self.builds);
 
         // 1. Flatten every continent's matches into one global Vec
         //    while remembering each continent's slice as a `Range`

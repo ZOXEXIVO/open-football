@@ -178,13 +178,14 @@ impl NegotiationPass {
             .sum::<f64>();
         let net = (upfront - obligations).max(0.0);
         let window = PlanningCadence::deadline_window(country, date);
+        let foreign = deal.selling_country_id.is_some();
         let mut cover = club.seller_cover(
             deal.player_id,
             net,
             window.days_left,
             date,
             committed,
-            deal.selling_country_id.is_some(),
+            foreign,
         );
         let league_rep = team
             .league_id
@@ -206,11 +207,11 @@ impl NegotiationPass {
             Some((net + wages_saved + 0.65 * (deal.offer_amount - upfront).max(0.0)) / anchor);
         cover.forced = p.statuses.has(PlayerStatusType::Req);
         cover.release_clause = p.contract.as_ref().is_some_and(|c| {
-            c.release_clause_triggered(deal.offer_amount, deal.selling_country_id.is_some())
+            c.release_clause_triggered(deal.offer_amount, foreign)
                 .is_some()
         });
         deal.foreign_seller_cover = Some(cover);
-        if deal.selling_country_id.is_some() {
+        if foreign {
             deal.foreign_seller_importance = Some(Self::calculate_player_importance(
                 country,
                 deal.player_id,
@@ -218,10 +219,6 @@ impl NegotiationPass {
             ));
         }
         if deal.asking_price <= 0.0 {
-            let league_rep = team
-                .league_id
-                .and_then(|id| world.league(id))
-                .map_or(0, |l| l.reputation);
             deal.asking_price = p.value(date, league_rep, team.reputation.market_value_score());
         }
         deal.player_is_available =

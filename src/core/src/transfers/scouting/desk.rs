@@ -19,6 +19,7 @@
 //! season — drift, not churn.
 
 use chrono::{Datelike, Duration, NaiveDate};
+use std::cmp;
 
 use crate::TeamType;
 use crate::club::staff::model::attributes::{
@@ -336,7 +337,7 @@ impl ScoutMarketDesk {
             .collect();
         scored.sort_by(|a, b| {
             b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or(cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
         scored.truncate(breadth);

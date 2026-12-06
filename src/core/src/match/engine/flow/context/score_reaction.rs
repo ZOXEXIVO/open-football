@@ -14,6 +14,7 @@
 //! every item here is read once per PROCESS, not once per match.
 
 use super::match_context::MatchContext;
+use std::env::var;
 
 impl MatchContext {
     /// Diagnostic switch: when the `OF_SCORE_BLIND` env var is set, all
@@ -28,7 +29,7 @@ impl MatchContext {
     pub fn score_blind() -> bool {
         use std::sync::OnceLock;
         static BLIND: OnceLock<bool> = OnceLock::new();
-        *BLIND.get_or_init(|| std::env::var("OF_SCORE_BLIND").is_ok())
+        *BLIND.get_or_init(|| var("OF_SCORE_BLIND").is_ok())
     }
 
     /// A/B control: with `OF_TEAM_STANCE=off` each coach still reads his
@@ -37,7 +38,7 @@ impl MatchContext {
     pub fn team_stance_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_TEAM_STANCE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_TEAM_STANCE").is_ok_and(|v| v == "off"))
     }
 
     /// Diagnostic switch: when the `OF_SHAPE_OFF` env var is set, the
@@ -56,7 +57,7 @@ impl MatchContext {
     pub fn shape_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_SHAPE_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_SHAPE_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_BOX_DEFENCE_OFF` set, the whole
@@ -78,7 +79,7 @@ impl MatchContext {
     pub fn box_defence_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_BOX_DEFENCE_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_BOX_DEFENCE_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_CHARGE_DOWN_OFF` set, a pass block is a
@@ -92,7 +93,7 @@ impl MatchContext {
     pub fn charge_down_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CHARGE_DOWN_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_CHARGE_DOWN_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_TAKEOVER_DUEL=off`, an opponent at a
@@ -103,7 +104,7 @@ impl MatchContext {
     pub fn takeover_duel_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_TAKEOVER_DUEL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_TAKEOVER_DUEL").is_ok_and(|v| v == "off"))
     }
 
     /// Diagnostic switch: with `OF_MIDFIELDER_DUEL=off`, a midfielder the
@@ -113,7 +114,7 @@ impl MatchContext {
     pub fn midfielder_duel_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_MIDFIELDER_DUEL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_MIDFIELDER_DUEL").is_ok_and(|v| v == "off"))
     }
 
     /// Diagnostic switch: with `OF_MIDFIELDER_MARK_PACE=off`, a midfielder
@@ -123,7 +124,7 @@ impl MatchContext {
     pub fn midfielder_mark_pace_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_MIDFIELDER_MARK_PACE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_MIDFIELDER_MARK_PACE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_CROSS_OWN_GOAL=off` a goal is credited as it
@@ -133,7 +134,7 @@ impl MatchContext {
     pub fn cross_own_goal_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_OWN_GOAL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_CROSS_OWN_GOAL").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_CROSS_HEAD_ARRIVAL=off` a won delivery arrives
@@ -143,7 +144,7 @@ impl MatchContext {
     pub fn cross_head_arrival_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_HEAD_ARRIVAL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_CROSS_HEAD_ARRIVAL").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_CROSS_BOOKING=off` a pass is booked as a cross
@@ -154,7 +155,7 @@ impl MatchContext {
     pub fn cross_booking_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_BOOKING").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_CROSS_BOOKING").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_CROSS_BYLINE=off` the wide carrier's drive ends
@@ -165,7 +166,7 @@ impl MatchContext {
     pub fn cross_byline_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_BYLINE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_CROSS_BYLINE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_CROSS_TOUCHLINE=off` nobody pinned at his own
@@ -174,7 +175,7 @@ impl MatchContext {
     pub fn cross_touchline_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_TOUCHLINE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_CROSS_TOUCHLINE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_FORWARD_RUN_PACE=off` the runner in behind
@@ -183,7 +184,7 @@ impl MatchContext {
     pub fn forward_run_pace_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_FORWARD_RUN_PACE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_FORWARD_RUN_PACE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_FORWARD_BOX_PACE=off` a forward attacking a
@@ -192,7 +193,7 @@ impl MatchContext {
     pub fn forward_box_pace_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_FORWARD_BOX_PACE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_FORWARD_BOX_PACE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_FORWARD_DUEL=off` a containing forward is not
@@ -202,7 +203,7 @@ impl MatchContext {
     pub fn forward_duel_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_FORWARD_DUEL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_FORWARD_DUEL").is_ok_and(|v| v == "off"))
     }
 
     /// Diagnostic switch: with `OF_SECOND_BALL_DUEL=off`, a ball dropping
@@ -212,7 +213,7 @@ impl MatchContext {
     pub fn second_ball_duel_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_SECOND_BALL_DUEL").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_SECOND_BALL_DUEL").is_ok_and(|v| v == "off"))
     }
 
     /// Diagnostic switch: with `OF_CROSS_LINE_OFF` set, every man closing
@@ -224,7 +225,7 @@ impl MatchContext {
     pub fn cross_line_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_CROSS_LINE_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_CROSS_LINE_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_BLOCK_CONTACT_FLAT` set, both block
@@ -242,7 +243,7 @@ impl MatchContext {
     pub fn block_contact_flat() -> bool {
         use std::sync::OnceLock;
         static FLAT: OnceLock<bool> = OnceLock::new();
-        *FLAT.get_or_init(|| std::env::var("OF_BLOCK_CONTACT_FLAT").is_ok())
+        *FLAT.get_or_init(|| var("OF_BLOCK_CONTACT_FLAT").is_ok())
     }
 
     /// Diagnostic switch: with `OF_AERIAL_ARRIVAL_FLAT` set,
@@ -259,7 +260,7 @@ impl MatchContext {
     pub fn aerial_arrival_flat() -> bool {
         use std::sync::OnceLock;
         static FLAT: OnceLock<bool> = OnceLock::new();
-        *FLAT.get_or_init(|| std::env::var("OF_AERIAL_ARRIVAL_FLAT").is_ok())
+        *FLAT.get_or_init(|| var("OF_AERIAL_ARRIVAL_FLAT").is_ok())
     }
 
     /// Diagnostic switch: with `OF_DELIVERY_RELAUNCH` set,
@@ -277,7 +278,7 @@ impl MatchContext {
     pub fn delivery_relaunch_flat() -> bool {
         use std::sync::OnceLock;
         static FLAT: OnceLock<bool> = OnceLock::new();
-        *FLAT.get_or_init(|| std::env::var("OF_DELIVERY_RELAUNCH").is_ok())
+        *FLAT.get_or_init(|| var("OF_DELIVERY_RELAUNCH").is_ok())
     }
 
     /// Diagnostic switch: with `OF_CROSS_CLEAR_FLAT` set,
@@ -295,7 +296,7 @@ impl MatchContext {
     pub fn cross_clear_flat() -> bool {
         use std::sync::OnceLock;
         static FLAT: OnceLock<bool> = OnceLock::new();
-        *FLAT.get_or_init(|| std::env::var("OF_CROSS_CLEAR_FLAT").is_ok())
+        *FLAT.get_or_init(|| var("OF_CROSS_CLEAR_FLAT").is_ok())
     }
 
     /// Diagnostic switch: with `OF_HOME_FLAT` set, EVERY home-advantage
@@ -317,7 +318,7 @@ impl MatchContext {
     pub fn home_flat() -> bool {
         use std::sync::OnceLock;
         static FLAT: OnceLock<bool> = OnceLock::new();
-        *FLAT.get_or_init(|| std::env::var("OF_HOME_FLAT").is_ok())
+        *FLAT.get_or_init(|| var("OF_HOME_FLAT").is_ok())
     }
 
     /// Titration override for the two `crowd_arousal` constants:
@@ -335,7 +336,7 @@ impl MatchContext {
         use std::sync::OnceLock;
         static OVERRIDE: OnceLock<Option<(f32, f32)>> = OnceLock::new();
         *OVERRIDE.get_or_init(|| {
-            let raw = std::env::var("OF_HOME_AROUSAL").ok()?;
+            let raw = var("OF_HOME_AROUSAL").ok()?;
             let (h, a) = raw.split_once(',')?;
             Some((h.trim().parse().ok()?, a.trim().parse().ok()?))
         })
@@ -361,7 +362,7 @@ impl MatchContext {
     pub fn block_rigid() -> bool {
         use std::sync::OnceLock;
         static RIGID: OnceLock<bool> = OnceLock::new();
-        *RIGID.get_or_init(|| std::env::var("OF_BLOCK_RIGID").is_ok() || Self::shape_fix_off())
+        *RIGID.get_or_init(|| var("OF_BLOCK_RIGID").is_ok() || Self::shape_fix_off())
     }
 
     /// Diagnostic switch: with `OF_SHAPE_FIX_OFF` set, the whole
@@ -384,7 +385,7 @@ impl MatchContext {
     pub fn shape_fix_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_SHAPE_FIX_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_SHAPE_FIX_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_MID_CLEAR_OFF` set, the midfielder
@@ -410,7 +411,7 @@ impl MatchContext {
     pub fn mid_clear_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_MID_CLEAR_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_MID_CLEAR_OFF").is_ok())
     }
 
     /// Diagnostic switch: with `OF_PRESS_OFF` set, `DefensivePlan`
@@ -433,7 +434,7 @@ impl MatchContext {
     pub fn press_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_PRESS_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_PRESS_OFF").is_ok())
     }
 
     /// Whether the substitution layer may read the real scoreline: from the
@@ -459,7 +460,7 @@ impl MatchContext {
     pub fn adherence_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_TEAM_ADHERENCE").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_TEAM_ADHERENCE").is_ok_and(|v| v == "off"))
     }
 
     /// A/B control: with `OF_TEAM_TALK=off` the coach still chooses and
@@ -468,7 +469,7 @@ impl MatchContext {
     pub fn team_talk_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_TEAM_TALK").is_ok_and(|v| v == "off"))
+        *OFF.get_or_init(|| var("OF_TEAM_TALK").is_ok_and(|v| v == "off"))
     }
 
     /// The gain the stance reaches the plan and its levers through: the
@@ -489,7 +490,7 @@ impl MatchContext {
             if Self::score_blind() {
                 return 0.0;
             }
-            std::env::var("OF_SCORE_GAIN")
+            var("OF_SCORE_GAIN")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|v| v.clamp(0.0, 2.0))
@@ -526,7 +527,7 @@ impl MatchContext {
     pub fn sub_walk_off() -> bool {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| std::env::var("OF_SUB_WALK_OFF").is_ok())
+        *OFF.get_or_init(|| var("OF_SUB_WALK_OFF").is_ok())
     }
 
     /// Whether behaviour may see the real scoreline: from the goal, unless

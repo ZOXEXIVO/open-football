@@ -193,6 +193,11 @@ mod tests {
     use crate::{I18n, NewsI18n};
     use askama::Template;
     use std::collections::HashMap;
+    use std::env::var;
+    use std::fs::create_dir_all;
+    use std::fs::read_to_string;
+    use std::fs::write;
+    use std::path::Path;
 
     /// Builds the page the way the handler would, so the template is
     /// really exercised without standing up a world.
@@ -504,10 +509,10 @@ mod tests {
     #[test]
     #[ignore]
     fn league_newspaper_preview() {
-        let Ok(dir) = std::env::var("NEWSPAPER_PREVIEW_DIR") else {
+        let Ok(dir) = var("NEWSPAPER_PREVIEW_DIR") else {
             return;
         };
-        std::fs::create_dir_all(&dir).expect("preview dir");
+        create_dir_all(&dir).expect("preview dir");
 
         let page = Page::template(vec![Page::issue(9), Page::issue(8)])
             .render()
@@ -516,9 +521,8 @@ mod tests {
         // The rendered page links assets by absolute URL, which a
         // `file://` load cannot resolve — inline the two stylesheets the
         // layout actually depends on and drop the rest.
-        let bootstrap =
-            std::fs::read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
-        let style = std::fs::read_to_string("assets/static/css/style.css").expect("stylesheet");
+        let bootstrap = read_to_string("assets/static/css/bootstrap.min.css").expect("bootstrap");
+        let style = read_to_string("assets/static/css/style.css").expect("stylesheet");
 
         let mut html = page;
         for link in [
@@ -538,10 +542,6 @@ mod tests {
             &format!("<style>{bootstrap}</style><style>{style}</style></head>"),
         );
 
-        std::fs::write(
-            std::path::Path::new(&dir).join("league-newspaper.html"),
-            html,
-        )
-        .expect("write preview");
+        write(Path::new(&dir).join("league-newspaper.html"), html).expect("write preview");
     }
 }

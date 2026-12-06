@@ -1,3 +1,4 @@
+use core::continent::Continent;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
@@ -90,7 +91,7 @@ impl ContinentDto {
         out.trim_end_matches('_').to_string()
     }
 
-    fn of(continent: &core::continent::Continent, i18n: &I18n) -> Self {
+    fn of(continent: &Continent, i18n: &I18n) -> Self {
         let mut countries: Vec<CountryDto> = continent
             .countries
             .iter()

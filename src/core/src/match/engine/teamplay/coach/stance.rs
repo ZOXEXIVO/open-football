@@ -15,6 +15,7 @@
 use crate::r#match::MatchContext;
 use crate::r#match::engine::environment::MatchEnvironment;
 use crate::r#match::engine::teamplay::coach::card::Temperament;
+use std::cmp::Ordering;
 
 /// What the result is worth on this occasion.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,9 +140,9 @@ impl Outlook {
             for (j, p_opp) in opp.iter().enumerate() {
                 let end = difference + i as i32 - j as i32;
                 let slot = match end.cmp(&0) {
-                    std::cmp::Ordering::Greater => 0,
-                    std::cmp::Ordering::Equal => 1,
-                    std::cmp::Ordering::Less => 2,
+                    Ordering::Greater => 0,
+                    Ordering::Equal => 1,
+                    Ordering::Less => 2,
                 };
                 result[slot] += p_own * p_opp;
             }

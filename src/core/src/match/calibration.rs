@@ -14,6 +14,7 @@ use crate::r#match::engine::player::injury::InjuryGrade;
 use crate::r#match::engine::result::team_census::LedgerState;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::{GoalOrigin, MatchResultRaw, MatchTally, PassOriginRestart, PeriodKind};
+use std::cmp::Ordering;
 
 #[derive(Debug, Default, Clone)]
 pub struct MatchCalibrationStats {
@@ -356,9 +357,9 @@ impl MatchCalibrationStats {
             self.home_goals += home as u64;
             self.away_goals += away as u64;
             match home.cmp(&away) {
-                std::cmp::Ordering::Greater => self.home_wins += 1,
-                std::cmp::Ordering::Less => self.away_wins += 1,
-                std::cmp::Ordering::Equal => self.draws += 1,
+                Ordering::Greater => self.home_wins += 1,
+                Ordering::Less => self.away_wins += 1,
+                Ordering::Equal => self.draws += 1,
             }
         }
 

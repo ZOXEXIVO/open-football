@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
@@ -369,7 +370,7 @@ impl NationalCompetitionsGet {
     /// trackers, deduped by id and ordered by id (World Cup first). Drives
     /// the left-menu list — present whether or not a cycle is active.
     fn menu_configs(simulator_data: &core::SimulatorData) -> Vec<&NationalCompetitionConfig> {
-        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut seen: HashSet<u32> = HashSet::new();
         let mut configs: Vec<&NationalCompetitionConfig> = Vec::new();
 
         for cfg in &simulator_data.global_competitions.configs {

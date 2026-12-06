@@ -3175,6 +3175,8 @@ mod position_tests {
 #[cfg(test)]
 mod generator_validation_tests {
     use super::*;
+    use crate::loaders::CountryLoader;
+    use crate::loaders::PlayersOdb;
     use chrono::Datelike;
     use core::PeopleNameGeneratorData;
 
@@ -3223,7 +3225,7 @@ mod generator_validation_tests {
     #[test]
     fn generated_keeper_ages_follow_their_role() {
         let g = make_gen();
-        let odb = crate::loaders::PlayersOdb::load().expect("embedded players");
+        let odb = PlayersOdb::load().expect("embedded players");
         let ages = RoleAgeTable::from_records(odb.records());
         let keeper_ages = |role| {
             let mut years: Vec<u32> = (0..1500)
@@ -3860,7 +3862,7 @@ mod generator_validation_tests {
         // so all three fire correctly. Regression for the silent no-op
         // where PhysicalProfile used uppercase arms.
         for country_id in 1..200u32 {
-            let code = crate::loaders::CountryLoader::code_for_id(country_id);
+            let code = CountryLoader::code_for_id(country_id);
             if code.is_empty() {
                 continue;
             }
@@ -4402,7 +4404,10 @@ mod ability_fitting_tests {
 #[cfg(test)]
 mod odb_hydration_tests {
     use super::*;
+    use crate::loaders::PlayersOdb;
     use crate::loaders::{OdbContract, OdbLoan};
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
 
     #[test]
     fn an_imported_appearance_clause_does_not_imply_a_minutes_promise() {
@@ -4500,10 +4505,10 @@ mod odb_hydration_tests {
             clubs: vec![],
             national_competitions: vec![],
             names_by_country: vec![],
-            history_club_names: std::collections::HashMap::new(),
+            history_club_names: HashMap::new(),
             players_odb: None,
-            index: std::sync::OnceLock::new(),
-            role_ages: std::sync::OnceLock::new(),
+            index: OnceLock::new(),
+            role_ages: OnceLock::new(),
         }
     }
 
@@ -5205,7 +5210,7 @@ mod odb_hydration_tests {
     #[test]
     fn embedded_records_with_attrs_keep_values_and_ca() {
         let data = crate::DatabaseLoader::load();
-        let odb = crate::loaders::PlayersOdb::load().expect("embedded players");
+        let odb = PlayersOdb::load().expect("embedded players");
         let (mut players, mut exact, mut near, mut ca_off) = (0u32, 0u32, 0u32, 0u32);
         for r in data
             .clubs

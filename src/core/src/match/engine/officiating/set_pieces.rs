@@ -826,6 +826,7 @@ impl SetPieces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::r#match::engine::environment::Weather;
     use std::collections::HashSet;
 
     #[test]
@@ -952,7 +953,7 @@ mod tests {
     fn wind_pushes_fk_choice_toward_short() {
         let calm = MatchEnvironment::default();
         let windy = MatchEnvironment {
-            weather: crate::r#match::engine::environment::Weather::Wind,
+            weather: Weather::Wind,
             ..Default::default()
         };
         let calm_scores = SetPieces::score_free_kick_choices(
@@ -1038,7 +1039,7 @@ mod tests {
     fn corner_wind_pushes_short_and_near_post() {
         let calm = MatchEnvironment::default();
         let windy = MatchEnvironment {
-            weather: crate::r#match::engine::environment::Weather::Wind,
+            weather: Weather::Wind,
             ..Default::default()
         };
         let calm_scores =

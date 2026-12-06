@@ -42,6 +42,8 @@ use log::{debug, warn};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
+use std::cmp::max;
+use std::mem::take;
 
 /// Tactical role grouping used by the role-coverage pass. A national
 /// manager keeps an eye on whether they have left/right cover, a
@@ -147,7 +149,7 @@ impl NationalTeam {
         }
 
         map.par_iter_mut().for_each(|(_, candidates)| {
-            *candidates = Self::rank_and_trim_candidates(std::mem::take(candidates));
+            *candidates = Self::rank_and_trim_candidates(take(candidates));
         });
 
         map
@@ -865,7 +867,7 @@ impl NationalTeam {
                         .find(|(p, _)| *p == pos)
                         .map(|(_, level)| *level)
                 })
-                .fold(0u8, std::cmp::max)
+                .fold(0u8, max)
         };
 
         match profile {

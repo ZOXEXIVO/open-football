@@ -3,6 +3,8 @@ use self::shot_accuracy_diag::ShotAccuracyDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::club::player::PlayerTrait;
 use crate::r#match::engine::ball::ball::AwaitedRestart;
+use crate::r#match::engine::ball::ball::FoulWalk;
+use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
 use crate::r#match::engine::ball::ball::RestartQuiet;
 use crate::r#match::engine::ball::ball::contest::save::SaveModel;
 #[cfg(feature = "match-logs")]
@@ -89,6 +91,9 @@ use crate::r#match::{
 use crate::mid_run_diag::FoulCensus;
 use log::debug;
 use nalgebra::Vector3;
+use std::cmp;
+use std::env::var;
+use std::sync::OnceLock;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
 
@@ -423,6 +428,7 @@ pub mod shot_accuracy_diag {
 }
 
 pub mod key_pass_diag {
+    use crate::r#match::engine::ball::ball::PossessionSource;
     pub struct KeyPassDiag;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -434,7 +440,7 @@ pub mod key_pass_diag {
     /// Shots by how the shooter acquired the ball, indexed by
     /// `PossessionSource::index()`. Answers what feeds shots when a pass
     /// doesn't.
-    pub static SUPPLY: [AtomicU64; crate::r#match::engine::ball::ball::PossessionSource::COUNT] = [
+    pub static SUPPLY: [AtomicU64; PossessionSource::COUNT] = [
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -452,9 +458,8 @@ pub mod key_pass_diag {
             }
         }
         /// Shot counts per `PossessionSource`, in `PossessionSource::NAMES` order.
-        pub fn supply_snapshot()
-        -> [u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT] {
-            let mut out = [0u64; crate::r#match::engine::ball::ball::PossessionSource::COUNT];
+        pub fn supply_snapshot() -> [u64; PossessionSource::COUNT] {
+            let mut out = [0u64; PossessionSource::COUNT];
             for (i, c) in SUPPLY.iter().enumerate() {
                 out[i] = c.load(Ordering::Relaxed);
             }
@@ -3123,8 +3128,8 @@ impl PlayerEventDispatcher {
     /// engine's goals-per-level curve this channel alone carries, as
     /// against chance supply and the shot-appetite roll.
     fn flat_touch_composite() -> Option<f32> {
-        static FLAT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-        *FLAT.get_or_init(|| match std::env::var("OF_TOUCH_FLAT") {
+        static FLAT: OnceLock<Option<f32>> = OnceLock::new();
+        *FLAT.get_or_init(|| match var("OF_TOUCH_FLAT") {
             Ok(v) if v == "1" => Some(0.62),
             Ok(v) => v.parse::<f32>().ok().map(|f| f.clamp(0.0, 1.0)),
             Err(_) => None,
@@ -3481,9 +3486,9 @@ impl PlayerEventDispatcher {
     const PASS_PRESS_ERROR_GAIN: f32 = 3.0;
 
     fn pass_press_gain() -> f32 {
-        static GAIN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static GAIN: OnceLock<f32> = OnceLock::new();
         *GAIN.get_or_init(|| {
-            std::env::var("OF_PASS_PRESS_GAIN")
+            var("OF_PASS_PRESS_GAIN")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(Self::PASS_PRESS_ERROR_GAIN)
@@ -3507,9 +3512,9 @@ impl PlayerEventDispatcher {
     /// `OF_PASS_LEAD=0` aims straight at him — the control for asking how
     /// much of a wayward delivery is the LEAD rather than the passer.
     fn pass_lead_scale() -> f32 {
-        static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static SCALE: OnceLock<f32> = OnceLock::new();
         *SCALE.get_or_init(|| {
-            std::env::var("OF_PASS_LEAD")
+            var("OF_PASS_LEAD")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1.0)
@@ -3522,9 +3527,9 @@ impl PlayerEventDispatcher {
     const PASS_WEIGHT_SPREAD: f32 = 0.35;
 
     fn pass_weight_spread() -> f32 {
-        static SPREAD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static SPREAD: OnceLock<f32> = OnceLock::new();
         *SPREAD.get_or_init(|| {
-            std::env::var("OF_PASS_WEIGHT")
+            var("OF_PASS_WEIGHT")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(Self::PASS_WEIGHT_SPREAD)
@@ -3532,9 +3537,9 @@ impl PlayerEventDispatcher {
     }
 
     fn pass_error_spread() -> f32 {
-        static SPREAD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static SPREAD: OnceLock<f32> = OnceLock::new();
         *SPREAD.get_or_init(|| {
-            std::env::var("OF_PASS_SPREAD")
+            var("OF_PASS_SPREAD")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(Self::PASS_ERROR_SPREAD)
@@ -3558,9 +3563,9 @@ impl PlayerEventDispatcher {
     /// the wider the spread, the more an anchor drift costs, so keep
     /// them matched).
     fn shot_accuracy_spread() -> f32 {
-        static SPREAD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        static SPREAD: OnceLock<f32> = OnceLock::new();
         *SPREAD.get_or_init(|| {
-            std::env::var("OF_SHOT_ACC_SPREAD")
+            var("OF_SHOT_ACC_SPREAD")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1.5)
@@ -3594,7 +3599,7 @@ impl PlayerEventDispatcher {
     ) -> f32 {
         use std::sync::OnceLock;
         static OFF: OnceLock<bool> = OnceLock::new();
-        if *OFF.get_or_init(|| std::env::var("OF_VOICE_DAMP_OFF").is_ok()) {
+        if *OFF.get_or_init(|| var("OF_VOICE_DAMP_OFF").is_ok()) {
             return 0.0;
         }
         const VOICE_RANGE: f32 = 120.0;
@@ -5260,7 +5265,7 @@ impl PlayerEventDispatcher {
         // `reception_diag::SECURE_OUT_OF_REACH`.
         let gap = (player.position.x - field.ball.position.x)
             .hypot(player.position.y - field.ball.position.y);
-        if gap > crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE {
+        if gap > MAX_OWNER_TRACK_DISTANCE {
             #[cfg(feature = "match-logs")]
             crate::r#match::engine::ball::ball::ownership::reception_diag::SECURE_OUT_OF_REACH
                 .fetch_add(1, Ordering::Relaxed);
@@ -7292,13 +7297,13 @@ impl PlayerEventDispatcher {
         // seeded RNG stream stays phase-aligned between the arms;
         // same pattern as `SaveModel::save_when_beaten`.
         let drawn = context.rng.jitter(0.0, read_error);
-        static READ_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static READ_OFF: OnceLock<bool> = OnceLock::new();
         // Kept unshadowed: the post-shot expectation below is a
         // property of the STRIKE and must not carry the keeper's
         // mistake — the same rule its own note states about
         // reading where he was standing.
         let true_goal_line_y = goal_line_y;
-        let goal_line_y = if *READ_OFF.get_or_init(|| std::env::var("OF_GK_READ_OFF").is_ok()) {
+        let goal_line_y = if *READ_OFF.get_or_init(|| var("OF_GK_READ_OFF").is_ok()) {
             true_goal_line_y
         } else {
             true_goal_line_y + drawn
@@ -8695,7 +8700,7 @@ impl PlayerEventDispatcher {
                     .filter(|p| p.side == Some(PlayerSide::Right))
                     .map(|p| p.position.x)
                     .collect();
-                opponent_xs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                opponent_xs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(cmp::Ordering::Equal));
 
                 if opponent_xs.len() < 2 {
                     return false;
@@ -8724,7 +8729,7 @@ impl PlayerEventDispatcher {
                     .filter(|p| p.side == Some(PlayerSide::Left))
                     .map(|p| p.position.x)
                     .collect();
-                opponent_xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                opponent_xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(cmp::Ordering::Equal));
 
                 if opponent_xs.len() < 2 {
                     return false;
@@ -9359,7 +9364,7 @@ impl PlayerEventDispatcher {
         // Measured on the player-relocation census: `set_piece:taker` was
         // **27.7 firings a match at a mean of 6.1 m**, and fouls are ~11.4
         // of them.
-        let walked = crate::r#match::engine::ball::ball::FoulWalk::armed();
+        let walked = FoulWalk::armed();
         ball.current_owner = if walked { None } else { Some(taker_id) };
         ball.ownership_duration = 0;
         ball.claim_cooldown = if walked {
@@ -9460,7 +9465,7 @@ impl PlayerEventDispatcher {
             .max_by(|a, b| {
                 a.score
                     .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(cmp::Ordering::Equal)
             })
             .map(|t| t.player_id)
     }
@@ -9504,7 +9509,7 @@ impl PlayerEventDispatcher {
             .max_by(|a, b| {
                 a.score
                     .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(cmp::Ordering::Equal)
             })
             .map(|t| t.player_id)
     }
