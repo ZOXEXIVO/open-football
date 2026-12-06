@@ -276,6 +276,27 @@ impl Player {
             .filter(move |e| e.available_on(as_of))
     }
 
+    /// How many official appearances he has behind him for one side, in the
+    /// shirt he is being judged for. Ungraded imports still document games.
+    pub(crate) fn appearances_for_side(
+        &self,
+        team_id: u32,
+        shirt: PlayerPositionType,
+        as_of: NaiveDate,
+    ) -> u32 {
+        self.public_appearances(as_of)
+            .filter(|row| {
+                row.context.team_id == Some(team_id)
+                    && row.context.national_side.is_none()
+                    && row.context.competition != Some(AppearanceCompetition::Friendly)
+                    && row
+                        .position
+                        .is_none_or(|p| p.position_group() == shirt.position_group())
+            })
+            .map(|row| u32::from(row.appearances))
+            .sum()
+    }
+
     pub(crate) fn public_appearance_sources(
         &self,
     ) -> impl Iterator<Item = &Arc<Vec<AppearanceEvidence>>> {

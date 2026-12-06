@@ -9,7 +9,7 @@ use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::loan::agreement::LoanMoney;
 use crate::transfers::pipeline::{LoanDestinationPreference, LoanOutReason};
-use crate::{Person, Player, PlayerStatusType};
+use crate::{Person, Player, PlayerSquadStatus, PlayerStatusType};
 use chrono::{Duration, NaiveDate};
 
 /// Where the club currently has this player on its development pathway.
@@ -624,11 +624,20 @@ impl Player {
         let Some(contract) = &self.contract else {
             return;
         };
-        let status = &contract.squad_status;
-        let stage = match status {
-            crate::PlayerSquadStatus::KeyPlayer => PathwayStage::Core,
-            crate::PlayerSquadStatus::FirstTeamRegular => PathwayStage::Starter,
-            crate::PlayerSquadStatus::FirstTeamSquadRotation => PathwayStage::Rotation,
+        let mut plan = self.provisional_plan(Some(&contract.squad_status), date);
+        plan.owner = Some(owner);
+        self.plan = Some(plan);
+    }
+
+    pub(crate) fn provisional_plan(
+        &self,
+        first_team_role: Option<&PlayerSquadStatus>,
+        date: NaiveDate,
+    ) -> PlayerPlan {
+        let stage = match first_team_role {
+            Some(PlayerSquadStatus::KeyPlayer) => PathwayStage::Core,
+            Some(PlayerSquadStatus::FirstTeamRegular) => PathwayStage::Starter,
+            Some(PlayerSquadStatus::FirstTeamSquadRotation) => PathwayStage::Rotation,
             _ => PathwayStage::Reassess,
         };
         let role = if stage.is_first_team() {
@@ -637,12 +646,11 @@ impl Player {
             PlayerPlanRole::Development
         };
         let mut plan = self.default_plan(role, stage, date);
-        plan.owner = Some(owner);
         if stage == PathwayStage::Reassess {
             plan.intention.objective = OwnershipObjective::Assess;
             plan.intention.milestone = PlanMilestone::SeniorStandard;
         }
-        self.plan = Some(plan);
+        plan
     }
 
     /// The club has moved him along its pathway. The club states the

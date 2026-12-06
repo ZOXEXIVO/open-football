@@ -8,6 +8,7 @@ use tokio::runtime::Handle;
 mod tests {
     mod census;
     mod opening;
+    mod youth_expiry;
 }
 
 #[cfg(target_os = "windows")]

@@ -184,6 +184,12 @@ impl PlayerMailbox {
     ) -> PlayerMailboxResult {
         let result = PlayerMailboxResult::new();
 
+        // An expired deal is settled by the owner's expiry pass before the
+        // release sweep. The mailbox must not consume terms the owner has
+        // not yet decided on.
+        if !player.is_on_loan() && player.contract_due_on(now) {
+            return result;
+        }
         let messages: Vec<PlayerMessage> = player.mailbox.messages.drain(..).collect();
         for message in messages {
             match message.message_type {
@@ -198,6 +204,26 @@ impl PlayerMailbox {
 
     pub fn push(&mut self, message: PlayerMessage) {
         self.messages.push_back(message);
+    }
+
+    /// The raise a pending proposal reserves against the club's wage bill,
+    /// over the salary he is already paid.
+    pub(crate) fn pending_raise(&self, salary: u32) -> u32 {
+        self.pending()
+            .map(|message| {
+                let PlayerMessageType::ContractProposal(terms) = &message.message_type;
+                terms.salary.saturating_sub(salary)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The latest terms supersede any older proposals for the expiring deal.
+    pub(crate) fn take_expiry_offer(&mut self) -> Option<PlayerContractProposal> {
+        let last = self.messages.pop_back()?;
+        self.messages.clear();
+        let PlayerMessageType::ContractProposal(proposal) = last.message_type;
+        Some(proposal)
     }
 
     /// Number of unprocessed messages — drained by the next mailbox

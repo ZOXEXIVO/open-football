@@ -239,6 +239,7 @@ impl ClubResult {
             return false;
         };
         if player.is_on_loan()
+            || player.contract_due_on(today)
             || player.mailbox.pending().next().is_some()
             || player
                 .contract

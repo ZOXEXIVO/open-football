@@ -20,7 +20,6 @@ pub struct AboutPageTemplate {
     pub computer_name: &'static str,
     pub cpu_brand: &'static str,
     pub cores_count: usize,
-    pub version: &'static str,
     pub i18n: I18n,
     pub lang: String,
     pub title: String,
@@ -45,14 +44,13 @@ impl AboutPageTemplate {
         let i18n = state.i18n.for_lang(&route_params.lang);
         let current_path = format!("/{}/about", route_params.lang);
         let menu_sections = views::Menus::about_menu(&i18n, &route_params.lang, &current_path);
-        let title = i18n.t("about").to_string();
+        let title = i18n.t("about_title").to_string();
 
         Self {
             css_version: CSS_VERSION,
             computer_name: &COMPUTER_NAME,
             cpu_brand: &CPU_BRAND,
             cores_count: *CPU_CORES,
-            version: env!("CARGO_PKG_VERSION"),
             i18n,
             lang: route_params.lang.clone(),
             title,

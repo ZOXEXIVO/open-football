@@ -78,18 +78,21 @@ pub(crate) struct LoanRegistration {
     end: NaiveDate,
     returns: bool,
     pub retained_wage: u32,
+    pub pending_raise: u32,
     full_wage: u32,
 }
 
 impl LoanRegistration {
     pub(crate) fn new(player: &Player, loan: &PlayerClubContract) -> Self {
+        let salary = player.contract.as_ref().map_or(0, |c| c.salary);
         Self {
             player: player.id,
             passport: player.country_id,
             end: loan.expiration,
             returns: !loan.loan_future_fee_obligation,
             retained_wage: player.owner_wage(),
-            full_wage: player.contract.as_ref().map_or(0, |c| c.salary),
+            pending_raise: player.mailbox.pending_raise(salary),
+            full_wage: salary,
         }
     }
 
@@ -129,32 +132,13 @@ pub(crate) struct ArrivalRoom {
 
 impl ArrivalRoom {
     pub(crate) fn read(country: &Country, club: &Club, except: u32, term: ArrivalTerm) -> Self {
-        let market = &country.transfer_market;
-        // The world snapshot includes foreign borrowers. During settlement, overlay
-        // registrations opened, returned or bought out since that snapshot.
-        let changes = market.loan_changes.get(&club.id);
-        let indexed = market.development.iter().flat_map(|m| m.loans_at(club.id));
-        let domestic = if market.development.is_none() {
-            country.clubs.as_slice()
-        } else {
-            &[]
-        };
-        let local = domestic
-            .iter()
-            .flat_map(|c| c.teams.iter())
-            .flat_map(|t| t.players.iter())
-            .filter_map(|player| {
-                let loan = player.contract_loan.as_ref()?;
-                (loan.loan_from_club_id == Some(club.id))
-                    .then(|| LoanRegistration::new(player, loan))
-            });
-        let unchanged = indexed
-            .chain(local)
-            .filter(|l| changes.is_none_or(|c| !c.contains_key(&l.player)));
-        let updated = changes
-            .into_iter()
-            .flat_map(|c| c.values().flatten().copied());
-        Self::with_loans(country, club, except, term, unchanged.chain(updated))
+        Self::with_loans(
+            country,
+            club,
+            except,
+            term,
+            ClubView::loans(country, club.id),
+        )
     }
 
     pub(crate) fn with_loans(
@@ -451,6 +435,40 @@ impl ClubView {
             .map(ArrivalRoom::unreserved_fee)
             .sum();
         Some((budget - committed).max(0.0))
+    }
+
+    pub(crate) fn loans(
+        country: &Country,
+        owner: u32,
+    ) -> impl Iterator<Item = LoanRegistration> + '_ {
+        let market = &country.transfer_market;
+        // The world snapshot includes foreign borrowers. During settlement, overlay
+        // registrations opened, returned or bought out since that snapshot.
+        let changes = market.loan_changes.get(&owner);
+        let indexed = market
+            .development
+            .iter()
+            .flat_map(move |m| m.loans_at(owner));
+        let domestic = if market.development.is_none() {
+            country.clubs.as_slice()
+        } else {
+            &[]
+        };
+        let local = domestic
+            .iter()
+            .flat_map(|c| c.teams.iter())
+            .flat_map(|t| t.players.iter())
+            .filter_map(move |player| {
+                let loan = player.contract_loan.as_ref()?;
+                (loan.loan_from_club_id == Some(owner)).then(|| LoanRegistration::new(player, loan))
+            });
+        let unchanged = indexed
+            .chain(local)
+            .filter(move |l| changes.is_none_or(|c| !c.contains_key(&l.player)));
+        let updated = changes
+            .into_iter()
+            .flat_map(|c| c.values().flatten().copied());
+        unchanged.chain(updated)
     }
 
     /// Annual wages already spoken for by arrivals still awaiting registration.

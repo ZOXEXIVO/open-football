@@ -2,7 +2,6 @@ use super::*;
 use crate::transfers::view::club::ClubView;
 use crate::{Club, SimulatorData};
 use rustc_hash::FxHashMap;
-use std::cmp::Reverse;
 
 struct RenewalDecision {
     owner: u32,
@@ -89,15 +88,7 @@ impl ContractRenewalManager {
                 candidates.push((candidate, player, main));
             }
         }
-        candidates.sort_by_key(|(c, _, _)| {
-            (
-                Reverse(c.plan_priority),
-                Reverse(c.final_panic || c.bosman_pressure),
-                c.months_remaining,
-                Reverse(Self::status_priority(&c.effective_status)),
-                c.player_id,
-            )
-        });
+        candidates.sort_by_key(|(c, _, _)| c.priority());
         let home = club.teams.iter().flat_map(|t| t.players.iter());
         let reserved = home
             .clone()
@@ -105,14 +96,7 @@ impl ContractRenewalManager {
             .chain(away.iter().copied())
             .map(|p| {
                 let salary = p.contract.as_ref().map_or(0, |c| c.salary);
-                p.mailbox
-                    .pending()
-                    .map(|m| {
-                        let PlayerMessageType::ContractProposal(proposal) = &m.message_type;
-                        proposal.salary.saturating_sub(salary)
-                    })
-                    .max()
-                    .unwrap_or(0)
+                p.mailbox.pending_raise(salary)
             })
             .fold(pending, u32::saturating_add);
         let mut bill = away.iter().map(|p| p.owner_wage()).fold(

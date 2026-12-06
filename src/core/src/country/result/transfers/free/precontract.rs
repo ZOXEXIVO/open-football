@@ -802,11 +802,11 @@ mod tests {
     use crate::country::result::transfers::free::{FreeAgentLedger, FreeAgentWorld};
 
     use super::*;
-    use crate::PlayerContractProposal;
     use crate::RoleLevels;
     use crate::club::academy::ClubAcademy;
     use crate::club::board::SeasonTargets;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::contract::{RENEWAL_OFFERED_LABEL, RENEWAL_REJECTED_LABEL};
     use crate::country::result::transfers::free::FreeAgentPass;
     use crate::country::result::transfers::types::TransferActivitySummary;
     use crate::handlers::AcceptContractHandler;
@@ -821,6 +821,7 @@ mod tests {
         PlayerPositions, PlayerSkills, StaffCollection, Team, TeamCollection, TeamReputation,
         TeamType, TrainingSchedule,
     };
+    use crate::{PlayerContractProposal, PlayerMessage, PlayerMessageType};
     use chrono::NaiveTime;
 
     struct PreContractFixtures;
@@ -1165,6 +1166,20 @@ mod tests {
         // The leaving player's contract lapses TODAY, with a pre-contract
         // already agreed with the domestic buyer (200).
         let mut leaver = PreContractFixtures::leaving_player(1, today, 0);
+        leaver.contract.as_mut().unwrap().is_transfer_listed = false;
+        // The owner offered a pay cut before expiry. His refusal leaves
+        // the rival's agreement effective.
+        leaver.decision_history.add(
+            today.pred_opt().unwrap(),
+            "1y".into(),
+            RENEWAL_OFFERED_LABEL.into(),
+            "Coach".into(),
+        );
+        leaver.mailbox.push(PlayerMessage {
+            message_type: PlayerMessageType::ContractProposal(PlayerContractProposal::basic(
+                10_000, 1, 10, 0, 0, None,
+            )),
+        });
         leaver.stage_pre_contract(
             PreContractAgreement {
                 mandate: None,
@@ -1212,6 +1227,18 @@ mod tests {
 
         let (club_id, player) = PreContractFixtures::find_player(&country, 1)
             .expect("player must still exist somewhere in the country");
+        assert!(player.mailbox.is_empty());
+        for label in [RENEWAL_OFFERED_LABEL, RENEWAL_REJECTED_LABEL] {
+            assert_eq!(
+                player
+                    .decision_history
+                    .items
+                    .iter()
+                    .filter(|d| d.decision == label)
+                    .count(),
+                1
+            );
+        }
         assert_eq!(
             club_id, 200,
             "the expiring pre-contract must move the player to the agreed club"
@@ -1227,15 +1254,16 @@ mod tests {
             player.pending_pre_contract().is_none(),
             "the consumed agreement must be cleared after the move"
         );
-        // The free move was recorded as a completed transfer.
-        assert!(
-            country
-                .transfer_market
-                .transfer_history
-                .iter()
-                .any(|t| t.player_id == 1 && t.to_club_id == 200),
-            "the pre-contract free transfer must be in the history"
-        );
+        PreContractFixtures::run_free_agents(&mut country, today.succ_opt().unwrap());
+        let moves: Vec<_> = country
+            .transfer_market
+            .transfer_history
+            .iter()
+            .filter(|t| t.player_id == 1)
+            .collect();
+        assert_eq!(moves.len(), 1);
+        assert_eq!((moves[0].from_club_id, moves[0].to_club_id), (100, 200));
+        assert_eq!(moves[0].reason.key, "pre_contract");
     }
 
     // ── Edge-case helpers (spec #2 + #4) ───────────────────────────────

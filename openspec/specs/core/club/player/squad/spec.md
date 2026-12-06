@@ -48,3 +48,23 @@ The owner SHALL revisit the intention on its due review and before a decision af
 - **WHEN** a new manager takes over just before a window
 - **THEN** he can reassess a player's tactical role and the club can revise its intention if the football case changes, while the original mandate and agreed commitments remain attributable to their authors
 - **AND** repeating the review on identical evidence produces no further transition, offer, listing or promise
+
+### Requirement: A developing player's first review preserves uncertainty
+
+When a club first reviews an owned development player, it SHALL use the player's role, relevant playing history and available staff observations. If those facts give the club too little evidence to decide his future, the club SHALL keep him under assessment, identify the football it needs to observe and set a review date. Playing for a B, Second or Reserve side and falling below the first team's promotion standard SHALL each be insufficient grounds for a sale decision. The player's contract type SHALL NOT determine whether his development counts.
+
+#### Scenario: An unassessed teenager plays for a senior second team
+
+- **WHEN** a 19-year-old second-team striker on full-time terms has a role at that level and the club lacks reliable evidence of his playing level or development ceiling
+- **THEN** the club keeps a development or assessment plan with a dated review and he remains eligible for renewal
+- **AND** the same evidence in an age-group side also leaves him eligible
+
+#### Scenario: The club has enough evidence to move a player on
+
+- **WHEN** reliable observations, opportunities already given and available positional cover establish that a player has no continuing role
+- **THEN** the club can plan an exit and allow his deal to expire, including for a young player in the same squad as players it retains
+
+#### Scenario: The next review still has little evidence
+
+- **WHEN** the owner reviews the same player again with no new football or change of circumstances
+- **THEN** the absence of new observations alone cannot turn his assessment into an instruction to sell

@@ -53,3 +53,33 @@ Once a proactive renewal is eligible, the owner SHALL consider the player's inte
 
 - **WHEN** a contracted loanee reaches the parent's renewal decision date while registered at a foreign borrower and the owner has wages for one offer
 - **THEN** the owner can make the eligible offer there using its own wage budget, the borrower gains no claim on his permanent contract, and another renewal cannot spend the reserved increase
+
+### Requirement: The owner resolves a developing player's expiring deal once
+
+When a developing player's deal expires, including one already expired at world opening, the owner SHALL consider a renewal for an attainable role in its squads. If the owner has a place and can offer credible terms, a provisional assessment SHALL permit a final offer before release. The player SHALL decide on the terms. The owner SHALL resolve at most one final offer for that expiry, account for accepted wage increases and outstanding commitments across simultaneous decisions, and respect agreed moves and decisions to let a player leave.
+
+#### Scenario: A second-team contract ended before the world opened
+
+- **WHEN** a club opens on 1 August with an owned second-team player whose recorded deal ended on 30 June, it can fund his development role, and he accepts its offer
+- **THEN** he stays registered with the club under a finite contract extending beyond opening, with no free-agent entry or outgoing transfer
+- **AND** processing the following day produces no second offer or contract change for that expiry
+
+#### Scenario: The player also requests an extension
+
+- **WHEN** an eligible player asks for new terms on the day the club must settle the expiry
+- **THEN** the club records at most one offer for that decision and the player receives one outcome, including on the next mailbox processing pass
+
+#### Scenario: Two players compete for limited wage headroom
+
+- **WHEN** two expiring development players will each accept a rise, the owner has headroom for only one rise, and neither will accept less
+- **THEN** the owner can retain one on the improved terms and the other deal can lapse without the club committing the same money twice
+
+#### Scenario: A departure goes ahead
+
+- **WHEN** the club has a supported decision to release a player or the player refuses its final affordable terms, and no move to another club is agreed
+- **THEN** his lapsed contract leads to one natural-expiry departure and he can enter free agency
+
+#### Scenario: Another club already has an effective agreement
+
+- **WHEN** the player's deal expires with a valid pre-contract ready to be fulfilled at another club and he declines his owner's final offer
+- **THEN** the agreed move follows the existing pre-contract rules and the owner records one departure

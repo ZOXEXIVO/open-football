@@ -18,8 +18,6 @@ use super::types::{CountryRoster, DeferredTransfer};
 use crate::Club;
 use crate::Player;
 use crate::club::board::mandate::SigningMandate;
-use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
-use crate::club::player::mailbox::handlers::contract_proposal::ProcessContractHandler;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::player::transfer::{
@@ -29,7 +27,7 @@ use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
-use crate::club::team::squad::{ContractRenewalManager, WageStructureSnapshot};
+use crate::club::team::squad::ContractRenewalManager;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::offer::{ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus};
 use crate::transfers::deal::pitch::RecruitmentPitch;
@@ -51,13 +49,9 @@ use crate::transfers::{
     MoveKind,
 };
 use crate::transfers::{CompletedTransfer, TransferType};
-use crate::utils::FormattingUtils;
 use crate::utils::IntegerUtils;
 use crate::world::SimulatorData;
-use crate::{
-    Country, Person, PlayerContractProposal, PlayerFieldPositionGroup, PlayerResult,
-    PlayerSquadStatus, TeamInfo,
-};
+use crate::{Country, Person, PlayerFieldPositionGroup, PlayerSquadStatus, TeamInfo};
 use chrono::NaiveDate;
 use log::{debug, warn};
 use rayon::prelude::*;
@@ -626,12 +620,6 @@ struct EmergencyClubAnchors {
 /// The free market: who is out of contract, and who takes them.
 pub struct FreeAgentPass;
 
-struct ExpiryRenewalOffer {
-    player_id: u32,
-    proposal: PlayerContractProposal,
-    coach_name: String,
-}
-
 struct EmergencyFillContext<'a> {
     country: &'a Country,
     candidates: &'a [FreeAgentCandidate<'a>],
@@ -896,140 +884,46 @@ impl FreeAgentPass {
     /// contract. Returns the ids of players who accepted — the caller
     /// excludes them from both the release sweep and the free-agent
     /// candidate pool for this tick.
-    ///
-    /// Two-phase to satisfy the borrow checker: Phase A scans immutably
-    /// and builds proposals with the owning club's wage context; Phase B
-    /// applies them mutably, recording the offer in decision history and
-    /// running `ProcessContractHandler::process` in place. The mailbox is
-    /// deliberately bypassed — its drain runs after the release sweep,
-    /// which would clear the contract before the offer is ever read.
     fn run_expiry_day_renewals(
         country: &mut Country,
         date: NaiveDate,
         expired_player_ids: &[u32],
     ) -> FxHashSet<u32> {
-        if expired_player_ids.is_empty() {
-            return FxHashSet::default();
-        }
-        let expired_set: FxHashSet<u32> = expired_player_ids.iter().copied().collect();
-        let offers = Self::collect_expiry_offers(country, date, &expired_set);
-        Self::apply_expiry_offers(country, date, offers)
-    }
-
-    fn collect_expiry_offers(
-        country: &Country,
-        date: NaiveDate,
-        expired_set: &FxHashSet<u32>,
-    ) -> Vec<ExpiryRenewalOffer> {
-        let mut offers = Vec::new();
-        for club in &country.clubs {
-            let Some(main_team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
-                continue;
-            };
-            let club_has_expired = club.teams.teams.iter().any(|team| {
-                team.players
-                    .players
-                    .iter()
-                    .any(|player| expired_set.contains(&player.id))
-            });
-            if !club_has_expired {
-                continue;
-            }
-
-            let wage_budget = club
-                .finance
-                .wage_budget
-                .as_ref()
-                .map(|budget| budget.amount.max(0.0) as u32);
-            let league_reputation = main_team
-                .league_id
-                .and_then(|league_id| {
-                    country
-                        .leagues
-                        .leagues
-                        .iter()
-                        .find(|league| league.id == league_id)
-                })
-                .map(|league| league.reputation)
-                .unwrap_or(0);
-            let mut structure = WageStructureSnapshot::from_team(main_team);
-            structure.current_bill = WageStructureSnapshot::club_wide_bill(&club.teams.teams);
-
-            for team in &club.teams.teams {
-                for player in &team.players.players {
-                    if !expired_set.contains(&player.id) {
-                        continue;
-                    }
-                    if let Some((proposal, coach_name)) =
-                        ContractRenewalManager::try_build_expiry_day_offer(
-                            main_team,
-                            player,
-                            date,
-                            wage_budget,
-                            league_reputation,
-                            &structure,
-                        )
-                    {
-                        offers.push(ExpiryRenewalOffer {
-                            player_id: player.id,
-                            proposal,
-                            coach_name,
-                        });
-                    }
-                }
-            }
-        }
-        offers
-    }
-
-    fn apply_expiry_offers(
-        country: &mut Country,
-        date: NaiveDate,
-        offers: Vec<ExpiryRenewalOffer>,
-    ) -> FxHashSet<u32> {
         let mut renewed = FxHashSet::default();
-        for offer in offers {
-            'apply: for club in country.clubs.iter_mut() {
-                for team in club.teams.teams.iter_mut() {
-                    let Some(player) = team
-                        .players
-                        .players
-                        .iter_mut()
-                        .find(|player| player.id == offer.player_id)
-                    else {
-                        continue;
-                    };
-                    let movement = format!(
-                        "{}y · ${}/y",
-                        offer.proposal.years,
-                        FormattingUtils::format_money(offer.proposal.salary as f64)
-                    );
-                    player.decision_history.add(
-                        date,
-                        movement,
-                        RENEWAL_OFFERED_LABEL.to_string(),
-                        offer.coach_name.clone(),
-                    );
-
-                    let mut result = PlayerResult::new(player.id);
-                    ProcessContractHandler::process(player, offer.proposal, date, &mut result);
-
-                    let renewed_now = player
-                        .contract
-                        .as_ref()
-                        .map(|contract| contract.expiration > date)
-                        .unwrap_or(false);
-                    if renewed_now {
-                        renewed.insert(player.id);
-                        player.clear_pre_contract();
-                        debug!(
-                            "Expiry-day renewal accepted: player {} ({}) stays at {}",
-                            player.full_name, player.id, club.name
-                        );
-                    }
-                    break 'apply;
-                }
+        if expired_player_ids.is_empty() {
+            return renewed;
+        }
+        let due: FxHashSet<_> = expired_player_ids.iter().copied().collect();
+        for index in 0..country.clubs.len() {
+            let club = &country.clubs[index];
+            if !club
+                .teams
+                .iter()
+                .flat_map(|t| t.players.iter())
+                .any(|p| due.contains(&p.id))
+            {
+                continue;
             }
+            let league_rep = club
+                .teams
+                .main()
+                .or_else(|| club.teams.teams.first())
+                .and_then(|t| t.league_id)
+                .and_then(|id| country.leagues.leagues.iter().find(|l| l.id == id))
+                .map_or(0, |l| l.reputation);
+            let incoming = ClubView::incoming_payroll(country, club.id, 0) as u32;
+            let commitments = ClubView::loans(country, club.id).fold(incoming, |bill, loan| {
+                bill.saturating_add(loan.retained_wage)
+                    .saturating_add(loan.pending_raise)
+            });
+            ContractRenewalManager::settle_expiries(
+                &mut country.clubs[index],
+                &due,
+                date,
+                league_rep,
+                commitments,
+                &mut renewed,
+            );
         }
         renewed
     }

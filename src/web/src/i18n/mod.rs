@@ -471,12 +471,11 @@ mod tests {
     ];
 
     /// Prose-length values with nothing in them to translate: proper
-    /// nouns — competition brands, coaching-licence tiers, the author's
-    /// own name — and the punctuation-only templates that join two
+    /// nouns — competition brands and coaching-licence tiers — and
+    /// the punctuation-only templates that join two
     /// already-localised fragments. Latin-alphabet locales write all of
     /// them the way English does.
     const PROSE_EXEMPT: &[&str] = &[
-        "about_me_name",
         "mind_note_about",
         "supporters_shield",
         "champions_league",

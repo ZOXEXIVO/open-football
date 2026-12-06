@@ -1,4 +1,5 @@
 use crate::club::player::OwnershipObjective;
+mod expiry;
 mod ownership;
 use crate::ContractClauseType;
 use crate::club::person::Person;
@@ -20,6 +21,7 @@ use crate::{
 };
 use chrono::NaiveDate;
 use log::debug;
+use std::cmp::Reverse;
 
 /// Minimum gap between proactive offers when the previous one hasn't
 /// actually been turned down yet. Set above 30 so the proactive (month
@@ -242,6 +244,17 @@ impl ContractRenewalManager {
         // offer every monthly pass of the final months, collecting the same
         // rejection each time.
         if over_cap && !Self::offer_materially_improves(player_ref, &proposal) {
+            if player_ref.contract_due_on(date) {
+                debug!(
+                    "Expiry renewal: {} (id {}) walks: {} (attempts={}, final offer ${}/y, {}y)",
+                    player_ref.full_name,
+                    player_ref.id,
+                    Self::diagnose_walk(player_ref, &proposal).label(),
+                    attempts,
+                    proposal.salary,
+                    proposal.years
+                );
+            }
             return None;
         }
         Some(proposal)
@@ -299,6 +312,18 @@ impl ContractRenewalManager {
         proposal: PlayerContractProposal,
         coach_name: &str,
     ) {
+        Self::record_offer(player, date, &proposal, coach_name);
+        player.mailbox.push(PlayerMessage {
+            message_type: PlayerMessageType::ContractProposal(proposal),
+        });
+    }
+
+    fn record_offer(
+        player: &mut Player,
+        date: NaiveDate,
+        proposal: &PlayerContractProposal,
+        coach_name: &str,
+    ) {
         let movement = format!(
             "{}y · ${}/y",
             proposal.years,
@@ -310,9 +335,6 @@ impl ContractRenewalManager {
             DECISION_LABEL.to_string(),
             coach_name.to_string(),
         );
-        player.mailbox.push(PlayerMessage {
-            message_type: PlayerMessageType::ContractProposal(proposal),
-        });
     }
 
     /// Apply the clause helpers that need team-level context once per
@@ -1148,59 +1170,19 @@ impl ContractRenewalManager {
     ) -> Option<(PlayerContractProposal, String)> {
         let candidate = Self::evaluate_for_expiry(player, date)?;
 
-        // No attempts-cap gate: expiry candidates always carry
-        // `override_attempts_cap`. Prior attempts still feed escalation
-        // inside `build_offer`, so count them anyway.
-        let attempts = player
-            .decision_history
-            .items
-            .iter()
-            .filter(|d| d.decision == DECISION_LABEL && (date - d.date).num_days() < 365)
-            .count();
-
-        let (coach_name, negotiation_skill, judging_ability) = Self::resolve_staff(team);
-        let team_rep_factor = team.reputation.overall_score();
-
-        let proposal = Self::build_offer(
+        let (coach_name, skill, judgement) = Self::resolve_staff(team);
+        let proposal = Self::offer_for(
             player,
-            negotiation_skill,
-            judging_ability,
+            &candidate,
             date,
-            attempts,
-            team_rep_factor,
+            skill,
+            judgement,
+            team.reputation.overall_score(),
             league_reputation,
             wage_budget,
             structure,
-            &candidate,
-            // Same one-at-a-time reasoning as the loanee wrapper:
-            // match-highest-earner is allowed in isolation here.
             false,
         )?;
-
-        // Don't spam a pointless final offer. Once the player has already
-        // turned down a season's worth of attempts, the expiry-day offer
-        // is only worth making if it MATERIALLY improves on what he kept
-        // rejecting — it matches his stated wage ask or grants a demand he
-        // was holding out for. If even the last offer can't clear that
-        // bar, the club has effectively decided to let him walk; record
-        // *why* (for diagnostics) and make no offer rather than firing the
-        // same losing proposal again.
-        if attempts >= MAX_RENEWAL_ATTEMPTS_PER_YEAR
-            && !Self::offer_materially_improves(player, &proposal)
-        {
-            let reason = Self::diagnose_walk(player, &proposal);
-            debug!(
-                "Expiry renewal: {} (id {}) walks — {} (attempts={}, final offer ${}/y, {}y)",
-                player.full_name,
-                player.id,
-                reason.label(),
-                attempts,
-                proposal.salary,
-                proposal.years,
-            );
-            return None;
-        }
-
         Some((proposal, coach_name))
     }
 
@@ -1532,6 +1514,20 @@ struct RenewalCandidate {
     bosman_pressure: bool,
     override_attempts_cap: bool,
     months_remaining: i32,
+}
+
+impl RenewalCandidate {
+    fn priority(&self) -> impl Ord + use<> {
+        (
+            Reverse(self.plan_priority),
+            Reverse(self.final_panic || self.bosman_pressure),
+            self.months_remaining,
+            Reverse(ContractRenewalManager::status_priority(
+                &self.effective_status,
+            )),
+            self.player_id,
+        )
+    }
 }
 
 impl ContractRenewalManager {

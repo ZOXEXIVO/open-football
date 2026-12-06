@@ -160,7 +160,7 @@ impl PathwayReview {
         best_in_group: u8,
     ) -> PathwaySignals {
         let group = player.position().position_group();
-        let level = AbilityEstimator::observable_level(player);
+        let level = AbilityEstimator::level_on(player, date);
         let ceiling = PotentialEstimator::observable_ceiling(player, date);
         let age = player.age(date);
         PathwaySignals {
@@ -481,7 +481,7 @@ impl LoanReturnVerdict {
 
 struct PathwayContext<'a> {
     club_id: u32,
-    is_youth_squad: bool,
+    team_type: TeamType,
     anchor: &'a ClubLevelAnchor,
     bar: &'a PromotionBar,
     philosophy: ClubPhilosophy,
@@ -564,7 +564,7 @@ impl Club {
             .collect();
 
         for team_idx in 0..self.teams.teams.len() {
-            let is_youth_squad = self.teams.teams[team_idx].team_type.is_youth();
+            let team_type = self.teams.teams[team_idx].team_type;
             if !self.teams.teams[team_idx]
                 .players
                 .iter()
@@ -572,10 +572,10 @@ impl Club {
             {
                 continue;
             }
-            let ranks = Self::group_standing(&self.teams.teams[team_idx]);
+            let ranks = Self::group_standing(&self.teams.teams[team_idx], date);
             let context = PathwayContext {
                 club_id,
-                is_youth_squad,
+                team_type,
                 anchor: &anchor,
                 bar: &bar,
                 philosophy,
@@ -598,7 +598,7 @@ impl Club {
                     .iter()
                     .find(|(g, _, _)| *g == player.position().position_group())
                     .map(|(_, best, levels)| {
-                        let level = AbilityEstimator::observable_level(player);
+                        let level = AbilityEstimator::level_on(player, date);
                         let ahead = levels.iter().filter(|&&l| l > level).count() as u8;
                         (ahead, *best)
                     })
@@ -622,6 +622,34 @@ impl Club {
 }
 
 impl Player {
+    fn open_pathway(
+        &mut self,
+        ctx: &PathwayContext<'_>,
+        football: &FootballReview,
+        signals: &PathwaySignals,
+        date: NaiveDate,
+    ) {
+        let proposed = PathwayReview::opening_stage(signals, ctx.team_type.is_youth());
+        let role = Club::role_for_existing(signals);
+        let mut plan = if football.blocks_exit(proposed, signals.rank_in_group, role) {
+            let first_team_role = self
+                .contract
+                .as_ref()
+                .filter(|_| ctx.team_type == TeamType::Main)
+                .map(|c| &c.squad_status);
+            self.provisional_plan(first_team_role, date)
+        } else {
+            self.default_plan(role, proposed, date)
+        };
+        plan.loans_used = self
+            .statistics_history
+            .loan_spells_at_current_club(ctx.club_id);
+        plan.last_verdict = self.statistics_history.recent_loan_verdict(ctx.club_id);
+        plan.intention.shirt = Some(football.context.shirt);
+        plan.last_context = Some(football.context);
+        self.assign_pathway(ctx.club_id, plan, date);
+    }
+
     fn review_pathway(
         &mut self,
         ctx: &PathwayContext<'_>,
@@ -638,20 +666,7 @@ impl Player {
         }
 
         let Some(plan) = self.plan.as_ref() else {
-            let role = Club::role_for_existing(&signals);
-            let stage = PathwayReview::opening_stage(&signals, ctx.is_youth_squad);
-            let mut fresh = self.default_plan(role, stage, date);
-            // How many spells this club has actually sent him on, off the
-            // ledger. The serial-loanee flag is a boolean about a career and
-            // was standing in for a count, so every backfilled player read as
-            // nought or two.
-            fresh.loans_used = self
-                .statistics_history
-                .loan_spells_at_current_club(ctx.club_id);
-            fresh.last_verdict = self.statistics_history.recent_loan_verdict(ctx.club_id);
-            fresh.intention.shirt = Some(football.context.shirt);
-            fresh.last_context = Some(football.context);
-            self.assign_pathway(ctx.club_id, fresh, date);
+            self.open_pathway(ctx, football, &signals, date);
             return None;
         };
         if !plan.review_due(date) && plan.last_context.is_none_or(|c| c == football.context) {
@@ -665,11 +680,16 @@ impl Player {
             &signals,
             plan,
             &ctx.philosophy,
-            ctx.is_youth_squad,
+            ctx.team_type.is_youth(),
             self.mind.career.plan_view(MindClock::day(date)).loan_push(),
             date,
         );
-        let next = football.stage(plan, next, ctx.is_youth_squad);
+        let next = football.stage(plan, next, ctx.team_type.is_youth());
+        let next = if !plan.stage.is_terminal() && football.blocks_exit(next, rank, plan.role) {
+            plan.stage
+        } else {
+            next
+        };
         let from = plan.stage;
         // The board kept him off a listing nobody answered because it plays
         // him; while it does, his pathway here is not over.
@@ -705,7 +725,12 @@ impl Player {
             next
         };
         let next = if next == PathwayStage::LoanOut && ctx.not_lent.contains(&self.id) {
-            PathwayReview::standing_stage(&signals)
+            let standing = PathwayReview::standing_stage(&signals);
+            if football.blocks_exit(standing, rank, plan.role) {
+                PathwayStage::Reassess
+            } else {
+                standing
+            }
         } else {
             next
         };
@@ -843,7 +868,7 @@ impl Club {
         // put him on. Ranking a returnee among the reserves he was parked
         // with is a queue he is not in, and it is the queue the verdict
         // reads to decide whether anybody is in his way.
-        let ranks = Self::group_standing(&self.teams.teams[main_idx]);
+        let ranks = Self::group_standing(&self.teams.teams[main_idx], date);
         let (decision, keep_on_main, market) = {
             let Some(player) = self.teams.teams[team_idx].players.find(player_id) else {
                 return;
@@ -860,7 +885,7 @@ impl Club {
                 .iter()
                 .find(|(g, _, _)| *g == player.position().position_group())
                 .map(|(_, best, levels)| {
-                    let level = AbilityEstimator::observable_level(player);
+                    let level = AbilityEstimator::level_on(player, date);
                     (levels.iter().filter(|&&l| l > level).count() as u8, *best)
                 })
                 .unwrap_or((0, 0));
@@ -1181,7 +1206,10 @@ impl Club {
 
     /// Per-group `(group, best observable level, every level)` for one
     /// squad — the depth chart the pathway reads standing off.
-    fn group_standing(team: &Team) -> Vec<(PlayerFieldPositionGroup, u8, Vec<u8>)> {
+    fn group_standing(
+        team: &Team,
+        date: NaiveDate,
+    ) -> Vec<(PlayerFieldPositionGroup, u8, Vec<u8>)> {
         PlayerFieldPositionGroup::ALL
             .iter()
             .map(|&group| {
@@ -1194,7 +1222,7 @@ impl Club {
                             .is_some_and(|s| s.position_group() == group)
                             && !p.is_on_loan()
                     })
-                    .map(AbilityEstimator::observable_level)
+                    .map(|p| AbilityEstimator::level_on(p, date))
                     .collect();
                 let best = levels.iter().copied().max().unwrap_or(0);
                 (group, best, levels)
@@ -1223,24 +1251,65 @@ mod tests {
     use super::*;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::squad::plan::{OwnershipObjective, PlanMilestone};
     use crate::club::player::statistics::TestDisplay;
     use crate::club::process::squad::{DepartedPlayer, DepartureKind};
     use crate::league::Season;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::transfers::loan::agreement::LoanMoney;
+    use crate::transfers::tests::kit::{TestClub, TestPlayer, TestTeam};
     use crate::{
-        ClubColors, ClubFacilities, ClubFinances, ClubStatus, PersonAttributes, PlayerAttributes,
-        PlayerClubContract, PlayerCollection, PlayerPosition, PlayerPositionType, PlayerPositions,
-        PlayerSkills, PlayerSquadStatus, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
-        PlayerStatistics, PlayerStatusType, StaffCollection, TeamBuilder, TeamCollection,
-        TeamReputation, TrainingSchedule,
+        ClubColors, ClubFacilities, ClubFinances, ClubStatus, ContractType, PersonAttributes,
+        PlayerAttributes, PlayerClubContract, PlayerCollection, PlayerPosition, PlayerPositionType,
+        PlayerPositions, PlayerSkills, PlayerSquadStatus, PlayerStatCompetitionKind,
+        PlayerStatLedgerEntry, PlayerStatistics, PlayerStatusType, StaffCollection, TeamBuilder,
+        TeamCollection, TeamReputation, TrainingSchedule,
     };
-    use chrono::NaiveTime;
+    use chrono::{Duration, NaiveTime};
+    use std::sync::Arc;
 
     struct Fx;
 
     impl Fx {
+        fn development_side(placement: TeamType) -> Club {
+            let date = Self::date();
+            let expiry = date + Duration::days(PlayerPlan::REVIEW_DAYS + 7);
+            let mut player = TestPlayer::new(1)
+                .on(date)
+                .age(19)
+                .contract_until(10_000, expiry)
+                .build();
+            // The import documents eleven appearances at this level, without a grade.
+            TestDisplay::at_level(&mut player, date, 90);
+            let mut row = player.statistics.appearance_evidence()[0].clone();
+            let context = Arc::make_mut(&mut row.context);
+            context.team_type = Some(placement);
+            context.club_id = Some(100);
+            context.team_id = Some(21);
+            row.appearances = 11;
+            row.starts = None;
+            row.minutes = None;
+            row.performance = None;
+            player.statistics = PlayerStatistics::default();
+            player.statistics.add_appearance_evidence(row);
+            let cover = TestPlayer::new(2)
+                .on(date)
+                .ability(140)
+                .proven()
+                .contract_until(25_000, expiry)
+                .build();
+            TestClub::new(100)
+                .teams(vec![
+                    TestTeam::new(10).reputation(9000).build(),
+                    TestTeam::new(21)
+                        .team_type(placement)
+                        .players(vec![player, cover])
+                        .build(),
+                ])
+                .build()
+        }
+
         fn date() -> NaiveDate {
             NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()
         }
@@ -1342,6 +1411,64 @@ mod tests {
                 TeamCollection::new(vec![team]),
                 ClubFacilities::default(),
             )
+        }
+    }
+
+    #[test]
+    fn ungraded_development_football_leaves_the_striker_eligible_for_renewal() {
+        let date = Fx::date();
+        for placement in [
+            TeamType::Second,
+            TeamType::B,
+            TeamType::Reserve,
+            TeamType::U19,
+        ] {
+            let mut club = Fx::development_side(placement);
+            club.review_pathways(date);
+            let p = club.teams.teams[1].players.find(1).unwrap();
+            let contract = p.contract.as_ref().unwrap();
+            assert_eq!(contract.contract_type, ContractType::FullTime);
+            let plan = p.plan().unwrap();
+            assert_eq!(plan.intention.shirt, Some(PlayerPositionType::Striker));
+            assert_eq!(plan.intention.milestone, PlanMilestone::SeniorStandard);
+            assert!(plan.review_on > date);
+            assert!(plan.intention.wants_extension(contract.expiration));
+            if !placement.is_youth() {
+                assert_eq!(plan.intention.objective, OwnershipObjective::Assess);
+                assert_eq!(plan.stage, PathwayStage::Reassess);
+            }
+        }
+    }
+
+    #[test]
+    fn near_expiry_requires_observed_football_to_end_a_development_plan() {
+        for observed in [false, true] {
+            let mut club = Fx::development_side(TeamType::Second);
+            club.review_pathways(Fx::date());
+            let player = club.teams.teams[1].players.find_mut(1).unwrap();
+            let review = player.plan().unwrap().review_on;
+            if observed {
+                TestDisplay::growing(player, review, 60, 30);
+                player.happiness.eligible_official_matches_since_join = 8;
+                player.happiness.official_minutes_since_join = 720;
+            }
+            club.review_pathways(review);
+            let p = club.teams.teams[1].players.find(1).unwrap();
+            let plan = p.plan().unwrap();
+            let contract = p.contract.as_ref().unwrap();
+            assert_eq!(
+                plan.intention.wants_extension(contract.expiration),
+                !observed
+            );
+            assert_eq!(contract.is_transfer_listed, observed);
+            if observed {
+                assert_eq!(plan.stage, PathwayStage::MoveOn);
+                assert_eq!(plan.intention.objective, OwnershipObjective::Sell);
+            } else {
+                assert_eq!(plan.stage, PathwayStage::Reassess);
+                assert_eq!(plan.intention.objective, OwnershipObjective::Assess);
+                assert!(plan.review_on > review);
+            }
         }
     }
 

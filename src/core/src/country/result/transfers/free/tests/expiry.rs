@@ -9,16 +9,53 @@
 //! the decision-history it leaves — is spelled out here.
 
 use super::super::*;
-use crate::club::player::contract::RENEWAL_REJECTED_LABEL;
+use crate::club::player::contract::{RENEWAL_OFFERED_LABEL, RENEWAL_REJECTED_LABEL};
+use crate::club::result::ClubResult;
+use crate::club::team::squad::WageStructureSnapshot;
+use crate::competitions::global::GlobalCompetitions;
+use crate::continent::Continent;
 use crate::country::result::transfers::free::FreeAgentPass;
 use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
 use crate::{
-    Club, PersonAttributes, Player, PlayerClubContract, PlayerPositionType, PlayerSquadStatus, Team,
+    Club, PersonAttributes, Player, PlayerClubContract, PlayerContractProposal, PlayerMailbox,
+    PlayerMessage, PlayerMessageType, PlayerPositionType, PlayerResult, PlayerSquadStatus, Team,
 };
+use chrono::Duration;
 
 struct ExpiryRenewalFixtures;
 
 impl ExpiryRenewalFixtures {
+    fn young_striker(id: u32, expiry: NaiveDate) -> Player {
+        TestPlayer::new(id)
+            .age(19)
+            .on(expiry)
+            .drive(8.0, 10.0)
+            .contract_until(10_000, expiry)
+            .squad_status(PlayerSquadStatus::FirstTeamRegular)
+            .build()
+    }
+
+    fn anchor(date: NaiveDate) -> Player {
+        TestPlayer::new(9)
+            .contract_until(700_000, date + Duration::days(730))
+            .build()
+    }
+
+    fn record_pending_offer(
+        player: &mut Player,
+        terms: PlayerContractProposal,
+        offered: NaiveDate,
+    ) {
+        player.decision_history.add(
+            offered,
+            format!("{}y", terms.years),
+            RENEWAL_OFFERED_LABEL.into(),
+            "Coach".into(),
+        );
+        player.mailbox.push(PlayerMessage {
+            message_type: PlayerMessageType::ContractProposal(terms),
+        });
+    }
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         TestDate::on(y, m, day)
     }
@@ -126,6 +163,179 @@ impl ExpiryRenewalFixtures {
             .iter()
             .filter(|d| d.decision == label)
             .count()
+    }
+}
+
+#[test]
+fn an_extension_request_and_an_earlier_offer_are_each_settled_once() {
+    let date = TestDate::on(2026, 6, 30);
+    for accepts_pending in [true, false] {
+        let requester = ExpiryRenewalFixtures::young_striker(1, date);
+        let mut already_offered = ExpiryRenewalFixtures::young_striker(2, date);
+        let years = if accepts_pending { 4 } else { 1 };
+        let mut terms = PlayerContractProposal::basic(250_000, years, 15, 0, 0, None);
+        terms.valuation_expected_wage = Some(210_000);
+        terms.valuation_min_acceptable = Some(180_000);
+        ExpiryRenewalFixtures::record_pending_offer(
+            &mut already_offered,
+            terms,
+            date.pred_opt().unwrap(),
+        );
+        let club = TestClub::new(100)
+            .players(vec![
+                requester,
+                already_offered,
+                ExpiryRenewalFixtures::anchor(date),
+            ])
+            .build();
+        let country = ExpiryRenewalFixtures::country(vec![club]);
+        let mut world = SimulatorData::new(
+            date.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+            GlobalCompetitions::new(vec![]),
+        );
+        for id in [1, 2] {
+            let mut request = PlayerResult::new(id);
+            PlayerMailbox::process(world.player_mut(id).unwrap(), &mut request, date);
+            request.contract.want_extend_contract = true;
+            ClubResult::process_player_contract_interaction(&request, &mut world, 100);
+        }
+        assert!(world.player(1).unwrap().mailbox.is_empty());
+        assert_eq!(world.player(2).unwrap().mailbox.len(), 1);
+        for day in [date, date.succ_opt().unwrap()] {
+            world.date = day.and_hms_opt(12, 0, 0).unwrap();
+            ExpiryRenewalFixtures::run(world.country_mut(1).unwrap(), day);
+            world.sweep_released_to_free_agents();
+            for id in [1, 2] {
+                let accepted = id == 1 || accepts_pending;
+                let pool = world.free_agents.iter().any(|p| p.id == id);
+                assert_ne!(
+                    pool,
+                    accepted,
+                    "id={id}, day={day}, prior offer accepted={accepts_pending}, decisions={:?}",
+                    world
+                        .free_agents
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| &p.decision_history.items)
+                );
+                let p = if accepted {
+                    let p = world.country_mut(1).unwrap().clubs[0].teams.teams[0]
+                        .players
+                        .find_mut(id)
+                        .unwrap();
+                    let contract = p.contract.as_ref().unwrap();
+                    assert_eq!(contract.started, Some(date));
+                    assert!(contract.expiration > day);
+                    if id == 2 {
+                        assert_eq!(contract.salary, 250_000);
+                    }
+                    p
+                } else {
+                    world.free_agents.iter_mut().find(|p| p.id == id).unwrap()
+                };
+                assert!(p.mailbox.is_empty());
+                PlayerMailbox::process(p, &mut PlayerResult::new(id), day);
+                assert_eq!(p.contract.is_some(), accepted);
+                assert_eq!(
+                    ExpiryRenewalFixtures::history_count(p, RENEWAL_OFFERED_LABEL),
+                    1
+                );
+                assert_eq!(
+                    ExpiryRenewalFixtures::history_count(p, "dec_contract_renewal_signed"),
+                    usize::from(accepted)
+                );
+                assert_eq!(
+                    ExpiryRenewalFixtures::history_count(p, RENEWAL_REJECTED_LABEL),
+                    usize::from(!accepted)
+                );
+                let rows: Vec<_> = world
+                    .country(1)
+                    .unwrap()
+                    .transfer_market
+                    .transfer_history
+                    .iter()
+                    .filter(|t| t.player_id == id)
+                    .collect();
+                assert_eq!(rows.len(), usize::from(!accepted));
+                if let Some(row) = rows.first() {
+                    assert_eq!(
+                        (row.from_club_id, row.to_club_id, row.transfer_date),
+                        (100, 0, date)
+                    );
+                    assert_eq!(row.reason.key, "dec_reason_contract_expired");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn simultaneous_expiries_share_headroom_and_release_a_refused_raise() {
+    let date = TestDate::on(2026, 6, 30);
+    for first_refuses in [false, true] {
+        // Reverse roster order so priority's player-id tiebreak matters.
+        let players = vec![
+            ExpiryRenewalFixtures::young_striker(2, date),
+            ExpiryRenewalFixtures::young_striker(1, date),
+            ExpiryRenewalFixtures::anchor(date),
+        ];
+        let mut club = TestClub::new(100).players(players).build();
+        let main = club.teams.main().unwrap();
+        let structure = WageStructureSnapshot::from_team(main);
+        let (mut quote, _) = ContractRenewalManager::try_build_expiry_day_offer(
+            main,
+            main.players.find(1).unwrap(),
+            date,
+            None,
+            5_000,
+            &structure,
+        )
+        .unwrap();
+        let raise = quote.salary - 10_000;
+        // The anchor has an outstanding offer of its own.
+        let budget = structure.current_bill + 100_000 + raise;
+        club.finance.wage_budget = Some(CurrencyValue::new(f64::from(budget), Currency::Usd));
+        let main = club.teams.main_mut().unwrap();
+        ExpiryRenewalFixtures::record_pending_offer(
+            main.players.find_mut(9).unwrap(),
+            PlayerContractProposal::basic(800_000, 3, 10, 0, 0, None),
+            date,
+        );
+        if first_refuses {
+            quote.years = 1;
+            ExpiryRenewalFixtures::record_pending_offer(
+                main.players.find_mut(1).unwrap(),
+                quote,
+                date.pred_opt().unwrap(),
+            );
+        }
+        let mut country = ExpiryRenewalFixtures::country(vec![club]);
+        ExpiryRenewalFixtures::run(&mut country, date);
+        for id in [1, 2] {
+            let p = ExpiryRenewalFixtures::find_player(&country, 100, id);
+            let accepted = (id == 2) == first_refuses;
+            assert_eq!(
+                p.contract.is_some(),
+                accepted,
+                "id={id}, first_refuses={first_refuses}, headroom={raise}, decisions={:?}, ask={:?}",
+                p.decision_history.items,
+                p.pending_contract_ask
+            );
+            assert_eq!(
+                ExpiryRenewalFixtures::history_count(p, RENEWAL_OFFERED_LABEL),
+                1
+            );
+            if let Some(c) = &p.contract {
+                assert!(c.salary > 10_000 && c.salary <= 10_000 + raise);
+            }
+        }
+        assert_eq!(
+            ExpiryRenewalFixtures::find_player(&country, 100, 9)
+                .mailbox
+                .len(),
+            1
+        );
     }
 }
 

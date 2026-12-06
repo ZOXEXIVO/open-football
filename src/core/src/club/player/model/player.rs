@@ -2125,6 +2125,14 @@ impl Player {
         self.contract_loan.is_some()
     }
 
+    /// His current deal falls due on or before `date`: the owner settles it
+    /// before the release sweep instead of opening fresh talks.
+    pub fn contract_due_on(&self, date: NaiveDate) -> bool {
+        self.contract
+            .as_ref()
+            .is_some_and(|contract| contract.expiration <= date)
+    }
+
     /// A borrowed player does not face the club that owns him.
     pub fn barred_against(&self, opponent_club_id: u32) -> bool {
         self.contract_loan

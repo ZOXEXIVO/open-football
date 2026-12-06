@@ -10,7 +10,7 @@ use crate::club::staff::perception::{
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::squad::ledger::LedgerContext;
 use crate::transfers::squad::ledger::LedgerPressure;
-use crate::{Club, PathwayStage, Player, PlayerPlan, PlayerStatusType, Team};
+use crate::{Club, PathwayStage, Player, PlayerPlan, PlayerPlanRole, PlayerStatusType, Team};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
@@ -19,6 +19,9 @@ use std::cell::OnceCell;
 pub(super) struct FootballReview {
     pub context: OwnershipContext,
     pub eligible: u16,
+    developing: bool,
+    assessed_projection: bool,
+    had_opportunities: bool,
     minutes: u32,
     shortfall: f32,
     training_owed: bool,
@@ -114,11 +117,11 @@ impl FootballReview {
             team: Some(main.id),
         };
         let mut reviews = FxHashMap::default();
-        for player in club
+        for (team, player) in club
             .teams
             .iter()
-            .flat_map(|t| t.players.iter())
-            .filter(|p| !p.is_on_loan() && p.positions.primary().is_some())
+            .flat_map(|t| t.players.iter().map(move |p| (t, p)))
+            .filter(|(_, p)| !p.is_on_loan() && p.positions.primary().is_some())
         {
             let Some(contract) = &player.contract else {
                 continue;
@@ -151,6 +154,13 @@ impl FootballReview {
                 Self {
                     context,
                     eligible: usage.eligible,
+                    developing: SeniorRole::developmental(player, date),
+                    assessed_projection: assessment
+                        .projection()
+                        .is_some_and(|r| r.confidence >= 0.20),
+                    had_opportunities: usage.minutes >= 360
+                        || senior.involvement >= 4.0
+                        || player.appearances_for_side(team.id, shirt, date) >= 4,
                     minutes: usage.minutes,
                     shortfall: entry.map_or(0.0, |e| e.shortfall(player)),
                     training_owed,
@@ -166,6 +176,21 @@ impl FootballReview {
             );
         }
         reviews
+    }
+
+    /// An ungraded season can show involvement. To end development the club
+    /// also needs a dated assessment, opportunities and cover for his shirt.
+    pub fn blocks_exit(&self, proposed: PathwayStage, ahead: u8, role: PlayerPlanRole) -> bool {
+        if proposed != PathwayStage::MoveOn {
+            return false;
+        }
+        if !(self.developing || role == PlayerPlanRole::Development) {
+            return false;
+        }
+        let unproven = !self.assessed_projection || !self.had_opportunities;
+        let still_improving = self.ready || self.training_owed || self.trend > 0.0;
+        let no_cover = ahead == 0 && self.context.place.is_none_or(|place| place == 0);
+        unproven || still_improving || no_cover
     }
 
     pub fn stage(&self, plan: &PlayerPlan, proposed: PathwayStage, youth: bool) -> PathwayStage {
@@ -196,7 +221,7 @@ impl FootballReview {
                 return PathwayStage::Reassess;
             }
         }
-        if developing && proposed == PathwayStage::MoveOn && self.senior_games < 4.0 {
+        if developing && proposed == PathwayStage::MoveOn && !self.had_opportunities {
             return PathwayStage::Reassess;
         }
         if developing
@@ -239,7 +264,10 @@ impl FootballReview {
                     ))
                 }
                 PathwayStage::MoveOn
-                    if self.minutes >= 360 && self.senior_games >= 4.0 && self.trend < 0.0 =>
+                    if (self.minutes >= 360 && self.senior_games >= 4.0 && self.trend < 0.0)
+                        || (self.had_opportunities
+                            && self.assessed_projection
+                            && self.trend <= 0.0) =>
                 {
                     Some((
                         Sell,
@@ -319,6 +347,9 @@ mod tests {
                 philosophy: ClubPhilosophy::Balanced,
             },
             eligible: 8,
+            developing: true,
+            assessed_projection: true,
+            had_opportunities: true,
             minutes: 0,
             shortfall: 1.0,
             training_owed: false,
