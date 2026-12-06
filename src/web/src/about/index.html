@@ -1,32 +1,45 @@
 {% extends "layout.html" %}
 
 {% block content %}
-<div class="fm-page">
-    <article class="fm-ab-doc">
-        <p>{{ i18n.t("about_intro") }}</p>
-        <p>{{ i18n.t("about_squad") }}</p>
+<article class="fm-ab-doc">
+    <header class="fm-ab-cover">
+        <img class="fm-ab-photo" src="/static/images/about-match.webp" alt="{{ i18n.t("about_match_alt") }}">
+        <div class="fm-ab-title">
+            <div class="fm-ab-brand" lang="en">Open<br>Football</div>
+            <p>{{ i18n.t("about_intro") }}</p>
+        </div>
+        <div class="fm-ab-score">
+            <span>{{ i18n.t("about_inter") }}</span><b>1 : 0</b><span>{{ i18n.t("about_juventus") }}</span>
+        </div>
+    </header>
 
+    <div class="fm-ab-stories">
         <section>
-            <h2>{{ i18n.t("about_uses_title") }}</h2>
+            <h2>{{ i18n.t("about_squad_title") }}</h2>
+            <p>{{ i18n.t("about_squad") }}</p>
+        </section>
+        <section>
+            <h2>{{ i18n.t("about_loan_title") }}</h2>
             <p>{{ i18n.t("about_loan") }}</p>
-            <p>{{ i18n.t("about_database") }}
-                <a href="https://github.com/ZOXEXIVO/open-football-database">{{ i18n.t("about_link_database") }}</a>
-            </p>
+            <p>{{ i18n.t("about_loan_season") }}</p>
         </section>
+    </div>
 
-        <section>
-            <h2>{{ i18n.t("about_try_title") }}</h2>
-            <p>{% for part in i18n.t("about_run").split("{address}") %}{% if !loop.first %}<code>http://localhost:18000</code>{% endif %}{{ part }}{% endfor %}
-                <a href="https://github.com/ZOXEXIVO/open-football/releases">{{ i18n.t("about_link_download") }}</a>
-            </p>
-        </section>
+    <section class="fm-ab-run">
+        <h2>{{ i18n.t("about_try_title") }}</h2>
+        <p>{% for part in i18n.t("about_run").split("{address}") %}{% if !loop.first %}<code>http://localhost:18000</code>{% endif %}{{ part }}{% endfor %}</p>
+        <p>{{ i18n.t("about_restart") }}</p>
+        <div class="fm-ab-actions">
+            <a class="fm-ab-open" href="/{{ lang }}">{{ i18n.t("about_link_open") }} <span aria-hidden="true">→</span></a>
+            <a class="fm-ab-link" href="https://github.com/ZOXEXIVO/open-football/releases">{{ i18n.t("about_link_download") }} <span aria-hidden="true">↓</span></a>
+        </div>
+    </section>
 
-        <section>
-            <h2>{{ i18n.t("about_me_title") }}</h2>
-            <p>{{ i18n.t("about_author") }}</p>
-            <p>{{ i18n.t("about_origin") }}</p>
-            <p>{% for part in i18n.t("about_contact").split("{email}") %}{% if !loop.first %}<a href="mailto:zoxexivo@gmail.com">zoxexivo@gmail.com</a>{% endif %}{{ part }}{% endfor %}</p>
-        </section>
-    </article>
-</div>
+    <footer class="fm-ab-author">
+        <h2>{{ i18n.t("about_me_title") }}</h2>
+        <p>{{ i18n.t("about_author") }}<br>{{ i18n.t("about_author_bio") }}</p>
+        <p>{{ i18n.t("about_origin") }}</p>
+        <a class="fm-ab-link" href="mailto:zoxexivo@gmail.com">zoxexivo@gmail.com</a>
+    </footer>
+</article>
 {% endblock %}
