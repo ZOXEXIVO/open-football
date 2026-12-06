@@ -347,8 +347,15 @@ impl PerformancePages {
 struct RatingGroups;
 
 impl RatingGroups {
+    fn in_html<'a>(html: &'a str, class: &str) -> Vec<&'a str> {
+        let opening = format!("<span class=\"{class}\" ");
+        html.lines()
+            .filter_map(|line| line.trim().strip_prefix(&opening))
+            .collect()
+    }
+
     fn assert_known(group: &str, score: &str, i18n: &I18n, classes: [&str; 5]) {
-        let label = format!("<span role=\"img\" aria-label=\"{score}/5\"");
+        let label = format!("role=\"img\" aria-label=\"{score}/5\"");
         assert!(group.starts_with(&label), "{group}");
         let title = format!(
             "title=\"{} · {} · {} 20%\"",
@@ -361,7 +368,7 @@ impl RatingGroups {
     }
 
     fn assert_missing(group: &str, i18n: &I18n) {
-        let label = format!("<span role=\"img\" aria-label=\"{}\">", i18n.t("unknown"));
+        let label = format!("role=\"img\" aria-label=\"{}\">", i18n.t("unknown"));
         assert!(group.starts_with(&label), "{group}");
         Self::assert_glyphs(group, ["star"; 5]);
     }
@@ -390,11 +397,7 @@ fn watchlist_distinguishes_unavailable_and_zero_star_ratings() {
         i18n,
     };
     let html = template.render().unwrap();
-    let ratings: Vec<_> = html
-        .split("<div class=\"fm-stars\">")
-        .skip(1)
-        .map(|cell| cell.split_once("</div>").unwrap().0.trim())
-        .collect();
+    let ratings = RatingGroups::in_html(&html, "fm-stars");
     let [
         retired_ability,
         retired_potential,
@@ -460,14 +463,7 @@ fn rendered_search_debug_tactics_and_localised_reports_follow_the_same_performan
                     !player.contains("data-field=\"current_ability\"")
                         && !player.contains("data-field=\"potential_ability\"")
                 );
-                let stars: Vec<_> = player
-                    .lines()
-                    .filter_map(|line| {
-                        line.trim()
-                            .strip_prefix("<span class=\"fm-stars fm-stars-lg\">")
-                    })
-                    .map(|group| group.strip_suffix("</span>").unwrap())
-                    .collect();
+                let stars = RatingGroups::in_html(&player, "fm-stars fm-stars-lg");
                 let [ability, potential] = stars.as_slice() else {
                     panic!("expected two rating groups, found {}", stars.len());
                 };

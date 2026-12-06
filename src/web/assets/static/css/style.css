@@ -1956,11 +1956,14 @@ a.fm-seasonstep-arrow:hover {
 
 .fm-stars {
     display: inline-flex;
+    flex-wrap: nowrap;
+    min-width: max-content;
     gap: 2px;
 }
 
 .fm-stars .star {
     display: inline-block;
+    flex: none;
     width: 14px;
     height: 14px;
     font-size: 13px;

@@ -38,14 +38,10 @@
                     <td class="sq-age">{{ player.age }}</td>
                     <td>{% if !player.club_slug.is_empty() %}<a href="/{{ lang }}/teams/{{ player.club_slug }}">{{ player.club_name }}</a>{% else %}{{ player.club_name }}{% endif %}</td>
                     <td>
-                        <div class="fm-stars">
-                            {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.current_ability, i18n, false) %}{% endcall %}
                     </td>
                     <td>
-                        <div class="fm-stars">
-                            {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.potential_ability, i18n, false) %}{% endcall %}
                     </td>
                     <td class="sq-cond">
                         <div class="fm-cond">

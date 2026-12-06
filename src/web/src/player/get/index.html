@@ -82,11 +82,11 @@
                         </div>
                         <div class="fm-ph-rating-item">
                             <span class="fm-ph-rlabel">{{ i18n.t("ability") }}</span>
-                            <span class="fm-stars fm-stars-lg">{% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}</span>
+                            {% call rating_stars::render(player.current_ability, i18n, true) %}{% endcall %}
                         </div>
                         <div class="fm-ph-rating-item">
                             <span class="fm-ph-rlabel">{{ i18n.t("potential") }}</span>
-                            <span class="fm-stars fm-stars-lg">{% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}</span>
+                            {% call rating_stars::render(player.potential_ability, i18n, true) %}{% endcall %}
                         </div>
                     </div>
                 </div>

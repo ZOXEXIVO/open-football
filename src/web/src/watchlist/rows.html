@@ -67,14 +67,10 @@
                 {% endif %}
             </td>
             <td class="wl-ability">
-                <div class="fm-stars">
-                    {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
-                </div>
+                {% call rating_stars::render(player.current_ability, i18n, false) %}{% endcall %}
             </td>
             <td class="wl-potential">
-                <div class="fm-stars">
-                    {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
-                </div>
+                {% call rating_stars::render(player.potential_ability, i18n, false) %}{% endcall %}
             </td>
             <td class="wl-cond">
                 <div class="fm-cond">

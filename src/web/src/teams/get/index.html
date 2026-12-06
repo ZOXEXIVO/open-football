@@ -63,14 +63,10 @@
                     </td>
                     <td class="sq-age">{{ player.age }}</td>
                     <td>
-                        <div class="fm-stars" {% call rating_stars::label(player.current_ability, i18n) %}{% endcall %}>
-                            {% call rating_stars::stars(player.current_ability) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.current_ability, i18n, false) %}{% endcall %}
                     </td>
                     <td>
-                        <div class="fm-stars" {% call rating_stars::label(player.potential_ability, i18n) %}{% endcall %}>
-                            {% call rating_stars::stars(player.potential_ability) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.potential_ability, i18n, false) %}{% endcall %}
                     </td>
                     <td class="sq-cond">
                         <div class="fm-cond">

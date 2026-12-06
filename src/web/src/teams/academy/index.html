@@ -92,14 +92,10 @@
                     </td>
                     <td class="aq-age">{{ player.age }}</td>
                     <td class="aq-ca">
-                        <div class="fm-stars fm-stars-lg">
-                            {% call rating_stars::render(player.current_ability, i18n) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.current_ability, i18n, true) %}{% endcall %}
                     </td>
                     <td class="aq-pa">
-                        <div class="fm-stars fm-stars-lg">
-                            {% call rating_stars::render(player.potential_ability, i18n) %}{% endcall %}
-                        </div>
+                        {% call rating_stars::render(player.potential_ability, i18n, true) %}{% endcall %}
                     </td>
                     <td class="aq-readiness">
                         <div class="fm-cond" title="{{ i18n.t("academy_readiness") }}: {{ player.readiness }} / {{ i18n.t("academy_readiness_threshold") }}: {{ readiness_threshold }}">
