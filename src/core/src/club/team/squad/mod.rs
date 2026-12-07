@@ -105,43 +105,38 @@ impl SquadManager {
         player: &Player,
         date: NaiveDate,
     ) -> Option<usize> {
-        let age = date.years_since(player.birth_date);
-        let fits = |team: &Team| {
-            team.team_type
-                .development_age_cap()
-                .is_none_or(|cap| age.is_some_and(|years| years <= u32::from(cap)))
-                && (!player.positions.is_goalkeeper()
-                    || team
-                        .players
+        if player.positions.is_goalkeeper() {
+            return SeniorKeeperRoles::development_team(teams, player.birth_date, date, |i| {
+                let players = &teams[i].players;
+                (
+                    players
                         .iter()
                         .filter(|p| p.positions.is_goalkeeper())
-                        .count()
-                        < 2)
-        };
-        let plays = |team: &Team| {
-            team.league_id.is_some()
-                || team.fixture_window.next_after(date).is_some()
-                || team
-                    .fixture_window
-                    .development
-                    .upcoming
-                    .iter()
-                    .any(|f| f.date >= date)
+                        .count(),
+                    players.len(),
+                )
+            });
+        }
+        let fits = |team: &Team| {
+            team.team_type
+                .accepts_development_age(player.birth_date, date)
         };
         let usual = &teams[reserve_idx];
-        if fits(usual) && plays(usual) {
+        if fits(usual) && usual.has_playing_programme(date) {
             return Some(reserve_idx);
         }
         teams
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.team_type != TeamType::Main && fits(t) && plays(t))
+            .filter(|(_, t)| {
+                t.team_type != TeamType::Main && fits(t) && t.has_playing_programme(date)
+            })
             .filter(|(_, t)| {
                 !t.team_type.is_youth() || t.players.len() < ClubAcademy::SOFT_MAX_YOUTH_SIZE
             })
             .min_by_key(|(_, t)| t.team_type.development_age_cap().unwrap_or(0))
             .map(|(index, _)| index)
-            .or_else(|| (!player.positions.is_goalkeeper() && fits(usual)).then_some(reserve_idx))
+            .or_else(|| fits(usual).then_some(reserve_idx))
     }
 
     /// Administrative demotions for the daily sweep. The only proactive trigger

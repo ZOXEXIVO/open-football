@@ -416,9 +416,7 @@ impl Club {
                 || FirstTeamPlaces::planned(main, p)
                 || p.is_force_match_selection
                 || p.is_on_loan()
-                || (p.last_transfer_date.is_some_and(|joined| {
-                    p.plan.as_ref().is_some_and(|plan| plan.started == joined)
-                }) && p.signing_protection_active(date))
+                || p.has_protected_senior_signing(date)
                 || moves.iter().any(|m| m.player_id == p.id)
             {
                 continue;
@@ -2008,6 +2006,8 @@ mod squad_balance_tests {
         let date = Fx::date();
         let main = &mut club.teams.teams[0];
         main.players
+            .add(Fx::player(549, PlayerPositionType::Goalkeeper, 111, 28));
+        main.players
             .add(Fx::player(550, PlayerPositionType::Goalkeeper, 63, 24));
         for id in 600..606 {
             main.players
@@ -2042,9 +2042,50 @@ mod squad_balance_tests {
     }
 
     #[test]
+    fn a_registered_third_keeper_keeps_his_place_without_match_minutes() {
+        let mut club = Fx::keeper_review(false);
+        club.teams.teams[0]
+            .players
+            .add(Fx::unknown(702, PlayerPositionType::Goalkeeper));
+        for week in 0..3 {
+            let day = Fx::date() + chrono::Duration::weeks(week);
+            club.teams.manage_critical_squad_moves(day);
+            club.rebalance_squads(day);
+            assert_eq!(Fx::gloves(&club, 0), vec![100, 101, 702]);
+            assert_eq!(Fx::gloves(&club, 1), vec![300, 301]);
+        }
+    }
+
+    #[test]
+    fn surplus_adults_join_the_reserves_even_between_seasons_and_when_two_keepers_are_there() {
+        let date = Fx::date();
+        let mut main = Fx::main_roster(6);
+        for (id, level) in [(700, 112), (701, 85), (702, 77)] {
+            main.push(Fx::player(id, PlayerPositionType::Goalkeeper, level, 26));
+        }
+        let reserve = Fx::many(800, PlayerPositionType::Goalkeeper, 2, 60, 25);
+        let mut club = Fx::club(vec![
+            Fx::team(10, TeamType::Main, true, main),
+            Fx::team(80, TeamType::Reserve, false, reserve),
+            Fx::team(19, TeamType::U19, true, vec![]),
+        ]);
+        for week in 0..3 {
+            let review = date + chrono::Duration::weeks(week);
+            club.teams.manage_critical_squad_moves(review);
+            club.rebalance_squads(review);
+            assert_eq!(Fx::gloves(&club, 0), vec![100, 101, 700]);
+            assert_eq!(Fx::gloves(&club, 1), vec![701, 702, 800, 801]);
+            assert!(Fx::gloves(&club, 2).is_empty());
+        }
+    }
+
+    #[test]
     fn a_single_team_club_can_list_a_genuine_surplus_veteran_once() {
         let mut club = Fx::keeper_review(false);
         club.teams.teams.truncate(1);
+        club.teams.teams[0]
+            .players
+            .add(Fx::player(554, PlayerPositionType::Goalkeeper, 108, 27));
         club.teams.teams[0]
             .players
             .add(Fx::player(553, PlayerPositionType::Goalkeeper, 65, 34));

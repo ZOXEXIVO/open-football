@@ -133,17 +133,6 @@ impl DomesticApproachPass {
             return None;
         }
 
-        // Skip clubs that have reached their squad cap. Use the same
-        // `ClubView::can_accept_player` predicate the executor enforces: it
-        // resolves the Main team by TeamType, not `teams[0]`. The old
-        // `teams.first()` count gated against whatever team happened to
-        // sit first (often a reserve/B roster), so a club whose Main was
-        // already full kept agreeing deals the executor then refused —
-        // re-pursuing the same target every evaluation cycle.
-        if !ClubView::can_accept_player(club) {
-            return None;
-        }
-
         let actual_active = country
             .transfer_market
             .active_negotiation_count_for_club(club.id);
@@ -274,7 +263,9 @@ impl DomesticApproachPass {
             .transfer_requests
             .iter()
             .find(|r| r.id == shortlist.transfer_request_id);
-        if request.is_some_and(|r| !Self::request_is_live(r)) {
+        if request.is_some_and(|r| !Self::request_is_live(r))
+            || !ClubView::can_accept_for(buyer.club, request.and_then(TransferRequest::youth_team))
+        {
             return None;
         }
 
@@ -510,6 +501,7 @@ impl DomesticApproachPass {
                 && target.is_some_and(|p| {
                     DevelopmentCapacity::in_country(club, country, Some(player_id), date).budget(
                         p.position().position_group(),
+                        player_age,
                         scout
                             .assessed
                             .map_or_else(|| AbilityEstimator::observable_level(p), |v| v.0),

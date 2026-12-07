@@ -3,6 +3,7 @@
 use crate::club::board::mandate::PlannedShirt;
 use std::array::from_fn;
 
+use super::youth::YouthRecruitment;
 use crate::TeamType;
 use crate::club::board::mandate::{MandatePurpose, ProspectDestination};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
@@ -83,7 +84,7 @@ impl Borrower {
             start: registration_from,
             end: Some(end),
         };
-        let room = ArrivalRoom::with_loans(country, club, 0, term, market.loans_at(club.id));
+        let room = ArrivalRoom::with_loans(country, club, 0, term, market.loans_at(club.id), None);
         if !room.admits(0, 0.0, 0) {
             return None;
         }
@@ -277,6 +278,7 @@ impl ProjectGroup {
 /// A player may occur in several sources (academy, monitor, staged loan,
 /// accepted offer) but earns one staff workload and one claim on football.
 pub(crate) struct DevelopmentCapacity<'a> {
+    pub(crate) youth: YouthRecruitment,
     country: Option<&'a Country>,
     borrowers: Vec<Borrower>,
     groups: [ProjectGroup; Group::COUNT],
@@ -378,6 +380,7 @@ impl<'a> DevelopmentCapacity<'a> {
                 });
         let reserved: f64 = club.transfer_plan.vacancies.iter().map(|v| v.reserve).sum();
         let mut cap = Self {
+            youth: YouthRecruitment::at(club, date),
             country: None,
             borrowers: Vec::new(),
             groups: Default::default(),
@@ -519,6 +522,13 @@ impl<'a> DevelopmentCapacity<'a> {
                 }) || talk.reason.key
                     == TransferNeedReason::DevelopmentSigning.as_signing_reason_key());
             if let Some(group) = group {
+                if let Some(team) = talk
+                    .mandate
+                    .and_then(|m| m.prospect_appraisal)
+                    .and_then(|a| a.youth_team)
+                {
+                    self.youth.reserve(team, group);
+                }
                 self.groups[group.index()].reserve_arrival(development);
                 if let Some(place) = terms.and_then(|t| t.possible_placement) {
                     self.groups[group.index()].occupied.insert(place.club);
@@ -526,16 +536,26 @@ impl<'a> DevelopmentCapacity<'a> {
                 self.workload += if development { 1.0 } else { 0.25 };
             }
         }
-        let development_request = |id| {
+        self.pending_free_arrivals(club, country, except);
+    }
+
+    fn pending_free_arrivals(&mut self, club: &Club, country: &Country, except: u32) {
+        let request = |id| {
             club.transfer_plan
                 .transfer_requests
                 .iter()
-                .any(|r| Some(r.id) == id && r.horizon() == RecruitmentHorizon::Development)
+                .find(|r| Some(r.id) == id)
         };
         for (player, agreement) in ClubView::incoming_pre_contracts(country, club.id, except) {
             if self.seen.insert(player.id) {
-                self.groups[player.position().position_group().index()]
-                    .reserve_arrival(development_request(agreement.request_id));
+                let group = player.position().position_group();
+                let request = request(agreement.request_id);
+                if let Some(team) = agreement.youth_team() {
+                    self.youth.reserve(team, group);
+                }
+                self.groups[group.index()].reserve_arrival(
+                    request.is_some_and(|r| r.horizon() == RecruitmentHorizon::Development),
+                );
                 self.workload += 0.5;
                 self.wage_room -= f64::from(agreement.annual_wage);
             }
@@ -549,7 +569,13 @@ impl<'a> DevelopmentCapacity<'a> {
                     .as_ref()
                     .map(|t| t.position.position_group())
             }) {
-                self.groups[group.index()].reserve_arrival(development_request(row.request_id));
+                let request = request(row.request_id);
+                if let Some(team) = row.youth_team {
+                    self.youth.reserve(team, group);
+                }
+                self.groups[group.index()].reserve_arrival(
+                    request.is_some_and(|r| r.horizon() == RecruitmentHorizon::Development),
+                );
             }
             self.workload += 0.5;
             self.wage_room -= f64::from(row.annual_wage);
@@ -678,13 +704,14 @@ impl<'a> DevelopmentCapacity<'a> {
     pub(crate) fn budget(
         &self,
         group: Group,
+        age: u8,
         level: u8,
         passport: u32,
         confidence: f32,
         proposal: f64,
         wage: f64,
     ) -> f64 {
-        self.acquisition_room(group, level, passport, confidence, wage, proposal)
+        self.acquisition_room(group, age, level, passport, confidence, wage, proposal)
             .map_or(0.0, |room| {
                 proposal.min(room / (1.0 + UpgradeMath::agent_fee(1.0)))
             })
@@ -694,6 +721,7 @@ impl<'a> DevelopmentCapacity<'a> {
     pub(crate) fn acquisition_room(
         &self,
         group: Group,
+        age: u8,
         level: u8,
         passport: u32,
         confidence: f32,
@@ -706,7 +734,9 @@ impl<'a> DevelopmentCapacity<'a> {
             && !project.home_committed;
         if self.workload + 1.0 > self.staff_places
             || self.wage_room < wage
-            || (!home && !self.external_place(group, level, passport, wage.ceil() as u32, value))
+            || (!home
+                && self.youth.place(group, age).is_none()
+                && !self.external_place(group, level, passport, wage.ceil() as u32, value))
         {
             return None;
         }
@@ -855,7 +885,7 @@ mod tests {
         assert_eq!(after.seen.len(), 3);
         assert_eq!(after.groups[group.index()].waiting, 2);
         assert!(!after.external_place(group, 100, 1, 20_000, 10_000.0));
-        assert_eq!(after.budget(group, 100, 1, 1.0, 10_000.0, 0.0), 0.0);
+        assert_eq!(after.budget(group, 18, 100, 1, 1.0, 10_000.0, 0.0), 0.0);
         country
             .transfer_market
             .negotiations

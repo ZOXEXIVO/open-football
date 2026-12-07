@@ -1374,6 +1374,7 @@ mod tests {
             MandateAuthor::Board,
         );
         original.prospect_appraisal = Some(ProspectAppraisal {
+            youth_team: None,
             incumbent: None,
             home_share: 0.15,
             expected_cost: 140_000.0,

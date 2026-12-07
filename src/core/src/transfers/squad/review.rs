@@ -30,17 +30,18 @@ use crate::transfers::loan::home::SquadHomeContext;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
 use crate::transfers::pipeline::trace::TransferTrace;
 use crate::transfers::pipeline::{
-    LoanOutCandidate, TransferNeedPriority, TransferNeedReason, TransferRequest, Vacancy,
-    VacancyBrief, VacancyOutcome,
+    LoanOutCandidate, TransferNeedPriority, TransferNeedReason, TransferRequest,
+    TransferRequestSource, Vacancy, VacancyBrief, VacancyOutcome,
 };
 use crate::{
     Club, ClubPhilosophy, MatchTacticType, Person, Player, PlayerFieldPositionGroup,
-    PlayerPositionType, ReputationLevel, RoleFamiliarity, TacticsSelector, Team,
+    PlayerPositionType, PlayerSquadStatus, ReputationLevel, RoleFamiliarity, TacticsSelector, Team,
 };
 
 use super::needs::{EmergencyGroupSlot, FirstTeamSquadNeeds};
 use super::outlook::DepartureOutlook;
 use super::plan::{PlanInputs, RecruitmentBrief, SquadPlanner};
+use super::youth::YouthRecruitment;
 use super::{
     GroupNeed, GroupNeedScan, InvestmentAppetite, InvestmentWatch, SquadEvaluation,
     SuccessionAudit, SuccessionUrgency,
@@ -122,11 +123,9 @@ impl<'a> SquadReview<'a> {
             raw_budget
         };
 
-        if club.teams.teams.is_empty() {
+        let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
             return Self::bootstrap(club, budget, false);
-        }
-
-        let team = &club.teams.teams[0];
+        };
         let players = &team.players.players;
 
         if players.is_empty() {
@@ -1086,10 +1085,15 @@ impl<'a> SquadReview<'a> {
         ledger: &mut ReviewLedger,
         capacity: &super::development::DevelopmentCapacity,
     ) {
-        if !self.wants_youth_signings() {
-            return;
-        }
+        let prospect_market = self.wants_youth_signings();
         for group in PlayerFieldPositionGroup::ALL {
+            let youth = capacity.youth.place(group, YouthRecruitment::MIN_AGE);
+            let max_age = youth.map_or(21, |p| p.max_age);
+            if !prospect_market
+                && (youth.is_none() || self.club.philosophy == ClubPhilosophy::LoanFocused)
+            {
+                continue;
+            }
             let covered = ledger.requests.iter().any(|r| {
                 r.position.position_group() == group
                     && r.horizon() == RecruitmentHorizon::Development
@@ -1103,7 +1107,9 @@ impl<'a> SquadReview<'a> {
                 .known_players
                 .iter()
                 .filter(|p| {
-                    p.position_group == group && (self.date - p.last_seen).num_days() <= 180
+                    p.position_group == group
+                        && (YouthRecruitment::MIN_AGE..=max_age).contains(&p.age)
+                        && (self.date - p.last_seen).num_days() <= 180
                 })
                 .max_by(|a, b| a.confidence.total_cmp(&b.confidence));
             let level = scout.map_or(self.avg_ability.saturating_sub(20), |p| p.assessed_ability);
@@ -1112,6 +1118,7 @@ impl<'a> SquadReview<'a> {
                 (ledger.discretionary_unit * 0.3).min(ledger.available_budget - ledger.budget_used);
             let alloc = capacity.budget(
                 group,
+                scout.map_or(max_age, |p| p.age),
                 level,
                 0,
                 confidence,
@@ -1131,6 +1138,7 @@ impl<'a> SquadReview<'a> {
             if covered
                 || alloc <= 0.0
                 || (senior_search
+                    && youth.is_none()
                     && !capacity.external_place(
                         group,
                         level,
@@ -1147,15 +1155,25 @@ impl<'a> SquadReview<'a> {
                 PlayerFieldPositionGroup::Forward => PlayerPositionType::Striker,
                 PlayerFieldPositionGroup::Goalkeeper => PlayerPositionType::Goalkeeper,
             };
-            ledger.requests.push(TransferRequest::new(
+            let mut request = TransferRequest::new(
                 ledger.next_id,
-                position,
+                youth.map_or(position, |p| p.position),
                 TransferNeedPriority::Optional,
                 TransferNeedReason::DevelopmentSigning,
                 self.avg_ability.saturating_sub(40),
                 self.avg_ability.saturating_sub(15),
                 alloc,
-            ));
+            );
+            if let Some(place) = youth {
+                request.source = TransferRequestSource::YouthTeam {
+                    team: place.team,
+                    coach: place.coach,
+                    max_age: place.max_age,
+                };
+                request.preferred_age_max = place.max_age;
+                request.promised_status = PlayerSquadStatus::HotProspectForTheFuture;
+            }
+            ledger.requests.push(request);
             ledger.next_id += 1;
             ledger.budget_used += alloc;
         }

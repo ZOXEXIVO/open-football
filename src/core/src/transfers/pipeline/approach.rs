@@ -59,13 +59,14 @@ use crate::transfers::pipeline::ClubTransferPlan;
 use crate::transfers::pipeline::trace::TransferTrace;
 use crate::transfers::pipeline::{
     ShortlistCandidateStatus, TransferApproach, TransferNeedPriority, TransferNeedReason,
-    TransferRequest, TransferRequestStatus,
+    TransferRequest, TransferRequestSource, TransferRequestStatus,
 };
 use crate::transfers::pool::FreeAgentBumpBatch;
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::squad::plan::{BriefTier, MoneySlack, PlanningCadence};
 use crate::transfers::squad::promotion::ShirtQuote;
+use crate::transfers::squad::youth::YouthRecruitment;
 use crate::transfers::value::upgrade::{TargetBelief, UpgradeMath};
 use crate::transfers::value::wage::BuyerLevelWage;
 use crate::transfers::view::club::ClubView;
@@ -680,6 +681,16 @@ impl ApproachBuilder {
                     .is_some_and(|terms| terms.loan_back.is_some()));
         let supported =
             r.supports_development(age, level, ceiling, growth, minutes > 0.25 || placement);
+        if let TransferRequestSource::YouthTeam { team, .. } = r.source
+            && (ctx.is_loan
+                || !YouthRecruitment::at(buyer.club, ctx.date).offers(
+                    team,
+                    p.position().position_group(),
+                    age,
+                ))
+        {
+            return false;
+        }
         if supported {
             let route = if ctx.is_loan {
                 "shortlist_loan"
@@ -714,21 +725,19 @@ impl ApproachBuilder {
         tier: BriefTier,
     ) -> ApproachOutcome {
         let club = buyer.club;
-        let team = buyer.team;
         let plan = buyer.plan;
         let buying_league_reputation = buyer.league_reputation;
         let player = target.player;
         let selling_club = target.selling_club;
-        let selling_club_id = target.selling_club_id;
         let selling_league_reputation = target.selling_league_reputation;
         let player_id = player.id;
-        let is_rival = target.is_rival;
         let is_loan = ctx.is_loan;
-        let is_prospect_purchase = ctx.is_prospect_purchase;
-        let has_option_to_buy = ctx.has_option_to_buy;
 
         Self::attach_clauses(&mut offer, buyer, target, ctx, drift, asking_price);
-        if let Some(back) = Self::loan_back(buyer, target, ctx, priced, offered_annual_wage) {
+        let youth = request.and_then(TransferRequest::youth_team);
+        if youth.is_none()
+            && let Some(back) = Self::loan_back(buyer, target, ctx, priced, offered_annual_wage)
+        {
             offer
                 .personal_terms
                 .get_or_insert_with(Default::default)
@@ -736,7 +745,7 @@ impl ApproachBuilder {
         }
 
         // Resolve negotiator staff and build reason
-        let negotiator_staff_id = team.staffs.find_negotiator().map(|s| s.id);
+        let negotiator_staff_id = Self::negotiator(buyer, request);
         let reason = Self::transfer_reason(
             plan,
             request,
@@ -769,11 +778,11 @@ impl ApproachBuilder {
             arrival: ArrivalCandidate::observed(player, ctx.date),
             club_id: club.id,
             player_id,
-            selling_club_id,
+            selling_club_id: target.selling_club_id,
             offer,
             is_loan,
-            has_option_to_buy,
-            is_prospect_purchase,
+            has_option_to_buy: ctx.has_option_to_buy,
+            is_prospect_purchase: ctx.is_prospect_purchase,
             shortlist_request_id: ctx.shortlist_request_id,
             negotiator_staff_id,
             reason,
@@ -797,7 +806,7 @@ impl ApproachBuilder {
                 .min(
                     ctx.sell_country
                         .transfer_market
-                        .board_floor_for(player_id, selling_club_id)
+                        .board_floor_for(player_id, target.selling_club_id)
                         .unwrap_or(f64::INFINITY),
                 ),
             buyer_ceiling_fee: priced.as_ref().map(|p| p.envelope.ceiling(p.stretch)),
@@ -822,9 +831,40 @@ impl ApproachBuilder {
                 )
             }),
             brief_tier: Some(tier),
-            is_rival,
+            is_rival: target.is_rival,
             seller_asking: actual_asking.clone(),
         }))
+    }
+
+    /// Use the coach or delegate who raised a youth request, then the club's
+    /// delegated youth signatory, before falling back to the senior negotiator.
+    fn negotiator(buyer: &ApproachBuyer<'_>, request: Option<&TransferRequest>) -> Option<u32> {
+        let youth = request.and_then(TransferRequest::youth_team).is_some();
+        if youth
+            && let Some(TransferRequestSource::YouthTeam { coach, .. }) = request.map(|r| r.source)
+            && buyer
+                .club
+                .teams
+                .iter()
+                .any(|team| team.staffs.find(coach).is_some())
+        {
+            return Some(coach);
+        }
+        let staff = &buyer.team.staffs;
+        if youth
+            && let Some(id) = staff
+                .responsibility
+                .incoming_transfers
+                .finalize_youth_team_signings
+            && buyer
+                .club
+                .teams
+                .iter()
+                .any(|team| team.staffs.find(id).is_some())
+        {
+            return Some(id);
+        }
+        staff.find_negotiator().map(|s| s.id)
     }
 
     /// Every clause this approach adds to the headline fee.
@@ -1225,6 +1265,7 @@ impl ApproachPass {
         foreign: bool,
         date: NaiveDate,
     ) -> bool {
+        ArrivalProjection::offer_requested_team(country, offer, Some(request));
         if let Some(current) = *mandate
             && let MandatePurpose::Heir {
                 incumbent_id,
@@ -1247,10 +1288,15 @@ impl ApproachPass {
             *mandate = assessed;
             if let Some(reading) = assessed.and_then(|m| m.prospect_appraisal) {
                 let terms = offer.personal_terms.get_or_insert_with(Default::default);
+                terms.youth_team = reading.youth_team;
                 terms.home_share = Some(reading.home_share);
-                terms.possible_placement = reading.destinations[0];
+                terms.possible_placement =
+                    reading.destinations[0].filter(|_| reading.youth_team.is_none());
                 terms.placement_review_on = Some(reading.review_on);
-                if reading.placement_improves(reading.home_share) || terms.loan_back.is_some() {
+                if terms.youth_team.is_some()
+                    || reading.placement_improves(reading.home_share)
+                    || terms.loan_back.is_some()
+                {
                     terms.squad_status_promise = Some(PromisedSquadStatus::HotProspectForTheFuture);
                 }
             }
@@ -1471,6 +1517,7 @@ impl ApproachPass {
                 // develop them via loans; smaller or financially
                 // stressed clubs keep the original borrow behaviour.
                 Some(if Self::prefers_prospect_purchase(
+                    request.youth_team().is_some(),
                     rep_level,
                     philosophy,
                     budget,
@@ -1613,6 +1660,7 @@ impl ApproachPass {
     /// no dossier the club has no basis to commit a fee and falls back to
     /// a loan.
     fn prefers_prospect_purchase(
+        youth_place: bool,
         rep_level: &ReputationLevel,
         philosophy: &ClubPhilosophy,
         budget: f64,
@@ -1637,7 +1685,7 @@ impl ApproachPass {
                 ReputationLevel::Elite | ReputationLevel::Continental
             ),
         };
-        if !profile_fits {
+        if !profile_fits && !youth_place {
             return false;
         }
 

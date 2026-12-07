@@ -205,6 +205,7 @@ impl FreeAgentQuote {
                 costs,
                 wage,
                 ArrivalTerm::permanent(date, own.terms.contract_years),
+                talk.current_offer.youth_team(),
             )
         {
             own.terms.annual_wage = wage;
@@ -255,7 +256,12 @@ impl GlobalFreeAgentSigning {
             date,
             SquadRegistrationLimits::new(country.id, &country.regulations),
         );
-        if !fit.is_emergency()
+        if self
+            .agreed_terms
+            .as_ref()
+            .and_then(PersonalTermsOffer::agreed_youth_team)
+            .is_none()
+            && !fit.is_emergency()
             && fit.would_be_surplus(
                 AbilityEstimator::level_on(player, date),
                 PotentialEstimator::observable_ceiling(player, date),
@@ -280,6 +286,7 @@ impl GlobalFreeAgentSigning {
             costs,
             agreed.annual_wage,
             ArrivalTerm::permanent(date, agreed.contract_years),
+            offer.youth_team(),
         ) {
             return false;
         }

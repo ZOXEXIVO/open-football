@@ -7,11 +7,23 @@ Owns the national-team pipeline: candidate scouting and call-up policy per team 
 
 ### Requirement: National-team call-up policy differs between senior and U21 levels
 
-Senior national-team selection SHALL scout only each club's main team with no age cap and a minimum of 16 real players before generating synthetic depth; U21 selection SHALL scout the full club pyramid (main through U18), cap eligibility at age 21, target a 23-man squad, and require only 14 real players before generating synthetic depth.
+Senior selectors SHALL scout club first teams without an age cap and target 23 players in ordinary windows or 26 at tournament finals. U21 selectors SHALL target 23 players, scout all club squads and exclude senior call-ups before shortlisting eligible players aged 21 or under.
+
+Both levels SHALL shortlist by position and preserve three specialist goalkeeper places through final selection. Fit club deputies with few appearances remain eligible. The selector SHALL fill those places with real keepers first and use a stand-in for each remaining goalkeeper vacancy within the squad limit. Outfield stand-ins are available below 16 real senior selections or 14 real U21 selections.
 
 #### Scenario: A U21 candidate pool is being assembled
 - **WHEN** U21 selection scouts a club's roster
 - **THEN** players are drawn from Main, Reserve, B, Second, U23, U21, U20, U19, and U18 teams, and any candidate older than 21 is excluded
+
+#### Scenario: Outfield candidates dominate the scouting rankings
+
+- **WHEN** at least three eligible real goalkeepers are available and higher-rated outfield candidates could fill the entire shortlist
+- **THEN** the final squad includes three real goalkeepers, including after any swaps for tactical cover
+
+#### Scenario: Only one real goalkeeper is available
+
+- **WHEN** a senior side has one eligible real goalkeeper and enough outfield candidates to fill its 23-player squad
+- **THEN** it selects the goalkeeper, two goalkeeper stand-ins and 20 real outfield players
 
 ### Requirement: National-team match-day rotation favors freshness and, in low-stakes fixtures, experimentation
 

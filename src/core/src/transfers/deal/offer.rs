@@ -97,6 +97,8 @@ pub struct TransferOffer {
 /// default if absent" — the execution layer fills only what is staged.
 #[derive(Debug, Clone, Default)]
 pub struct PersonalTermsOffer {
+    /// The playing youth side specified in a development offer.
+    pub youth_team: Option<u32>,
     pub bridge: Option<PlannedShirt>,
     pub pitch: Option<super::pitch::RecruitmentPitch>,
     pub pitch_eligible: Option<bool>,
@@ -140,6 +142,16 @@ pub struct PersonalTermsOffer {
     /// Release-clause fee written into the new contract on install.
     /// Always `None` unless the negotiation explicitly agreed on one.
     pub release_clause_fee: Option<u32>,
+}
+
+impl PersonalTermsOffer {
+    pub(crate) fn agreed_youth_team(&self) -> Option<u32> {
+        self.youth_team.filter(|_| {
+            self.squad_status_promise == Some(PromisedSquadStatus::HotProspectForTheFuture)
+                && self.playing_time.is_none()
+                && self.loan_back.is_none()
+        })
+    }
 }
 
 /// Squad role the buyer promises the player as part of personal terms.
@@ -257,12 +269,19 @@ impl Default for TransferOffer {
 }
 
 impl TransferOffer {
+    pub(crate) fn youth_team(&self) -> Option<u32> {
+        self.personal_terms
+            .as_ref()
+            .and_then(PersonalTermsOffer::agreed_youth_team)
+    }
+
     pub(super) fn changes_player_terms(&self, counter: &Self) -> bool {
         let old = self.personal_terms.as_ref();
         let new = counter.personal_terms.as_ref();
         self.loan_duration_months != counter.loan_duration_months
             || self.resolved_contract_years() != counter.resolved_contract_years()
             || self.resolved_annual_wage() != counter.resolved_annual_wage()
+            || old.and_then(|t| t.youth_team) != new.and_then(|t| t.youth_team)
             || old.and_then(|t| t.home_share) != new.and_then(|t| t.home_share)
             || old.and_then(|t| t.possible_placement) != new.and_then(|t| t.possible_placement)
             || old.and_then(|t| t.placement_review_on) != new.and_then(|t| t.placement_review_on)

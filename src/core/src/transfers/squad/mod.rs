@@ -19,6 +19,7 @@ pub mod plan;
 pub mod promotion;
 mod review;
 pub mod standing;
+pub(crate) mod youth;
 
 use crate::club::CareerRunway;
 use crate::transfers::market::window::MarketCadence;
@@ -2973,6 +2974,48 @@ mod goalkeeper_prospect_tests {
                     && r.position.position_group() == PlayerFieldPositionGroup::Goalkeeper
             })
         }
+    }
+
+    #[test]
+    fn youth_coach_requests_an_outside_keeper_only_after_checking_his_own_academy() {
+        use crate::PlayerSquadStatus;
+        use crate::transfers::pipeline::TransferRequestSource;
+        use crate::transfers::tests::kit::TestTeam;
+        use crate::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+        let date = GkFx::date();
+        let mut club = GkFx::continental_club();
+        let mut youth = TestTeam::new(19).team_type(TeamType::U19).build();
+        let mut coach = StaffStub::build();
+        coach.id = 900;
+        coach.contract = Some(StaffClubContract::new(
+            20_000,
+            date + chrono::Duration::days(365),
+            StaffPosition::Manager,
+            StaffStatus::Active,
+        ));
+        youth.staffs.push(coach);
+        club.teams.teams.insert(0, youth);
+        let eval = SaleFx::review(&club, date);
+        let request = GkFx::gk_development_request(&eval).expect("keeper search");
+        assert!(matches!(
+            request.source,
+            TransferRequestSource::YouthTeam {
+                team: 19,
+                coach: 900,
+                max_age: 19
+            }
+        ));
+        assert_eq!(
+            request.promised_status,
+            PlayerSquadStatus::HotProspectForTheFuture
+        );
+        assert!(request.supports_development(17, 70, 120, 1.0, true));
+        assert!(!request.supports_development(20, 70, 120, 6.0, true));
+        club.academy
+            .players
+            .add(GkFx::player(904, PlayerPositionType::Goalkeeper, 80, 17));
+        assert!(SaleFx::review(&club, date).requests.iter().all(|r|
+            r.youth_team() != Some(19) || r.position != PlayerPositionType::Goalkeeper));
     }
 
     /// A club whose second keeper is far below its first is told by its

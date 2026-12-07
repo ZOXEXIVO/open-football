@@ -1,6 +1,7 @@
 //! The football a club can offer incoming players after its existing commitments.
 
 use super::development::DevelopmentCapacity;
+use super::youth::YouthRecruitment;
 use crate::club::board::mandate::{
     MandatePurpose, PlannedShirt, ProspectAppraisal, ProspectDestination, ProspectObjective,
     SigningMandate,
@@ -318,10 +319,42 @@ impl ArrivalProjection {
         player: &Player,
         date: NaiveDate,
     ) -> f32 {
-        Self::read(
+        Self::home_minutes(
             country,
             buyer,
             ArrivalCandidate::observed(player, date),
+            date,
+        )
+    }
+
+    pub(crate) fn offer_requested_team(
+        country: &Country,
+        offer: &mut TransferOffer,
+        request: Option<u32>,
+    ) {
+        let Some(request) = request else { return };
+        let team = country
+            .clubs
+            .iter()
+            .find(|c| c.id == offer.offering_club_id)
+            .and_then(|club| ClubView::requested_team(club, Some(request)));
+        if let Some(team) = team {
+            let terms = offer.personal_terms.get_or_insert_with(Default::default);
+            terms.youth_team = Some(team);
+            terms.squad_status_promise = Some(PromisedSquadStatus::HotProspectForTheFuture);
+        }
+    }
+
+    fn home_minutes(
+        country: &Country,
+        buyer: u32,
+        candidate: ArrivalCandidate,
+        date: NaiveDate,
+    ) -> f32 {
+        Self::read(
+            country,
+            buyer,
+            candidate,
             PlayerSquadStatus::FirstTeamRegular,
             365,
             date,
@@ -532,6 +565,33 @@ impl ArrivalProjection {
         (fee + agent + bonus, wage)
     }
 
+    fn prospect_objective(
+        service: bool,
+        resale: bool,
+        successor: Option<u32>,
+        expected_receipts: f64,
+        expected_cost: f64,
+        club: &Club,
+        home_share: f32,
+    ) -> Option<ProspectObjective> {
+        let objective = match (service, resale) {
+            (false, false) => return None,
+            (true, false) => ProspectObjective::FirstTeam,
+            (false, true) => ProspectObjective::Resale,
+            (true, true)
+                if successor.is_none()
+                    && expected_receipts
+                        > expected_cost
+                            * (2.1 - f64::from(club.philosophy.development_lean()) * 0.7
+                                + f64::from(home_share)) =>
+            {
+                ProspectObjective::Resale
+            }
+            _ => ProspectObjective::FirstTeam,
+        };
+        Some(objective)
+    }
+
     pub(crate) fn project_prospect(
         country: &Country,
         candidate: ArrivalCandidate,
@@ -554,6 +614,7 @@ impl ArrivalProjection {
         let group = candidate.position.position_group();
         let room = capacity.acquisition_room(
             group,
+            candidate.age,
             level,
             candidate.nationality,
             confidence,
@@ -576,18 +637,21 @@ impl ArrivalProjection {
         let confidence = confidence * delivery;
         let growth = f64::from(ceiling.saturating_sub(level)) * f64::from(confidence);
         let expected_level = f64::from(level) + growth;
-        let home_share = Self::read(
-            country,
-            club.id,
-            candidate,
-            PlayerSquadStatus::FirstTeamRegular,
-            365,
-            date,
-        )
-        .map_or(0.0, |p| p.role.share);
+        let home_share = Self::home_minutes(country, club.id, candidate, date);
+        let youth = offer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.youth_team)
+            .or_else(|| mandate.prospect_appraisal.and_then(|a| a.youth_team));
+        if let Some(team) = youth
+            && (ceiling <= level || !capacity.youth.offers(team, group, candidate.age))
+        {
+            return None;
+        }
+        let development_football = destinations[0].is_some() || youth.is_some();
         let service = home_share >= 0.30
             || successor.is_some() && expected_level + 8.0 >= f64::from(required)
-            || expected_level >= f64::from(required) && destinations[0].is_some();
+            || expected_level >= f64::from(required) && development_football;
         let years = offer
             .resolved_contract_years()
             .unwrap_or(mandate.amortisation_years)
@@ -606,25 +670,20 @@ impl ArrivalProjection {
             growth,
         ) * club.finance.development.resale_confidence(group, date);
         let resale =
-            expected_receipts > expected_cost && (home_share >= 0.30 || destinations[0].is_some());
-        let objective = match (service, resale) {
-            (false, false) => return None,
-            (true, false) => ProspectObjective::FirstTeam,
-            (false, true) => ProspectObjective::Resale,
-            (true, true)
-                if successor.is_none()
-                    && expected_receipts
-                        > expected_cost
-                            * (2.1 - f64::from(club.philosophy.development_lean()) * 0.7
-                                + f64::from(home_share)) =>
-            {
-                ProspectObjective::Resale
-            }
-            _ => ProspectObjective::FirstTeam,
-        };
+            expected_receipts > expected_cost && (home_share >= 0.30 || development_football);
+        let objective = Self::prospect_objective(
+            service,
+            resale,
+            successor,
+            expected_receipts,
+            expected_cost,
+            club,
+            home_share,
+        )?;
         if mandate.prospect_appraisal.is_none() {
             mandate.prospect_objective = Some(objective);
             mandate.prospect_appraisal = Some(ProspectAppraisal {
+                youth_team: youth,
                 incumbent: successor,
                 home_share,
                 confidence,
@@ -677,12 +736,24 @@ impl ArrivalProjection {
         let Some(club) = country.clubs.iter().find(|club| club.id == buyer) else {
             return false;
         };
-        if !ArrivalRoom::read(country, club, candidate.id, term).admits(
+        if !ArrivalRoom::for_team(country, club, candidate.id, term, offer.youth_team()).admits(
             candidate.nationality,
             fee,
             wage.unwrap_or(0),
         ) {
             return false;
+        }
+        if let Some(terms) = offer.personal_terms.as_mut()
+            && let Some(team) = terms.youth_team
+        {
+            if is_loan || !Self::youth_place(country, club, team, candidate, date, term.start) {
+                return false;
+            }
+            terms.squad_status_promise = Some(PromisedSquadStatus::HotProspectForTheFuture);
+            terms.arrival_assessment = Some(candidate);
+            terms.playing_time = None;
+            terms.bridge = None;
+            return true;
         }
         let brief = offer
             .personal_terms
@@ -796,6 +867,18 @@ impl ArrivalProjection {
         terms: &PersonalTermsOffer,
         date: NaiveDate,
     ) -> bool {
+        if let Some(team) = terms.youth_team {
+            return terms.agreed_youth_team().is_some()
+                && terms.arrival_assessment.is_some_and(|candidate| {
+                    country
+                        .clubs
+                        .iter()
+                        .find(|c| c.id == buyer)
+                        .is_some_and(|club| {
+                            Self::youth_place(country, club, team, candidate, date, date)
+                        })
+                });
+        }
         let (Some(original), Some(candidate)) = (&terms.playing_time, terms.arrival_assessment)
         else {
             return true;
@@ -829,6 +912,21 @@ impl ArrivalProjection {
             now.role.position == original.position
                 && now.role.share + f32::EPSILON >= original.share
         })
+    }
+
+    fn youth_place(
+        country: &Country,
+        club: &Club,
+        team: u32,
+        candidate: ArrivalCandidate,
+        today: NaiveDate,
+        start: NaiveDate,
+    ) -> bool {
+        let age = PlayerView::find_player_in_country(country, candidate.id)
+            .and_then(|p| start.years_since(p.birth_date))
+            .and_then(|years| u8::try_from(years).ok())
+            .unwrap_or(candidate.age);
+        YouthRecruitment::at(club, today).offers(team, candidate.position.position_group(), age)
     }
 
     fn read(

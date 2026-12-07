@@ -166,7 +166,7 @@ reserved money, into the next window.
 
 A club SHALL be able to recruit several young players in a window, including several who play in the same position group. For each purchase the club SHALL record whether it intends to develop a player for its own side or for sale. It SHALL weigh the staff's confidence in his progress, available coaching, opportunities at home or at reachable borrowers, and the acquisition fee and wages it can carry. It SHALL protect money reserved for first-team vacancies. The same capacity assessment SHALL govern recruitment and immediate loan staging. Investment and succession reviews SHALL weigh expected future service and observed trajectory against the cost and time before the shirt opens. A fixed birthday or age gap to the incumbent SHALL NOT eliminate an otherwise supported candidate.
 
-Players already owned in any squad, at domestic or foreign borrowers, and pending deals SHALL count once against the resources they use. A prospect who can play at home SHALL remain available for that role. A first-team promise at the parent SHALL take precedence over a plan to send him away.
+Players already owned in any squad, at domestic or foreign borrowers, and pending deals SHALL count once against the resources they use. A prospect who can play at home SHALL remain available for that role. A funded request for a place in a named U18 or U19 side counts as an opportunity at home, subject to that team's age eligibility and registration capacity. A first-team promise at the parent SHALL take precedence over a plan to send him away.
 
 #### Scenario: Four young defenders have four routes
 
@@ -231,3 +231,18 @@ Where an important player's likely departure or planned change of role opens a f
 - **WHEN** a graduate meets the staff's senior standard and can take the intended role without exposing another required shirt
 - **THEN** the club can stop the overlapping purchase and direct discretionary funds elsewhere
 - **AND** any later actual sale and resulting vacancy use the ordinary departure accounting once
+
+### Requirement: Youth coaches recruit for a place in their own team
+
+A U18 or U19 coach with a playing programme, or the club's delegate for youth recruitment, SHALL assess the positions in the youth team's formation against its available players and eligible academy graduates. A funded request for an uncovered position SHALL identify the coach or delegate, the team and its age limit. The club SHALL consider scouted prospects aged 16 through that limit and account for its transfer budget, wages and offers already committed to that place.
+
+#### Scenario: An academy graduate can fill the vacancy
+
+- **WHEN** an eligible graduate can take the open goalkeeping place in the youth team
+- **THEN** the coach counts him as cover before deciding whether to request an outside goalkeeper
+
+#### Scenario: A club with a full first team recruits for its U18s
+
+- **WHEN** the first team is at its registration limit and a scouted 17-year-old at a lower-division club fits a funded U18 vacancy
+- **THEN** the club can open an enquiry and offer a permanent development role with the U18s
+- **AND** if the player agrees and the transfer completes, the club registers him with the named youth team and reserves no senior minutes

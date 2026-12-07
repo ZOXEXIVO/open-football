@@ -109,6 +109,18 @@ pub struct Team {
 }
 
 impl Team {
+    /// A registered competition or scheduled first-team/development fixtures.
+    pub(crate) fn has_playing_programme(&self, date: NaiveDate) -> bool {
+        self.league_id.is_some()
+            || self.fixture_window.next_after(date).is_some()
+            || self
+                .fixture_window
+                .development
+                .upcoming
+                .iter()
+                .any(|f| f.date >= date)
+    }
+
     pub fn builder() -> TeamBuilder {
         TeamBuilder::new()
     }

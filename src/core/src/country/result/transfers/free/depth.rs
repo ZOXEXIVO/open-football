@@ -238,6 +238,7 @@ impl FreeAgentNegotiationStager {
                 date,
             )
             .with_personal_terms(action.terms.for_request(&action.reason));
+            ArrivalProjection::offer_requested_team(country, &mut offer, Some(action.request_id));
             let mandate = ArrivalProjection::free_mandate(
                 country,
                 action.to_club_id,

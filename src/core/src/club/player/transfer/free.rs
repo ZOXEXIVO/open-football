@@ -464,6 +464,19 @@ pub struct PreContractAgreement {
     pub agreed_on: NaiveDate,
 }
 
+impl PreContractAgreement {
+    pub(crate) fn youth_team(&self) -> Option<u32> {
+        self.mandate
+            .as_deref()?
+            .prospect_appraisal?
+            .youth_team
+            .filter(|_| {
+                self.promised_status == Some(PlayerSquadStatus::HotProspectForTheFuture)
+                    && self.playing_time.is_none()
+            })
+    }
+}
+
 /// Inputs for `Player::on_release`. Bundled because every release path
 /// needs the same context — the buying-side `TransferCompletion` /
 /// `LoanCompletion` precedent gives us the convention.

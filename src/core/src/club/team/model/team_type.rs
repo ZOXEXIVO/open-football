@@ -74,6 +74,14 @@ impl TeamType {
         }
     }
 
+    /// Permanent development registrations use the player's age on the registration date.
+    pub fn accepts_development_age(&self, birth: NaiveDate, date: NaiveDate) -> bool {
+        self.development_age_cap().is_none_or(|cap| {
+            date.years_since(birth)
+                .is_some_and(|age| age <= u32::from(cap))
+        })
+    }
+
     /// The oldest a squad of this type may REGISTER a player, borrowed or
     /// its own. `None` for senior squads, which have no cap.
     ///

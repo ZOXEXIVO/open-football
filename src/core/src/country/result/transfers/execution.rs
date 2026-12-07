@@ -96,22 +96,30 @@ impl TransferExecution {
         }
     }
 
-    /// A player has *joined* this club's senior squad — as distinct from
-    /// being put back after a rollback, which is what the bare
-    /// [`Self::add_to_main_team`] also serves.
-    ///
-    /// The difference matters to exactly one reader: the man in the
-    /// dugout. This is where a manager's squad becomes his own, one
-    /// signing at a time, and where he finds out whether the club bought
-    /// him a player he rated.
-    pub(crate) fn sign_into_main_team(club: &mut Club, player: Player, date: NaiveDate) {
+    /// Install the agreed squad registration and introduce the signing to his senior manager.
+    pub(crate) fn register_signing(
+        club: &mut Club,
+        player: Player,
+        terms: Option<&PersonalTermsOffer>,
+        date: NaiveDate,
+    ) {
         let player_id = player.id;
         let signing_age = player.age(date);
-        Self::place_registration(club, player);
+        Self::place_registration(
+            club,
+            player,
+            terms.and_then(PersonalTermsOffer::agreed_youth_team),
+            date,
+        );
         Self::welcome_signing(club, player_id, signing_age, date);
     }
 
-    fn place_registration(club: &mut Club, mut player: Player) {
+    fn place_registration(
+        club: &mut Club,
+        mut player: Player,
+        youth: Option<u32>,
+        date: NaiveDate,
+    ) {
         if !player.is_on_loan()
             && let Some(plan) = &mut player.plan
         {
@@ -124,7 +132,15 @@ impl TransferExecution {
                 *plan = arrival;
             }
         }
-        Self::add_to_main_team(club, player);
+        if !player.is_on_loan()
+            && !player.is_force_match_selection
+            && let Some(index) =
+                youth.and_then(|id| ClubView::youth_registration(club, id, player.birth_date, date))
+        {
+            club.teams.teams[index].players.add(player);
+        } else {
+            Self::add_to_main_team(club, player);
+        }
     }
 
     fn welcome_signing(club: &mut Club, player_id: u32, signing_age: u8, date: NaiveDate) {
@@ -146,8 +162,8 @@ impl TransferExecution {
         // that knows both the arrival and the man in the dugout.
         if let Some(signing) = club
             .teams
-            .main_mut()
-            .and_then(|team| team.players.players.iter_mut().find(|p| p.id == player_id))
+            .find_team_with_player_mut(player_id)
+            .and_then(|team| team.players.find_mut(player_id))
         {
             signing
                 .mind
@@ -567,9 +583,9 @@ impl<'a> Registration<'a> {
         let threat = (self.squad == PlayingSquad::Joining)
             .then(|| ArrivalThreatProfile::from_player(&player, date));
         if self.squad == PlayingSquad::Joining {
-            TransferExecution::sign_into_main_team(club, player, date);
+            TransferExecution::register_signing(club, player, deal.personal_terms.as_ref(), date);
         } else {
-            TransferExecution::place_registration(club, player);
+            TransferExecution::place_registration(club, player, None, date);
         }
         MarketLedgerUpdate::on_signing(
             club,
@@ -1019,7 +1035,7 @@ impl TransferExecutor {
         // cross-country deals collapse to the full fee upfront.
         let upfront = TransferExecution::upfront_fee(transfer);
 
-        let can_accept = Self::can_register(data, transfer, upfront);
+        let can_accept = Self::can_register(data, transfer, upfront, date);
         if !can_accept {
             debug!(
                 "Transfer rejected before mutation: club {} cannot accept player {}",
@@ -1038,7 +1054,12 @@ impl TransferExecutor {
         Self::complete_permanent(data, Registration::arrival(transfer), date)
     }
 
-    fn can_register<W: MarketWorld>(data: &W, transfer: &DeferredTransfer, upfront: f64) -> bool {
+    fn can_register<W: MarketWorld>(
+        data: &W,
+        transfer: &DeferredTransfer,
+        upfront: f64,
+        date: NaiveDate,
+    ) -> bool {
         let Some(country) = data.country(transfer.buying_country_id) else {
             return false;
         };
@@ -1049,7 +1070,7 @@ impl TransferExecutor {
         else {
             return false;
         };
-        let passport = data
+        let player = data
             .country(transfer.selling_country_id)
             .and_then(|country| {
                 country
@@ -1061,14 +1082,22 @@ impl TransferExecutor {
                 club.teams
                     .iter()
                     .find_map(|team| team.players.find(transfer.player_id))
-            })
-            .map_or(0, |player| player.country_id);
-        ClubView::can_accept_player(buyer)
+            });
+        let Some(player) = player else { return false };
+        let youth = transfer
+            .personal_terms
+            .as_ref()
+            .and_then(PersonalTermsOffer::agreed_youth_team);
+        youth.is_none_or(|id| {
+            !transfer.is_loan
+                && ClubView::youth_registration(buyer, id, player.birth_date, date).is_some()
+        }) && ClubView::can_accept_for(buyer, youth)
             && (upfront <= 0.0 || buyer.finance.can_afford_transfer(upfront))
             && !buyer.teams.teams.is_empty()
-            && !SquadRegistrationLimits::new(country.id, &country.regulations)
-                .count(buyer)
-                .would_block(passport)
+            && (youth.is_some()
+                || !SquadRegistrationLimits::new(country.id, &country.regulations)
+                    .count(buyer)
+                    .would_block(player.country_id))
     }
 
     /// The permanent move itself, once whoever stated it has applied its own
@@ -1261,7 +1290,7 @@ impl TransferExecutor {
         let buying_club_id = transfer.buying_club_id;
         let loan_fee = transfer.fee;
 
-        let can_accept = Self::can_register(data, transfer, loan_fee);
+        let can_accept = Self::can_register(data, transfer, loan_fee, date);
         if !can_accept {
             debug!(
                 "Loan rejected before mutation: club {} cannot accept player {}",
@@ -3138,6 +3167,137 @@ mod development_pathway_tests {
         }
     }
 
+    #[test]
+    fn a_scouted_outside_prospect_is_approached_for_and_registered_with_the_youth_team() {
+        use crate::club::staff::perception::AbilityEstimator;
+        use crate::shared::{Currency, CurrencyValue};
+        use crate::transfers::MarketMap;
+        use crate::transfers::pipeline::{
+            DetailedScoutingReport, ReportBasis, ScoutingRecommendation, ShortlistCandidate,
+            ShortlistCandidateStatus, TransferNeedPriority, TransferNeedReason, TransferRequest,
+            TransferRequestSource, TransferShortlist,
+        };
+        let date = DevPathwayFixtures::date();
+        let (mut data, mut transfer) = DevPathwayFixtures::world(8500, 2009, None);
+        let id = transfer.player_id;
+        let owner = transfer.buying_club_id;
+        let country = data.country_mut(transfer.selling_country_id).unwrap();
+        let mut lower_league = country.leagues.leagues[0].clone();
+        lower_league.id = 12;
+        lower_league.slug = "second-division".to_string();
+        lower_league.settings.tier = 2;
+        lower_league.reputation = 3500;
+        country.leagues.leagues.push(lower_league);
+        data.club_mut(transfer.selling_club_id)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .league_id = Some(12);
+        let player = data.player_mut(id).unwrap();
+        player.contract = Some(PlayerClubContract::new(
+            20_000,
+            DevPathwayFixtures::d(2029, 6, 30),
+        ));
+        let basis = ReportBasis::recorded(player, date);
+        let level = AbilityEstimator::level_on(player, date);
+        let buyer = data.club_mut(owner).unwrap();
+        let mut youth = DevPathwayFixtures::team(22, owner, 4500, vec![]);
+        youth.team_type = TeamType::U18;
+        youth.staffs.push(DevPathwayFixtures::manager(801, date));
+        buyer.teams.teams.push(youth);
+        buyer
+            .teams
+            .main_mut()
+            .unwrap()
+            .staffs
+            .push(DevPathwayFixtures::manager(800, date));
+        buyer
+            .teams
+            .main_mut()
+            .unwrap()
+            .staffs
+            .responsibility
+            .incoming_transfers
+            .finalize_youth_team_signings = Some(801);
+        for n in 0..47 {
+            let mut defender = DevPathwayFixtures::player(1000 + n, 1998, 104);
+            defender.positions.positions[0].position = PlayerPositionType::DefenderCenter;
+            buyer.teams.main_mut().unwrap().players.add(defender);
+        }
+        assert!(!ClubView::can_accept_player(buyer));
+        buyer.finance.transfer_budget = Some(CurrencyValue::new(8_000_000.0, Currency::Usd));
+        buyer.finance.wage_budget = Some(CurrencyValue::new(3_000_000.0, Currency::Usd));
+        let plan = &mut buyer.transfer_plan;
+        plan.initialized = true;
+        plan.max_concurrent_negotiations = 2;
+        let mut request = TransferRequest::new(
+            13,
+            PlayerPositionType::Striker,
+            TransferNeedPriority::Optional,
+            TransferNeedReason::DevelopmentSigning,
+            35,
+            75,
+            4_000_000.0,
+        );
+        request.source = TransferRequestSource::YouthTeam {
+            team: 22,
+            coach: 801,
+            max_age: 18,
+        };
+        request.preferred_age_max = 18;
+        request.promised_status = PlayerSquadStatus::HotProspectForTheFuture;
+        plan.transfer_requests.push(request);
+        plan.scouting_reports.push(DetailedScoutingReport {
+            basis: Some(basis.clone()),
+            player_id: id,
+            assignment_id: 1,
+            assessed_ability: level,
+            assessed_potential: 185,
+            confidence: 0.95,
+            estimated_value: 150_000.0,
+            recommendation: ScoutingRecommendation::Buy,
+            role_fit: 1.0,
+            risk_flags: vec![],
+        });
+        plan.shortlists.push(
+            TransferShortlist::new(13, 4_000_000.0).with_candidates(vec![ShortlistCandidate {
+                basis: Some(basis),
+                player_id: id,
+                score: 0.95,
+                estimated_fee: 150_000.0,
+                status: ShortlistCandidateStatus::Available,
+            }]),
+        );
+        let country = data.country_mut(1).unwrap();
+        country.transfer_market.transfer_window_open = true;
+        ApproachPass::initiate_negotiations(country, &MarketMap::default(), date);
+        let talk = country
+            .transfer_market
+            .negotiations
+            .values()
+            .find(|t| t.player_id == id)
+            .expect("club opens a youth enquiry");
+        assert!(!talk.is_loan);
+        assert_eq!(talk.negotiator_staff_id, Some(801));
+        assert_eq!(
+            talk.mandate.unwrap().prospect_appraisal.unwrap().youth_team,
+            Some(22)
+        );
+        let terms = talk.current_offer.personal_terms.as_ref().unwrap();
+        assert_eq!(terms.agreed_youth_team(), Some(22));
+        transfer.personal_terms = Some(terms.clone());
+        transfer.mandate = talk.mandate;
+        transfer.fee = talk.current_offer.base_fee.amount;
+        assert!(TransferExecutor::one(&mut data, &transfer, date));
+        let club = data.club(owner).unwrap();
+        assert_eq!(
+            club.teams.find_team_with_player(id).unwrap().team_type,
+            TeamType::U18
+        );
+        assert_eq!(DevPathwayFixtures::dev_candidates(&data), 0);
+    }
+
     /// Headline pathway: an 18-year-old bought permanently by an Elite
     /// club lands on the buyer's loan list with the DevelopmentPathway
     /// reason — and the candidate survives the post-transfer interest
@@ -3198,7 +3358,7 @@ mod development_pathway_tests {
             let buyer = data.club_mut(sale.buying_club_id).unwrap();
             buyer.finance.transfer_budget = None;
             assert!(
-                TransferExecutor::can_register(&data, &sale, price),
+                TransferExecutor::can_register(&data, &sale, price, sold),
                 "buyer can register at {price}"
             );
             assert!(

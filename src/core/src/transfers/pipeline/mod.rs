@@ -663,6 +663,11 @@ impl NeedEscalation {
 pub enum TransferRequestSource {
     /// Weekly evaluation / staff recommendation — full paid pipeline.
     Evaluation,
+    YouthTeam {
+        team: u32,
+        coach: u32,
+        max_age: u8,
+    },
     /// Emergency depth shortfall routed to the free-agent market only.
     EmergencyFreeAgentDepth,
 }
@@ -876,6 +881,7 @@ impl TransferRequest {
         self.duty = other.duty;
         self.internal_cover = other.internal_cover;
         self.reason = other.reason.clone();
+        self.source = other.source;
         self.priority = other.priority.clone();
         self.min_ability = other.min_ability;
         self.ideal_ability = other.ideal_ability;
@@ -912,6 +918,9 @@ impl TransferRequest {
 
     /// Name the man whose shirt the club is shopping for.
     pub(crate) fn same_job(&self, other: &Self) -> bool {
+        if self.youth_team() != other.youth_team() {
+            return false;
+        }
         if self.handover.is_some() || other.handover.is_some() {
             return self.handover.is_some() && self.handover == other.handover;
         }
@@ -988,9 +997,21 @@ impl TransferRequest {
         if self.reason != TransferNeedReason::DevelopmentSigning {
             return true;
         }
+        if let TransferRequestSource::YouthTeam { max_age, .. } = self.source
+            && !(16..=max_age).contains(&age)
+        {
+            return false;
+        }
         let in_range = (self.preferred_age_min..=self.preferred_age_max).contains(&age);
         let projected = self.horizon().expected_level(level, ceiling, 0.5);
         can_play && (growth >= 1.0 || (in_range && projected >= f32::from(level) + 1.0))
+    }
+
+    pub(crate) fn youth_team(&self) -> Option<u32> {
+        match self.source {
+            TransferRequestSource::YouthTeam { team, .. } => Some(team),
+            _ => None,
+        }
     }
 
     pub fn horizon(&self) -> RecruitmentHorizon {

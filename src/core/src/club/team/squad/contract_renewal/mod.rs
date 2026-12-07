@@ -2126,6 +2126,7 @@ mod loanee_evaluate_tests {
         let plan = player.plan.as_mut().unwrap();
         plan.intention.objective = OwnershipObjective::DevelopForSale;
         plan.mandate.prospect_appraisal = Some(ProspectAppraisal {
+            youth_team: None,
             incumbent: None,
             home_share: 0.1,
             confidence: 0.8,

@@ -459,6 +459,15 @@ impl Player {
         }
     }
 
+    /// A roster commitment to a recent senior signing. Inherited squad plans and
+    /// development contracts leave the coach free to assign a reserve or youth squad.
+    pub(crate) fn has_protected_senior_signing(&self, date: NaiveDate) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            Some(plan.started) == self.last_transfer_date
+                && plan.role != PlayerPlanRole::Development
+        }) && self.signing_protection_active(date)
+    }
+
     /// The share of his club's matches he has actually started, and the
     /// matches behind it. The one reading every mandate-aware pass
     /// compares against what he was promised.

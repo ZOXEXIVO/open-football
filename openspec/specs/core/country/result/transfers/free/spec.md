@@ -32,14 +32,16 @@ A club SHALL use the ability floor of its open request and rank eligible free ag
 - **THEN** the club ranks the candidate within the range first and keeps the other eligible
 
 ### Requirement: No free-agent signing lands surplus on arrival
-Every free-agent route SHALL apply the squad-fit rule the paid recruitment paths apply. The routes are request
-matching, staged depth negotiations, emergency fills, the market-clearing pass and pre-contract agreements. No route
-SHALL sign a player who would be surplus in the buying club's main squad on the day he arrives. A signing that
-displaces a weaker incumbent SHALL remain allowed. A squad too thin to field a side SHALL still take who it can get.
+Every free-agent route SHALL assess fit for the squad the player would join. Request matching, staged depth negotiations,
+emergency fills, market clearing and pre-contracts for senior roles SHALL assess the first-team position group and decline
+a player who would arrive surplus. A signing can displace a weaker incumbent, and a squad too thin to field a side can
+still take who it can get. For a named U18 or U19
+vacancy the club SHALL assess the youth team's need, registration room and the player's eligibility on the joining date.
+The club's wage and registration rules apply to both routes.
 
 #### Scenario: A fourth keeper below the third is refused
-- **WHEN** a club already carries three senior goalkeepers and a free agent ranks below all three
-- **THEN** no free-agent route signs him to that club
+- **WHEN** a club already carries three senior goalkeepers and a free agent considered for its first team ranks below all three
+- **THEN** the club declines the proposed senior signing
 
 #### Scenario: A better keeper may displace the weakest
 - **WHEN** a free agent would outrank the club's third goalkeeper
@@ -50,20 +52,18 @@ displaces a weaker incumbent SHALL remain allowed. A squad too thin to field a s
 - **THEN** a club where he would arrive surplus is not a candidate, however well his quality band fits it
 
 #### Scenario: A deal in flight is dropped once the position fills
-- **WHEN** a staged free-agent pursuit or a pre-contract reaches completion, and the buyer has filled the position
+- **WHEN** a staged free-agent pursuit or a pre-contract for a senior role reaches completion, and the buyer has filled the position
   since it was agreed
 - **THEN** the signing does not complete, because he would now arrive surplus
 
 ### Requirement: A free agent is offered the role his arrival would give him
-The role a club offers a free agent SHALL be the squad status he would hold on arrival. That status is his rank in the
-buying club's main-squad position group, counting him, capped by the club's own level. It is the same ranking the
-club's monthly squad-status pass applies. The same role SHALL drive:
-- the offer's wage weighting;
-- the player's acceptance scoring;
-- any role promise installed on his contract.
+The role a club offers a free agent SHALL reflect the squad he would join. For a first-team signing the club SHALL use the
+monthly squad-status ranking for his position group, including the player and applying the club's level cap. A named U18
+or U19 signing SHALL carry a prospect role with the agreed youth team. The offered role SHALL govern wage weighting,
+the player's acceptance assessment and any role promise in the contract.
 
-A route whose pitch is a modest squad role MAY offer less than that projection. No route SHALL offer more. A backup
-role or anything below it SHALL carry no role promise.
+A club MAY offer a more modest senior role than its projection. The projection is the highest senior role it may offer.
+A senior backup or lower offer carries no squad-status promise.
 
 #### Scenario: A third keeper is offered a backup's role
 - **WHEN** a free agent would rank behind the buying club's two best goalkeepers
@@ -76,8 +76,14 @@ role or anything below it SHALL carry no role promise.
 - **AND** the monthly pass does not demote him below it while the promise binds
 
 #### Scenario: A pre-contract uses the same projection
-- **WHEN** a club agrees a pre-contract with an out-of-contract player from another domestic club
-- **THEN** the promised role is his projected rank at the buying club, not a role read off the league baseline alone
+- **WHEN** a club agrees a pre-contract for a first-team role with a player whose contract at another domestic club is expiring
+- **THEN** the promised role reflects his projected rank in the buyer's first-team position group
+
+#### Scenario: A U19 recruit turns 20 before a pre-contract takes effect
+
+- **WHEN** a player is 19 today and a domestic club has an open U19 role
+- **THEN** the club can offer that role for a joining date through the day before his 20th birthday, subject to the other signing conditions
+- **AND** a joining date on or after his 20th birthday makes him ineligible for that offer
 
 ### Requirement: A free agent's acceptance respects his level floor
 

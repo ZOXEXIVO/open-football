@@ -188,6 +188,7 @@ impl TermsFixtures {
         let main = club.teams.main().unwrap();
         let ladder = main.squad_ladder();
         let ctx = RequestBuyerContext {
+            youth_place: false,
             club_id: 0,
             club_score: main.reputation.overall_score(),
             league_reputation: 5000,

@@ -14,14 +14,15 @@ use chrono::NaiveDate;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 
+use crate::club::academy::ClubAcademy;
 use crate::club::staff::CoachProfile;
 use crate::club::staff::goalkeeping::{
-    GoalkeepingDepartment, KeeperAdvice, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan,
-    KeeperSelectionBrief, KeeperTier,
+    GoalkeepingDepartment, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan, KeeperSelectionBrief,
+    KeeperTier,
 };
 use crate::club::staff::perception::{FootballObserver, SeniorRole};
 use crate::r#match::engine::teamplay::standard::MatchStandard;
-use crate::{Club, Player, Team, TeamType};
+use crate::{Club, Person, Player, PlayerFieldPositionGroup, Team, TeamType};
 
 /// Jobs which justify a permanent senior registration. The emergency deputy,
 /// academy nominees and heirs can also be called up for a single fixture.
@@ -31,12 +32,62 @@ pub(crate) struct SeniorKeeperRoles {
     pub(crate) deputy: Option<u32>,
     pub(crate) emergency: Option<u32>,
     pub(crate) third: Option<u32>,
-    pub(crate) reserve_programme: Option<u32>,
 }
 
 impl SeniorKeeperRoles {
     pub(crate) fn contains(&self, player: u32) -> bool {
         [self.first, self.deputy, self.third].contains(&Some(player))
+    }
+
+    /// Prefer regular football, then an adult reserve or the keeper's own age group.
+    pub(crate) fn development_team(
+        teams: &[Team],
+        birth: NaiveDate,
+        date: NaiveDate,
+        occupancy: impl Fn(usize) -> (usize, usize),
+    ) -> Option<usize> {
+        teams
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.team_type != TeamType::Main && t.team_type.accepts_development_age(birth, date)
+            })
+            .filter_map(|(i, t)| {
+                let (count, squad_size) = occupancy(i);
+                if t.team_type.is_youth() && squad_size >= ClubAcademy::SOFT_MAX_YOUTH_SIZE {
+                    return None;
+                }
+                let minutes = t.has_playing_programme(date)
+                    && count < PlayerFieldPositionGroup::Goalkeeper.minimum_viable_depth();
+                Some((
+                    (
+                        !minutes,
+                        !minutes && !t.team_type.is_senior_reserve(),
+                        count,
+                        t.team_type.development_age_cap().unwrap_or(u8::MAX),
+                        t.id,
+                    ),
+                    i,
+                ))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, i)| i)
+    }
+
+    /// A registered third keeper rarely has competitive minutes. If two senior jobs
+    /// are filled and only one other keeper is on the first team, he holds that job
+    /// until the department can identify a replacement.
+    fn incumbent_third(main: &Team, first: Option<u32>, deputy: Option<u32>) -> Option<u32> {
+        let occupied = [first?, deputy?];
+        if !occupied.iter().all(|&id| main.players.contains(id)) {
+            return None;
+        }
+        let mut remaining = main
+            .players
+            .iter()
+            .filter(|p| KeeperRoom::available_member(p) && !occupied.contains(&p.id));
+        let incumbent = remaining.next()?;
+        remaining.next().is_none().then_some(incumbent.id)
     }
 
     pub(crate) fn for_squads(teams: &[Team], main: &Team, date: NaiveDate) -> Self {
@@ -51,53 +102,35 @@ impl SeniorKeeperRoles {
         let first = plan.number_one().filter(|&id| {
             member(id).is_some_and(|(team, p)| team.id == main.id || level(p).is_some())
         });
-        let deputy = plan.credible_deputy();
-        let mut reserve_programme = None;
-        let third = plan.third().filter(|&id| {
-            let Some((team, p)) = member(id) else {
-                return false;
-            };
-            let Some((_, cover)) = deputy.and_then(member) else {
-                return false;
-            };
-            let ready = level(p)
-                .zip(level(cover))
-                .is_some_and(|(third, second)| third.saturating_add(16) >= second);
-            if !ready {
-                return false;
-            }
-            reserve_programme = teams
-                .iter()
-                .filter(|t| t.team_type.is_senior_reserve() && t.league_id.is_some())
-                .map(|t| {
-                    (
-                        t.players
-                            .iter()
-                            .filter(|k| {
-                                k.positions.is_goalkeeper()
-                                    && k.id != id
-                                    && Some(k.id) != deputy
-                                    && Some(k.id) != first
-                            })
-                            .count(),
-                        t.id,
-                    )
-                })
-                .filter(|(count, _)| *count < 2)
-                .min()
-                .map(|(_, id)| id);
-            reserve_programme.is_some()
-                || team.id == main.id
-                    && plan
-                        .advice_for(id)
-                        .any(|a| a.advice == KeeperAdvice::KeepHimAsTheSeniorVoice)
+        // A senior can hold the backup job while the department searches for an upgrade.
+        // Pulling an academy keeper up permanently still requires evidence of readiness.
+        let established = |team: &Team, p: &Player| {
+            (team.id == main.id || team.team_type.is_senior_reserve()) && p.age(date) > 21
+        };
+        let deputy = plan.deputy().filter(|&id| {
+            plan.credible_deputy() == Some(id)
+                || member(id).is_some_and(|(team, p)| established(team, p))
         });
+        let third = plan
+            .third()
+            .filter(|&id| {
+                let Some((team, p)) = member(id) else {
+                    return false;
+                };
+                let Some((_, cover)) = deputy.and_then(member) else {
+                    return false;
+                };
+                established(team, p)
+                    || level(p)
+                        .zip(level(cover))
+                        .is_some_and(|(third, second)| third.saturating_add(16) >= second)
+            })
+            .or_else(|| Self::incumbent_third(main, first, deputy));
         Self {
             first,
             deputy,
             emergency: plan.deputy().filter(|_| deputy.is_none()),
             third,
-            reserve_programme,
         }
     }
 }

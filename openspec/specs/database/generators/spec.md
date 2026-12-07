@@ -20,29 +20,36 @@ The procedural id sequence used for generated players SHALL be seeded past the h
 - **THEN** none of the generated players' ids SHALL collide with any id present in the seed player database
 
 ### Requirement: A club with any seed-supplied players is fully seed-backed at the senior level
-When a club has at least one seed-supplied player record, every senior team type (Main, Reserve, B, U20, U21, U23) SHALL be populated exclusively from seed records for that club; senior squads are never a mix of seed-supplied and procedurally generated players. Academy teams (U18/U19) are always populated by the academy generator regardless of seed-data presence.
+When a club has seed-supplied players, all its squads, including U18 and U19, SHALL start with the records assigned to them. A squad with no assigned records starts empty. For a club without seed-supplied players, the academy generator fills its U18 and U19 squads.
 
 #### Scenario: A senior team bucket with no seed records for that type is left empty rather than backfilled
 - **WHEN** a club has seed player records but none of them place into a particular senior team type
 - **THEN** that team type SHALL end up with zero players rather than being topped up procedurally
 
 ### Requirement: Seed-supplied players are placed into a squad primarily by age, with a senior-readiness override
-A seed-supplied player SHALL be placed into a squad bucket according to an age ladder (U18 at or below 18, U19 at 19, U20 at 20, U21 at 21, U23 at 23, otherwise the senior squad), EXCEPT that a player at least 17 years old whose current ability meets or exceeds his club's own senior-quality floor for his position SHALL be placed directly into the senior squad regardless of his age.
+For initial placement the generator SHALL choose the youngest available squad whose age limit the player meets in the opening calendar year, progressing through U18, U19, U20, U21 and U23 to the senior side. A player at least 17 years old whose recorded ability meets the club's senior floor for his position qualifies for initial senior placement. An explicit placement hint takes precedence when the club has the named squad.
+
+When more than three goalkeepers qualify for the first team, the generator SHALL honour explicit first-team placements and fill the remaining goalkeeper roles by recorded current ability. It SHALL assign surplus keepers to an existing adult reserve side, or to the youngest available development side they qualify for on the simulation's opening date. A keeper with no eligible alternative stays with the first team.
 
 #### Scenario: An age-ladder placement is overridden for an ability-proven teenager
-- **WHEN** a 19-year-old seed-supplied player's current ability is at or above the level of his club's established (21+) players at his position, given the club's reputation
+- **WHEN** a 19-year-old seed-supplied forward's current ability is at or above the level of his club's established (21+) players at his position, given the club's reputation
 - **THEN** he SHALL be placed in the club's senior squad rather than an age-appropriate youth squad
 
 #### Scenario: The age floor holds regardless of ability below the minimum senior-ready age
-- **WHEN** a seed-supplied player is younger than 17
+- **WHEN** a seed-supplied player without an explicit placement is younger than 17
 - **THEN** he SHALL be placed by the age ladder alone, never promoted to the senior squad by ability
 
 #### Scenario: An explicit placement hint from the data always wins
 - **WHEN** a seed-supplied player record carries an explicit team-type placement hint and the club has a matching squad bucket
 - **THEN** he SHALL be placed in that bucket, overriding both the age ladder and the senior-readiness override
 
+#### Scenario: An imported fourth keeper turns 21 just after opening day
+
+- **WHEN** the three first-team jobs are filled, the fourth keeper has no explicit placement, the club has a U20 side and the keeper turns 21 the day after the season opens
+- **THEN** an existing adult reserve side receives him first, and a club without one can register him with its U20s on opening day
+
 ### Requirement: Procedurally generated squads meet minimum size and position-coverage floors
-For a team without seed data, the generator SHALL produce a squad covering all four position buckets (goalkeeper, defender, midfielder, striker) in every generated team, and SHALL guarantee at least 25 total players for a Main (first) team.
+The generator SHALL cover all four position groups in every procedurally filled squad. It SHALL generate three goalkeepers for a first team and two for each reserve or youth team. A generated first team SHALL have at least 25 players.
 
 #### Scenario: A generated Main squad never falls below 25 players
 - **WHEN** a Main team is generated procedurally and the randomised per-bucket counts sum below 25

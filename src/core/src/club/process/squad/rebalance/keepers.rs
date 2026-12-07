@@ -1,5 +1,6 @@
 use super::{MoveReason, PendingMove};
-use crate::{Club, Person, Player, PlayerStatusType, TeamType};
+use crate::club::process::squad::SeniorKeeperRoles;
+use crate::{Club, Person, Player, PlayerFieldPositionGroup, PlayerStatusType};
 use chrono::NaiveDate;
 use std::cmp::Reverse;
 
@@ -27,17 +28,22 @@ impl Club {
                 p.positions.is_goalkeeper()
                     && !roles.contains(p.id)
                     && !p.is_force_match_selection
-                    && !p.signing_protection_active(date)
+                    && !p.has_protected_senior_signing(date)
                     && !p.move_is_agreed()
                     && !p.is_on_loan()
             })
             .collect();
         excess.sort_by_key(|p| (Reverse(p.age(date)), p.id));
-        let fits = |p: &Player, to: usize| {
-            teams[to]
-                .team_type
-                .development_age_cap()
-                .is_none_or(|cap| p.age(date) <= cap)
+        let outfield: Vec<_> = teams
+            .iter()
+            .zip(&counts)
+            .map(|(t, n)| t.players.len() - n)
+            .collect();
+        let destination = |p: &Player, counts: &[usize], leaving: Option<usize>| {
+            SeniorKeeperRoles::development_team(teams, p.birth_date, date, |i| {
+                let keepers = counts[i] - usize::from(Some(i) == leaving);
+                (keepers, outfield[i] + keepers)
+            })
         };
         let mut moves = Vec::new();
         for id in [roles.first, roles.deputy, roles.third]
@@ -55,14 +61,28 @@ impl Club {
             if p.is_force_match_selection {
                 continue;
             }
-            if counts[from] <= 1 && teams[from].league_id.is_some() {
-                let Some(i) = excess.iter().position(|k| fits(k, from)) else {
-                    continue;
-                };
-                moves.push(PendingMove::development(main, from, excess.remove(i).id));
-                counts[from] += 1;
+            let donor_needs_cover = counts[from] <= 1 && teams[from].has_playing_programme(date);
+            if donor_needs_cover
+                || counts[main] >= PlayerFieldPositionGroup::Goalkeeper.ideal_squad_depth()
+            {
+                let exchange = excess.iter().enumerate().find_map(|(i, k)| {
+                    let to = if donor_needs_cover {
+                        teams[from]
+                            .team_type
+                            .accepts_development_age(k.birth_date, date)
+                            .then_some(from)
+                    } else {
+                        destination(k, &counts, Some(from))
+                    };
+                    to.map(|to| (i, to))
+                });
+                let Some((i, to)) = exchange else { continue };
+                moves.push(PendingMove::development(main, to, excess.remove(i).id));
+                counts[to] += 1;
+                counts[main] -= 1;
             }
             counts[from] -= 1;
+            counts[main] += 1;
             moves.push(PendingMove {
                 from,
                 to: main,
@@ -79,24 +99,7 @@ impl Club {
         }
         let mut blocked = Vec::new();
         for p in excess {
-            let destination = teams
-                .iter()
-                .enumerate()
-                .filter(|(i, t)| {
-                    *i != main
-                        && t.team_type != TeamType::Main
-                        && t.league_id.is_some()
-                        && fits(p, *i)
-                        && counts[*i] + usize::from(roles.reserve_programme == Some(t.id)) < 2
-                })
-                .min_by_key(|(i, t)| {
-                    (
-                        counts[*i],
-                        t.team_type.development_age_cap().unwrap_or(u8::MAX),
-                        t.id,
-                    )
-                });
-            if let Some((to, _)) = destination {
+            if let Some(to) = destination(p, &counts, None) {
                 moves.push(PendingMove::development(main, to, p.id));
                 counts[to] += 1;
             } else if roles.emergency != Some(p.id) {

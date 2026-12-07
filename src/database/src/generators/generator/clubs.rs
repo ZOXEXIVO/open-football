@@ -3,7 +3,7 @@ use crate::generators::player::OdbPositionCode;
 use crate::generators::world_start::WorldStart;
 use crate::generators::{PlayerGenerator, StaffGenerator};
 use crate::loaders::{ClubEntity, ClubTeamEntity, OdbPlayer, PlayersOdb};
-use chrono::Datelike;
+use chrono::{Datelike, NaiveDate};
 use core::club::academy::ClubAcademy;
 use core::club::board::vision::VisionYouthFocus;
 use core::context::NaiveTime;
@@ -18,7 +18,9 @@ use core::{
     TrainingSchedule,
 };
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::mem::take;
 use std::str::FromStr;
 
 use super::DatabaseGenerator;
@@ -40,7 +42,7 @@ impl DatabaseGenerator {
             player_generator,
             staff_generator,
             odb: data.players_odb.as_ref(),
-            now_year: WorldStart::utc_today().year(),
+            opening: WorldStart::date(),
         };
 
         // Parallelise club construction: each club hydrates or generates 25-200
@@ -143,7 +145,7 @@ struct ClubFactory<'a, 'seed> {
     player_generator: &'a PlayerGenerator,
     staff_generator: &'a StaffGenerator,
     odb: Option<&'a PlayersOdb>,
-    now_year: i32,
+    opening: NaiveDate,
 }
 
 impl ClubFactory<'_, '_> {
@@ -273,7 +275,7 @@ impl ClubFactory<'_, '_> {
         Some(OdbSquadPlacement::distribute(
             players,
             &available_team_types,
-            self.now_year,
+            self.opening,
             club_reputation,
         ))
     }
@@ -468,9 +470,10 @@ impl OdbSquadPlacement {
     fn distribute(
         players: &[OdbPlayer],
         available: &[TeamType],
-        now_year: i32,
+        opening: NaiveDate,
         club_reputation: TeamReputation,
     ) -> HashMap<TeamType, Vec<OdbPlayer>> {
+        let now_year = opening.year();
         let has = |tt: TeamType| available.contains(&tt);
         let anchor = ClubLevelAnchor::for_reputation(club_reputation.overall_score());
         // Position group per record and the club's senior bar per group,
@@ -534,7 +537,54 @@ impl OdbSquadPlacement {
             out.entry(target).or_default().push(p.clone());
         }
 
+        Self::place_surplus_keepers(&mut out, available, opening);
         out
+    }
+
+    fn has_main_hint(player: &OdbPlayer) -> bool {
+        player.team_type_hint.as_deref() == Some("Main")
+    }
+
+    /// The age ladder sends every unassigned adult to Main. Allocate the three
+    /// goalkeeper jobs within that group before the opening registrations are
+    /// seeded, keeping explicit first-team hints even when they exceed the depth.
+    fn place_surplus_keepers(
+        squads: &mut HashMap<TeamType, Vec<OdbPlayer>>,
+        available: &[TeamType],
+        opening: NaiveDate,
+    ) {
+        let Some(main) = squads.get_mut(&TeamType::Main) else {
+            return;
+        };
+        let mut order: Vec<_> = main
+            .iter()
+            .filter(|p| {
+                OdbPositionCode::group(&p.positions) == PlayerFieldPositionGroup::Goalkeeper
+            })
+            .map(|p| (!Self::has_main_hint(p), Reverse(p.current_ability), p.id))
+            .collect();
+        let depth = PlayerFieldPositionGroup::Goalkeeper.ideal_squad_depth();
+        if order.len() <= depth {
+            return;
+        }
+        order.sort_unstable();
+        let surplus: HashSet<_> = order.into_iter().skip(depth).map(|(_, _, id)| id).collect();
+        let reserve = available.iter().copied().find(TeamType::is_senior_reserve);
+        for p in take(main) {
+            let team = if surplus.contains(&p.id) && !Self::has_main_hint(&p) {
+                reserve.or_else(|| {
+                    TeamType::YOUTH_PROGRESSION.iter().copied().find(|t| {
+                        available.contains(t) && t.accepts_development_age(p.birth_date, opening)
+                    })
+                })
+            } else {
+                None
+            };
+            squads
+                .entry(team.unwrap_or(TeamType::Main))
+                .or_default()
+                .push(p);
+        }
     }
 
     /// The senior squad this club actually has, in preference order.
@@ -632,6 +682,10 @@ mod placement_tests {
         const NOW: i32 = 2026;
         const SQUADS: [TeamType; 3] = [TeamType::Main, TeamType::U20, TeamType::U18];
 
+        fn opening() -> NaiveDate {
+            NaiveDate::from_ymd_opt(Self::NOW, 8, 1).unwrap()
+        }
+
         fn giant() -> TeamReputation {
             TeamReputation::new(9_300, 9_300, 9_300)
         }
@@ -670,14 +724,152 @@ mod placement_tests {
         }
 
         fn bucket_of(players: &[OdbPlayer], id: u32) -> TeamType {
-            let placed =
-                OdbSquadPlacement::distribute(players, &Self::SQUADS, Self::NOW, Self::giant());
+            let placed = OdbSquadPlacement::distribute(
+                players,
+                &Self::SQUADS,
+                Self::opening(),
+                Self::giant(),
+            );
             for (team_type, squad) in placed {
                 if squad.iter().any(|p| p.id == id) {
                     return team_type;
                 }
             }
             panic!("player {id} was dropped by the placement pass");
+        }
+    }
+
+    #[test]
+    fn imported_keeper_depth_uses_the_clubs_actual_reserve_or_age_eligible_squad() {
+        let mut keepers = [
+            (1, 150, 25),
+            (2, 140, 27),
+            (3, 135, 23),
+            (4, 134, 20),
+            (5, 120, 25),
+        ]
+        .map(|(id, level, age)| {
+            let mut p = Fx::forward(id, level, age);
+            p.positions[0].code = "GK".into();
+            p
+        });
+        keepers.reverse();
+        let placed = OdbSquadPlacement::distribute(
+            &keepers,
+            &[TeamType::Main, TeamType::Second, TeamType::U20],
+            Fx::opening(),
+            Fx::giant(),
+        );
+        let mut main: Vec<_> = placed[&TeamType::Main].iter().map(|p| p.id).collect();
+        main.sort_unstable();
+        assert_eq!(main, [1, 2, 3]);
+        assert_eq!(placed[&TeamType::Second].len(), 2);
+        assert_eq!(Fx::bucket_of(&keepers, 4), TeamType::U20);
+        assert_eq!(Fx::bucket_of(&keepers, 5), TeamType::Main);
+        let surplus = keepers.iter_mut().find(|p| p.id == 5).unwrap();
+        surplus.birth_date = NaiveDate::from_ymd_opt(Fx::NOW - 21, 8, 2).unwrap();
+        assert_eq!(Fx::bucket_of(&keepers, 5), TeamType::U20);
+        keepers.iter_mut().find(|p| p.id == 5).unwrap().birth_date =
+            NaiveDate::from_ymd_opt(Fx::NOW - 21, 8, 1).unwrap();
+        assert_eq!(Fx::bucket_of(&keepers, 5), TeamType::Main);
+    }
+
+    #[test]
+    #[ignore = "generates the shipped Italian and Spanish leagues and plays their first call-up window"]
+    fn italy_and_spain_select_three_real_keepers_for_each_level() {
+        use crate::{DatabaseGenerator, DatabaseLoader};
+        use chrono::Duration;
+        use core::InternationalCalendar;
+        use core::context::{GlobalContext, SimulationContext};
+        use core::league::Season;
+        let mut db = DatabaseLoader::load();
+        db.countries
+            .retain(|c| matches!(c.slug.as_str(), "italy" | "spain"));
+        assert_eq!(db.countries.len(), 2);
+        let mut world = DatabaseGenerator::generate(&db);
+        let first_monday = (0..7)
+            .map(|days| world.date + Duration::days(days))
+            .find(|&day| SimulationContext::new(day).is_week_beginning())
+            .unwrap();
+        let window =
+            InternationalCalendar::window_for(&Season::from_date(world.date.date()), 9).unwrap();
+        world.date = window.opens.and_hms_opt(0, 0, 0).unwrap();
+        world.process_world_national_team_callups();
+        for row in &db.countries {
+            let country = world.country(row.id).unwrap();
+            let mut distribution = [0; 5];
+            for club in &country.clubs {
+                let Some(main) = club.teams.main() else {
+                    continue;
+                };
+                let keepers = main
+                    .players
+                    .iter()
+                    .filter(|p| p.positions.is_goalkeeper())
+                    .count();
+                distribution[keepers.min(4)] += 1;
+                if club.teams.iter().any(|t| t.team_type.is_senior_reserve()) {
+                    assert!(
+                        keepers <= 3,
+                        "{} starts with {keepers} senior keepers",
+                        club.name
+                    );
+                }
+            }
+            println!(
+                "{} opening clubs by senior keepers (0, 1, 2, 3, 4+): {distribution:?}",
+                row.name
+            );
+            for team in [&country.national_team, &country.u21_national_team] {
+                let keepers: Vec<_> = team
+                    .squad
+                    .iter()
+                    .filter_map(|s| world.player(s.player_id))
+                    .filter(|p| p.positions.is_goalkeeper())
+                    .map(|p| p.full_name.to_string())
+                    .collect();
+                println!("{} {:?}: {keepers:?}", row.name, team.level);
+                assert_eq!(keepers.len(), 3);
+                assert_eq!(team.squad.len(), 23);
+                assert!(team.generated_squad.is_empty());
+            }
+            assert!(country.u21_national_team.squad.iter().all(|u| {
+                !country
+                    .national_team
+                    .squad
+                    .iter()
+                    .any(|s| s.player_id == u.player_id)
+            }));
+
+            let context =
+                GlobalContext::new(SimulationContext::new(first_monday)).with_country(row.id);
+            let mut reviewed = [0; 5];
+            let mut reserve_clubs = 0;
+            for club in &mut world.country_mut(row.id).unwrap().clubs {
+                let name = club.name.clone();
+                club.simulate(context.with_club(club.id, &name));
+                let Some(main) = club.teams.main() else {
+                    continue;
+                };
+                let keepers = main
+                    .players
+                    .iter()
+                    .filter(|p| p.positions.is_goalkeeper())
+                    .count();
+                reviewed[keepers.min(4)] += 1;
+                if club.teams.iter().any(|t| t.team_type.is_senior_reserve()) {
+                    reserve_clubs += 1;
+                    assert!(
+                        keepers <= 3,
+                        "{} has {keepers} senior keepers after review",
+                        club.name
+                    );
+                }
+            }
+            println!(
+                "{} after the weekly club review: {reviewed:?}, {reserve_clubs} clubs with adult reserves",
+                row.name
+            );
         }
     }
 

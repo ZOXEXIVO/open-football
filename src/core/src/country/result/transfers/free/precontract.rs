@@ -44,13 +44,14 @@ use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::{PreContractContact, PreContractSources};
 use crate::transfers::pipeline::{TransferNeedReason, TransferRequest, TransferRequestStatus};
 use crate::transfers::squad::arrival::ArrivalProjection;
+use crate::transfers::squad::youth::YouthRecruitment;
 use crate::transfers::view::club::ArrivalRoom;
 #[cfg(test)]
 use crate::transfers::view::club::ClubView;
 use crate::utils::IntegerUtils;
 use crate::{
     ClubAffair, Country, Person, Player, PlayerClubContract, PlayerFieldPositionGroup,
-    PlayerSquadStatus, PlayerStatusType,
+    PlayerSquadStatus, PlayerStatusType, Team,
 };
 use chrono::{Days, NaiveDate};
 use log::debug;
@@ -122,6 +123,7 @@ impl StagedPreContract {
             date,
         )
         .with_personal_terms(terms);
+        ArrivalProjection::offer_requested_team(country, &mut offer, Some(self.request_id));
         let term = ArrivalTerm::permanent(self.joining, self.agreement.contract_years);
         if !ArrivalProjection::prepare_during(
             country,
@@ -621,15 +623,7 @@ impl PreContractManager {
             let Some(main_team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
                 continue;
             };
-            let Some(role) = BuyerRoleFit::arriving(
-                &main_team.squad_ladder(),
-                player.ability,
-                player.age,
-                player.group,
-            ) else {
-                continue;
-            };
-            let Some(request) = Self::request(club, player, role, config) else {
+            let Some((request, role)) = Self::request(club, player, main_team, config, date) else {
                 continue;
             };
             let age_preference = request.age_preference(player.age);
@@ -641,7 +635,8 @@ impl PreContractManager {
                 continue;
             }
             let fit = SquadFitSnapshot::build(club, player.group, joining, registration);
-            if !fit.is_emergency()
+            if request.youth_team().is_none()
+                && !fit.is_emergency()
                 && fit.surplus_for(request.horizon(), player.ability, player.potential, 0.5)
             {
                 continue;
@@ -654,7 +649,9 @@ impl PreContractManager {
             let cp = 0.1;
             let min_ca = FreeAgentMarketCalculator::min_acceptable_ca(club_score, player.group, cp);
             let max_ca = FreeAgentMarketCalculator::max_acceptable_ca(club_score, player.group, cp);
-            if player.ability < min_ca || player.ability > max_ca {
+            if (request.youth_team().is_none() && player.ability < min_ca)
+                || player.ability > max_ca
+            {
                 continue;
             }
 
@@ -681,11 +678,15 @@ impl PreContractManager {
                     country.reputation,
                 );
                 let term = ArrivalTerm::permanent(joining, contract_years);
-                if !ArrivalRoom::read(country, club, player.player_id, term).admits(
-                    player.arrival.nationality,
-                    0.0,
-                    annual_wage,
-                ) {
+                if !ArrivalRoom::for_team(
+                    country,
+                    club,
+                    player.player_id,
+                    term,
+                    request.youth_team(),
+                )
+                .admits(player.arrival.nationality, 0.0, annual_wage)
+                {
                     continue;
                 }
                 player.trace_development(club.id, request, role, date);
@@ -723,32 +724,58 @@ impl PreContractManager {
     fn request<'a>(
         club: &'a Club,
         player: &LeavingPlayer,
-        role: BuyerRoleFit,
+        main: &Team,
         config: &TransferConfig,
-    ) -> Option<&'a TransferRequest> {
+        date: NaiveDate,
+    ) -> Option<(&'a TransferRequest, BuyerRoleFit)> {
         let plan = &club.transfer_plan;
         if !plan.initialized {
             return None;
         }
+        let senior_role = BuyerRoleFit::arriving(
+            &main.squad_ladder(),
+            player.ability,
+            player.age,
+            player.group,
+        );
+        // Build the youth view once: the request loop below asks about the
+        // same club roster for every request that names a youth side.
+        let recruitment = plan
+            .transfer_requests
+            .iter()
+            .any(|r| r.youth_team().is_some())
+            .then(|| YouthRecruitment::at(club, date));
         plan.transfer_requests
             .iter()
-            .filter(|request| {
-                request.board_approved != Some(false)
+            .filter(|r| {
+                r.board_approved != Some(false)
                     && !matches!(
-                        request.status,
+                        r.status,
                         TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
                     )
-                    && request.position.position_group() == player.group
-                    && request.admits(player.ability, config.free_agent_ability_slack)
-                    && request.supports_development(
+                    && r.position.position_group() == player.group
+                    && r.admits(player.ability, config.free_agent_ability_slack)
+            })
+            .filter_map(|request| {
+                let role = if let Some(team) = request.youth_team() {
+                    recruitment
+                        .as_ref()?
+                        .offers(team, player.group, player.age)
+                        .then_some(BuyerRoleFit::YouthProspect)?
+                } else {
+                    senior_role?
+                };
+                request
+                    .supports_development(
                         player.age,
                         player.arrival.level,
                         player.potential,
                         player.recent_growth,
                         role.offers_development_minutes(),
                     )
+                    .then_some((request, role))
             })
-            .max_by(|a, b| {
+            .max_by(|(a, _), (b, _)| {
                 a.age_preference(player.age)
                     .total_cmp(&b.age_preference(player.age))
             })
@@ -996,6 +1023,58 @@ mod tests {
             Some(11)
         );
         assert!(leaving[2].experience.sample().is_none());
+    }
+
+    #[test]
+    fn a_youth_precontract_requires_an_eligible_place_on_the_joining_date() {
+        use crate::transfers::pipeline::TransferRequestSource;
+        use crate::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+        let today = PreContractFixtures::d(2026, 3, 1);
+        let mut player = PreContractFixtures::leaving_player(42, today, 90);
+        player.birth_date = PreContractFixtures::d(2006, 6, 1);
+        let arrival = ArrivalCandidate::observed(&player, today);
+        let seller =
+            PreContractFixtures::club(100, PreContractFixtures::team(11, 100, vec![player]));
+        let mut buyer = PreContractFixtures::buyer_club(200);
+        let mut youth = PreContractFixtures::team(22, buyer.id, vec![]);
+        youth.team_type = TeamType::U19;
+        let mut coach = StaffStub::build();
+        coach.id = 800;
+        coach.contract = Some(StaffClubContract::new(
+            10_000,
+            PreContractFixtures::d(2029, 6, 30),
+            StaffPosition::U19Manager,
+            StaffStatus::Active,
+        ));
+        youth.staffs.push(coach);
+        buyer.teams.teams.push(youth);
+        let request = &mut buyer.transfer_plan.transfer_requests[0];
+        request.reason = TransferNeedReason::DevelopmentSigning;
+        request.source = TransferRequestSource::YouthTeam {
+            team: 22,
+            coach: 800,
+            max_age: 19,
+        };
+        let mut decision = StagedPreContract {
+            joining: PreContractFixtures::d(2026, 5, 31),
+            request_id: request.id,
+            arrival,
+            player_id: 42,
+            from_club_id: seller.id,
+            to_club_id: buyer.id,
+            agreement: PreContractFixtures::agreement_to(buyer.id, today),
+        };
+        decision.agreement.promised_status = Some(PlayerSquadStatus::HotProspectForTheFuture);
+        let country = PreContractFixtures::country(vec![seller, buyer]);
+        assert_eq!(
+            decision
+                .offered_terms(&country, today)
+                .unwrap()
+                .agreed_youth_team(),
+            Some(22)
+        );
+        decision.joining = PreContractFixtures::d(2026, 6, 1);
+        assert!(decision.offered_terms(&country, today).is_none());
     }
 
     #[test]

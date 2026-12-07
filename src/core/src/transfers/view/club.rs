@@ -1,10 +1,12 @@
 //! What the market can read off a club without deciding anything.
 
+use crate::club::academy::ClubAcademy;
 use crate::club::player::transfer::PreContractAgreement;
 use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause};
 use crate::transfers::gate::fit::SquadRegistrationLimits;
 use crate::transfers::market::PreContractSources;
+use crate::transfers::pipeline::TransferRequest;
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::view::player::PlayerView;
 use crate::{Club, Country, Player, PlayerClubContract, ReputationLevel, StaffPosition, TeamType};
@@ -96,7 +98,7 @@ impl LoanRegistration {
         }
     }
 
-    fn book(self, calendar: &mut RegistrationCalendar, home: u32) {
+    fn book(self, calendar: &mut RegistrationCalendar, home: u32, senior: bool) {
         calendar.book(
             ArrivalTerm {
                 start: NaiveDate::MIN,
@@ -112,7 +114,7 @@ impl LoanRegistration {
                     start: self.end,
                     end: None,
                 },
-                true,
+                senior,
                 self.passport != home,
                 self.full_wage,
             );
@@ -132,12 +134,23 @@ pub(crate) struct ArrivalRoom {
 
 impl ArrivalRoom {
     pub(crate) fn read(country: &Country, club: &Club, except: u32, term: ArrivalTerm) -> Self {
+        Self::for_team(country, club, except, term, None)
+    }
+
+    pub(crate) fn for_team(
+        country: &Country,
+        club: &Club,
+        except: u32,
+        term: ArrivalTerm,
+        youth: Option<u32>,
+    ) -> Self {
         Self::with_loans(
             country,
             club,
             except,
             term,
             ClubView::loans(country, club.id),
+            youth,
         )
     }
 
@@ -147,6 +160,7 @@ impl ArrivalRoom {
         except: u32,
         term: ArrivalTerm,
         loans: impl Iterator<Item = LoanRegistration>,
+        youth: Option<u32>,
     ) -> Self {
         let mut calendar = RegistrationCalendar {
             term,
@@ -167,19 +181,19 @@ impl ArrivalRoom {
                 };
                 calendar.book(
                     stay,
-                    main,
+                    Some(team.id) == youth.or(main_team),
                     main && player.country_id != country.id,
                     player.roster_wage(),
                 );
             }
         }
         for loan in loans {
-            loan.book(&mut calendar, country.id);
+            loan.book(&mut calendar, country.id, youth.is_none());
         }
         for pool in country.transfer_market.incoming_from_pool(club.id, except) {
             calendar.book(
                 pool.term,
-                true,
+                pool.youth_team == youth,
                 pool.nationality != 0 && pool.nationality != country.id,
                 pool.annual_wage,
             );
@@ -191,7 +205,7 @@ impl ArrivalRoom {
                 .map_or(agreement.agreed_on, |c| c.expiration);
             calendar.book(
                 ArrivalTerm::permanent(joining, agreement.contract_years),
-                true,
+                agreement.youth_team() == youth,
                 player.country_id != 0 && player.country_id != country.id,
                 agreement.annual_wage,
             );
@@ -212,17 +226,23 @@ impl ArrivalRoom {
             });
             calendar.book(
                 stay,
-                true,
+                talk.current_offer.youth_team() == youth,
                 passport.is_some_and(|id| id != 0 && id != country.id),
                 Self::talk_wage(talk),
             );
         }
         let peak = calendar.peak();
-        let cap = club
-            .board
-            .season_targets
-            .as_ref()
-            .map_or(ClubView::DEFAULT_MAX_SQUAD, |t| t.max_squad_size as usize);
+        let cap = ClubView::squad_capacity(club, youth);
+        // The league's foreign quota applies to the senior registration list;
+        // a named youth place is not part of it.
+        let foreign_places = if youth.is_some() {
+            None
+        } else {
+            country
+                .regulations
+                .foreign_player_limit
+                .map(|limit| i32::from(limit) - peak.foreigners)
+        };
         let wages = club
             .board
             .season_targets
@@ -232,10 +252,7 @@ impl ArrivalRoom {
         Self {
             home: country.id,
             places: cap as i32 - peak.places,
-            foreign_places: country
-                .regulations
-                .foreign_player_limit
-                .map(|limit| i32::from(limit) - peak.foreigners),
+            foreign_places,
             upfront: club
                 .finance
                 .transfer_budget
@@ -328,6 +345,54 @@ impl ClubView {
         Self::registration_places(club) > 0
     }
 
+    pub(crate) fn youth_registration(
+        club: &Club,
+        id: u32,
+        birth: NaiveDate,
+        date: NaiveDate,
+    ) -> Option<usize> {
+        club.teams.iter().position(|team| {
+            team.id == id
+                && matches!(team.team_type, TeamType::U18 | TeamType::U19)
+                && team.team_type.accepts_development_age(birth, date)
+        })
+    }
+
+    pub(crate) fn can_accept_for(club: &Club, youth: Option<u32>) -> bool {
+        youth.map_or_else(
+            || Self::can_accept_player(club),
+            |id| {
+                club.teams
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|team| team.players.len() < Self::squad_capacity(club, youth))
+            },
+        )
+    }
+
+    fn squad_capacity(club: &Club, youth: Option<u32>) -> usize {
+        if let Some(id) = youth {
+            return club
+                .teams
+                .iter()
+                .find(|t| t.id == id && matches!(t.team_type, TeamType::U18 | TeamType::U19))
+                .map_or(0, |_| ClubAcademy::SOFT_MAX_YOUTH_SIZE);
+        }
+        club.board
+            .season_targets
+            .as_ref()
+            .map_or(Self::DEFAULT_MAX_SQUAD, |t| t.max_squad_size as usize)
+    }
+
+    pub(crate) fn requested_team(club: &Club, request: Option<u32>) -> Option<u32> {
+        let id = request?;
+        club.transfer_plan
+            .transfer_requests
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(TransferRequest::youth_team)
+    }
+
     /// The market processes free signings before the day's physical loan returns.
     pub(crate) fn awaits_loan_departure(
         country: &Country,
@@ -344,7 +409,8 @@ impl ClubView {
         let Some(team) = buyer.teams.main() else {
             return false;
         };
-        let full = !Self::can_accept_player(buyer);
+        let senior = agreement.youth_team().is_none();
+        let full = senior && !Self::can_accept_player(buyer);
         let quota = SquadRegistrationLimits::new(country.id, &country.regulations)
             .count(buyer)
             .would_block(player.country_id);
@@ -355,17 +421,13 @@ impl ClubView {
                 && p.committed_departure().is_some_and(|end| end <= date)
                 && (full
                     || (quota && p.country_id != country.id)
-                    || p.position().position_group() == player.position().position_group())
+                    || (senior
+                        && p.position().position_group() == player.position().position_group()))
         })
     }
 
     pub(crate) fn registration_places(club: &Club) -> usize {
-        let max_squad = club
-            .board
-            .season_targets
-            .as_ref()
-            .map(|t| t.max_squad_size as usize)
-            .unwrap_or(Self::DEFAULT_MAX_SQUAD);
+        let max_squad = Self::squad_capacity(club, None);
         let main_squad = club.teams.main().map(|t| t.players.len()).unwrap_or(0);
         max_squad.saturating_sub(main_squad)
     }
@@ -399,7 +461,7 @@ impl ClubView {
         upfront: f64,
         term: ArrivalTerm,
     ) -> bool {
-        Self::can_reserve_offer_during(country, buyer, player, passport, upfront, 0, term)
+        Self::can_reserve_offer_during(country, buyer, player, passport, upfront, 0, term, None)
     }
 
     pub(crate) fn can_reserve_offer_during(
@@ -410,6 +472,7 @@ impl ClubView {
         upfront: f64,
         wage: u32,
         term: ArrivalTerm,
+        youth: Option<u32>,
     ) -> bool {
         let Some(club) = country.clubs.iter().find(|c| c.id == buyer) else {
             return false;
@@ -417,7 +480,7 @@ impl ClubView {
         let passport = passport
             .or_else(|| PlayerView::find_player_in_country(country, player).map(|p| p.country_id))
             .unwrap_or(0);
-        ArrivalRoom::read(country, club, player, term).admits(passport, upfront, wage)
+        ArrivalRoom::for_team(country, club, player, term, youth).admits(passport, upfront, wage)
     }
 
     pub(crate) fn available_upfront(country: &Country, buyer: u32, except: u32) -> Option<f64> {
@@ -630,8 +693,37 @@ mod tests {
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::offer::PersonalTermsOffer;
     use crate::transfers::deal::offer::TransferOffer;
-    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
     use chrono::Duration;
+
+    #[test]
+    fn a_named_youth_place_sits_outside_the_senior_foreign_quota() {
+        let date = TestDate::today();
+        let club = TestClub::new(2)
+            .teams(vec![
+                TestTeam::new(20)
+                    .club_id(2)
+                    .team_type(TeamType::Main)
+                    .build(),
+                TestTeam::new(22)
+                    .club_id(2)
+                    .team_type(TeamType::U19)
+                    .build(),
+            ])
+            .build();
+        let mut country = TestCountry::new(1).clubs(vec![club]).build();
+        country.regulations.foreign_player_limit = Some(0);
+        let term = ArrivalTerm {
+            start: date,
+            end: None,
+        };
+        let club = &country.clubs[0];
+        assert!(!ArrivalRoom::read(&country, club, 99, term).admits(9, 0.0, 0));
+        assert!(
+            ArrivalRoom::for_team(&country, club, 99, term, Some(22)).admits(9, 0.0, 0),
+            "a foreign prospect's youth registration is not a senior foreign slot"
+        );
+    }
 
     #[test]
     fn loan_and_precontract_use_the_same_place_and_payroll_on_successive_days() {

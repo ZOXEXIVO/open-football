@@ -210,15 +210,11 @@ impl EmergencySignedTerms {
     /// promises so the post-arrival role-fit tick can't downgrade
     /// them silently.
     pub fn to_personal_terms(self) -> PersonalTermsOffer {
-        let squad_status_promise = match self.role {
-            BuyerRoleFit::KeyPlayer => Some(PromisedSquadStatus::KeyPlayer),
-            BuyerRoleFit::Starter => Some(PromisedSquadStatus::FirstTeamRegular),
-            BuyerRoleFit::Rotation => Some(PromisedSquadStatus::FirstTeamSquadRotation),
-            // Backup / Emergency are written without a role promise:
-            // the player accepted the short-term offer on its merits,
-            // there's no formal first-team commitment.
-            BuyerRoleFit::Backup | BuyerRoleFit::Emergency => None,
-        };
+        let squad_status_promise = self
+            .role
+            .promised_status()
+            .as_ref()
+            .and_then(PromisedSquadStatus::of_status);
         PersonalTermsOffer {
             pitch: self.pitch,
             pitch_eligible: self.pitch_eligible,
@@ -832,10 +828,11 @@ impl FreeAgentPass {
             .iter()
             .find(|c| c.id == agreement.to_club_id)?;
         let group = player.position().position_group();
+        let youth = agreement.youth_team();
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
         if buyer.teams.is_empty()
-            || !ClubView::can_accept_player(buyer)
-            || registration.count(buyer).would_block(player.country_id)
+            || !ClubView::can_accept_for(buyer, youth)
+            || (youth.is_none() && registration.count(buyer).would_block(player.country_id))
             || signings
                 .iter()
                 .any(|s| s.player_id == player.id || s.lands_in(buyer.id, group))
@@ -843,7 +840,8 @@ impl FreeAgentPass {
             return None;
         }
         let fit = SquadFitSnapshot::build(buyer, group, date, registration);
-        if !fit.is_emergency()
+        if youth.is_none()
+            && !fit.is_emergency()
             && fit.would_be_surplus(
                 AbilityEstimator::level_on(player, date),
                 PotentialEstimator::observable_ceiling(player, date),
@@ -856,6 +854,9 @@ impl FreeAgentPass {
             Some(PlayerSquadStatus::KeyPlayer) => BuyerRoleFit::KeyPlayer,
             Some(PlayerSquadStatus::FirstTeamRegular) => BuyerRoleFit::Starter,
             Some(PlayerSquadStatus::FirstTeamSquadRotation) => BuyerRoleFit::Rotation,
+            Some(PlayerSquadStatus::HotProspectForTheFuture) if youth.is_some() => {
+                BuyerRoleFit::YouthProspect
+            }
             _ => BuyerRoleFit::Backup,
         };
         Some(FreeAgentSigning {
@@ -2515,6 +2516,7 @@ impl TransferPlanSync {
 /// gates, ordering, and offer pricing all read so the request loop
 /// passes one context instead of seven scalars.
 struct RequestBuyerContext<'a> {
+    youth_place: bool,
     club_id: u32,
     club_score: f32,
     league_reputation: u16,
@@ -2586,18 +2588,25 @@ impl RequestCandidateGates {
         // No signing lands surplus: the fit rule every paid path applies,
         // then the role his arrival would give him. A side too thin to
         // field takes who it can get.
-        if !buyer.fit.is_emergency()
-            && buyer.fit.surplus_for(
-                request.horizon(),
-                candidate.ability,
-                candidate.potential,
-                0.5,
-            )
-        {
-            return Err(FreeAgentBlockReason::SurplusOnArrival);
-        }
-        let role = BuyerRoleFit::arriving(buyer.ladder, candidate.ability, candidate.age, group)
-            .ok_or(FreeAgentBlockReason::SurplusOnArrival)?;
+        let role = if request.youth_team().is_some() {
+            if !buyer.youth_place {
+                return Err(FreeAgentBlockReason::NoDevelopmentRole);
+            }
+            BuyerRoleFit::YouthProspect
+        } else {
+            if !buyer.fit.is_emergency()
+                && buyer.fit.surplus_for(
+                    request.horizon(),
+                    candidate.ability,
+                    candidate.potential,
+                    0.5,
+                )
+            {
+                return Err(FreeAgentBlockReason::SurplusOnArrival);
+            }
+            BuyerRoleFit::arriving(buyer.ladder, candidate.ability, candidate.age, group)
+                .ok_or(FreeAgentBlockReason::SurplusOnArrival)?
+        };
         if !request.supports_development(
             candidate.age,
             candidate.arrival.level,
@@ -2651,10 +2660,12 @@ impl RequestCandidateGates {
             return Err(FreeAgentBlockReason::MarketUnfamiliar);
         }
         // And could he be registered if he signed? The paid paths count
-        // their foreigner slots before bidding; this door did not.
-        if buyer
-            .foreign_slots
-            .would_block(candidate.nationality_country_id)
+        // their foreigner slots before bidding; this door did not. A named
+        // youth place sits outside the senior registration list.
+        if request.youth_team().is_none()
+            && buyer
+                .foreign_slots
+                .would_block(candidate.nationality_country_id)
         {
             return Err(FreeAgentBlockReason::NoRegistrationSlot);
         }
@@ -3293,35 +3304,49 @@ impl GlobalFreeAgentPool {
     fn has_registration_room(
         data: &SimulatorData,
         signing: &GlobalFreeAgentSigning,
-        passport: u32,
+        player: &Player,
         date: NaiveDate,
         reserved: bool,
     ) -> bool {
+        let passport = player.country_id;
         data.country(signing.buying_country_id)
             .is_some_and(|country| {
+                let youth = signing
+                    .agreed_terms
+                    .as_ref()
+                    .and_then(PersonalTermsOffer::agreed_youth_team);
+                let Some(buyer) = country
+                    .clubs
+                    .iter()
+                    .find(|c| c.id == signing.buying_club_id)
+                else {
+                    return false;
+                };
+                if youth.is_some_and(|id| {
+                    ClubView::youth_registration(buyer, id, player.birth_date, date).is_none()
+                }) {
+                    return false;
+                }
                 if !reserved {
-                    return ClubView::can_reserve_arrival_during(
+                    return ClubView::can_reserve_offer_during(
                         country,
                         signing.buying_club_id,
                         signing.player_id,
                         Some(passport),
                         0.0,
+                        0,
                         ArrivalTerm {
                             start: date,
                             end: None,
                         },
+                        youth,
                     );
                 }
-                country
-                    .clubs
-                    .iter()
-                    .find(|club| club.id == signing.buying_club_id)
-                    .is_some_and(|buyer| {
-                        ClubView::can_accept_player(buyer)
-                            && !SquadRegistrationLimits::new(country.id, &country.regulations)
-                                .count(buyer)
-                                .would_block(passport)
-                    })
+                ClubView::can_accept_for(buyer, youth)
+                    && (youth.is_some()
+                        || !SquadRegistrationLimits::new(country.id, &country.regulations)
+                            .count(buyer)
+                            .would_block(passport))
             })
     }
 
@@ -3346,8 +3371,13 @@ impl GlobalFreeAgentPool {
             .unwrap_or(0);
 
         // Pre-check 2: the buying club can still accept a player.
-        let passport = data.free_agents[player_idx].country_id;
-        if !Self::has_registration_room(data, signing, passport, date, reserved) {
+        if !Self::has_registration_room(
+            data,
+            signing,
+            &data.free_agents[player_idx],
+            date,
+            reserved,
+        ) {
             return false;
         }
 
@@ -3556,9 +3586,10 @@ impl GlobalFreeAgentPool {
             Some(0),
             i64::from(agent),
         );
-        TransferExecution::sign_into_main_team(
+        TransferExecution::register_signing(
             &mut buying_country.clubs[buying_club_idx],
             player,
+            terms,
             date,
         );
 

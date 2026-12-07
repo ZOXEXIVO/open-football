@@ -188,15 +188,17 @@ impl<'a> ShortlistBuyer<'a> {
         let group = man.position_group;
         capacity.budget(
             group,
+            man.age,
             level,
             man.nationality_country_id,
             confidence,
             fee,
             f64::from(man.salary),
         ) >= fee
-            && capacity
-                .destinations(group, level, man.nationality_country_id, man.salary, fee)
-                .any(|p| p.projected_share >= 0.5)
+            && (capacity.youth.place(group, man.age).is_some()
+                || capacity
+                    .destinations(group, level, man.nationality_country_id, man.salary, fee)
+                    .any(|p| p.projected_share >= 0.5))
     }
 }
 
@@ -1972,7 +1974,7 @@ mod market_fallback_age_tests {
         let capacity = DevelopmentCapacity::in_country(&country.clubs[0], &country, None, date);
         let group = PlayerFieldPositionGroup::Goalkeeper;
         assert!(capacity.external_place(group, ability, 1, 100_000, 10_000_000.0));
-        let budget = capacity.budget(group, ability, 1, 0.8, 10_000_000.0, 100_000.0);
+        let budget = capacity.budget(group, 19, ability, 1, 0.8, 10_000_000.0, 100_000.0);
         assert!(budget > 0.0);
         let request = &mut country.clubs[0].transfer_plan.transfer_requests[0];
         request.min_ability = ability + 1;

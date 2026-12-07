@@ -189,6 +189,11 @@ impl PoolSigningTerms {
             Some(PromisedSquadStatus::KeyPlayer) => BuyerRoleFit::KeyPlayer,
             Some(PromisedSquadStatus::FirstTeamRegular) => BuyerRoleFit::Starter,
             Some(PromisedSquadStatus::FirstTeamSquadRotation) => BuyerRoleFit::Rotation,
+            Some(PromisedSquadStatus::HotProspectForTheFuture)
+                if terms.agreed_youth_team().is_some() =>
+            {
+                BuyerRoleFit::YouthProspect
+            }
             _ => BuyerRoleFit::Backup,
         };
         Some(EmergencySignedTerms {
@@ -2580,6 +2585,7 @@ impl NegotiationPass {
             upfront,
             wage.unwrap_or(0),
             term,
+            talk.current_offer.youth_team(),
         ) {
             return false;
         }
@@ -4050,6 +4056,7 @@ mod seller_bid_valuation_tests {
             MandateAuthor::Board,
         );
         mandate.prospect_appraisal = Some(ProspectAppraisal {
+            youth_team: None,
             incumbent: None,
             home_share: 0.15,
             expected_cost: 5_000_000.0,

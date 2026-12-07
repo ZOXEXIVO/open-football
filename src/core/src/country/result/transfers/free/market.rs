@@ -41,6 +41,7 @@ use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::{TransferNeedReason, TransferRequest, TransferRequestStatus};
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::promotion::ShirtQuote;
+use crate::transfers::squad::youth::YouthRecruitment;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::{CompletedTransfer, TransferType};
 use crate::utils::IntegerUtils;
@@ -647,11 +648,6 @@ impl FreeAgentMarketPass {
             return ClubOutcome::Next;
         }
 
-        // Skip clubs that have reached their squad cap
-        if !ClubView::can_accept_player(club) {
-            return ClubOutcome::Next;
-        }
-
         let plan = &club.transfer_plan;
         if !plan.initialized {
             return ClubOutcome::Next;
@@ -737,7 +733,9 @@ impl FreeAgentMarketPass {
 
         let group = request.position.position_group();
         let is_depth_request = request.is_emergency_free_agent_depth();
-        if request.status == TransferRequestStatus::Negotiating {
+        if request.status == TransferRequestStatus::Negotiating
+            || !ClubView::can_accept_for(club, request.youth_team())
+        {
             return RequestOutcome::Next;
         }
         if state
@@ -752,7 +750,7 @@ impl FreeAgentMarketPass {
             return RequestOutcome::Next;
         }
 
-        let buyer_ctx = Self::buyer_context(buyer, market, group);
+        let buyer_ctx = Self::buyer_context(buyer, market, request);
         let ranked = Self::ranked_candidates(
             &buyer_ctx,
             request,
@@ -784,9 +782,17 @@ impl FreeAgentMarketPass {
     fn buyer_context<'a>(
         buyer: &'a FreeAgentBuyer<'a>,
         market: &'a FreeAgentMarket<'a>,
-        group: PlayerFieldPositionGroup,
+        request: &TransferRequest,
     ) -> RequestBuyerContext<'a> {
+        let group = request.position.position_group();
         RequestBuyerContext {
+            youth_place: request.youth_team().is_some_and(|team| {
+                YouthRecruitment::at(buyer.club, market.date).offers(
+                    team,
+                    group,
+                    YouthRecruitment::MIN_AGE,
+                )
+            }),
             club_id: buyer.club.id,
             club_score: buyer.club_score,
             league_reputation: buyer.league_reputation,
@@ -1291,6 +1297,7 @@ impl FreeAgentMarketPass {
             date,
         )
         .with_personal_terms(accepted);
+        ArrivalProjection::offer_requested_team(country, &mut offer, signing.request_id);
         if let Some(mandate) = ArrivalProjection::free_mandate(
             country,
             signing.to_club_id,
@@ -1312,6 +1319,7 @@ impl FreeAgentMarketPass {
         country.transfer_market.pool_arrivals.insert(
             (signing.to_club_id, signing.player_id),
             PoolArrival {
+                youth_team: projected.agreed_youth_team(),
                 nationality: candidate.nationality,
                 annual_wage: signing.terms.annual_wage,
                 term: ArrivalTerm::permanent(date, signing.terms.contract_years),
@@ -1356,6 +1364,11 @@ impl FreeAgentMarketPass {
                 0.0,
                 signing.terms.annual_wage,
                 ArrivalTerm::permanent(date, signing.terms.contract_years),
+                country
+                    .clubs
+                    .iter()
+                    .find(|c| c.id == signing.to_club_id)
+                    .and_then(|c| ClubView::requested_team(c, signing.request_id)),
             )
         {
             return;
@@ -1449,6 +1462,7 @@ impl FreeAgentMarketPass {
                 });
             if let Some(agreement) = prior {
                 if let Some(terms) = &mut deferred.personal_terms {
+                    terms.youth_team = agreement.youth_team();
                     terms.playing_time = agreement.playing_time.clone();
                     terms.bridge = deferred.mandate.and_then(|m| m.bridge);
                 }
@@ -1459,6 +1473,7 @@ impl FreeAgentMarketPass {
                     date,
                 );
                 offer.personal_terms = deferred.personal_terms.take();
+                ArrivalProjection::offer_requested_team(country, &mut offer, signing.request_id);
                 if !ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date) {
                     return false;
                 }
@@ -1878,6 +1893,7 @@ mod tests {
             .build();
         let candidate = ArrivalCandidate::observed(&player, date);
         let promised = PoolArrival {
+            youth_team: None,
             term: ArrivalTerm::permanent(date, 2),
             nationality: 1,
             annual_wage: 100,

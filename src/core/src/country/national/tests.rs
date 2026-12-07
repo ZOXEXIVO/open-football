@@ -189,6 +189,45 @@ fn tournament_finals_select_26_players() {
 }
 
 #[test]
+fn three_keeper_places_survive_a_crowded_shortlist_and_a_shortage_of_real_keepers() {
+    let names = PeopleNameGeneratorData {
+        first_names: vec![],
+        last_names: vec![],
+        nicknames: vec![],
+    };
+    let mut team = NationalTeam::new(1, &names);
+    for (date, size) in [(comp_date(), 23), (tournament_date(), 26)] {
+        for available in 0..=5 {
+            let mut candidates: Vec<_> = (0..available)
+                .map(|id| {
+                    make_candidate(id, 95 - id as u8 * 5, PlayerFieldPositionGroup::Goalkeeper)
+                })
+                .collect();
+            for id in 100..250 {
+                let group = PlayerFieldPositionGroup::ALL[1 + id as usize % 3];
+                candidates.push(make_candidate(id, 175, group));
+            }
+            team.call_up_squad(candidates, date, 1, &[]);
+            let mut keepers: Vec<_> = team
+                .squad
+                .iter()
+                .filter(|p| p.player_id < 100)
+                .map(|p| p.player_id)
+                .collect();
+            keepers.sort_unstable();
+            assert_eq!(keepers, (0..available.min(3)).collect::<Vec<_>>());
+            assert_eq!(team.generated_squad.len(), 3 - keepers.len());
+            assert!(
+                team.generated_squad
+                    .iter()
+                    .all(|p| p.positions.is_goalkeeper())
+            );
+            assert_eq!(team.squad.len() + team.generated_squad.len(), size);
+        }
+    }
+}
+
+#[test]
 fn single_nationality_eligibility_unchanged() {
     let player = make_player_with_history(1, 10, 25, 130);
     assert!(NationalTeam::is_eligible_for_country(&player, 1));

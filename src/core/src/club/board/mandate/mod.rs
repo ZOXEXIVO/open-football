@@ -378,6 +378,8 @@ pub struct ProspectDestination {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProspectAppraisal {
+    /// Home youth squad with competitive minutes for this acquisition.
+    pub youth_team: Option<u32>,
     pub incumbent: Option<u32>,
     pub home_share: f32,
     pub confidence: f32,

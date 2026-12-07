@@ -24,12 +24,16 @@ pub enum BuyerRoleFit {
     Starter,
     Rotation,
     Backup,
+    YouthProspect,
     Emergency,
 }
 
 impl BuyerRoleFit {
     pub(super) fn offers_development_minutes(self) -> bool {
-        matches!(self, Self::Rotation | Self::Starter | Self::KeyPlayer)
+        matches!(
+            self,
+            Self::Rotation | Self::Starter | Self::KeyPlayer | Self::YouthProspect
+        )
     }
 
     /// The role a club can honestly offer a man arriving at `status`.
@@ -69,6 +73,7 @@ impl BuyerRoleFit {
             BuyerRoleFit::KeyPlayer => Some(PlayerSquadStatus::KeyPlayer),
             BuyerRoleFit::Starter => Some(PlayerSquadStatus::FirstTeamRegular),
             BuyerRoleFit::Rotation => Some(PlayerSquadStatus::FirstTeamSquadRotation),
+            BuyerRoleFit::YouthProspect => Some(PlayerSquadStatus::HotProspectForTheFuture),
             BuyerRoleFit::Backup | BuyerRoleFit::Emergency => None,
         }
     }
@@ -88,7 +93,7 @@ impl BuyerRoleFit {
             BuyerRoleFit::KeyPlayer => 4,
             BuyerRoleFit::Starter => 3,
             BuyerRoleFit::Rotation => 2,
-            BuyerRoleFit::Backup => 1,
+            BuyerRoleFit::Backup | BuyerRoleFit::YouthProspect => 1,
             BuyerRoleFit::Emergency => 0,
         }
     }
@@ -547,7 +552,7 @@ impl FreeAgentMarketCalculator {
             BuyerRoleFit::KeyPlayer => 1.15,
             BuyerRoleFit::Starter => 1.00,
             BuyerRoleFit::Rotation => 0.82,
-            BuyerRoleFit::Backup => 0.65,
+            BuyerRoleFit::Backup | BuyerRoleFit::YouthProspect => 0.65,
             BuyerRoleFit::Emergency => 0.50,
         }
     }
@@ -557,7 +562,7 @@ impl FreeAgentMarketCalculator {
             BuyerRoleFit::KeyPlayer => 1.00,
             BuyerRoleFit::Starter => 0.85,
             BuyerRoleFit::Rotation => 0.60,
-            BuyerRoleFit::Backup => 0.35,
+            BuyerRoleFit::Backup | BuyerRoleFit::YouthProspect => 0.35,
             BuyerRoleFit::Emergency => 0.20,
         }
     }

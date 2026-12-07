@@ -5,7 +5,7 @@ use crate::{DatabaseEntity, ForeignPlayerEntry};
 use core::PeopleNameGeneratorData;
 use core::utils::IntegerUtils;
 use core::{AcademyGenerationContext, AcademyIntakeState, PlayerGenerator as CorePlayerGenerator};
-use core::{Player, TeamType};
+use core::{Player, PlayerFieldPositionGroup, TeamType};
 use std::cmp::Ordering;
 
 /// Per-position role allocation. Each position bucket (GK/DEF/MID/ST)
@@ -33,8 +33,7 @@ impl PositionRoleQueue {
                 Self::shuffled(&[
                     (SquadRole::Starter, 1),
                     (SquadRole::Rotation, 1),
-                    (SquadRole::Backup, 2),
-                    (SquadRole::Prospect, 1),
+                    (SquadRole::Backup, 1),
                 ]),
                 Self::shuffled(&[
                     (SquadRole::Star, 1),
@@ -60,11 +59,7 @@ impl PositionRoleQueue {
                 ]),
             ),
             TeamType::Second | TeamType::B | TeamType::Reserve => (
-                Self::shuffled(&[
-                    (SquadRole::Starter, 1),
-                    (SquadRole::Backup, 2),
-                    (SquadRole::Prospect, 2),
-                ]),
+                Self::shuffled(&[(SquadRole::Starter, 1), (SquadRole::Prospect, 1)]),
                 Self::shuffled(&[
                     (SquadRole::Starter, 1),
                     (SquadRole::Rotation, 2),
@@ -87,11 +82,7 @@ impl PositionRoleQueue {
                 ]),
             ),
             TeamType::U23 | TeamType::U21 | TeamType::U20 => (
-                Self::shuffled(&[
-                    (SquadRole::Rotation, 1),
-                    (SquadRole::Backup, 1),
-                    (SquadRole::Prospect, 3),
-                ]),
+                Self::shuffled(&[(SquadRole::Rotation, 1), (SquadRole::Prospect, 1)]),
                 Self::shuffled(&[
                     (SquadRole::Rotation, 1),
                     (SquadRole::Backup, 2),
@@ -363,9 +354,9 @@ struct AcademySquadFiller<'a> {
 
 impl AcademySquadFiller<'_> {
     fn fill(&self, players: &mut Vec<Player>, state: &mut AcademyIntakeState) {
-        let (gk_range, def_range, mid_range, st_range) = ((3, 5), (4, 9), (6, 10), (3, 6));
+        let (def_range, mid_range, st_range) = ((4, 9), (6, 10), (3, 6));
 
-        for _ in 0..IntegerUtils::random(gk_range.0, gk_range.1) {
+        for _ in 0..PlayerFieldPositionGroup::Goalkeeper.minimum_viable_depth() {
             self.emit(core::PlayerPositionType::Goalkeeper, players, state);
         }
         for _ in 0..IntegerUtils::random(def_range.0, def_range.1) {
@@ -438,12 +429,22 @@ impl SeniorSquadFiller<'_> {
 
         // Main teams need larger squads to avoid fielding fewer than 11 after
         // injuries, bans, international duty, and condition drops.
-        let (gk_range, def_range, mid_range, st_range) = match self.team_type {
-            TeamType::Main => ((3, 5), (6, 9), (7, 10), (5, 8)),
-            _ => ((3, 5), (4, 9), (6, 10), (3, 6)),
+        let (keepers, def_range, mid_range, st_range) = match self.team_type {
+            TeamType::Main => (
+                PlayerFieldPositionGroup::Goalkeeper.ideal_squad_depth(),
+                (6, 9),
+                (7, 10),
+                (5, 8),
+            ),
+            _ => (
+                PlayerFieldPositionGroup::Goalkeeper.minimum_viable_depth(),
+                (4, 9),
+                (6, 10),
+                (3, 6),
+            ),
         };
 
-        for _ in 0..IntegerUtils::random(gk_range.0, gk_range.1) {
+        for _ in 0..keepers {
             players.push(self.generate_one(PositionType::Goalkeeper));
         }
         for _ in 0..IntegerUtils::random(def_range.0, def_range.1) {

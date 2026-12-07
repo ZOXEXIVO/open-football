@@ -178,14 +178,6 @@ impl ForeignApproachPass {
                     continue;
                 }
 
-                // Same squad-cap gate as the domestic path: a club whose
-                // Main roster is full keeps agreeing cross-border deals the
-                // executor then refuses, holding slots and budget for the
-                // whole multi-phase lifetime each time.
-                if !ClubView::can_accept_player(club) {
-                    continue;
-                }
-
                 let actual_active = active_counts
                     .get_or_init(|| country.transfer_market.active_negotiation_counts())
                     .get(&club.id)
@@ -223,8 +215,9 @@ impl ForeignApproachPass {
                             r.status != TransferRequestStatus::Abandoned
                                 && r.status != TransferRequestStatus::Fulfilled
                                 && r.board_approved != Some(false)
+                                && ClubView::can_accept_for(club, r.youth_team())
                         })
-                        .unwrap_or(true);
+                        .unwrap_or_else(|| ClubView::can_accept_player(club));
                     if !request_live {
                         continue;
                     }
@@ -576,6 +569,7 @@ impl ForeignApproachPass {
                 && DevelopmentCapacity::in_country(buy_club, buy_country, Some(player.id), date)
                     .budget(
                         player.position().position_group(),
+                        player_age,
                         scout
                             .assessed
                             .map_or_else(|| AbilityEstimator::observable_level(player), |v| v.0),

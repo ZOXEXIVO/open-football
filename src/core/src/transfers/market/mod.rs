@@ -59,6 +59,7 @@ pub struct PreContractContact {
 /// An accepted free signing awaiting registration from the global pool.
 #[derive(Debug, Clone)]
 pub(crate) struct PoolArrival {
+    pub youth_team: Option<u32>,
     pub term: ArrivalTerm,
     pub nationality: u32,
     pub annual_wage: u32,

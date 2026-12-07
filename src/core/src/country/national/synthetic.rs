@@ -5,43 +5,26 @@
 //! conceding 17-0 with an empty net.
 
 use super::NationalTeam;
-use super::types::{NationalSelectionPolicy, NationalTeamLevel, SQUAD_SIZE, SYNTHETIC_POSITIONS};
+use super::types::{NationalSelectionPolicy, NationalTeamLevel, SYNTHETIC_POSITIONS};
 use crate::shared::FullName;
 use crate::utils::IntegerUtils;
 use crate::{
-    Mental, PersonAttributes, Physical, Player, PlayerAttributes, PlayerPosition,
-    PlayerPositionType, PlayerPositions, PlayerSkills, Technical,
+    Mental, PersonAttributes, Physical, Player, PlayerAttributes, PlayerFieldPositionGroup,
+    PlayerPosition, PlayerPositionType, PlayerPositions, PlayerSkills, Technical,
 };
 use chrono::{Datelike, NaiveDate};
+use std::iter::repeat_n;
 
 impl NationalTeam {
-    /// Generate synthetic players for countries without enough club players.
-    /// Ability is derived from country reputation. Senior-level default;
-    /// U21 callers go through [`generate_synthetic_squad_with_policy`].
-    pub(super) fn generate_synthetic_squad(&mut self, date: NaiveDate) {
-        self.generate_synthetic_squad_with_policy(date, &NationalSelectionPolicy::senior());
-    }
-
-    /// Policy-driven synthetic-squad generation. Fills up to the policy's
-    /// target size; synthetic player ages come from the policy's range
-    /// (22-34 senior, 17-21 U21) and the id band is offset per level so a
-    /// country's senior and U21 stand-ins never collide.
-    pub(super) fn generate_synthetic_squad_with_policy(
+    /// Fill missing positions after the real players have been selected.
+    pub(super) fn generate_synthetic_cover(
         &mut self,
         date: NaiveDate,
         policy: &NationalSelectionPolicy,
+        quotas: [usize; 4],
+        real: [usize; 4],
+        slots: usize,
     ) {
-        self.generated_squad.clear();
-
-        let target = match policy.level {
-            NationalTeamLevel::Senior => SQUAD_SIZE,
-            NationalTeamLevel::Under21 => policy.target_squad_size,
-        };
-        let slots_needed = target.saturating_sub(self.squad.len());
-        if slots_needed == 0 {
-            return;
-        }
-
         // Derive ability from reputation (0-1000 reputation -> ~40-180 ability).
         // U21 stand-ins are pitched a touch below the senior baseline.
         let base_ability = {
@@ -60,9 +43,24 @@ impl NationalTeam {
             NationalTeamLevel::Under21 => 1_000_000,
         };
 
-        let positions_to_fill = &SYNTHETIC_POSITIONS[..slots_needed.min(SYNTHETIC_POSITIONS.len())];
-
-        for (idx, &position) in positions_to_fill.iter().enumerate() {
+        let mut missing = quotas;
+        for (need, have) in missing.iter_mut().zip(real) {
+            *need = need.saturating_sub(have);
+        }
+        // Cover the specialist vacancies first, even when only a keeper is missing.
+        let keepers = repeat_n(PlayerPositionType::Goalkeeper, missing[0]);
+        let outfield = PlayerFieldPositionGroup::ALL
+            .into_iter()
+            .skip(1)
+            .flat_map(|group| {
+                SYNTHETIC_POSITIONS
+                    .iter()
+                    .copied()
+                    .filter(move |p| p.position_group() == group)
+                    .cycle()
+                    .take(missing[group.index()])
+            });
+        for (idx, position) in keepers.chain(outfield).take(slots).enumerate() {
             // Vary ability slightly per player
             let ability_variation = IntegerUtils::random(-10, 10) as i16;
             let ability = (base_ability as i16 + ability_variation).clamp(30, 200) as u8;

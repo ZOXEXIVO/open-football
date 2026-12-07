@@ -3,10 +3,10 @@
 //!
 //! 1. `collect_all_candidates_by_country` walks every continent and
 //!    builds a `CallUpCandidate` for each eligible player, grouped by
-//!    nationality, then ranks and trims each pool to the scouting cap.
+//!    nationality. Senior selections are excluded before the U21 shortlist is drawn.
 //! 2. Per country, `call_up_squad` builds a `CallUpContext` from the
 //!    date, captures incumbent player ids from the previous squad, and
-//!    runs `select_balanced_squad` over the trimmed pool — quotas first,
+//!    shortlists by position and runs `select_balanced_squad` — quotas first,
 //!    then a role-coverage pass, then reason derivation.
 //!
 //! The scoring layer is mode-aware: tournament finals reward proven
@@ -35,7 +35,7 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::continent::Continent;
 use crate::{
     Country, InternationalCalendar, Player, PlayerFieldPositionGroup, PlayerPositionType,
-    PlayerStatistics, PlayerStatusType, Tactics,
+    PlayerStatistics, Tactics,
 };
 use chrono::{Datelike, NaiveDate};
 use log::{debug, warn};
@@ -43,7 +43,6 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use std::cmp::max;
-use std::mem::take;
 
 /// Tactical role grouping used by the role-coverage pass. A national
 /// manager keeps an eye on whether they have left/right cover, a
@@ -97,6 +96,8 @@ impl RoleSlot {
 }
 
 impl NationalTeam {
+    const SQUAD_GOALKEEPERS: usize = 3;
+
     /// Maximum candidate pool size returned to the squad selection stage.
     /// The coach scouts broadly but narrows down to a shortlist.
     pub(super) const MAX_CANDIDATE_POOL: usize = 60;
@@ -148,10 +149,6 @@ impl NationalTeam {
             map.entry(nationality).or_default().push(candidate);
         }
 
-        map.par_iter_mut().for_each(|(_, candidates)| {
-            *candidates = Self::rank_and_trim_candidates(take(candidates));
-        });
-
         map
     }
 
@@ -187,7 +184,6 @@ impl NationalTeam {
                 for player in &team.players.players {
                     if player.player_attributes.is_injured
                         || player.player_attributes.is_banned
-                        || player.statuses.has(PlayerStatusType::Loa)
                         || player.player_attributes.condition < min_condition
                         || player.international_retired
                     {
@@ -272,7 +268,7 @@ impl NationalTeam {
         )
     }
 
-    /// Policy-aware candidate builder. The senior gate is unchanged; the
+    /// Policy-aware candidate builder. Fit keepers can provide specialist cover. The
     /// U21 gate is deliberately looser — youth-team prospects naturally
     /// have thin game logs, so any 21-and-under player with a credible
     /// potential ceiling is admitted even with only a handful of minutes.
@@ -312,7 +308,17 @@ impl NationalTeam {
         let u21_prospect =
             policy.level.is_under21() && (potential >= 70 || ability >= 70 || total_games > 0);
 
-        if !(active_now
+        // A fit club deputy can provide specialist cover even with few appearances.
+        let position_group = player
+            .positions
+            .positions
+            .iter()
+            .max_by_key(|p| p.level)
+            .map(|p| p.position.position_group())
+            .unwrap_or(PlayerFieldPositionGroup::Midfielder);
+        let keeper = position_group == PlayerFieldPositionGroup::Goalkeeper;
+        if !(keeper
+            || active_now
             || veteran_history
             || proven_international
             || promising_youth
@@ -324,7 +330,13 @@ impl NationalTeam {
         // Ability gate: weak players can sneak in if they're either a
         // promising youth, a recent regular, an already-capped
         // international, or (at U21) a credible prospect.
-        if ability > 0 && ability < 40 && !promising_youth && !has_track_record && !u21_prospect {
+        if ability > 0
+            && ability < 40
+            && !keeper
+            && !promising_youth
+            && !has_track_record
+            && !u21_prospect
+        {
             return None;
         }
 
@@ -336,14 +348,6 @@ impl NationalTeam {
             .iter()
             .map(|pp| (pp.position, pp.level))
             .collect();
-
-        let position_group = player
-            .positions
-            .positions
-            .iter()
-            .max_by_key(|p| p.level)
-            .map(|p| p.position.position_group())
-            .unwrap_or(PlayerFieldPositionGroup::Midfielder);
 
         Some(CallUpCandidate {
             player_id: player.id,
@@ -420,22 +424,34 @@ impl NationalTeam {
         (apps, rating, goals)
     }
 
-    /// Rank candidates by the realistic scouting score and trim to the
-    /// pool cap. Weaker nations still produce a full candidate pool with
-    /// their best available players.
-    fn rank_and_trim_candidates(mut candidates: Vec<CallUpCandidate>) -> Vec<CallUpCandidate> {
+    /// Scout alternatives for each place before filling the rest of the shortlist on merit.
+    fn rank_and_trim_candidates(
+        mut candidates: Vec<CallUpCandidate>,
+        quotas: [usize; 4],
+    ) -> Vec<CallUpCandidate> {
         if candidates.len() <= Self::MAX_CANDIDATE_POOL {
             return candidates;
         }
-
         candidates.sort_by(|a, b| {
-            let score_a = Self::scouting_score(a);
-            let score_b = Self::scouting_score(b);
-            score_b.partial_cmp(&score_a).unwrap_or(Ordering::Equal)
+            Self::scouting_score(b)
+                .total_cmp(&Self::scouting_score(a))
+                .then_with(|| a.player_id.cmp(&b.player_id))
         });
-
-        candidates.truncate(Self::MAX_CANDIDATE_POOL);
-        candidates
+        let mut places = quotas.map(|quota| 2 * quota);
+        let (mut shortlist, others): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|c| {
+            let places = &mut places[c.position_group.index()];
+            if *places == 0 {
+                return false;
+            }
+            *places -= 1;
+            true
+        });
+        shortlist.extend(
+            others
+                .into_iter()
+                .take(Self::MAX_CANDIDATE_POOL - shortlist.len()),
+        );
+        shortlist
     }
 
     /// Scouting score used to trim the candidate pool. Mirrors the
@@ -578,10 +594,14 @@ impl NationalTeam {
             ),
         };
 
+        let quotas = Self::positional_quotas(&self.tactics, ctx.target_squad_size);
+        let candidates = Self::rank_and_trim_candidates(candidates, quotas);
         let selected = Self::select_balanced_squad(&candidates, &self.tactics, &ctx, &incumbents);
+        let mut real = [0; PlayerFieldPositionGroup::COUNT];
 
         for (idx, reason, secondaries) in &selected {
             let c = &candidates[*idx];
+            real[c.position_group.index()] += 1;
             self.squad.push(NationalSquadPlayer {
                 player_id: c.player_id,
                 club_id: c.club_id,
@@ -591,20 +611,18 @@ impl NationalTeam {
             });
         }
 
-        let real_count = self.squad.len();
-        if real_count < policy.min_real_players {
+        let missing_keepers = quotas[0].saturating_sub(real[0]);
+        let stand_ins = if self.squad.len() < policy.min_real_players {
+            ctx.target_squad_size.saturating_sub(self.squad.len())
+        } else {
+            missing_keepers
+        };
+        if stand_ins > 0 {
             warn!(
-                "National team {} ({}, {:?}) generated synthetic squad: real_selected={}, min_required={}",
-                self.country_name, country_id, policy.level, real_count, policy.min_real_players
+                "National team {} ({:?}) needs {} stand-ins",
+                self.country_name, policy.level, stand_ins
             );
-            // Senior uses the default synthetic generator; U21 passes the
-            // policy so stand-ins are age-appropriate (17-21).
-            match policy.level {
-                NationalTeamLevel::Senior => self.generate_synthetic_squad(date),
-                NationalTeamLevel::Under21 => {
-                    self.generate_synthetic_squad_with_policy(date, policy)
-                }
-            }
+            self.generate_synthetic_cover(date, policy, quotas, real, stand_ins);
         }
 
         // Schedule retention rules:
@@ -1244,15 +1262,19 @@ impl NationalTeam {
         take_group(&fwd, fwd_quota, &mut selected, &mut taken);
 
         // Top up to target_squad_size from leftover candidates.
-        if selected.len() < ctx.target_squad_size {
+        let real_places = ctx.target_squad_size - gk_quota.saturating_sub(gk.len());
+        if selected.len() < real_places {
             let mut leftover: Vec<(usize, f32)> = scored
                 .iter()
-                .filter(|(i, _)| !taken.contains(i))
+                .filter(|(i, _)| {
+                    !taken.contains(i)
+                        && candidates[*i].position_group != PlayerFieldPositionGroup::Goalkeeper
+                })
                 .copied()
                 .collect();
             leftover.sort_by(&desc);
             for (idx, score) in leftover {
-                if selected.len() >= ctx.target_squad_size {
+                if selected.len() >= real_places {
                     break;
                 }
                 selected.push((idx, false, false, score));
@@ -1300,7 +1322,6 @@ impl NationalTeam {
         // Process each slot independently; each iteration may modify
         // `selected` so recompute coverage on each pass.
         let slots = [
-            RoleSlot::Goalkeeper,
             RoleSlot::LeftDefensiveSide,
             RoleSlot::RightDefensiveSide,
             RoleSlot::CentralDefender,
@@ -1322,7 +1343,10 @@ impl NationalTeam {
                 // Best unselected candidate for this slot, level >= min_quality_level.
                 let incoming: Option<(usize, f32, u8)> = scored
                     .iter()
-                    .filter(|(i, _)| !taken.contains(i))
+                    .filter(|(i, _)| {
+                        !taken.contains(i)
+                            && candidates[*i].position_group != PlayerFieldPositionGroup::Goalkeeper
+                    })
                     .filter_map(|(i, score)| {
                         let lvl = Self::best_level_for_slot(&candidates[*i], slot);
                         if lvl >= min_quality_level {
@@ -1358,26 +1382,14 @@ impl NationalTeam {
                     // Don't evict a candidate that's the *only* cover
                     // for any slot at target.
                     let out_c = &candidates[*out_idx];
-
-                    let mut creates_deficit = false;
-                    for other_slot in slots {
-                        let other_target = *targets.get(&other_slot).unwrap_or(&0);
-                        if other_target == 0 {
-                            continue;
-                        }
-                        let other_have = *coverage.get(&other_slot).unwrap_or(&0);
-                        let out_covers = other_slot.positions().iter().any(|p| {
-                            out_c
-                                .position_levels
-                                .iter()
-                                .any(|(pp, lvl)| pp == p && *lvl >= 12)
-                        });
-                        if out_covers && other_have <= other_target {
-                            creates_deficit = true;
-                            break;
-                        }
+                    if out_c.position_group == PlayerFieldPositionGroup::Goalkeeper {
+                        continue;
                     }
-                    if creates_deficit {
+
+                    if slots.iter().any(|slot| {
+                        coverage[slot] <= targets[slot]
+                            && Self::best_level_for_slot(out_c, *slot) >= 12
+                    }) {
                         continue;
                     }
 
@@ -1541,35 +1553,21 @@ impl NationalTeam {
     /// returned array is `[GK, DEF, MID, FWD]`. Includes the minimum
     /// floors mentioned in the design spec.
     fn positional_quotas(tactics: &Tactics, target_squad_size: usize) -> [usize; 4] {
+        let gk = Self::SQUAD_GOALKEEPERS;
         let def_count = tactics.defender_count();
-        let (gk, def, mid, fwd) = if target_squad_size >= TOURNAMENT_SQUAD_SIZE {
-            if def_count >= 5 {
-                (3, 9, 8, 6)
-            } else if def_count == 3 {
-                (3, 7, 9, 7)
-            } else {
-                (3, 8, 8, 7)
+        if target_squad_size >= TOURNAMENT_SQUAD_SIZE {
+            match def_count {
+                5.. => [gk, 9, 8, 6],
+                3 => [gk, 7, 9, 7],
+                _ => [gk, 8, 8, 7],
             }
-        } else if def_count >= 5 {
-            (3, 8, 7, 5)
-        } else if def_count == 3 {
-            (3, 6, 8, 6)
         } else {
-            (3, 7, 7, 6)
-        };
-
-        // Floors (note: GK floor for tournament is 3; for 23 it's 2 —
-        // already met by the quotas above).
-        [
-            gk.max(if target_squad_size >= TOURNAMENT_SQUAD_SIZE {
-                3
-            } else {
-                2
-            }),
-            def.max(5),
-            mid.max(5),
-            fwd.max(3),
-        ]
+            match def_count {
+                5.. => [gk, 8, 7, 5],
+                3 => [gk, 6, 8, 6],
+                _ => [gk, 7, 7, 6],
+            }
+        }
     }
 }
 
@@ -1661,7 +1659,7 @@ impl NationalTournamentRequirements {
     pub fn for_window(window: CallUpWindowType) -> Self {
         match window {
             CallUpWindowType::TournamentFinals => NationalTournamentRequirements {
-                min_goalkeepers: 3,
+                min_goalkeepers: NationalTeam::SQUAD_GOALKEEPERS,
                 min_left_flank: 2,
                 min_right_flank: 2,
                 min_central_defenders: 3,
@@ -1669,7 +1667,7 @@ impl NationalTournamentRequirements {
                 min_penalty_takers: 1,
             },
             CallUpWindowType::CompetitiveWindow => NationalTournamentRequirements {
-                min_goalkeepers: 3,
+                min_goalkeepers: NationalTeam::SQUAD_GOALKEEPERS,
                 min_left_flank: 1,
                 min_right_flank: 1,
                 min_central_defenders: 3,
@@ -1677,7 +1675,7 @@ impl NationalTournamentRequirements {
                 min_penalty_takers: 1,
             },
             CallUpWindowType::FriendlyWindow => NationalTournamentRequirements {
-                min_goalkeepers: 2,
+                min_goalkeepers: NationalTeam::SQUAD_GOALKEEPERS,
                 min_left_flank: 1,
                 min_right_flank: 1,
                 min_central_defenders: 2,

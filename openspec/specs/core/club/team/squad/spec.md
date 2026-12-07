@@ -82,7 +82,9 @@ At a squad review the club SHALL account for distinct starting and cover roles i
 
 ### Requirement: First-team goalkeeper placement reflects the jobs in goal
 
-A club SHALL retain its number one and credible deputy on the main roster while those roles stand. It SHALL admit a third goalkeeper for a defined cover or development role supported by the club’s evidence and available football. The club SHALL consider keepers already in its other squads. It SHALL base routine demotion, surplus listing and recall on the same roles. A spell as an unused deputy, a market listing or a temporary assignment SHALL NOT by itself end the role. An agreed departure, an explicit administrative restriction or a change of hierarchy supported by football evidence SHALL trigger reassessment.
+A club SHALL plan for a first choice, a deputy and a third goalkeeper. It SHALL use the same roles for recalls, routine demotions and surplus listings, considering keepers in every club squad. A sole registered third keeper behind an established first choice and deputy can retain the role while he waits for competitive minutes. Permanent promotion from a development side requires evidence that the keeper can cover the senior role. A market listing or temporary match assignment alone leaves an established role in place. An agreed departure, an administrative restriction or football evidence that changes the hierarchy SHALL trigger reassessment.
+
+For a surplus keeper who can move, the club SHALL prefer a place offering regular football. An adult reserve side can register him between seasons or when it already has two keepers. Placement in a youth squad SHALL respect its size limit and his age on the day of the move. The club can offer an adult surplus keeper for loan or transfer when it has no eligible destination.
 
 #### Scenario: The squad is short of outfield players
 
@@ -95,10 +97,15 @@ A club SHALL retain its number one and credible deputy on the main roster while 
 - **THEN** the next ordinary squad review restores the deputy to the main roster and places the excess keepers with sides that can use them, subject to roster locks and age eligibility
 - **AND** subsequent weekly and monthly reviews with the same evidence preserve those placements without duplicate move, listing or breakthrough events
 
-#### Scenario: A legitimate third goalkeeper
+#### Scenario: Three senior keepers and an established reserve side
 
-- **WHEN** the staff identify a keeper able to cover at first-team standard who can combine first-team duties with available reserve fixtures
-- **THEN** the club can retain him as its third keeper and give him reserve minutes without creating a fourth senior place for another prospect
+- **WHEN** five adult keepers are registered with the first team, three hold the senior roles and the two surplus keepers can move to an adult reserve side that already has two keepers and no league assignment
+- **THEN** the next ordinary squad review leaves three with the first team and four with the reserves
+
+#### Scenario: The registered third keeper has no competitive minutes
+
+- **WHEN** the first choice and deputy remain in place and the department has identified no replacement for their sole registered understudy
+- **THEN** the third keeper retains his first-team place across subsequent reviews
 
 #### Scenario: A club has only one senior-standard goalkeeper
 
