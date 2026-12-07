@@ -97,9 +97,6 @@ pub(crate) struct PromotionBar {
 #[derive(Clone, Copy)]
 struct GroupBar {
     group: PlayerFieldPositionGroup,
-    count: usize,
-    /// Level of the weakest man in the group; `u8::MAX` for an empty one.
-    worst: u8,
     floor: u8,
     short: bool,
 }
@@ -128,8 +125,6 @@ impl PromotionBar {
                 };
                 GroupBar {
                     group,
-                    count,
-                    worst,
                     floor,
                     short,
                 }
@@ -145,45 +140,11 @@ impl PromotionBar {
         self.of(group).map_or(u8::MAX, |g| g.floor)
     }
 
-    /// Is the group already at the depth the surplus pass trims to? A
-    /// promotion into it displaces somebody, so it has to be clearly
-    /// earned — otherwise the two men swap places every week.
-    pub(crate) fn full(&self, group: PlayerFieldPositionGroup) -> bool {
-        self.of(group)
-            .is_some_and(|g| g.count >= group.main_depth_cap())
-    }
-
     /// Is the first team a body short in this group? A promotion into a hole
     /// is never held up by the squad it comes out of — the youth side can be
     /// topped up, a matchday XI cannot.
     pub(crate) fn main_short(&self, group: PlayerFieldPositionGroup) -> bool {
         self.of(group).is_some_and(|g| g.short)
-    }
-
-    /// Places one pass may fill without displacing anybody. A short group
-    /// opens only its hole — the gap floor is a stopgap bar, and everyone
-    /// above it walking in at once is a squad the surplus pass then halves
-    /// the following week.
-    pub(crate) fn room(&self, group: PlayerFieldPositionGroup) -> usize {
-        self.of(group).map_or(0, |g| {
-            let depth = if g.short {
-                MainSquadDepth::min_for(group)
-            } else {
-                group.main_depth_cap()
-            };
-            depth.saturating_sub(g.count)
-        })
-    }
-
-    /// Clearly better than the weakest man in the group — a promotion that
-    /// displaces him rather than queueing behind him.
-    pub(crate) fn displaces_worst(&self, group: PlayerFieldPositionGroup, level: u8) -> bool {
-        self.of(group).is_some_and(|g| {
-            g.count > 0
-                && level
-                    >= g.worst
-                        .saturating_add(1 + SquadSize::PROMOTION_CLEAR_MARGIN)
-        })
     }
 }
 

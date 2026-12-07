@@ -44,7 +44,14 @@ impl SeniorRole {
         let mut standard_weight = 0.0;
         for row in player.public_appearances(date) {
             let context = &row.context;
-            if context.team_type != Some(TeamType::Main)
+            // Older keeper records sometimes name the club and season alone.
+            // They document experience, with less precision than a named senior side.
+            let club_record = shirt == PlayerPositionType::Goalkeeper
+                && context.team_type.is_none()
+                && context.team_id.is_none()
+                && context.club_id.is_some()
+                && context.fixture_id.is_none();
+            if (!club_record && context.team_type != Some(TeamType::Main))
                 || context.national_side.is_some()
                 || context.competition == Some(AppearanceCompetition::Friendly)
                 || row
@@ -74,7 +81,13 @@ impl SeniorRole {
                 |level| (1.0 + level - main.reputation.overall_score()).clamp(0.25, 1.0),
             );
             let seasons_ago = (date.year() - i32::from(context.season)).max(0) as f32;
-            let weight = exposure * comparable / (1.0 + seasons_ago * 0.35);
+            let recency = if club_record {
+                // A season total without a known team loses half its relevance in two seasons.
+                0.5_f32.powf(seasons_ago / 2.0)
+            } else {
+                1.0 / (1.0 + seasons_ago * 0.35)
+            };
+            let weight = exposure * comparable * recency;
             involvement += weight;
             if let Some(level) = standard.or_else(|| {
                 (context.club_id == Some(main.club_id)).then(|| main.reputation.overall_score())
@@ -97,6 +110,10 @@ impl SeniorRole {
         if let Some(reading) = self.reading.filter(|r| r.confidence >= 0.20) {
             return Some(reading.level.round() as u8);
         }
+        self.documented_level(main, shirt)
+    }
+
+    pub(crate) fn documented_level(self, main: &Team, shirt: PlayerPositionType) -> Option<u8> {
         (self.involvement >= 4.0).then(|| {
             let standard = if self.standard_weight > 0.0 {
                 self.known_standard / self.standard_weight

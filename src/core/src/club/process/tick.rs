@@ -119,6 +119,9 @@ impl Club {
             self.open_manager_review_window(date);
         }
         self.refresh_ownership(date);
+        if ctx.simulation.is_month_beginning() {
+            self.review_goalkeeping_department(date);
+        }
         self.run_weekly_operations(&ctx, date, table, &mut result);
 
         self.run_monthly_operations(&ctx, date);
@@ -200,14 +203,6 @@ impl Club {
 
             // Monthly: audit squad utilization and list underused players
             self.audit_squad_utilization(date);
-
-            // Monthly: the goalkeeping department reviews the whole keeper
-            // room — first team, reserves and academy together, because
-            // there is only one shirt and the queue for it runs across every
-            // squad the club owns. Runs after the utilization audit so the
-            // pecking order it declares is the last word on a keeper's
-            // standing that month.
-            self.review_goalkeeping_department(date);
         }
     }
 

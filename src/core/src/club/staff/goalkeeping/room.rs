@@ -22,13 +22,13 @@ use crate::Staff;
 use crate::club::staff::mind::organs::judgements::CoachMemory;
 use crate::club::staff::perception::{
     DevelopmentFormEvidence, FootballObserver, MindsetEstimate, MindsetEstimator, PerceptionNoise,
-    RoleAssessment,
+    RoleAssessment, SeniorRole,
 };
 use crate::club::team::TeamType;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::utils::DateUtils;
-use crate::{Player, PlayerSquadStatus};
+use crate::{Player, PlayerSquadStatus, PlayerStatusType, Team};
 
 /// One goalkeeper as the department sees him.
 ///
@@ -48,6 +48,10 @@ pub struct RoomKeeper {
     pub age: u8,
     /// Level the department has observed at this standard.
     pub level: u8,
+    pub(crate) assessed: Option<u8>,
+    pub(crate) documented: Option<u8>,
+    pub(crate) confidence: f32,
+    pub(crate) senior_exposure: f32,
     /// Projected level when the department has a dated development trend.
     pub ceiling: u8,
     /// Senior competitive appearances this season (league + domestic cup).
@@ -84,7 +88,14 @@ impl RoomKeeper {
 
     /// Read one keeper.
     pub fn read(player: &Player, team_id: u32, team_type: TeamType, today: NaiveDate) -> Self {
-        Self::observed(player, team_id, team_type, today, FootballObserver::Public)
+        Self::observed(
+            player,
+            team_id,
+            team_type,
+            today,
+            FootballObserver::Public,
+            None,
+        )
     }
 
     fn observed(
@@ -93,6 +104,7 @@ impl RoomKeeper {
         team_type: TeamType,
         today: NaiveDate,
         observer: FootballObserver<'_>,
+        main: Option<&Team>,
     ) -> Self {
         let read = RoleAssessment::read(
             player,
@@ -101,6 +113,22 @@ impl RoomKeeper {
             observer,
             today,
         );
+        let shirt = PlayerPositionType::Goalkeeper;
+        let evidence =
+            main.map(|team| SeniorRole::from_assessment(player, shirt, team, today, read));
+        let confidence = read.for_shirt().map_or(0.0, |r| r.confidence);
+        let documented = main
+            .zip(evidence)
+            .and_then(|(team, e)| e.documented_level(team, shirt));
+        let assessed = read
+            .for_shirt()
+            .filter(|r| r.confidence >= 0.20)
+            .map(|r| r.level.round() as u8);
+        let level = if confidence < 0.5 {
+            assessed.max(documented)
+        } else {
+            assessed
+        };
         let stats = &player.statistics;
         let cup = &player.cup_statistics;
         RoomKeeper {
@@ -109,7 +137,11 @@ impl RoomKeeper {
             team_id,
             team_type,
             age: DateUtils::age(player.birth_date, today),
-            level: read.for_shirt().map_or(0, |r| r.level.round() as u8),
+            level: level.unwrap_or_default(),
+            assessed,
+            documented,
+            confidence,
+            senior_exposure: evidence.map_or(0.0, |e| e.involvement),
             ceiling: read.projection().map_or(0, |r| r.level.round() as u8),
             senior_apps: stats.played + stats.played_subs + cup.played + cup.played_subs,
             development_apps: DevelopmentFormEvidence::games(player),
@@ -126,6 +158,12 @@ impl RoomKeeper {
             handover: player.mandate().and_then(|m| m.handover()),
             mindset: MindsetEstimate::silent(MatchStandard::CALIBRATION),
         }
+    }
+
+    pub(super) fn assessment_margin(&self, incumbent: &Self) -> Option<i16> {
+        self.assessed
+            .filter(|_| self.confidence >= 0.35)
+            .map(|assessment| i16::from(assessment) - i16::from(incumbent.level))
     }
 
     /// He is rostered with a squad that plays senior football.
@@ -211,33 +249,40 @@ impl KeeperRoom {
     where
         I: IntoIterator<Item = (u32, TeamType, &'a Player)>,
     {
-        Self::for_observer(squads, today, FootballObserver::Public)
+        Self::for_observer(squads, today, FootballObserver::Public, None)
     }
 
     pub(crate) fn for_observer<'a>(
         squads: impl IntoIterator<Item = (u32, TeamType, &'a Player)>,
         today: NaiveDate,
         observer: FootballObserver<'_>,
+        main: Option<&Team>,
     ) -> Self {
         let mut keepers: Vec<RoomKeeper> = squads
             .into_iter()
-            .filter(|(_, _, p)| p.positions.is_goalkeeper())
+            .filter(|(_, _, p)| Self::available_member(p))
             .map(|(team_id, team_type, p)| {
-                RoomKeeper::observed(p, team_id, team_type, today, observer)
+                RoomKeeper::observed(p, team_id, team_type, today, observer, main)
             })
             .collect();
-        // Strongest first, with age as the tiebreak so the settled senior
-        // sits above the boy on an equal read.
+
         keepers.sort_by(|a, b| {
             b.level
                 .cmp(&a.level)
-                .then_with(|| b.age.cmp(&a.age))
+                .then_with(|| b.senior_exposure.total_cmp(&a.senior_exposure))
                 .then_with(|| a.player_id.cmp(&b.player_id))
         });
         KeeperRoom {
             keepers,
             first_team_standard: None,
         }
+    }
+
+    pub(crate) fn available_member(player: &Player) -> bool {
+        player.positions.is_goalkeeper()
+            && !player.move_is_agreed()
+            && !player.statuses.has(PlayerStatusType::Abs)
+            && !player.statuses.has(PlayerStatusType::Frt)
     }
 
     /// Read every keeper's head through `lead`'s eye. `seen` gives, for a

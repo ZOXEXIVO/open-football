@@ -66,8 +66,32 @@ A shirt briefed with no fee envelope SHALL watch only players who could come wit
 - **WHEN** a shirt is briefed with no fee envelope and its candidates are a player under a long contract whom his club is not lending, and a player his club has listed for loan
 - **THEN** only the loan-listed player is on its watchlist
 
+### Requirement: An assignment needs a sporting reason to keep following a player
+A club SHALL open or renew active monitoring from an assignment or attended match only when the move reaches the stage required for that search and the club has a sporting reason to follow the player for a particular role. For immediate cover, the available evidence SHALL make him a plausible option at the standard that job demands. For development, the evidence SHALL point to a relevant strength or progress that the club has a credible opportunity to develop. A scout with little evidence SHALL be able to follow a specific promising lead within the club's coverage and capacity and record what the next observation should establish. Low confidence, age, price, parent-club reputation and a matching position SHALL be insufficient on their own.
+
+A routine check or a scout's decision to pass SHALL leave the observation available to the assignment. On its own it SHALL yield zero active watches, public expressions of interest, shortlist places or approaches. The club SHALL need fresh relevant evidence or a different suitable role to reverse a decision to pass.
+
+#### Scenario: An ordinary reserve goalkeeper comes up in several searches
+- **WHEN** several major clubs search for first-team goalkeepers and consider an affordable 18-year-old at a prominent club whose only displays are an ordinary reserve appearance and an ordinary domestic cup appearance, with no evidence that he meets their standard or offers a development opportunity
+- **THEN** none of those searches starts active monitoring, including after repeated desk checks of the same evidence
+- **AND** those checks produce no Interested Clubs entry or offer
+
+#### Scenario: A scout at the reserve fixture passes
+- **WHEN** a scout attends a reserve fixture for a goalkeeper brief, watches the goalkeeper play and concludes that his performance falls short of that brief
+- **THEN** the assignment retains the dated firsthand observation and the club opens no active file from it
+
+#### Scenario: The same goalkeeper could cover a smaller club's vacancy
+- **WHEN** a club with an attainable goalkeeper vacancy judges that the same player's observed performances meet its backup standard and the move clears the stage required for the search
+- **THEN** its scout can follow him privately even with a modest projection, and this decision alone does not declare public interest
+
+#### Scenario: A major club sees a reason for a second look
+- **WHEN** a major club with a suitable development opportunity sees a young keeper repeatedly claim difficult crosses against strong opposition but lacks evidence of his distribution under pressure
+- **THEN** its scout can open a private file and record distribution under pressure as the question for the next covered match, even with low overall confidence
+
 ### Requirement: A scouting department closes a file when the case for it has gone
 Once a week, each club SHALL read again every file it holds on another club's player: monitoring rows, watchlist places, staff recommendations and shortlist places. A file whose move no longer reaches the stage that kind of file needs SHALL be closed, and the club SHALL remember when it last read him and what stopped the move.
+
+For ongoing assignment and match monitoring, the club SHALL also review the specific role and the evidence supporting further observation. It SHALL close unsupported follow-ups, including those created before this rule was introduced, while retaining dated observations and other independently supported files on the player. Reviewing the same evidence SHALL NOT count as a fresh viewing.
 
 A club with a live negotiation for a player SHALL keep its file on him until the negotiation resolves.
 
@@ -76,12 +100,17 @@ A club with a live negotiation for a player SHALL keep its file on him until the
 - **THEN** the next weekly review closes the row
 
 #### Scenario: A file that still stands is kept
-- **WHEN** a club holds a monitoring row on a player whose standing still fits it
+- **WHEN** a club holds a monitoring row on a player whose standing still fits it and whose sporting case for that role still holds
 - **THEN** the weekly review leaves the row and its observations as they are
 
 #### Scenario: A negotiation holds the file open
 - **WHEN** a club's standing no longer fits a player it is in live talks for
 - **THEN** its file on him stays until the talks resolve
+
+#### Scenario: A one-check file survives from an earlier version
+- **WHEN** the club's only basis for keeping an old assignment file active is one inconclusive check months ago, with no credible follow-up for that brief and no live negotiation
+- **THEN** the next weekly review ends active monitoring for that file in the club and player scouting views, even if the club could afford the player
+- **AND** any independently supported file for another brief survives with its original observation date and count
 
 ### Requirement: The desk keeps names behind every starter the club may lose
 For each first-choice player the club may lose, the recruitment desk SHALL hold a short standing list of players who

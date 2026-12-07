@@ -866,14 +866,7 @@ impl MatchdayPool {
             // — he never is — but "is he ready to be around it". That is
             // the goalkeeping coach's call, and the sweep above stays
             // outfield-only precisely so it does not have to make it.
-            KeeperCallUp::sweep(
-                club,
-                team_id,
-                is_friendly,
-                ctx.date,
-                &spoken_for,
-                &mut reserves,
-            );
+            KeeperCallUp::sweep(club, team_id, team, ctx, &spoken_for, &mut reserves);
         }
 
         League::ensure_backup_goalkeeper_candidate(club, team, ctx, &spoken_for, &mut reserves);
@@ -1163,15 +1156,15 @@ impl KeeperCallUp {
     fn sweep<'a>(
         club: &'a Club,
         main_team_id: u32,
-        is_friendly: bool,
-        date: NaiveDate,
+        team: &Team,
+        ctx: &SelectionContext,
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
     ) {
         let called_up: Vec<&'a Player> = club
-            .keeper_call_ups(main_team_id, date)
+            .keeper_call_ups(main_team_id, ctx.date)
             .into_iter()
-            .filter(|p| League::is_player_available(p, is_friendly))
+            .filter(|p| KeeperCover::for_fixture(p, team, ctx) == Some(KeeperCover::Available))
             .filter(|p| !spoken_for.contains(&p.id))
             .filter(|p| !reserves.iter().any(|r| r.id == p.id))
             .take(Self::MAX_PER_MATCHDAY)
@@ -2368,6 +2361,68 @@ mod tests {
             !sheet.dressing_room().any(|id| id == 190),
             "the best player in the squad is on loan from today's opponent and was named"
         );
+    }
+
+    #[test]
+    fn a_deputy_starts_the_cup_and_returns_to_the_league_bench_after_a_ban() {
+        use crate::club::player::events::discipline::CompetitionFamily;
+        use PlayerPositionType::Goalkeeper;
+        let mut main = md_first_team(1, 100, 7500);
+        main.players
+            .players
+            .retain(|p| !p.positions.is_goalkeeper());
+        for (id, level) in [(180, 150), (181, 142)] {
+            let mut keeper = md_player(id, Goalkeeper, level);
+            keeper.birth_date = md_date() - chrono::Duration::days(28 * 365);
+            main.players.add(keeper);
+        }
+        main.staffs = StaffCollection::new(vec![md_goalkeeping_coach(900)]);
+        let youth = md_team(3, 100, TeamType::U19, vec![md_player(310, Goalkeeper, 80)]);
+        let mut clubs = vec![
+            md_club(100, vec![main, youth]),
+            md_club(200, vec![md_first_team(2, 200, 7500)]),
+        ];
+        clubs[0].review_goalkeeping_department(md_date());
+        let league = md_league(md_late_season_table(1, 2), 4);
+        let gloves = |clubs: &[Club], cup: bool| {
+            let built = md_build(
+                clubs,
+                &md_fixture(1, 2, cup.then_some((1, 5))),
+                &league,
+                cup,
+            );
+            let sheet = &built.home_squad;
+            let ids = |id| [180, 181, 310].contains(&id);
+            assert!(sheet.substitutes.len() <= usize::from(league.regulations.bench_size));
+            (
+                sheet.main_squad.iter().find(|p| ids(p.id)).unwrap().id,
+                sheet.substitutes.iter().find(|p| ids(p.id)).unwrap().id,
+            )
+        };
+        assert_eq!(gloves(&clubs, true), (181, 180));
+        assert_eq!(gloves(&clubs, false), (180, 181));
+        clubs[0].teams.teams[0]
+            .players
+            .find_mut(181)
+            .unwrap()
+            .is_force_match_selection = true;
+        assert_eq!(gloves(&clubs, false), (181, 180));
+        let deputy = clubs[0].teams.teams[0].players.find_mut(181).unwrap();
+        deputy.is_force_match_selection = false;
+        deputy
+            .player_attributes
+            .discipline
+            .domestic
+            .suspension_matches = 1;
+        deputy.on_next_fixture_family(CompetitionFamily::Domestic);
+        assert_eq!(gloves(&clubs, false), (180, 310));
+        assert!(clubs[0].teams.teams[1].players.find(310).is_some());
+        clubs[0].teams.teams[0]
+            .players
+            .find_mut(181)
+            .unwrap()
+            .serve_suspension_match(CompetitionFamily::Domestic);
+        assert_eq!(gloves(&clubs, false), (180, 181));
     }
 
     #[test]

@@ -170,6 +170,15 @@ impl KeeperRoomPlan {
         self.deputy
     }
 
+    pub(crate) fn credible_deputy(&self) -> Option<u32> {
+        self.deputy.filter(|_| {
+            !self
+                .recommendations
+                .iter()
+                .any(|r| r.advice == KeeperAdvice::SignACredibleDeputy)
+        })
+    }
+
     pub fn third(&self) -> Option<u32> {
         self.third
     }

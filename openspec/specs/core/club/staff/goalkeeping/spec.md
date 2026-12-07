@@ -106,3 +106,22 @@ brief SHALL open a goalkeeper search shaped by the advice, and the sell list SHA
 #### Scenario: Time to move him on
 - **WHEN** the department advises moving a surplus keeper on
 - **THEN** the next squad review counts that toward listing him
+
+### Requirement: The deputy is appointed on evidence across the club
+
+The club SHALL judge the second goalkeeper on his ability to take the first-team shirt, using staff observations, their confidence, documented senior involvement and the standard of football played. Where evidence overlaps or is sparse, it SHALL retain a credible incumbent. A player’s youth, projected ceiling, current squad label, unused substitute appearances or market status alone SHALL NOT establish or overturn senior readiness. Sustained evidence that a challenger can do the job better SHALL allow him to win it from any club side. The same football evidence SHALL produce the same decision when only hidden ability or potential changes.
+
+#### Scenario: Little recent goalkeeping football
+
+- **WHEN** the established deputy has documented comparable senior football, rarely starts behind a fit number one and the challengers have only a few youth matches or unused bench appearances
+- **THEN** he retains the deputy role, including across a season reset when his recent match sample is thin
+
+#### Scenario: An academy keeper genuinely earns the job
+
+- **WHEN** a keeper on an age-group roster repeatedly performs well at a comparable standard, training corroborates the observations, and the staff now judge him clearly ahead of the deputy
+- **THEN** he can be declared deputy and considered for the permanent first-team place while the former deputy’s role is reviewed
+
+#### Scenario: No credible cover
+
+- **WHEN** the best available stand-in is well short of first-team standard
+- **THEN** the club can name him in an emergency, continues to recognise its need for senior cover and gives him no deputy cup entitlement on the strength of the emergency alone

@@ -20,6 +20,7 @@ use super::ownership::FootballReview;
 use crate::club::board::ClubBoard;
 use crate::club::player::PlayerUsage;
 use crate::club::player::squad::intention::IntentionEvidence;
+use crate::club::team::squad::SquadManager;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -44,6 +45,7 @@ use crate::{
     Player, PlayerFieldPositionGroup, PlayerPlan, PlayerPlanRole, Team, TeamType,
 };
 
+use super::SeniorKeeperRoles;
 use super::depth::PromotionBar;
 
 /// What the club can see about one player when it reviews his pathway.
@@ -492,6 +494,7 @@ struct PathwayContext<'a> {
     football: &'a rustc_hash::FxHashMap<u32, FootballReview>,
     not_lent: &'a FxHashSet<u32>,
     kept_in_side: &'a FxHashSet<u32>,
+    keeper_roles: &'a SeniorKeeperRoles,
 }
 
 impl Club {
@@ -555,6 +558,7 @@ impl Club {
             .map(|p| p.id)
             .collect();
 
+        let keeper_roles = self.senior_keeper_roles(date);
         let kept_in_side: FxHashSet<u32> = self
             .teams
             .iter()
@@ -586,6 +590,7 @@ impl Club {
                 football: &football,
                 not_lent: &not_lent,
                 kept_in_side: &kept_in_side,
+                keeper_roles: &keeper_roles,
             };
             for player in self.teams.teams[team_idx].players.players.iter_mut() {
                 if player.contract.is_none()
@@ -629,7 +634,11 @@ impl Player {
         signals: &PathwaySignals,
         date: NaiveDate,
     ) {
-        let proposed = PathwayReview::opening_stage(signals, ctx.team_type.is_youth());
+        let proposed = if ctx.keeper_roles.contains(self.id) {
+            PathwayStage::Rotation
+        } else {
+            PathwayReview::opening_stage(signals, ctx.team_type.is_youth())
+        };
         let role = Club::role_for_existing(signals);
         let mut plan = if football.blocks_exit(proposed, signals.rank_in_group, role) {
             let first_team_role = self
@@ -693,7 +702,9 @@ impl Player {
         let from = plan.stage;
         // The board kept him off a listing nobody answered because it plays
         // him; while it does, his pathway here is not over.
-        let next = if next == PathwayStage::MoveOn && ctx.kept_in_side.contains(&self.id) {
+        let next = if ctx.keeper_roles.contains(self.id) && !next.is_first_team() {
+            PathwayStage::Rotation
+        } else if next == PathwayStage::MoveOn && ctx.kept_in_side.contains(&self.id) {
             from
         } else {
             next
@@ -903,9 +914,19 @@ impl Club {
                     &owned
                 }
             };
-            let ordinary = PathwayReview::after_loan(verdict, &signals, plan, &philosophy);
+            let keeper_role = player.positions.is_goalkeeper()
+                && self.senior_keeper_roles(date).contains(player_id);
+            let ordinary = if keeper_role {
+                LoanReturnVerdict::promote(
+                    PathwayStage::Rotation,
+                    PromisedSquadStatus::FirstTeamSquadRotation,
+                    PathwayReview::SUCCESSFUL_PROMISE_DAYS,
+                )
+            } else {
+                PathwayReview::after_loan(verdict, &signals, plan, &philosophy)
+            };
             let decision = market.map_or(ordinary, |m| {
-                m.decision(ordinary, plan, home_share, verdict)
+                m.decision(ordinary, keeper_role, plan, home_share, verdict)
             });
             // A man the club means to cash in stays where his own band
             // puts him: he is worth a premium because he is a first-team
@@ -917,7 +938,7 @@ impl Club {
                 Some(stage) => stage.is_first_team(),
                 None => false,
             };
-            (decision, keep_on_main, market)
+            (decision, keep_on_main || keeper_role, market)
         };
 
         let Some(player) = self.teams.teams[team_idx].players.find_mut(player_id) else {
@@ -1190,18 +1211,13 @@ impl Club {
         else {
             return;
         };
-        let from_info = self.teams.teams[main_idx].history_info();
-        let to_info = self.teams.teams[reserve_idx].history_info();
-        let from_senior = self.teams.teams[main_idx].team_type.is_own_team();
-        let to_senior = self.teams.teams[reserve_idx].team_type.is_own_team();
-        if let Some(mut player) = self.teams.teams[main_idx].players.take_player(&player_id) {
-            if player.is_force_match_selection {
-                self.teams.teams[main_idx].players.add(player);
-                return;
-            }
-            player.on_intra_club_move(&from_info, &to_info, from_senior, to_senior, date);
-            self.teams.teams[reserve_idx].players.add(player);
-        }
+        SquadManager::execute_moves(
+            &mut self.teams.teams,
+            main_idx,
+            reserve_idx,
+            &[player_id],
+            date,
+        );
     }
 
     /// Per-group `(group, best observable level, every level)` for one

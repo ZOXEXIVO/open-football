@@ -1033,11 +1033,11 @@ impl MeetingPass {
             decision_type = RecruitmentDecisionType::KeepMonitoring;
             reason_key = "meeting_reason_split_or_insufficient_confidence";
             if let Some(basis) = &mut basis {
-                basis.question = Some(if case.split {
-                    "sc_watch_duty"
+                if case.split {
+                    basis.question = Some("sc_watch_duty");
                 } else {
-                    "sc_watch_minutes"
-                });
+                    basis.question.get_or_insert("sc_watch_minutes");
+                }
             }
         }
         let reading = plan.file_reading(player_id).copied();

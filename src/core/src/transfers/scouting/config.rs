@@ -180,8 +180,6 @@ pub struct DataPrefilterConfig {
 pub struct AssignmentConfig {
     /// Max scouts assigned to youth/reserve match observation per club.
     pub max_match_assignments_per_club: usize,
-    /// Months a "Pass" recommendation blocks re-scouting the same player.
-    pub rejection_memory_months: i64,
     /// Match-context: how many observations before a report is produced.
     pub match_report_threshold: u8,
     /// Pool-context: how many observations before a report is produced.
@@ -300,7 +298,6 @@ impl Default for ScoutingConfig {
             },
             assignment: AssignmentConfig {
                 max_match_assignments_per_club: 3,
-                rejection_memory_months: 6,
                 match_report_threshold: 2,
                 pool_report_threshold: 1,
                 single_observation_confidence: 0.4,

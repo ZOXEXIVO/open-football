@@ -17,6 +17,7 @@ use crate::transfers::gate::{
 };
 use crate::transfers::pipeline::ReportRiskFlag;
 use crate::transfers::scouting::ScoutingPass;
+use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::view::club::ClubView;
 
@@ -69,6 +70,7 @@ pub(super) struct ClubScan<'a> {
     suitor: Suitor<'a>,
     /// Which regions of the world this club can spot talent in at all.
     club_scout_reach: FxHashSet<ScoutingRegion>,
+    previous_passes: FxHashMap<u32, Vec<(ScoutingJob, Option<NaiveDate>)>>,
     staged: ClubScoutingStaged,
 }
 
@@ -122,8 +124,25 @@ impl<'a> ClubScan<'a> {
                 .into_iter()
                 .collect();
 
+        let mut previous_passes: FxHashMap<_, Vec<_>> = FxHashMap::default();
+        for observation in club
+            .transfer_plan
+            .scouting_assignments
+            .iter()
+            .flat_map(|a| &a.observations)
+        {
+            if observation.passed
+                && let Some(screen) = observation.last_screen
+            {
+                previous_passes
+                    .entry(observation.player_id)
+                    .or_default()
+                    .push(screen);
+            }
+        }
         Self {
             club,
+            previous_passes,
             performance_lookup,
             config,
             date,
@@ -137,7 +156,6 @@ impl<'a> ClubScan<'a> {
                 reports: Vec::new(),
                 staff_events: Vec::new(),
                 familiarity_events: Vec::new(),
-                rejected_events: Vec::new(),
                 wanted_targets: Vec::new(),
                 monitoring_updates: Vec::new(),
             },
@@ -238,6 +256,7 @@ impl<'a> ClubScan<'a> {
 
         // Find matching players from OTHER clubs (domestic + foreign known regions)
         let target_group = assignment.target_position.position_group();
+        let job = ScoutingJob::assigned(assignment);
         let player_filter = |p: &&PlayerSummary| -> bool {
             // Capability, not label: the assignment names a shirt, and
             // anyone who can wear it is a candidate for it. The pools
@@ -253,18 +272,15 @@ impl<'a> ClubScan<'a> {
                 return false;
             }
             let role = p.role(assignment.target_position, assignment.duty);
-            let plausible_shirt = role.for_shirt().is_none_or(|current| {
-                let ceiling = role.projection().map_or(0, |r| r.level.round() as u8);
-                let expected = assignment.horizon.expected_level(
-                    current.level.round() as u8,
-                    ceiling,
-                    current.confidence,
-                );
-                current.confidence < 0.35 || expected >= f32::from(assignment.min_ability)
-            });
-            plausible_shirt
+            // An unknown name can receive a first desk check within the scan's capacity.
+            // The scout only revisits it when the public record or the job has changed.
+            !self
+                .previous_passes
+                .get(&p.player_id)
+                .is_some_and(|screens| screens.contains(&(job, role.latest_match)))
+                && (role.for_shirt().is_none() || job.follow_up(role) != FollowUp::Pass)
                 && TransferMovePlausibility::read(suitor, p, MoveTerms::purchase(true), market_map)
-                    .reaches(PursuitAction::KeepFile.needs())
+                    .reaches(job.action().needs())
         };
 
         let in_reach = |p: &&PlayerSummary| {
@@ -281,7 +297,11 @@ impl<'a> ClubScan<'a> {
         let mut matching: Vec<_> = assignment
             .observations
             .iter()
-            .filter_map(|o| pool.known.get(&o.player_id).copied())
+            .filter_map(|o| {
+                let player = *pool.known.get(&o.player_id)?;
+                let latest = player.role(job.position, job.duty).latest_match;
+                (o.last_screen != Some((job, latest))).then_some(player)
+            })
             .filter(in_reach)
             .filter(player_filter)
             .collect();
@@ -531,8 +551,6 @@ impl<'a> ClubScan<'a> {
         assessed: &TargetAssessment,
     ) {
         let club = self.club;
-        let observations = &mut self.staged.observations;
-        let familiarity_events = &mut self.staged.familiarity_events;
 
         if assignment
             .observations
@@ -550,7 +568,7 @@ impl<'a> ClubScan<'a> {
         );
 
         // Skip if we already queued an observation for this player this round
-        if observations.iter().any(|o| {
+        if self.staged.observations.iter().any(|o| {
             o.club_id == club.id
                 && o.assignment_id == assignment.id
                 && o.player_id == target.player_id
@@ -558,23 +576,42 @@ impl<'a> ClubScan<'a> {
             return;
         }
 
-        observations.push(ScoutingObservationResult {
+        let verdict = self.read_pool_target(assignment, target, assessed);
+        let decision = ScoutingJob::assigned(assignment)
+            .follow_up(assessed.role)
+            .with_verdict(&verdict.recommendation);
+        self.staged.observations.push(ScoutingObservationResult {
             club_id: club.id,
             assignment_id: assignment.id,
             player_id: target.player_id,
             assessed_ability: assessed.assessed_ability,
             assessed_potential: assessed.assessed_potential,
             is_new,
+            latest_match: assessed.role.latest_match,
+            passed: decision == FollowUp::Pass,
         });
 
         if let Some(scout_id) = assignment.scout_staff_id
             && target.country_id != self.country_id
         {
-            familiarity_events.push((club.id, scout_id, assessed.target_region, target.country_id));
+            self.staged.familiarity_events.push((
+                club.id,
+                scout_id,
+                assessed.target_region,
+                target.country_id,
+            ));
         }
 
-        let verdict = self.read_pool_target(assignment, target, assessed);
-        self.stage_pool_verdict(assignment, target, assessed, &assessment, &verdict);
+        if decision != FollowUp::Pass {
+            self.stage_pool_verdict(
+                assignment,
+                target,
+                assessed,
+                &assessment,
+                &verdict,
+                decision,
+            );
+        }
     }
 
     /// What the club's judgement makes of one pool viewing: the confidence
@@ -620,10 +657,8 @@ impl<'a> ClubScan<'a> {
         }
     }
 
-    /// File the monitoring row and the report (or the rejection memory) the
-    /// verdict calls for. Always update the monitoring row when a real scout
-    /// is on this assignment — even if the recommendation is Pass, the scout
-    /// has formed an opinion that the recruitment meeting will see.
+    /// File a supported watch. A scout with a question still needs another look
+    /// before the report can go to the recruitment meeting.
     fn stage_pool_verdict(
         &mut self,
         assignment: &ScoutingAssignment,
@@ -631,14 +666,14 @@ impl<'a> ClubScan<'a> {
         assessed: &TargetAssessment,
         assessment: &TransferMoveAssessment,
         verdict: &PoolVerdict,
+        decision: FollowUp,
     ) {
         let club = self.club;
-        let rejected_events = &mut self.staged.rejected_events;
         let wanted_targets = &mut self.staged.wanted_targets;
         let monitoring_updates = &mut self.staged.monitoring_updates;
         let reports = &mut self.staged.reports;
 
-        let basis = ReportBasis::for_assignment(
+        let mut basis = ReportBasis::for_assignment(
             assignment,
             assignment.scout_staff_id,
             self.date,
@@ -646,9 +681,12 @@ impl<'a> ClubScan<'a> {
             false,
             assessed.role,
         );
+        if let FollowUp::Watch(question) = decision {
+            basis.question = Some(question);
+        }
         if let Some(scout_id) = assignment.scout_staff_id {
             monitoring_updates.push(MonitoringUpdate {
-                basis: Some(basis.clone()),
+                basis: Some((basis.clone(), assessed.role)),
                 evidence: self
                     .suitor
                     .tournaments
@@ -675,9 +713,7 @@ impl<'a> ClubScan<'a> {
             });
         }
 
-        if verdict.recommendation == ScoutingRecommendation::Pass {
-            rejected_events.push((club.id, target.player_id));
-        } else {
+        if decision == FollowUp::Report {
             // Public interest (`Wnt`) is separated from the
             // scouting report. A scout liking a player produces
             // a private report (which still feeds the internal

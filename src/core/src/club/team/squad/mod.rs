@@ -13,8 +13,9 @@ pub use satisfaction::SquadSatisfaction;
 pub(crate) use move_guard::MainSquadMoveGuard;
 
 use crate::club::academy::ClubAcademy;
+use crate::club::process::squad::SeniorKeeperRoles;
 use crate::club::staff::perception::{CoachDecisionState, RecentMoveType};
-use crate::{PlayerStatusType, Team, TeamType};
+use crate::{Player, PlayerStatusType, Team, TeamType};
 use chrono::NaiveDate;
 
 pub struct SquadManager;
@@ -46,12 +47,23 @@ impl SquadManager {
         }
         let coach_name = main.staffs.head_coach_name();
         let candidates = Self::identify_administrative_demotions(main, date);
+        let keepers = candidates
+            .iter()
+            .any(|&id| {
+                main.players
+                    .find(id)
+                    .is_some_and(|p| p.positions.is_goalkeeper())
+            })
+            .then(|| SeniorKeeperRoles::for_squads(teams, main, date));
         let mut demotions = Vec::new();
         for id in candidates {
+            if keepers.as_ref().is_some_and(|roles| roles.contains(id)) {
+                continue;
+            }
             let Some(destination) = teams[main_idx]
                 .players
                 .find(id)
-                .and_then(|p| Self::demotion_destination(teams, reserve_idx, p.birth_date, date))
+                .and_then(|p| Self::demotion_destination(teams, reserve_idx, p, date))
             else {
                 continue;
             };
@@ -90,14 +102,21 @@ impl SquadManager {
     fn demotion_destination(
         teams: &[Team],
         reserve_idx: usize,
-        birth_date: NaiveDate,
+        player: &Player,
         date: NaiveDate,
     ) -> Option<usize> {
-        let age = date.years_since(birth_date);
+        let age = date.years_since(player.birth_date);
         let fits = |team: &Team| {
             team.team_type
                 .development_age_cap()
                 .is_none_or(|cap| age.is_some_and(|years| years <= u32::from(cap)))
+                && (!player.positions.is_goalkeeper()
+                    || team
+                        .players
+                        .iter()
+                        .filter(|p| p.positions.is_goalkeeper())
+                        .count()
+                        < 2)
         };
         let plays = |team: &Team| {
             team.league_id.is_some()
@@ -122,7 +141,7 @@ impl SquadManager {
             })
             .min_by_key(|(_, t)| t.team_type.development_age_cap().unwrap_or(0))
             .map(|(index, _)| index)
-            .or_else(|| fits(usual).then_some(reserve_idx))
+            .or_else(|| (!player.positions.is_goalkeeper() && fits(usual)).then_some(reserve_idx))
     }
 
     /// Administrative demotions for the daily sweep. The only proactive trigger

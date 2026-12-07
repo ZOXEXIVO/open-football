@@ -60,3 +60,47 @@ At the owner's review the club SHALL compare the intended role, any agreed coach
 - **WHEN** an owned loanee returns with sustained competitive starts at the required level and the named home role is available
 - **THEN** the club considers him in the next allocation of that role and revises any overlapping outside search
 - **AND** integration is evidenced by his subsequent eligible home appearances and minutes
+
+### Requirement: Permanent squad moves fill distinct first-team roles
+
+At a squad review the club SHALL account for distinct starting and cover roles in its projected first team. Each promotion SHALL fill an open role or displace one distinct incumbent on sufficient observed evidence. The club SHALL reassess the remaining places after each proposed change. A shortage of players elsewhere in the squad SHALL NOT create another place in an already covered role. Short-term rotation, missed starts and temporary matchday cover alone SHALL NOT make a continuing first-team role surplus.
+
+#### Scenario: Several prospects clear the same comparison
+
+- **WHEN** three development full-backs each have a stronger observed case than the same reserve full-back and there is only one available first-team role for them
+- **THEN** at most one takes that place, the club keeps the players needed elsewhere in the formation, and an immediate repeat review with the same evidence produces no further moves
+
+#### Scenario: A congested week
+
+- **WHEN** a first-choice outfielder rests for two fixtures and an established rotation player covers him, with both roles still in the coach’s plan
+- **THEN** both retain their first-team places and a prospect needs a separate sporting case to displace either
+
+#### Scenario: An ordinary youngster is already correctly placed
+
+- **WHEN** a young keeper or outfielder belongs to a playing second team or an age-eligible U18, U19 or U21 side, his age group can field its team, and he has no evidenced senior job
+- **THEN** successive squad reviews keep him there, including after a one-off first-team call-up, until a sporting or age-eligibility change justifies a move
+
+### Requirement: First-team goalkeeper placement reflects the jobs in goal
+
+A club SHALL retain its number one and credible deputy on the main roster while those roles stand. It SHALL admit a third goalkeeper for a defined cover or development role supported by the club’s evidence and available football. The club SHALL consider keepers already in its other squads. It SHALL base routine demotion, surplus listing and recall on the same roles. A spell as an unused deputy, a market listing or a temporary assignment SHALL NOT by itself end the role. An agreed departure, an explicit administrative restriction or a change of hierarchy supported by football evidence SHALL trigger reassessment.
+
+#### Scenario: The squad is short of outfield players
+
+- **WHEN** the senior squad falls below its size target, both senior goalkeeper jobs are filled and the available academy keepers have only sparse lower-level evidence and no planned third-keeper job
+- **THEN** none is permanently promoted to fill the headcount, and the outfield need stays open
+
+#### Scenario: An existing squad has six teenage keepers and its deputy is in the second team
+
+- **WHEN** the club reviews a first team holding its number one and six development keepers without a continuing senior job, a listed but available and demonstrably stronger deputy is in its second team, and age-eligible development sides have playing opportunities
+- **THEN** the next ordinary squad review restores the deputy to the main roster and places the excess keepers with sides that can use them, subject to roster locks and age eligibility
+- **AND** subsequent weekly and monthly reviews with the same evidence preserve those placements without duplicate move, listing or breakthrough events
+
+#### Scenario: A legitimate third goalkeeper
+
+- **WHEN** the staff identify a keeper able to cover at first-team standard who can combine first-team duties with available reserve fixtures
+- **THEN** the club can retain him as its third keeper and give him reserve minutes without creating a fourth senior place for another prospect
+
+#### Scenario: A club has only one senior-standard goalkeeper
+
+- **WHEN** the only remaining candidates have insufficient evidence for permanent senior promotion
+- **THEN** the club keeps the deputy vacancy visible, can use the best eligible temporary cover and respects the registration options the club actually has

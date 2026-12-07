@@ -118,6 +118,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
             return self.assignments;
         }
         self.held = self.held_by_the_first_team();
+        self.assign_senior_keepers();
         self.find_keepers();
         self.release_from_the_first_team();
         self.assignments
@@ -151,6 +152,56 @@ impl<'a> MatchdayAssignmentPass<'a> {
             .collect()
     }
 
+    fn assign_senior_keepers(&mut self) {
+        let Some(main) = self.club.teams.main() else {
+            return;
+        };
+        let Some(family) = main.fixture_window.competes_on(self.day) else {
+            return;
+        };
+        let brief = self
+            .club
+            .keeper_selection_brief(self.day)
+            .unwrap_or_default();
+        let mut have = self.free_keepers(main, Some(family)).len();
+        let desired = [brief.nominated, brief.number_one, brief.deputy, brief.third];
+        for id in desired.into_iter().flatten() {
+            if self.taken.contains(&id) || !self.held.contains(&id) {
+                continue;
+            }
+            let Some(donor) = self
+                .club
+                .teams
+                .find_team_with_player(id)
+                .filter(|t| t.id != main.id)
+            else {
+                continue;
+            };
+            let keeper = donor.players.find(id).expect("keeper's home squad");
+            if donor.fixture_window.plays_on(self.day)
+                && self
+                    .free_keepers(donor, donor.fixture_window.competes_on(self.day))
+                    .iter()
+                    .all(|other| other.id == id)
+            {
+                continue;
+            }
+            if Self::can_play(keeper, Some(family)) && !keeper.is_force_match_selection {
+                self.assign(keeper, main);
+                have += 1;
+            }
+        }
+        // A suspension can leave a starter but no substitute. Use one spare
+        // from a playing donor if the declared men cannot fill both shirts.
+        while have < 2 {
+            let Some(keeper) = self.spare_keeper(main, Some(family)) else {
+                break;
+            };
+            self.assign(keeper, main);
+            have += 1;
+        }
+    }
+
     /// A side with no goalkeeper for the day takes one from the nearest
     /// side that can spare him. A side with a fixture of its own keeps
     /// one, and the first team keeps the men it would name. Of the two
@@ -158,47 +209,54 @@ impl<'a> MatchdayAssignmentPass<'a> {
     fn find_keepers(&mut self) {
         for side in self.sides.clone() {
             let family = side.fixture_window.competes_on(self.day);
-            if !self.free_keepers(side, family).is_empty() {
+            if self.sent_a_keeper.contains(&side.id) || !self.free_keepers(side, family).is_empty()
+            {
                 continue;
             }
-            let rank = side.team_type.seniority();
-            let spare = self
-                .club
-                .teams
-                .teams
-                .iter()
-                .filter(|donor| donor.id != side.id)
-                .flat_map(|donor| {
-                    let needs_one = donor.fixture_window.plays_on(self.day);
-                    let kept = if needs_one {
-                        self.free_keepers(donor, donor.fixture_window.competes_on(self.day))
-                    } else {
-                        Vec::new()
-                    };
-                    self.free_keepers(donor, family)
-                        .into_iter()
-                        .filter(|p| !self.held.contains(&p.id))
-                        .filter(move |p| !needs_one || kept.iter().any(|other| other.id != p.id))
-                        .map(move |p| (donor, p))
-                })
-                .filter(|(_, p)| side.team_type.can_register_guest(p.birth_date, self.day))
-                .min_by_key(|(donor, p)| {
-                    let level = AbilityEstimator::observable_level(p);
-                    let donor_rank = donor.team_type.seniority();
-                    (
-                        donor_rank.abs_diff(rank),
-                        if rank < donor_rank {
-                            u8::MAX - level
-                        } else {
-                            level
-                        },
-                        p.id,
-                    )
-                });
-            if let Some((_, keeper)) = spare {
+            if let Some(keeper) = self.spare_keeper(side, family) {
                 self.assign(keeper, side);
             }
         }
+    }
+
+    fn spare_keeper(&self, side: &Team, family: Option<CompetitionFamily>) -> Option<&'a Player> {
+        let rank = side.team_type.seniority();
+        self.club
+            .teams
+            .teams
+            .iter()
+            .filter(|donor| donor.id != side.id)
+            .flat_map(|donor| {
+                let needs_one = donor.fixture_window.plays_on(self.day);
+                let kept = if needs_one {
+                    self.free_keepers(donor, donor.fixture_window.competes_on(self.day))
+                } else {
+                    Vec::new()
+                };
+                self.free_keepers(donor, family)
+                    .into_iter()
+                    .filter(|p| {
+                        !p.is_force_match_selection
+                            && (side.team_type == TeamType::Main || !self.held.contains(&p.id))
+                    })
+                    .filter(move |p| !needs_one || kept.iter().any(|other| other.id != p.id))
+                    .map(move |p| (donor, p))
+            })
+            .filter(|(_, p)| side.team_type.can_register_guest(p.birth_date, self.day))
+            .min_by_key(|(donor, p)| {
+                let level = AbilityEstimator::observable_level(p);
+                let donor_rank = donor.team_type.seniority();
+                (
+                    donor_rank.abs_diff(rank),
+                    if rank < donor_rank {
+                        u8::MAX - level
+                    } else {
+                        level
+                    },
+                    p.id,
+                )
+            })
+            .map(|(_, p)| p)
     }
 
     /// The first team's manager lets the men he has no use for that day go
@@ -269,12 +327,21 @@ impl<'a> MatchdayAssignmentPass<'a> {
         let Some(main) = self.club.teams.main() else {
             return FxHashSet::default();
         };
-        let fixture = [self.day, self.day + Duration::days(1)]
-            .into_iter()
-            .find_map(|day| main.fixture_window.competes_on(day));
-        let Some(family) = fixture else {
-            return FxHashSet::default();
-        };
+        let mut held = FxHashSet::default();
+        for day in [self.day, self.day + Duration::days(1)] {
+            if let Some(family) = main.fixture_window.competes_on(day) {
+                held.extend(self.senior_sheet(main, family, day));
+            }
+        }
+        held
+    }
+
+    fn senior_sheet(
+        &self,
+        main: &Team,
+        family: CompetitionFamily,
+        day: NaiveDate,
+    ) -> FxHashSet<u32> {
         let bench = match family {
             CompetitionFamily::Continental => ContinentalRegulations::BENCH_SIZE,
             CompetitionFamily::Domestic => LeagueRegulations::BENCH_TOP_DIVISIONS,
@@ -306,7 +373,35 @@ impl<'a> MatchdayAssignmentPass<'a> {
                 .take(seats)
                 .map(|p| p.id)
         };
-        named(true, keepers).chain(named(false, outfield)).collect()
+        let brief = self.club.keeper_selection_brief(day).unwrap_or_default();
+        let ordered = [brief.number_one, brief.deputy, brief.third];
+        let available = |id: &u32| {
+            self.club
+                .teams
+                .find_team_with_player(*id)
+                .and_then(|t| t.players.find(*id))
+                .is_some_and(|p| Self::can_play(p, Some(family)))
+        };
+        let mut gloves: Vec<_> = fit
+            .iter()
+            .filter(|p| p.positions.is_goalkeeper() && p.is_force_match_selection)
+            .map(|p| p.id)
+            .collect();
+        for id in ordered
+            .into_iter()
+            .flatten()
+            .filter(available)
+            .chain(named(true, keepers))
+        {
+            if gloves.len() >= keepers {
+                break;
+            }
+            if !gloves.contains(&id) {
+                gloves.push(id);
+            }
+        }
+        gloves.extend(brief.nominated.filter(available));
+        gloves.into_iter().chain(named(false, outfield)).collect()
     }
 }
 
@@ -699,6 +794,21 @@ mod tests {
             EligibilityDecision::HardBlocked { .. }
         ));
         assert!(matches!(asked_by(OTHER), EligibilityDecision::Eligible));
+    }
+
+    #[test]
+    fn a_deputy_keeps_the_senior_bench_when_the_general_plan_prefers_a_third_keeper() {
+        let mut players = Eve::first_team(24);
+        players.push(Eve::keeper(102, 27, 145));
+        let mut main = Eve::planned(Eve::team(MAIN, TeamType::Main, players), &[101]);
+        let plan = &main.staffs.head_coach().squad_plan;
+        assert!(plan.entry(102).unwrap().place < plan.entry(101).unwrap().place);
+        *main.players.find_mut(102).unwrap() = Eve::keeper(102, 27, 60);
+        let mut club = Eve::club(vec![Eve::competes(main, 1), b_side()]);
+        let pass = MatchdayAssignmentPass::new(&club, Eve::tomorrow());
+        assert!(pass.held_by_the_first_team().contains(&101));
+        club.assign_matchday_sides(Eve::today());
+        assert_eq!(Eve::side_of(&club, 101), None);
     }
 
     #[test]

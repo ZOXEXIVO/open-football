@@ -225,6 +225,9 @@ impl Club {
         // this is the only one that reads the bank balance.
         self.collect_wage_relief_sales(date, &asset_ctx, &mut transfer_players);
 
+        let roles = self.senior_keeper_roles(date);
+        loan_players.retain(|d| !roles.contains(d.player_id));
+        transfer_players.retain(|d| !roles.contains(d.player_id));
         self.process_underutilized_players(date, main_idx, &loan_players, &transfer_players);
     }
 

@@ -25,7 +25,7 @@ use crate::club::player::contract::PlayerSquadStatus;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::process::DepartedPlayer;
-use crate::club::staff::perception::RoleAssessment;
+use crate::club::staff::perception::{FootballObserver, RoleAssessment};
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{
@@ -33,6 +33,7 @@ use crate::transfers::gate::{
     TransferPlausibilityReason,
 };
 use crate::transfers::loan::interest::LoanApproachMemory;
+use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::scouting::recruitment::{
     RecruitmentMeeting, ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring,
@@ -1020,6 +1021,8 @@ impl TransferRequest {
 
 #[derive(Debug, Clone)]
 pub struct PlayerObservation {
+    pub(crate) last_screen: Option<(ScoutingJob, Option<NaiveDate>)>,
+    pub(crate) passed: bool,
     pub fixtures: Vec<ScoutedFixture>,
     pub player_id: u32,
     pub observation_count: u32,
@@ -1101,6 +1104,8 @@ impl PlayerObservation {
         date: NaiveDate,
     ) -> Self {
         PlayerObservation {
+            last_screen: None,
+            passed: false,
             fixtures: Vec::new(),
             player_id,
             observation_count: 1,
@@ -2059,7 +2064,7 @@ impl ClubTransferPlan {
         seen: FileObservation,
         evidence: Option<RecruitmentObservation>,
         date: NaiveDate,
-        basis: Option<ReportBasis>,
+        basis: Option<(ReportBasis, RoleAssessment)>,
     ) -> bool {
         let id = seen.player_id;
         let scout = seen.scout_staff_id;
@@ -2100,8 +2105,10 @@ impl ClubTransferPlan {
             if newly_sourced {
                 row.confidence = confidence;
             }
-            if basis.is_some() {
-                row.basis = basis;
+            if let Some((basis, role)) = basis {
+                row.basis = Some(basis);
+                row.role_at_observation = Some(role);
+                row.scout_passed = false;
             }
             if row.appearance_at_discovery.is_none() {
                 row.appearance_at_discovery = evidence.map(|e| (date, e));
@@ -2134,6 +2141,7 @@ pub struct FileObservation {
 /// on.
 #[derive(Debug, Clone, Default)]
 pub struct FileReview {
+    closed_monitoring: FxHashSet<u32>,
     readings: Vec<(u32, FileReading)>,
     /// Players a live negotiation keeps on file whatever they read.
     negotiating: FxHashSet<u32>,
@@ -2208,6 +2216,23 @@ impl ClubTransferPlan {
     /// What the department last concluded about him.
     pub fn file_reading(&self, player_id: u32) -> Option<&FileReading> {
         self.file_readings.get(&player_id)
+    }
+
+    pub(crate) fn pass_on_scout_file(
+        &mut self,
+        player: u32,
+        scout: u32,
+        request: u32,
+        live_talks: bool,
+    ) {
+        for row in self.scout_monitoring.iter_mut().filter(|row| {
+            row.is_assignment_watch() && row.for_observation(scout, player, Some(request))
+        }) {
+            row.scout_passed = true;
+            if !live_talks {
+                row.status = ScoutMonitoringStatus::Rejected;
+            }
+        }
     }
 
     fn remember_reading(&mut self, player_id: u32, reading: FileReading) {
@@ -2491,8 +2516,17 @@ impl ClubTransferPlan {
         date: NaiveDate,
     ) -> FileReview {
         let mut review = FileReview::default();
+        let mut assignments: FxHashMap<u32, Vec<&ScoutPlayerMonitoring>> = FxHashMap::default();
+        for row in self
+            .scout_monitoring
+            .iter()
+            .filter(|row| row.is_assignment_watch())
+        {
+            assignments.entry(row.player_id).or_default().push(row);
+        }
         for player_id in self.filed_players() {
-            if negotiating(player_id) {
+            let in_talks = negotiating(player_id);
+            if in_talks {
                 review.negotiating.insert(player_id);
             }
             let on_loan = self
@@ -2504,7 +2538,8 @@ impl ClubTransferPlan {
             } else {
                 MoveTerms::purchase(true)
             };
-            let reading = match world.find(player_id) {
+            let player = world.find(player_id);
+            let read = |terms| match player {
                 Some(summary) => FileReading::of(
                     &TransferMovePlausibility::read(suitor, summary, terms, market_map),
                     date,
@@ -2515,9 +2550,107 @@ impl ClubTransferPlan {
                     read_on: date,
                 },
             };
+            let reading = read(terms);
+            if !in_talks && let Some(rows) = assignments.get(&player_id) {
+                let purchase = if on_loan {
+                    read(MoveTerms::purchase(true))
+                } else {
+                    reading
+                };
+                for row in rows {
+                    if !self.supports_monitoring(row, player, purchase) {
+                        review.closed_monitoring.insert(row.id);
+                    }
+                }
+            }
             review.readings.push((player_id, reading));
         }
         review
+    }
+
+    fn supports_monitoring(
+        &self,
+        row: &ScoutPlayerMonitoring,
+        player: Option<&PlayerSummary>,
+        reading: FileReading,
+    ) -> bool {
+        let Some(player) = player.filter(|_| !row.scout_passed) else {
+            return false;
+        };
+        let assignment = self
+            .scouting_assignments
+            .iter()
+            .find(|a| Some(a.id) == row.origin_assignment_id);
+        let request = row
+            .transfer_request_id
+            .or_else(|| assignment.map(|a| a.transfer_request_id));
+        let Some(request) = self
+            .transfer_requests
+            .iter()
+            .find(|r| Some(r.id) == request)
+        else {
+            return false;
+        };
+        if matches!(
+            request.status,
+            TransferRequestStatus::Abandoned | TransferRequestStatus::Fulfilled
+        ) {
+            return false;
+        }
+        let job = ScoutingJob::requested(request);
+        let action = if row.source == ScoutMonitoringSource::TransferRequest {
+            job.action()
+        } else {
+            PursuitAction::KeepFile
+        };
+        if !reading.allows(action)
+            || !player.coverage.covers_group(job.position.position_group())
+            || row.basis.as_ref().is_some_and(|b| b.duty != job.duty)
+        {
+            return false;
+        }
+        let public = player.role(job.position, job.duty);
+        let seen = row
+            .role_at_observation
+            .filter(|_| assignment.is_some_and(|a| a.target_position == job.position))
+            .or_else(|| {
+                let evidence = row
+                    .basis
+                    .as_ref()
+                    .and_then(|b| b.evidence.as_ref())
+                    .or_else(|| row.appearance_at_discovery.as_ref().map(|(_, e)| e))
+                    .or_else(|| {
+                        assignment?
+                            .observations
+                            .iter()
+                            .find(|o| o.player_id == row.player_id)?
+                            .fixtures
+                            .iter()
+                            .rev()
+                            .find(|f| f.scouts.iter().any(|s| s.0 == row.scout_staff_id))
+                            .map(|f| &f.evidence)
+                    });
+                evidence
+                    .map(|e| {
+                        RoleAssessment::fixture(
+                            player.player_id,
+                            &e.example,
+                            job.position,
+                            job.duty,
+                            FootballObserver::Public,
+                            row.last_observed,
+                        )
+                    })
+                    .or_else(|| {
+                        public
+                            .latest_match
+                            .filter(|d| *d <= row.last_observed)
+                            .map(|_| public)
+                    })
+            });
+        seen.is_some_and(|role| job.follow_up(role) != FollowUp::Pass)
+            && !(public.latest_match.is_some_and(|d| d > row.last_observed)
+                && job.follow_up(public) == FollowUp::Pass)
     }
 
     /// Commit a review. A file whose case has gone closes: a monitoring row,
@@ -2529,6 +2662,8 @@ impl ClubTransferPlan {
     /// club held nothing on this week is forgotten, so a closed file keeps
     /// its reason for one week.
     pub fn apply_review(&mut self, review: FileReview) {
+        self.scout_monitoring
+            .retain(|row| !review.closed_monitoring.contains(&row.id));
         let reviewed: FxHashSet<u32> = review.readings.iter().map(|(id, _)| *id).collect();
         self.file_readings.retain(|id, _| reviewed.contains(id));
         for (player_id, reading) in review.readings {
@@ -2572,8 +2707,9 @@ impl ClubTransferPlan {
                 }
             }
             if !reading.allows(PursuitAction::KeepFile) {
-                self.scout_monitoring
-                    .retain(|m| m.player_id != player_id || !m.is_active_interest());
+                self.scout_monitoring.retain(|m| {
+                    m.player_id != player_id || !m.is_active_interest() || m.is_assignment_watch()
+                });
                 self.watchlist.retain(|e| e.player_id != player_id);
                 self.staff_recommendations
                     .retain(|r| r.player_id != player_id);
@@ -2998,13 +3134,7 @@ impl ClubTransferPlan {
             .iter_mut()
             .find(|row| row.for_observation(scout_staff_id, player_id, transfer_request_id))
         {
-            // Refresh linkage if monitoring originated from a different
-            // request and now matches an active one — prefer the newer
-            // active linkage so meeting agendas stay coherent.
-            if transfer_request_id.is_some() && existing.transfer_request_id.is_none() {
-                existing.transfer_request_id = transfer_request_id;
-            }
-            if origin_assignment_id.is_some() && existing.origin_assignment_id.is_none() {
+            if origin_assignment_id.is_some() {
                 existing.origin_assignment_id = origin_assignment_id;
             }
             if existing.region.is_none() {

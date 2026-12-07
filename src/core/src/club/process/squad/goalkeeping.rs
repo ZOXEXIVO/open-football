@@ -11,50 +11,157 @@
 //! fact about the club, the plan is somebody's opinion about it.
 
 use chrono::NaiveDate;
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 use crate::club::staff::CoachProfile;
 use crate::club::staff::goalkeeping::{
-    GoalkeepingDepartment, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan, KeeperSelectionBrief,
-    KeeperTier,
+    GoalkeepingDepartment, KeeperAdvice, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan,
+    KeeperSelectionBrief, KeeperTier,
 };
-use crate::club::staff::perception::FootballObserver;
+use crate::club::staff::perception::{FootballObserver, SeniorRole};
 use crate::r#match::engine::teamplay::standard::MatchStandard;
-use crate::{Club, Player, TeamType};
+use crate::{Club, Player, Team, TeamType};
 
-impl Club {
-    /// Every keeper at the club, read as one group.
-    pub fn keeper_room(&self, date: NaiveDate) -> KeeperRoom {
-        let lead = self
-            .teams
-            .main()
-            .and_then(|main| main.staffs.goalkeeping_lead());
+/// Jobs which justify a permanent senior registration. The emergency deputy,
+/// academy nominees and heirs can also be called up for a single fixture.
+#[derive(Default)]
+pub(crate) struct SeniorKeeperRoles {
+    pub(crate) first: Option<u32>,
+    pub(crate) deputy: Option<u32>,
+    pub(crate) emergency: Option<u32>,
+    pub(crate) third: Option<u32>,
+    pub(crate) reserve_programme: Option<u32>,
+}
+
+impl SeniorKeeperRoles {
+    pub(crate) fn contains(&self, player: u32) -> bool {
+        [self.first, self.deputy, self.third].contains(&Some(player))
+    }
+
+    pub(crate) fn for_squads(teams: &[Team], main: &Team, date: NaiveDate) -> Self {
+        let plan = KeeperRoom::usable_plan(teams, main, date);
+        let member = |id| {
+            teams
+                .iter()
+                .find_map(|team| team.players.find(id).map(|p| (team, p)))
+        };
+        let level =
+            |p: &Player| SeniorRole::read(p, p.position(), main, date).level(main, p.position());
+        let first = plan.number_one().filter(|&id| {
+            member(id).is_some_and(|(team, p)| team.id == main.id || level(p).is_some())
+        });
+        let deputy = plan.credible_deputy();
+        let mut reserve_programme = None;
+        let third = plan.third().filter(|&id| {
+            let Some((team, p)) = member(id) else {
+                return false;
+            };
+            let Some((_, cover)) = deputy.and_then(member) else {
+                return false;
+            };
+            let ready = level(p)
+                .zip(level(cover))
+                .is_some_and(|(third, second)| third.saturating_add(16) >= second);
+            if !ready {
+                return false;
+            }
+            reserve_programme = teams
+                .iter()
+                .filter(|t| t.team_type.is_senior_reserve() && t.league_id.is_some())
+                .map(|t| {
+                    (
+                        t.players
+                            .iter()
+                            .filter(|k| {
+                                k.positions.is_goalkeeper()
+                                    && k.id != id
+                                    && Some(k.id) != deputy
+                                    && Some(k.id) != first
+                            })
+                            .count(),
+                        t.id,
+                    )
+                })
+                .filter(|(count, _)| *count < 2)
+                .min()
+                .map(|(_, id)| id);
+            reserve_programme.is_some()
+                || team.id == main.id
+                    && plan
+                        .advice_for(id)
+                        .any(|a| a.advice == KeeperAdvice::KeepHimAsTheSeniorVoice)
+        });
+        Self {
+            first,
+            deputy,
+            emergency: plan.deputy().filter(|_| deputy.is_none()),
+            third,
+            reserve_programme,
+        }
+    }
+}
+
+impl KeeperRoom {
+    pub(crate) fn usable_plan<'a>(
+        teams: &[Team],
+        main: &'a Team,
+        date: NaiveDate,
+    ) -> Cow<'a, KeeperRoomPlan> {
+        let previous = main.staffs.keeper_plan();
+        if let Some(plan) = previous {
+            let members = || {
+                teams
+                    .iter()
+                    .flat_map(|t| t.players.iter())
+                    .filter(|p| Self::available_member(p))
+            };
+            let complete = members().all(|p| plan.tier_of(p.id).is_some());
+            if complete && members().count() == plan.assignments().count() {
+                return Cow::Borrowed(plan);
+            }
+        }
+        let room = Self::at_club(teams, main, date);
+        let mut plan = previous.cloned().unwrap_or_default();
+        let authority = KeeperCoachAuthority::read(
+            main.staffs.goalkeeper_coach(),
+            main.staffs.head_coach(),
+            plan.credibility(),
+        );
+        if let Some(outcome) = GoalkeepingDepartment::review(&room, &plan, authority, date) {
+            plan.commit(outcome, date);
+        } else {
+            plan.vacate_room();
+        }
+        Cow::Owned(plan)
+    }
+
+    fn at_club(teams: &[Team], main: &Team, date: NaiveDate) -> Self {
+        let lead = main.staffs.goalkeeping_lead();
         let profile = lead.map(CoachProfile::from_staff);
         let observer = profile
             .as_ref()
             .map_or(FootballObserver::Public, |profile| {
                 FootballObserver::Staff {
                     profile,
-                    club: Some(self.id),
+                    club: Some(main.club_id),
                     team: None,
                 }
             });
         let mut room = KeeperRoom::for_observer(
-            self.teams
-                .teams
+            teams
                 .iter()
                 .flat_map(|t| t.players.iter().map(move |p| (t.id, t.team_type, p))),
             date,
             observer,
+            Some(main),
         );
-        if let Some(main) = self.teams.main()
-            && let Some(lead) = main.staffs.goalkeeping_lead()
-        {
+        if let Some(lead) = lead {
             room.perceive(
                 lead,
                 main.playing_standard,
                 |team_id, player_id| {
-                    let team = self.teams.teams.iter().find(|t| t.id == team_id);
+                    let team = teams.iter().find(|t| t.id == team_id);
                     (
                         team.map_or(MatchStandard::CALIBRATION, |t| t.playing_standard),
                         team.and_then(|t| t.staffs.head_coach().coach_memory.get(player_id)),
@@ -64,6 +171,21 @@ impl Club {
             );
         }
         room
+    }
+}
+impl Club {
+    pub fn keeper_room(&self, date: NaiveDate) -> KeeperRoom {
+        self.teams.main().map_or_else(KeeperRoom::default, |main| {
+            KeeperRoom::at_club(&self.teams.teams, main, date)
+        })
+    }
+
+    pub(crate) fn senior_keeper_roles(&self, date: NaiveDate) -> SeniorKeeperRoles {
+        self.teams
+            .main()
+            .map_or_else(SeniorKeeperRoles::default, |main| {
+                SeniorKeeperRoles::for_squads(&self.teams.teams, main, date)
+            })
     }
 
     /// The goalkeeping department's monthly review.
@@ -162,12 +284,10 @@ impl Club {
         changes
     }
 
-    /// The department's word as a matchday squad hears it. `None` when
-    /// nobody has reviewed the room yet, in which case keeper selection
-    /// behaves exactly as it always did.
+    /// The standing order when available, or a fresh reading of the current members.
     pub fn keeper_selection_brief(&self, date: NaiveDate) -> Option<KeeperSelectionBrief> {
-        let plan = self.keeper_plan()?;
-        let brief = KeeperSelectionBrief::from_plan(plan, date);
+        let plan = KeeperRoom::usable_plan(&self.teams.teams, self.teams.main()?, date);
+        let brief = KeeperSelectionBrief::from_plan(&plan, date);
         if brief.is_silent() { None } else { Some(brief) }
     }
 
@@ -185,21 +305,25 @@ impl Club {
     /// the nominated keeper first, and returned as players so the matchday
     /// caller can drop them straight into its reserve pool.
     pub fn keeper_call_ups(&self, main_team_id: u32, date: NaiveDate) -> Vec<&Player> {
-        let Some(plan) = self.keeper_plan() else {
+        let Some(main) = self.teams.main() else {
             return Vec::new();
         };
+        let plan = KeeperRoom::usable_plan(&self.teams.teams, main, date);
         let nominated = plan.nominated(date);
 
         let mut picks: Vec<(&Player, bool)> = Vec::new();
         for team in self.teams.teams.iter().filter(|t| t.id != main_team_id) {
             for player in team.players.iter() {
-                if !player.positions.is_goalkeeper() || player.is_on_loan() {
+                if !KeeperRoom::available_member(player) {
                     continue;
                 }
                 let Some(tier) = plan.tier_of(player.id) else {
                     continue;
                 };
-                let wanted = tier == KeeperTier::Pathway || nominated == Some(player.id);
+                let declared = plan.number_one() == Some(player.id)
+                    || plan.credible_deputy() == Some(player.id);
+                let wanted =
+                    declared || tier == KeeperTier::Pathway || nominated == Some(player.id);
                 if wanted {
                     picks.push((player, nominated == Some(player.id)));
                 }
@@ -389,6 +513,36 @@ mod tests {
     }
 
     #[test]
+    fn quiet_club_seasons_support_the_deputy_after_his_recent_stats_reset() {
+        use std::sync::Arc;
+        let mut club = Gk::club(true);
+        for id in [1, 2] {
+            let p = club.teams.teams[0].players.find_mut(id).unwrap();
+            let mut row = p.statistics.appearance_evidence()[0].clone();
+            let context = Arc::make_mut(&mut row.context);
+            context.team_type = None;
+            context.team_id = None;
+            context.fixture_id = None;
+            context.date = None;
+            context.season = 2025;
+            context.club_id = Some(100);
+            row.appearances = if id == 1 { 38 } else { 23 };
+            row.minutes = None;
+            row.starts = None;
+            row.performance = None;
+            p.statistics = Default::default();
+            p.statistics.add_appearance_evidence(row);
+        }
+        club.teams.teams[0].players.find_mut(3).unwrap().statistics = Default::default();
+        club.teams.teams[1].players.find_mut(4).unwrap().statistics = Default::default();
+        let date = Gk::date();
+        let roles = club.senior_keeper_roles(date);
+        assert_eq!((roles.first, roles.deputy), (Some(1), Some(2)));
+        club.review_goalkeeping_department(date);
+        assert_eq!(club.keeper_plan().unwrap().deputy(), Some(2));
+    }
+
+    #[test]
     fn loan_cover_uses_the_gloves_available_during_the_term() {
         use crate::transfers::squad::arrival::LoanPromise;
         use crate::transfers::tests::kit::{TestClub, TestCountry};
@@ -455,6 +609,27 @@ mod tests {
             .push(Gk::keeper(8, 24, 135));
         buyer.review_goalkeeping_department(next);
         assert_eq!(buyer.keeper_plan().unwrap().credibility(), credit);
+    }
+
+    #[test]
+    fn provisional_order_survives_the_first_week_and_replaces_departed_members() {
+        let date = Gk::date();
+        let mut club = Gk::club(false);
+        assert!(club.senior_keeper_roles(date).contains(2));
+        assert!(club.keeper_plan().is_none());
+        let changes = club.review_goalkeeping_department(date);
+        assert_eq!(changes.iter().filter(|(id, _)| *id == 2).count(), 1);
+        assert!(club.review_goalkeeping_department(date).is_empty());
+        club.teams.teams[0]
+            .players
+            .find_mut(1)
+            .unwrap()
+            .statuses
+            .add(date, crate::PlayerStatusType::Trn);
+        let brief = club.keeper_selection_brief(date).unwrap();
+        assert_eq!(brief.number_one, Some(2));
+        assert!(!club.senior_keeper_roles(date).contains(1));
+        assert_eq!(club.keeper_plan().unwrap().number_one(), Some(1));
     }
 
     #[test]
@@ -532,8 +707,11 @@ mod tests {
         let changes = club.review_goalkeeping_department(Gk::date());
         assert!(changes.is_empty());
         assert!(club.keeper_plan().is_none());
-        assert!(club.keeper_selection_brief(Gk::date()).is_none());
-        assert!(club.keeper_call_ups(10, Gk::date()).is_empty());
+        assert_eq!(
+            club.keeper_selection_brief(Gk::date()).unwrap().number_one,
+            Some(1)
+        );
+        assert!(club.keeper_plan().is_none());
     }
 
     #[test]

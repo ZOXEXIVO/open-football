@@ -288,3 +288,27 @@ the selection census carries.
 #### Scenario: Goalkeepers
 - **WHEN** the census reads every starting XI of the season
 - **THEN** no side starts an outfield player in goal while its club has a fit goalkeeper free that day
+
+### Requirement: Reserve rotation preserves the senior matchday goalkeeper places
+
+When releasing players for another club side, the club SHALL reserve the eligible keepers its competitive first team would name as starter and first goalkeeper substitute on the protected fixture dates. It SHALL use the fixture’s declared order, nomination, pins and eligibility when known, then reassess at selection if circumstances change. An assignment for match fitness or emergency cover SHALL last only for the fixture and SHALL respect donor cover, registration, bench limits and one side per player per day.
+
+#### Scenario: Two teams play on Saturday
+
+- **WHEN** the first team and second team play on the same day, the fit number one and deputy are on the main roster, and the second team could also use the deputy for minutes
+- **THEN** the number one starts the ordinary league game and the deputy takes the first goalkeeper bench place, even if an unproven third keeper is fresher or further behind his planned minutes
+
+#### Scenario: The deputy’s cup tie
+
+- **WHEN** the next competitive match belongs to the deputy under the club’s cup declaration and both senior keepers can play
+- **THEN** the deputy starts and the number one remains available for the first goalkeeper bench place, subject to any applicable manager pin or acted-on departmental advice
+
+#### Scenario: A one-match call-up ends
+
+- **WHEN** a competition suspension rules out the deputy, a development keeper is eligible and free to cover, and the deputy returns for the following league fixture
+- **THEN** the development keeper can cover the first fixture, his permanent placement is preserved, and the eligible deputy resumes his usual job for the next fixture
+
+#### Scenario: The deputy gets reserve football
+
+- **WHEN** the deputy needs match fitness, meets the reserve competition rules and no first-team match in the protected window needs him
+- **THEN** he can appear for the reserves and retain the same first-team role for the next senior fixture

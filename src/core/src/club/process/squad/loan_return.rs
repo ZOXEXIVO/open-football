@@ -3,6 +3,7 @@ use crate::LoanSpellVerdict;
 use crate::club::finance::DevelopmentReturnReview;
 use crate::club::player::squad::plan::OwnershipObjective;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::club::team::squad::SquadManager;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::pipeline::{
     RecruitmentHorizon, ShortlistCandidateStatus, TransferRequestStatus,
@@ -96,11 +97,12 @@ impl ReturnMarket {
     pub fn decision(
         self,
         ordinary: LoanReturnVerdict,
+        keeper_role: bool,
         plan: &PlayerPlan,
         home_share: f32,
         verdict: LoanSpellVerdict,
     ) -> LoanReturnVerdict {
-        if self.would_sell(plan, home_share) {
+        if self.would_sell(plan, home_share, keeper_role) {
             return LoanReturnVerdict::sell(PathwayStage::SellAtPeak, 1.0);
         }
         if self.request.is_some()
@@ -119,7 +121,7 @@ impl ReturnMarket {
         ordinary
     }
 
-    fn would_sell(self, plan: &PlayerPlan, home_share: f32) -> bool {
+    fn would_sell(self, plan: &PlayerPlan, home_share: f32, keeper_role: bool) -> bool {
         let Some(bid) = self.bid else { return false };
         let basis = plan
             .mandate
@@ -127,7 +129,7 @@ impl ReturnMarket {
             .map_or(plan.mandate.approved_fee, |a| {
                 a.expected_cost.max(plan.mandate.approved_fee)
             });
-        let blocked = self.request.is_none() && home_share < 0.45;
+        let blocked = !keeper_role && self.request.is_none() && home_share < 0.45;
         let trading = plan.intention.objective == OwnershipObjective::DevelopForSale;
         (self.wants_out || bid.personal_terms_agreed || blocked && trading)
             && bid.fee as f64 >= basis.max(1.0)
@@ -172,12 +174,6 @@ impl ReturnMarket {
 
 impl Club {
     pub(super) fn return_to_main(&mut self, player: u32, from: usize, main: usize, day: NaiveDate) {
-        let from_info = self.teams.teams[from].history_info();
-        let to_info = self.teams.teams[main].history_info();
-        let senior = self.teams.teams[from].team_type.is_own_team();
-        if let Some(mut player) = self.teams.teams[from].players.take_player(&player) {
-            player.on_intra_club_move(&from_info, &to_info, senior, true, day);
-            self.teams.teams[main].players.add(player);
-        }
+        SquadManager::execute_moves(&mut self.teams.teams, from, main, &[player], day);
     }
 }

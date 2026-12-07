@@ -2,7 +2,7 @@ use super::{CoachProfile, PerceptionNoise};
 use crate::club::player::statistics::{AppearanceEvidence, MatchPerformance};
 use crate::club::player::training::SessionReport;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType, TrainingType};
+use crate::{ClubLevelAnchor, Player, PlayerFieldPositionGroup, PlayerPositionType, TrainingType};
 use chrono::NaiveDate;
 use std::array::from_fn;
 use std::sync::LazyLock;
@@ -19,12 +19,15 @@ pub struct RoleReading {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoleAssessment {
+    pub(crate) latest_match: Option<NaiveDate>,
     pub(crate) development_share: f32,
     pub established: Option<RoleReading>,
     pub form: Option<RoleReading>,
     pub duty: Option<RoleReading>,
     /// Ability demonstrated against an opponent challenging for the same high ball.
     pub aerial: Option<RoleReading>,
+    /// Standard of the opposition in the aerial sample, on the same scale as the job.
+    pub(crate) aerial_standard: Option<f32>,
     pub penalties: Option<RoleReading>,
     /// Signed change in level at comparable standards. Requires two dated samples.
     pub trend: Option<RoleReading>,
@@ -123,6 +126,8 @@ impl Samples {
 
 #[derive(Default)]
 struct RoleSamples {
+    latest_match: Option<NaiveDate>,
+    aerial_standard: Samples,
     established: Samples,
     recent: Samples,
     duty: Samples,
@@ -224,6 +229,8 @@ impl RoleAssessment {
 
     fn interpret(samples: RoleSamples, observer: FootballObserver<'_>, player: u32) -> Self {
         Self {
+            latest_match: samples.latest_match,
+            aerial_standard: samples.aerial_standard.reading().map(|r| r.level),
             development_share: (samples.development_weight / samples.established.weight.max(0.1))
                 .min(1.0),
             established: samples.established.reading(),
@@ -319,11 +326,17 @@ impl RoleSamples {
         let translate = |grade: f32| {
             (93.0 + (grade - 6.5) * 23.0 + (standard - 0.5) * 30.0 - youth * 18.0).clamp(1.0, 200.0)
         };
+        self.latest_match = self.latest_match.max(Some(date));
         self.development_weight += weight * youth;
         if let Some(duels) = line.aerial_duels.filter(|s| s.attempts > 0) {
             let attempts = f32::from(duels.attempts);
             let win_rate = (f32::from(duels.wins) + 1.0) / (attempts + 2.0);
             self.aerial.add(200.0 * win_rate, weight * attempts);
+            if let Some(opponent) = context.opponent_reputation {
+                let anchor = ClubLevelAnchor::for_reputation(f32::from(opponent) / 10_000.0);
+                self.aerial_standard
+                    .add(f32::from(anchor.starter_level(group)), weight * attempts);
+            }
         }
         if line.penalties[1] > 0 {
             let attempts = f32::from(line.penalties[1]);

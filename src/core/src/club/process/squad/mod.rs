@@ -13,6 +13,7 @@ mod decision;
 pub mod departure;
 mod depth;
 mod goalkeeping;
+pub(crate) use goalkeeping::SeniorKeeperRoles;
 mod loan_return;
 mod loans;
 pub(crate) use loan_return::ReturnBid;

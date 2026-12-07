@@ -23,6 +23,7 @@ use std::sync::Arc;
 pub mod meeting;
 
 use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::ReportBasis;
 use chrono::NaiveDate;
@@ -86,7 +87,7 @@ pub enum ScoutMonitoringSource {
 // ============================================================
 
 /// A scout's persistent file on a single player. One row per
-/// (scout_staff_id, player_id) pair in the active state — the same
+/// scout, player and request in the active state — the same
 /// player observed by two different scouts produces two separate
 /// monitoring rows so each scout's view is independent.
 ///
@@ -96,6 +97,8 @@ pub enum ScoutMonitoringSource {
 /// they saw — successor scouts can pick the file back up.
 #[derive(Debug, Clone)]
 pub struct ScoutPlayerMonitoring {
+    pub(crate) role_at_observation: Option<RoleAssessment>,
+    pub(crate) scout_passed: bool,
     pub basis: Option<ReportBasis>,
     /// Identified matches on this observer's file, including visits before the report threshold.
     pub attended_fixtures: Vec<Arc<str>>,
@@ -147,6 +150,8 @@ impl ScoutPlayerMonitoring {
         date: NaiveDate,
     ) -> Self {
         ScoutPlayerMonitoring {
+            role_at_observation: None,
+            scout_passed: false,
             basis: None,
             attended_fixtures: Vec::new(),
             appearance_at_discovery: None,
@@ -192,7 +197,14 @@ impl ScoutPlayerMonitoring {
         self.is_active_interest()
             && self.scout_staff_id == scout
             && self.player_id == player
-            && (self.transfer_request_id == request || self.transfer_request_id.is_none())
+            && self.transfer_request_id == request
+    }
+
+    pub(crate) fn is_assignment_watch(&self) -> bool {
+        self.is_active_interest()
+            && (self.source == ScoutMonitoringSource::TransferRequest
+                || self.source == ScoutMonitoringSource::MatchStandout
+                    && (self.transfer_request_id.is_some() || self.origin_assignment_id.is_some()))
     }
 
     pub(super) fn supports_request(&self, id: u32, duty: TacticalDuty) -> bool {

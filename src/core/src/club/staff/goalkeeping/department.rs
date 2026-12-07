@@ -118,6 +118,7 @@ struct RoomOrder<'k> {
 impl<'k> RoomOrder<'k> {
     /// The number one, then the senior order behind him.
     fn select(
+        room: &KeeperRoom,
         seniors: &[&'k RoomKeeper],
         pathway: &[&'k RoomKeeper],
         previous: &KeeperRoomPlan,
@@ -125,23 +126,43 @@ impl<'k> RoomOrder<'k> {
         // ── The number one ──
         let number_one = GoalkeepingDepartment::declare_number_one(seniors, pathway, previous);
 
-        // ── The senior order behind him ──
-        // Drawn from the senior squads first; a club carrying only two
-        // keepers finds its third in the academy, which is what actually
-        // happens.
-        let mut men: Vec<&'k RoomKeeper> = Vec::with_capacity(3);
-        if let Some(one) = number_one {
-            men.push(one);
-        }
-        for k in seniors.iter().chain(pathway.iter()) {
-            if men.len() >= 3 {
-                break;
+        let mut candidates: Vec<_> = seniors
+            .iter()
+            .chain(pathway)
+            .copied()
+            .filter(|k| number_one.is_none_or(|one| one.player_id != k.player_id))
+            .collect();
+        let credible = |k: &RoomKeeper| {
+            number_one.is_some_and(|one| GoalkeepingDepartment::credible_cover(room, one, k))
+        };
+        candidates.sort_by(|a, b| {
+            let rank = |k: &RoomKeeper| (credible(k), k.level);
+            rank(b)
+                .cmp(&rank(a))
+                .then_with(|| b.senior_exposure.total_cmp(&a.senior_exposure))
+                .then(a.player_id.cmp(&b.player_id))
+        });
+        if let Some(index) = candidates
+            .iter()
+            .position(|k| Some(k.player_id) == previous.deputy())
+        {
+            let incumbent = candidates[index];
+            let best = candidates[0];
+            let clear_challenge = best
+                .assessment_margin(incumbent)
+                .is_some_and(|gap| gap >= GoalkeepingDepartment::USURP_MARGIN);
+            let fills_vacancy = !credible(incumbent)
+                && credible(best)
+                && (incumbent.level == 0
+                    || best.documented.is_some_and(|level| {
+                        i16::from(level) - i16::from(incumbent.level)
+                            >= GoalkeepingDepartment::USURP_MARGIN
+                    }));
+            if !fills_vacancy && (!clear_challenge || credible(incumbent) && !credible(best)) {
+                candidates.swap(0, index);
             }
-            if men.iter().any(|o| o.player_id == k.player_id) {
-                continue;
-            }
-            men.push(k);
         }
+        let men: Vec<_> = number_one.into_iter().chain(candidates).take(3).collect();
 
         RoomOrder {
             number_one,
@@ -279,7 +300,7 @@ impl GoalkeepingDepartment {
 
         let seniors: Vec<&RoomKeeper> = room.seniors().collect();
         let pathway: Vec<&RoomKeeper> = room.pathway().collect();
-        let order = RoomOrder::select(&seniors, &pathway, previous);
+        let order = RoomOrder::select(room, &seniors, &pathway, previous);
 
         // ── The heir, and the clock behind him ──
         // The succession is about the keepers the club owns: a borrowed
@@ -424,21 +445,29 @@ impl GoalkeepingDepartment {
     /// the side does not drop, and not read as out of his depth at the
     /// standard the first team plays.
     fn deputy_is_ready(room: &KeeperRoom, number_one: &RoomKeeper, deputy: &RoomKeeper) -> bool {
-        if deputy.age < Self::START_AGE
-            || deputy.level == 0
+        deputy.age >= Self::START_AGE && Self::credible_cover(room, number_one, deputy)
+    }
+
+    fn credible_cover(room: &KeeperRoom, number_one: &RoomKeeper, deputy: &RoomKeeper) -> bool {
+        // A short spell behind the starter cannot settle an experienced deputy's
+        // standard. Narrow the allowance as graded matches accumulate.
+        let allowance = if deputy.documented.is_some() {
+            (f32::from(Self::USURP_MARGIN) * (1.0 - deputy.confidence)).round() as i16
+        } else {
+            0
+        };
+        if deputy.level == 0
             || number_one.level == 0
-            || number_one.level as i16 - deputy.level as i16 > Self::DEPUTY_GAP_MAX
+            || i16::from(number_one.level) - i16::from(deputy.level)
+                > Self::DEPUTY_GAP_MAX + allowance
         {
             return false;
         }
         let read = &deputy.mindset;
-        if read.certainty <= 0.0 {
-            return true;
-        }
-        read.perceived_confidence > Self::SHAKEN
-            && room
-                .first_team_standard()
-                .is_none_or(|standard| standard - read.perceived_assurance <= Self::DEPUTY_STEP_MAX)
+        read.perceived_confidence * read.certainty > Self::SHAKEN
+            && room.first_team_standard().is_none_or(|standard| {
+                (standard - read.perceived_assurance) * read.certainty <= Self::DEPUTY_STEP_MAX
+            })
     }
 
     /// The declared number one, with the incumbent's standing respected.
@@ -481,7 +510,10 @@ impl GoalkeepingDepartment {
             Self::USURP_MARGIN
         };
 
-        if best.level as i16 - incumbent.level as i16 >= margin {
+        if best
+            .assessment_margin(incumbent)
+            .is_some_and(|gap| gap >= margin)
+        {
             Some(best)
         } else {
             Some(incumbent)
@@ -667,7 +699,7 @@ impl GoalkeepingDepartment {
 
         // Is there actually a deputy, or only a body?
         match (number_one, deputy) {
-            (Some(one), Some(d)) if one.level as i16 - d.level as i16 > Self::DEPUTY_GAP_MAX => {
+            (Some(one), Some(d)) if !Self::credible_cover(room, one, d) => {
                 out.push(
                     KeeperRecommendation::club(
                         KeeperAdvice::SignACredibleDeputy,

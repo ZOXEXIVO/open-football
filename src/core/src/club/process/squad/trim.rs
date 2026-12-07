@@ -54,6 +54,7 @@ impl Club {
         let Some(main) = self.teams.main() else {
             return;
         };
+        let keepers = self.senior_keeper_roles(date);
         let asset_ctx = SquadAssetContext::build(self, date);
         let facts = TrimFacts {
             squad_avg_ability: asset_ctx.squad_avg_level(),
@@ -116,15 +117,17 @@ impl Club {
                 {
                     continue;
                 }
-                if self.trim_surplus_candidate(
-                    team_idx,
-                    player_id,
-                    *group,
-                    date,
-                    &facts,
-                    &asset_ctx,
-                    &mut released,
-                ) {
+                if !keepers.contains(player_id)
+                    && self.trim_surplus_candidate(
+                        team_idx,
+                        player_id,
+                        *group,
+                        date,
+                        &facts,
+                        &asset_ctx,
+                        &mut released,
+                    )
+                {
                     actioned += 1;
                 }
             }

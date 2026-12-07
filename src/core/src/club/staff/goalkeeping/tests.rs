@@ -805,6 +805,22 @@ fn an_unassessed_deputy_can_cover_goal_but_needs_evidence_for_a_new_cup_declarat
 }
 
 #[test]
+fn an_academy_keeper_can_win_the_deputy_role_on_sustained_evidence() {
+    let mut room = RoomFixture::new()
+        .senior(1, 29, 160)
+        .senior(2, 27, 116)
+        .academy(3, 18, 115);
+    let initial = review(&room.assemble(), &KeeperRoomPlan::new());
+    assert_eq!(initial.deputy(), Some(2));
+    let challenger = &mut room.squads[2].2;
+    challenger.player_attributes.current_ability = 200;
+    challenger.player_attributes.potential_ability = 200;
+    assert_eq!(review(&room.assemble(), &initial).deputy(), Some(2));
+    room.squads[2].2 = KeeperBuild::build(3, 18, 153);
+    assert_eq!(review(&room.assemble(), &initial).deputy(), Some(3));
+}
+
+#[test]
 fn a_deputy_who_is_not_ready_is_given_no_competition() {
     // A 17-year-old far below first-team standard is the only man behind
     // the number one.

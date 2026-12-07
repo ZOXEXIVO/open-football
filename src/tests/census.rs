@@ -3,6 +3,8 @@ use std::cmp::Reverse;
 use std::env::var;
 use std::thread::available_parallelism;
 mod bands;
+mod spartak;
+use spartak::SpartakKeepers;
 
 use self::bands::SeasonBands;
 use database::{DatabaseGenerator, DatabaseLoader, WorldStart};
@@ -573,6 +575,8 @@ async fn shipped_world_selection_census() {
     let census = Arc::new(Census::default());
     assert!(SelectionObservation::install(census.clone()));
     let mut world = DatabaseGenerator::generate(&DatabaseLoader::load());
+    let mut spartak = SpartakKeepers::default();
+    spartak.report(&world, 0);
     let start = Instant::now();
     let mut matches = 0;
     let mut goals = [0_u64; 2];
@@ -587,6 +591,9 @@ async fn shipped_world_selection_census() {
             "seed=17 day={day} date={date}"
         );
         for game in &result.match_results {
+            if day <= 35 {
+                spartak.record(game);
+            }
             readout.settle(game, &census, &world);
             let home = u64::from(game.score.home_team.get());
             let away = u64::from(game.score.away_team.get());
@@ -595,6 +602,9 @@ async fn shipped_world_selection_census() {
             goals[1] += away;
             draws += u64::from(home == away);
             goalless += u64::from(home + away == 0);
+        }
+        if day <= 35 {
+            spartak.report(&world, day);
         }
         census.pending.lock().unwrap().clear();
         if day % 7 == 0 || day == days {
