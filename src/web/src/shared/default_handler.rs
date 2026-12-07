@@ -1,16 +1,15 @@
 use crate::i18n::{DEFAULT_LANGUAGE, I18nManager};
+use crate::shared::cpu::CpuReport;
 use axum::body::Bytes;
 use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use flate2::read::GzDecoder;
-use std::thread::available_parallelism;
 
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 use std::io::Read;
 use std::sync::LazyLock;
-use sysinfo::{CpuRefreshKind, RefreshKind, System};
 
 // Provides CSS_VERSION for cache-busting query params.
 include!(concat!(env!("OUT_DIR"), "/css_hash.rs"));
@@ -32,17 +31,12 @@ pub static COMPUTER_NAME: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Logical CPU thread count, resolved once at startup.
-pub static CPU_CORES: LazyLock<usize> =
-    LazyLock::new(|| available_parallelism().map(|n| n.get()).unwrap_or(1));
+pub static CPU_CORES: LazyLock<usize> = LazyLock::new(CpuReport::cores);
 
-/// CPU brand string (e.g. "AMD Ryzen 9 7950X 16-Core Processor"), resolved once at startup.
-pub static CPU_BRAND: LazyLock<String> = LazyLock::new(|| {
-    System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()))
-        .ok()
-        .and_then(|sys| sys.cpus().first().map(|c| c.brand().trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Unknown CPU".to_string())
-});
+/// CPU brand string (e.g. "AMD Ryzen 9 7950X 16-Core Processor"), prefixed with
+/// the socket count when the machine has more than one ("2x Intel(R) Xeon(R)
+/// ..."), resolved once at startup.
+pub static CPU_BRAND: LazyLock<String> = LazyLock::new(CpuReport::brand);
 
 #[derive(RustEmbed)]
 #[folder = "assets/"]

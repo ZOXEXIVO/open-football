@@ -1,3 +1,4 @@
+pub mod cpu;
 pub mod css;
 pub mod default_handler;
 pub mod friendly_source;

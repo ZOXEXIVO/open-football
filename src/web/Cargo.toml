@@ -38,6 +38,11 @@ sysinfo = { version = "0.40.4", features = ["system"] }
 wincode = "0.6.3"
 serde-wincode = "0.1.2"
 
+# The CPU report counts processor packages, which only Windows exposes through
+# the logical-processor-information API.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
 
 # Compiles `src/match` (the Bevy replay viewer) to WebAssembly and stages it
 # into `assets/`. The same helper backs `.dev/match`, so the harness and the
