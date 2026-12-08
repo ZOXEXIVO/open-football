@@ -689,11 +689,6 @@ impl CoachSquadPlan {
         if player.position().position_group() != PlayerFieldPositionGroup::Goalkeeper {
             return None;
         }
-        // A manager-pinned keeper is in the plans by definition, and the pin
-        // outranks the specialist's opinion.
-        if player.is_force_match_selection {
-            return Some(PlannedRole::Starter);
-        }
         if plan.heir() == Some(player.id) {
             return Some(PlannedRole::SuccessionHeir);
         }
@@ -724,11 +719,6 @@ impl CoachSquadPlan {
         let age = player.age(today);
         let level = AbilityEstimator::observable_level(player);
         let ceiling = PotentialEstimator::observable_ceiling(player, today);
-
-        // A manager-pinned player is in the plans by definition.
-        if player.is_force_match_selection {
-            return (PlannedRole::Starter, None);
-        }
 
         if place.place > 0 {
             // ── The heir ──

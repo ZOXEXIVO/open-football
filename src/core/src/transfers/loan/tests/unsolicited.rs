@@ -142,7 +142,7 @@ fn a_surplus_player_can_be_approached_for_cover_at_35() {
 }
 
 #[test]
-fn already_listed_or_pinned_players_use_other_paths() {
+fn loan_interest_depends_on_listing_and_football_evidence() {
     let mut listed = Fx::player(true);
     listed.statuses.add(Fx::date(), PlayerStatusType::Loa);
     assert_eq!(
@@ -152,11 +152,13 @@ fn already_listed_or_pinned_players_use_other_paths() {
     );
 
     let mut pinned = Fx::player(true);
+    let ordinary =
+        UnsolicitedLoanTarget::classify(&pinned, 18, SquadAssetClass::ProspectDevelopment, false);
+    assert_eq!(ordinary, Some(true));
     pinned.is_force_match_selection = true;
     assert_eq!(
         UnsolicitedLoanTarget::classify(&pinned, 18, SquadAssetClass::ProspectDevelopment, false),
-        None,
-        "a manager-pinned player is never cold-approached"
+        ordinary
     );
 }
 

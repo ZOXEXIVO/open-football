@@ -1555,7 +1555,7 @@ impl TeamBehaviour {
         }
 
         for player in players.players.iter_mut() {
-            if player.is_on_loan() || player.is_force_match_selection {
+            if player.is_on_loan() {
                 continue;
             }
             let age = player.age(today);
@@ -2775,9 +2775,7 @@ impl BackupCareerAnxiety {
         ctx: &GlobalContext<'_>,
         keepers_clearly_ahead: usize,
     ) -> Option<BackupCareerAnxiety> {
-        // Loanees belong to their parent club; a manager-pinned player
-        // IS first-team by definition.
-        if player.is_on_loan() || player.is_force_match_selection {
+        if player.is_on_loan() {
             return None;
         }
         let contract = player.contract.as_ref()?;

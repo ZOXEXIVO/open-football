@@ -192,19 +192,6 @@ impl SquadManager {
         let to_senior = teams[to_idx].team_type.is_own_team();
 
         for &player_id in player_ids {
-            // Force-selected players are pinned to their current team — admin
-            // demotion, AI rotation, transfer-listing-driven moves all skip
-            // them. Single point of denial for every caller of this helper.
-            let locked = teams[from_idx]
-                .players
-                .players
-                .iter()
-                .find(|p| p.id == player_id)
-                .map(|p| p.is_force_match_selection)
-                .unwrap_or(false);
-            if locked {
-                continue;
-            }
             if let Some(mut player) = teams[from_idx].players.take_player(&player_id) {
                 // Internal squad move: migrate any team-level transfer-list entry
                 // (the asking price) to the destination team rather than dropping
@@ -858,8 +845,12 @@ mod execute_moves_tests {
         }
         assert!(club.teams[1].players.contains(3), "turned 19 on matchday");
         assert!(
-            club.teams[0].players.contains(4),
-            "pinned to the first team"
+            club.teams[2]
+                .players
+                .find(4)
+                .unwrap()
+                .is_force_match_selection,
+            "the selection setting follows the player"
         );
     }
 
@@ -876,7 +867,7 @@ mod execute_moves_tests {
                 .count(),
             1
         );
-        assert_eq!(youth.teams[1].players.len(), 2);
+        assert_eq!(youth.teams[1].players.len(), 3);
 
         let mut reserves = listed_youth_squads(26);
         reserves.teams.push(make_team(

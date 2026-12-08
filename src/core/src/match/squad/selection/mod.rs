@@ -97,6 +97,8 @@ pub struct SelectionContext {
     /// into the XI only when the team's own players are on or ahead of
     /// their planned appearances. Only the rotation selector reads this.
     pub development_guest_ids: Vec<u32>,
+    /// Visitors who made the ordinary matchday squad before forced starts were applied.
+    pub confirmed_callups: Vec<u32>,
     /// The selecting team's actual played-match count this season, read
     /// from its league table by the matchday caller. The development
     /// minutes plan measures appearance deficits against the season
@@ -192,6 +194,7 @@ impl Default for SelectionContext {
             competition: SelectionCompetition::League,
             game_model: None,
             development_guest_ids: Vec::new(),
+            confirmed_callups: Vec::new(),
             season_matches_played: None,
             keeper_brief: None,
             week: ClubWeek::free(),
@@ -213,12 +216,10 @@ impl SquadSelector {
     }
 
     /// The gates every entry path into a selection pool shares: fit to play,
-    /// cleared by the fixture's eligibility rules, and not pinned to the Main
-    /// team when this is not it.
-    fn is_selectable(player: &Player, ctx: &SelectionContext, is_main_team: bool) -> bool {
+    /// and cleared by the fixture's eligibility rules.
+    fn is_selectable(player: &Player, ctx: &SelectionContext) -> bool {
         PlayerAvailability::is_available(player, ctx.is_friendly)
             && Self::eligible_under_rules(player, ctx)
-            && (is_main_team || !player.is_force_match_selection)
     }
 
     /// Empty pool + membership set, pre-sized for the roster and the loan
@@ -237,9 +238,8 @@ impl SquadSelector {
         available_ids: &mut FxHashSet<u32>,
         player: &'a Player,
         ctx: &SelectionContext,
-        is_main_team: bool,
     ) -> bool {
-        if Self::is_selectable(player, ctx, is_main_team) && available_ids.insert(player.id) {
+        if Self::is_selectable(player, ctx) && available_ids.insert(player.id) {
             available.push(player);
             true
         } else {
@@ -254,15 +254,14 @@ impl SquadSelector {
         available_ids: &mut FxHashSet<u32>,
         team: &'a Team,
         ctx: &SelectionContext,
-        is_main_team: bool,
     ) {
         for &player in team.players.players().iter() {
-            Self::push_if_selectable(available, available_ids, player, ctx, is_main_team);
+            Self::push_if_selectable(available, available_ids, player, ctx);
         }
     }
 
     /// An offered player can cover the same emergency as a registered
-    /// teammate, subject to the borrowing side's registration and first-team pin.
+    /// teammate, subject to the borrowing side's registration rules.
     fn complete_emergency_pool<'a>(
         team: &'a Team,
         reserve_players: &[&'a Player],
@@ -276,10 +275,7 @@ impl SquadSelector {
                 .iter()
                 .copied()
                 .filter(|p| team.team_type.can_register_guest(p.birth_date, ctx.date));
-            team.players
-                .iter()
-                .chain(registered)
-                .filter(|p| team.team_type == TeamType::Main || !p.is_force_match_selection)
+            team.players.iter().chain(registered)
         };
         let mut has_keeper = available.iter().any(|p| can_keep(p));
         if !has_keeper {
@@ -344,14 +340,12 @@ impl SquadSelector {
         tactics: &Tactics,
         ctx: &SelectionContext,
     ) -> PlayerSelectionResult {
-        let is_main_team = team.team_type == TeamType::Main;
-        let mut engine = ScoringEngine::from_staff_for_team(staff, is_main_team);
-        engine.owning_roster = Some(team.players.iter().map(|p| p.id).collect());
+        let mut engine = ScoringEngine::for_fixture(staff, team, ctx);
 
         // Coach perception profile — read-only lens, derived once.
         let coach_profile = CoachProfile::from_staff(staff);
 
-        let available = Self::available_pool(team, reserve_players, ctx, is_main_team);
+        let available = Self::available_pool(team, reserve_players, ctx);
         engine.prepare(&available, team.club_id, team.id, ctx.date);
         Self::log_availability(team, &available, reserve_players, ctx);
 
@@ -438,15 +432,10 @@ impl SquadSelector {
         team: &'a Team,
         reserve_players: &[&'a Player],
         ctx: &SelectionContext,
-        is_main_team: bool,
     ) -> Vec<&'a Player> {
-        // Force-selection is a Main-team pin: a flagged player is committed
-        // to the senior XI, so non-Main squads must drop them from every
-        // entry path — both their own roster (a B-team player flagged for
-        // the first team) and the cross-team reserve pool.
         let estimated = team.players.players().len() + reserve_players.len();
         let (mut available, mut available_ids) = Self::new_available_pool(estimated);
-        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx, is_main_team);
+        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx);
 
         // Registration, not selection: a side in an age-limited competition
         // cannot name a senior in it, however short of bodies it is and
@@ -457,7 +446,7 @@ impl SquadSelector {
             if !team.team_type.can_register_guest(rp.birth_date, ctx.date) {
                 continue;
             }
-            Self::push_if_selectable(&mut available, &mut available_ids, rp, ctx, is_main_team);
+            Self::push_if_selectable(&mut available, &mut available_ids, rp, ctx);
         }
 
         Self::complete_emergency_pool(
@@ -767,7 +756,7 @@ impl SquadSelector {
     ) -> (Vec<&'a Player>, Vec<u32>) {
         let estimated = team.players.players().len() + reserve_players.len();
         let (mut available, mut available_ids) = Self::new_available_pool(estimated);
-        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx, is_main_team);
+        Self::fill_from_roster(&mut available, &mut available_ids, team, ctx);
 
         // Development guests join the pool unconditionally — the shortfall
         // gate below exists so a full roster isn't diluted by borrowed
@@ -776,23 +765,17 @@ impl SquadSelector {
         // make the visit pointless at any well-stocked academy.
         // Registration, not selection — see the competitive selector.
         let mut guest_ids: Vec<u32> = Vec::with_capacity(ctx.development_guest_ids.len());
-        if !ctx.development_guest_ids.is_empty() {
-            for &rp in reserve_players.iter() {
-                if !ctx.development_guest_ids.contains(&rp.id) {
-                    continue;
-                }
-                if !team.team_type.can_register_guest(rp.birth_date, ctx.date) {
-                    continue;
-                }
-                if Self::push_if_selectable(
-                    &mut available,
-                    &mut available_ids,
-                    rp,
-                    ctx,
-                    is_main_team,
-                ) {
-                    guest_ids.push(rp.id);
-                }
+        for &rp in reserve_players.iter() {
+            if !ctx.development_guest_ids.contains(&rp.id)
+                && rp.assigned_side_on(ctx.date) != Some(team.id)
+            {
+                continue;
+            }
+            if !team.team_type.can_register_guest(rp.birth_date, ctx.date) {
+                continue;
+            }
+            if Self::push_if_selectable(&mut available, &mut available_ids, rp, ctx) {
+                guest_ids.push(rp.id);
             }
         }
 
@@ -834,7 +817,7 @@ impl SquadSelector {
     ) {
         if is_main_team && !ctx.is_friendly {
             for &p in reserve_players {
-                if Self::push_if_selectable(available, available_ids, p, ctx, true) {
+                if Self::push_if_selectable(available, available_ids, p, ctx) {
                     guest_ids.push(p.id);
                 }
             }
@@ -848,7 +831,7 @@ impl SquadSelector {
             .iter()
             .filter(|&&rp| {
                 team.team_type.can_register_guest(rp.birth_date, ctx.date)
-                    && Self::is_selectable(rp, ctx, is_main_team)
+                    && Self::is_selectable(rp, ctx)
                     && !available_ids.contains(&rp.id)
             })
             .copied()
@@ -892,14 +875,17 @@ impl SquadSelector {
         drawn: &'a Option<CoachSquadPlan>,
         available: &[&Player],
     ) -> DevelopmentSelection<'a> {
-        let mut engine = ScoringEngine::from_staff_for_team(staff, false);
+        let mut engine = ScoringEngine::for_fixture(staff, team, ctx);
         engine.prepare(available, team.club_id, team.id, ctx.date);
         DevelopmentSelection {
             team_id: team.id,
             tactics,
             date: ctx.date,
             team_type: team.team_type,
-            stakes: DevelopmentStakes::from_context(ctx.pressure(), ctx.is_friendly),
+            stakes: DevelopmentStakes::from_context(
+                ctx.pressure(),
+                ctx.is_friendly || ctx.competition == SelectionCompetition::Friendly,
+            ),
             team_matches: ctx.season_matches_played.unwrap_or_else(|| {
                 MatchInvolvement::team_matches_estimate(&team.players.players())
             }),

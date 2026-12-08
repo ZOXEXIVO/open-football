@@ -739,10 +739,6 @@ impl ContractRenewalManager {
         } else {
             STUCK_SEASONS + u16::from(DEVELOPMENT_AGE.saturating_sub(age)).div_ceil(2)
         };
-        // A manager-pinned player is wanted by definition.
-        if player.is_force_match_selection {
-            return false;
-        }
         // Only ever applies to squad filler — a key player or regular on a
         // quiet season is not in question. Read through the squad that
         // minted the label: being the B team's key player is not a

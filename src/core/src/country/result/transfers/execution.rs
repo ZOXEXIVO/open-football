@@ -132,10 +132,8 @@ impl TransferExecution {
                 *plan = arrival;
             }
         }
-        if !player.is_on_loan()
-            && !player.is_force_match_selection
-            && let Some(index) =
-                youth.and_then(|id| ClubView::youth_registration(club, id, player.birth_date, date))
+        if let Some(index) =
+            youth.and_then(|id| ClubView::youth_registration(club, id, player.birth_date, date))
         {
             club.teams.teams[index].players.add(player);
         } else {
@@ -1089,8 +1087,7 @@ impl TransferExecutor {
             .as_ref()
             .and_then(PersonalTermsOffer::agreed_youth_team);
         youth.is_none_or(|id| {
-            !transfer.is_loan
-                && ClubView::youth_registration(buyer, id, player.birth_date, date).is_some()
+            ClubView::youth_registration(buyer, id, player.birth_date, date).is_some()
         }) && ClubView::can_accept_for(buyer, youth)
             && (upfront <= 0.0 || buyer.finance.can_afford_transfer(upfront))
             && !buyer.teams.teams.is_empty()
@@ -4613,8 +4610,8 @@ mod loan_history_source_tests {
             transfer: &mut DeferredTransfer,
             date: NaiveDate,
         ) -> u32 {
-            let country = data.country_mut(1).unwrap();
-            country.clubs[0]
+            data.club_mut(transfer.selling_club_id)
+                .unwrap()
                 .teams
                 .main_mut()
                 .unwrap()
@@ -4622,7 +4619,13 @@ mod loan_history_source_tests {
                 .find_mut(500)
                 .unwrap()
                 .country_id = 9;
-            country.clubs[1].finance.transfer_budget =
+            let country = data.country_mut(transfer.buying_country_id).unwrap();
+            let buyer = country
+                .clubs
+                .iter()
+                .position(|c| c.id == transfer.buying_club_id)
+                .unwrap();
+            country.clubs[buyer].finance.transfer_budget =
                 Some(CurrencyValue::new(100.0, Currency::Usd));
             let fee = CurrencyValue::new(70.0, Currency::Usd);
             let market = &mut country.transfer_market;
@@ -4644,7 +4647,7 @@ mod loan_history_source_tests {
             assert!(NegotiationPass::reserve_registration(country, id, date));
             assert!(!NegotiationPass::reserve_registration(country, id, date));
             assert_eq!(
-                country.clubs[1]
+                country.clubs[buyer]
                     .finance
                     .transfer_budget
                     .as_ref()
@@ -4661,6 +4664,110 @@ mod loan_history_source_tests {
             transfer.fee = 70.0;
             transfer.negotiation_id = Some(id);
             id
+        }
+    }
+
+    #[test]
+    fn negotiated_loans_reach_the_same_playing_squad_across_borders() {
+        use crate::club::player::statistics::TestDisplay;
+        use crate::transfers::tests::kit::TestCountry;
+        use chrono::Duration;
+        let date = LoanHistoryFixtures::d(2026, 9, 15);
+        for foreign in [false, true] {
+            for agreed in [false, true] {
+                let (mut data, mut transfer) = LoanHistoryFixtures::world(false);
+                if foreign {
+                    let owner = data.continents[0].countries[0].clubs.remove(0);
+                    let country = TestCountry::new(2)
+                        .name("Norway")
+                        .code("no")
+                        .clubs(vec![owner])
+                        .build();
+                    data.continents[0].countries.push(country);
+                    data.reconcile_indexes();
+                    transfer.selling_country_id = 2;
+                }
+                let player = data.player_mut(500).unwrap();
+                player.birth_date = LoanHistoryFixtures::d(if agreed { 2009 } else { 2007 }, 1, 1);
+                player.positions.positions[0].position = PlayerPositionType::MidfielderRight;
+                player.statistics = Default::default();
+                player.player_attributes.condition = 10_000;
+                let club = data.club_mut(200).unwrap();
+                for id in 601..613 {
+                    let mut cover = LoanHistoryFixtures::player(id);
+                    cover.positions.positions[0].position = PlayerPositionType::MidfielderRight;
+                    cover.skills = PlayerSkills::flat_for_ability(135);
+                    cover.player_attributes.condition = 10_000;
+                    TestDisplay::at_level(&mut cover, date, 135);
+                    club.teams.teams[0].players.add(cover);
+                }
+                for (id, kind, name) in [(22, TeamType::U18, "U18"), (23, TeamType::U20, "U20")] {
+                    club.teams.teams.push(LoanHistoryFixtures::team(
+                        id,
+                        200,
+                        name,
+                        name,
+                        11,
+                        kind,
+                        Vec::new(),
+                    ));
+                }
+                if agreed {
+                    transfer.personal_terms = Some(PersonalTermsOffer {
+                        youth_team: Some(22),
+                        squad_status_promise: Some(PromisedSquadStatus::HotProspectForTheFuture),
+                        ..Default::default()
+                    });
+                }
+                data.reconcile_indexes();
+                LoanHistoryFixtures::agreed_loan(&mut data, &mut transfer, date);
+                assert!(TransferExecutor::one(&mut data, &transfer, date));
+                let club = data.club_mut(200).unwrap();
+                assert_eq!(
+                    club.teams.find_team_with_player(500).unwrap().team_type,
+                    if agreed {
+                        TeamType::U18
+                    } else {
+                        TeamType::Main
+                    }
+                );
+                club.rebalance_squads(date + Duration::days(6));
+                let team = club.teams.find_team_with_player(500).unwrap();
+                assert_eq!(
+                    team.team_type,
+                    if agreed { TeamType::U18 } else { TeamType::U20 }
+                );
+                let loan = team
+                    .players
+                    .find(500)
+                    .unwrap()
+                    .contract_loan
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(
+                    (loan.loan_from_club_id, loan.loan_to_club_id, loan.started),
+                    (Some(100), Some(200), Some(date))
+                );
+                assert_eq!(club.finance.balance.expense_loan_fees, 70);
+                assert_eq!(
+                    data.continents[0]
+                        .countries
+                        .iter()
+                        .flat_map(|c| &c.clubs)
+                        .flat_map(|c| c.teams.iter())
+                        .filter(|t| t.players.contains(500))
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    data.country(1)
+                        .unwrap()
+                        .transfer_market
+                        .transfer_history
+                        .len(),
+                    1
+                );
+            }
         }
     }
 

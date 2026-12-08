@@ -7,6 +7,7 @@
 
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashSet;
+use std::cmp::Reverse;
 
 use crate::club::player::events::discipline::CompetitionFamily;
 use crate::club::staff::AbilityEstimator;
@@ -120,8 +121,69 @@ impl<'a> MatchdayAssignmentPass<'a> {
         self.held = self.held_by_the_first_team();
         self.assign_senior_keepers();
         self.find_keepers();
+        self.cover_senior_outfield_shortfall();
         self.release_from_the_first_team();
         self.assignments
+    }
+
+    fn cover_senior_outfield_shortfall(&mut self) {
+        let Some(main) = self.club.teams.main() else {
+            return;
+        };
+        let Some(family) = main.fixture_window.competes_on(self.day) else {
+            return;
+        };
+        let fit = |p: &Player| !p.positions.is_goalkeeper() && Self::can_play(p, Some(family));
+        let senior: Vec<_> = main.players.iter().filter(|p| fit(p)).collect();
+        let short = (DEFAULT_SQUAD_SIZE - 1).saturating_sub(senior.len());
+        if short == 0 {
+            return;
+        }
+        let mut candidates = Vec::new();
+        for donor in self.club.teams.iter().filter(|t| t.id != main.id) {
+            let donor_family = donor.fixture_window.competes_on(self.day);
+            let mut available: Vec<_> = donor
+                .players
+                .iter()
+                .filter(|p| {
+                    fit(p) && Self::can_play(p, donor_family) && !self.taken.contains(&p.id)
+                })
+                .collect();
+            let spare = if donor.fixture_window.plays_on(self.day) {
+                available.len().saturating_sub(DEFAULT_SQUAD_SIZE - 1)
+            } else {
+                available.len()
+            };
+            available.sort_by_key(|p| {
+                (
+                    senior
+                        .iter()
+                        .filter(|other| other.position() == p.position())
+                        .count(),
+                    Reverse(AbilityEstimator::observable_level(p)),
+                    p.id,
+                )
+            });
+            candidates.extend(available.into_iter().take(spare));
+        }
+        let mut cover = senior;
+        for _ in 0..short {
+            let Some((index, _)) = candidates.iter().enumerate().min_by_key(|(_, p)| {
+                (
+                    cover
+                        .iter()
+                        .filter(|other| other.position() == p.position())
+                        .count(),
+                    Reverse(AbilityEstimator::observable_level(p)),
+                    p.id,
+                )
+            }) else {
+                break;
+            };
+            let player = candidates.swap_remove(index);
+            self.assign(player, main);
+            cover.push(player);
+        }
     }
 
     fn assign(&mut self, player: &Player, side: &Team) {
@@ -186,7 +248,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
             {
                 continue;
             }
-            if Self::can_play(keeper, Some(family)) && !keeper.is_force_match_selection {
+            if Self::can_play(keeper, Some(family)) {
                 self.assign(keeper, main);
                 have += 1;
             }
@@ -235,10 +297,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
                 };
                 self.free_keepers(donor, family)
                     .into_iter()
-                    .filter(|p| {
-                        !p.is_force_match_selection
-                            && (side.team_type == TeamType::Main || !self.held.contains(&p.id))
-                    })
+                    .filter(|p| side.team_type == TeamType::Main || !self.held.contains(&p.id))
                     .filter(move |p| !needs_one || kept.iter().any(|other| other.id != p.id))
                     .map(move |p| (donor, p))
             })
@@ -270,7 +329,6 @@ impl<'a> MatchdayAssignmentPass<'a> {
             .players
             .iter()
             .filter(|p| !self.taken.contains(&p.id) && !self.held.contains(&p.id))
-            .filter(|p| !p.is_force_match_selection)
             .filter(|p| p.player_attributes.days_since_last_match >= Self::IDLE_DAYS)
             .filter_map(|p| Self::football_needed(p, plan).map(|need| (p, need)))
             .collect();
@@ -382,11 +440,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
                 .and_then(|t| t.players.find(*id))
                 .is_some_and(|p| Self::can_play(p, Some(family)))
         };
-        let mut gloves: Vec<_> = fit
-            .iter()
-            .filter(|p| p.positions.is_goalkeeper() && p.is_force_match_selection)
-            .map(|p| p.id)
-            .collect();
+        let mut gloves = Vec::new();
         for id in ordered
             .into_iter()
             .flatten()

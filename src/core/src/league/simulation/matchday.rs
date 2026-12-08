@@ -438,6 +438,10 @@ impl League {
         let away_team = away_side.team;
         let mut home_ctx = home_side.selection_context();
         let mut away_ctx = away_side.selection_context();
+        // Scheduled development leagues use rotation and friendly statistics, but
+        // their team sheets still observe competition eligibility and forced starts.
+        home_ctx.is_friendly = false;
+        away_ctx.is_friendly = false;
 
         let mut home_supplements = Self::collect_supplementary_players(
             clubs,
@@ -491,8 +495,18 @@ impl League {
         away_supplements.extend(away_overage);
 
         (
-            home_team.get_rotation_match_squad_with_reserves(&home_supplements, &home_ctx),
-            away_team.get_rotation_match_squad_with_reserves(&away_supplements, &away_ctx),
+            MatchdayPool::select_with_callups(
+                home_team,
+                &home_supplements,
+                home_ctx,
+                Team::get_rotation_match_squad_with_reserves,
+            ),
+            MatchdayPool::select_with_callups(
+                away_team,
+                &away_supplements,
+                away_ctx,
+                Team::get_rotation_match_squad_with_reserves,
+            ),
         )
     }
 
@@ -534,7 +548,7 @@ impl League {
     ) {
         const SHIRTS: usize = 2;
         let registered = |p: &Player| team.team_type.can_register_guest(p.birth_date, ctx.date);
-        let priority = |p: &Player| KeeperCover::for_fixture(p, team, ctx);
+        let priority = |p: &Player| KeeperCover::for_fixture(p, ctx);
         let mut counted = FxHashSet::default();
         let borrowed = reserves.iter().copied().filter(|p| registered(p));
         let have = team
@@ -777,11 +791,6 @@ impl MatchdayCommitments {
 ///
 /// Sweeps the senior reserves and older youth sides (B / Second / Reserve /
 /// U21 / U23) in full — the pool a manager raids for matchday cover.
-/// Force-selected players from anywhere in the club are added only when the
-/// assembling team is the Main team — the pin is a senior-XI override, so a
-/// U18 starlet flagged for the first team must not also be pulled into the
-/// B-team's reserve pool.
-///
 /// On top of that sit the three narrower sweeps, each owning one question:
 /// [`YouthSeniorCallUp`] (who has earned a look), [`KeeperCallUp`] and
 /// [`League::ensure_backup_goalkeeper_candidate`] (the keeper room), and
@@ -801,7 +810,38 @@ impl MatchdayPool {
         let reserves = side.club.map_or_else(Vec::new, |club| {
             Self::offer(club, side.team, &ctx, commitments)
         });
-        side.team.get_enhanced_match_squad(&reserves, &ctx)
+        Self::select_with_callups(side.team, &reserves, ctx, Team::get_enhanced_match_squad)
+    }
+
+    fn select_with_callups(
+        team: &Team,
+        offered: &[&Player],
+        mut ctx: SelectionContext,
+        select: impl Fn(&Team, &[&Player], &SelectionContext) -> MatchSquad,
+    ) -> MatchSquad {
+        let sheet = select(team, offered, &ctx);
+        if ctx.is_friendly {
+            return sheet;
+        }
+        // Only a visitor already named on sporting merit can claim a start here.
+        // Freeze the visiting party before rearranging its XI and bench.
+        let travelling = |p: &&Player| {
+            sheet
+                .main_squad
+                .iter()
+                .chain(&sheet.substitutes)
+                .any(|s| s.id == p.id)
+        };
+        if !offered.iter().any(|p| {
+            p.is_force_match_selection
+                && p.assigned_side_on(ctx.date) != Some(team.id)
+                && sheet.substitutes.iter().any(|s| s.id == p.id)
+        }) {
+            return sheet;
+        }
+        let confirmed: Vec<_> = offered.iter().copied().filter(travelling).collect();
+        ctx.confirmed_callups = confirmed.iter().map(|p| p.id).collect();
+        select(team, &confirmed, &ctx)
     }
 
     fn offer<'a>(
@@ -815,21 +855,7 @@ impl MatchdayPool {
         let is_friendly = ctx.is_friendly;
         let spoken_for = commitments.spoken_for(club, team_id);
 
-        let mut reserves: Vec<&'a Player> = if for_main_team {
-            club.get_force_selected_players()
-                .into_iter()
-                .filter(|p| League::is_player_available(p, is_friendly))
-                .filter(|p| !spoken_for.contains(&p.id))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        for p in commitments.assigned_to(club, team_id) {
-            if !reserves.iter().any(|r| r.id == p.id) {
-                reserves.push(p);
-            }
-        }
+        let mut reserves: Vec<_> = commitments.assigned_to(club, team_id).collect();
 
         for p in club
             .teams
@@ -866,7 +892,7 @@ impl MatchdayPool {
             // — he never is — but "is he ready to be around it". That is
             // the goalkeeping coach's call, and the sweep above stays
             // outfield-only precisely so it does not have to make it.
-            KeeperCallUp::sweep(club, team_id, team, ctx, &spoken_for, &mut reserves);
+            KeeperCallUp::sweep(club, team_id, ctx, &spoken_for, &mut reserves);
         }
 
         League::ensure_backup_goalkeeper_candidate(club, team, ctx, &spoken_for, &mut reserves);
@@ -885,10 +911,8 @@ enum KeeperCover {
 }
 
 impl KeeperCover {
-    fn for_fixture(player: &Player, team: &Team, ctx: &SelectionContext) -> Option<Self> {
-        if !KeeperAvailability::is_fallback_available(player, ctx.is_friendly)
-            || (team.team_type != TeamType::Main && player.is_force_match_selection)
-        {
+    fn for_fixture(player: &Player, ctx: &SelectionContext) -> Option<Self> {
+        if !KeeperAvailability::is_fallback_available(player, ctx.is_friendly) {
             return None;
         }
         match EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, ctx.is_friendly) {
@@ -1156,7 +1180,6 @@ impl KeeperCallUp {
     fn sweep<'a>(
         club: &'a Club,
         main_team_id: u32,
-        team: &Team,
         ctx: &SelectionContext,
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
@@ -1164,7 +1187,7 @@ impl KeeperCallUp {
         let called_up: Vec<&'a Player> = club
             .keeper_call_ups(main_team_id, ctx.date)
             .into_iter()
-            .filter(|p| KeeperCover::for_fixture(p, team, ctx) == Some(KeeperCover::Available))
+            .filter(|p| KeeperCover::for_fixture(p, ctx) == Some(KeeperCover::Available))
             .filter(|p| !spoken_for.contains(&p.id))
             .filter(|p| !reserves.iter().any(|r| r.id == p.id))
             .take(Self::MAX_PER_MATCHDAY)
@@ -2123,6 +2146,88 @@ mod tests {
         };
         assert!(!named(&build(1, 3)), "his own side does not name him");
         assert!(named(&build(2, 4)), "the side he was released to does");
+    }
+
+    #[test]
+    fn concurrent_first_team_and_u20_sheets_follow_the_football_assignment() {
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use chrono::Duration;
+        const WINGER: u32 = 210;
+        let date = md_date();
+        for short in [false, true] {
+            for forced in [false, true] {
+                let mut main = md_first_team(1, 100, 5000);
+                main.fixture_window.domestic = FixtureRun::dated(&[date], &[], 0.6);
+                if short {
+                    main.players
+                        .players
+                        .retain(|p| (100..110).contains(&p.id) || p.id == 114);
+                }
+                let mut u20 = md_team(2, 100, TeamType::U20, md_full_squad(200, 80));
+                u20.fixture_window.development = FixtureRun::dated(&[date], &[], 0.1);
+                let mut winger = md_player(WINGER, PlayerPositionType::MidfielderRight, 175);
+                winger.is_force_match_selection = forced;
+                *u20.players.find_mut(WINGER).unwrap() = winger;
+                let mut club = md_club(100, vec![main, u20]);
+                club.assign_matchday_sides(date - Duration::days(1));
+                let player = club.teams.teams[1].players.find(WINGER).unwrap();
+                assert_eq!(player.assigned_side_on(date), short.then_some(1));
+                assert_eq!(player.assigned_side_on(date + Duration::days(1)), None);
+                assert!(
+                    player
+                        .decision_history
+                        .items
+                        .iter()
+                        .all(|d| !d.decision.starts_with("dec_squad_"))
+                );
+                let clubs = vec![
+                    club,
+                    md_club(300, vec![md_first_team(3, 300, 5000)]),
+                    md_club(400, vec![md_first_team(4, 400, 5000)]),
+                ];
+                let commitments = md_commitments(&[1, 2]);
+                let league = md_league(LeagueTable::default(), 0);
+                let ctx =
+                    GlobalContext::new(SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap()));
+                for (home, away) in [(1, 3), (2, 4)] {
+                    let built = League::build_match(
+                        &md_fixture(home, away, None),
+                        &clubs,
+                        &MatchdayLookup::build(&clubs),
+                        &ctx,
+                        &league.table,
+                        &league.table_stakes(),
+                        home == 2,
+                        false,
+                        false,
+                        league.regulations.bench_size,
+                        &commitments,
+                    );
+                    let sheet = &built.home_squad;
+                    let starts = sheet.main_squad.iter().any(|p| p.id == WINGER);
+                    assert_eq!(
+                        starts || sheet.substitutes.iter().any(|p| p.id == WINGER),
+                        (home == 1) == short
+                    );
+                    if forced && (home == 1) == short {
+                        assert!(starts);
+                        let raw = built
+                            .play()
+                            .details
+                            .expect("the engine returns both team sheets");
+                        assert_eq!(raw.left_team_players.team_id, home);
+                        assert_eq!(
+                            raw.left_team_players
+                                .main
+                                .iter()
+                                .filter(|&&id| id == WINGER)
+                                .count(),
+                            1
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -87,16 +87,9 @@ impl SelectionScoringContext<'_> {
     /// to the match, in a fixture that leaves all of its room.
     const PROSPECT_SEAT: f32 = 3.0;
 
-    /// Whether `player` is a manager-pinned starter this side actually honours.
-    /// Force selection is a Main-team pin for *competitive* football, so three
-    /// conditions must all hold:
-    ///   * the fixture is not a friendly — a pin never drags a player into a
-    ///     meaningless friendly, where the squad is rotated on merit/rest;
-    ///   * the engine honours the pin (`honor_force_selection` is false for B /
-    ///     reserve / youth squads — the pin is a senior-XI override);
-    ///   * the player actually carries the pin.
+    /// An eligible forced starter belongs to this side for the fixture.
     fn honors_force(&self, player: &Player) -> bool {
-        !self.is_friendly && self.engine.honor_force_selection && player.is_force_match_selection
+        !self.is_friendly && self.engine.forced(player)
     }
 
     /// Bounded want-away selection nudge for `player`, 0.0 for a settled
@@ -330,7 +323,7 @@ impl SelectionScoringContext<'_> {
             return None;
         }
         let current = *player_by_id.get(&squad[idx].id)?;
-        if self.engine.honor_force_selection && current.is_force_match_selection {
+        if self.honors_force(current) {
             return None;
         }
         Some((current, slot))
@@ -665,7 +658,7 @@ impl SelectionScoringContext<'_> {
     /// pins than starting slots) — the surplus pins still travel in the
     /// matchday eighteen. Best pins first, with a stable id tie-break for a
     /// deterministic bench; capped at the bench size and never duplicating an id
-    /// already used. Skipped in friendlies and for non-Main squads via
+    /// already used. Scope and eligibility follow
     /// [`Self::honors_force`].
     fn place_forced_substitutes(
         &self,
@@ -788,7 +781,7 @@ impl SelectionScoringContext<'_> {
                 let Some(p) = player_by_id.get(&mp.id).copied() else {
                     continue;
                 };
-                if self.engine.honor_force_selection && p.is_force_match_selection {
+                if self.honors_force(p) {
                     continue;
                 }
                 if !allow_key && is_key(p) {
@@ -840,7 +833,7 @@ impl SelectionScoringContext<'_> {
             .count();
         let overflow = forced_count > slots.len();
 
-        let pool: Vec<&'p Player> = if overflow {
+        let mut pool: Vec<&'p Player> = if overflow {
             candidates
                 .iter()
                 .copied()
@@ -850,6 +843,9 @@ impl SelectionScoringContext<'_> {
             candidates
         };
 
+        if forced_count > 0 {
+            pool.sort_by_key(|p| p.id);
+        }
         if pool.len() < slots.len() {
             return Vec::new();
         }
@@ -1273,7 +1269,7 @@ impl SelectionScoringContext<'_> {
     /// already passed by the availability gate (so injury / international duty /
     /// condition floor / ban still exclude them upstream), pick the strongest by
     /// the same `goalkeeper_score` the merit picker uses. Returns `None` in a
-    /// friendly and for non-Main squads — the same gate as [`Self::honors_force`].
+    /// friendly and for unassigned guests — the same gate as [`Self::honors_force`].
     fn pick_forced_goalkeeper<'p>(
         &self,
         available: &[&'p Player],
@@ -1290,7 +1286,7 @@ impl SelectionScoringContext<'_> {
                     self.engine
                         .goalkeeper_score(p, self.staff, self.is_friendly, self.date)
                 };
-                score(a).partial_cmp(&score(b)).unwrap_or(Ordering::Equal)
+                score(a).total_cmp(&score(b)).then_with(|| b.id.cmp(&a.id))
             })
     }
 

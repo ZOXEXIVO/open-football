@@ -86,7 +86,7 @@ impl<'a> OmissionBuilder<'a> {
         for &player in self.available.iter() {
             // A U18 regular is not a dropped senior regular. His owning
             // team's selector accounts for his role and omissions.
-            if !self.engine.owns_player(player) && !player.is_force_match_selection {
+            if !self.engine.owns_player(player) && !self.engine.forced(player) {
                 continue;
             }
             if starter_ids.contains(&player.id) {
@@ -94,7 +94,7 @@ impl<'a> OmissionBuilder<'a> {
             }
 
             let on_bench = bench_ids.contains(&player.id);
-            if !Self::is_important(player, on_bench) {
+            if !self.is_important(player, on_bench) {
                 continue;
             }
 
@@ -146,8 +146,8 @@ impl<'a> OmissionBuilder<'a> {
     /// Important-omission gate. Filters the noise so only players
     /// whose absence is football-newsworthy generate a contextual
     /// drop event.
-    fn is_important(player: &Player, on_bench: bool) -> bool {
-        if player.is_force_match_selection {
+    fn is_important(&self, player: &Player, on_bench: bool) -> bool {
+        if self.engine.forced(player) {
             return true;
         }
         let status = player

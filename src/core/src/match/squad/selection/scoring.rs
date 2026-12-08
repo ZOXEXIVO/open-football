@@ -1,4 +1,5 @@
-use super::TacticalDuty;
+use super::{SelectionContext, TacticalDuty};
+use crate::Team;
 use crate::club::player::load::{
     FATIGUE_LOAD_DANGER, FATIGUE_LOAD_THRESHOLD, PHYSICAL_LOAD_DANGER, PHYSICAL_LOAD_THRESHOLD,
     RECOVERY_DEBT_HEAVY,
@@ -211,30 +212,41 @@ pub(crate) struct ScoringEngine {
     /// ([`PlayerSquadStatus::carries_across_squads`]) into this team.
     pub(crate) owning_roster: Option<rustc_hash::FxHashSet<u32>>,
     pub(crate) profile: CoachProfile,
-    /// `is_force_match_selection` is a Main-team pin — the manager wants
-    /// the player in the senior matchday XI. B / Reserve / U-team squad
-    /// selection ignores it, so a U18 starlet flagged for the first team
-    /// doesn't also override scoring on his youth team's match day.
-    pub(crate) honor_force_selection: bool,
+    fixture: Option<(u32, NaiveDate)>,
+    honor_force_selection: bool,
+    confirmed_callups: Vec<u32>,
 }
 
 impl ScoringEngine {
     pub fn from_staff(staff: &Staff) -> Self {
-        ScoringEngine {
+        Self {
             readings: FxHashMap::default(),
             owning_roster: None,
             profile: CoachProfile::from_staff(staff),
+            fixture: None,
             honor_force_selection: true,
+            confirmed_callups: Vec::new(),
         }
     }
 
-    pub fn from_staff_for_team(staff: &Staff, is_main_team: bool) -> Self {
-        ScoringEngine {
-            readings: FxHashMap::default(),
-            owning_roster: None,
-            profile: CoachProfile::from_staff(staff),
-            honor_force_selection: is_main_team,
+    pub(super) fn for_fixture(staff: &Staff, team: &Team, ctx: &SelectionContext) -> Self {
+        Self {
+            owning_roster: Some(team.players.iter().map(|p| p.id).collect()),
+            fixture: Some((team.id, ctx.date)),
+            honor_force_selection: !ctx.is_friendly,
+            confirmed_callups: ctx.confirmed_callups.clone(),
+            ..Self::from_staff(staff)
         }
+    }
+
+    pub(super) fn forced(&self, player: &Player) -> bool {
+        self.honor_force_selection
+            && player.is_force_match_selection
+            && (self.owns_player(player)
+                || self.confirmed_callups.contains(&player.id)
+                || self
+                    .fixture
+                    .is_some_and(|(side, date)| player.assigned_side_on(date) == Some(side)))
     }
 
     pub(crate) fn prepare(&mut self, players: &[&Player], club: u32, team: u32, date: NaiveDate) {
@@ -675,11 +687,7 @@ impl ScoringEngine {
     /// upstream in `available`, so this only fires for players who *can*
     /// play but might otherwise lose the contest on merit.
     pub fn force_selection_bonus(&self, player: &Player) -> f32 {
-        if self.honor_force_selection && player.is_force_match_selection {
-            1000.0
-        } else {
-            0.0
-        }
+        if self.forced(player) { 1000.0 } else { 0.0 }
     }
 
     /// What a want-away player's visible disaffection costs him. A man who

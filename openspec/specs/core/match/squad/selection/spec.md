@@ -312,3 +312,23 @@ When releasing players for another club side, the club SHALL reserve the eligibl
 
 - **WHEN** the deputy needs match fitness, meets the reserve competition rules and no first-team match in the protected window needs him
 - **THEN** he can appear for the reserves and retain the same first-team role for the next senior fixture
+
+### Requirement: Force Match Selection follows the player into the side he represents
+
+For a competitive fixture, the side the player is due to represent SHALL apply Force Match Selection when picking its lineup. The player SHALL start whenever eligible and a legal XI can accommodate him, whether the side is the first team, second team, B team, reserves or an age-group team. An ordinary assignment to another side for that fixture SHALL take precedence over his regular squad. Switching the setting on SHALL act only on match selection. With all football evidence held equal, toggling it SHALL leave his regular squad, his assignment to a side and his club's employment and market decisions identical. Minutes and performances he actually records can inform later decisions.
+
+#### Scenario: Juventus and Juventus U20 play on the same day
+
+- **WHEN** a fit, eligible forced winger belongs to Juventus U20, has no other fixture assignment and both sides can field their own teams
+- **THEN** he starts for Juventus U20, appears on exactly one team sheet and remains on the U20 roster
+
+#### Scenario: The club assigns a forced reserve player to cover a first-team absence
+
+- **WHEN** the club assigns him to a senior fixture for the same sporting reason it would with the flag off, and he is eligible to start
+- **THEN** the senior side honors his setting for that match and he is available to his regular side again after the assignment ends
+
+#### Scenario: A forced goalkeeper moves between squads
+
+- **WHEN** the club moves a forced goalkeeper from its first team to its B side, he is eligible and the B side can field him in its next competitive match
+- **THEN** he starts in goal for the B side
+- **AND** if he is suspended for the following B fixture, his suspension takes precedence

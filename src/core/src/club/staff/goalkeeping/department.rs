@@ -481,11 +481,6 @@ impl GoalkeepingDepartment {
         pathway: &[&'k RoomKeeper],
         previous: &KeeperRoomPlan,
     ) -> Option<&'k RoomKeeper> {
-        // A manager-pinned keeper is the number one by definition.
-        if let Some(pinned) = seniors.iter().find(|k| k.is_pinned) {
-            return Some(pinned);
-        }
-
         let best = seniors
             .first()
             .copied()

@@ -1,3 +1,4 @@
+use super::places::FirstTeamPlaces;
 use super::{MoveReason, PendingMove};
 use crate::club::process::squad::SeniorKeeperRoles;
 use crate::{Club, Person, Player, PlayerFieldPositionGroup, PlayerStatusType};
@@ -27,10 +28,8 @@ impl Club {
             .filter(|p| {
                 p.positions.is_goalkeeper()
                     && !roles.contains(p.id)
-                    && !p.is_force_match_selection
-                    && !p.has_protected_senior_signing(date)
+                    && !FirstTeamPlaces::senior_job(&teams[main], p, date)
                     && !p.move_is_agreed()
-                    && !p.is_on_loan()
             })
             .collect();
         excess.sort_by_key(|p| (Reverse(p.age(date)), p.id));
@@ -58,9 +57,6 @@ impl Club {
             else {
                 continue;
             };
-            if p.is_force_match_selection {
-                continue;
-            }
             let donor_needs_cover = counts[from] <= 1 && teams[from].has_playing_programme(date);
             if donor_needs_cover
                 || counts[main] >= PlayerFieldPositionGroup::Goalkeeper.ideal_squad_depth()

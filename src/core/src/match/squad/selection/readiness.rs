@@ -54,7 +54,7 @@ impl<'a> FixtureCandidates<'a> {
             let established =
                 team.players.contains(p.id) && !SeniorRole::developmental(p, ctx.date);
             if p.positions.is_goalkeeper()
-                || p.is_force_match_selection
+                || engine.forced(p)
                 || established
                 || standard.admits(team, p, evidence, band)
             {

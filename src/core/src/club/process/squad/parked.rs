@@ -82,7 +82,7 @@ impl Club {
 
         for player in team.players.iter() {
             let runway = player.career_runway(date);
-            if player.is_on_loan() || player.is_force_match_selection {
+            if player.is_on_loan() {
                 continue;
             }
             if player.contract.is_none()

@@ -16,7 +16,7 @@ use core::PlayerStatistics as SeasonStatistics;
 use core::{
     DomesticCupOverride, InternationalStatistics, LiveCupSlice, Person, Player, PlayerClubContract,
     PlayerLiveStatsInput, PlayerPositionType, PlayerStatCompetitionKind,
-    PlayerStatisticsProjection, PlayerStatusType, SimulatorData, Team, TeamType,
+    PlayerStatisticsProjection, PlayerStatusType, SimulatorData, Team,
 };
 use serde::Deserialize;
 
@@ -993,7 +993,7 @@ impl PlayerLoanDto {
 
         let (club_name, club_slug) = target_club_id
             .and_then(|id| data.club(id))
-            .and_then(|c| c.teams.teams.first())
+            .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()))
             .map(|t| (t.name.clone(), t.slug.clone()))
             .unwrap_or_default();
 
@@ -1047,11 +1047,6 @@ impl PlayerViewModel {
         now: chrono::NaiveDate,
     ) -> PlayerViewModel {
         let (country_slug, country_code, country_name) = Self::country(data, player);
-        let main_team = data
-            .club(team.club_id)
-            .and_then(|c| c.teams.teams.iter().find(|t| t.team_type == TeamType::Main))
-            .map(|t| (t.name.clone(), t.slug.clone()))
-            .unwrap_or_else(|| (team.name.clone(), team.slug.clone()));
         let head_coach = team.staffs.head_coach();
         let stars = PotentialStarsView::for_club(
             player,
@@ -1073,8 +1068,8 @@ impl PlayerViewModel {
                 .as_ref()
                 .map(PlayerContractDto::from_contract),
             age: player.age(now),
-            team_slug: main_team.1,
-            team_name: main_team.0,
+            team_slug: team.slug.clone(),
+            team_name: team.name.clone(),
             country_slug,
             country_code,
             country_name,

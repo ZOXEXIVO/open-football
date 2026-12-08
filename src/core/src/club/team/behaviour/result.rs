@@ -436,26 +436,22 @@ impl Player {
                     );
                     promise_created = true;
                 }
-                ManagerTalkType::LoanRequest
-                    // Force-pinned players: the listing flag wins even over a
-                    // successful loan-request talk — nothing actually
-                    // happens, the player stays.
-                    if !self.is_force_match_selection => {
-                        self.statuses.add(sim_date, PlayerStatusType::Loa);
-                        let lctx = LoanEventContext::new(LoanEventKind::LoanListingAccepted);
-                        let happiness_ctx = HappinessEventContext::new(
-                            HappinessEventCause::Other,
-                            HappinessEventSeverity::Moderate,
-                            HappinessEventScope::Boardroom,
-                        )
-                        .with_loan_context(lctx);
-                        self.happiness.add_event_with_context(
-                            HappinessEventType::LoanListingAccepted,
-                            5.0,
-                            None,
-                            happiness_ctx,
-                        );
-                    }
+                ManagerTalkType::LoanRequest if !self.is_on_loan() => {
+                    self.statuses.add(sim_date, PlayerStatusType::Loa);
+                    let lctx = LoanEventContext::new(LoanEventKind::LoanListingAccepted);
+                    let happiness_ctx = HappinessEventContext::new(
+                        HappinessEventCause::Other,
+                        HappinessEventSeverity::Moderate,
+                        HappinessEventScope::Boardroom,
+                    )
+                    .with_loan_context(lctx);
+                    self.happiness.add_event_with_context(
+                        HappinessEventType::LoanListingAccepted,
+                        5.0,
+                        None,
+                        happiness_ctx,
+                    );
+                }
                 _ => {}
             }
         } else {

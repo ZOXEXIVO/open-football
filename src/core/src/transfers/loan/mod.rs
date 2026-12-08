@@ -637,10 +637,6 @@ impl UnsolicitedLoanTarget {
         if parent_holds {
             return None;
         }
-        // Manager-pinned players are off the table entirely.
-        if player.is_force_match_selection {
-            return None;
-        }
         // Already on a list / heading out under his own steam: those flow
         // through the normal (listed) paths, not a cold loan approach.
         if player.statuses.has(PlayerStatusType::Lst)

@@ -1338,15 +1338,6 @@ impl SquadReviewPass {
                 if player.is_on_loan() {
                     continue;
                 }
-                // Manager-pinned players bypass the position-glut path:
-                // even at a positional surplus they don't get listed or
-                // loaned out — the pin is the whole point. The pin only
-                // applies while the player is under contract; a free
-                // agent (contract=None) is a leftover pin from the prior
-                // contract and must not block the transfer pipeline.
-                if player.is_force_match_selection && player.contract.is_some() {
-                    continue;
-                }
                 // Never eject a protected first-team asset on a raw headcount
                 // signal. The glut sweep already picks the worst-CA players,
                 // so a core player rarely lands here — but a thin or skewed
@@ -1403,9 +1394,6 @@ impl SquadReviewPass {
             if player.is_on_loan() {
                 continue;
             }
-            if player.is_force_match_selection && player.contract.is_some() {
-                continue;
-            }
             // A core / first-team asset is never sold off via the repeated-
             // loan-stagnation sweep, even if his raw loan history matches.
             if info.asset_class.is_first_team_protected() {
@@ -1452,7 +1440,7 @@ impl SquadReviewPass {
     /// Crucially, being BLOCKED and UNUSED is enough here — unlike the
     /// existing branches this does NOT require the player to be far below
     /// his position-group average. Purely additive: every existing guard
-    /// (on-loan, manager-pinned, same-window, plan-protected, already
+    /// (on-loan, same-window, plan-protected, already
     /// listed / already planned for) is respected so nothing the
     /// calibration-sensitive branches decided is overridden.
     fn identify_stalled_prospects(
@@ -1539,9 +1527,6 @@ impl SquadReviewPass {
     ) -> bool {
         // ── Guards (mirror the other loan-out paths) ─────────────
         if player.is_on_loan() {
-            return false;
-        }
-        if player.is_force_match_selection && player.contract.is_some() {
             return false;
         }
         // Core / first-team protection: a key or inferred-first-team

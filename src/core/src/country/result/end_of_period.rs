@@ -53,6 +53,13 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoanReturnReason {
+    EndOfSpell,
+    Recall,
+    Cancellation,
+}
+
 #[derive(Clone)]
 struct LoanReturnEvent {
     started: Option<NaiveDate>,
@@ -71,6 +78,50 @@ struct LoanReturnEvent {
     /// The borrower wanted him and he would not sign: why, for his
     /// record. He goes home like any other returning loanee.
     declined_buyout: Option<TermsRefusalCause>,
+}
+
+impl SimulatorData {
+    /// End an active loan at its current squad and return the player to his owner.
+    pub fn cancel_player_loan(&mut self, player_id: u32) -> bool {
+        let Some((ci, coi, cli, ti)) = self.find_player_position(player_id) else {
+            return false;
+        };
+        let country = &self.continents[ci].countries[coi];
+        let club = &country.clubs[cli];
+        let team = &club.teams.teams[ti];
+        let Some(loan) = team
+            .players
+            .find(player_id)
+            .and_then(|p| p.contract_loan.as_ref())
+        else {
+            return false;
+        };
+        let Some(parent_club_id) = loan.loan_from_club_id else {
+            return false;
+        };
+        if self.find_club_main_team(parent_club_id).is_none() {
+            return false;
+        }
+        let event = LoanReturnEvent {
+            started: loan.started,
+            expires: loan.expiration,
+            player_id,
+            borrowing_club_id: club.id,
+            parent_club_id,
+            borrowing_info: CountryResult::loan_team_info(country, club, team),
+            buyout: None,
+            turned_down: None,
+            declined_buyout: None,
+        };
+        CountryResult::execute_loan_return(
+            self,
+            event,
+            self.date.date(),
+            LoanReturnReason::Cancellation,
+        );
+        self.reconcile_indexes();
+        true
+    }
 }
 
 impl LoanReturnEvent {
@@ -486,7 +537,7 @@ impl CountryResult {
         for event in events {
             match event.buyout {
                 Some(buyout) => Self::execute_loan_buyout(data, event, buyout, date),
-                None => Self::execute_loan_return(data, event, date, true),
+                None => Self::execute_loan_return(data, event, date, LoanReturnReason::EndOfSpell),
             }
         }
     }
@@ -525,28 +576,9 @@ impl CountryResult {
         club: &Club,
         date: NaiveDate,
     ) -> Vec<LoanReturnEvent> {
-        let (main_name, main_slug, main_reputation, main_league_name, main_league_slug) =
-            Self::borrowing_identity(country, club);
         let mut events = Vec::new();
-
         for team in club.teams.iter() {
-            let (team_name, team_slug, team_reputation) =
-                if team.team_type == TeamType::Main || main_name.is_none() {
-                    (team.name.clone(), team.slug.clone(), team.reputation.world)
-                } else {
-                    (
-                        main_name.clone().unwrap_or_default(),
-                        main_slug.clone().unwrap_or_default(),
-                        main_reputation.unwrap_or(0),
-                    )
-                };
-            let borrowing_info = TeamInfo {
-                name: team_name,
-                slug: team_slug,
-                reputation: team_reputation,
-                league_name: main_league_name.clone(),
-                league_slug: main_league_slug.clone(),
-            };
+            let borrowing_info = Self::loan_team_info(country, club, team);
             let warehoused = WarehousedLoans::for_team(team);
             for player in team.players.iter() {
                 if let Some(event) = Self::loan_return_event(
@@ -564,34 +596,6 @@ impl CountryResult {
             }
         }
         events
-    }
-
-    fn borrowing_identity(
-        country: &Country,
-        club: &Club,
-    ) -> (Option<String>, Option<String>, Option<u16>, String, String) {
-        let main_team = club.teams.main();
-        let main_name = main_team.map(|team| team.name.clone());
-        let main_slug = main_team.map(|team| team.slug.clone());
-        let main_reputation = main_team.map(|team| team.reputation.world);
-        let (main_league_name, main_league_slug) = main_team
-            .and_then(|team| team.league_id)
-            .and_then(|league_id| {
-                country
-                    .leagues
-                    .leagues
-                    .iter()
-                    .find(|league| league.id == league_id)
-                    .map(|league| (league.name.clone(), league.slug.clone()))
-            })
-            .unwrap_or_default();
-        (
-            main_name,
-            main_slug,
-            main_reputation,
-            main_league_name,
-            main_league_slug,
-        )
     }
 
     fn loan_return_event(
@@ -841,7 +845,7 @@ impl CountryResult {
             mandate,
         } = buyout;
         let Some(borrowing) = data.find_club_main_team(event.borrowing_club_id) else {
-            Self::execute_loan_return(data, event, date, true);
+            Self::execute_loan_return(data, event, date, LoanReturnReason::EndOfSpell);
             return;
         };
         let parent = data.find_club_main_team(event.parent_club_id);
@@ -858,7 +862,7 @@ impl CountryResult {
                 turned_down: Some(BoardTransferConcern::ExceedsTransferBudget),
                 ..event
             };
-            Self::execute_loan_return(data, turned_down, date, true);
+            Self::execute_loan_return(data, turned_down, date, LoanReturnReason::EndOfSpell);
             return;
         }
 
@@ -1074,16 +1078,11 @@ impl CountryResult {
 
     /// Execute a single loan return: take player from borrowing club, place at parent club.
     /// Both clubs are resolved globally by ID — works for domestic and cross-country.
-    ///
-    /// `record_return` stamps a `dec_loan_returned` row on the player's
-    /// decision register. True when a loan simply runs its course; false
-    /// on the early-recall path, which records its own `dec_loan_recalled`
-    /// row at the call site and must not be double-logged.
     fn execute_loan_return(
         data: &mut SimulatorData,
         event: LoanReturnEvent,
         date: NaiveDate,
-        record_return: bool,
+        reason: LoanReturnReason,
     ) {
         if event.self_loan() {
             event.clear_self_loan(data);
@@ -1120,12 +1119,12 @@ impl CountryResult {
             borrower_country_id,
             loan_apps,
             loan_rating,
-            record_return,
+            reason != LoanReturnReason::Recall,
             date,
         );
         // A borrower who actually played him can ask for a second season when the parent
         // still plans to lend him. The same personal-terms and registration rounds follow.
-        if record_return
+        if reason == LoanReturnReason::EndOfSpell
             && event.declined_buyout.is_none()
             && spell.eligible_fixtures >= 4
             && spell.start_share() >= 0.50
@@ -1496,28 +1495,23 @@ impl CountryResult {
     }
 
     /// Borrowing-side `TeamInfo` for a loan-return event, aliased to the
-    /// club's main team for non-Main squads exactly like
-    /// `scan_expired_loans` does — career history only owns senior slugs.
+    /// club's main team for age groups and reserves. Senior B and second
+    /// teams have their own career history identities.
     fn loan_team_info(country: &Country, club: &Club, team: &Team) -> TeamInfo {
-        let main_team = club.teams.main();
-        let (name, slug, reputation) = match main_team {
-            Some(m) if team.team_type != TeamType::Main => {
-                (m.name.clone(), m.slug.clone(), m.reputation.world)
-            }
-            _ => (team.name.clone(), team.slug.clone(), team.reputation.world),
+        let identity = if team.team_type.is_own_team() {
+            team
+        } else {
+            club.teams.main().unwrap_or(team)
         };
-        let (league_name, league_slug) = main_team
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| (l.name.clone(), l.slug.clone()))
-            .unwrap_or_default();
-        TeamInfo {
-            name,
-            slug,
-            reputation,
-            league_name,
-            league_slug,
+        let mut info = identity.history_info();
+        if let Some(league) = identity
+            .league_id
+            .and_then(|id| country.leagues.leagues.iter().find(|l| l.id == id))
+        {
+            info.league_name.clone_from(&league.name);
+            info.league_slug.clone_from(&league.slug);
         }
+        info
     }
 
     /// Monthly mid-loan recall pass. Two real-football triggers, both
@@ -1638,7 +1632,7 @@ impl CountryResult {
 
         for event in events {
             let player_id = event.player_id;
-            Self::execute_loan_return(data, event, date, false);
+            Self::execute_loan_return(data, event, date, LoanReturnReason::Recall);
             // Stamp the recall on the player's decision history so the
             // early return reads as a club decision, not a mystery.
             if let Some((ci, coi, cli, ti)) = data.find_player_position(player_id)
@@ -3206,6 +3200,125 @@ mod tests {
     }
 
     #[test]
+    fn loan_review_and_return_preserve_the_sides_that_fielded_the_player() {
+        use crate::league::LeagueResult;
+        use crate::r#match::PlayerMatchEndStats;
+        for kind in [TeamType::U20, TeamType::B] {
+            for cancel in [false, true] {
+                let mut data = option_world(1, 7_000);
+                let date = data.date.date();
+                let borrower = data.club_mut(200).unwrap();
+                let mut player = borrower.teams.teams[0].players.take_player(&55).unwrap();
+                let mut side = make_sub_team(22, 200, 2, kind, vec![]);
+                let from = borrower.teams.teams[0].history_info();
+                let loan = player.contract_loan.as_mut().unwrap();
+                loan.loan_to_club_id = Some(200);
+                loan.loan_future_fee = None;
+                loan.loan_playing_time = Some(BorrowerPlayingTime {
+                    position: PlayerPositionType::MidfielderCenter,
+                    position_slot: 0,
+                    share: 0.6,
+                    status: PlayerSquadStatus::FirstTeamRegular,
+                });
+                player.happiness = PlayerHappiness::new();
+                player.statistics_history = Default::default();
+                player.statistics = Default::default();
+                player
+                    .statistics_history
+                    .seed_initial_team(&from, d(2026, 9, 1), true);
+                player.on_intra_club_move(
+                    &from,
+                    &side.history_info(),
+                    true,
+                    kind.is_own_team(),
+                    date,
+                );
+                side.players.add(player);
+                borrower.teams.teams.push(side);
+                data.reconcile_indexes();
+                for (id, team, league_id, minutes) in [("lower", 22, 2, 90), ("senior", 20, 1, 14)]
+                {
+                    let mut raw = MatchResultRaw::with_match_time(90 * 60_000);
+                    raw.left_team_players.team_id = team;
+                    raw.right_team_players.team_id = 10;
+                    if team == 22 {
+                        raw.left_team_players.main.push(55);
+                    } else {
+                        raw.left_team_players.substitutes.push(55);
+                        raw.left_team_players.substitutes_used.push(55);
+                    }
+                    raw.player_stats.insert(
+                        55,
+                        PlayerMatchEndStats::neutral(
+                            PlayerFieldPositionGroup::Midfielder,
+                            minutes,
+                            7.0,
+                        ),
+                    );
+                    let mut result = MatchResult {
+                        id: id.into(),
+                        home_team_id: team,
+                        away_team_id: 10,
+                        league_id,
+                        league_slug: data.league(league_id).unwrap().slug.clone(),
+                        score: Score::new(team, 10),
+                        friendly: team == 22 && kind == TeamType::U20,
+                        details: Some(raw),
+                    };
+                    for _ in 0..2 {
+                        LeagueResult::process_cup_match(&mut result, &mut data);
+                    }
+                    let usage = data.player(55).unwrap().loan_usage();
+                    assert_eq!(
+                        (usage.appearances, usage.minutes),
+                        if team == 22 { (0, 0) } else { (1, 14) }
+                    );
+                }
+                let record = data.player(55).unwrap().loan_spell_record(date);
+                assert_eq!((record.appearances, record.minutes), (2, 104));
+                if cancel {
+                    assert!(data.cancel_player_loan(55));
+                    assert!(!data.cancel_player_loan(55));
+                } else {
+                    for _ in 0..2 {
+                        CountryResult::process_loan_returns(&mut data, 1, date);
+                    }
+                    data.reconcile_indexes();
+                }
+                let (player, team) = data.player_with_team(55).unwrap();
+                assert_eq!(team.club_id, 100);
+                assert_completed_spell(player);
+                assert_eq!(player.statistics_history.active_current_count(), 1);
+                assert!(player.contract_loan.is_none());
+                let fielded: Vec<_> = player
+                    .public_appearances(date)
+                    .filter(|a| a.context.club_id == Some(200))
+                    .map(|a| (a.context.team_type, a.minutes))
+                    .collect();
+                assert_eq!(fielded.len(), 2, "{fielded:?}");
+                assert!(fielded.contains(&(Some(kind), Some(90))));
+                assert!(fielded.contains(&(Some(TeamType::Main), Some(14))));
+                assert_eq!(
+                    player
+                        .decision_history
+                        .items
+                        .iter()
+                        .filter(|e| e.decision == "dec_loan_returned")
+                        .count(),
+                    1
+                );
+                assert!(
+                    data.club(200)
+                        .unwrap()
+                        .teams
+                        .find_team_with_player(55)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn self_loans_and_replayed_events_never_reach_the_accounts() {
         let date = d(2027, 5, 28);
         for obligation in [false, true] {
@@ -3224,7 +3337,12 @@ mod tests {
             assert!(event.buyout.is_none());
             let cash = data.club(200).unwrap().finance.balance.balance;
             CountryResult::process_loan_returns(&mut data, 1, date);
-            CountryResult::execute_loan_return(&mut data, event, date, true);
+            CountryResult::execute_loan_return(
+                &mut data,
+                event,
+                date,
+                LoanReturnReason::EndOfSpell,
+            );
             CountryResult::process_loan_returns(&mut data, 1, date);
             let player = holds_player(&data, 200).unwrap();
             let main = player.contract.as_ref().unwrap();
@@ -3397,7 +3515,7 @@ mod tests {
             .unwrap()
             .expiration = d(2028, 6, 30);
         CountryResult::execute_loan_buyout(&mut data, event.clone(), event.buyout.unwrap(), date);
-        CountryResult::execute_loan_return(&mut data, event, date, true);
+        CountryResult::execute_loan_return(&mut data, event, date, LoanReturnReason::EndOfSpell);
         assert!(holds_player(&data, 200).unwrap().contract_loan.is_some());
         assert!(
             data.country(1)

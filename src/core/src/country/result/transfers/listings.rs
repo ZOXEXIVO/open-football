@@ -1445,7 +1445,7 @@ impl ListingPass {
     ) {
         for team in scope.club.teams.teams.iter().skip(1) {
             for player in &team.players.players {
-                if player.is_on_loan() || player.is_force_match_selection {
+                if player.is_on_loan() {
                     continue;
                 }
                 if player.statuses.has(PlayerStatusType::Loa) && player.contract.is_some() {
@@ -1811,19 +1811,10 @@ impl ListingPass {
         }
     }
 
-    /// The three states in which the question does not arise at all: he
-    /// belongs to somebody else, the manager pinned him, or he is already on
-    /// the market.
+    /// An incoming loan or an existing listing settles the market decision.
     fn already_settled(player: &Player, presence: MarketPresence) -> Option<ListingDecision> {
         // Loan players belong to another club — cannot be listed by the loan club
         if player.is_on_loan() {
-            return Some(ListingDecision::Keep);
-        }
-
-        // Manager has pinned this player to the squad — never auto-list.
-        // The pin only protects contracted players; once the contract
-        // ends the player is a free agent and must be free to move.
-        if player.is_force_match_selection && player.contract.is_some() {
             return Some(ListingDecision::Keep);
         }
 

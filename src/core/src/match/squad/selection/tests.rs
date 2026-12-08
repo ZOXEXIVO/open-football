@@ -30,7 +30,7 @@ fn starting_pool<'a>(
     ctx: &SelectionContext,
     tactics: &Tactics,
 ) -> Vec<&'a Player> {
-    let mut engine = ScoringEngine::from_staff_for_team(team.staffs.head_coach(), true);
+    let mut engine = ScoringEngine::for_fixture(team.staffs.head_coach(), team, ctx);
     engine.prepare(available, team.club_id, team.id, ctx.date);
     FixtureCandidates::read(team, available, ctx, tactics, &engine).starters(tactics)
 }
@@ -93,6 +93,14 @@ fn senior_call_up_gate_preserves_ready_players_pins_and_emergency_starts() {
     assert!(ready.main_squad.iter().any(|p| p.id == youth.id));
     TestDisplay::at_level(&mut youth, ctx.date, 80);
     youth.is_force_match_selection = true;
+    youth.on_matchday_assigned(ctx.date, team.id);
+    let ctx = SelectionContext {
+        eligibility: FixtureEligibility {
+            team_id: team.id,
+            ..ctx.eligibility
+        },
+        ..ctx
+    };
     let pinned = SquadSelector::select_with_context(&team, &staff, &[&youth], &ctx);
     assert!(pinned.main_squad.iter().any(|p| p.id == youth.id));
     youth.is_force_match_selection = false;
@@ -660,7 +668,7 @@ fn an_offered_keeper_can_cover_an_agreed_move_emergency() {
 
     assert_eq!(picks(&team, &[&reserve]), [Some(reserve.id); 2]);
     let offered = [&leaving_forward, &reserve, &reserve];
-    let full = SquadSelector::available_pool(&team, &offered, &ctx, true);
+    let full = SquadSelector::available_pool(&team, &offered, &ctx);
     let (rotation, guests) = SquadSelector::rotation_available_pool(&team, &offered, &ctx, true);
     for pool in [full, rotation] {
         assert_eq!(pool.iter().filter(|p| p.id == reserve.id).count(), 1);
@@ -681,7 +689,7 @@ fn an_offered_keeper_can_cover_an_agreed_move_emergency() {
     assert!(!picks(&team, &[&reserve]).contains(&Some(reserve.id)));
     reserve.birth_date = NaiveDate::from_ymd_opt(2011, 8, 29).unwrap();
     reserve.is_force_match_selection = true;
-    assert!(!picks(&team, &[&reserve]).contains(&Some(reserve.id)));
+    assert_eq!(picks(&team, &[&reserve]), [Some(reserve.id); 2]);
     reserve.is_force_match_selection = false;
     assert_eq!(picks(&team, &[&reserve]), [Some(reserve.id); 2]);
 }
@@ -728,8 +736,7 @@ fn a_borrowed_keeper_remains_eligible_until_his_twenty_fourth_birthday() {
             [expected; 2],
             "{side:?} on {day} September: {picks:?}"
         );
-        let competitive =
-            SquadSelector::available_pool(&team, &offered, &ctx, side == TeamType::Main);
+        let competitive = SquadSelector::available_pool(&team, &offered, &ctx);
         let (available, _) =
             SquadSelector::rotation_available_pool(&team, &offered, &ctx, side == TeamType::Main);
         for candidates in [&competitive, &available] {
@@ -1603,19 +1610,13 @@ fn a_pinned_player_is_not_swapped_out_of_an_early_cup_tie() {
 
 // ========== Force-selection hard placement ==========
 //
-// Force selection is a hard pre-placement rule for *competitive* Main-team
-// matches: a legally/physically available pinned player must start whenever it
-// is structurally possible. The pin is ignored in friendlies and on non-Main
-// squads, and it never overrides a genuine availability block.
+// A competitive side starts its assigned, eligible forced players when its
+// XI has room. Friendlies use ordinary rotation.
 
-/// Fixtures for the force-selection hard-placement tests: a non-Main squad
-/// (the pin is a senior-side override, so a B team must ignore it) and a T442
-/// of strong specialists with the `ForwardLeft` slot left open to contest.
+/// Squads and formations for forced selection cases.
 struct ForceFixture;
 
 impl ForceFixture {
-    /// A non-Main (B-team) squad for the "pin is ignored off the senior side"
-    /// check. Same T442 build as [`cup_team`], only the team type differs.
     fn reserve_team(players: Vec<Player>) -> Team {
         let mut team = TeamBuilder::new()
             .id(2)
@@ -1734,9 +1735,8 @@ fn force_selected_weak_outfielder_starts_over_stronger_rival() {
 }
 
 #[test]
-fn force_selected_reserve_player_starts_for_main_team() {
-    // A pinned reserve/youth player offered to the Main team through
-    // `reserve_players` must displace a starter and make the XI.
+fn an_assigned_reserve_starts_for_main_only_after_his_call_up() {
+    // The reserve pool alone carries no assignment.
     let staff = generate_test_staff();
     let slots = [
         PlayerPositionType::Goalkeeper,
@@ -1777,12 +1777,15 @@ fn force_selected_reserve_player_starts_for_main_team() {
         0.0,
     );
     reserve.is_force_match_selection = true;
-    let reserves: Vec<&Player> = vec![&reserve];
-
-    let result = SquadSelector::select_with_context(&team, &staff, &reserves, &league_ctx(0.9));
+    let mut ctx = league_ctx(0.9);
+    ctx.eligibility.team_id = team.id;
+    let unassigned = SquadSelector::select_with_context(&team, &staff, &[&reserve], &ctx);
+    assert!(!unassigned.main_squad.iter().any(|p| p.id == 500));
+    reserve.on_matchday_assigned(ctx.date, team.id);
+    let result = SquadSelector::select_with_context(&team, &staff, &[&reserve], &ctx);
     assert!(
         result.main_squad.iter().any(|p| p.id == 500),
-        "a force-selected reserve passed through reserve_players must start for the Main team"
+        "the receiving side starts its assigned, eligible forced player"
     );
 }
 
@@ -1798,7 +1801,9 @@ fn force_selected_backup_goalkeeper_starts() {
             p.is_force_match_selection = true;
         }
     }
-    let team = cup_team(players);
+    use crate::club::player::events::discipline::CompetitionFamily;
+    let mut team = cup_team(players);
+    team.team_type = TeamType::B;
     // Must-win league game — no cup rotation, so on merit the #1 (id 1) keeps.
     let result = SquadSelector::select_with_context(&team, &staff, &[], &league_ctx(0.95));
 
@@ -1811,6 +1816,13 @@ fn force_selected_backup_goalkeeper_starts() {
         result.substitutes.iter().any(|p| p.id == 1),
         "the displaced #1 keeper should be benched, not dropped"
     );
+    team.players
+        .find_mut(2)
+        .unwrap()
+        .on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Domestic);
+    let next = SquadSelector::select_with_context(&team, &staff, &[], &league_ctx(0.95));
+    assert_eq!(starting_goalkeeper_id(&next), Some(1));
+    assert!(next.substitutes.iter().all(|p| p.id != 2));
 }
 
 #[test]
@@ -1911,54 +1923,76 @@ fn force_selection_overflow_no_duplicates_and_deterministic() {
         ));
     }
 
-    let team = cup_team(players);
+    let mut team = cup_team(players);
     let ctx = league_ctx(0.7);
+    for kind in [TeamType::Main, TeamType::B, TeamType::U20] {
+        team.team_type = kind;
+        if kind == TeamType::U20 {
+            for p in &mut team.players.players {
+                p.birth_date = ctx.date - Duration::weeks(19 * 52);
+            }
+        }
+        let select = || {
+            if kind == TeamType::U20 {
+                SquadSelector::select_for_rotation_with_context(&team, &staff, &[], &ctx)
+            } else {
+                SquadSelector::select_with_context(&team, &staff, &[], &ctx)
+            }
+        };
+        let r1 = select();
+        let r2 = select();
+        assert_eq!(r1.main_squad.len(), 11, "XI is always eleven");
 
-    let r1 = SquadSelector::select_with_context(&team, &staff, &[], &ctx);
-    let r2 = SquadSelector::select_with_context(&team, &staff, &[], &ctx);
+        let mut all: Vec<u32> = r1.main_squad.iter().map(|p| p.id).collect();
+        all.extend(r1.substitutes.iter().map(|p| p.id));
+        let unique = {
+            let mut s = all.clone();
+            s.sort_unstable();
+            s.dedup();
+            s.len()
+        };
+        assert_eq!(
+            all.len(),
+            unique,
+            "no id may appear twice across XI and bench"
+        );
 
-    assert_eq!(r1.main_squad.len(), 11, "XI is always eleven");
+        let xi1: Vec<u32> = r1.main_squad.iter().map(|p| p.id).collect();
+        let xi2: Vec<u32> = r2.main_squad.iter().map(|p| p.id).collect();
+        assert_eq!(xi1, xi2, "overflow XI must be deterministic");
+        let b1: Vec<u32> = r1.substitutes.iter().map(|p| p.id).collect();
+        let b2: Vec<u32> = r2.substitutes.iter().map(|p| p.id).collect();
+        assert_eq!(b1, b2, "overflow bench must be deterministic");
 
-    let mut all: Vec<u32> = r1.main_squad.iter().map(|p| p.id).collect();
-    all.extend(r1.substitutes.iter().map(|p| p.id));
-    let unique = {
-        let mut s = all.clone();
-        s.sort_unstable();
-        s.dedup();
-        s.len()
-    };
-    assert_eq!(
-        all.len(),
-        unique,
-        "no id may appear twice across XI and bench"
-    );
-
-    let xi1: Vec<u32> = r1.main_squad.iter().map(|p| p.id).collect();
-    let xi2: Vec<u32> = r2.main_squad.iter().map(|p| p.id).collect();
-    assert_eq!(xi1, xi2, "overflow XI must be deterministic");
-    let b1: Vec<u32> = r1.substitutes.iter().map(|p| p.id).collect();
-    let b2: Vec<u32> = r2.substitutes.iter().map(|p| p.id).collect();
-    assert_eq!(b1, b2, "overflow bench must be deterministic");
-
-    let pinned_in_xi = r1
-        .main_squad
-        .iter()
-        .filter(|p| (100..113).contains(&p.id))
-        .count();
-    assert_eq!(
-        pinned_in_xi, 10,
-        "all ten outfield places go to pinned players"
-    );
-    let pinned_on_bench = r1
-        .substitutes
-        .iter()
-        .filter(|p| (100..113).contains(&p.id))
-        .count();
-    assert_eq!(pinned_on_bench, 3, "the three surplus pins are benched");
-    assert!(
-        !r1.main_squad.iter().any(|p| (200..204).contains(&p.id)),
-        "ordinary players never start ahead of pins in the overflow case"
-    );
+        let pinned_in_xi = r1
+            .main_squad
+            .iter()
+            .filter(|p| (100..113).contains(&p.id))
+            .count();
+        assert_eq!(
+            pinned_in_xi, 10,
+            "all ten outfield places go to pinned players"
+        );
+        let pinned_on_bench = r1
+            .substitutes
+            .iter()
+            .filter(|p| (100..113).contains(&p.id))
+            .count();
+        assert_eq!(pinned_on_bench, 3, "the three surplus pins are benched");
+        assert!(
+            !r1.main_squad.iter().any(|p| (200..204).contains(&p.id)),
+            "ordinary players never start ahead of pins in the overflow case"
+        );
+    }
+    // A side without a specialist keeper uses one outfielder in goal.
+    team.players
+        .players
+        .retain(|p| !p.positions.is_goalkeeper());
+    let sheet = SquadSelector::select_for_rotation_with_context(&team, &staff, &[], &ctx);
+    let mut ids: Vec<_> = sheet.main_squad.iter().map(|p| p.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 11);
 }
 
 #[test]
@@ -2033,9 +2067,7 @@ fn friendly_rotation_ignores_force_selection() {
 }
 
 #[test]
-fn non_main_team_ignores_force_selection() {
-    // A player pinned for the senior side is a Main-team override only — a
-    // B/reserve squad must not field him in its own match.
+fn a_forced_starter_follows_his_regular_side() {
     let staff = generate_test_staff();
     let slots = [
         PlayerPositionType::Goalkeeper,
@@ -2063,7 +2095,7 @@ fn non_main_team_ignores_force_selection() {
             80.0,
         ));
     }
-    // A strong striker pinned for the senior side.
+    // A forced striker on the development roster.
     let mut pinned = make_cup_player(
         500,
         PlayerPositionType::ForwardLeft,
@@ -2077,13 +2109,17 @@ fn non_main_team_ignores_force_selection() {
     pinned.is_force_match_selection = true;
     players.push(pinned);
 
-    let team = ForceFixture::reserve_team(players);
-    let result = SquadSelector::select_with_context(&team, &staff, &[], &league_ctx(0.7));
-    assert!(
-        !result.main_squad.iter().any(|p| p.id == 500)
-            && !result.substitutes.iter().any(|p| p.id == 500),
-        "a non-Main squad must not field a player pinned to the senior team"
-    );
+    let mut team = ForceFixture::reserve_team(players);
+    for tier in [TeamType::B, TeamType::U20] {
+        team.team_type = tier;
+        let ctx = league_ctx(0.7);
+        for sheet in [
+            SquadSelector::select_with_context(&team, &staff, &[], &ctx),
+            SquadSelector::select_for_rotation_with_context(&team, &staff, &[], &ctx),
+        ] {
+            assert!(sheet.main_squad.iter().any(|p| p.id == 500), "{tier:?}");
+        }
+    }
 }
 
 #[test]

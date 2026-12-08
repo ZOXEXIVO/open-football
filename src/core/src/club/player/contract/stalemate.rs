@@ -186,10 +186,8 @@ impl ContractStalemate {
     /// Whether the club can list a player at this stalemate level given
     /// their squad status. Listing requires the bar set by the *more*
     /// protected of the two — KeyPlayer needs Exhausted, NotNeeded can
-    /// list as soon as the assessment leaves None. Force-selected
-    /// players and loaned players still have to be filtered separately
-    /// by the caller — that's a structural restriction, not a stalemate
-    /// one.
+    /// list as soon as the assessment leaves None. The caller checks
+    /// whether the club owns the registration.
     pub fn permits_listing(&self) -> bool {
         let needed = self.squad_status.required_stalemate_level();
         self.level.rank() >= needed.rank()

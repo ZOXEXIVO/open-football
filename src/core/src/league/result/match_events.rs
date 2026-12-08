@@ -41,6 +41,9 @@ use crate::r#match::engine::rating::{EngineVolumeCalibration, RatingContext};
 use crate::r#match::engine::result::MatchResultRaw;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::r#match::squad::selection::model::{
+    EligibilityDecision, EligibilityEvaluator, EligibilityReason, FixtureEligibility,
+};
 use crate::r#match::{FieldSquad, MatchResult};
 use crate::transfers::pipeline::KnownPlayerMemory;
 use crate::transfers::value::scouting::ScoutingFees;
@@ -2705,6 +2708,7 @@ impl MatchOutcomeDispatcher {
         data: &mut D,
     ) {
         let state = SideDispatchState::resolve(side, ctx, data);
+        Self::record_loan_opportunities(side, ctx, &state, data);
         let coach_observations = Self::dispatch_players(
             side,
             team_scored,
@@ -2729,6 +2733,65 @@ impl MatchOutcomeDispatcher {
         Self::drop_unused_substitutes(side, ctx.is_friendly, state.today_date, data);
         Self::drop_omitted_players(side, ctx.is_friendly, state.today_date, data);
         Self::record_overlooked_players(side, ctx, data);
+    }
+
+    fn record_loan_opportunities<D: LeagueProcessAccess>(
+        side: &FieldSquad,
+        ctx: &MatchDispatchContext<'_>,
+        state: &SideDispatchState,
+        data: &mut D,
+    ) {
+        let Some(context) = state.appearance.as_deref() else {
+            return;
+        };
+        let Some(club) = data.club_mut(state.player_club_id) else {
+            return;
+        };
+        let fixture = FixtureEligibility {
+            opponent_club_id: state.opponent_club_id,
+            cup_slug: ctx.is_cup.then(|| ctx.competition_slug.to_owned()),
+            cup_edition: context.cup_edition,
+            club_id: context.club_id,
+            family: LeagueResult::competition_family(ctx.is_continental),
+            team_slug: context.side.slug.clone(),
+            team_id: side.team_id,
+        };
+        for player in club
+            .teams
+            .teams
+            .iter_mut()
+            .flat_map(|t| t.players.players.iter_mut())
+            .filter(|p| {
+                p.contract_loan
+                    .as_ref()
+                    .is_some_and(|l| l.loan_playing_time.is_some())
+            })
+        {
+            let started = side.main.contains(&player.id);
+            let played = started || side.substitutes_used.contains(&player.id);
+            let appearance = played.then(|| {
+                let minutes = ctx
+                    .details
+                    .player_stats
+                    .get(&player.id)
+                    .map(|s| s.minutes_played)
+                    .or_else(|| {
+                        ctx.details
+                            .minutes_from_sheet(side.team_id, player.id, started)
+                    })
+                    .unwrap_or(0);
+                (started, minutes)
+            });
+            let eligible = matches!(
+                EligibilityEvaluator::evaluate(player, &fixture, state.today_date, ctx.is_friendly),
+                EligibilityDecision::Eligible
+                    | EligibilityDecision::SoftLimited { .. }
+                    | EligibilityDecision::HardBlocked {
+                        reason: EligibilityReason::WithAnotherSide
+                    }
+            );
+            player.observe_loan_role_fixture(context, eligible, appearance);
+        }
     }
 
     /// Dispatch every starter and used substitute through `on_match_played`

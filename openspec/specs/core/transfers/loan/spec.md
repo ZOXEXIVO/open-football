@@ -366,3 +366,22 @@ For both domestic and foreign loans the borrower SHALL assess candidates against
 
 - **WHEN** two candidates have equal playing opportunity, assessed progress, confidence, cost and availability and only one falls within the request's preferred ages
 - **THEN** the borrower gives the in-range player greater weight in the selection for that request
+
+### Requirement: One loan spans the borrower's internal squad changes
+
+The borrower SHALL be able to place a player with any of its eligible squads throughout a manual or negotiated loan. An internal placement SHALL preserve the parent contract, the parties, dates and economic terms of the loan, the agreed playing role and accrued appearance records. Only the owner can offer the player's registration for sale or for a further loan. The borrower and parent SHALL assess promised football against the team and level for which the player actually appeared.
+
+#### Scenario: A development placement during an active loan
+
+- **WHEN** a loanee moves from the borrower's first team to U20 and later joins its first team again
+- **THEN** the player has one active loan throughout, with one original loan transaction, no additional fee or market listing for either internal move, and an appearance credited once to the side he represented
+
+#### Scenario: Youth minutes during a senior playing-time commitment
+
+- **WHEN** a loan promises competitive first-team football and the player appears only for the borrower's U20s
+- **THEN** his youth appearances count as youth football and the senior commitment remains unfulfilled for the existing loan review
+
+#### Scenario: A loan ends while the player is with a different squad
+
+- **WHEN** the loan expires or is cancelled through an available action while the player is with a youth or reserve side
+- **THEN** the return finds him there, restores him once to his parent club and preserves his record of football played for the borrower

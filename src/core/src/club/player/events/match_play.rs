@@ -327,11 +327,26 @@ impl Player {
         // Read before the mutable bucket borrow opens.
         let is_starter = matches!(o.participation, MatchParticipation::Starter);
         let is_goalkeeper = self.position().is_goalkeeper();
-        if !o.is_friendly && self.is_on_loan() {
+        let development_fixture = o.is_friendly
+            && o.appearance.as_ref().is_some_and(|a| {
+                a.context.team_type.is_some_and(|t| t.is_youth())
+                    && !o.competition_slug.is_empty()
+                    && a.context.side.league_slug == o.competition_slug
+            });
+        if (!o.is_friendly || development_fixture) && self.is_on_loan() {
             let spell = self
                 .happiness
                 .loan_performance
                 .get_or_insert_with(Default::default);
+            if development_fixture {
+                let youth = &mut spell.development_usage;
+                youth.eligible = youth.eligible.saturating_add(1);
+                youth.appearances = youth.appearances.saturating_add(1);
+                youth.starts = youth.starts.saturating_add(u16::from(is_starter));
+                youth.minutes = youth
+                    .minutes
+                    .saturating_add(u32::from(o.stats.minutes_played));
+            }
             spell.standard_minutes += o.standard_of_football * o.stats.minutes_played as f32;
             spell.statistics.record_match_line(
                 o.stats,

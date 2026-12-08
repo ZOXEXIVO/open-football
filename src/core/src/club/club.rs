@@ -1,4 +1,5 @@
 use crate::TeamCollection;
+use crate::club::ClubFinances;
 use crate::club::academy::{AcademyDevelopmentIdentity, ClubAcademy};
 use crate::club::board::ClubBoard;
 use crate::club::board::vision::VisionYouthFocus;
@@ -6,7 +7,6 @@ use crate::club::facilities::ClubFacilities;
 use crate::club::news::{ClubAffair, ClubAffairLog};
 use crate::club::process::squad::KeyDeparture;
 use crate::club::status::ClubStatus;
-use crate::club::{ClubFinances, Player};
 use crate::shared::Location;
 use crate::transfers::market::knowledge::{ClubMarketLedger, LoanPlacementLedger};
 use crate::transfers::pipeline::ClubTransferPlan;
@@ -213,20 +213,6 @@ impl Club {
     pub fn on_loanee_placed(&mut self, borrower_country_id: u32, date: NaiveDate) {
         self.loan_placements
             .record_placement(borrower_country_id, date);
-    }
-
-    /// Every force-selected player across the club, regardless of the
-    /// team they're rostered on. Callers pass these straight to the
-    /// squad selector as the first reserves so the +1000 selection
-    /// bonus pins them into the match-day XI before the usual scoring
-    /// logic decides anything else.
-    pub fn get_force_selected_players(&self) -> Vec<&Player> {
-        self.teams
-            .teams
-            .iter()
-            .flat_map(|t| t.players.iter())
-            .filter(|p| p.is_force_match_selection)
-            .collect()
     }
 }
 

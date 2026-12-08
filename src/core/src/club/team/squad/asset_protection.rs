@@ -796,7 +796,7 @@ impl SquadAssetContext {
         /// Below this age the loan pathway is still open to him.
         const MIN_AGE: u8 = 25;
 
-        if player.age(date) < MIN_AGE || player.is_force_match_selection {
+        if player.age(date) < MIN_AGE {
             return false;
         }
         let is_squad_filler = player.contract.as_ref().is_some_and(|c| {

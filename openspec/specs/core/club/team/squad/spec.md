@@ -111,3 +111,39 @@ For a surplus keeper who can move, the club SHALL prefer a place offering regula
 
 - **WHEN** the only remaining candidates have insufficient evidence for permanent senior promotion
 - **THEN** the club keeps the deputy vacancy visible, can use the best eligible temporary cover and respects the registration options the club actually has
+
+### Requirement: The club reviews every player's regular squad on sporting grounds
+
+At its ordinary weekly squad review the club SHALL consider its owned players and incoming loanees for movement in either direction among the first team, second team, B team, reserves and age-group sides it operates. It SHALL use the player's age on the registration date, the receiving side's rules, observed readiness for the role, positional cover and the prospect of regular football. With the same football evidence, eligibility and commitments, its decision SHALL be independent of ownership, method of arrival and the Force Match Selection setting. A continuing senior job or an agreed playing role SHALL be weighed in the review. The club SHALL retain the current eligible placement when there is no better supported role.
+
+#### Scenario: An incoming winger has a route to regular U20 football
+
+- **WHEN** a 19-year-old winger on loan is on the first-team roster, established senior players cover his role, he has no continuing senior job or senior commitment, the U20s can use him regularly and he exceeds the U18 registration age
+- **THEN** the next ordinary review places him with the U20s, including when his loan was already running before this behavior was introduced
+- **AND** the same review places an otherwise equivalent owned winger there under the same conditions
+
+#### Scenario: A senior role opens during a loan
+
+- **WHEN** a borrowed U20 player meets the observed standard for a first-team vacancy, the youth side has cover and the coach identifies a continuing senior role for him
+- **THEN** the review promotes him during the same loan and keeps him there while that role and the evidence hold
+
+#### Scenario: A development player progresses between sibling squads
+
+- **WHEN** a 17-year-old can fill an available U20 role on his observed football, his U18 side has cover, and a senior role is beyond his current level
+- **THEN** the review can move him directly from U18 to U20, with the same decision for a loanee as for an owned player
+
+#### Scenario: Senior cover and a club with limited squads
+
+- **WHEN** an incoming adult is needed as the senior deputy goalkeeper and every other side at his club is age-restricted below his age
+- **THEN** he remains with the first team, and repeated reviews with the same evidence leave the roster stable
+
+#### Scenario: Forced selection stays on through a demotion and a later promotion
+
+- **WHEN** the winger qualifies for the move to U20, Force Match Selection is active and only the setting differs from an otherwise identical review
+- **THEN** the club makes the same move to U20 and the setting stays active
+- **AND** if his observed progress later earns him a senior role, the setting stays active through promotion
+
+#### Scenario: A fixture assignment has its own duration
+
+- **WHEN** a player normally based with a development side is called up for one senior fixture to cover a vacancy
+- **THEN** the club can select him for that fixture, he can represent only one side that day, and the assignment alone leaves his regular squad in place

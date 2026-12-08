@@ -166,7 +166,7 @@ impl ProfessionalContractPromotion {
             .as_ref()
             .map(|c| c.contract_type == ContractType::Youth)
             .unwrap_or(false);
-        if !is_youth {
+        if !is_youth || player.is_on_loan() {
             return false;
         }
 
@@ -197,7 +197,7 @@ impl ProfessionalContractPromotion {
             .as_ref()
             .map(|c| c.contract_type == ContractType::Youth)
             .unwrap_or(false);
-        if !is_youth {
+        if !is_youth || player.is_on_loan() {
             return;
         }
 

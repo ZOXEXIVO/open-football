@@ -120,8 +120,6 @@ impl Default for ReleaseEligibilityContext {
 pub enum AutomaticReleaseBlock {
     /// Loanees belong to the parent club — recalled, never released here.
     OnLoan,
-    /// Manager pinned the player into the match-day squad.
-    ForceSelected,
     /// The club is still inside the evaluation window it committed to
     /// when it signed him — it does not get to tear up a deal it has
     /// only just made.
@@ -198,9 +196,6 @@ impl AutomaticReleaseEligibility {
     ) -> Option<AutomaticReleaseBlock> {
         if player.is_on_loan() {
             return Some(AutomaticReleaseBlock::OnLoan);
-        }
-        if player.is_force_match_selection {
-            return Some(AutomaticReleaseBlock::ForceSelected);
         }
         // A club honours the evaluation window it opened when it signed
         // him. Every other automatic disposal path checks this before it
@@ -524,16 +519,17 @@ mod tests {
     }
 
     #[test]
-    fn force_selected_player_is_blocked() {
+    fn release_uses_the_same_evidence_for_a_forced_starter() {
         let mut player = Fixture::player(
             60,
             28,
             Some(Fixture::contract(15_000, ContractType::FullTime, 3)),
         );
+        let ordinary = AutomaticReleaseEligibility::assess(&player, &Fixture::ctx(20_000.0));
         player.is_force_match_selection = true;
         assert_eq!(
             AutomaticReleaseEligibility::assess(&player, &Fixture::ctx(20_000.0)),
-            Some(AutomaticReleaseBlock::ForceSelected)
+            ordinary
         );
     }
 

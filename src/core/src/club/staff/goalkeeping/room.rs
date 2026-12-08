@@ -67,8 +67,6 @@ pub struct RoomKeeper {
     pub is_injured: bool,
     /// Days left on his contract, when he has one.
     pub contract_days_left: Option<i64>,
-    /// Manager-pinned for the senior XI.
-    pub is_pinned: bool,
     /// The shirt the club BOUGHT him for, when it named one, and the date
     /// it means the handover to happen. A keeper the board paid a fee to
     /// inherit the gloves is not a candidate the department has to infer
@@ -153,7 +151,6 @@ impl RoomKeeper {
                 .contract
                 .as_ref()
                 .map(|c| (c.expiration - today).num_days()),
-            is_pinned: player.is_force_match_selection,
             named_heir_to: player.mandate().and_then(|m| m.incumbent_id()),
             handover: player.mandate().and_then(|m| m.handover()),
             mindset: MindsetEstimate::silent(MatchStandard::CALIBRATION),

@@ -1205,12 +1205,10 @@ impl Player {
     /// ladder — so the ask happens when he has said it out loud, not
     /// when a number crosses a line somebody chose.
     ///
-    /// Still structural, and deliberately: a manager-pinned player IS
-    /// first-team by definition, and a player the club has already put
-    /// on the market is being handled by the listing pipeline.
+    /// The listing pipeline handles players the club already intends to sell.
     fn first_team_football_ask(&self, now: NaiveDate) -> Option<FirstTeamFootballAsk> {
         let contract = self.contract.as_ref()?;
-        if self.is_force_match_selection || contract.is_transfer_listed {
+        if contract.is_transfer_listed {
             return None;
         }
 

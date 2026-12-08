@@ -301,10 +301,6 @@ impl Club {
         {
             return None;
         }
-        // Manager-pinned players: never auto-list, transfer or loan.
-        if player.is_force_match_selection {
-            return None;
-        }
         // The board kept him off a listing nobody answered because it plays
         // him, and it still does.
         if player.held_for_campaign(date) || self.transfer_plan.keeps_in_the_side(player, date) {
@@ -536,7 +532,6 @@ impl Club {
                 // signing.
                 if already.contains(&player.id)
                     || player.is_on_loan()
-                    || player.is_force_match_selection
                     || player.held_for_campaign(date)
                     || self.transfer_plan.keeps_in_the_side(player, date)
                     || player.statuses.has(PlayerStatusType::Lst)
@@ -662,7 +657,6 @@ impl Club {
             for player in team.players.iter() {
                 if already.contains(&player.id)
                     || player.is_on_loan()
-                    || player.is_force_match_selection
                     || player.held_for_campaign(date)
                     || self.transfer_plan.keeps_in_the_side(player, date)
                     || player.statuses.has(PlayerStatusType::Lst)

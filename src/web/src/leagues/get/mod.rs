@@ -1,8 +1,6 @@
 use axum::response::Redirect;
 use axum::response::Response;
-use std::cmp::Ordering;
 use std::cmp::max;
-use std::collections::HashSet;
 mod fixtures;
 mod highlights;
 pub mod routes;
@@ -27,7 +25,7 @@ use core::league::{
     TieBreakPolicy,
 };
 use core::r#match::{GoalDetail, MatchStatisticType, Score};
-use core::{Country, SimulatorData};
+use core::{Country, PlayerStatistics, SimulatorData};
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -462,9 +460,7 @@ impl<'a> LeagueGetPage<'a> {
         let (_player, roster_team) = self.data.player_with_team(player_id)?;
         let club = self.data.club(roster_team.club_id)?;
         // Prefer the player's actual roster team if it's in this
-        // league. Otherwise (force-pinned youth, or rare reserve
-        // entries), fall back to the club's team that participates
-        // in this league.
+        // league. For a call-up, use the club side playing in this league.
         if league_table.iter().any(|r| r.team_id == roster_team.id) {
             return Some((roster_team.name.clone(), roster_team.slug.clone()));
         }
@@ -628,7 +624,7 @@ impl LeaguePlayerStats {
 
         let scorers = Self::tally_rows(page, league_table, &tally.apps, &tally.goals);
         let assisters = Self::tally_rows(page, league_table, &tally.apps, &tally.assists);
-        let ratings = Self::rating_rows(page, league_table, &tally.apps);
+        let ratings = Self::rating_rows(page, &tally);
 
         LeaguePlayerStats {
             top_scorers: Self::items(page, scorers, |(_, _, _, _, played, goals)| {
@@ -709,75 +705,34 @@ impl LeaguePlayerStats {
             .collect()
     }
 
-    /// Average rating still flows from the global league bucket — per-league
-    /// rating tracking would need new storage on the player. Iterate over
-    /// the same effective rosters we use for matchday selection so force-
-    /// pinned youth players surface here too. The value we feed into the
-    /// ranking is the sample-size-regressed one so the league's top-rated
-    /// table is gated by both the minimum-apps filter below *and* the
-    /// positional reliability regression — a debut-month 8.2 shouldn't
-    /// outrank a 30-app 7.4 starter.
     fn rating_rows(
         page: &LeagueGetPage<'_>,
-        league_table: &[CoreTableRow],
-        apps: &HashMap<u32, u16>,
+        tally: &LeagueTally,
     ) -> Vec<(u32, String, String, String, u16, f32)> {
-        let mut rating_data: Vec<(u32, String, String, String, u16, f32)> = Vec::new();
-        let mut seen_in_table: HashSet<u32> = HashSet::new();
-        for table_row in league_table {
-            if let Some(team) = page.data.team(table_row.team_id) {
-                let team_name = team.name.clone();
-                let team_slug = team.slug.clone();
-
-                let mut effective: Vec<&core::Player> = team.players.players.iter().collect();
-                if team.team_type == core::TeamType::Main
-                    && let Some(club) = page.data.club(team.club_id)
-                {
-                    for sibling in &club.teams.teams {
-                        if sibling.id == team.id {
-                            continue;
-                        }
-                        for p in &sibling.players.players {
-                            if p.is_force_match_selection && !effective.iter().any(|q| q.id == p.id)
-                            {
-                                effective.push(p);
-                            }
-                        }
-                    }
-                }
-
-                for player in effective {
-                    if !seen_in_table.insert(player.id) {
-                        continue;
-                    }
-                    // Use league-scoped apps from `apps` so the
-                    // count matches the top-scorers/assisters columns.
-                    // Roster members who haven't featured score 0 here and
-                    // are excluded by the `played > 0` filter below.
-                    let played = apps.get(&player.id).copied().unwrap_or(0);
-                    if played > 0 && player.statistics.average_rating > 0.0 {
-                        let pos = player.position().position_group();
-                        rating_data.push((
-                            player.id,
-                            player.full_name.to_string(),
-                            team_name.clone(),
-                            team_slug.clone(),
-                            played,
-                            player.statistics.average_rating_realistic(pos),
-                        ));
-                    }
-                }
+        let minimum = max(5, tally.apps.values().copied().max().unwrap_or(0) / 2);
+        let mut rating_data = Vec::new();
+        for (&(pid, team_id), stats) in &tally.ratings {
+            let played = stats.total_games();
+            if played < minimum || stats.average_rating <= 0.0 {
+                continue;
+            }
+            if let Some(player) = page.data.player(pid)
+                && let Some(team) = page.data.team(team_id)
+            {
+                rating_data.push((
+                    pid,
+                    player.full_name.to_string(),
+                    team.name.clone(),
+                    team.slug.clone(),
+                    played,
+                    stats.average_rating_realistic(player.position().position_group()),
+                ));
             }
         }
-
-        // Gate top_rated on a minimum appearance count so a single
-        // standout match doesn't outrank a season of consistent play.
-        // Threshold scales with the league's leader so the cut adapts
-        // to season progress (low early, strict late).
-        let max_played_in_league = apps.values().copied().max().unwrap_or(0);
-        let min_rated_apps = max(5, max_played_in_league / 2);
-        rating_data.retain(|(_, _, _, _, played, _)| *played >= min_rated_apps);
-        rating_data.sort_by(|a, b| b.5.partial_cmp(&a.5).unwrap_or(Ordering::Equal));
+        rating_data.sort_by(|a, b| {
+            b.5.total_cmp(&a.5)
+                .then_with(|| (a.0, &a.3).cmp(&(b.0, &b.3)))
+        });
         rating_data
     }
 }
@@ -786,6 +741,7 @@ struct LeagueTally {
     goals: HashMap<u32, u16>,
     assists: HashMap<u32, u16>,
     apps: HashMap<u32, u16>,
+    ratings: HashMap<(u32, u32), PlayerStatistics>,
 }
 
 impl LeagueTally {
@@ -805,6 +761,7 @@ impl LeagueTally {
         let mut goals: HashMap<u32, u16> = HashMap::new();
         let mut assists: HashMap<u32, u16> = HashMap::new();
         let mut apps: HashMap<u32, u16> = HashMap::new();
+        let mut ratings = HashMap::new();
 
         for mr in league.matches.iter() {
             for d in &mr.score.details {
@@ -822,6 +779,22 @@ impl LeagueTally {
                 for side in [&details.left_team_players, &details.right_team_players] {
                     for &pid in side.main.iter().chain(side.substitutes_used.iter()) {
                         *apps.entry(pid).or_insert(0) += 1;
+                        let stats = ratings
+                            .entry((pid, side.team_id))
+                            .or_insert_with(PlayerStatistics::default);
+                        let started = side.main.contains(&pid);
+                        if started {
+                            stats.played += 1;
+                        } else {
+                            stats.played_subs += 1;
+                        }
+                        if let Some(line) = details.player_stats.get(&pid) {
+                            stats.record_match_rating(
+                                line.match_rating,
+                                line.minutes_played,
+                                started,
+                            );
+                        }
                     }
                 }
             }
@@ -830,6 +803,7 @@ impl LeagueTally {
             goals,
             assists,
             apps,
+            ratings,
         }
     }
 }

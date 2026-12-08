@@ -24,7 +24,7 @@ use crate::club::PlayerPositionType;
 use crate::club::staff::perception::{DevelopmentFormEvidence, PotentialEstimator};
 use crate::club::staff::{CoachSquadPlan, PlannedRole};
 use crate::r#match::player::MatchPlayer;
-use crate::utils::DateUtils;
+use crate::utils::{DateUtils, SlotAssignment};
 use crate::{Player, PlayerStatusType, Tactics, TeamType};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
@@ -106,7 +106,7 @@ impl DevelopmentSelection<'_> {
 
         let outfield: Vec<&Player> = available
             .iter()
-            .filter(|p| !p.positions.is_goalkeeper())
+            .filter(|p| !p.positions.is_goalkeeper() && !used_ids.contains(&p.id))
             .copied()
             .collect();
         let plan = DevelopmentPlan::build(self, &outfield, helpers::DEFAULT_SQUAD_SIZE - 1);
@@ -154,6 +154,47 @@ impl DevelopmentSelection<'_> {
         squad: &mut Vec<MatchPlayer>,
         used_ids: &mut Vec<u32>,
     ) {
+        if outfield.iter().any(|p| self.engine.forced(p)) {
+            let slots: Vec<_> = self
+                .tactics
+                .positions()
+                .iter()
+                .copied()
+                .filter(|pos| !pos.is_goalkeeper())
+                .collect();
+            let mut players = outfield.to_vec();
+            players.sort_by_key(|p| p.id);
+            let overflow = players.iter().filter(|p| self.engine.forced(p)).count() > slots.len();
+            if overflow {
+                players.retain(|p| self.engine.forced(p));
+            }
+            let required: Vec<_> = players
+                .iter()
+                .map(|p| !overflow && self.engine.forced(p))
+                .collect();
+            let scores: Vec<_> = players
+                .iter()
+                .flat_map(|p| slots.iter().map(move |&pos| self.slot_score(plan, p, pos)))
+                .collect();
+            for (&pos, choice) in
+                slots
+                    .iter()
+                    .zip(SlotAssignment::solve(&scores, slots.len(), &required))
+            {
+                if let Some(i) = choice {
+                    let p = players[i];
+                    squad.push(self.engine.match_player(
+                        self.team_id,
+                        p,
+                        pos,
+                        false,
+                        Some(self.date),
+                    ));
+                    used_ids.push(p.id);
+                }
+            }
+            return;
+        }
         for &pos in self.tactics.positions().iter() {
             if pos == PlayerPositionType::Goalkeeper {
                 continue;
@@ -286,9 +327,14 @@ impl DevelopmentSelection<'_> {
                 .iter()
                 .filter(|p| !used_ids.contains(&p.id) && !p.positions.is_goalkeeper())
                 .max_by(|a, b| {
-                    let sa = self.bench_score(&plan, a);
-                    let sb = self.bench_score(&plan, b);
-                    sa.partial_cmp(&sb).unwrap_or(Ordering::Equal)
+                    self.engine
+                        .forced(a)
+                        .cmp(&self.engine.forced(b))
+                        .then_with(|| {
+                            self.bench_score(&plan, a)
+                                .total_cmp(&self.bench_score(&plan, b))
+                        })
+                        .then_with(|| b.id.cmp(&a.id))
                 })
                 .copied();
 
@@ -753,6 +799,10 @@ impl KeeperRotationPlan {
             .copied()
             .filter(|p| !used_ids.contains(&p.id) && p.positions.is_goalkeeper())
             .collect();
+        if candidates.iter().any(|p| sel.engine.forced(p)) {
+            candidates.retain(|p| sel.engine.forced(p));
+            candidates.sort_by_key(|p| p.id);
+        }
         if candidates
             .iter()
             .any(|p| p.player_attributes.condition_percentage() >= Self::PREFERRED_CONDITION)

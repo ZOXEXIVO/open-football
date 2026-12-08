@@ -549,3 +549,17 @@ The Development page SHALL connect a development signing to its stated purpose, 
 
 - **WHEN** the parent sells a development signing whose known acquisition costs and retained wages exceed the settled receipts
 - **THEN** the career account can explain the loss, and a comparable spell with missing purchase costs shows an unknown net result
+
+### Requirement: The player pages explain a change of playing squad
+
+The player overview SHALL identify his current regular squad within the club and, for an active loan, the lending club. For a permanent change of squad within a club, the player's Events feed SHALL show the date, the previous and new squads and the sporting or eligibility reason in the selected language. A review that confirms his placement or a call-up for one fixture SHALL produce zero permanent-move entries.
+
+#### Scenario: First team to U20 for regular football
+
+- **WHEN** a borrower moves a winger from its first team to its U20s for regular football and the user opens his profile
+- **THEN** the profile identifies the borrower's U20s as his squad and names his parent club, the U20 roster lists him as an incoming loanee, and his Events feed explains the move once
+
+#### Scenario: A one-game senior call-up
+
+- **WHEN** the winger subsequently appears for the first team as cover for a fixture
+- **THEN** the profile still identifies the U20s as his regular squad and the call-up creates no permanent promotion entry

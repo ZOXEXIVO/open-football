@@ -21,7 +21,6 @@ pub use route::*;
 use std::sync::Arc;
 pub use window::*;
 
-use crate::PlayerFieldPositionGroup;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::shared::CurrencyValue;
 use crate::transfers::deal::negotiation::{
@@ -30,6 +29,7 @@ use crate::transfers::deal::negotiation::{
 use crate::transfers::deal::offer::{ArrivalTerm, PromisedSquadStatus, TransferOffer};
 use crate::transfers::deal::pitch::{PitchResponse, RecruitmentPitch};
 use crate::transfers::{CompletedTransfer, TransferType};
+use crate::{Player, PlayerFieldPositionGroup};
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -370,6 +370,19 @@ impl Default for TransferMarket {
 }
 
 impl TransferMarket {
+    /// Reserve the outgoing loan on the owning association's registration ledger.
+    pub fn open_loan_registration(&mut self, player: &Player) {
+        if let Some(loan) = &player.contract_loan
+            && let Some(owner) = loan.loan_from_club_id
+        {
+            self.record_loan_registration(
+                owner,
+                player.id,
+                Some(LoanRegistration::new(player, loan)),
+            );
+        }
+    }
+
     /// Override the owner's morning entry when an actual loan opens or closes during settlement.
     pub(crate) fn record_loan_registration(
         &mut self,

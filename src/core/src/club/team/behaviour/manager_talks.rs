@@ -490,13 +490,6 @@ impl TeamBehaviour {
             return None;
         }
 
-        // Manager-pinned players don't initiate loan / playing-time
-        // grievances — being a guaranteed starter is exactly what these
-        // talks would be asking for.
-        if player.is_force_match_selection {
-            return None;
-        }
-
         let age = DateUtils::age(player.birth_date, current_date);
         if age < 16 {
             return None;
@@ -976,7 +969,7 @@ struct CoachTerminationReview;
 impl CoachTerminationReview {
     /// Returns a [`ContractTermination`] only when the player is genuinely
     /// releasable for free; `None` keeps him (still useful, sellable,
-    /// expensive to settle, listed, pinned, on loan, or contractless).
+    /// expensive to settle, listed, on loan, or contractless).
     fn evaluate(
         player: &Player,
         date: NaiveDate,
@@ -1040,8 +1033,7 @@ impl PlayerForcedTerminationReview {
         market_value: f64,
         annual_wage_bill: u32,
     ) -> Option<ContractTermination> {
-        // Loanees belong to the parent club; a pinned player is wanted.
-        if player.is_on_loan() || player.is_force_match_selection {
+        if player.is_on_loan() {
             return None;
         }
         let contract = player.contract.as_ref()?;
@@ -1786,9 +1778,8 @@ mod coach_termination_tests {
         );
     }
 
-    // Scenario 8: a manager-pinned player is never auto-released.
     #[test]
-    fn force_selected_player_is_not_terminated() {
+    fn force_selection_does_not_change_termination_review() {
         let mut player = Fx::player(
             60,
             33,
@@ -1799,11 +1790,12 @@ mod coach_termination_tests {
                 PlayerSquadStatus::NotNeeded,
             )),
         );
-        player.is_force_match_selection = true;
         let ctx = Fx::ctx(20_000.0, SquadAssetClass::TrueSurplus);
-        assert!(
-            CoachTerminationReview::evaluate(&player, Fx::date(), &ctx).is_none(),
-            "a force-selected player must never be auto-terminated"
+        let ordinary = CoachTerminationReview::evaluate(&player, Fx::date(), &ctx).is_some();
+        player.is_force_match_selection = true;
+        assert_eq!(
+            CoachTerminationReview::evaluate(&player, Fx::date(), &ctx).is_some(),
+            ordinary
         );
     }
 

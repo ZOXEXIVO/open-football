@@ -150,13 +150,6 @@ impl LoanOutScan {
             return true;
         }
 
-        // Manager-pinned: never propose a loan-out, regardless of
-        // philosophy / playing-time / surplus signals. The pin is the
-        // manager's decision; the AI must respect it.
-        if player.is_force_match_selection {
-            return true;
-        }
-
         // A player away on international duty isn't being benched by a
         // club choice — his low minutes are an artefact of the call-up,
         // not evidence he is unwanted.

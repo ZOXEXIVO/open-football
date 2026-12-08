@@ -90,6 +90,7 @@ impl MatchdaySide<'_> {
             competition: self.competition,
             game_model: None,
             development_guest_ids: Vec::new(),
+            confirmed_callups: Vec::new(),
             season_matches_played: self.season_matches_played,
             bench_size: usize::from(self.bench_size),
             keeper_brief: self.keeper_brief(),

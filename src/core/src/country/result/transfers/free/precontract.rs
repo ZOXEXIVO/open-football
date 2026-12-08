@@ -526,8 +526,7 @@ impl PreContractManager {
                             .push((club.id, player.id));
                         continue;
                     }
-                    if player.is_on_loan() || player.is_retired() || player.is_force_match_selection
-                    {
+                    if player.is_on_loan() || player.is_retired() {
                         continue;
                     }
                     let Some(contract) = player.contract.as_ref() else {

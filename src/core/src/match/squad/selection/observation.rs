@@ -23,7 +23,6 @@ pub enum CandidateEligibility {
     Readmitted(EligibilityReason),
     Blocked(EligibilityReason),
     AboveRegistrationAge,
-    PinnedToFirstTeam,
     SupplementNotTaken,
 }
 
@@ -66,9 +65,6 @@ impl CandidateEligibility {
             }
             _ if !PlayerAvailability::is_available(player, ctx.is_friendly) => {
                 Self::Blocked(EligibilityReason::BelowPreferredCondition)
-            }
-            _ if pool.team.team_type != TeamType::Main && player.is_force_match_selection => {
-                Self::PinnedToFirstTeam
             }
             _ => Self::SupplementNotTaken,
         }

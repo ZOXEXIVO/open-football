@@ -310,11 +310,7 @@ pub struct Player {
     /// Signature moves — trained traits that bias in-match decisions.
     pub traits: Vec<PlayerTrait>,
 
-    /// Manager override forcing this player into the starting XI on every
-    /// match where they're available (not injured, banned, suspended). The
-    /// squad selector treats them as a hard pick before scoring runs, and
-    /// the in-match sub logic refuses to pull them off for fatigue or
-    /// development reasons (critical injuries still force the swap).
+    /// Requests an eligible start for the side he represents in competitive fixtures.
     pub is_force_match_selection: bool,
 
     /// Rapport with the coaches who have trained this player.
@@ -1105,17 +1101,6 @@ impl Player {
         date: NaiveDate,
         current_window: Option<(NaiveDate, NaiveDate)>,
     ) -> bool {
-        // Manager has pinned this player to the squad — no outbound move
-        // is acceptable, full stop. Same predicate the recommendation
-        // pipeline, negotiation initiator, and seller-side offer
-        // evaluation all read, so every flow refuses uniformly. The pin
-        // applies only to contracted players: once the contract ends the
-        // player is a free agent and a stale pin must not block their
-        // ability to move to a new club.
-        if self.is_force_match_selection && self.contract.is_some() {
-            return true;
-        }
-
         // Same-window protection: signed during this open window → protected
         self.signed_in_window(current_window) || self.signing_protection_active(date)
     }
@@ -2173,7 +2158,7 @@ impl Player {
 
     /// The competitive appearances observed at this borrower over this spell.
     pub fn loan_season_appearances(&self) -> u16 {
-        self.loan_usage().appearances
+        self.official_loan_usage().appearances
     }
 
     /// He has asked, recently, to make his loan permanent.

@@ -64,11 +64,6 @@ impl TeamLookup {
         })
     }
 
-    fn by_club_id(sim: &core::SimulatorData, club_id: u32) -> Option<ExtTeamInfo> {
-        let (ci, coi, cli, _) = sim.find_club_main_team(club_id)?;
-        Self::by_indices(sim, ci, coi, cli)
-    }
-
     /// Stats-history identity of the team a player physically occupies
     /// (`teams[ti]`), mirroring the seeder's rule (`ClubSeedingContext::
     /// team_info_for`): Main / B / Second compete under their own brand, so
@@ -412,63 +407,7 @@ impl PlayerEditor {
 /// either club cannot be found.
 impl PlayerEditor {
     fn cancel_loan(sim: &mut SimulatorData, player_id: u32) -> bool {
-        let date = sim.date.date();
-
-        // Find player and validate loan
-        let (ci, coi, cli, ti) = match sim.find_player_position(player_id) {
-            Some(pos) => pos,
-            None => return false,
-        };
-
-        let parent_club_id = {
-            let player = sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-                .players
-                .players
-                .iter()
-                .find(|p| p.id == player_id);
-            match player.and_then(|p| p.contract_loan.as_ref()) {
-                Some(c) => c.loan_from_club_id,
-                _ => return false,
-            }
-        };
-
-        let parent_club_id = match parent_club_id {
-            Some(id) => id,
-            None => return false,
-        };
-
-        let borrowing = match TeamLookup::by_indices(sim, ci, coi, cli) {
-            Some(t) => t,
-            None => return false,
-        };
-
-        let parent = match TeamLookup::by_club_id(sim, parent_club_id) {
-            Some(t) => t,
-            None => return false,
-        };
-
-        // Take player
-        let mut player = match sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-            .players
-            .take_player(&player_id)
-        {
-            Some(p) => p,
-            None => return false,
-        };
-
-        player.on_cancel_loan(&borrowing.info, &parent.info, date);
-        player.contract_loan = None;
-
-        let (dci, dcoi, dcli, dti) = match sim.find_club_main_team(parent_club_id) {
-            Some(pos) => pos,
-            None => return false,
-        };
-        sim.continents[dci].countries[dcoi].clubs[dcli].teams.teams[dti]
-            .players
-            .add(player);
-
-        sim.reconcile_indexes();
-        true
+        sim.cancel_player_loan(player_id)
     }
 }
 
@@ -876,11 +815,9 @@ struct ManualLoanPlan {
     coi: usize,
     cli: usize,
     ti: usize,
-    parent_club_id: u32,
     parent_team_id: u32,
     source: ExtTeamInfo,
     source_history: core::TeamInfo,
-    parent: ExtTeamInfo,
     dest_pos: (usize, usize, usize, usize),
     dest: ExtTeamInfo,
     player_name: String,
@@ -900,27 +837,14 @@ impl ManualLoanPlan {
         let (ci, coi, cli, ti) = sim
             .find_player_position(player_id)
             .ok_or(StatusCode::NOT_FOUND)?;
-        let source_club_id = sim.continents[ci].countries[coi].clubs[cli].id;
-
-        // Detect re-loan: preserve original parent club and team
-        let source_team_id = sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti].id;
-        let (parent_club_id, parent_team_id) = {
-            let player = sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-                .players
-                .players
-                .iter()
-                .find(|p| p.id == player_id);
-            player
-                .and_then(|p| p.contract_loan.as_ref())
-                .map(|c| {
-                    (
-                        c.loan_from_club_id.unwrap_or(source_club_id),
-                        c.loan_from_team_id.unwrap_or(source_team_id),
-                    )
-                })
-                .unwrap_or((source_club_id, source_team_id))
-        };
-
+        let owner = &sim.continents[ci].countries[coi].clubs[cli];
+        let team = &owner.teams.teams[ti];
+        let player = team.players.find(player_id).ok_or(StatusCode::NOT_FOUND)?;
+        if player.is_on_loan() || owner.id == to_club_id {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let parent_team_id = team.id;
+        let player_name = player.full_name.to_string();
         let source = TeamLookup::by_indices(sim, ci, coi, cli).ok_or(StatusCode::NOT_FOUND)?;
         let source_club_reputation = source.info.reputation;
 
@@ -931,21 +855,12 @@ impl ManualLoanPlan {
         // History page.
         let source_history =
             TeamLookup::source_history(sim, ci, coi, cli, ti).ok_or(StatusCode::NOT_FOUND)?;
-        let parent = TeamLookup::by_club_id(sim, parent_club_id).ok_or(StatusCode::NOT_FOUND)?;
         let dest_pos = sim
             .find_club_main_team(to_club_id)
             .ok_or(StatusCode::NOT_FOUND)?;
         let dest = TeamLookup::by_indices(sim, dest_pos.0, dest_pos.1, dest_pos.2)
             .ok_or(StatusCode::NOT_FOUND)?;
 
-        // Get player name before taking
-        let player_name = sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-            .players
-            .players
-            .iter()
-            .find(|p| p.id == player_id)
-            .map(|p| p.full_name.to_string())
-            .unwrap_or_default();
         let source_league_reputation = Self::source_league_reputation(sim, ci, coi, source.club_id);
         let (_, _, depth_rank) = Self::depth_rank(sim, player_id, dest_pos)?;
 
@@ -954,11 +869,9 @@ impl ManualLoanPlan {
             coi,
             cli,
             ti,
-            parent_club_id,
             parent_team_id,
             source,
             source_history,
-            parent,
             dest_pos,
             dest,
             player_name,
@@ -1067,14 +980,14 @@ impl ManualLoanPlan {
         let date = self.date;
         player.on_manual_loan(
             &self.source_history,
-            &self.parent.info,
+            &self.source.info,
             &self.dest.info,
             date,
         );
         // The club that owns him does not move, so his plan and what he
         // wants back there survive the spell away.
         player.on_spell_change(
-            SpellChange::loan_out(self.parent.info.league_slug == self.dest.info.league_slug),
+            SpellChange::loan_out(self.source.info.league_slug == self.dest.info.league_slug),
             self.dest.club_id,
             date,
         );
@@ -1110,17 +1023,24 @@ impl ManualLoanPlan {
         // the parent with no recall leverage and an inevitable free-agent
         // walk-out at loan return.
         player.ensure_contract_covers_loan_end(expiration);
+        if let Some(parent) = &mut player.contract {
+            parent.loan_to_club_id = Some(self.dest.club_id);
+        }
         player.contract_loan = Some(
             PlayerClubContract::new_loan(
                 salary,
                 expiration,
-                self.parent_club_id,
+                self.source.club_id,
                 self.parent_team_id,
                 self.dest.club_id,
             )
+            .starting_on(date)
             .with_loan_match_fee(match_fee),
         );
 
+        sim.continents[self.ci].countries[self.coi]
+            .transfer_market
+            .open_loan_registration(&player);
         sim.continents[self.dest_pos.0].countries[self.dest_pos.1].clubs[self.dest_pos.2]
             .teams
             .teams[self.dest_pos.3]
@@ -1630,6 +1550,64 @@ mod tests {
             )
         }
 
+        fn check_loan_pages(mut sim: SimulatorData, slug: &str, date: NaiveDate) {
+            use crate::routes::ServerRoutes;
+            use crate::{
+                AiConfig, EventI18nManager, I18nManager, NewsI18nManager, WorkerRegistry, World,
+            };
+            use axum::body::to_bytes;
+            use core::r#match::{MatchResult, MatchResultRaw, PlayerMatchEndStats, Score};
+            use database::DatabaseLoader;
+            sim.date = date.and_hms_opt(12, 0, 0).unwrap();
+            let league = sim.league_mut(1).unwrap();
+            for week in 0..5 {
+                let mut raw = MatchResultRaw::with_match_time(90 * 60_000);
+                raw.left_team_players.team_id = 32;
+                raw.left_team_players.main.push(501);
+                raw.right_team_players.team_id = 20;
+                raw.player_stats.insert(
+                    501,
+                    PlayerMatchEndStats::neutral(PlayerFieldPositionGroup::Midfielder, 90, 7.5),
+                );
+                league.matches.push(
+                    MatchResult {
+                        id: format!("youth-{week}"),
+                        league_id: 1,
+                        league_slug: league.slug.clone(),
+                        home_team_id: 32,
+                        away_team_id: 20,
+                        details: Some(raw),
+                        score: Score::new(32, 20),
+                        friendly: true,
+                    },
+                    date - Duration::weeks(week),
+                );
+            }
+            Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                let i18n = Arc::new(I18nManager::new());
+                let state = GameAppData {
+                    database: Arc::new(DatabaseLoader::load()),
+                    world: World::start(Some(sim), Arc::clone(&i18n)),
+                    events_i18n: Arc::new(EventI18nManager::new(&i18n)),
+                    news_i18n: Arc::new(NewsI18nManager::new()), i18n,
+                    workers: WorkerRegistry::empty(), ai: AiConfig::new(),
+                };
+                let app = ServerRoutes::create().with_state(state);
+                for (path, snippets) in [
+                    (format!("/en/players/{slug}"), vec!["Borrower U20", "loan-in", "/en/teams/main-100"]),
+                    ("/en/teams/borrower-32".into(), vec!["data-player-id=\"501\" class=\"sq-loan-in sq-force-pick"]),
+                    (format!("/en/players/{slug}/events"), vec!["Moved because his position was covered", "Main300", "Borrower U20"]),
+                    ("/en/leagues/en/l".into(), vec!["class=\"ps-team\"><a href=\"/en/teams/borrower-32\">Borrower U20</a>", "class=\"ps-apps\">5"]),
+                ] {
+                    let request = Request::get(&path).body(Body::empty()).unwrap();
+                    let response = app.clone().oneshot(request).await.unwrap();
+                    assert_eq!(response.status(),StatusCode::OK,"{path}");
+                    let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+                    for snippet in snippets { assert!(html.contains(snippet), "{path} missing {snippet}"); }
+                }
+            });
+        }
+
         fn sim() -> SimulatorData {
             Self::world(vec![Self::bought_by_owner()], Vec::new())
         }
@@ -1789,6 +1767,112 @@ mod tests {
         assert_eq!(owner.finance.season_fees.received, 0.0);
         assert_eq!(owner.finance.season_fees.paid, 0.0);
         assert!(TransferFixture::history_row(&sim, 1).is_none());
+    }
+
+    #[test]
+    fn manual_loan_winger_moves_to_u20_at_the_borrowers_next_review() {
+        use core::context::{GlobalContext, SimulationContext};
+        use core::r#match::squad::selection::SelectionContext;
+        use core::{MatchTacticType, Tactics};
+        let date = Fixture::date();
+        let review = date + Duration::days(3);
+        for forced in [false, true] {
+            let winger = |id, level| {
+                let mut p = TransferFixture::midfielder(id, level);
+                p.positions.positions[0].position = PlayerPositionType::MidfielderRight;
+                p.skills = PlayerSkills::flat_for_ability(level);
+                p.player_attributes.condition = 10_000;
+                p.player_attributes.fitness = 10_000;
+                p
+            };
+            let mut young = winger(501, 44);
+            young.birth_date = NaiveDate::from_ymd_opt(2007, 1, 1).unwrap();
+            young.statistics = Default::default();
+            let mut cover: Vec<_> = (51..63).map(|id| winger(id, 120)).collect();
+            for (id, position) in [
+                (70, PlayerPositionType::Goalkeeper),
+                (71, PlayerPositionType::Goalkeeper),
+                (72, PlayerPositionType::DefenderLeft),
+                (73, PlayerPositionType::DefenderCenter),
+                (74, PlayerPositionType::DefenderCenter),
+                (75, PlayerPositionType::DefenderRight),
+                (76, PlayerPositionType::MidfielderLeft),
+                (77, PlayerPositionType::MidfielderCenter),
+                (78, PlayerPositionType::MidfielderCenter),
+                (79, PlayerPositionType::Striker),
+                (80, PlayerPositionType::Striker),
+            ] {
+                let mut senior = winger(id, 125);
+                senior.positions.positions[0].position = position;
+                cover.push(senior);
+            }
+            let mut sim = TransferFixture::world(vec![young], cover);
+            let club = TransferFixture::club_of_mut(&mut sim, TransferFixture::BORROWER);
+            club.teams.teams[0].tactics = Some(Tactics::new(MatchTacticType::T442));
+            for (id, kind) in [(31, TeamType::U18), (32, TeamType::U20)] {
+                let mut youth = TransferFixture::club(club.id, id, Vec::new())
+                    .teams
+                    .teams
+                    .remove(0);
+                youth.team_type = kind;
+                youth.name = format!("Borrower {kind:?}");
+                youth.slug = format!("borrower-{id}");
+                club.teams.teams.push(youth);
+            }
+            sim.reconcile_indexes();
+            assert_eq!(
+                PlayerEditor::loan(&mut sim, 501, TransferFixture::BORROWER, Some(1)),
+                StatusCode::OK
+            );
+            assert_eq!(
+                PlayerEditor::loan(&mut sim, 501, TransferFixture::BUYER, Some(1)),
+                StatusCode::BAD_REQUEST
+            );
+            if forced {
+                assert!(PlayerEditor::toggle_force_match_selection(&mut sim, 501));
+            }
+            let club = TransferFixture::club_of_mut(&mut sim, TransferFixture::BORROWER);
+            assert!(club.teams.main().unwrap().players.contains(501));
+            club.simulate(
+                GlobalContext::new(SimulationContext::new(review.and_hms_opt(0, 0, 0).unwrap()))
+                    .with_country(1)
+                    .with_club(club.id, "Borrower"),
+            );
+            sim.reconcile_indexes();
+            let (player, team) = sim.player_with_team(501).unwrap();
+            assert_eq!(team.team_type, TeamType::U20);
+            let loan = player.contract_loan.as_ref().unwrap();
+            assert_eq!(
+                (loan.started, loan.loan_from_club_id, loan.loan_to_club_id),
+                (Some(date), Some(100), Some(300))
+            );
+            assert_eq!(player.is_force_match_selection, forced);
+            let ctx = SelectionContext {
+                date: review,
+                ..Default::default()
+            };
+            let sheet = team.get_rotation_match_squad_with_reserves(&[], &ctx);
+            if forced {
+                assert!(sheet.main_squad.iter().any(|p| p.id == 501));
+                TransferFixture::check_loan_pages(sim.clone(), &player.slug(), review);
+            }
+            assert_eq!(
+                sim.country(1)
+                    .unwrap()
+                    .transfer_market
+                    .transfer_history
+                    .iter()
+                    .filter(|t| t.player_id == 501)
+                    .count(),
+                1
+            );
+            assert!(PlayerEditor::cancel_loan(&mut sim, 501));
+            assert!(!PlayerEditor::cancel_loan(&mut sim, 501));
+            let (returned, team) = sim.player_with_team(501).unwrap();
+            assert_eq!(team.club_id, TransferFixture::OWNER);
+            assert!(returned.contract_loan.is_none());
+            assert_eq!(returned.statistics_history.completed_loans.len(), 1);
+        }
     }
 
     #[test]

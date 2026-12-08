@@ -763,9 +763,7 @@ impl ClubResult {
         {
             return false;
         }
-        // Manager-pinned players: skip the salary-dispute fallback entirely.
-        // Neither transfer-list nor free-release applies.
-        if player.is_force_match_selection || player.held_for_campaign(date) {
+        if player.held_for_campaign(date) {
             return false;
         }
         // Defence in depth: loaned players are handled by their parent club,
@@ -1399,42 +1397,43 @@ mod tests {
     }
 
     #[test]
-    fn force_selected_player_is_not_listed() {
-        let today = d(2026, 5, 1);
-        let history = make_decision_history(&[
-            (d(2026, 1, 10), RENEWAL_OFFERED_LABEL),
-            (d(2026, 1, 25), RENEWAL_REJECTED_LABEL),
-            (d(2026, 3, 1), RENEWAL_OFFERED_LABEL),
-            (d(2026, 3, 18), RENEWAL_REJECTED_LABEL),
-            (d(2026, 4, 1), RENEWAL_OFFERED_LABEL),
-            (d(2026, 4, 25), RENEWAL_REJECTED_LABEL),
-        ]);
-        let contract = make_contract(50_000, PlayerSquadStatus::MainBackupPlayer, d(2027, 7, 1));
-        let mut player = make_player(101, 75, d(1995, 1, 1), history, Some(contract));
-        player.is_force_match_selection = true;
-        let teammate = make_player(
-            102,
-            125,
-            d(1993, 1, 1),
-            PlayerDecisionHistory::new(),
-            Some(make_contract(
-                60_000,
-                PlayerSquadStatus::FirstTeamRegular,
-                d(2027, 7, 1),
-            )),
-        );
-        let team = make_team(10, 100, vec![player, teammate]);
-        let club = make_club(100, team, Some(120_000));
-        let country = make_country(club);
-        let mut sim = make_sim(country, today);
+    fn selection_setting_does_not_change_the_salary_dispute_decision() {
+        let listed = |forced| {
+            let today = d(2026, 5, 1);
+            let history = make_decision_history(&[
+                (d(2026, 1, 10), RENEWAL_OFFERED_LABEL),
+                (d(2026, 1, 25), RENEWAL_REJECTED_LABEL),
+                (d(2026, 3, 1), RENEWAL_OFFERED_LABEL),
+                (d(2026, 3, 18), RENEWAL_REJECTED_LABEL),
+                (d(2026, 4, 1), RENEWAL_OFFERED_LABEL),
+                (d(2026, 4, 25), RENEWAL_REJECTED_LABEL),
+            ]);
+            let contract =
+                make_contract(50_000, PlayerSquadStatus::MainBackupPlayer, d(2027, 7, 1));
+            let mut player = make_player(101, 75, d(1995, 1, 1), history, Some(contract));
+            player.is_force_match_selection = forced;
+            let teammate = make_player(
+                102,
+                125,
+                d(1993, 1, 1),
+                PlayerDecisionHistory::new(),
+                Some(make_contract(
+                    60_000,
+                    PlayerSquadStatus::FirstTeamRegular,
+                    d(2027, 7, 1),
+                )),
+            );
+            let team = make_team(10, 100, vec![player, teammate]);
+            let club = make_club(100, team, Some(120_000));
+            let country = make_country(club);
+            let mut sim = make_sim(country, today);
 
-        ClubResult::process_player_contract_interaction(&rejected_result(101), &mut sim, 100);
+            ClubResult::process_player_contract_interaction(&rejected_result(101), &mut sim, 100);
 
-        let p = sim.player(101).unwrap();
-        assert!(
-            !p.statuses.has(PlayerStatusType::Lst),
-            "force-selected player must never be auto-listed"
-        );
+            let p = sim.player(101).unwrap();
+            p.statuses.has(PlayerStatusType::Lst)
+        };
+        assert_eq!(listed(false), listed(true));
     }
 
     #[test]

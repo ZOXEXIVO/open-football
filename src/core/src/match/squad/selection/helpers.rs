@@ -131,8 +131,7 @@ impl KeeperAvailability {
     /// low-condition keeper still saves far more, so the fallback re-admits keepers
     /// who are physically able to play even below [`HARD_CONDITION_FLOOR`]. It never
     /// re-admits one who is injured, away on international duty, or (in a
-    /// competitive match) banned; the force-selection / non-Main-team pin stays with
-    /// the caller.
+    /// competitive match) banned. The caller checks fixture eligibility.
     pub fn is_fallback_available(player: &Player, is_friendly: bool) -> bool {
         if !player.positions.is_goalkeeper() {
             return false;

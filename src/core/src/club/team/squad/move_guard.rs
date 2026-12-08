@@ -47,10 +47,6 @@ impl<'a> MainSquadMoveGuard<'a> {
     /// Whether `player` may be demoted from the Main squad. `reason` is the
     /// caller's human-readable justification, used only for diagnostics.
     pub(crate) fn allow_demote_from_main(&self, player: &Player, reason: &str) -> bool {
-        // Manager-pinned players are never moved administratively.
-        if player.is_force_match_selection {
-            return false;
-        }
         // A serious discipline / unauthorised-absence case can always be moved
         // out; the squad-size guard is the remaining backstop.
         if Self::has_serious_discipline_issue(player) {

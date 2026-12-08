@@ -1,5 +1,7 @@
+use crate::TeamType;
 use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
+use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
 use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
 
@@ -276,6 +278,10 @@ pub struct LoanPerformance {
     pub standard_minutes: f32,
     /// Football already played for the borrower before signing a loan-back.
     pub usage_on_signing: PlayerUsage,
+    /// Eligible first-team fixtures under a signed senior role, including omissions.
+    pub senior_usage: Option<PlayerUsage>,
+    /// Scheduled development football booked outside the official club-spell counters.
+    pub development_usage: PlayerUsage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -309,13 +315,87 @@ impl Player {
         }));
     }
 
-    /// Official opportunities under this loan agreement, across season boundaries.
+    /// Opportunities at the level promised under this loan, across season boundaries.
     pub fn loan_usage(&self) -> PlayerUsage {
+        self.happiness
+            .loan_performance
+            .as_deref()
+            .and_then(|p| p.senior_usage)
+            .unwrap_or_else(|| self.prior_loan_role_usage())
+    }
+
+    pub(crate) fn official_loan_usage(&self) -> PlayerUsage {
         let current = PlayerUsage::at_club(self);
         self.happiness
             .loan_performance
             .as_deref()
             .map_or(current, |p| current.since(p.usage_on_signing))
+    }
+
+    fn prior_loan_role_usage(&self) -> PlayerUsage {
+        let Some(loan) = self
+            .contract_loan
+            .as_ref()
+            .filter(|l| l.loan_playing_time.is_some())
+        else {
+            return self.official_loan_usage();
+        };
+        let mut usage = self.official_loan_usage();
+        // Old loans can have official B-team games in the club ledger.
+        for row in self.public_appearances(loan.expiration).filter(|r| {
+            r.is_loan
+                && r.context.club_id == loan.loan_to_club_id
+                && r.context
+                    .date
+                    .is_some_and(|d| loan.started.is_none_or(|s| d >= s))
+                && r.context
+                    .competition
+                    .is_some_and(|c| c != AppearanceCompetition::Friendly)
+                && r.context.team_type.is_some_and(|t| t != TeamType::Main)
+        }) {
+            usage.eligible = usage.eligible.saturating_sub(row.appearances);
+            usage.appearances = usage.appearances.saturating_sub(row.appearances);
+            usage.starts = usage.starts.saturating_sub(row.starts.unwrap_or(0));
+            usage.minutes = usage.minutes.saturating_sub(row.minutes.unwrap_or(0));
+        }
+        usage
+    }
+
+    pub(crate) fn observe_loan_role_fixture(
+        &mut self,
+        context: &AppearanceContext,
+        eligible: bool,
+        appearance: Option<(bool, u16)>,
+    ) {
+        let Some(date) = context.date else { return };
+        let Some(loan) = &self.contract_loan else {
+            return;
+        };
+        if loan.loan_playing_time.is_none()
+            || loan.loan_to_club_id != context.club_id
+            || loan.started.is_some_and(|start| date < start)
+        {
+            return;
+        }
+        let baseline = self.loan_usage();
+        let performance = self
+            .happiness
+            .loan_performance
+            .get_or_insert_with(Default::default);
+        let usage = performance.senior_usage.get_or_insert(baseline);
+        if context.team_type != Some(TeamType::Main)
+            || context.competition == Some(AppearanceCompetition::Friendly)
+            || (!eligible && appearance.is_none())
+        {
+            return;
+        }
+        usage.tracked = true;
+        usage.eligible = usage.eligible.saturating_add(1);
+        if let Some((started, minutes)) = appearance {
+            usage.appearances = usage.appearances.saturating_add(1);
+            usage.starts = usage.starts.saturating_add(u16::from(started));
+            usage.minutes = usage.minutes.saturating_add(u32::from(minutes));
+        }
     }
 
     pub(crate) fn can_judge_loan(
@@ -423,11 +503,12 @@ impl Player {
     pub fn loan_spell_record(&self, date: NaiveDate) -> LoanSpellRecord {
         let h = &self.happiness;
         let played = h.loan_performance.as_deref();
-        let usage = self.loan_usage();
-        let minutes = usage.minutes;
-        let eligible = usage.eligible;
-        let starts = usage.starts;
-        let appearances = usage.appearances;
+        let usage = self.official_loan_usage();
+        let youth = played.map(|p| p.development_usage).unwrap_or_default();
+        let minutes = usage.minutes.saturating_add(youth.minutes);
+        let eligible = usage.eligible.saturating_add(youth.eligible);
+        let starts = usage.starts.saturating_add(youth.starts);
+        let appearances = usage.appearances.saturating_add(youth.appearances);
         let days = self
             .contract_loan
             .as_ref()

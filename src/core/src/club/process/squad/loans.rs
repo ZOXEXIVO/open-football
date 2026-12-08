@@ -30,8 +30,7 @@ impl LoanSweep {
     /// only so many per position; the rest are blocked depth that develops
     /// better playing senior football on loan. Keeps the best `keep` by the
     /// coach-observable level (visible skill + training — youth football
-    /// produces no official ratings) and loans the remainder — a
-    /// manager-pinned player in the surplus simply stays. Players already on
+    /// produces no official ratings) and loans the remainder. Players already on
     /// loan / listed, or without a contract, are left alone. Contract type is
     /// deliberately not checked: this is the one path that loans both
     /// full-time and youth-contract prospects out.
@@ -66,9 +65,8 @@ impl LoanSweep {
                         // promote him. He still COUNTS toward the squad's
                         // depth (he is on this roster today); he is simply
                         // never the body that leaves.
-                        p.is_force_match_selection
-                            || LoanAssetGuard::willingness_for(club, p, date).score
-                                < ParentWillingness::ENTERTAINS,
+                        LoanAssetGuard::willingness_for(club, p, date).score
+                            < ParentWillingness::ENTERTAINS,
                     )
                 })
                 .collect();
@@ -77,10 +75,10 @@ impl LoanSweep {
             }
             // Keep the best `keep` by observable level; the rest are surplus.
             active.sort_by_key(|a| Reverse(a.1));
-            for (player_id, _, pinned) in active.into_iter().skip(keep) {
+            for (player_id, _, protected) in active.into_iter().skip(keep) {
                 // A keeper the goalkeeping department is building around
                 // is not surplus, however many keepers sit on this roster.
-                if !pinned && !keepers.protects(player_id) {
+                if !protected && !keepers.protects(player_id) {
                     out.push(SquadDecision::loan(
                         team_idx,
                         player_id,
@@ -116,7 +114,6 @@ impl LoanSweep {
             }
             if player.is_on_loan()
                 || player.contract.is_none()
-                || player.is_force_match_selection
                 || player.statuses.has(PlayerStatusType::Lst)
                 || player.statuses.has(PlayerStatusType::Loa)
                 || out.iter().any(|d| d.player_id == player.id)
@@ -159,7 +156,7 @@ impl LoanSweep {
     /// the group is not over-depth. Never strips a group below the minimum it
     /// needs to field a match, never re-flags a player the surplus pass already
     /// took, and never touches a promotion-bound prospect (the rebalance
-    /// promotes him) or an on-loan / listed / pinned / contract-less player.
+    /// promotes him) or an on-loan / listed / contract-less player.
     pub(crate) fn youth_development(
         club: &Club,
         team: &Team,
@@ -182,7 +179,6 @@ impl LoanSweep {
                     p.position().position_group() == group
                         && !p.is_on_loan()
                         && p.contract.is_some()
-                        && !p.is_force_match_selection
                         && !p.statuses.has(PlayerStatusType::Lst)
                         && !p.statuses.has(PlayerStatusType::Loa)
                         && !out.iter().any(|d| d.player_id == p.id)

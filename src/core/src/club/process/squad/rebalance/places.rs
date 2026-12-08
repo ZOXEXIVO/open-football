@@ -71,12 +71,21 @@ impl FirstTeamPlaces {
     }
 
     pub(super) fn protected(main: &Team, p: &Player, date: NaiveDate) -> bool {
-        p.is_on_loan()
-            || p.is_force_match_selection
-            || p.signing_protection_active(date)
-            || p.is_picked(date)
+        Self::senior_job(main, p, date)
+            || (!p.is_on_loan() && p.signing_protection_active(date))
             || p.move_is_agreed()
-            || Self::planned(main, p)
+    }
+
+    pub(super) fn senior_job(main: &Team, p: &Player, date: NaiveDate) -> bool {
+        Self::planned(main, p)
+            || p.is_picked(date)
+            || if let Some(loan) = &p.contract_loan {
+                loan.loan_playing_time
+                    .as_ref()
+                    .is_some_and(|role| role.share > 0.0)
+            } else {
+                p.has_protected_senior_signing(date)
+            }
     }
 
     pub(super) fn offer(
@@ -89,23 +98,24 @@ impl FirstTeamPlaces {
         self.places
             .iter()
             .enumerate()
-            .filter(|(_, place)| !place.locked && place.incumbent.is_none_or(&can_release))
+            .filter(|(_, place)| !place.locked)
             .filter_map(|(i, place)| {
                 let familiarity = RoleFamiliarity::level_for_slot(&p.positions, place.shirt);
                 let improves = place.level.is_some_and(|old| {
                     level > old.saturating_add(SquadSize::PROMOTION_CLEAR_MARGIN)
                 });
                 (Self::can_cover(p, place.shirt)
-                    && (place.incumbent.is_none() || !vacancy_only && improves))
-                    .then_some((
-                        (
-                            place.incumbent.is_some(),
-                            Reverse(familiarity as u8),
-                            place.level,
-                            i,
-                        ),
+                    && (place.incumbent.is_none() || !vacancy_only && improves)
+                    && place.incumbent.is_none_or(&can_release))
+                .then_some((
+                    (
+                        place.incumbent.is_some(),
+                        Reverse(familiarity as u8),
+                        place.level,
                         i,
-                    ))
+                    ),
+                    i,
+                ))
             })
             .min_by_key(|(key, _)| *key)
             .map(|(_, i)| i)
