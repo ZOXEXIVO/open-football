@@ -22,6 +22,7 @@ use crate::club::board::vision::{
     ClubVision, FinancialStance, LongTermGoal, VisionPlayingStyle, VisionYouthFocus,
 };
 use crate::club::finance::SeasonTransferFees;
+use crate::transfers::pipeline::advice::report::AdviceSupport;
 use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason};
 use chrono::{Duration, NaiveDate};
 
@@ -84,6 +85,7 @@ impl Scenario {
         reason: TransferNeedReason,
     ) -> BoardTransferProposal {
         BoardTransferProposal {
+            advice_support: AdviceSupport::NotAdvised,
             fee,
             allocated_budget: 1_000_000.0,
             remaining_transfer_budget: 10_000_000.0,

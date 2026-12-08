@@ -1052,6 +1052,77 @@ a.fm-seasonstep-arrow:hover {
     padding: 14px 16px;
 }
 
+.fm-development-spell {
+    display: grid;
+    gap: 8px;
+    padding: 14px 16px;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.fm-development-spell + .fm-development-spell {
+    border-top: 1px solid #263340;
+}
+
+.fm-development-spell header {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+}
+
+.fm-development-spell h4,
+.fm-development-spell h5,
+.fm-development-spell p,
+.fm-development-spell ul,
+.fm-development-spell dl,
+.fm-development-spell dd {
+    margin: 0;
+}
+
+.fm-development-spell h4 {
+    color: #d8dee4;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.fm-development-spell time {
+    color: #a3aeb6;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.fm-development-spell ul {
+    padding-inline-start: 1.25em;
+}
+
+.fm-development-accounts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 12px 32px;
+    max-width: 46rem;
+    margin-top: 4px;
+}
+
+.fm-development-accounts h5 {
+    padding-bottom: 4px;
+    border-bottom: 1px solid #34424d;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.fm-development-accounts dt {
+    margin-inline-end: 12px;
+    color: #a3aeb6;
+    font-weight: 400;
+}
+
+.fm-development-accounts dd {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+
 .fm-pt-clubs,
 .fm-pt-clubs a {
     color: #fff;

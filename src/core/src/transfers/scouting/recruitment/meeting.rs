@@ -36,7 +36,8 @@ use crate::transfers::pipeline::{
 use crate::transfers::pipeline::{FileReading, ReportBasis, TransferNeedPriority};
 use crate::transfers::scouting::recruitment::{
     BoardRecruitmentDossier, RecruitmentDecision, RecruitmentDecisionType, RecruitmentMeeting,
-    ScoutMonitoringStatus, ScoutPlayerMonitoring, ScoutVote, ScoutVoteChoice, ScoutVoteReason,
+    ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring, ScoutVote,
+    ScoutVoteChoice, ScoutVoteReason,
 };
 use crate::utils::IntegerUtils;
 use crate::{Club, Staff, Team};
@@ -1040,6 +1041,20 @@ impl MeetingPass {
                 }
             }
         }
+        if lead.is_some_and(|m| m.source == ScoutMonitoringSource::StaffRecommendation)
+            && active_request.is_none_or(|r| {
+                basis.as_ref().is_none_or(|b| {
+                    b.advice.is_none()
+                        || b.reason.as_ref() != Some(&r.reason)
+                        || b.duty != r.duty
+                        || b.question.is_some()
+                })
+            })
+            && !matches!(decision_type, RecruitmentDecisionType::Reject)
+        {
+            decision_type = RecruitmentDecisionType::KeepMonitoring;
+            reason_key = "meeting_reason_split_or_insufficient_confidence";
+        }
         let reading = plan.file_reading(player_id).copied();
         let allows = |action: PursuitAction| reading.is_some_and(|r| r.allows(action));
         if matches!(decision_type, RecruitmentDecisionType::StartNegotiation)
@@ -1480,6 +1495,7 @@ mod chair_reading_tests {
         let mut chief = club.transfer_plan.scout_monitoring[0].clone();
         let duty = club.transfer_plan.transfer_requests[0].duty;
         chief.basis = Some(ReportBasis {
+            advice: None,
             observer: Some(1),
             date,
             duty,

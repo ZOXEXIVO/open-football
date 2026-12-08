@@ -1,4 +1,5 @@
 use crate::transfers::pipeline::ScoutingRecommendation;
+use crate::transfers::pipeline::advice::report::AdviceOrigin;
 use crate::transfers::pipeline::{DetailedScoutingReport, TransferRequest};
 
 /// Why a transfer happened, kept in pieces the UI can localise.
@@ -12,6 +13,8 @@ use crate::transfers::pipeline::{DetailedScoutingReport, TransferRequest};
 /// phrases it at render time, in the reader's language.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TransferReason {
+    /// The staff tip behind the move, kept apart from the footballing motive.
+    pub advice: Option<AdviceOrigin>,
     /// i18n key for the motive line ("signing_reason_depth_cover",
     /// "dec_reason_contract_expired", ...). Empty = no reason recorded.
     pub key: String,
@@ -25,6 +28,7 @@ impl TransferReason {
     /// A bare motive key with no scout report behind it.
     pub fn key(key: impl Into<String>) -> Self {
         TransferReason {
+            advice: None,
             key: key.into(),
             scout: None,
             rival: false,

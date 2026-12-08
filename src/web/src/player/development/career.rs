@@ -5,11 +5,18 @@ use core::club::finance::DevelopmentHolding;
 use core::{Club, Player, SimulatorData, TeamType};
 use std::cmp::Reverse;
 
-pub struct DevelopmentCareer {
+pub(super) struct DevelopmentCareer {
     pub date: NaiveDate,
     pub owner: String,
     pub objective: &'static str,
     pub facts: Vec<String>,
+    pub accounts: [DevelopmentAccount; 2],
+    pub outcome: Option<String>,
+}
+
+pub struct DevelopmentAccount {
+    pub title: &'static str,
+    pub entries: Vec<(&'static str, Option<i64>)>,
 }
 
 impl DevelopmentCareer {
@@ -38,7 +45,6 @@ impl DevelopmentCareer {
                             .replace("{share}", &(100.0 * review.home_share).round().to_string()),
                     );
                 }
-                facts.extend(Self::cash(holding, i18n));
                 rows.push(Self {
                     date: holding.acquired,
                     owner: club.name.clone(),
@@ -47,6 +53,8 @@ impl DevelopmentCareer {
                         ProspectObjective::Resale => "development_future_sale",
                     },
                     facts,
+                    accounts: Self::accounts(holding),
+                    outcome: Self::outcome(holding, i18n),
                 });
             }
         }
@@ -183,35 +191,43 @@ impl DevelopmentCareer {
         facts
     }
 
-    fn cash(h: &DevelopmentHolding, i18n: &I18n) -> Vec<String> {
-        let money = |known: Option<i64>| {
-            known.map_or_else(|| i18n.t("unknown").to_owned(), |v| format!("$ {v}"))
+    fn accounts(h: &DevelopmentHolding) -> [DevelopmentAccount; 2] {
+        [
+            DevelopmentAccount {
+                title: "development_paid",
+                entries: vec![
+                    ("development_transfer_fee", h.acquisition),
+                    ("development_wages", Some(h.wages)),
+                    ("development_agent_fee", Some(h.agent)),
+                    ("bonus_signing", Some(h.signing_bonus)),
+                    ("development_sell_on_paid", Some(h.sell_on_paid)),
+                ],
+            },
+            DevelopmentAccount {
+                title: "development_received",
+                entries: vec![
+                    ("development_loan_fees", Some(h.loan_fees)),
+                    ("development_sale_proceeds", Some(h.sale_receipts)),
+                    ("development_sell_on_received", Some(h.sell_on_received)),
+                ],
+            },
+        ]
+    }
+
+    fn outcome(h: &DevelopmentHolding, i18n: &I18n) -> Option<String> {
+        let date = h.sold.or(h.released)?;
+        let key = if h.sold.is_some() {
+            "development_sold_net"
+        } else {
+            "development_release_net"
         };
-        let costs = i18n
-            .t("development_settled_costs")
-            .replace("{fee}", &money(h.acquisition))
-            .replace("{wages}", &money(Some(h.wages)))
-            .replace("{agent}", &money(Some(h.agent)))
-            .replace("{bonus}", &money(Some(h.signing_bonus)))
-            .replace("{sellon}", &money(Some(h.sell_on_paid)));
-        let receipts = i18n
-            .t("development_settled_receipts")
-            .replace("{loan}", &money(Some(h.loan_fees)))
-            .replace("{sale}", &money(Some(h.sale_receipts)))
-            .replace("{sellon}", &money(Some(h.sell_on_received)));
-        let mut facts = vec![costs, receipts];
-        if let Some(date) = h.sold.or(h.released) {
-            let key = if h.sold.is_some() {
-                "development_sold_net"
-            } else {
-                "development_release_net"
-            };
-            facts.push(
-                i18n.t(key)
-                    .replace("{date}", &date.to_string())
-                    .replace("{net}", &money(h.realised_net())),
-            );
-        }
-        facts
+        let net = h
+            .realised_net()
+            .map_or_else(|| i18n.t("unknown").to_owned(), |v| format!("$ {v}"));
+        Some(
+            i18n.t(key)
+                .replace("{date}", &date.to_string())
+                .replace("{net}", &net),
+        )
     }
 }

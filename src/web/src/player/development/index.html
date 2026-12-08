@@ -1,0 +1,43 @@
+{% extends "player/player_layout.html" %}
+
+{% block html_title %}{{ title }}{% if !sub_title_link.is_empty() %}, {{ sub_title }}{% endif %} - {{ i18n.t("development") }} | {{ i18n.t("site_name") }}{% endblock %}
+
+{% block content %}
+<div class="fm-page">
+    <section class="fm-panel">
+        <div class="fm-panel-head"><h3>{{ i18n.t("player_development") }}</h3></div>
+        {% for spell in development %}
+        <article class="fm-development-spell">
+            <header>
+                <h4>{{ spell.owner }}</h4>
+                <time datetime="{{ spell.date }}">{{ spell.date }}</time>
+            </header>
+            <p>{{ i18n.t(spell.objective) }}</p>
+            {% if !spell.facts.is_empty() %}
+            <ul>
+                {% for fact in spell.facts %}<li>{{ fact }}</li>{% endfor %}
+            </ul>
+            {% endif %}
+            <div class="fm-development-accounts">
+                {% for account in spell.accounts %}
+                <div>
+                    <h5>{{ i18n.t(account.title) }}</h5>
+                    <dl>
+                        {% for (label, amount) in account.entries %}
+                        <div class="fm-detail-row">
+                            <dt>{{ i18n.t(label) }}</dt>
+                            <dd>{% if let Some(value) = amount %}$ {{ value }}{% else %}{{ i18n.t("unknown") }}{% endif %}</dd>
+                        </div>
+                        {% endfor %}
+                    </dl>
+                </div>
+                {% endfor %}
+            </div>
+            {% if let Some(outcome) = spell.outcome %}<p>{{ outcome }}</p>{% endif %}
+        </article>
+        {% else %}
+        <div class="fm-empty">{{ i18n.t("no_development_history") }}</div>
+        {% endfor %}
+    </section>
+</div>
+{% endblock %}

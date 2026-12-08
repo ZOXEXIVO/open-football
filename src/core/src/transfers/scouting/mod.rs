@@ -1787,6 +1787,7 @@ impl ScoutingPass {
                 };
                 let forecast = read.projection().unwrap_or(current);
                 let basis = ReportBasis {
+                    advice: None,
                     confidence: current.confidence,
                     observer: scout.map(|s| s.id),
                     date,

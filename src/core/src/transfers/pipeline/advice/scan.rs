@@ -1812,7 +1812,7 @@ impl AdviceCommit {
                         let player_id = rec.player_id;
                         let assessed_ability = rec.assessed_ability;
                         let assessed_potential = rec.assessed_potential;
-                        let confidence = rec.confidence;
+
                         let estimated_fee = rec.estimated_fee;
                         let source = match rec.source {
                             RecommendationSource::ScoutNetwork => {
@@ -1851,8 +1851,8 @@ impl AdviceCommit {
                                     region: None,
                                     assessed_ability,
                                     assessed_potential,
-                                    confidence,
-                                    role_fit: 1.0,
+                                    confidence: 0.0,
+                                    role_fit: 0.0,
                                     estimated_value: estimated_fee,
                                     risk_flags: Vec::new(),
                                     is_match: false,

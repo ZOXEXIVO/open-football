@@ -1,5 +1,7 @@
 use crate::club::staff::DossierTuning;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::pipeline::advice::RecommendationIntake;
+use crate::transfers::pipeline::advice::report::{AdviceReport, AdviceSupport};
 use crate::transfers::pipeline::{RecruitmentHorizon, ReportBasis};
 use crate::transfers::scouting::recruitment::meeting::MeetingPass;
 use crate::transfers::squad::development::DevelopmentCapacity;
@@ -454,6 +456,12 @@ impl ShortlistPass {
     }
 
     pub fn evaluate_board_approvals(country: &mut Country, date: NaiveDate) {
+        RecommendationIntake::review_legacy(
+            country,
+            WorldPool::empty(),
+            &MarketMap::default(),
+            date,
+        );
         let mut decisions: Vec<Decision> = Vec::new();
 
         let player_snapshots = Self::snapshot_players(country, date);
@@ -885,7 +893,13 @@ impl ShortlistPass {
                     .iter()
                     .find(|r| r.id == shortlist.transfer_request_id)
                 {
-                    Some(r) if r.board_approved.is_none() => r,
+                    Some(r)
+                        if r.board_approved.is_none()
+                            || r.named_target != Some(top.player_id)
+                            || r.reason == TransferNeedReason::StaffRecommendation =>
+                    {
+                        r
+                    }
                     _ => continue,
                 };
                 if req.status != TransferRequestStatus::Shortlisted {
@@ -895,7 +909,7 @@ impl ShortlistPass {
                 let alloc = req.budget_allocation.max(1.0);
                 let fee = top.estimated_fee;
 
-                let (proposal, lead_scout_id) = Self::board_proposal(
+                let (mut proposal, lead_scout_id) = Self::board_proposal(
                     club,
                     req,
                     top,
@@ -906,42 +920,20 @@ impl ShortlistPass {
                     date,
                     days_left_frac,
                 );
+                proposal.advice_support = AdviceReport::support(country, club, req, top, date);
                 let board_decision = club.board.hear(&proposal);
                 log::debug!(target: "recruitment_census",
                     "hearing day={date} buyer={} player={} request={} decision={board_decision:?} reason={}",
                     club.id, top.player_id, req.id, req.reason.as_signing_reason_key());
-                let veto_reason: Option<&str> = if board_decision.is_approved() {
-                    None
-                } else {
-                    Some("board")
-                };
-
-                if let Some(_reason) = veto_reason {
-                    decisions.push(Decision {
-                        club_id: club.id,
-                        request_id: req.id,
-                        approved: false,
-                        named_target: Some(top.player_id),
-                        satisfaction_delta: board_decision
-                            .manager_satisfaction_delta(&req.priority),
-                        // Vetoing a manager's top target is a public
-                        // disagreement — shifts the chairman-manager bond.
-                        loyalty_delta: board_decision.loyalty_delta(&req.priority),
-                        lead_scout_staff_id: lead_scout_id,
-                    });
-                } else {
-                    // Green-lit target. Pin it so downstream can fast-track.
-                    decisions.push(Decision {
-                        club_id: club.id,
-                        request_id: req.id,
-                        approved: true,
-                        named_target: Some(top.player_id),
-                        satisfaction_delta: board_decision
-                            .manager_satisfaction_delta(&req.priority),
-                        loyalty_delta: board_decision.loyalty_delta(&req.priority),
-                        lead_scout_staff_id: lead_scout_id,
-                    });
-                }
+                decisions.push(Decision {
+                    club_id: club.id,
+                    request_id: req.id,
+                    approved: board_decision.is_approved(),
+                    named_target: Some(top.player_id),
+                    satisfaction_delta: board_decision.manager_satisfaction_delta(&req.priority),
+                    loyalty_delta: board_decision.loyalty_delta(&req.priority),
+                    lead_scout_staff_id: lead_scout_id,
+                });
             }
         }
     }
@@ -970,9 +962,9 @@ impl ShortlistPass {
                         // stopped looking at that position for the rest of
                         // the window and never asked about the cheaper
                         // names its own scouts had already filed. Real
-                        // recruitment moves down the list. The request goes
-                        // back to Pending with the vetoed candidate
-                        // dropped; only an exhausted shortlist ends it.
+                        // recruitment moves down the list. The request stays
+                        // live with the vetoed candidate dropped; only an
+                        // exhausted shortlist ends it.
                         let exhausted = club
                             .transfer_plan
                             .shortlists
@@ -1000,7 +992,7 @@ impl ShortlistPass {
                             // Cleared so the next candidate gets its own
                             // hearing rather than inheriting this verdict.
                             req.board_approved = None;
-                            req.status = TransferRequestStatus::Pending;
+                            req.status = TransferRequestStatus::Shortlisted;
                         }
                     }
                 }
@@ -1157,6 +1149,7 @@ impl ShortlistPass {
         );
 
         let proposal = BoardTransferProposal {
+            advice_support: AdviceSupport::NotAdvised,
             fee,
             mandate,
             envelope,
@@ -2128,6 +2121,7 @@ mod readable_report_tests {
                 .build();
             DetailedScoutingReport {
                 basis: Some(ReportBasis {
+                    advice: None,
                     observer: Some(74),
                     date,
                     duty: TacticalDuty::for_shirt(shirt, None),

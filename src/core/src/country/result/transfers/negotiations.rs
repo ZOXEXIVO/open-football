@@ -46,6 +46,7 @@ use crate::transfers::loan::agreement::LoanTerms;
 use crate::transfers::loan::guard::{LoanAssetGuard, LoanBorrowerProfile, LoanGuardVerdict};
 use crate::transfers::pipeline::InterestStage;
 use crate::transfers::pipeline::LoanOutReason;
+use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::trace::TransferTrace;
 use crate::transfers::squad::arrival::ArrivalProjection;
@@ -1151,6 +1152,17 @@ impl NegotiationPass {
         market_map: &MarketMap,
         outcomes: &mut NegotiationOutcomes,
     ) {
+        if !AdviceReport::still_agreed(country, neg_id, date) {
+            Self::reject_personal_terms(
+                country,
+                neg_id,
+                neg_data,
+                outcomes,
+                Some(TermsRefusalCause::Role),
+                None,
+            );
+            return;
+        }
         let cfg = AppraisalConfig::default();
         let is_foreign = neg_data.selling_country_id.is_some();
 
@@ -2423,7 +2435,11 @@ impl NegotiationPass {
                             })
                     })
             });
-        if now_surplus || role_withdrawn || project_closed {
+        if now_surplus
+            || role_withdrawn
+            || project_closed
+            || !AdviceReport::still_agreed(country, neg_id, date)
+        {
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 negotiation.reject_with_reason(NegotiationRejectionReason::SquadNoLongerNeedsHim);
             }

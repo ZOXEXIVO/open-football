@@ -1,586 +1,606 @@
-//! What a club does with the names its staff brought in.
-//!
-//! The pass that follows [`super::scan`]: every recommendation filed in the last
-//! week is re-checked against the world as it is now — the player may have moved,
-//! the seller's balance may have turned, the recruitment meeting may have thrown
-//! him out — and then either joins the shortlist of a brief the club already has
-//! open, seeds a shortlist for a brief that had none, or opens a brief of its own.
-//!
-//! Split from one 394-line body along the two passes its comments already named.
-//! The scan cannot write (it walks `&country.clubs` while deciding), so it stages
-//! actions and [`IntakeCommit`] does every write.
-
-use crate::transfers::squad::SquadReviewPass;
-use chrono::Duration;
-use chrono::NaiveDate;
-
+//! Weekly staff intake. Price and sporting evidence are judged against the buyer's job
+//! before committing any of the competing alternatives to the plan.
+use super::jobs::AdviceJobs;
+use super::report::AdviceReport;
 use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
 use crate::transfers::pipeline::{
-    ClubTransferPlan, FileReading, ShortlistCandidate, ShortlistCandidateStatus,
-    StaffRecommendation, TransferNeedPriority, TransferNeedReason, TransferRequest,
+    ClubTransferPlan, FileObservation, FileReading, PlayerSummary, RecommendationSource,
+    RecommendationType, ReportBasis, ScoutMatchAssignment, ShortlistCandidate,
+    ShortlistCandidateStatus, StaffRecommendation, TransferNeedReason, TransferRequest,
     TransferRequestStatus,
 };
+use crate::transfers::scouting::brief::FollowUp;
+use crate::transfers::scouting::config::ScoutingConfig;
+use crate::transfers::scouting::recruitment::ScoutMonitoringSource;
+use crate::transfers::scouting::watch::FormWatch;
+use crate::transfers::squad::SquadReviewPass;
 use crate::transfers::view::player::CountryPlayerLookup;
 use crate::transfers::view::world::WorldPool;
-use crate::{Club, Country, PlayerPositionType};
+use crate::{Club, Country};
+use chrono::{Duration, NaiveDate};
 
-use super::BuyerNeedPicture;
-
-struct RecommendationProcessAction {
-    club_id: u32,
-    /// The gate's reading the action was decided on.
+struct IntakeCandidate {
+    request: TransferRequest,
+    player_id: u32,
+    existing: bool,
+    watching: bool,
     reading: FileReading,
-    kind: RecommendationProcessKind,
+    basis: ReportBasis,
+    score: f32,
+    fee: f64,
+    visit: Option<ScoutMatchAssignment>,
 }
 
-enum RecommendationProcessKind {
-    AddToShortlist {
-        shortlist_request_id: u32,
-        candidate: ShortlistCandidate,
-    },
-    /// The recommendation fits an OPEN request that has no
-    /// shortlist yet — open one for it and put him on it.
-    ///
-    /// Without this branch the recommendation fell down a hole. A
-    /// matching request with no shortlist satisfied the `if let
-    /// Some(req)` arm, found nothing to add to, and returned — while
-    /// the create-a-request arm below is an `else`, so it never ran
-    /// either. In other words the club's own recruitment department
-    /// silently discarded a name precisely when its coach had ALSO
-    /// asked for that position: the more a club wanted a player
-    /// there, the less likely it was to act on the one it had
-    /// found. Only a shortlist that a scouting assignment happened
-    /// to have produced could ever receive him.
-    SeedShortlist {
-        request_id: u32,
-        /// The REQUEST's allocation, not the candidate's fee — the
-        /// shortlist's budget is what the club set aside for the
-        /// position, and every downstream affordability check
-        /// reads it.
-        allocation: f64,
-        candidate: ShortlistCandidate,
-    },
-    CreateRequest {
-        request: TransferRequest,
-        candidate: ShortlistCandidate,
-    },
-}
-
-/// One club's intake. Read-only: the scan walks every club in the country
-/// while it decides, so it cannot hold a `&mut` to any of them.
 struct IntakeScan<'a> {
     country: &'a Country,
     club: &'a Club,
-    plan: &'a ClubTransferPlan,
     lookup: &'a CountryPlayerLookup,
     suitor: Suitor<'a>,
     world: WorldPool<'a>,
     market_map: &'a MarketMap,
     date: NaiveDate,
+    jobs: AdviceJobs,
 }
 
 impl IntakeScan<'_> {
-    fn trace(&self, rec: &StaffRecommendation, request: Option<u32>, decision: &str) {
-        log::debug!(target: "recruitment_census",
-            "intake day={} buyer={} player={} filed={} source={:?} staff={} request={request:?} decision={decision}",
-            self.date, self.club.id, rec.player_id, rec.date_recommended, rec.source, rec.recommender_staff_id);
-    }
-
-    /// Every recommendation filed in the last seven days, gated and routed.
-    fn stage(&self, actions: &mut Vec<RecommendationProcessAction>) {
-        let country = self.country;
-        let plan = self.plan;
-        let date = self.date;
-        let player_lookup = self.lookup;
-        let seven_days_ago = date - Duration::days(7);
-
-        let recent_recs: Vec<&StaffRecommendation> = plan
+    fn stage(&self, legacy_only: bool) -> Vec<IntakeCandidate> {
+        let plan = &self.club.transfer_plan;
+        let legacy = plan
+            .transfer_requests
+            .iter()
+            .filter(|r| AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation)
+            .flat_map(|r| {
+                plan.shortlists
+                    .iter()
+                    .filter(move |s| s.transfer_request_id == r.id)
+                    .flat_map(|s| s.candidates.iter().map(|c| c.player_id))
+                    .chain(r.named_target)
+            })
+            .collect::<Vec<_>>();
+        let recovered = legacy
+            .iter()
+            .filter(|player| {
+                !plan
+                    .staff_recommendations
+                    .iter()
+                    .any(|r| r.player_id == **player)
+            })
+            .filter_map(|&player| self.recorded_tip(player))
+            .collect::<Vec<_>>();
+        let mut candidates: Vec<_> = plan
             .staff_recommendations
             .iter()
-            .filter(|r| r.date_recommended >= seven_days_ago)
+            .chain(&recovered)
+            .filter(|rec| {
+                legacy.contains(&rec.player_id)
+                    || !legacy_only
+                        && ((self.date - Duration::days(7)..=self.date)
+                            .contains(&rec.date_recommended)
+                            || plan.scout_monitoring.iter().any(|m| {
+                                m.player_id == rec.player_id
+                                    && m.is_active_interest()
+                                    && m.basis.as_ref().is_some_and(|b| b.question.is_some())
+                            }))
+            })
+            .filter(|rec| !plan.is_rejected(rec.player_id, self.date))
+            .filter_map(|rec| self.judge(rec))
             .collect();
-
-        for rec in &recent_recs {
-            // Meeting rejections blocklist the player for 6 months —
-            // the consumption chokepoint gate covers every
-            // recommendation source (scout network, listed-star sweep,
-            // bargain hunts) at once.
-            if plan.is_rejected(rec.player_id, date) {
-                self.trace(rec, None, "meeting_rejection");
-                continue;
-            }
-            // Re-check plausibility before promoting a stale
-            // recommendation. Player status and seller balance may
-            // have shifted since the recommendation was filed.
-            // Read again before a stale recommendation becomes a request:
-            // his status and his club's position may have shifted since it
-            // was filed, and a man who cannot be read is not pursued.
-            let Some(summary) = player_lookup
-                .find_summary(country, rec.player_id, date)
-                .or_else(|| self.world.find(rec.player_id))
-            else {
-                self.trace(rec, None, "missing_summary");
-                continue;
-            };
-            let player_pos_group = summary.position_group;
-            let player_coverage = summary.coverage;
-            let assessment = TransferMovePlausibility::read(
-                &self.suitor,
-                summary,
-                MoveTerms::purchase(true),
-                self.market_map,
-            );
-            if !assessment.reaches(PursuitAction::Shortlist.needs()) {
-                log::debug!(target: "recruitment_census",
-                    "intake day={date} buyer={} player={} filed={} request=None decision=gate_{:?}",
-                    self.club.id, rec.player_id, rec.date_recommended, assessment.blocking_reason);
-                continue;
-            }
-            let reading = FileReading::of(&assessment, date);
-
-            // Check if an existing unfulfilled request covers the same position group.
-            // Emergency free-agent depth requests don't count — attaching a paid
-            // recommendation to their shortlist would route a zero-budget request
-            // into the paid negotiation path.
-            // Matched on what he can PLAY, and the most urgent such brief
-            // wins. Keying it on his primary label alone sent every
-            // versatile attacker onto whichever request his record's first
-            // entry named — so a club with an unfilled centre-forward brief
-            // and an open midfield tip kept adding forwards to the midfield
-            // list, and bought a sixth attacking midfielder while the shirt
-            // it was actually short in went unaddressed.
-            let matching_request = plan
-                .transfer_requests
-                .iter()
-                .filter(|r| {
-                    player_coverage.covers_group(r.position.position_group())
-                        && r.status != TransferRequestStatus::Fulfilled
-                        && r.status != TransferRequestStatus::Abandoned
-                        && !r.is_emergency_free_agent_depth()
-                        // …and near the level the request asks for. A
-                        // tip twenty points under the bar is not that
-                        // request's answer; it opens its own, smaller
-                        // request below (or nothing).
-                        && rec
-                            .assessed_ability
-                            .saturating_add(BuyerNeedPicture::STAFF_TIP_ABILITY_TOLERANCE)
-                            >= r.min_ability
-                })
-                .min_by_key(|r| {
-                    (
-                        r.priority.dashboard_sort_bucket(),
-                        ((1.0 - r.age_preference(summary.age)) * 1000.0) as u16,
-                        // Stable among equals: his own label first, so a
-                        // single-group player is routed exactly as before.
-                        u8::from(r.position.position_group() != player_pos_group),
-                        r.id,
-                    )
-                });
-
-            if let Some(req) = matching_request {
-                self.attach_to_request(rec, req, reading, actions);
-            } else if rec.confidence >= 0.6 && rec.assessed_ability >= 50 {
-                self.open_request(rec, summary.position, reading, actions);
-            } else {
-                self.trace(rec, None, "insufficient_evidence");
-            }
-        }
+        candidates.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.fee.total_cmp(&b.fee))
+                .then_with(|| a.player().cmp(&b.player()))
+        });
+        candidates
     }
 
-    /// The recommendation answers a brief the club already has open: join its
-    /// shortlist, or seed one when the brief has never had a shortlist built.
-    ///
-    /// That second case used to fall down a hole — a matching request with no
-    /// shortlist satisfied the `if let Some(req)` arm, found nothing to add to,
-    /// and returned, while the create-a-request arm is an `else`, so it never
-    /// ran either.
-    fn attach_to_request(
-        &self,
-        rec: &StaffRecommendation,
-        req: &TransferRequest,
-        reading: FileReading,
-        actions: &mut Vec<RecommendationProcessAction>,
-    ) {
-        let club = self.club;
-        let plan = self.plan;
-
-        // Find the shortlist for this request
-        let has_shortlist = plan
-            .shortlists
+    /// If the original referral aged off the agenda, its scout can put his dated file forward.
+    fn recorded_tip(&self, player: u32) -> Option<StaffRecommendation> {
+        let file = self
+            .club
+            .transfer_plan
+            .scout_monitoring
             .iter()
-            .any(|s| s.transfer_request_id == req.id);
-
-        if has_shortlist {
-            // Add as candidate to existing shortlist
-            let already_in = plan.shortlists.iter().any(|s| {
-                s.transfer_request_id == req.id
-                    && s.candidates.iter().any(|c| c.player_id == rec.player_id)
-            });
-
-            self.trace(
-                rec,
-                Some(req.id),
-                if already_in {
-                    "already_shortlisted"
-                } else {
-                    "attach"
-                },
-            );
-            if !already_in {
-                actions.push(RecommendationProcessAction {
-                    club_id: club.id,
-                    reading,
-                    kind: RecommendationProcessKind::AddToShortlist {
-                        shortlist_request_id: req.id,
-                        candidate: ShortlistCandidate {
-                            basis: None,
-                            player_id: rec.player_id,
-                            // Same /200 ability scale as the
-                            // scouting and market shortlist
-                            // paths — the old /100 doubled the
-                            // per-point weight and let a bare
-                            // staff rec leapfrog fully vetted
-                            // candidates on scale alone.
-                            score: rec.assessed_ability as f32 / 200.0 + rec.confidence * 0.1,
-                            estimated_fee: rec.estimated_fee,
-                            status: ShortlistCandidateStatus::Available,
-                        },
-                    },
-                });
-            }
-        } else if rec.confidence >= 0.6 && rec.assessed_ability >= 50 && req.budget_allocation > 0.0
-        {
-            self.trace(rec, Some(req.id), "seed");
-            // The request is open, funded and empty. Open its
-            // shortlist with the name the department has
-            // actually found — see `SeedShortlist`. A
-            // zero-allocation request is deliberately excluded:
-            // those are the free-agent matcher's territory, and
-            // a shortlist would route them into the paid
-            // negotiation path they carry no money for.
-            actions.push(RecommendationProcessAction {
-                club_id: club.id,
-                reading,
-                kind: RecommendationProcessKind::SeedShortlist {
-                    request_id: req.id,
-                    allocation: req.budget_allocation,
-                    candidate: ShortlistCandidate {
-                        basis: None,
-                        player_id: rec.player_id,
-                        score: rec.assessed_ability as f32 / 200.0 + rec.confidence * 0.1,
-                        estimated_fee: rec.estimated_fee,
-                        status: ShortlistCandidateStatus::Available,
-                    },
-                },
-            });
-        } else {
-            self.trace(
-                rec,
-                Some(req.id),
-                if req.budget_allocation <= 0.0 {
-                    "no_allocation"
-                } else {
-                    "insufficient_evidence"
-                },
-            );
-        }
+            .filter(|m| m.player_id == player && m.last_observed <= self.date)
+            .filter(|m| {
+                m.basis
+                    .as_ref()
+                    .and_then(|b| b.evidence.as_ref())
+                    .or_else(|| m.appearance_at_discovery.as_ref().map(|(_, e)| e))
+                    .is_some_and(|e| e.example.context.date.is_some_and(|d| d <= self.date))
+            })
+            .max_by_key(|m| (m.last_observed, m.matches_watched))?;
+        let original = file
+            .basis
+            .as_ref()
+            .and_then(|b| b.advice.as_ref())
+            .map(|a| &a.origin);
+        Some(StaffRecommendation {
+            player_id: player,
+            recommender_staff_id: original.map_or(file.scout_staff_id, |o| o.staff),
+            source: original.map_or(RecommendationSource::ScoutNetwork, |o| o.source.clone()),
+            recommendation_type: RecommendationType::ReadyForStepUp,
+            assessed_ability: file.current_assessed_ability,
+            assessed_potential: file.current_assessed_potential,
+            confidence: file.confidence,
+            estimated_fee: file.estimated_value,
+            date_recommended: original.map_or(file.last_observed, |o| o.filed),
+        })
     }
 
-    /// No open brief fits him, but the club's own staff rate him highly enough
-    /// to open one. Returns early wherever the old body used `continue` — the
-    /// branch was the last thing in the loop, so it means the same thing.
-    fn open_request(
-        &self,
-        rec: &StaffRecommendation,
-        player_position: PlayerPositionType,
-        reading: FileReading,
-        actions: &mut Vec<RecommendationProcessAction>,
-    ) {
-        let club = self.club;
-        let plan = self.plan;
-
-        // Check we don't already have too many requests
-        let active_requests = plan
+    fn judge(&self, rec: &StaffRecommendation) -> Option<IntakeCandidate> {
+        let row = self
+            .lookup
+            .find_summary(self.country, rec.player_id, self.date)
+            .or_else(|| self.world.find(rec.player_id))?;
+        if row.club_id == self.club.id {
+            return None;
+        }
+        let assessment = TransferMovePlausibility::read(
+            &self.suitor,
+            row,
+            MoveTerms::purchase(true),
+            self.market_map,
+        );
+        let reading = FileReading::of(&assessment, self.date);
+        if !reading.allows(PursuitAction::KeepFile) {
+            return None;
+        }
+        let plan = &self.club.transfer_plan;
+        let mut existing: Vec<_> = plan
             .transfer_requests
             .iter()
             .filter(|r| {
-                r.status != TransferRequestStatus::Fulfilled
-                    && r.status != TransferRequestStatus::Abandoned
+                AdviceJobs::live(r)
+                    && !r.is_emergency_free_agent_depth()
+                    && r.reason != TransferNeedReason::StaffRecommendation
+                    && row.role_levels.can_play(r.position)
             })
-            .count();
-
-        if active_requests >= 8 {
-            self.trace(rec, None, "request_capacity");
-            return;
-        }
-
-        // Fund the PLAYER, not a flat slice of the pot.
-        //
-        // A marquee recommendation used to be allocated a flat
-        // 15% of the available budget, which for a giant is a
-        // fraction of what its own scouts said the target
-        // costs. The request then arrived at the board with a
-        // fee three or four times its allocation — read as
-        // gross financial indiscipline — and at the shortlist
-        // with a ceiling no candidate worth recommending could
-        // fit under. The recommendation is a named player with
-        // an estimated fee attached, so the honest allocation
-        // is that fee, bounded by the share of the budget one
-        // signing may consume.
-        let available_budget = plan.available_budget();
-        let alloc = rec
-            .estimated_fee
-            .max(available_budget * 0.15)
-            .min(available_budget * SquadReviewPass::MAX_INVESTMENT_SHARE);
-
-        if alloc <= 0.0 {
-            self.trace(rec, None, "no_budget");
-            return;
-        }
-
-        let next_id = plan.next_request_id
-            + actions
-                .iter()
-                .filter(|a| {
-                    a.club_id == club.id
-                        && matches!(a.kind, RecommendationProcessKind::CreateRequest { .. })
-                })
-                .count() as u32;
-
-        self.trace(rec, Some(next_id), "open");
-        actions.push(RecommendationProcessAction {
-            club_id: club.id,
-            reading,
-            kind: RecommendationProcessKind::CreateRequest {
-                candidate: ShortlistCandidate {
-                    basis: None,
-                    player_id: rec.player_id,
-                    // Same /200 scale as every other insertion
-                    // path (see the AddToShortlist twin above).
-                    score: rec.assessed_ability as f32 / 200.0 + rec.confidence * 0.1,
-                    estimated_fee: rec.estimated_fee,
-                    status: ShortlistCandidateStatus::Available,
-                },
-                request: TransferRequest::new(
-                    next_id,
-                    player_position,
-                    TransferNeedPriority::Optional,
-                    TransferNeedReason::StaffRecommendation,
-                    rec.assessed_ability.saturating_sub(5),
-                    rec.assessed_ability,
-                    alloc,
-                ),
-            },
+            .collect();
+        existing.sort_by_key(|r| {
+            (
+                r.priority.dashboard_sort_bucket(),
+                ((1.0 - r.age_preference(row.age)) * 1000.0) as u16,
+                r.id,
+            )
         });
+        let mut watch = None;
+        for r in &existing {
+            if let Some(action) = self.consider(rec, row, r, true, reading, &mut watch) {
+                return Some(action);
+            }
+        }
+        for r in self.jobs.proposals(self.club, row, self.date) {
+            if existing.iter().any(|e| Self::same_opening(e, &r)) {
+                continue;
+            }
+            if let Some(action) = self.consider(rec, row, &r, false, reading, &mut watch) {
+                return Some(action);
+            }
+        }
+        watch
+    }
+
+    /// A ready candidate ends the search; the first useful watch is kept for
+    /// when no job can be filled outright.
+    fn consider(
+        &self,
+        rec: &StaffRecommendation,
+        row: &PlayerSummary,
+        request: &TransferRequest,
+        existing: bool,
+        reading: FileReading,
+        watch: &mut Option<IntakeCandidate>,
+    ) -> Option<IntakeCandidate> {
+        let action = self.for_job(rec, row, request, existing, reading)?;
+        if action.watching {
+            watch.get_or_insert(action);
+            None
+        } else {
+            Some(action)
+        }
+    }
+
+    fn same_opening(a: &TransferRequest, b: &TransferRequest) -> bool {
+        a.position == b.position && a.duty == b.duty && a.same_job(b)
+    }
+
+    fn for_job(
+        &self,
+        rec: &StaffRecommendation,
+        row: &PlayerSummary,
+        request: &TransferRequest,
+        existing: bool,
+        reading: FileReading,
+    ) -> Option<IntakeCandidate> {
+        if existing
+            && (request.budget_allocation <= 0.0 || rec.estimated_fee > request.budget_allocation)
+        {
+            return None;
+        }
+        let (decision, basis) =
+            AdviceReport::assess(self.club, &self.suitor, row, rec, request, self.date)?;
+        let report = basis.advice.as_ref()?;
+        let watching = matches!(decision, FollowUp::Watch(_));
+        let open = decision != FollowUp::Pass
+            && self.jobs.open(
+                self.country,
+                self.club,
+                request,
+                report.candidate,
+                self.date,
+            );
+        log::debug!(target: "recruitment_census",
+            "intake day={} buyer={} player={} observer={:?} observed={} request={} purpose={:?} duty={:?} floor={} incumbent={:?} assessed={} confidence={} open={} decision={decision:?}",
+            self.date, self.club.id, row.player_id, basis.observer, basis.date, request.id, request.reason, request.duty,
+            request.min_ability, request.incumbent, report.candidate.level, basis.confidence, open);
+        if decision == FollowUp::Pass
+            || (!watching && (!open || !reading.allows(PursuitAction::Shortlist)))
+        {
+            return None;
+        }
+        let score = f32::from(report.candidate.level) / 200.0 + basis.confidence * 0.1;
+        let visit = watching
+            .then(|| {
+                let team = self
+                    .country
+                    .clubs
+                    .iter()
+                    .find(|c| c.id == row.club_id)?
+                    .teams
+                    .iter()
+                    .find(|t| t.players.find(row.player_id).is_some())?;
+                let scout = basis.observer?;
+                let assignment = self
+                    .club
+                    .transfer_plan
+                    .scouting_assignments
+                    .iter()
+                    .filter(|a| existing && !a.completed && a.transfer_request_id == request.id)
+                    .map(|a| a.id)
+                    .collect::<Vec<_>>();
+                if assignment.is_empty() {
+                    return None;
+                }
+                Some(ScoutMatchAssignment {
+                    scout_staff_id: scout,
+                    target_team_id: team.id,
+                    target_club_id: row.club_id,
+                    linked_assignment_ids: assignment,
+                    last_attended: None,
+                })
+            })
+            .flatten();
+        Some(IntakeCandidate {
+            request: request.clone(),
+            player_id: row.player_id,
+            existing,
+            watching,
+            reading,
+            score,
+            fee: rec.estimated_fee,
+            basis,
+            visit,
+        })
     }
 }
 
-/// The single writer. Applies what the scan staged, club by club.
-struct IntakeCommit;
+impl IntakeCandidate {
+    fn player(&self) -> u32 {
+        self.player_id
+    }
 
-impl IntakeCommit {
-    fn apply(country: &mut Country, actions: Vec<RecommendationProcessAction>) {
-        for action in actions {
-            if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
-                let plan = &mut club.transfer_plan;
-                let reading = action.reading;
+    fn file(&self, plan: &mut ClubTransferPlan, rep: f32, request: Option<u32>) {
+        let Some(report) = self.basis.advice.as_ref() else {
+            return;
+        };
+        let Some(scout) = self.basis.observer else {
+            return;
+        };
+        if request.is_some()
+            && !plan
+                .scout_monitoring
+                .iter()
+                .any(|m| m.for_observation(scout, self.player(), request))
+            && let Some(origin) = plan.scout_monitoring.iter_mut().find(|m| {
+                m.for_observation(scout, self.player(), None)
+                    && m.source == ScoutMonitoringSource::StaffRecommendation
+            })
+        {
+            origin.transfer_request_id = request;
+        }
+        let previous = plan
+            .scout_monitoring
+            .iter()
+            .find(|m| m.for_observation(scout, self.player(), request));
+        if previous.is_some_and(|m| {
+            m.basis.as_ref().is_some_and(|b| {
+                b.duty == self.basis.duty
+                    && b.reason == self.basis.reason
+                    && b.evidence
+                        .as_ref()
+                        .zip(self.basis.evidence.as_ref())
+                        .is_some_and(|(a, b)| a.same_reading(b))
+            })
+        }) {
+            return;
+        }
+        if previous.is_none()
+            && plan
+                .scout_monitoring
+                .iter()
+                .filter(|m| m.is_active_interest())
+                .count()
+                >= FormWatch::breakout_watch_monitor_cap(rep)
+        {
+            return;
+        }
+        if let Some(visit) = &self.visit
+            && !plan
+                .scout_match_assignments
+                .iter()
+                .any(|a| a.scout_staff_id == visit.scout_staff_id)
+            && plan.scout_match_assignments.len()
+                < ScoutingConfig::default()
+                    .assignment
+                    .max_match_assignments_per_club
+        {
+            plan.scout_match_assignments.push(visit.clone());
+        }
+        let level = report.candidate.level;
+        let fit = f32::from(level) / f32::from(self.request.min_ability.max(1));
+        plan.file_scout_observation(
+            self.reading,
+            FileObservation {
+                scout_staff_id: scout,
+                player_id: self.player(),
+                source: ScoutMonitoringSource::StaffRecommendation,
+                transfer_request_id: request,
+                origin_assignment_id: None,
+                region: None,
+                assessed_ability: level,
+                assessed_potential: report
+                    .role
+                    .projection()
+                    .map_or(0, |r| r.level.round() as u8),
+                confidence: self.basis.confidence,
+                role_fit: if self.watching || report.role.duty.is_none() {
+                    fit.min(self.basis.confidence)
+                } else {
+                    fit.min(1.25)
+                },
+                estimated_value: self.fee,
+                risk_flags: Vec::new(),
+                is_match: false,
+            },
+            self.basis.evidence.clone(),
+            self.reading.read_on,
+            Some((self.basis.clone(), report.role)),
+        );
+    }
 
-                match action.kind {
-                    RecommendationProcessKind::AddToShortlist {
-                        shortlist_request_id,
-                        candidate,
-                    } => {
-                        plan.shortlist(reading, shortlist_request_id, 0.0, candidate, None);
-                    }
-                    RecommendationProcessKind::SeedShortlist {
-                        request_id,
-                        allocation,
-                        candidate,
-                    } => {
-                        // Two recommendations seeding the same request in one
-                        // pass share one list: the second joins the first's.
-                        if !plan.shortlist(reading, request_id, allocation, candidate, None) {
-                            continue;
-                        }
-                        // Downstream (the board review, the negotiation
-                        // pass) keys on the request being Shortlisted.
-                        if let Some(req) = plan
-                            .transfer_requests
-                            .iter_mut()
-                            .find(|r| r.id == request_id)
-                            && matches!(
-                                req.status,
-                                TransferRequestStatus::Pending
-                                    | TransferRequestStatus::ScoutingActive
-                            )
-                        {
-                            req.status = TransferRequestStatus::Shortlisted;
-                        }
-                    }
-                    RecommendationProcessKind::CreateRequest {
-                        mut request,
-                        candidate,
-                    } => {
-                        let req_id = request.id;
-                        let allocation = candidate.estimated_fee;
-                        if !plan.shortlist(reading, req_id, allocation, candidate, None) {
-                            continue;
-                        }
-                        if req_id >= plan.next_request_id {
-                            plan.next_request_id = req_id + 1;
-                        }
-                        // The shortlist is attached here and now, so the
-                        // request is Shortlisted — not Pending. That is what
-                        // puts the marquee path in front of the board:
-                        // `review_shortlist_proposals` only reviews requests
-                        // at `Shortlisted`.
-                        request.status = TransferRequestStatus::Shortlisted;
-                        plan.transfer_requests.push(request);
-                    }
+    fn commit(mut self, plan: &mut ClubTransferPlan, rep: f32) {
+        if self.watching {
+            self.file(plan, rep, self.existing.then_some(self.request.id));
+            return;
+        }
+        let matching = plan.transfer_requests.iter().find(|r| {
+            AdviceJobs::live(r)
+                && if self.existing {
+                    r.id == self.request.id
+                } else {
+                    IntakeScan::same_opening(r, &self.request)
+                }
+        });
+        let (id, budget) = if let Some(r) = matching {
+            if self.fee > r.budget_allocation {
+                return;
+            }
+            (r.id, r.budget_allocation)
+        } else {
+            let active = plan
+                .transfer_requests
+                .iter()
+                .filter(|r| AdviceJobs::live(r));
+            if active.clone().count() >= 8 {
+                return;
+            }
+            let committed: f64 = active.map(|r| r.budget_allocation).sum();
+            let free = (plan.available_budget() - committed).max(0.0);
+            let budget = self
+                .request
+                .budget_allocation
+                .max(self.fee)
+                .max(free * self.request.tier.envelope_share())
+                .min(free * SquadReviewPass::MAX_INVESTMENT_SHARE);
+            if budget <= 0.0 || budget < self.fee {
+                return;
+            }
+            self.request.advice_opened = Some(self.reading.read_on);
+            self.request.id = plan.next_request_id();
+            self.request.budget_allocation = budget;
+            plan.transfer_requests.push(self.request.clone());
+            (self.request.id, budget)
+        };
+        self.file(plan, rep, Some(id));
+        self.shortlist(plan, id, budget);
+    }
+
+    fn shortlist(self, plan: &mut ClubTransferPlan, id: u32, budget: f64) {
+        let player_id = self.player();
+        let candidate = ShortlistCandidate {
+            basis: Some(self.basis),
+            player_id,
+            score: self.score,
+            estimated_fee: self.fee,
+            status: ShortlistCandidateStatus::Available,
+        };
+        if let Some(previous) = plan
+            .shortlists
+            .iter_mut()
+            .find(|s| s.transfer_request_id == id)
+            .and_then(|s| s.candidates.iter_mut().find(|c| c.player_id == player_id))
+        {
+            if previous.status == ShortlistCandidateStatus::Available {
+                let changed_terms = previous.estimated_fee != candidate.estimated_fee
+                    || previous
+                        .basis
+                        .as_ref()
+                        .and_then(|b| b.advice.as_ref())
+                        .is_none_or(|a| {
+                            a.promise != self.request.promised_status
+                                || a.team != self.request.youth_team()
+                                || a.due != self.request.handover.map(|h| h.due)
+                        })
+                    || previous.basis.as_ref().is_none_or(|b| {
+                        b.reason.as_ref() != Some(&self.request.reason)
+                            || b.duty != self.request.duty
+                    });
+                if changed_terms
+                    && let Some(r) = plan
+                        .transfer_requests
+                        .iter_mut()
+                        .find(|r| r.id == id && r.named_target == Some(player_id))
+                {
+                    r.board_approved = None;
+                }
+                *previous = candidate;
+            }
+        } else {
+            plan.shortlist(self.reading, id, budget, candidate, None);
+        }
+        Self::rank_alternatives(plan, id);
+        if let Some(r) = plan.transfer_requests.iter_mut().find(|r| r.id == id)
+            && matches!(
+                r.status,
+                TransferRequestStatus::Pending | TransferRequestStatus::ScoutingActive
+            )
+        {
+            r.status = TransferRequestStatus::Shortlisted;
+        }
+    }
+    /// Keep the hearing or negotiation already in progress, and rank untried advice together.
+    fn rank_alternatives(plan: &mut ClubTransferPlan, id: u32) {
+        let pinned = plan
+            .transfer_requests
+            .iter()
+            .any(|r| r.id == id && r.board_approved == Some(true));
+        let Some(list) = plan
+            .shortlists
+            .iter_mut()
+            .find(|s| s.transfer_request_id == id)
+        else {
+            return;
+        };
+        let start = list.current_pursuit_index + usize::from(pinned);
+        let Some(remaining) = list.candidates.get_mut(start..) else {
+            return;
+        };
+        let advised = |c: &ShortlistCandidate| {
+            c.status == ShortlistCandidateStatus::Available
+                && c.basis.as_ref().is_some_and(|b| b.advice.is_some())
+        };
+        for alternatives in remaining.split_mut(|c| !advised(c)) {
+            alternatives.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.estimated_fee.total_cmp(&b.estimated_fee))
+                    .then_with(|| a.player_id.cmp(&b.player_id))
+            });
+        }
+    }
+}
+
+pub(crate) struct RecommendationIntake;
+impl RecommendationIntake {
+    /// Legacy allocations were request envelopes. Only agreement debits the financial reserve.
+    /// Keep terminal records, and let the next intake route their tips onto independently funded jobs.
+    fn retire_legacy(plan: &mut ClubTransferPlan) {
+        for r in &mut plan.transfer_requests {
+            if AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation {
+                r.status = TransferRequestStatus::Abandoned;
+                r.board_approved = None;
+                r.budget_allocation = 0.0;
+                for list in plan
+                    .shortlists
+                    .iter_mut()
+                    .filter(|s| s.transfer_request_id == r.id)
+                {
+                    list.allocated_budget = 0.0;
                 }
             }
         }
     }
-}
 
-/// The pass itself: scan every club, then commit.
-pub(crate) struct RecommendationIntake;
+    pub(crate) fn review_legacy(
+        country: &mut Country,
+        world: WorldPool<'_>,
+        market_map: &MarketMap,
+        date: NaiveDate,
+    ) {
+        if country.clubs.iter().any(|c| {
+            c.transfer_plan
+                .transfer_requests
+                .iter()
+                .any(|r| AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation)
+        }) {
+            Self::process(country, world, market_map, date, true);
+        }
+    }
 
-impl RecommendationIntake {
     pub(crate) fn run(
         country: &mut Country,
         world: WorldPool<'_>,
         market_map: &MarketMap,
         date: NaiveDate,
     ) {
-        let mut actions: Vec<RecommendationProcessAction> = Vec::new();
+        Self::process(country, world, market_map, date, false);
+    }
 
-        // Indexed player/summary resolution for the per-recommendation
-        // re-checks below (actions apply after the loop, so the index
-        // stays valid for the whole pass).
-        let player_lookup = CountryPlayerLookup::build(country);
-
-        for club in &country.clubs {
-            let plan = &club.transfer_plan;
-            if !plan.initialized {
+    fn process(
+        country: &mut Country,
+        world: WorldPool<'_>,
+        market_map: &MarketMap,
+        date: NaiveDate,
+        legacy_only: bool,
+    ) {
+        let lookup = CountryPlayerLookup::build(country);
+        for index in 0..country.clubs.len() {
+            let club = &country.clubs[index];
+            let legacy = club.transfer_plan.transfer_requests.iter().any(|r| {
+                AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation
+            });
+            if !legacy
+                && (legacy_only
+                    || !club.transfer_plan.initialized
+                    || club.transfer_plan.staff_recommendations.is_empty())
+            {
                 continue;
             }
-            IntakeScan {
+            let suitor = Suitor::of(country, club, date);
+            let rep = suitor.standing;
+            let actions = IntakeScan {
                 country,
                 club,
-                plan,
-                lookup: &player_lookup,
-                suitor: Suitor::of(country, club, date),
+                lookup: &lookup,
+                suitor,
                 world,
                 market_map,
                 date,
+                jobs: AdviceJobs::at(club, date),
             }
-            .stage(&mut actions);
+            .stage(legacy_only);
+            if legacy {
+                Self::retire_legacy(&mut country.clubs[index].transfer_plan);
+            }
+            for a in actions {
+                a.commit(&mut country.clubs[index].transfer_plan, rep);
+            }
         }
-
-        IntakeCommit::apply(country, actions);
     }
 }
 
 #[cfg(test)]
-mod readable_intake_tests {
-    use super::*;
-    use crate::transfers::pipeline::{
-        KnownPlayerMemory, RecommendationSource, RecommendationType, StaffRecommendation,
-    };
-    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestSummary};
-    use crate::transfers::view::world::WorldPoolIndex;
-    use crate::{PlayerFieldPositionGroup, PlayerPositionType};
-
-    struct Fx;
-
-    impl Fx {
-        fn recommendation(player_id: u32) -> StaffRecommendation {
-            StaffRecommendation {
-                player_id,
-                recommender_staff_id: 1,
-                source: RecommendationSource::ScoutNetwork,
-                recommendation_type: RecommendationType::ReadyForStepUp,
-                assessed_ability: 110,
-                assessed_potential: 120,
-                confidence: 0.8,
-                estimated_fee: 500_000.0,
-                date_recommended: TestDate::today(),
-            }
-        }
-
-        fn memory(player_id: u32) -> KnownPlayerMemory {
-            KnownPlayerMemory {
-                evidence: None,
-                player_id,
-                last_known_club_id: 70,
-                last_known_country_id: 2,
-                position: PlayerPositionType::MidfielderCenter,
-                position_group: PlayerFieldPositionGroup::Midfielder,
-                age: 25,
-                assessed_ability: 110,
-                assessed_potential: 120,
-                confidence: 0.8,
-                estimated_fee: 500_000.0,
-                last_seen: TestDate::today(),
-                official_appearances_seen: 2,
-                friendly_appearances_seen: 0,
-            }
-        }
-    }
-
-    /// A recommendation the gate reads as "may be shortlisted" opens a
-    /// request; one naming a man who no longer resolves opens nothing.
-    #[test]
-    fn intake_acts_only_on_a_player_the_gate_has_read() {
-        let mut club = TestClub::new(1).reputation(4_000).build();
-        club.transfer_plan.initialized = true;
-        club.transfer_plan.total_budget = 5_000_000.0;
-        for player_id in [81, 82] {
-            if player_id == 82 {
-                // Memory alone cannot make a missing player marketable.
-                club.transfer_plan
-                    .remember_known_player(Fx::memory(player_id));
-            }
-            club.transfer_plan
-                .staff_recommendations
-                .push(Fx::recommendation(player_id));
-        }
-        let country = TestCountry::new(1).clubs(vec![club]).build();
-        let readable = [TestSummary::new(81)
-            .club_id(70)
-            .country(2, "es")
-            .league(4_000, 0.4)
-            .salary(100_000)
-            .value(500_000.0)
-            .build()];
-        let index = WorldPoolIndex::build(&readable);
-        let lookup = CountryPlayerLookup::build(&country);
-        let club = &country.clubs[0];
-        let mut actions = Vec::new();
-        IntakeScan {
-            country: &country,
-            club,
-            plan: &club.transfer_plan,
-            lookup: &lookup,
-            suitor: Suitor::of(&country, club, TestDate::today()),
-            world: WorldPool::new(&readable, &index),
-            market_map: &MarketMap::default(),
-            date: TestDate::today(),
-        }
-        .stage(&mut actions);
-        let named: Vec<u32> = actions
-            .iter()
-            .map(|a| match &a.kind {
-                RecommendationProcessKind::CreateRequest { candidate, .. }
-                | RecommendationProcessKind::SeedShortlist { candidate, .. }
-                | RecommendationProcessKind::AddToShortlist { candidate, .. } => {
-                    candidate.player_id
-                }
-            })
-            .collect();
-        assert_eq!(named, vec![81]);
-    }
-}
+pub(super) mod tests;

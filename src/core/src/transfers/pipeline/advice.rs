@@ -12,9 +12,13 @@ use crate::transfers::scouting::exposure::{
 use crate::{Country, PlayerFieldPositionGroup, PositionCoverage, ReputationLevel};
 
 mod intake;
+#[cfg(test)]
+pub(crate) use intake::tests::Window as AdviceWindow;
+mod jobs;
+pub mod report;
 mod scan;
 
-use intake::RecommendationIntake;
+pub(crate) use intake::RecommendationIntake;
 use scan::StaffAdvicePass;
 
 /// Compact view of a listed-target candidate. Decouples the filter
@@ -565,8 +569,9 @@ impl StaffRecommendations {
         market_map: &MarketMap,
         date: NaiveDate,
     ) {
-        // Only runs weekly (same schedule as should_evaluate)
+        // Revisit old approvals before the next approach even between weekly intakes.
         if !MarketCadence::should_evaluate_for(&country.code, date) {
+            RecommendationIntake::review_legacy(country, world, market_map, date);
             return;
         }
         RecommendationIntake::run(country, world, market_map, date);

@@ -290,6 +290,16 @@ impl RoleLevels {
         })
     }
 
+    /// Drop every role the predicate rejects by zeroing its level; the dense
+    /// array keeps its shape so `can_play` reads the surviving roles.
+    pub(crate) fn retain(&mut self, keeps: impl Fn(PlayerPositionType) -> bool) {
+        for position in PlayerPositionType::ALL {
+            if !keeps(position) {
+                self.0[position as usize] = 0;
+            }
+        }
+    }
+
     /// His level in `role`, 0–20.
     pub fn level(&self, role: PlayerPositionType) -> f32 {
         self.0[role as usize] as f32 / 10.0

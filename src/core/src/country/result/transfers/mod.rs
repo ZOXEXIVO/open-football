@@ -4,6 +4,8 @@ pub(crate) mod execution;
 pub mod free;
 mod listings;
 mod negotiations;
+#[cfg(test)]
+mod tests;
 
 pub use listings::ListingPass;
 pub use negotiations::NegotiationPass;

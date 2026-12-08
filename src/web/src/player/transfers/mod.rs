@@ -1,7 +1,5 @@
 use core::transfers::TransferType;
-mod development;
 pub mod routes;
-use development::DevelopmentCareer;
 
 use crate::leagues::address::LeagueAddress;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -61,7 +59,6 @@ pub struct PlayerTransfersTemplate {
     pub transfer_status: PlayerTransferStatusDto,
     pub listing: Option<PlayerListingDto>,
     pub interested_clubs: Vec<PlayerInterestedClubDto>,
-    pub development: Vec<DevelopmentCareer>,
     pub monitoring: Vec<PlayerMonitoringClubDto>,
     pub monitoring_count: usize,
     pub negotiations: Vec<PlayerNegotiationDto>,
@@ -345,7 +342,6 @@ impl PlayerTransfersPage {
             transfer_status: view.transfer_status,
             listing: view.listing,
             interested_clubs: view.interested_clubs,
-            development: view.development,
             monitoring: view.monitoring,
             monitoring_count: view.monitoring_count,
             negotiations: view.negotiations,
@@ -356,7 +352,6 @@ impl PlayerTransfersPage {
 }
 
 struct TransfersView {
-    development: Vec<DevelopmentCareer>,
     transfer_status: PlayerTransferStatusDto,
     listing: Option<PlayerListingDto>,
     interested_clubs: Vec<PlayerInterestedClubDto>,
@@ -415,7 +410,6 @@ impl TransfersView {
                 i18n,
             ),
             listing: Self::listing(country, player),
-            development: DevelopmentCareer::for_player(data, player, i18n),
             negotiations: Self::negotiations(country, data, player),
             interested_clubs: data
                 .clubs_interested_in_player(player.id)
@@ -664,9 +658,10 @@ impl TransfersView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::player::events::routes::PlayerEventsRoutes;
+    use crate::player::PlayerRoutes;
     use crate::teams::transfers::routes::TeamTransfersRoutes;
     use axum::body::{Body, to_bytes};
+    use axum::http::header::LOCATION;
     use axum::http::{Request, StatusCode};
     use chrono::{NaiveDate, NaiveTime};
     use core::club::ClubAcademy;
@@ -1460,8 +1455,7 @@ mod tests {
             ai: crate::AiConfig::new(),
         };
         let world = state.world.clone();
-        let app = routes::PlayerTransfersRoutes::create()
-            .merge(PlayerEventsRoutes::create())
+        let app = PlayerRoutes::create()
             .merge(TeamTransfersRoutes::router())
             .with_state(state);
         let country_labels = [
@@ -1524,14 +1518,38 @@ mod tests {
                 localization.t("scout_monitoring")
             );
             let transfer_pages = [&html, &unmonitored];
-            for html in transfer_pages {
+            for (html, player) in transfer_pages.into_iter().zip([1, 3]) {
                 assert!(
                     !html.contains(localization.t("appearance_decisions")),
                     "{lang}"
                 );
                 assert!(!html.contains("appearance-decisions-"), "{lang}");
                 assert_eq!(html.matches(&monitoring_title).count(), 1, "{lang}");
+                assert!(!html.contains("fm-development-spell"));
+                let player_path = format!("/{lang}/players/{player}-seb-nava");
+                let (_, after_transfers) = html
+                    .split_once(&format!("href=\"{player_path}/transfers\""))
+                    .unwrap();
+                let next_tab = after_transfers.split_once("</a>").unwrap().1.trim_start();
+                assert!(next_tab.starts_with(&format!(
+                    "<a class=\"fm-tab\" href=\"{player_path}/development\">{}</a>",
+                    localization.t("development")
+                )));
+                let html = runtime.block_on(transfer_page_html(
+                    &app,
+                    format!("{player_path}/development"),
+                ));
+                assert!(html.contains(&format!(
+                    "class=\"fm-tab active\" href=\"{player_path}/development\" aria-current=\"page\""
+                )));
+                assert!(!html.contains(&monitoring_title));
                 assert!(html.contains(localization.t("development_future_first_team")));
+                for (key, rows) in [("development_paid", 5), ("development_received", 3)] {
+                    let heading = format!("<h5>{}</h5>", localization.t(key));
+                    let (_, account) = html.split_once(&heading).unwrap();
+                    let (account, _) = account.split_once("</dl>").unwrap();
+                    assert_eq!(account.matches("<dd>").count(), rows, "{lang} {key}");
+                }
                 assert!(
                     html.contains(
                         &localization
@@ -1546,7 +1564,8 @@ mod tests {
                         && html.contains("$ 260000")
                         && html.contains("$ 10000")
                 );
-                if html.contains("$ 200000") {
+                if player == 1 {
+                    assert!(html.contains("$ 200000"));
                     assert!(
                         html.contains(
                             &localization
@@ -1655,6 +1674,27 @@ mod tests {
         assert!(html.contains("No scouts currently watching this player"));
         assert!(!html.contains("scout-monitoring-table"));
         assert!(!html.contains("fm-pt-clubs"));
+
+        let empty = runtime.block_on(transfer_page_html(
+            &app,
+            "/en/players/2-seb-nava/development".into(),
+        ));
+        assert!(empty.contains(i18n.for_lang("en").t("no_development_history")));
+        assert!(!empty.contains("fm-development-spell"));
+        let redirect = runtime
+            .block_on(
+                app.oneshot(
+                    Request::get("/en/players/2/development")
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(redirect.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            redirect.headers()[LOCATION],
+            "/en/players/2-seb-nava/development"
+        );
 
         let snapshot = world.snapshot().unwrap();
         let plan = &snapshot.club(11).unwrap().transfer_plan;

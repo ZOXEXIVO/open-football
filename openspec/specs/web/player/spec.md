@@ -530,7 +530,9 @@ The Events page SHALL show agreed coaching or playing-time commitments and their
 
 Each dated record of continental interest SHALL retain the recruiting club, stage actually reached, and the known tournament, round and involvement that club saw.
 
-The player pages SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
+The Development tab at `/{lang}/players/{player_slug}/development` SHALL appear immediately after Transfers on every player page. It SHALL show a localized empty state when the player has no recorded development signings.
+
+The Development page SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
 
 #### Scenario: A scout watched the first leg
 

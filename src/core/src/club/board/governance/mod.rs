@@ -16,6 +16,7 @@ use crate::club::board::mandate::{FeeEnvelope, SigningMandate};
 use crate::club::board::ownership::OwnershipType;
 use crate::club::board::strategy::SquadProfile;
 use crate::club::board::vision::{FinancialStance, VisionYouthFocus};
+use crate::transfers::pipeline::advice::report::AdviceSupport;
 use crate::transfers::pipeline::{TransferNeedPriority, TransferNeedReason};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +95,10 @@ impl BoardTransferConcern {
 
 #[derive(Debug, Clone)]
 pub struct BoardTransferProposal {
+    /// The dated staff report's verdict on this candidate and job. When the
+    /// club is advised, the hearing follows the report's verdict rather than
+    /// reconstructing a sporting case from squad averages and shortlist score.
+    pub advice_support: AdviceSupport,
     pub fee: f64,
     pub allocated_budget: f64,
     pub remaining_transfer_budget: f64,
@@ -314,6 +319,11 @@ impl ClubBoard {
     }
 
     fn is_sporting_case_credible(&self, proposal: &BoardTransferProposal) -> bool {
+        match proposal.advice_support {
+            AdviceSupport::Supported => return true,
+            AdviceSupport::Unsupported => return false,
+            AdviceSupport::NotAdvised => {}
+        }
         if matches!(
             proposal.reason,
             TransferNeedReason::DevelopmentSigning
@@ -375,6 +385,7 @@ mod tests {
         reason: TransferNeedReason,
     ) -> BoardTransferProposal {
         BoardTransferProposal {
+            advice_support: AdviceSupport::NotAdvised,
             fee,
             allocated_budget: 1_000_000.0,
             remaining_transfer_budget: 10_000_000.0,

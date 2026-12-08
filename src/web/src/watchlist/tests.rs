@@ -267,6 +267,7 @@ impl PerformancePages {
         let slug = player.slug();
         let mut report = DetailedScoutingReport {
             basis: Some(ReportBasis {
+                advice: None,
                 confidence: 0.75,
                 date: today,
                 observer: Some(55),

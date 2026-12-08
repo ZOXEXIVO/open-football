@@ -7,6 +7,7 @@ use crate::transfers::deal::reason::TransferReasonBuilder;
 use crate::transfers::deal::retention::LoanBack;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::RecruitmentHorizon;
+use crate::transfers::pipeline::advice::report::{AdviceReport, AdviceSupport};
 use crate::transfers::scouting::recruitment::meeting::MeetingPass;
 use crate::transfers::value::asking::AskingPrice;
 use crate::transfers::view::player::PlayerView;
@@ -907,7 +908,18 @@ impl ApproachBuilder {
             .scouting_reports
             .iter()
             .find(|r| r.player_id == player_id);
-        let need_and_scout = TransferReasonBuilder::build_transfer_reason(request, scout_report);
+        let mut need_and_scout =
+            TransferReasonBuilder::build_transfer_reason(request, scout_report);
+        need_and_scout.advice = request
+            .and_then(|r| {
+                plan.shortlists
+                    .iter()
+                    .find(|s| s.transfer_request_id == r.id)
+            })
+            .and_then(|s| s.current_candidate())
+            .filter(|c| c.player_id == player_id)
+            .and_then(|c| c.basis.as_ref()?.advice.as_ref())
+            .map(|r| r.origin.clone());
         if generic_reason_fallback && need_and_scout.is_empty() {
             if is_loan {
                 TransferReason::key("signing_reason_loan")
@@ -1205,6 +1217,7 @@ impl PlausibilityReject {
                 TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
             )
         {
+            req.release_target();
             req.status = if has_next {
                 TransferRequestStatus::Shortlisted
             } else if req.priority == TransferNeedPriority::Critical {
@@ -1257,7 +1270,7 @@ pub struct ApproachPass;
 impl ApproachPass {
     fn prepare_offer(
         country: &mut Country,
-        candidate: ArrivalCandidate,
+        mut candidate: ArrivalCandidate,
         offer: &mut TransferOffer,
         mandate: &mut Option<SigningMandate>,
         request: u32,
@@ -1265,6 +1278,35 @@ impl ApproachPass {
         foreign: bool,
         date: NaiveDate,
     ) -> bool {
+        let buyer = offer.offering_club_id;
+        if let Some(club) = country.clubs.iter().find(|c| c.id == buyer)
+            && let Some(r) = club
+                .transfer_plan
+                .transfer_requests
+                .iter()
+                .find(|r| r.id == request)
+            && let Some(top) = club
+                .transfer_plan
+                .shortlists
+                .iter()
+                .find(|s| s.transfer_request_id == r.id)
+                .and_then(|s| s.current_candidate())
+            && let support = AdviceReport::support(country, club, r, top, date)
+            && support != AdviceSupport::NotAdvised
+        {
+            if support != AdviceSupport::Supported
+                || top.player_id != candidate.id
+                || r.named_target != Some(candidate.id)
+                || r.board_approved != Some(true)
+            {
+                return false;
+            }
+            candidate.roles.retain(|p| r.fits_shirt(p));
+            offer
+                .personal_terms
+                .get_or_insert_with(Default::default)
+                .squad_status_promise = PromisedSquadStatus::of_status(&r.promised_status);
+        }
         ArrivalProjection::offer_requested_team(country, offer, Some(request));
         if let Some(current) = *mandate
             && let MandatePurpose::Heir {
@@ -1505,7 +1547,13 @@ impl ApproachPass {
         age: u8,
         prospect: &ProspectSigningContext,
     ) -> Option<TransferApproach> {
-        if request.tier.prefers_loan()
+        let affordable_cover = request.advice_opened.is_some()
+            && request.reason == TransferNeedReason::DepthCover
+            && buying_club_balance > 0
+            && estimated_fee <= request.budget_allocation
+            && estimated_fee <= budget;
+        if !affordable_cover
+            && request.tier.prefers_loan()
             && !matches!(request.reason, TransferNeedReason::FormationGap)
         {
             return Some(TransferApproach::Loan);
@@ -2444,6 +2492,7 @@ impl ApproachPass {
                         .iter_mut()
                         .find(|r| r.id == shortlist.transfer_request_id)
                 {
+                    req.release_target();
                     req.status = TransferRequestStatus::Shortlisted;
                 }
             }

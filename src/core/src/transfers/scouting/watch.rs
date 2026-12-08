@@ -48,7 +48,9 @@
 use super::watchlist::MarketKnowledge;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::pipeline::StaffRecommendations;
+use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::player::PlayerView;
 use crate::transfers::view::world::ForeignPool;
@@ -752,26 +754,36 @@ impl FormWatch {
                 // A standing find on a player the department already has a
                 // stale file on RAISES that file rather than being dropped
                 // because one exists.
-                if !plan.file_observation(
-                    action.reading,
-                    FileObservation {
-                        scout_staff_id: action.recommender_staff_id,
-                        player_id: action.player_id,
-                        source: ScoutMonitoringSource::StaffRecommendation,
-                        transfer_request_id: None,
-                        origin_assignment_id: None,
-                        region: None,
-                        assessed_ability: action.assessed_ability,
-                        assessed_potential: action.assessed_potential,
-                        confidence: action.confidence,
-                        role_fit: 1.0,
-                        estimated_value: action.estimated_value,
-                        risk_flags: Vec::new(),
-                        is_match: false,
-                    },
-                    action.observed.clone(),
-                    date,
-                ) {
+                let already_read = plan
+                    .find_monitoring(action.recommender_staff_id, action.player_id)
+                    .is_some_and(|row| {
+                        row.appearance_at_discovery
+                            .as_ref()
+                            .zip(action.observed.as_ref())
+                            .is_some_and(|((_, old), new)| old.same_reading(new))
+                    });
+                if !already_read
+                    && !plan.file_observation(
+                        action.reading,
+                        FileObservation {
+                            scout_staff_id: action.recommender_staff_id,
+                            player_id: action.player_id,
+                            source: ScoutMonitoringSource::StaffRecommendation,
+                            transfer_request_id: None,
+                            origin_assignment_id: None,
+                            region: None,
+                            assessed_ability: action.assessed_ability,
+                            assessed_potential: action.assessed_potential,
+                            confidence: action.confidence,
+                            role_fit: 0.0,
+                            estimated_value: action.estimated_value,
+                            risk_flags: Vec::new(),
+                            is_match: false,
+                        },
+                        action.observed.clone(),
+                        date,
+                    )
+                {
                     continue;
                 }
 
@@ -990,6 +1002,14 @@ impl FormWatch {
                 ),
             );
         }
+        let role = AdviceReport::reading(
+            club,
+            recommender_id,
+            suitor.country_id,
+            s,
+            s.position,
+            TacticalDuty::for_shirt(s.position, None),
+        );
         WatchAction {
             club_id: club.id,
             recommender_staff_id: recommender_id,
@@ -1005,12 +1025,9 @@ impl FormWatch {
                 .observed(&s.experience)
                 .or_else(|| s.experience.sample())
                 .cloned(),
-            assessed_ability: s.skill_ability,
-            assessed_potential: cand.estimated_potential,
-            // Confidence scales with discovery strength so a clear
-            // find lands meeting-ready — the interest can flow
-            // straight into the shortlist when the window opens.
-            confidence: (0.5 + (discovery / 100.0) * 0.35).min(0.85),
+            assessed_ability: role.for_shirt().map_or(0, |r| r.level.round() as u8),
+            assessed_potential: role.projection().map_or(0, |r| r.level.round() as u8),
+            confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
             estimated_value: s.estimated_value,
             reading: FileReading::of(
                 &TransferMovePlausibility::read(suitor, s, MoveTerms::purchase(true), market_map),
@@ -1173,9 +1190,7 @@ mod breakout_watch_tests {
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
     use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};
-    use crate::transfers::pipeline::{
-        SellerPlausibilityContext, TransferNeedReason, TransferRequestStatus,
-    };
+    use crate::transfers::pipeline::{SellerPlausibilityContext, TransferNeedReason};
     use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
     use crate::transfers::squad::bands::TierBands;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
@@ -1704,6 +1719,7 @@ mod breakout_watch_tests {
                     .regulations
                     .foreign_player_limit = Some(0);
             }
+            ShortlistPass::evaluate_board_approvals(data.country_mut(1).unwrap(), opened);
             if domestic {
                 ApproachPass::initiate_negotiations(data.country_mut(1).unwrap(), &map, opened);
             } else {
@@ -1819,47 +1835,37 @@ mod breakout_watch_tests {
         );
     }
 
-    /// …and the recommendation becomes a REQUEST — the marquee path.
-    /// With no vacancy anywhere in the buyer's plan, the player's form
-    /// itself opens the need, the shortlist, and so the road to a bid.
+    /// Goals can put him on the department's books while a duty remains unobserved.
     #[test]
-    fn the_recommendation_opens_a_marquee_request() {
+    fn public_interest_without_a_role_reading_stays_a_discovery() {
         let mut country = Fx::country(8_200);
-        let rep_score = country.clubs[0].teams.teams[0].reputation.overall_score();
-        let ability =
-            TierBands::tier_starter_ca_score(rep_score, PlayerFieldPositionGroup::Midfielder);
-        let star = Fx::massalyga(ability);
+        let rep = country.clubs[0].teams.teams[0].reputation.overall_score();
+        let star = Fx::massalyga(TierBands::tier_starter_ca_score(
+            rep,
+            PlayerFieldPositionGroup::Midfielder,
+        ));
         let index = WorldPoolIndex::build(from_ref(&star));
-        let pool = WorldPool::new(from_ref(&star), &index).foreign(country.id);
-
-        FormWatch::scan_breakout_form(&mut country, pool, &MarketMap::default(), Fx::monday());
-        assert!(country.clubs[0].transfer_plan.transfer_requests.is_empty());
-
-        StaffRecommendations::process_staff_recommendations(
+        let pool = WorldPool::new(from_ref(&star), &index);
+        FormWatch::scan_breakout_form(
             &mut country,
-            pool.world(),
+            pool.foreign(1),
             &MarketMap::default(),
             Fx::monday(),
         );
-
+        StaffRecommendations::process_staff_recommendations(
+            &mut country,
+            pool,
+            &MarketMap::default(),
+            Fx::monday(),
+        );
         let plan = &country.clubs[0].transfer_plan;
-        let request = plan
-            .transfer_requests
-            .iter()
-            .find(|r| r.reason == TransferNeedReason::StaffRecommendation);
         assert!(
-            request.is_some(),
-            "a high-confidence breakout find must open its own transfer request"
+            plan.staff_recommendations
+                .iter()
+                .any(|r| r.player_id == star.player_id)
         );
-        let request = request.unwrap();
-        assert_ne!(request.status, TransferRequestStatus::Abandoned);
-        assert!(
-            plan.shortlists.iter().any(|s| {
-                s.transfer_request_id == request.id
-                    && s.candidates.iter().any(|c| c.player_id == star.player_id)
-            }),
-            "the player himself must be the shortlisted candidate on that request"
-        );
+        assert!(plan.transfer_requests.is_empty());
+        assert!(plan.shortlists.is_empty());
     }
 
     #[test]

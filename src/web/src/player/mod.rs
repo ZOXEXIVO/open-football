@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod awards;
 pub mod contract;
+pub mod development;
 pub mod events;
 pub mod get;
 pub mod history;
@@ -33,6 +34,7 @@ impl PlayerRoutes {
             .merge(awards::routes::PlayerAwardsRoutes::create())
             .merge(matches::routes::PlayerMatchesRoutes::create())
             .merge(transfers::routes::PlayerTransfersRoutes::create())
+            .merge(development::PlayerDevelopmentPage::router())
             .merge(relations::routes::PlayerRelationsRoutes::create())
             .merge(history::routes::PlayerHistoryRoutes::create())
             .merge(newspaper::routes::PlayerNewspaperRoutes::create())

@@ -2,6 +2,7 @@
 
 use super::development::DevelopmentCapacity;
 use super::youth::YouthRecruitment;
+use crate::PlayerPositionType;
 use crate::club::board::mandate::{
     MandatePurpose, PlannedShirt, ProspectAppraisal, ProspectDestination, ProspectObjective,
     SigningMandate,
@@ -21,8 +22,8 @@ use crate::transfers::deal::offer::{
 };
 use crate::transfers::loan::PlacementMinutes;
 use crate::transfers::pipeline::TransferNeedReason;
-use crate::transfers::pipeline::TransferRequestStatus;
 use crate::transfers::pipeline::processor::PlayerSummary;
+use crate::transfers::pipeline::{TransferRequest, TransferRequestStatus};
 use crate::transfers::scouting::judgement::ScoutView;
 use crate::transfers::value::UpgradeMath;
 use crate::transfers::view::club::{ArrivalRoom, ClubView};
@@ -313,6 +314,40 @@ pub(crate) struct ArrivalProjection {
 }
 
 impl ArrivalProjection {
+    pub(crate) fn booked_shirts(
+        country: &Country,
+        buyer: u32,
+        except: u32,
+        position: PlayerPositionType,
+        date: NaiveDate,
+        term: ArrivalTerm,
+    ) -> usize {
+        Self::reservations(country, buyer, except, date, term)
+            .iter()
+            .filter(|s| s.role.position == position)
+            .count()
+    }
+
+    pub(crate) fn has_role(
+        country: &Country,
+        buyer: u32,
+        mut candidate: ArrivalCandidate,
+        request: &TransferRequest,
+        date: NaiveDate,
+    ) -> bool {
+        candidate.roles.retain(|p| request.fits_shirt(p));
+        let start = request.handover.map_or(0, |h| Self::offset(date, h.due));
+        Self::read_during(
+            country,
+            buyer,
+            candidate,
+            request.promised_status.clone(),
+            start..start.saturating_add(365),
+            date,
+        )
+        .is_some_and(|p| request.fits_shirt(p.role.position) && p.role.share > 0.0)
+    }
+
     pub(crate) fn home_share(
         country: &Country,
         buyer: u32,
@@ -898,8 +933,12 @@ impl ArrivalProjection {
         if days == 0 {
             return false;
         }
-        let candidate = PlayerView::find_player_in_country(country, candidate.id)
-            .map_or(candidate, |player| ArrivalCandidate::observed(player, date));
+        let candidate =
+            PlayerView::find_player_in_country(country, candidate.id).map_or(candidate, |player| {
+                let mut observed = ArrivalCandidate::observed(player, date);
+                observed.roles.retain(|p| candidate.roles.can_play(p));
+                observed
+            });
         Self::read(
             country,
             buyer,

@@ -7,6 +7,7 @@
     <a class="fm-tab{% if active_tab == "contract" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/contract">{{ i18n.t("contract") }}</a>
     <a class="fm-tab{% if active_tab == "newspaper" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/newspaper">{{ i18n.t("news") }}{% if news_count > 0 %} <span class="fm-tab-badge">{{ news_count }}</span>{% endif %}</a>
     <a class="fm-tab{% if active_tab == "transfers" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/transfers">{{ i18n.t("transfers") }}{% if interested_clubs_count > 0 %} <span class="fm-tab-badge">{{ interested_clubs_count }}</span>{% endif %}</a>
+    <a class="fm-tab{% if active_tab == "development" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/development"{% if active_tab == "development" %} aria-current="page"{% endif %}>{{ i18n.t("development") }}</a>
     <a class="fm-tab{% if active_tab == "relations" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/relations">{{ i18n.t("relations") }}</a>
     <a class="fm-tab{% if active_tab == "events" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/events">{{ i18n.t("events") }}{% if events_count > 0 %} <span class="fm-tab-badge">{{ events_count }}</span>{% endif %}</a>
     <a class="fm-tab{% if active_tab == "awards" %} active{% endif %}" href="/{{ lang }}/players/{{ player_slug }}/awards">{{ i18n.t("awards") }}{% if awards_count > 0 %} <span class="fm-tab-badge">{{ awards_count }}</span>{% endif %}</a>
@@ -31,6 +32,16 @@
 {% block scripts_layout %}
 <script>
 (function() {
+    var activeTab = document.querySelector('.fm-tabbar .fm-tab.active');
+    if (activeTab) {
+        var bar = activeTab.parentElement;
+        var tabBounds = activeTab.getBoundingClientRect();
+        var barBounds = bar.getBoundingClientRect();
+        if (tabBounds.right > barBounds.right || tabBounds.left < barBounds.left) {
+            bar.scrollLeft += tabBounds.left - barBounds.left - (bar.clientWidth - tabBounds.width) / 2;
+        }
+    }
+
     var dd = document.getElementById('player-edit-dd');
     if (!dd) return;
     var playerId = dd.dataset.playerId;

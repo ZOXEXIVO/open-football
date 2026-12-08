@@ -7,6 +7,7 @@ use crate::club::board::{BoardTransferDecision, BoardTransferProposal};
 use crate::club::player::contract::contract::ClubLevelAnchor;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::pipeline::TransferNeedPriority;
+use crate::transfers::pipeline::advice::report::AdviceSupport;
 use crate::transfers::squad::plan::{BriefTier, MoneySlack};
 use crate::transfers::value::upgrade::UpgradeMath;
 use crate::{Club, Person, Player};
@@ -69,6 +70,7 @@ impl Club {
         );
 
         let proposal = BoardTransferProposal {
+            advice_support: AdviceSupport::NotAdvised,
             fee,
             allocated_budget: fee,
             remaining_transfer_budget: self

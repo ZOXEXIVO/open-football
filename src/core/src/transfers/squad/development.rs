@@ -522,11 +522,11 @@ impl<'a> DevelopmentCapacity<'a> {
                 }) || talk.reason.key
                     == TransferNeedReason::DevelopmentSigning.as_signing_reason_key());
             if let Some(group) = group {
-                if let Some(team) = talk
-                    .mandate
-                    .and_then(|m| m.prospect_appraisal)
-                    .and_then(|a| a.youth_team)
-                {
+                if let Some(team) = talk.current_offer.youth_team().or_else(|| {
+                    talk.mandate
+                        .and_then(|m| m.prospect_appraisal)
+                        .and_then(|a| a.youth_team)
+                }) {
                     self.youth.reserve(team, group);
                 }
                 self.groups[group.index()].reserve_arrival(development);

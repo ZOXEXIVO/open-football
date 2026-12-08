@@ -45,11 +45,13 @@ use crate::transfers::view::world::WorldPool;
 use crate::transfers::{MarketMap, ScoutingRegion};
 use crate::{
     Player, PlayerFieldPositionGroup, PlayerPositionType, PlayerPreferredFoot, ReputationLevel,
+    RoleFamiliarity,
 };
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use self::advice::StaffRecommendations;
+use self::advice::report::AdviceReport;
 pub use self::circulation::MarketCirculation;
 pub use self::processor::{PlayerSummary, SellerPlausibilityContext};
 pub use self::trace::TransferTrace;
@@ -685,6 +687,9 @@ pub struct Handover {
 
 #[derive(Debug, Clone)]
 pub struct TransferRequest {
+    /// Set when staff intake opened this request from a tip. The date anchors
+    /// the advice case that must still support the named candidate.
+    pub advice_opened: Option<NaiveDate>,
     pub duty: TacticalDuty,
     pub internal_cover: Option<u32>,
     pub(crate) contact_decisions: Vec<ManagerContact>,
@@ -844,6 +849,7 @@ impl TransferRequest {
         };
 
         TransferRequest {
+            advice_opened: None,
             duty: TacticalDuty::for_shirt(position, None),
             internal_cover: None,
             contact_decisions: Vec::new(),
@@ -914,6 +920,21 @@ impl TransferRequest {
         self.preferred_foot = brief.foot;
         self.urgency = brief.urgency;
         self
+    }
+
+    /// Forget the named target and the board's verdict on him. The request
+    /// keeps its job but must earn a new hearing for whoever comes next.
+    pub(crate) fn release_target(&mut self) {
+        self.named_target = None;
+        self.board_approved = None;
+    }
+
+    /// The formation can spell a central shirt as its left or right seat.
+    pub(crate) fn fits_shirt(&self, position: PlayerPositionType) -> bool {
+        self.position == position
+            || (self.position.position_group() == position.position_group()
+                && TacticalDuty::for_shirt(position, None) == self.duty
+                && RoleFamiliarity::conversion(self.position, position) >= 0.8)
     }
 
     /// Name the man whose shirt the club is shopping for.
@@ -1186,6 +1207,9 @@ pub struct ScoutingAssignment {
 /// Which job and which source support a scout's opinion.
 #[derive(Clone, Debug)]
 pub struct ReportBasis {
+    /// The staff report that put this candidate in front of the club, when
+    /// the opinion came from a recommendation rather than ordinary scouting.
+    pub advice: Option<AdviceReport>,
     pub confidence: f32,
     pub observer: Option<u32>,
     pub date: NaiveDate,
@@ -1200,6 +1224,7 @@ impl ReportBasis {
     #[cfg(test)]
     pub(crate) fn recorded(player: &Player, date: NaiveDate) -> Self {
         Self {
+            advice: None,
             confidence: 0.8,
             observer: Some(74),
             date,
@@ -1231,6 +1256,7 @@ impl ReportBasis {
             None
         };
         Self {
+            advice: None,
             confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
             observer,
             date,

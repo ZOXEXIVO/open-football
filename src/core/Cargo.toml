@@ -43,20 +43,20 @@ deunicode = "1.6"
 # SipHash is DoS-resistant but slow; the sim's hot ID lookups
 # (player/team resolution, per-player relations) don't need that and the
 # world is iteration-order-independent, so FxHash is a safe drop-in.
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.4"
 
 [dev-dependencies]
 # The career tests check their database reference tables against the shipped
 # database itself.
 flate2 = "1.1.11"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # The function-structure architecture test parses production sources.
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 
 [build-dependencies]
 # The build-time function-structure gate parses production sources (see
 # build.rs and build/function_structure.rs).
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 
 [lints]
 workspace = true
