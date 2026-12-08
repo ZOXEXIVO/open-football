@@ -5040,7 +5040,7 @@ mod seller_fee_floor_tests {
 
     #[test]
     fn opening_window_seller_replay() {
-        use crate::club::process::{DepartedPlayer, DepartureKind};
+        use crate::club::tick::{DepartedPlayer, DepartureKind};
         use crate::utils::random::engine::RandomEngine;
         let _seed = RandomEngine::hold_seed_for_test(17);
         for foreign in [false, true] {

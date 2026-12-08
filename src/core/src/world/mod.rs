@@ -15,7 +15,7 @@
 //! * [`national`] — world-level call-ups and their release.
 //!
 //! The daily tick that drives these lives one level up in
-//! [`crate::simulator`]; nothing here knows about ordering.
+//! [`crate::world::tick`]; nothing here knows about ordering.
 
 pub(crate) mod bootstrap;
 mod country_info;
@@ -26,8 +26,10 @@ pub use external::{ExternalRegistration, ExternalRegistrations, ExternalSale};
 pub(crate) mod free_agents;
 mod market;
 mod national;
+pub mod tick;
 
 pub use country_info::CountryInfo;
 pub use data::SimulatorData;
 pub use flow::FreeAgentFlowCounters;
 pub use free_agents::FreeAgentPool;
+pub use tick::*;

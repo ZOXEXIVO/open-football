@@ -11,15 +11,15 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::events::TransferCompletion;
 use crate::club::player::happiness::PlayingTimeFrustrationConfig;
 use crate::club::player::mind::SpellChange;
-use crate::club::process::squad::ReturnBid;
-use crate::club::process::{DepartedPlayer, DepartureKind};
 use crate::club::staff::SeparationCause;
 use crate::club::staff::SpellCloser;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::reputation::{Achievement, AchievementType};
 #[cfg(test)]
 use crate::club::team::squad::ContractRenewalManager;
-use crate::country::process::PromotionRelegationSwap;
+use crate::club::tick::squad::ReturnBid;
+use crate::club::tick::{DepartedPlayer, DepartureKind};
+use crate::country::tick::PromotionRelegationSwap;
 use crate::league::League;
 use crate::league::LeagueLadder;
 use crate::shared::{Currency, CurrencyValue};

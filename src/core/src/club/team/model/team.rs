@@ -7,19 +7,19 @@ use crate::club::staff::coach::{PlanReading, PlannedRole, ShareClimate};
 use crate::club::staff::perception::CoachProfile;
 use crate::club::staff::perception::FootballObserver;
 use crate::club::team::behaviour::TeamBehaviour;
+use crate::club::team::tick::TeamTick;
 use crate::club::team::{
     Achievement, CaptaincyAssigner, ChemistryContextBuilder, CompetitionType, MatchOutcome,
     MatchResultInfo, MentorshipProcessor, PlayingStandard, PreventiveRestPass, SquadLadder,
     SquadSocialViewBuilder, SquadStandingViewBuilder, SquadStatusUpdater, TeamBuilder,
-    TeamCoachingScores, TeamFixtureWindow, TeamLeagueHistory, TeamSocialDebug, TeamSocialSnapshot,
-    TeamType,
+    TeamFixtureWindow, TeamLeagueHistory, TeamSocialDebug, TeamSocialSnapshot, TeamType,
 };
 use crate::context::GlobalContext;
 use crate::shared::CurrencyValue;
 use crate::{
     MatchHistory, MatchTacticType, Player, PlayerCollection, StaffCollection, Tactics,
-    TacticsSelector, TeamInfo, TeamReputation, TeamResult, TeamTraining, TrainingSchedule,
-    TransferItem, Transfers,
+    TacticsSelector, TeamInfo, TeamReputation, TeamResult, TrainingSchedule, TransferItem,
+    Transfers,
 };
 use chrono::NaiveDate;
 use std::borrow::Cow;
@@ -188,57 +188,7 @@ impl Team {
     }
 
     pub fn simulate(&mut self, ctx: GlobalContext<'_>) -> TeamResult {
-        if ctx.simulation.is_month_beginning() {
-            self.run_monthly_pass(ctx.simulation.date.date());
-        }
-        // The plan is redrawn monthly, on a change of shape, and on the
-        // day a man joins or leaves.
-        self.revise_coach_squad_plan(
-            ctx.simulation.date.date(),
-            ctx.club.as_ref().map(|club| club.development_lean),
-        );
-
-        if ctx.simulation.is_week_beginning() {
-            self.run_weekly_pass(ctx.simulation.date.date());
-        }
-
-        // Pick (or keep) the team tactic before simulating players so the
-        // player context carries the right formation for role-fit checks.
-        if self.tactics.is_none() {
-            self.tactics = Some(TacticsSelector::on(
-                self,
-                self.staffs.head_coach(),
-                ctx.simulation.date.date(),
-            ));
-        };
-
-        let effective_league_rep = self.effective_league_reputation(&ctx);
-        let mut player_ctx = ctx.with_team_reputation(self.id, self.reputation.overall_score());
-        if let Some(team_ctx) = player_ctx.team.as_mut() {
-            team_ctx.team_type = Some(self.team_type);
-            team_ctx.league_reputation = Some(effective_league_rep);
-            team_ctx.coaching = Some(TeamCoachingScores::from_staffs(&self.staffs));
-            if let Some(tac) = self.tactics.as_ref() {
-                team_ctx.formation = Some(*tac.positions());
-            }
-        }
-
-        TeamResult::new(
-            self.id,
-            self.players.simulate(&player_ctx),
-            self.staffs.simulate(&ctx),
-            self.behaviour.simulate(
-                &mut self.players,
-                &mut self.staffs,
-                ctx.with_team_behaviour(
-                    self.id,
-                    self.team_type,
-                    self.captain_id,
-                    self.vice_captain_id,
-                ),
-            ),
-            TeamTraining::train(self, ctx.simulation.date, ctx.club_facilities_training()),
-        )
+        TeamTick::run(self, ctx)
     }
 
     /// League reputation of the competition this team actually plays in.
@@ -247,7 +197,7 @@ impl Team {
     /// half the senior league's strength — youth football tracks the
     /// club's footballing environment, it is not the top flight and not
     /// a vacuum either.
-    fn effective_league_reputation(&self, ctx: &GlobalContext<'_>) -> u16 {
+    pub(crate) fn effective_league_reputation(&self, ctx: &GlobalContext<'_>) -> u16 {
         if self.league_reputation > 0 {
             return self.league_reputation;
         }
@@ -268,7 +218,7 @@ impl Team {
     /// Monthly tick — squad statuses and captaincy reappointment. Runs
     /// on the 1st of each month so the armband never drifts off a
     /// retiring veteran or onto a newcomer who hasn't earned it yet.
-    fn run_monthly_pass(&mut self, date: NaiveDate) {
+    pub(crate) fn run_monthly_pass(&mut self, date: NaiveDate) {
         SquadStatusUpdater::apply(self, date);
         CaptaincyAssigner::assign(self, date);
     }
@@ -497,7 +447,7 @@ impl Team {
     /// preventive rest, and the squad social-view snapshot. Runs before
     /// any per-player development so today's mentoring drift is already
     /// visible when weekly skill growth is computed.
-    fn run_weekly_pass(&mut self, week_date: NaiveDate) {
+    pub(crate) fn run_weekly_pass(&mut self, week_date: NaiveDate) {
         self.settle_promises_with_the_coach(week_date);
 
         let hoy_wwy = self.staffs.best_youth_development_wwy(10);
@@ -1036,7 +986,7 @@ mod payroll_tests {
     fn football_audit_credits_the_coach_released_by_a_later_country_on_review_day() {
         use crate::club::staff::StaffStub;
         use crate::continent::ContinentResult;
-        use crate::simulator::WorldMatchdayResult;
+        use crate::world::tick::WorldMatchdayResult;
 
         let (mut team, due) = AssuranceFixture::settled(88);
         let promises = team.players.players[0].claim_assurances(None);

@@ -51,7 +51,7 @@ rustc-hash = "2.1.4"
 flate2 = "1.1.11"
 serde_json = "1.0.157"
 # The function-structure architecture test parses production sources.
-syn = { version = "3", features = ["full"] }
+syn = { version = "3", features = ["full", "visit"] }
 
 [build-dependencies]
 # The build-time function-structure gate parses production sources (see

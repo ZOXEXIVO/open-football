@@ -5,7 +5,7 @@ use crate::continent::{
     ContinentalCompetitions, ContinentalQualification, ContinentalRankings, ContinentalRegulations,
     EconomicZone,
 };
-use crate::country::process::CountryMatchdayResults;
+use crate::country::tick::CountryMatchdayResults;
 use crate::country::{CountryPendingState, CountryResult};
 use crate::league::FixtureRest;
 use crate::league::result::WorldSnapshot;

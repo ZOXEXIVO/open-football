@@ -24,8 +24,8 @@ use crate::club::player::contract::PlayerSquadStatus;
 #[cfg(test)]
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
-use crate::club::process::DepartedPlayer;
 use crate::club::staff::perception::{FootballObserver, RoleAssessment};
+use crate::club::tick::DepartedPlayer;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{

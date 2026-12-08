@@ -29,7 +29,7 @@ use std::cmp::Ordering;
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
-use crate::club::process::{DepartedPlayer, DepartureKind};
+use crate::club::tick::{DepartedPlayer, DepartureKind};
 use crate::transfers::squad::outlook::DepartureOutlook;
 use crate::transfers::value::PlayerValuationCalculator;
 

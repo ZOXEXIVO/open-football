@@ -1,5 +1,5 @@
 use super::*;
-use crate::club::process::SellerCover;
+use crate::club::tick::SellerCover;
 use crate::country::result::transfers::TransferTick;
 use crate::transfers::deal::negotiation::SellerAgreement;
 use crate::utils::random::engine::RandomEngine;

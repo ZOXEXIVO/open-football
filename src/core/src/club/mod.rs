@@ -9,17 +9,17 @@ pub mod mood;
 pub mod news;
 pub mod person;
 pub mod player;
-pub mod process;
 pub mod relations;
 pub mod result;
 pub mod staff;
 pub mod status;
 pub mod team;
+pub mod tick;
 pub mod transfers;
 
 // Re-export all simple modules
 pub use self::club::*;
-pub use self::process::*;
+pub use self::tick::*;
 pub use academy::{
     AcademyDevelopmentIdentity, AcademyPathwayPolicy, AcademyPipelineHealth, AcademyPlayerPhase,
     AcademyReadinessScorer, AcademyTier, AcademyTuning, ClubAcademy,

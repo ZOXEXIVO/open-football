@@ -1,5 +1,6 @@
 use super::debt::DebtProfile;
 use super::revenue::ParachuteEntitlement;
+use super::system::{FinanceSchedule, FinanceTickContext};
 use crate::context::GlobalContext;
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
@@ -201,40 +202,13 @@ impl ClubFinances {
     }
 
     pub fn simulate(&mut self, ctx: &GlobalContext<'_>) -> ClubFinanceResult {
-        let mut result = ClubFinanceResult::new();
-        let club_name = ctx.club.as_ref().expect("no club found").name;
-        let club_id = ctx.club.as_ref().map(|c| c.id).unwrap_or(0);
-        result = result.with_club(club_id);
-
-        if ctx.simulation.is_month_beginning() {
-            debug!("club: {}, finance: start new month", club_name);
-            // Distress check uses the trailing wage average — read it
-            // BEFORE clearing the in-progress month, otherwise the
-            // post-clear `expense_player_wages` is zero and every club
-            // looks one dollar from administration.
-            let avg_wages = self.trailing_avg_monthly_wages(ctx.simulation.date.date());
-            let level = DistressLevel::classify(self.balance.balance, avg_wages);
-            result.is_in_distress = !matches!(level, DistressLevel::None);
-            result.distress_level = level;
-            // Persist for the board's budget recompute. See the field docs
-            // on `distress_level` for why this is stored rather than applied
-            // to the budgets in place.
-            self.distress_level = level;
-
-            self.start_new_month(club_name, ctx.simulation.date.date());
-
-            result.expired_sponsorships =
-                self.sponsorship.remove_expired(ctx.simulation.date.date());
-            // Signal the result-stage that the sponsorship book should be
-            // reconciled this tick — it re-signs expired deals and tops
-            // the portfolio up toward the reputation-tier target.
-            result.is_month_start = true;
-        }
-
+        let tick = FinanceTickContext::prepare(ctx.clone());
+        let mut result = ClubFinanceResult::new().with_club(tick.club_id());
+        FinanceSchedule::standard().run(self, &tick, &mut result);
         result
     }
 
-    fn start_new_month(&mut self, club_name: &str, date: NaiveDate) {
+    pub(super) fn start_new_month(&mut self, club_name: &str, date: NaiveDate) {
         debug!(
             "club: {}, finance: add history, date = {}, balance = {}, income={}, outcome={}",
             club_name, date, self.balance.balance, self.balance.income, self.balance.outcome

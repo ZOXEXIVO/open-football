@@ -14,7 +14,6 @@ use crate::club::player::happiness::HappinessEvent;
 use crate::club::player::happiness::{
     ClubMoraleContext, PlayingTimeFrustrationConfig, TeamSeasonState,
 };
-use crate::club::player::injury::processing::MedicalStaffQuality;
 use crate::club::player::interaction::ManagerInteractionLog;
 use crate::club::player::language::{LanguageProfile, PlayerLanguage};
 use crate::club::player::load::PlayerLoad;
@@ -29,10 +28,11 @@ use crate::club::player::squad::plan::ClosedPlayerPlan;
 use crate::club::player::statistics::{
     AppearanceContext, MatchExperienceBackground, StuckCareerScan,
 };
+use crate::club::player::tick::PlayerTick;
+use crate::club::player::tick::PlayerTickOptions;
 use crate::club::player::traits::PlayerTrait;
 use crate::club::player::transfer::availability::AvailabilityMarketState;
 use crate::club::player::transfer::free::{FreeAgentMarketState, PreContractAgreement};
-use crate::club::player::transfer::processing::TransferDesireContext;
 use crate::club::player::transfer::request::TransferRequestStanding;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::staff::perception::ability::PublicAssessmentCache;
@@ -1804,115 +1804,17 @@ impl Player {
         ctx: &GlobalContext<'_>,
         skip_natural_development: bool,
     ) -> PlayerResult {
-        let now = ctx.simulation.date;
-
-        let mut result = PlayerResult::new(self.id);
-
-        // Age the rolling workload windows before anything reads them today.
-        // Cheap and idempotent — safe to call before every other step. The
-        // form target lets a benched player's stale form fade back toward
-        // neutral (nudged by how he's training) so poor form can't strand
-        // him out of the side forever.
-        let form_target = self.training.form_recovery_baseline();
-        self.load
-            .daily_decay_with_form_target(now.date(), form_target);
-
-        // Birthday
-        if DateUtils::is_birthday(self.birth_date, now.date()) {
-            self.behaviour.try_increase();
-        }
-
-        if self
-            .matchday_assignment
-            .is_some_and(|a| a.date <= now.date())
-        {
-            self.matchday_assignment = None;
-        }
-
-        // First tick after a transfer: react to the new club — ambition /
-        // salary shocks, role fit, implicit playing-time promise. No-op if
-        // nothing is pending.
-        if self.pending_signing.is_some() {
-            let country_code = ctx.country.as_ref().map(|c| c.code.as_str()).unwrap_or("");
-            let club_rep = ctx.team.as_ref().map(|t| t.reputation).unwrap_or(0.0);
-            let league_rep = ctx.club.as_ref().map(|c| c.league_reputation).unwrap_or(0);
-            let formation = ctx.team.as_ref().and_then(|t| t.formation);
-            self.process_transfer_shock(
-                now.date(),
-                club_rep,
-                league_rep,
-                country_code,
-                formation.as_ref(),
-            );
-        }
-
-        // Injury recovery (daily) — driven by the parent club's medical
-        // staff quality (physiotherapy + sports science).
-        let medical = MedicalStaffQuality {
-            physio: ctx.club_medical_quality(),
-            sports_science: ctx.club_sports_science_quality(),
-        };
-        self.process_injury(
-            &mut result,
-            now.date(),
-            &medical,
-            ctx.club.as_ref().map(|c| c.id),
-        );
-
-        // Natural condition recovery for non-injured players
-        self.process_condition_recovery(now.date());
-
-        // Match readiness decay for players not playing (rebuilds during pre-season)
-        self.process_match_readiness_decay(now.date());
-
-        // Player happiness & morale evaluation (weekly)
-        let team_reputation = ctx.team.as_ref().map(|t| t.reputation).unwrap_or(0.0);
-        if ctx.simulation.is_week_beginning() {
-            self.process_weekly(
-                ctx,
-                now,
-                &mut result,
-                skip_natural_development,
-                team_reputation,
-            );
-        }
-
-        // Contract processing
-        self.process_contract(&mut result, now);
-        self.process_mailbox(&mut result, now.date());
-
-        // Transfer desire based on multiple factors. Build the
-        // context once from `GlobalContext` so the transfer-desire
-        // path doesn't have to walk the simulator world.
-        if self.may_seek_transfer(now.date()) {
-            let desire_ctx = TransferDesireContext::from_global(self, ctx);
-            self.process_transfer_desire(now.date(), &desire_ctx);
-        }
-
-        result.assurance_outcomes = self.claim_assurances(None);
-        result
+        PlayerTick::run(
+            self,
+            ctx.clone(),
+            PlayerTickOptions::new().with_natural_development(!skip_natural_development),
+        )
     }
 
     /// One weekly reflection: the mind thinks, promises settle, and the
     /// resulting mood is folded into happiness before life away from the
     /// pitch gets its own tick.
-    fn process_weekly(
-        &mut self,
-        ctx: &GlobalContext<'_>,
-        now: chrono::NaiveDateTime,
-        result: &mut PlayerResult,
-        skip_natural_development: bool,
-        team_reputation: f32,
-    ) {
-        self.process_weekly_mind(ctx, now, result, team_reputation);
-        // A week passed for his development.
-        if !skip_natural_development {
-            self.process_development(now.date());
-        }
-        self.process_weekly_life(ctx, now);
-    }
-
-    fn process_weekly_mind(
+    pub(crate) fn process_weekly_mind(
         &mut self,
         ctx: &GlobalContext<'_>,
         now: chrono::NaiveDateTime,
@@ -2039,7 +1941,11 @@ impl Player {
             .unwrap_or_default()
     }
 
-    fn process_weekly_life(&mut self, ctx: &GlobalContext<'_>, now: chrono::NaiveDateTime) {
+    pub(crate) fn process_weekly_life(
+        &mut self,
+        ctx: &GlobalContext<'_>,
+        now: chrono::NaiveDateTime,
+    ) {
         // The level he competes at: his team's own competition (a B squad in
         // the third division, a U18 side in youth football) before the club's
         // main league.

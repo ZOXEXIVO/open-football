@@ -14,8 +14,8 @@
 //! reach back over the border to recompute them.
 
 use crate::club::player::statistics::RecruitmentObservation;
-use crate::club::process::SellerCover;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::club::tick::SellerCover;
 use crate::transfers::gate::TransferMoveAssessment;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::loan::LoanAssetGuard;

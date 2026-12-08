@@ -428,12 +428,7 @@ impl Player {
                 ManagerTalkType::PlayingTimeRequest => {
                     self.happiness
                         .add_event(HappinessEventType::ManagerPlayingTimePromise, 8.0);
-                    self.record_assurance(
-                        ManagerPromiseKind::PlayingTime,
-                        sim_date,
-                        30,
-                        offer,
-                    );
+                    self.record_assurance(ManagerPromiseKind::PlayingTime, sim_date, 30, offer);
                     promise_created = true;
                 }
                 ManagerTalkType::LoanRequest if !self.is_on_loan() => {

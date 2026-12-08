@@ -1,7 +1,7 @@
 use super::pitch::PitchReply;
 use crate::PlayerFieldPositionGroup;
 use crate::club::board::mandate::SigningMandate;
-use crate::club::process::SellerCover;
+use crate::club::tick::SellerCover;
 use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::appraisal::{PlayerStance, TermsRefusalCause};

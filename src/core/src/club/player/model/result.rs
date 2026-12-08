@@ -23,7 +23,7 @@ pub struct PlayerResult {
     pub contract: PlayerContractResult,
     pub is_transfer_requested: bool,
     /// The player may leave the active roster between his review and the club result.
-    pub(super) assurance_outcomes: Vec<AssuranceOutcome>,
+    pub(crate) assurance_outcomes: Vec<AssuranceOutcome>,
     pub injury_occurred: Option<InjuryType>,
     pub injury_recovered: bool,
     /// Mirrors the formal `PlayerStatusType::Unh` status — true iff the

@@ -1,6 +1,7 @@
 // Core team data model: the Team struct, its builder/collection, the
 // per-team context, the simulation result, and the team-type taxonomy.
 pub mod model;
+pub(crate) mod tick;
 // Squad-life helpers: captaincy, mentorship, squad-status, and the
 // derived social/chemistry views.
 pub mod squad_life;
@@ -31,3 +32,5 @@ pub use squad::*;
 pub use tactics::*;
 pub use training::*;
 pub use transfers::*;
+
+pub use tick::{TeamSystem, TeamTick, TeamTickContext};

@@ -2790,8 +2790,8 @@ mod goalkeeper_prospect_tests {
     use crate::PlayerPlan;
     use crate::academy::ClubAcademy;
     use crate::club::player::model::builder::PlayerBuilder;
-    use crate::club::process::{DepartedPlayer, DepartureKind};
     use crate::club::staff::perception::AbilityEstimator;
+    use crate::club::tick::{DepartedPlayer, DepartureKind};
     use crate::context::HomeLeagueTable;
     use crate::shared::fullname::FullName;
     use crate::shared::{Currency, CurrencyValue, Location};

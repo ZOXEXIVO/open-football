@@ -6,7 +6,7 @@ use crate::context::{HomeLeagueTable, TournamentClocks};
 use crate::continent::ContinentalCommitments;
 use crate::country::builder::CountryBuilder;
 use crate::country::national::NationalTeam;
-use crate::country::process::{
+use crate::country::tick::{
     CountryClubFanout, CountryLeagueFanout, CountryMatchdayResults, CountryTicks,
     CountryTransferMarketTick,
 };

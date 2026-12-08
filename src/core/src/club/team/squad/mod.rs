@@ -13,8 +13,8 @@ pub use satisfaction::SquadSatisfaction;
 pub(crate) use move_guard::MainSquadMoveGuard;
 
 use crate::club::academy::ClubAcademy;
-use crate::club::process::squad::SeniorKeeperRoles;
 use crate::club::staff::perception::{CoachDecisionState, RecentMoveType};
+use crate::club::tick::squad::SeniorKeeperRoles;
 use crate::{Player, PlayerStatusType, Team, TeamType};
 use chrono::NaiveDate;
 

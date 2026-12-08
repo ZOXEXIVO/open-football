@@ -8,7 +8,8 @@
 //! sovereign-wealth owner does not.
 //!
 //! Two numbers, both already on the table: what remains of the contract,
-//! and how much of it this owner settles ([`OwnershipType::severance_share`]).
+//! and how much of it this owner settles
+//! ([`crate::club::board::ownership::OwnershipType::severance_share`]).
 
 use chrono::NaiveDate;
 

@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::club::player::contract::PlayerSquadStatus;
-use crate::club::process::DepartedPlayer;
+use crate::club::tick::DepartedPlayer;
 use crate::transfers::pipeline::TransferNeedPriority;
 use crate::{ClubPhilosophy, PlayerPositionType, PlayerPreferredFoot};
 
@@ -236,8 +236,8 @@ impl Vacancy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::club::process::DepartureKind;
     use crate::club::staff::PlannedRole;
+    use crate::club::tick::DepartureKind;
     use chrono::Duration;
 
     struct Gone;

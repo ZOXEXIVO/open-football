@@ -9,7 +9,8 @@
 //!
 //! One submodule per concern:
 //!
-//! * [`process`] — the board itself and the passes it runs
+//! * `board` — the board itself and the passes it runs
+//! * [`system`] — the board's ordered tick and the named systems it runs
 //! * [`vision`] — the brief the manager is judged against
 //! * [`chairman`] — the temperament in the chair
 //! * [`ownership`] — who owns the club and how they exercise power
@@ -40,7 +41,6 @@ pub mod mandate;
 mod mood;
 pub mod ownership;
 pub mod pressure;
-pub mod process;
 pub mod promise;
 pub mod relationship;
 mod result;
@@ -50,10 +50,21 @@ pub mod scoring;
 pub mod severance;
 pub mod stranded;
 pub mod strategy;
+pub mod system;
 pub mod takeover;
 pub mod targets;
 pub mod vision;
 
+mod board;
+mod estate;
+mod personality;
+mod promises;
+mod review;
+
+#[cfg(test)]
+mod tests;
+
+pub use board::*;
 pub use chairman::*;
 pub use context::*;
 pub use decision::*;
@@ -64,7 +75,6 @@ pub use mandate::*;
 pub use mood::*;
 pub use ownership::*;
 pub use pressure::*;
-pub use process::*;
 pub use promise::*;
 pub use relationship::*;
 pub use result::*;
@@ -74,6 +84,7 @@ pub use scoring::*;
 pub use severance::*;
 pub use stranded::*;
 pub use strategy::*;
+pub use system::{BoardSchedule, BoardSystem, BoardTickContext};
 pub use takeover::*;
 pub use targets::*;
 pub use vision::*;

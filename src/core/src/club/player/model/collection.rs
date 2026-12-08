@@ -1,5 +1,6 @@
 use crate::PlayerPositionType;
 use crate::club::player::player::Player;
+use crate::club::player::tick::PlayerTickOptions;
 use crate::club::{PlayerCollectionResult, PlayerResult};
 use crate::context::GlobalContext;
 use crate::shared::RosterRevision;
@@ -29,7 +30,16 @@ impl PlayerCollection {
     }
 
     pub fn simulate(&mut self, ctx: &GlobalContext<'_>) -> PlayerCollectionResult {
-        self.simulate_inner(ctx, false)
+        self.simulate_with_options(ctx, PlayerTickOptions::new())
+    }
+
+    /// Run the shared player schedule with explicit options.
+    pub fn simulate_with_options(
+        &mut self,
+        ctx: &GlobalContext<'_>,
+        options: PlayerTickOptions,
+    ) -> PlayerCollectionResult {
+        self.simulate_inner(ctx, !options.natural_development)
     }
 
     /// Identical to [`simulate`] but skips the weekly natural skill
@@ -37,7 +47,7 @@ impl PlayerCollection {
     /// separate per-week training driver (`ClubAcademy::train_academy_players`),
     /// and running both in the same week double-develops every prospect.
     pub fn simulate_skip_development(&mut self, ctx: &GlobalContext<'_>) -> PlayerCollectionResult {
-        self.simulate_inner(ctx, true)
+        self.simulate_with_options(ctx, PlayerTickOptions::without_natural_development())
     }
 
     fn simulate_inner(

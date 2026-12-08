@@ -1,6 +1,8 @@
+use super::system::{AcademySchedule, AcademyTickContext};
 use crate::club::academy::result::ClubAcademyResult;
 use crate::club::academy::settings::AcademySettings;
 use crate::club::academy::tuning::{AcademyTier, AcademyTuning};
+use crate::club::player::model::result::PlayerCollectionResult;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::context::GlobalContext;
 use crate::{
@@ -206,37 +208,13 @@ impl ClubAcademy {
     }
 
     pub fn simulate(&mut self, ctx: GlobalContext<'_>) -> ClubAcademyResult {
-        // Academy players go through the same per-player lifecycle as
-        // everyone else (injury recovery, condition, mailbox, …) but
-        // **skip natural skill development**. That signal is owned by
-        // the academy-specific weekly training tick — running both in
-        // the same week would double-develop every prospect.
-        let players_result = self.players.simulate_skip_development(&ctx);
-
-        self.run_pathway_review(&ctx);
-
-        // Weekly academy training: the core development driver.
-        self.train_academy_players(&ctx);
-
-        let produce_result = self.produce_youth_players(ctx.clone());
-        // Carried out with the result so the club can write intake day
-        // into its own diary: the recruits join the academy roster on
-        // the next line, and after that the only trace of the morning
-        // is a squad list that is longer than it was.
-        let intake = produce_result.players.len() as u16;
-        let golden = produce_result.golden;
-
-        for player in produce_result.players {
-            self.players.add(player);
-        }
-
-        // Ensure academy always has minimum players from settings.
-        self.ensure_minimum_players(ctx);
-
-        ClubAcademyResult::new(players_result).with_intake(intake, golden)
+        let tick = AcademyTickContext::prepare(ctx);
+        let mut result = ClubAcademyResult::new(PlayerCollectionResult::new(Vec::new()));
+        AcademySchedule::standard().run(self, &tick, &mut result);
+        result
     }
 
-    fn run_pathway_review(&mut self, ctx: &GlobalContext<'_>) {
+    pub(super) fn run_pathway_review(&mut self, ctx: &GlobalContext<'_>) {
         if !ctx.simulation.is_month_beginning() {
             return;
         }

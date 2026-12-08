@@ -13,6 +13,9 @@ pub mod maturation;
 pub mod mind;
 pub mod model;
 pub mod personality;
+pub(crate) mod tick;
+
+pub use tick::{PlayerSystem, PlayerTickContext, PlayerTickOptions};
 pub mod squad;
 pub mod statistics;
 pub mod training;

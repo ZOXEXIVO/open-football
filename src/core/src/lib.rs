@@ -3,6 +3,7 @@
 
 use std::thread::available_parallelism;
 pub(crate) mod awards;
+pub mod calendar;
 pub mod club;
 pub mod competitions;
 pub mod config;
@@ -13,7 +14,7 @@ pub mod league;
 pub mod r#match;
 pub(crate) mod news;
 pub mod shared;
-pub mod simulator;
+pub mod system;
 pub mod transfers;
 pub mod utils;
 pub mod world;
@@ -45,7 +46,6 @@ pub use country::{
     SkinColorDistribution, SquadPick, StoryType,
 };
 pub use nalgebra::*;
-pub use simulator::*;
 pub use utils::*;
 pub use world::*;
 

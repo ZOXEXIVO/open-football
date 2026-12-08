@@ -242,12 +242,12 @@ fn transfers_never_imports_the_country_result_layer() {
 /// The three things it legitimately reached for were never the tick
 /// driver's: `SimulatorData` and `FreeAgentFlowCounters` are the world
 /// (`crate::world`) and `PerformanceProfiler` is instrumentation
-/// (`crate::utils`). With those in their own modules, `crate::simulator`
+/// (`crate::utils`). With those in their own modules, `crate::world::tick`
 /// holds nothing but the phase order — and a market that needs to know
 /// the phase order has been written upside down.
 #[test]
 fn transfers_never_imports_the_tick_driver() {
-    let offenders = SourceScan::offenders(|line| line.starts_with("use crate::simulator"));
+    let offenders = SourceScan::offenders(|line| line.starts_with("use crate::world::tick"));
 
     assert!(
         offenders.is_empty(),

@@ -74,7 +74,7 @@ impl FunctionStructureCheck {
         }
     }
 
-    fn walk_module_names(&self, dir: &Path) {
+    pub(crate) fn walk_module_names(&self, dir: &Path) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
@@ -90,8 +90,8 @@ impl FunctionStructureCheck {
                 continue;
             }
             assert!(
-                !matches!(name, "core" | "local" | "common"),
-                "module directory {} uses a legacy name; use model/process/ticks/result instead",
+                !matches!(name, "core" | "local" | "common" | "process"),
+                "module directory {} uses a legacy name; use model/tick/systems/phase/result instead",
                 path.display()
             );
             self.walk_module_names(&path);
