@@ -51,11 +51,9 @@ impl<'a> FixtureCandidates<'a> {
         let mut ordinary = Vec::new();
         let mut emergency = Vec::new();
         for (p, evidence) in readings {
-            let established =
-                team.players.contains(p.id) && !SeniorRole::developmental(p, ctx.date);
             if p.positions.is_goalkeeper()
                 || engine.forced(p)
-                || established
+                || !SeniorRole::developmental(p, ctx.date)
                 || standard.admits(team, p, evidence, band)
             {
                 ordinary.push(p);

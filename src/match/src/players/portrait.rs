@@ -22,17 +22,23 @@
 //! a real footballer, the portrait it draws for a regen — so the two sources
 //! below are what a head gets, in that order, and there is no third.
 
+use crate::app::browser::Browser;
 use crate::app::config::{PlayerInfo, ViewerConfig};
 use crate::art::textures::{Portrait, Textures};
 use crate::players::actors::PlayerActor;
 use crate::players::body::{BodyParts, DressedFlesh, Flesh, Grain, Thatch};
 use crate::players::kit::{Complexion, Wardrobe};
 use bevy::prelude::*;
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array, global};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Blob, CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement, Response, Url};
+use web_sys::{
+    Blob, CanvasRenderingContext2d, DedicatedWorkerGlobalScope, HtmlCanvasElement,
+    HtmlImageElement, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2d, Response,
+    Url,
+};
 
 /// Where a face sits in one kind of picture, and what has to be done to it
 /// before it is one.
@@ -991,12 +997,12 @@ impl Portraits {
     /// offline. None of them is worth a word in the console — the face the
     /// viewer drew is already on his head and stays there.
     async fn picture(url: &str, framing: Framing) -> Option<Portrait> {
-        let window = web_sys::window()?;
-        let response: Response = JsFuture::from(window.fetch_with_str(url))
+        let response: Response = JsFuture::from(Browser::fetch(url)?)
             .await
             .ok()?
             .dyn_into()
             .ok()?;
+
         if !response.ok() {
             return None;
         }
@@ -1005,6 +1011,14 @@ impl Portraits {
             .ok()?
             .dyn_into()
             .ok()?;
+
+        if let Some(worker) = Browser::worker() {
+            let (width, height, pixels) = match Self::decode_bitmap(&worker, &blob, framing).await {
+                Some(decoded) => decoded,
+                None => Self::decode_on_page(&blob, framing).await?,
+            };
+            return framing.cut(&pixels, width, height);
+        }
 
         // Through a blob URL rather than straight into a texture, for two
         // reasons that both matter. The browser owns decoders for PNG and for
@@ -1019,6 +1033,76 @@ impl Portraits {
         let (width, height, pixels) = decoded?;
 
         framing.cut(&pixels, width, height)
+    }
+
+    async fn decode_bitmap(
+        worker: &DedicatedWorkerGlobalScope,
+        blob: &Blob,
+        framing: Framing,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let bitmap: ImageBitmap = JsFuture::from(worker.create_image_bitmap_with_blob(blob).ok()?)
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let (width, height) = framing
+            .intrinsic
+            .unwrap_or((bitmap.width(), bitmap.height()));
+        let pixels = Self::bitmap_pixels(&bitmap, width, height);
+        bitmap.close();
+        Some((width, height, pixels?))
+    }
+
+    fn bitmap_pixels(bitmap: &ImageBitmap, width: u32, height: u32) -> Option<Vec<u8>> {
+        let canvas = OffscreenCanvas::new(width, height).ok()?;
+        let context: OffscreenCanvasRenderingContext2d = canvas
+            .get_context_with_context_options("2d", &Self::readback_options())
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        context
+            .draw_image_with_image_bitmap_and_dw_and_dh(
+                bitmap,
+                0.0,
+                0.0,
+                width as f64,
+                height as f64,
+            )
+            .ok()?;
+        Some(
+            context
+                .get_image_data(0.0, 0.0, width as f64, height as f64)
+                .ok()?
+                .data()
+                .0,
+        )
+    }
+
+    fn readback_options() -> Object {
+        let options = Object::new();
+        // These scratch canvases are used for their pixels. CPU backing keeps
+        // each read from waiting on the replay's WebGL command queue.
+        let _ = Reflect::set(&options, &"willReadFrequently".into(), &JsValue::TRUE);
+        options
+    }
+
+    async fn decode_on_page(blob: &Blob, framing: Framing) -> Option<(u32, u32, Vec<u8>)> {
+        let decode: Function = Reflect::get(&global(), &"decodeMatchPortrait".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let (width, height) = framing.intrinsic.unwrap_or_default();
+        let result: Promise = decode
+            .call3(&JsValue::UNDEFINED, blob, &width.into(), &height.into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let data: Array = JsFuture::from(result).await.ok()?.dyn_into().ok()?;
+        Some((
+            data.get(0).as_f64()? as u32,
+            data.get(1).as_f64()? as u32,
+            Uint8Array::new(&data.get(2)).to_vec(),
+        ))
     }
 
     /// Hand the picture to the browser's own decoder and get its pixels back.
@@ -1056,7 +1140,11 @@ impl Portraits {
         let canvas: HtmlCanvasElement = document.create_element("canvas").ok()?.dyn_into().ok()?;
         canvas.set_width(width);
         canvas.set_height(height);
-        let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+        let context: CanvasRenderingContext2d = canvas
+            .get_context_with_context_options("2d", &Self::readback_options())
+            .ok()??
+            .dyn_into()
+            .ok()?;
         context
             .draw_image_with_html_image_element_and_dw_and_dh(
                 &image,

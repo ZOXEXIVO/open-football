@@ -523,11 +523,6 @@ impl CountryResult {
     /// Process loan returns — must run AFTER club_result.process() so that
     /// ClubResult player references remain valid during contract processing.
     pub(super) fn process_loan_returns(data: &mut SimulatorData, country_id: u32, date: NaiveDate) {
-        // Only check on the 1st and last day of each month to avoid daily scans
-        if date.day() != 1 && date.day() < 28 {
-            return;
-        }
-
         // Phase 1: Scan — collect expired loans as lightweight events
         let events = Self::scan_expired_loans(data, country_id, date);
 
@@ -554,20 +549,9 @@ impl CountryResult {
 
         let mut events = Vec::new();
         for club in &country.clubs {
-            if !Self::has_loan_activity(club) {
-                continue;
-            }
             events.extend(Self::expired_loan_events(data, country, club, date));
         }
         events
-    }
-
-    fn has_loan_activity(club: &Club) -> bool {
-        club.teams.iter().any(|team| {
-            team.players
-                .iter()
-                .any(|player| player.contract_loan.is_some())
-        })
     }
 
     fn expired_loan_events(
@@ -577,17 +561,32 @@ impl CountryResult {
         date: NaiveDate,
     ) -> Vec<LoanReturnEvent> {
         let mut events = Vec::new();
+        let review_surplus = date.day() == 1 || date.day() >= 28;
         for team in club.teams.iter() {
+            let mut loanees = team
+                .players
+                .iter()
+                .filter(|player| {
+                    player.contract_loan.as_ref().is_some_and(|loan| {
+                        review_surplus
+                            || loan.expiration <= date
+                            || loan.loan_from_club_id == Some(club.id)
+                    })
+                })
+                .peekable();
+            if loanees.peek().is_none() {
+                continue;
+            }
             let borrowing_info = Self::loan_team_info(country, club, team);
-            let warehoused = WarehousedLoans::for_team(team);
-            for player in team.players.iter() {
+            let warehoused = review_surplus.then(|| WarehousedLoans::for_team(team));
+            for player in loanees {
                 if let Some(event) = Self::loan_return_event(
                     data,
                     country,
                     club,
                     team,
                     player,
-                    &warehoused,
+                    warehoused.as_ref(),
                     date,
                     &borrowing_info,
                 ) {
@@ -604,14 +603,17 @@ impl CountryResult {
         club: &Club,
         team: &Team,
         player: &Player,
-        warehoused: &WarehousedLoans,
+        warehoused: Option<&WarehousedLoans>,
         date: NaiveDate,
         borrowing_info: &TeamInfo,
     ) -> Option<LoanReturnEvent> {
         let loan_contract = player.contract_loan.as_ref()?;
         let parent_club_id = loan_contract.loan_from_club_id.unwrap_or(0);
         let expiring = loan_contract.expiration <= date;
-        if parent_club_id != club.id && !(expiring || warehoused.is_surplus(player, date)) {
+        if parent_club_id != club.id
+            && !expiring
+            && !warehoused.is_some_and(|loans| loans.is_surplus(player, date))
+        {
             return None;
         }
 
@@ -3061,6 +3063,22 @@ mod tests {
             .iter()
             .find(|c| c.id == club_id)
             .and_then(|c| c.teams.teams[0].players.players.iter().find(|p| p.id == 55))
+    }
+
+    #[test]
+    fn a_loan_ending_mid_month_returns_on_its_expiration_date() {
+        let mut data = option_world(1, 7_000);
+        let expiry = d(2027, 5, 12);
+        let loan = data.player_mut(55).unwrap().contract_loan.as_mut().unwrap();
+        loan.expiration = expiry;
+        loan.loan_future_fee = None;
+        CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 11));
+        assert!(holds_player(&data, 200).is_some());
+        CountryResult::process_loan_returns(&mut data, 1, expiry);
+        let returned = holds_player(&data, 100).unwrap();
+        assert!(returned.contract_loan.is_none());
+        assert_completed_spell(returned);
+        assert!(holds_player(&data, 200).is_none());
     }
 
     /// The borrower exercises its option; the player will not sign for

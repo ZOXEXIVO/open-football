@@ -537,10 +537,11 @@ pub struct PlayerClubContract {
 impl Player {
     /// Annual salary billed on the club roster where the player is registered.
     pub fn roster_wage(&self) -> u32 {
-        self.contract_loan
-            .as_ref()
-            .or(self.contract.as_ref())
-            .map_or(0, |c| c.salary)
+        match (&self.contract, &self.contract_loan) {
+            (Some(parent), Some(loan)) => loan.salary.min(parent.salary),
+            (None, Some(contract)) | (Some(contract), None) => contract.salary,
+            (None, None) => 0,
+        }
     }
 
     /// Annual salary the owner pays, including its retained share during a loan.
@@ -654,6 +655,20 @@ impl PlayerClubContract {
     pub fn with_loan_wage_contribution(mut self, pct: u8) -> Self {
         self.loan_wage_contribution_pct = Some(pct.min(100));
         self
+    }
+
+    pub fn loan_wage_share_of(&self, parent_wage: u32) -> u8 {
+        if parent_wage == 0 {
+            return 0;
+        }
+        let wage = u64::from(self.salary.min(parent_wage));
+        let parent = u64::from(parent_wage);
+        ((wage * 100 + parent / 2) / parent) as u8
+    }
+
+    pub fn set_loan_wage(&mut self, borrower_wage: u32, parent_wage: u32) {
+        self.salary = borrower_wage.min(parent_wage);
+        self.loan_wage_contribution_pct = Some(self.loan_wage_share_of(parent_wage));
     }
 
     pub fn with_loan_future_fee(mut self, fee: u32, obligation: bool) -> Self {

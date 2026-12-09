@@ -42,10 +42,14 @@ mod sound;
 mod ui;
 
 use crate::app::bringup::Bringup;
+use crate::app::browser::Browser;
 use crate::app::config::ViewerConfig;
 use crate::app::perf::{FrameCost, ProgramCensus};
 use crate::app::quality::{Footprint, Quality};
+use crate::app::readiness::RenderReadiness;
 use crate::app::stage::Stage;
+#[cfg(target_arch = "wasm32")]
+use crate::app::worker::WorkerWindow;
 use crate::art::typeface::Typeface;
 use crate::broadcast::camera::{CameraFlight, CameraOrbit, CameraZoom, TvCamera};
 use crate::broadcast::changeover::ChangeoverShot;
@@ -70,6 +74,7 @@ use crate::ui::teamsheet::TeamSheet;
 use crate::ui::timeline::{DebugOverlay, Press, Timeline};
 use crate::ui::touch::{FlightPad, TouchControls, TouchDevice, TouchDrive, TouchGesture};
 use crate::ui::watermark::Watermark;
+use bevy::app::PluginGroupBuilder;
 use bevy::asset::AssetMetaCheck;
 use bevy::ecs::schedule::{IntoScheduleConfigs, ScheduleConfigs};
 use bevy::ecs::system::ScheduleSystem;
@@ -77,6 +82,8 @@ use bevy::input::InputSystems;
 use bevy::light::{DirectionalLightShadowMap, PointLightShadowMap};
 use bevy::log::{Level, LogPlugin};
 use bevy::prelude::*;
+use std::panic::set_hook;
+use std::sync::Once;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -88,28 +95,29 @@ impl MatchViewer {
     /// [`ViewerConfig`]; the app takes over the canvas it names and runs until
     /// the page goes away.
     #[wasm_bindgen(js_name = start)]
-    pub fn start(config: String) {
-        console_error_panic_hook::set_once();
-
-        let Some(config) = Self::read_config(&config) else {
-            return;
-        };
+    pub fn start(config: String) -> Result<(), JsValue> {
+        Self::install_error_hook();
+        let config = Self::read_config(&config)?;
         let (quality, pace) = Self::prepare(&config);
-        Self::build(config, quality, pace).run();
+        Self::build_page(config, quality, pace).run();
+        Ok(())
     }
 }
 
 impl MatchViewer {
-    fn read_config(raw: &str) -> Option<ViewerConfig> {
-        match serde_json::from_str(raw) {
-            Ok(config) => Some(config),
-            Err(error) => {
-                web_sys::console::error_1(&JsValue::from_str(&format!(
-                    "match viewer: unusable config — {error}"
-                )));
-                None
-            }
-        }
+    fn read_config(config: &str) -> Result<ViewerConfig, JsValue> {
+        serde_json::from_str(config)
+            .map_err(|error| JsValue::from_str(&format!("match viewer: unusable config: {error}")))
+    }
+
+    fn install_error_hook() {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| {
+            set_hook(Box::new(|panic| {
+                console_error_panic_hook::hook(panic);
+                Browser::dispatch("match-viewer-error", &JsValue::from_str(&panic.to_string()));
+            }));
+        });
     }
 
     fn prepare(config: &ViewerConfig) -> (Quality, bevy::winit::WinitSettings) {
@@ -165,12 +173,51 @@ impl MatchViewer {
         (quality, pace)
     }
 
-    fn build(config: ViewerConfig, quality: Quality, pace: bevy::winit::WinitSettings) -> App {
+    fn build_page(config: ViewerConfig, quality: Quality, pace: bevy::winit::WinitSettings) -> App {
+        let plugins = DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                resolution: Stage::initial_resolution(&config.canvas),
+                canvas: Some(config.canvas.clone()),
+                fit_canvas_to_parent: true,
+                prevent_default_event_handling: false,
+                ..default()
+            }),
+            ..default()
+        });
+        let mut app = App::new();
+        app.insert_resource(pace);
+        Self::build(app, config, quality, plugins)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn build_worker(
+        config: ViewerConfig,
+        quality: Quality,
+        window: WorkerWindow,
+    ) -> Result<(App, Entity), JsValue> {
+        use bevy::winit::WinitPlugin;
+
+        let plugins = DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                ..default()
+            })
+            .disable::<WinitPlugin>();
+        let mut app = App::new();
+        let entity = window.install(&mut app)?;
+        Ok((Self::build(app, config, quality, plugins), entity))
+    }
+
+    fn build(
+        mut app: App,
+        config: ViewerConfig,
+        quality: Quality,
+        plugins: PluginGroupBuilder,
+    ) -> App {
         let duration_ms = config.match_time_ms;
         let debug = config.debug;
         let instrumented = config.instrumented();
-        let mut app = App::new();
-        Self::install_window(&mut app, config, quality, pace);
+        Self::install_window(&mut app, config, quality, plugins);
         Self::install_playback(&mut app, duration_ms);
         Self::install_camera(&mut app);
         Self::install_controls(&mut app);
@@ -182,34 +229,18 @@ impl MatchViewer {
         app: &mut App,
         config: ViewerConfig,
         quality: Quality,
-        pace: bevy::winit::WinitSettings,
+        plugins: PluginGroupBuilder,
     ) {
-        app.insert_resource(pace);
         app.add_plugins(
-            DefaultPlugins
-                    .set(WindowPlugin {
-                        primary_window: Some(Window {
-                            resolution: Stage::initial_resolution(&config.canvas),
-                            canvas: Some(config.canvas.clone()),
-                            fit_canvas_to_parent: true,
-                            // The page owns the keyboard: swallowing F5 and
-                            // friends inside a replay would be hostile.
-                            prevent_default_event_handling: false,
-                            ..default()
-                        }),
-                        ..default()
-                    })
-                    // Nothing is loaded over the network by the asset server —
-                    // the only asset is the typeface `Typeface` compiles in —
-                    // so asking for `.meta` sidecars would only produce 404s.
-                    .set(AssetPlugin {
-                        meta_check: AssetMetaCheck::Never,
-                        ..default()
-                    })
-                    .set(LogPlugin {
-                        level: Level::WARN,
-                        ..default()
-                    }),
+            plugins
+                .set(AssetPlugin {
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                })
+                .set(LogPlugin {
+                    level: Level::WARN,
+                    ..default()
+                }),
         );
         // After `DefaultPlugins`, which is what creates `Assets<Font>`, and
         // before any of the spawns below put text on the screen.
@@ -233,7 +264,7 @@ impl MatchViewer {
         // After the config, which says whether this session is
         // instrumented: the census lives in the render world and only
         // installs itself for a page that asked for the readout.
-        app.add_plugins(ProgramCensus);
+        app.add_plugins((ProgramCensus, RenderReadiness::default()));
     }
 
     fn install_playback(app: &mut App, duration_ms: f64) {

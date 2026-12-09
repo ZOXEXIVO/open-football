@@ -63,6 +63,7 @@
 //! signal the ceremony *starts* on: see [`Lineup::hold`], where the two are
 //! told apart.
 
+use crate::app::bringup::Bringup;
 use crate::app::config::{PlayerInfo, ViewerConfig};
 use crate::broadcast::camera::{CameraFlight, CameraOrbit, CameraZoom};
 use crate::broadcast::focus::CameraSubject;
@@ -400,6 +401,7 @@ impl Lineup {
     pub fn hold(
         time: Res<Time<Real>>,
         loader: Res<ChunkLoader>,
+        bringup: Res<Bringup>,
         subject: Res<CameraSubject>,
         flight: Res<CameraFlight>,
         orbit: Res<CameraOrbit>,
@@ -487,7 +489,7 @@ impl Lineup {
                         .iter()
                         .any(|(actor, undressed)| actor.id == stand.id && !undressed)
                 });
-                if dressed || lineup.assembling >= Self::PATIENCE {
+                if bringup.ready() && (dressed || lineup.assembling >= Self::PATIENCE) {
                     lineup.act = Act::Running(0.0);
                 }
             }

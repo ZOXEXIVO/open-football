@@ -6,17 +6,17 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use core::club::player::calculators::WageCalculator;
 use core::club::player::mind::SpellChange;
 use core::club::player::transfer::ReleaseContext;
-use core::country::result::transfers::{DeferredTransfer, GlobalFreeAgentPool, TransferExecutor};
+use core::country::result::transfers::{DeferredTransfer, GlobalFreeAgentPool, LoanEditError, TransferExecutor};
 use core::shared::{Currency, CurrencyValue};
 use core::transfers::deal::offer::PromisedSquadStatus;
 use core::transfers::deal::reason::TransferReason;
 use core::transfers::pipeline::approach::ApproachPass;
 use core::transfers::{CompletedTransfer, TransferType};
-use core::{Person, PlayerClubContract, PlayerSquadStatus, SimulatorData};
+use core::{Person, PlayerSquadStatus, SimulatorData};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -477,7 +477,7 @@ impl PlayerActions {
             salary: contract.salary,
             expiration: contract.expiration.format(DATE_FMT).to_string(),
             loan: player.contract_loan.as_ref().map(|l| LoanTermsDto {
-                salary: l.salary,
+                salary: player.roster_wage(),
                 expiration: l.expiration.format(DATE_FMT).to_string(),
             }),
             today: sim.date.date().format(DATE_FMT).to_string(),
@@ -569,9 +569,7 @@ impl PlayerEditor {
                 // there is nothing left for the borrowing club to hold.
                 loan.expiration = loan_expiration.min(expiration);
             }
-            if let Some(loan_salary) = body.loan_salary {
-                loan.salary = loan_salary;
-            }
+            loan.set_loan_wage(body.loan_salary.unwrap_or(loan.salary), contract.salary);
         }
 
         player.on_contract_terms_changed();
@@ -810,272 +808,6 @@ pub struct LoanRequest {
     pub seasons: Option<u32>,
 }
 
-struct ManualLoanPlan {
-    ci: usize,
-    coi: usize,
-    cli: usize,
-    ti: usize,
-    parent_team_id: u32,
-    source: ExtTeamInfo,
-    source_history: core::TeamInfo,
-    dest_pos: (usize, usize, usize, usize),
-    dest: ExtTeamInfo,
-    player_name: String,
-    source_club_reputation: u16,
-    source_league_reputation: u16,
-    depth_rank: u8,
-    date: chrono::NaiveDate,
-}
-
-impl ManualLoanPlan {
-    fn capture(
-        sim: &SimulatorData,
-        player_id: u32,
-        to_club_id: u32,
-        date: chrono::NaiveDate,
-    ) -> Result<Self, StatusCode> {
-        let (ci, coi, cli, ti) = sim
-            .find_player_position(player_id)
-            .ok_or(StatusCode::NOT_FOUND)?;
-        let owner = &sim.continents[ci].countries[coi].clubs[cli];
-        let team = &owner.teams.teams[ti];
-        let player = team.players.find(player_id).ok_or(StatusCode::NOT_FOUND)?;
-        if player.is_on_loan() || owner.id == to_club_id {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let parent_team_id = team.id;
-        let player_name = player.full_name.to_string();
-        let source = TeamLookup::by_indices(sim, ci, coi, cli).ok_or(StatusCode::NOT_FOUND)?;
-        let source_club_reputation = source.info.reputation;
-
-        // History identity of the squad the player is actually loaned out OF
-        // (own slug for B/Second, Main alias for Reserve/youth). The stats
-        // layer must depart THIS spell — using the club Main team would leave
-        // a reserve player's real spell active and hide the loan club from the
-        // History page.
-        let source_history =
-            TeamLookup::source_history(sim, ci, coi, cli, ti).ok_or(StatusCode::NOT_FOUND)?;
-        let dest_pos = sim
-            .find_club_main_team(to_club_id)
-            .ok_or(StatusCode::NOT_FOUND)?;
-        let dest = TeamLookup::by_indices(sim, dest_pos.0, dest_pos.1, dest_pos.2)
-            .ok_or(StatusCode::NOT_FOUND)?;
-
-        let source_league_reputation = Self::source_league_reputation(sim, ci, coi, source.club_id);
-        let (_, _, depth_rank) = Self::depth_rank(sim, player_id, dest_pos)?;
-
-        Ok(Self {
-            ci,
-            coi,
-            cli,
-            ti,
-            parent_team_id,
-            source,
-            source_history,
-            dest_pos,
-            dest,
-            player_name,
-            source_club_reputation,
-            source_league_reputation,
-            depth_rank,
-            date,
-        })
-    }
-
-    fn source_league_reputation(
-        sim: &SimulatorData,
-        ci: usize,
-        coi: usize,
-        source_club_id: u32,
-    ) -> u16 {
-        let country = &sim.continents[ci].countries[coi];
-        country
-            .clubs
-            .iter()
-            .find(|c| c.id == source_club_id)
-            .and_then(|c| c.teams.main())
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
-            .unwrap_or(0)
-    }
-
-    /// Capture the destination-side reps and position depth BEFORE clearing
-    /// happiness / mutating roster — these feed the staged
-    /// `pending_signing` so the next sim tick can emit the same
-    /// shock / role-fit / promise events the AI loan path emits.
-    fn depth_rank(
-        sim: &SimulatorData,
-        player_id: u32,
-        dest_pos: (usize, usize, usize, usize),
-    ) -> Result<(core::PlayerFieldPositionGroup, u8, u8), StatusCode> {
-        let player = sim.player(player_id).ok_or(StatusCode::NOT_FOUND)?;
-        let player_group = player.position().position_group();
-        let team = &sim.continents[dest_pos.0].countries[dest_pos.1].clubs[dest_pos.2]
-            .teams
-            .teams[dest_pos.3];
-        let ladder = SquadLadder::on(team, sim.date.date());
-        let Some(level) = ladder.assess(player) else {
-            return Ok((player_group, 0, 0));
-        };
-        let depth_rank = 1 + ladder
-            .group(player_group)
-            .iter()
-            .filter(|&&other| other > level)
-            .count();
-        Ok((player_group, level, depth_rank.min(255) as u8))
-    }
-
-    fn expiration(&self, sim: &SimulatorData, seasons: u32) -> chrono::NaiveDate {
-        let country = &sim.continents[self.ci].countries[self.coi];
-        let league_end = country.clubs[self.cli]
-            .teams
-            .teams
-            .iter()
-            .find(|t| t.team_type == core::TeamType::Main)
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| {
-                (
-                    l.settings.season_ending_half.to_month as u32,
-                    l.settings.season_ending_half.to_day as u32,
-                )
-            });
-        let date = self.date;
-        match league_end {
-            Some((end_month, end_day)) => {
-                let base_year = if date.month() > end_month
-                    || (date.month() == end_month && date.day() > end_day)
-                {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                chrono::NaiveDate::from_ymd_opt(
-                    base_year + (seasons as i32 - 1),
-                    end_month,
-                    end_day,
-                )
-                .unwrap_or(date)
-            }
-            None => {
-                let base_year = if date.month() >= 6 {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                chrono::NaiveDate::from_ymd_opt(base_year + (seasons as i32 - 1), 5, 31)
-                    .unwrap_or(date)
-            }
-        }
-    }
-
-    fn apply(
-        self,
-        sim: &mut SimulatorData,
-        player_id: u32,
-        mut player: core::Player,
-        seasons: u32,
-    ) -> StatusCode {
-        let date = self.date;
-        player.on_manual_loan(
-            &self.source_history,
-            &self.source.info,
-            &self.dest.info,
-            date,
-        );
-        // The club that owns him does not move, so his plan and what he
-        // wants back there survive the spell away.
-        player.on_spell_change(
-            SpellChange::loan_out(self.source.info.league_slug == self.dest.info.league_slug),
-            self.dest.club_id,
-            date,
-        );
-
-        // Stage the loan pending-signing BEFORE the club-change reset so the
-        // desire-carry snapshot captures recent home/EU/Libertadores moods.
-        // For a loan the destination is the borrowing club; previous
-        // salary is the parent contract's salary (process_transfer_shock
-        // skips salary shock for loans anyway).
-        player.stage_manual_pending_signing(
-            self.dest.club_id,
-            0.0,
-            true,
-            self.source_club_reputation,
-            self.source_league_reputation,
-            Some(self.depth_rank),
-        );
-
-        // Fresh start at the borrowing club — the same canonical reset
-        // the AI loan completion runs: transfer statuses plus happiness,
-        // so old frustrations don't carry over.
-        player.reset_on_club_change();
-
-        // Loan contract with original parent — expiration from league season end
-        let seasons = seasons.clamp(1, 5);
-        let expiration = self.expiration(sim, seasons);
-        let salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(1000);
-        // Match fee based on player salary — parent club pays per official appearance
-        let match_fee = (salary / 4).max(500);
-        // Mirror AI loan execution: extend the parent contract so it
-        // outlives the loan end. Without this a player can be loaned out
-        // until June and have his parent contract expire in March, leaving
-        // the parent with no recall leverage and an inevitable free-agent
-        // walk-out at loan return.
-        player.ensure_contract_covers_loan_end(expiration);
-        if let Some(parent) = &mut player.contract {
-            parent.loan_to_club_id = Some(self.dest.club_id);
-        }
-        player.contract_loan = Some(
-            PlayerClubContract::new_loan(
-                salary,
-                expiration,
-                self.source.club_id,
-                self.parent_team_id,
-                self.dest.club_id,
-            )
-            .starting_on(date)
-            .with_loan_match_fee(match_fee),
-        );
-
-        sim.continents[self.ci].countries[self.coi]
-            .transfer_market
-            .open_loan_registration(&player);
-        sim.continents[self.dest_pos.0].countries[self.dest_pos.1].clubs[self.dest_pos.2]
-            .teams
-            .teams[self.dest_pos.3]
-            .players
-            .add(player);
-
-        // Record in transfer history. Convention (matches the AI
-        // pipeline at `transfers/market.rs`): the entry lives in the
-        // *borrowing* country only — same rule as permanent transfers,
-        // since the team transfers page iterates every country and
-        // double-pushing renders the same loan twice.
-        let completed = CompletedTransfer::new(
-            player_id,
-            self.player_name,
-            self.source.club_id,
-            self.source.team_id,
-            self.source.info.name.clone(),
-            self.dest.club_id,
-            self.dest.info.name.clone(),
-            date,
-            CurrencyValue::new(0.0, Currency::Usd),
-            TransferType::Loan(expiration),
-        )
-        .with_reason(TransferReason::key("signing_reason_manual"));
-
-        sim.continents[self.dest_pos.0].countries[self.dest_pos.1]
-            .transfer_market
-            .transfer_history
-            .push(completed);
-
-        sim.reconcile_indexes();
-        StatusCode::OK
-    }
-}
-
 impl PlayerEditor {
     fn loan(
         sim: &mut SimulatorData,
@@ -1083,21 +815,11 @@ impl PlayerEditor {
         to_club_id: u32,
         seasons: Option<u32>,
     ) -> StatusCode {
-        let date = sim.date.date();
-        let plan = match ManualLoanPlan::capture(sim, player_id, to_club_id, date) {
-            Ok(plan) => plan,
-            Err(status) => return status,
-        };
-        let player = match sim.continents[plan.ci].countries[plan.coi].clubs[plan.cli]
-            .teams
-            .teams[plan.ti]
-            .players
-            .take_player(&player_id)
-        {
-            Some(player) => player,
-            None => return StatusCode::NOT_FOUND,
-        };
-        plan.apply(sim, player_id, player, seasons.unwrap_or(1))
+        match TransferExecutor::editor_loan(sim, player_id, to_club_id, seasons.unwrap_or(1)) {
+            Ok(()) => StatusCode::OK,
+            Err(LoanEditError::NotFound) => StatusCode::NOT_FOUND,
+            Err(LoanEditError::InvalidLoan) => StatusCode::BAD_REQUEST,
+        }
     }
 }
 
@@ -1176,6 +898,7 @@ mod tests {
     use axum::http::StatusCode;
     use chrono::Duration;
     use chrono::{NaiveDate, NaiveTime};
+    use core::PlayerClubContract;
     use core::club::ClubAcademy;
     use core::club::board::mandate::{MandateAuthor, MandateExit, MandatePurpose, SigningMandate};
     use core::club::board::targets::SeasonTargets;
@@ -1595,6 +1318,7 @@ mod tests {
                 let app = ServerRoutes::create().with_state(state);
                 for (path, snippets) in [
                     (format!("/en/players/{slug}"), vec!["Borrower U20", "loan-in", "/en/teams/main-100"]),
+                    (format!("/en/players/{slug}/contract"), vec!["Loan Wage", "Wage contribution", "Loan Expiry"]),
                     ("/en/teams/borrower-32".into(), vec!["data-player-id=\"501\" class=\"sq-loan-in sq-force-pick"]),
                     (format!("/en/players/{slug}/events"), vec!["Moved because his position was covered", "Main300", "Borrower U20"]),
                     ("/en/leagues/en/l".into(), vec!["class=\"ps-team\"><a href=\"/en/teams/borrower-32\">Borrower U20</a>", "class=\"ps-apps\">5"]),
@@ -1603,6 +1327,9 @@ mod tests {
                     let response = app.clone().oneshot(request).await.unwrap();
                     assert_eq!(response.status(),StatusCode::OK,"{path}");
                     let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+                    if path.ends_with("/contract") {
+                        assert!(!html.contains(">Match fee<"));
+                    }
                     for snippet in snippets { assert!(html.contains(snippet), "{path} missing {snippet}"); }
                 }
             });
@@ -1767,6 +1494,106 @@ mod tests {
         assert_eq!(owner.finance.season_fees.received, 0.0);
         assert_eq!(owner.finance.season_fees.paid, 0.0);
         assert!(TransferFixture::history_row(&sim, 1).is_none());
+    }
+
+    #[test]
+    fn editing_a_loan_updates_wages_and_the_contribution_together() {
+        let mut sim = TransferFixture::sim_on_loan();
+        let expiry = Fixture::date() + Duration::days(365);
+        for (parent, borrower, expected_amount, expected_share) in [
+            (100_000, Some(20_000), 20_000, 20),
+            (80_000, None, 20_000, 25),
+            (2_000, Some(2_400), 2_000, 100),
+        ] {
+            let request = ChangeContractRequest {
+                expiration: expiry.to_string(),
+                salary: parent,
+                loan_expiration: None,
+                loan_salary: borrower,
+            };
+            assert_eq!(
+                PlayerEditor::change_contract(&mut sim, 1, &request, expiry, None),
+                StatusCode::OK
+            );
+            let player = sim.player(1).unwrap();
+            let loan = player.contract_loan.as_ref().unwrap();
+            assert_eq!(loan.salary, expected_amount);
+            assert_eq!(loan.loan_wage_contribution_pct, Some(expected_share));
+            assert_eq!(player.roster_wage() + player.owner_wage(), parent);
+        }
+    }
+
+    #[test]
+    fn manual_loan_validates_the_move_before_changing_either_club() {
+        let mut sim = TransferFixture::sim();
+        let original = sim.player(1).unwrap().contract.as_ref().unwrap().expiration;
+        for (destination, status) in [
+            (TransferFixture::OWNER, StatusCode::BAD_REQUEST),
+            (999, StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(PlayerEditor::loan(&mut sim, 1, destination, None), status);
+            assert_eq!(
+                sim.player_with_team(1).unwrap().1.club_id,
+                TransferFixture::OWNER
+            );
+            let p = sim.player(1).unwrap();
+            assert!(p.contract_loan.is_none());
+            assert_eq!(p.contract.as_ref().unwrap().expiration, original);
+            assert!(
+                sim.country(1)
+                    .unwrap()
+                    .transfer_market
+                    .transfer_history
+                    .is_empty()
+            );
+        }
+        for (seasons, expected_year) in [(None, 2027), (Some(0), 2027), (Some(8), 2031)] {
+            let mut world = sim.clone();
+            assert_eq!(
+                PlayerEditor::loan(&mut world, 1, TransferFixture::BORROWER, seasons),
+                StatusCode::OK
+            );
+            assert_eq!(
+                PlayerEditor::loan(&mut world, 1, TransferFixture::BUYER, seasons),
+                StatusCode::BAD_REQUEST
+            );
+            let loan = world.player(1).unwrap().contract_loan.as_ref().unwrap();
+            assert_eq!(
+                loan.expiration,
+                NaiveDate::from_ymd_opt(expected_year, 5, 31).unwrap()
+            );
+            assert_eq!(loan.loan_to_club_id, Some(TransferFixture::BORROWER));
+            assert_eq!(loan.loan_match_fee, None);
+            assert!(loan.salary > 0 && loan.loan_wage_contribution_pct.is_some());
+            let rows = &world.country(1).unwrap().transfer_market.transfer_history;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].reason.key, "signing_reason_manual");
+            assert_eq!(rows[0].fee.amount, 0.0);
+            assert_eq!(
+                world.player_with_team(1).unwrap().1.club_id,
+                TransferFixture::BORROWER
+            );
+            for id in [
+                TransferFixture::OWNER,
+                TransferFixture::BUYER,
+                TransferFixture::BORROWER,
+            ] {
+                let before = &sim.club(id).unwrap().finance.balance;
+                let after = &world.club(id).unwrap().finance.balance;
+                assert_eq!(
+                    (
+                        after.balance,
+                        after.income_loan_fees,
+                        after.expense_loan_fees
+                    ),
+                    (
+                        before.balance,
+                        before.income_loan_fees,
+                        before.expense_loan_fees
+                    )
+                );
+            }
+        }
     }
 
     #[test]

@@ -10,8 +10,9 @@ pub mod routes;
 use crate::face::skin::CountrySkin;
 use crate::leagues::address::LeagueAddress;
 use crate::shared::default_handler::{
-    COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION, MATCH_VIEWER_AVAILABLE, MATCH_VIEWER_BYTES,
-    MATCH_VIEWER_VERSION,
+    COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION, MATCH_RENDER_HOST_VERSION,
+    MATCH_RENDER_WORKER_VERSION, MATCH_VIEWER_AVAILABLE, MATCH_VIEWER_BYTES, MATCH_VIEWER_VERSION,
+    MATCH_VIEWER_WORKER_VERSION,
 };
 use crate::shared::slug::PlayerSlug;
 use crate::views::{self, MenuSection};
@@ -70,6 +71,9 @@ pub struct MatchGetTemplate {
     pub viewer_config_json: String,
     pub match_viewer_available: bool,
     pub match_viewer_version: &'static str,
+    pub match_viewer_worker_version: &'static str,
+    pub match_render_worker_version: &'static str,
+    pub match_render_host_version: &'static str,
     /// What the viewer's wasm inflates to, so the loading bar can be drawn
     /// against a real total. The browser reports `Content-Length` for the
     /// COMPRESSED transfer and hands the script the inflated bytes, so a bar
@@ -506,6 +510,9 @@ impl<'a> MatchGetPage<'a> {
             viewer_config_json: viewer_config.to_script_literal(),
             match_viewer_available: MATCH_VIEWER_AVAILABLE,
             match_viewer_version: MATCH_VIEWER_VERSION,
+            match_viewer_worker_version: MATCH_VIEWER_WORKER_VERSION,
+            match_render_worker_version: MATCH_RENDER_WORKER_VERSION,
+            match_render_host_version: MATCH_RENDER_HOST_VERSION,
             match_viewer_bytes: MATCH_VIEWER_BYTES,
             player_of_the_match_id: motm_id.unwrap_or(0),
             player_of_the_match_slug: motm_slug,

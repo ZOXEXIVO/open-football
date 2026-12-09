@@ -7,9 +7,12 @@
 //! and a sine dropped an octave in fifty milliseconds is the ball's own mass
 //! moving.
 
+use crate::app::browser::Browser;
 use crate::players::actors::Strike;
 use bevy::prelude::warn;
+use serde::Serialize;
 use std::cell::Cell;
+use wasm_bindgen::JsValue;
 use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioScheduledSourceNode,
     BiquadFilterType, GainNode, OscillatorType, StereoPannerNode,
@@ -44,6 +47,7 @@ pub enum Meeting {
 /// methods so the one interesting claim in here — that a shot is louder,
 /// brighter and longer than a touch — is a table somebody can read and a test
 /// can pin.
+#[derive(Serialize)]
 struct Knock {
     /// The body: a sine swept from `from` down to `to` hertz over `fall`
     /// seconds. A ball being hit is a pitch DROP, not a note; the drop is
@@ -202,13 +206,40 @@ impl Knock {
 /// that pinned it into permanent gain reduction — and every ball sound was
 /// squashed by 12 dB before it reached the output. That is what "I do not
 /// hear ball interactions" was. **Nothing sustained is allowed on this bus.**
-pub struct Mixer {
+struct AudioGraph {
     context: AudioContext,
     /// Everything, so mute and the pause duck are one number.
     master: GainNode,
     /// A few seconds of pink noise, shared by every one-shot in here.
-    /// Generated once when the graph is built; see [`Mixer::weave`].
+    /// Generated once when the graph is built; see [`AudioGraph::weave`].
     noise: AudioBuffer,
+}
+
+enum AudioOutput {
+    Page(AudioGraph),
+    Worker,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum AudioCommand {
+    Listen {
+        level: f32,
+    },
+    Touch {
+        knock: Knock,
+        pan: f32,
+        delay: f32,
+        offset: f64,
+    },
+    Net {
+        pan: f32,
+        offset: f64,
+    },
+}
+
+pub struct Mixer {
+    output: AudioOutput,
     /// State for the little generator that keeps two one-shots from being
     /// bit-identical. `Cell` because everything in this file takes `&self`:
     /// the mixer is an instrument, and playing a note does not change it.
@@ -221,6 +252,97 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    pub fn open() -> Option<Self> {
+        let output = if Browser::worker().is_some() {
+            AudioOutput::Worker
+        } else {
+            AudioOutput::Page(AudioGraph::open()?)
+        };
+        Some(Self {
+            output,
+            seed: Cell::new(0x9E37_79B9),
+            listened: Cell::new(f32::NAN),
+        })
+    }
+
+    pub fn wake(&self) {
+        if let AudioOutput::Page(graph) = &self.output {
+            graph.wake();
+        }
+    }
+
+    pub fn listen(&self, level: f32) {
+        let level = level.clamp(0.0, 1.0);
+        if (self.listened.get() - level).abs() < 0.02 {
+            return;
+        }
+        self.listened.set(level);
+        self.play(AudioCommand::Listen { level });
+    }
+
+    pub fn touch(&self, meeting: Meeting, weight: f32, pan: f32, delay: f32) {
+        let knock = Knock::of(meeting, weight.clamp(0.0, 1.0));
+        let knock = match meeting {
+            Meeting::Struck(Strike::Boot | Strike::Trap) => {
+                knock.varied(self.random(), self.random())
+            }
+            _ => knock,
+        };
+        self.play(AudioCommand::Touch {
+            knock,
+            pan,
+            delay,
+            offset: self.somewhere(),
+        });
+    }
+
+    pub fn net(&self, pan: f32) {
+        self.play(AudioCommand::Net {
+            pan,
+            offset: self.somewhere(),
+        });
+    }
+
+    fn play(&self, command: AudioCommand) {
+        match &self.output {
+            AudioOutput::Page(graph) => match command {
+                AudioCommand::Listen { level } => graph.listen(level),
+                AudioCommand::Touch {
+                    knock,
+                    pan,
+                    delay,
+                    offset,
+                } => graph.touch(knock, pan, delay, offset),
+                AudioCommand::Net { pan, offset } => graph.net(pan, offset),
+            },
+            AudioOutput::Worker => {
+                if let Ok(json) = serde_json::to_string(&command) {
+                    Browser::dispatch("match-viewer-audio", &JsValue::from_str(&json));
+                }
+            }
+        }
+    }
+
+    /// Seconds into the noise buffer, leaving room for the longest grain.
+    fn somewhere(&self) -> f64 {
+        self.random() as f64 * (AudioGraph::NOISE_SECONDS as f64 - 0.5)
+    }
+
+    fn random(&self) -> f32 {
+        let next = Self::churn(self.seed.get());
+        self.seed.set(next);
+        (next >> 8) as f32 / 16_777_216.0
+    }
+
+    fn churn(mut seed: u32) -> u32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    }
+}
+
+impl AudioGraph {
     /// Seconds of noise generated when the graph is built.
     ///
     /// Only ever read in short grains from a random offset, so this is a
@@ -246,7 +368,7 @@ impl Mixer {
     /// crate is willing to have. Nothing about a football match needs sound to
     /// be legible, and a viewer is not owed a broken picture because a filter
     /// would not build.
-    pub fn open() -> Option<Mixer> {
+    fn open() -> Option<Self> {
         let context = AudioContext::new()
             .inspect_err(|_| warn!("no Web Audio: the replay will be silent"))
             .ok()?;
@@ -272,7 +394,7 @@ impl Mixer {
         ceiling.connect_with_audio_node(&out).ok()?;
 
         let master = context.create_gain().ok()?;
-        // Silent until something asks to be heard — see [`Mixer::listen`]. The
+        // Silent until something asks to be heard — see [`Self::listen`]. The
         // graph is built before the first frame, and the first frame is not
         // necessarily one anybody wanted a noise on.
         master.gain().set_value(0.0);
@@ -280,14 +402,10 @@ impl Mixer {
 
         let noise = Self::weave(&context)?;
 
-        Some(Mixer {
+        Some(Self {
             context,
             master,
             noise,
-            seed: Cell::new(0x9E37_79B9),
-            // Off the scale, so the first call is always sent however small
-            // the value it carries.
-            listened: Cell::new(f32::NAN),
         })
     }
 
@@ -311,7 +429,7 @@ impl Mixer {
         let mut seed = 0x2545_F491u32;
         let (mut b0, mut b1, mut b2) = (0.0f32, 0.0f32, 0.0f32);
         for sample in noise.iter_mut() {
-            seed = Self::churn(seed);
+            seed = Mixer::churn(seed);
             let white = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
             b0 = 0.99765 * b0 + white * 0.0990460;
             b1 = 0.96300 * b1 + white * 0.2965164;
@@ -335,7 +453,7 @@ impl Mixer {
     /// outcome. Either it works and the next frame is audible, or it does not,
     /// because the viewer has not interacted with the page yet — and the frame
     /// after the one where they do will be.
-    pub fn wake(&self) {
+    fn wake(&self) {
         if self.context.state() == AudioContextState::Suspended {
             let _ = self.context.resume();
         }
@@ -346,12 +464,7 @@ impl Mixer {
     /// Ramped rather than set: mute, unmute and the duck when the replay is
     /// paused all come through here, and a gain that jumps is a click at the
     /// exact moment somebody asked for silence.
-    pub fn listen(&self, level: f32) {
-        let level = level.clamp(0.0, 1.0);
-        if (self.listened.get() - level).abs() < 0.02 {
-            return;
-        }
-        self.listened.set(level);
+    fn listen(&self, level: f32) {
         let now = self.context.current_time();
         let _ = self.master.gain().set_target_at_time(level, now, 0.08);
     }
@@ -366,14 +479,7 @@ impl Mixer {
     /// worth the trouble: an impact placed by the renderer lands up to a frame
     /// late and, worse, jitters, and the ear reads jitter on a percussive
     /// sound as a different sound.
-    pub fn touch(&self, meeting: Meeting, weight: f32, pan: f32, delay: f32) {
-        let knock = Knock::of(meeting, weight.clamp(0.0, 1.0));
-        let knock = match meeting {
-            Meeting::Struck(Strike::Boot | Strike::Trap) => {
-                knock.varied(self.random(), self.random())
-            }
-            _ => knock,
-        };
+    fn touch(&self, knock: Knock, pan: f32, delay: f32, offset: f64) {
         let at = self.context.current_time() + (delay.max(0.0) as f64).max(Self::LOOKAHEAD);
         let Some(panner) = self.aim(pan) else {
             return;
@@ -416,7 +522,7 @@ impl Mixer {
                 && edge.connect_with_audio_node(&gain).is_ok()
                 && gain.connect_with_audio_node(&panner).is_ok()
             {
-                let _ = source.start_with_when_and_grain_offset(at, self.somewhere());
+                let _ = source.start_with_when_and_grain_offset(at, offset);
                 let _ = AudioScheduledSourceNode::stop_with_when(
                     &source,
                     at + knock.snap as f64 + 0.06,
@@ -428,7 +534,7 @@ impl Mixer {
     /// The ball going into the netting: a soft, spread-out rustle rather than
     /// an impact — the half second of texture that says the ball is in rather
     /// than past the post.
-    pub fn net(&self, pan: f32) {
+    fn net(&self, pan: f32, offset: f64) {
         let now = self.context.current_time() + Self::LOOKAHEAD;
         let Some(panner) = self.aim(pan) else {
             return;
@@ -451,7 +557,7 @@ impl Mixer {
             && mesh.connect_with_audio_node(&gain).is_ok()
             && gain.connect_with_audio_node(&panner).is_ok()
         {
-            let _ = source.start_with_when_and_grain_offset(now, self.somewhere());
+            let _ = source.start_with_when_and_grain_offset(now, offset);
             let _ = AudioScheduledSourceNode::stop_with_when(&source, now + 0.40);
         }
     }
@@ -481,29 +587,6 @@ impl Mixer {
         panner.pan().set_value(pan.clamp(-1.0, 1.0));
         panner.connect_with_audio_node(&self.master).ok()?;
         Some(panner)
-    }
-
-    /// Somewhere in the noise buffer to start a one-shot from, so two touches
-    /// in a row are not the same sample twice. Seconds, and always a clear
-    /// half-second short of the end so the longest grain still has buffer
-    /// under it.
-    fn somewhere(&self) -> f64 {
-        self.random() as f64 * (Self::NOISE_SECONDS as f64 - 0.5)
-    }
-
-    fn random(&self) -> f32 {
-        let next = Self::churn(self.seed.get());
-        self.seed.set(next);
-        (next >> 8) as f32 / 16_777_216.0
-    }
-
-    /// xorshift32 for noise, grain offsets and small contact variations.
-    fn churn(seed: u32) -> u32 {
-        let mut seed = seed;
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
     }
 }
 

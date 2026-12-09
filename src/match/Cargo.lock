@@ -3285,6 +3285,7 @@ dependencies = [
  "bevy",
  "console_error_panic_hook",
  "js-sys",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "shared",
@@ -4401,7 +4402,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.9.117"
+version = "1.9.118"
 
 [[package]]
 name = "shlex"

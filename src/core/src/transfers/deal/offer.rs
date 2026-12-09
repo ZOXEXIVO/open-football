@@ -120,6 +120,8 @@ pub struct PersonalTermsOffer {
     pub home_share: Option<f32>,
     /// Borrower's annual contribution to the existing loan player's wage.
     pub borrower_wage: Option<u32>,
+    /// Agreed per-start fee. Zero waives the fee, absence uses the ordinary loan calculation.
+    pub loan_match_fee: Option<u32>,
     /// An expressly agreed appearance minimum over the remaining loan term.
     pub loan_min_appearances: Option<u16>,
     /// Expected opportunities over the whole term when the appearance clause was offered.

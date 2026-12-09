@@ -1,18 +1,22 @@
-use super::LeagueResult;
+use super::{CountryProcessCtx, LeagueResult};
 use crate::club::player::statistics::TestDisplay;
 use crate::club::player::statistics::{AppearanceCompetition, RecruitmentExperience};
 use crate::competitions::global::GlobalCompetitions;
 use crate::continent::Continent;
 use crate::continent::competitions::{CompetitionStage, CompetitionTier};
-use crate::league::Season;
+use crate::country::result::CountryResult;
+use crate::country::result::transfers::{DeferredTransfer, TransferExecutor};
+use crate::league::{LeagueTableResult, Season};
 use crate::r#match::{
     CompetitionKind, FixtureContext, MatchResult, MatchResultRaw, PlayerMatchEndStats, Score,
     SubstitutionInfo,
 };
+use crate::shared::indexes::CountryLookupIndex;
 use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
 use crate::world::SimulatorData;
 use crate::{
-    HappinessEventType, PlayerClubContract, PlayerFieldPositionGroup, PlayerPositionType, TeamType,
+    HappinessEventType, PlayerClubContract, PlayerFieldPositionGroup, PlayerPositionType,
+    SimulationResult, TeamType,
 };
 use chrono::NaiveDate;
 
@@ -31,6 +35,10 @@ impl Madrid {
     }
 
     fn world() -> SimulatorData {
+        Self::world_with_borrower(false)
+    }
+
+    fn world_with_borrower(cross_border: bool) -> SimulatorData {
         let player = TestPlayer::new(Self::PLAYER)
             .age(18)
             .on(Self::date(1))
@@ -63,15 +71,23 @@ impl Madrid {
             .name("Opponent")
             .reputation(7800)
             .build();
-        let clubs = vec![
+        let mut clubs = vec![
             madrid,
             TestClub::new(200).teams(vec![borrower]).build(),
             TestClub::new(300).teams(vec![rival]).build(),
         ];
-        let country = TestCountry::new(1).name("Spain").clubs(clubs).build();
+        let away_clubs = if cross_border {
+            clubs.split_off(1)
+        } else {
+            Vec::new()
+        };
+        let mut countries = vec![TestCountry::new(1).name("Spain").clubs(clubs).build()];
+        if cross_border {
+            countries.push(TestCountry::new(2).name("France").clubs(away_clubs).build());
+        }
         SimulatorData::new(
             Self::date(1).and_hms_opt(12, 0, 0).unwrap(),
-            vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+            vec![Continent::new(1, "Europe".into(), countries, vec![])],
             GlobalCompetitions::new(vec![]),
         )
     }
@@ -269,6 +285,106 @@ impl Madrid {
                 )
             })
     }
+}
+
+#[test]
+fn loan_fees_settle_from_the_contract_on_starts_and_cameos() {
+    for editor in [true, false] {
+        let mut world = Madrid::world();
+        let date = world.date.date();
+        let p = world.player_mut(Madrid::PLAYER).unwrap();
+        p.contract = Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+        if editor {
+            TransferExecutor::editor_loan(&mut world, Madrid::PLAYER, 200, 1).unwrap();
+        } else {
+            let mut deal =
+                DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 1, 200, 0.0, 0, None);
+            deal.is_loan = true;
+            assert!(TransferExecutor::one(&mut world, &deal, date));
+            world.reconcile_indexes();
+        }
+        let contract = world
+            .player(Madrid::PLAYER)
+            .unwrap()
+            .contract_loan
+            .as_ref()
+            .unwrap();
+        let full = i64::from(contract.loan_fee_for_appearance(true));
+        let cameo = i64::from(contract.loan_fee_for_appearance(false));
+        if editor {
+            assert_eq!((full, cameo), (0, 0));
+        } else {
+            assert!(full > cameo && cameo > 0);
+        }
+        for (day, expected, starts, subs) in [(2, full, 1, 0), (3, full + cameo, 1, 1)] {
+            let mut result = Madrid::fixture(Madrid::BORROWER, day, CompetitionKind::League, None);
+            if day == 2 {
+                Madrid::start(&mut result, 90);
+            } else {
+                Madrid::cameo(&mut result, 18);
+            }
+            Madrid::play(&mut world, &mut result);
+            assert_eq!(
+                world.club(100).unwrap().finance.balance.expense_loan_fees,
+                expected
+            );
+            assert_eq!(
+                world.club(200).unwrap().finance.balance.income_loan_fees,
+                expected
+            );
+            let stats = &world.player(Madrid::PLAYER).unwrap().statistics;
+            assert_eq!((stats.played, stats.played_subs), (starts, subs));
+        }
+    }
+}
+
+#[test]
+fn a_domestic_league_appearance_settles_both_sides_of_a_foreign_loan_fee_once() {
+    let mut world = Madrid::world_with_borrower(true);
+    let p = world.player_mut(Madrid::PLAYER).unwrap();
+    p.contract = Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+    let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 2, 200, 0.0, 0, None);
+    deal.is_loan = true;
+    let date = world.date.date();
+    assert!(TransferExecutor::one(&mut world, &deal, date));
+    world.reconcile_indexes();
+    let fee = world
+        .player(Madrid::PLAYER)
+        .unwrap()
+        .contract_loan
+        .as_ref()
+        .unwrap()
+        .loan_fee_for_appearance(true);
+    assert!(fee > 0);
+
+    let mut result = Madrid::fixture(Madrid::BORROWER, 2, CompetitionKind::League, None);
+    Madrid::start(&mut result, 90);
+    world.date = Madrid::date(2).and_time(world.date.time());
+    let mut country_result = CountryResult::new(2, Vec::new(), Vec::new());
+    let country = &mut world.continents[0].countries[1];
+    let lookup = CountryLookupIndex::build(country);
+    let mut ctx = CountryProcessCtx {
+        country,
+        date: world.date,
+        country_info_ref: &world.country_info,
+        indexes_ref: world.indexes.as_ref(),
+        deferred: &mut country_result.deferred_global_ops,
+        lookup: Some(&lookup),
+    };
+    for _ in 0..2 {
+        LeagueResult::with_match_result(1, LeagueTableResult {}, vec![result.clone()])
+            .process_local(&mut ctx, &mut Vec::new());
+    }
+    assert_eq!(world.club(200).unwrap().finance.balance.income_loan_fees, 0);
+    country_result.process(&mut world, &mut SimulationResult::new());
+    assert_eq!(
+        world.club(100).unwrap().finance.balance.expense_loan_fees,
+        i64::from(fee)
+    );
+    assert_eq!(
+        world.club(200).unwrap().finance.balance.income_loan_fees,
+        i64::from(fee)
+    );
 }
 
 #[test]

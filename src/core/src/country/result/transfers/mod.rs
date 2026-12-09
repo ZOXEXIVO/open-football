@@ -36,7 +36,7 @@ use crate::world::SimulatorData;
 use crate::{Country, PlayerStatusType};
 use chrono::NaiveDate;
 use config::TransferConfig;
-pub use execution::TransferExecutor;
+pub use execution::{LoanEditError, TransferExecutor};
 use execution::TransferMoves;
 pub use free::GlobalFreeAgentPool;
 use free::GlobalFreeAgentSigning;

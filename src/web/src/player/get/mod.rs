@@ -1,4 +1,6 @@
 pub mod routes;
+#[cfg(test)]
+mod tests;
 
 use crate::player::{PlayerPageChrome, PlayerPageColors};
 use crate::shared::friendly_source::FriendlySourceSlug;
@@ -1145,102 +1147,4 @@ impl PlayerViewModel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::NationalTeamLevel;
 
-    /// The one youth competition the game configures; see `uefa_u21_championship_config`.
-    const CUP: &str = "UEFA U21 Championship";
-
-    fn slice(
-        season: u16,
-        level: NationalTeamLevel,
-        country_id: u32,
-        competition: &str,
-        played: u16,
-        goals: u16,
-    ) -> InternationalStatistics {
-        let statistics = SeasonStatistics {
-            played,
-            goals,
-            ..Default::default()
-        };
-        InternationalStatistics {
-            season_start_year: season,
-            level,
-            country_id,
-            competition_name: competition.to_string(),
-            statistics,
-        }
-    }
-
-    /// The reported bug: a U21 line was still on the panel seasons after the
-    /// last call-up, sitting beside a League row that had cleared on 1 August.
-    /// The panel is a current-campaign view; a national-team row has to obey
-    /// the same boundary as the club rows it is printed under.
-    #[test]
-    fn only_this_seasons_caps_reach_the_overview_panel() {
-        let slices = vec![
-            slice(2024, NationalTeamLevel::Under21, 1, CUP, 4, 1),
-            slice(2026, NationalTeamLevel::Under21, 1, CUP, 2, 0),
-        ];
-
-        let rows = PlayerOverviewStatsBuilder::international_slices(&slices, 2026);
-        assert_eq!(rows.len(), 1, "both seasons reached the panel");
-        assert_eq!(rows[0].1.played, 2);
-        assert_eq!(rows[0].1.goals, 0);
-
-        // A season he played nothing in shows no row at all, rather than a
-        // zero line kept alive from the season before.
-        assert!(
-            PlayerOverviewStatsBuilder::international_slices(&slices, 2027).is_empty(),
-            "a season with no caps still produced a row"
-        );
-    }
-
-    /// Senior above U21, and a level played in the same season as another is
-    /// its own line — a senior debut must not be swallowed by the U21 row the
-    /// player was still filling that spring.
-    #[test]
-    fn the_levels_are_separate_lines_in_a_stable_order() {
-        let slices = vec![
-            slice(2026, NationalTeamLevel::Under21, 1, CUP, 3, 2),
-            slice(2026, NationalTeamLevel::Senior, 1, "FIFA World Cup", 1, 0),
-        ];
-
-        let rows = PlayerOverviewStatsBuilder::international_slices(&slices, 2026);
-        assert_eq!(rows.len(), 2);
-        assert!(!rows[0].0.is_under21(), "the senior line must come first");
-        assert_eq!(rows[0].1.played, 1);
-        assert!(rows[1].0.is_under21());
-        assert_eq!(rows[1].1.goals, 2);
-    }
-
-    /// Two countries, one competition, one season — one row. The slice key
-    /// carries `country_id` so a naturalised player's caps stay attributable,
-    /// but the panel has no column for it and two identically-labelled rows
-    /// would read as a duplicate.
-    #[test]
-    fn caps_for_two_countries_in_one_competition_merge_into_one_row() {
-        let slices = vec![
-            slice(2026, NationalTeamLevel::Under21, 1, CUP, 2, 1),
-            slice(2026, NationalTeamLevel::Under21, 7, CUP, 1, 1),
-        ];
-
-        let rows = PlayerOverviewStatsBuilder::international_slices(&slices, 2026);
-        assert_eq!(rows.len(), 1, "the two countries produced two rows");
-        assert_eq!(rows[0].1.played, 3);
-        assert_eq!(rows[0].1.goals, 2);
-    }
-
-    /// A call-up that never became an appearance is not a statistics row.
-    /// `record_match_line` only runs for a player with a stat line, so a
-    /// 0-app slice means he travelled and sat; the squad page is where that
-    /// belongs.
-    #[test]
-    fn a_slice_with_no_appearances_is_skipped() {
-        let slices = vec![slice(2026, NationalTeamLevel::Under21, 1, CUP, 0, 0)];
-        assert!(PlayerOverviewStatsBuilder::international_slices(&slices, 2026).is_empty());
-    }
-}

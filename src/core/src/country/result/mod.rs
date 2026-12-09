@@ -7,6 +7,7 @@ use crate::country::result::transfers::DeferredTransferOps;
 use crate::country::result::transfers::{TransferTail, TransferTick};
 use crate::league::LeagueResult;
 use crate::league::result::DeferredGlobalOps;
+use crate::league::result::data_access::LeagueProcessAccess;
 use crate::r#match::MatchResult;
 use crate::utils::PerformanceProfiler;
 use crate::world::SimulatorData;
@@ -75,13 +76,10 @@ impl CountryResult {
                 result.match_results.push(mr);
             }
         }
-        // Apply deferred global ops emitted by Phase A. Currently
-        // these are sacked staff awaiting admittance to the global
-        // free-agent pool and pending manager appointments —
-        // populated by ClubResult's board path. Until that path is
-        // also routed through CountryProcessCtx, this drain is a
-        // no-op; left in place so the Phase-A ↔ Phase-C handshake
-        // is wired end-to-end.
+        // Apply deferred global ops emitted by Phase A with world access.
+        for fee in self.deferred_global_ops.loan_appearance_fees {
+            data.settle_loan_appearance_fee(fee);
+        }
         for staff in self.deferred_global_ops.free_agent_staff {
             StaffPool::admit(&mut data.free_agent_staff, staff, current_date);
         }

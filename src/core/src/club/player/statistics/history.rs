@@ -1038,6 +1038,7 @@ impl PlayerStatisticsHistory {
         loan_fee: f64,
         date: NaiveDate,
     ) {
+        self.flush_stale_entries(date);
         self.upsert_current(from, old_stats, false, None, date);
         self.mark_departed(&from.slug, false, date);
         self.push_new_entry(to, PlayerStatistics::default(), true, Some(loan_fee), date);
@@ -1264,12 +1265,7 @@ impl PlayerStatisticsHistory {
         _is_loan: bool,
         date: NaiveDate,
     ) {
-        self.flush_stale_entries(date);
-        self.upsert_current(from, old_stats, false, None, date);
-        self.mark_departed(&from.slug, false, date);
-        // Use Some(0.0) for fee so the loan entry survives stale_loan_seed filter
-        // even with 0 games (consistent with record_loan which always sets Some(fee))
-        self.push_new_entry(to, PlayerStatistics::default(), true, Some(0.0), date);
+        self.record_loan(old_stats, from, to, 0.0, date);
     }
 
     /// Drain any `current` entry whose `joined_date` season is earlier

@@ -247,7 +247,7 @@ impl PlanFloor {
             })
             .unwrap_or(0.0);
         let fee = loan.loan_fee_for_appearance(true) as f32;
-        let match_wage = (loan.salary.max(1) as f32 / Self::FEE_REFERENCE_MATCHES).max(1.0);
+        let match_wage = (player.roster_wage() as f32 / Self::FEE_REFERENCE_MATCHES).max(1.0);
         let paid = (fee / match_wage * Self::FEE_SHARE).min(Self::FEE_MOST);
         role.max(agreed.max(paid).min(Self::MOST))
     }

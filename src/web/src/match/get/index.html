@@ -158,21 +158,13 @@
                            draws and the stadium is not finished for several
                            more.
 
-                           Everything that moves in here moves by `transform`
-                           or `opacity`, which is not decoration: linking one
-                           of Bevy's shaders blocks the main thread for the
-                           better part of four seconds, and an animation the
-                           compositor owns is the only kind that keeps running
-                           through that. The bar's own width is driven from
-                           script and therefore does NOT move during a stall —
-                           it steps between them, which is the truth.
-
                            The phrases are attributes rather than script
                            literals so the translations stay in the template
                            and out of the JavaScript. #}
                         <div class="match-loader" id="match-loader"
                              data-total-bytes="{{ match_viewer_bytes }}"
                              data-phase-download="{{ i18n.t("match_loading_download") }}"
+                             data-phase-preparing="{{ i18n.t("match_loading_preparing") }}"
                              data-phase-starting="{{ i18n.t("match_loading_starting") }}"
                              data-phase-building="{{ i18n.t("match_loading_stadium") }}"
                              data-phase-recording="{{ i18n.t("match_loading_recording") }}"
@@ -182,10 +174,9 @@
                             <p class="match-loader-phase" id="match-loader-phase"
                                role="status" aria-live="polite">{{ i18n.t("match_loading_download") }}</p>
                             <div class="match-loader-track" id="match-loader-track"
-                                 role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                                 role="progressbar" aria-valuemin="0" aria-valuemax="100">
                                 <div class="match-loader-fill" id="match-loader-fill"></div>
                             </div>
-                            <p class="match-loader-note">{{ i18n.t("match_loading_note") }}</p>
                             {# What the viewer is HOLDING, phase by phase.
 
                                Empty and invisible unless `?perf=1` asked for
@@ -480,25 +471,17 @@
     })();
 </script>
 <script type="module">
-    // Everything the replay does lives in the WebAssembly viewer built from
-    // `src/match`; this hands it the canvas and the fixture, and steps back.
-    //
-    // What it does NOT step back from is the wait. Opening a match for the
-    // first time in a browser session costs about thirty megabytes of
-    // WebAssembly and then four Bevy shader programs, each of which takes the
-    // browser the better part of four seconds to link — synchronously, on the
-    // one thread this page has. That wait cannot be removed here (see
-    // `src/match/src/bringup.rs` for the measurements and for how it is at
-    // least broken into pieces the page can be repainted between); what it can
-    // be is legible. So the download is read off the stream as it arrives, and
-    // the viewer announces every course of the stadium it lays.
-    import init, { MatchViewer } from "/static/viewer/match_viewer.js?v={{ match_viewer_version }}";
-
     const loader = document.getElementById("match-loader");
     const phase = document.getElementById("match-loader-phase");
     const track = document.getElementById("match-loader-track");
     const fill = document.getElementById("match-loader-fill");
     const bill = document.getElementById("match-loader-bill");
+    const startup = new AbortController();
+    const signal = startup.signal;
+    const wasmUrl = "/static/viewer/match_viewer_bg.wasm?v={{ match_viewer_version }}";
+    const glueUrl = "/static/viewer/match_viewer.js?v={{ match_viewer_version }}";
+    // The response body contains inflated bytes, while Content-Length describes the gzip transfer.
+    const total = Number(loader.dataset.totalBytes) || 0;
 
     // What each stretch of the wait is worth, end to end. The download is the
     // only one with a real fraction inside it; the rest advance a step at a
@@ -512,7 +495,8 @@
     const SQUAD_AT = 0.95;
 
     let done = false;
-    let shown = -1;
+    let shown = null;
+    let viewerStarted = false;
 
     // Once the stadium is up there is something worth looking at behind this,
     // and the recording may be minutes away — a match that is still being
@@ -525,8 +509,8 @@
         }
     }
 
-    function show(name, fraction) {
-        if (done || !loader) {
+    function show(name, fraction = null) {
+        if (done || signal.aborted) {
             return;
         }
         const text = loader.dataset["phase" + name.charAt(0).toUpperCase() + name.slice(1)];
@@ -536,13 +520,17 @@
         // Whole percents only. The download calls this once per chunk of the
         // response — some hundreds of times — and every one of those would
         // otherwise be a style write for a bar that has not visibly moved.
-        const percent = Math.max(0, Math.min(100, Math.round(fraction * 100)));
+        const percent = fraction === null ? null : Math.max(0, Math.min(100, Math.round(fraction * 100)));
         if (percent === shown) {
             return;
         }
         shown = percent;
-        fill.style.width = percent + "%";
-        track.setAttribute("aria-valuenow", String(percent));
+        fill.style.width = (percent ?? 0) + "%";
+        if (percent === null) {
+            track.removeAttribute("aria-valuenow");
+        } else {
+            track.setAttribute("aria-valuenow", String(percent));
+        }
     }
 
     function finish() {
@@ -558,14 +546,15 @@
         window.setTimeout(() => loader.remove(), 400);
     }
 
-    function fail() {
-        if (done || !loader) {
+    function fail(error) {
+        if (done || signal.aborted) {
             return;
         }
-        // Before `done`, or the message it is being set for never lands.
+        console.error("match viewer failed to start", error);
         show("failed", 0);
         loader.classList.add("match-loader-failed");
         done = true;
+        startup.abort();
     }
 
     // The viewer's own progress. Registered before `init` so the first course
@@ -590,6 +579,9 @@
     }
 
     document.addEventListener("match-viewer-progress", (event) => {
+        if (done || signal.aborted) {
+            return;
+        }
         const detail = event.detail || {};
         weigh(detail);
         if (detail.phase === "ready") {
@@ -614,47 +606,205 @@
         show("starting", STARTING_AT);
     });
 
-    // The wasm, with the bytes counted on the way past.
-    //
-    // The stream is rebuilt rather than drained into a buffer so the browser
-    // still compiles it AS it arrives — `WebAssembly.instantiateStreaming`
-    // takes a `Response`, and it is handed one whose body is this pump. The
-    // total comes from the page and not from `Content-Length`, because the
-    // file is stored gzipped and served that way: the header describes the
-    // compressed transfer while every chunk read here has already been
-    // inflated, so the two are a factor of five apart.
-    async function counted(url) {
-        const response = await fetch(url);
-        const total = Number(loader && loader.dataset.totalBytes) || 0;
-        // Any of these missing and the count cannot be trusted, so the
-        // response is handed over untouched: a bar that does not move is a
-        // great deal better than a replay that does not start.
-        if (!response.ok || !response.body || !total || typeof ReadableStream !== "function") {
-            return response;
+    function downloading(received) {
+        show("download", total > 0 ? Math.min(received / total, 1) * DOWNLOAD_SHARE : null);
+    }
+
+    function preparing() {
+        show("preparing", DOWNLOAD_SHARE);
+    }
+
+    function paintBeforeWork() {
+        if (signal.aborted) {
+            return Promise.resolve();
         }
+        return new Promise((resolve) => {
+            const finishPaint = () => {
+                window.clearTimeout(timer);
+                window.cancelAnimationFrame(frame);
+                signal.removeEventListener("abort", finishPaint);
+                resolve();
+            };
+            // An animation frame runs before painting, so continue in a later task.
+            // The timer also covers a hidden document that receives no frames.
+            let timer = window.setTimeout(finishPaint, document.hidden ? 0 : 150);
+            const frame = window.requestAnimationFrame(() => {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(finishPaint, 0);
+            });
+            signal.addEventListener("abort", finishPaint, { once: true });
+        });
+    }
+
+    function compileInWorker() {
+        let worker;
         try {
-            const reader = response.body.getReader();
-            let seen = 0;
-            const body = new ReadableStream({
-                async pull(controller) {
-                    const chunk = await reader.read();
-                    if (chunk.done) {
-                        controller.close();
+            worker = new Worker("/static/js/match-wasm-worker.js?v={{ match_viewer_worker_version }}");
+        } catch {
+            return Promise.resolve(null);
+        }
+
+        return new Promise((resolve, reject) => {
+            let started = false;
+            let settled = false;
+            function complete(module, error) {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener("abort", canceled);
+                worker.terminate();
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve(module);
+                }
+            }
+            function canceled() {
+                complete(null, signal.reason);
+            }
+            signal.addEventListener("abort", canceled, { once: true });
+            worker.addEventListener("message", ({ data }) => {
+                if (settled) {
+                    return;
+                }
+                switch (data.type) {
+                    case "started": started = true; break;
+                    case "progress": downloading(data.received); break;
+                    case "preparing": preparing(); break;
+                    case "compiled": complete(data.module); break;
+                    case "unavailable": complete(null); break;
+                    case "failed": complete(null, new Error(data.message)); break;
+                }
+            });
+            worker.addEventListener("messageerror", () => complete(null));
+            worker.addEventListener("error", (event) => {
+                event.preventDefault();
+                complete(null, started ? new Error(event.message || "match Wasm worker failed") : undefined);
+            });
+            try {
+                worker.postMessage({ url: wasmUrl, total });
+            } catch {
+                complete(null);
+            }
+        });
+    }
+
+    async function startRenderWorker(module, config) {
+        if (typeof canvas.transferControlToOffscreen !== "function" || signal.aborted) {
+            return false;
+        }
+        const { MatchRenderHost } = await import("/static/js/match-render-host.js?v={{ match_render_host_version }}");
+        if (signal.aborted) {
+            return false;
+        }
+        let worker;
+        try {
+            worker = new Worker("/static/js/match-render-worker.js?v={{ match_render_worker_version }}");
+        } catch {
+            return false;
+        }
+        const host = new MatchRenderHost(canvas, worker, signal);
+        return new Promise((resolve) => {
+            let transferred = false;
+            let stopped = false;
+            const stop = () => {
+                if (stopped) {
+                    return;
+                }
+                stopped = true;
+                worker.terminate();
+                signal.removeEventListener("abort", stop);
+                resolve(false);
+            };
+            signal.addEventListener("abort", stop, { once: true });
+            function report(error) {
+                if (transferred) {
+                    fail(error);
+                    startup.abort();
+                } else {
+                    stop();
+                }
+            }
+            worker.addEventListener("error", (event) => {
+                event.preventDefault();
+                report(event.message || "match renderer worker failed");
+            });
+            worker.addEventListener("messageerror", () => report("match renderer worker response could not be read"));
+            worker.addEventListener("message", ({ data }) => {
+                if (stopped) {
+                    return;
+                }
+                if (data.type === "capabilities") {
+                    if (!data.rendering) {
+                        stop();
                         return;
                     }
-                    seen += chunk.value.byteLength;
-                    show("download", Math.min(seen / total, 1) * DOWNLOAD_SHARE);
-                    controller.enqueue(chunk.value);
-                },
-                cancel(reason) {
-                    return reader.cancel(reason);
-                },
+                    try {
+                        const offscreen = canvas.transferControlToOffscreen();
+                        transferred = true;
+                        const handheld = matchMedia("(any-pointer: coarse)").matches
+                            || navigator.maxTouchPoints > 1 || /iPhone|iPad|Android|Mobile/.test(navigator.userAgent);
+                        worker.postMessage({
+                            type: "start", canvas: offscreen, module, config, glueUrl, handheld, ...host.size(),
+                        }, [offscreen]);
+                        host.watch();
+                        resolve(true);
+                    } catch (error) {
+                        report(error);
+                    }
+                } else if (data.type === "starting") {
+                    show("starting", STARTING_AT);
+                } else if (data.type === "input-accepted") {
+                    host.acknowledge();
+                } else if (data.type === "match-viewer-audio") {
+                    host.playAudio(data.detail);
+                } else if (data.type === "match-viewer-portrait") {
+                    host.decodePortrait(data);
+                } else if (data.type === "match-viewer-progress") {
+                    if (["recording", "squad", "ready"].includes(data.detail.phase)) {
+                        host.focusIfFree();
+                    }
+                    document.dispatchEvent(new CustomEvent(data.type, { detail: data.detail }));
+                } else if (data.type === "match-viewer-error") {
+                    report(data.detail);
+                }
             });
-            return new Response(body, { headers: { "Content-Type": "application/wasm" } });
-        } catch (error) {
-            console.warn("match viewer: download progress unavailable", error);
-            return response;
+        });
+    }
+
+    async function directResponse() {
+        show("download");
+        const response = await fetch(wasmUrl, { signal });
+        if (!response.ok) {
+            throw new Error(`match viewer download returned HTTP ${response.status}`);
         }
+        if (!response.body || typeof ReadableStream !== "function") {
+            const bytes = await response.arrayBuffer();
+            preparing();
+            await paintBeforeWork();
+            return bytes;
+        }
+        const reader = response.body.getReader();
+        let seen = 0;
+        const body = new ReadableStream({
+            async pull(controller) {
+                const chunk = await reader.read();
+                if (chunk.done) {
+                    preparing();
+                    await paintBeforeWork();
+                    controller.close();
+                    return;
+                }
+                seen += chunk.value.byteLength;
+                downloading(seen);
+                controller.enqueue(chunk.value);
+            },
+            cancel(reason) {
+                return reader.cancel(reason);
+            },
+        });
+        return new Response(body, { headers: response.headers });
     }
 
     // Which pace to ask of the viewer. Left alone it caps itself at 120
@@ -674,17 +824,24 @@
     function displayRefresh() {
         return new Promise((resolve) => {
             const stamps = [];
+            let frame;
+            const finishSample = (rate) => {
+                window.clearTimeout(bail);
+                window.cancelAnimationFrame(frame);
+                signal.removeEventListener("abort", cancelSample);
+                resolve(rate);
+            };
+            const cancelSample = () => finishSample(0);
             // A hidden tab is given no animation frames at all, so the
             // sampling races a timer; zero means "could not tell", and the
             // config is then left exactly as the server wrote it.
-            const bail = window.setTimeout(() => resolve(0), 800);
+            const bail = window.setTimeout(cancelSample, 800);
             function tick(now) {
                 stamps.push(now);
                 if (stamps.length <= 10) {
-                    requestAnimationFrame(tick);
+                    frame = window.requestAnimationFrame(tick);
                     return;
                 }
-                window.clearTimeout(bail);
                 const gaps = [];
                 for (let i = 1; i < stamps.length; i += 1) {
                     gaps.push(stamps[i] - stamps[i - 1]);
@@ -694,146 +851,154 @@
                 // and a few janked frames must not read as a slower display.
                 gaps.sort((a, b) => a - b);
                 const gap = gaps[Math.floor(gaps.length / 2)];
-                resolve(gap > 0 ? 1000 / gap : 0);
+                finishSample(gap > 0 ? 1000 / gap : 0);
             }
-            requestAnimationFrame(tick);
+            frame = window.requestAnimationFrame(tick);
+            signal.addEventListener("abort", cancelSample, { once: true });
         });
     }
-    // Started now, alongside the download, so by the time the wasm is ready
-    // the answer is too and the start waits on nothing.
-    const refreshRate = displayRefresh();
 
-    counted("/static/viewer/match_viewer_bg.wasm?v={{ match_viewer_version }}")
-        .then((response) => init({ module_or_path: response }))
-        .then(() => refreshRate)
-        .then((refresh) => {
-            show("starting", STARTING_AT);
-            const config = {{ viewer_config_json|safe }};
-            // Only where the server has not chosen a cap itself.
-            if (config && !("fps_cap" in config) && refresh > 0 && refresh <= UNCAP_BELOW) {
-                config.fps_cap = 0;
-            }
-            // `?perf=1` turns on the frame-cost readout: the strip on the
-            // transport bar and a console line every two seconds saying
-            // where the frame went — our systems, the rest of Bevy's main
-            // world, or the renderer and the browser.
-            //
-            // It is set from the page rather than from the server because
-            // the question it answers is about the MACHINE, not about the
-            // match: a replay that is smooth on one computer and unwatchable
-            // on the next is the same document either way, and whoever is
-            // looking into it has only the second computer. It deliberately
-            // does not turn on `debug`, which is the engine's overlay —
-            // every player's state named over his head is not what somebody
-            // chasing a frame rate asked for.
-            const asked = new URLSearchParams(location.search);
-            if (config && asked.get("perf") === "1") {
-                config.perf = true;
-            }
-            // …and `?grain=full` / `?grain=spare` / `?grain=far` set the
-            // finest cut the twenty-two are drawn at, which the machine's own
-            // tier would otherwise decide; a man far from the camera is cut
-            // coarser still, and `far` cuts everybody at the coarsest. This is
-            // what makes the decision checkable: a viewer can watch the same
-            // match each way on his own computer and read the frame cost off
-            // the bar each time.
-            if (config && ["full", "spare", "far"].includes(asked.get("grain"))) {
-                config.grain = asked.get("grain");
-            }
-            // …and `?device=handheld` / `?device=roomy` force what kind of
-            // machine the viewer takes this to be, which decides the
-            // sampling, the squad grain AND how much crowd is built.
-            //
-            // A diagnostic first: a phone that reloads the tab rather than
-            // opening the match leaves nothing to read afterwards, because
-            // the renderer was killed rather than having failed. Being able
-            // to ask for the small scene from the address bar of the device
-            // that is failing is the only bisection available there.
-            if (config && ["handheld", "roomy"].includes(asked.get("device"))) {
-                config.device = asked.get("device");
-            }
-            // …and the four knobs that take the scene APART, which is a
-            // different job from `?device=` and the reason they exist
-            // separately from it.
-            //
-            // `?device=handheld` builds the small scene; these say WHICH part
-            // of the big one was too large. A tab killed for its memory leaves
-            // no console, no stack and no error page — the renderer is
-            // destroyed and the browser simply starts the page again — so on
-            // the phone that is failing there is nothing to read afterwards
-            // and nothing to attach a debugger to. Bisection from the address
-            // bar is the whole instrument:
-            //
-            //   ?crowd=off      the four banks of spectators, ~88% of the
-            //                   scene's geometry
-            //   ?squad=off      the twenty-two and their faces
-            //   ?stage=1.3      how many megapixels the replay is drawn into,
-            //                   which sets the render attachments
-            //   ?readahead=1    how many chunks of the recording are parsed
-            //                   at once
-            //
-            // Each is validated here rather than in the viewer so a typo is an
-            // ignored parameter and not a match that will not open.
-            if (config && ["off", "handheld", "full"].includes(asked.get("crowd"))) {
-                config.crowd = asked.get("crowd");
-            }
-            if (config && asked.get("squad") === "off") {
-                config.squad = "off";
-            }
-            // ⚠ Both read through `has` first: `Number(null)` is 0, not NaN,
-            // so an absent `?readahead` would otherwise read as "fetch
-            // nothing ahead" and the replay would stall at every chunk
-            // boundary on every page in the game.
-            const megapixels = asked.has("stage") ? Number(asked.get("stage")) : NaN;
-            if (config && megapixels > 0 && megapixels <= 32) {
-                config.stage = megapixels;
-            }
-            const readAhead = asked.has("readahead") ? Number(asked.get("readahead")) : NaN;
-            if (config && Number.isInteger(readAhead) && readAhead >= 0 && readAhead <= 8) {
-                config.readahead = readAhead;
-            }
-            MatchViewer.start(JSON.stringify(config));
-            surrenderOnLeaving();
-        })
-        .catch((error) => {
-            console.error("match viewer failed to start", error);
-            fail();
-        });
-
-    // Give the GPU back when the page is left.
-    //
-    // Nothing in the viewer tears itself down, and a browser does not
-    // necessarily throw the document away when it is navigated from: WebKit
-    // holds it in the back/forward cache, whole and running, so a replay's
-    // attachments, its linear memory and its WebGL context all survive the
-    // move to the next page. Two or three match pages in a session and the
-    // tab is holding two or three complete stadiums, which is the shape of a
-    // fault that shows up on the third match rather than the first — and on
-    // the one browser whose per-tab ceiling is low enough to notice.
-    //
-    // A lost context releases the largest part of that immediately, and it is
-    // the part nothing else can reach: the colour pair, the resolve target
-    // and the depth buffer for both views live in the driver, not in any heap
-    // this page can measure. `getContext` returns the context wgpu is already
-    // holding rather than making a second one, so this is the same object the
-    // replay was being drawn with.
-    //
-    // `pagehide` rather than `unload`: `unload` is what DISQUALIFIES a page
-    // from the back/forward cache in the first place, and registering it
-    // would make every other page in the game slower to come back to. On
-    // `pagehide` the picture is already gone from the screen, and a viewer
-    // who presses Back gets the page rebuilt — which is what they would have
-    // got from any browser that declined to cache it.
-    function surrenderOnLeaving() {
-        window.addEventListener("pagehide", () => {
-            const canvas = document.getElementById("match-canvas");
-            const gl = canvas && canvas.getContext("webgl2");
-            const lose = gl && gl.getExtension("WEBGL_lose_context");
-            if (lose) {
-                lose.loseContext();
-            }
-        });
+    function viewerConfig(refresh) {
+        const config = {{ viewer_config_json|safe }};
+        // Only where the server has not chosen a cap itself.
+        if (config && !("fps_cap" in config) && refresh > 0 && refresh <= UNCAP_BELOW) {
+            config.fps_cap = 0;
+        }
+        // `?perf=1` turns on the frame-cost readout: the strip on the
+        // transport bar and a console line every two seconds saying
+        // where the frame went — our systems, the rest of Bevy's main
+        // world, or the renderer and the browser.
+        //
+        // It is set from the page rather than from the server because
+        // the question it answers is about the MACHINE, not about the
+        // match: a replay that is smooth on one computer and unwatchable
+        // on the next is the same document either way, and whoever is
+        // looking into it has only the second computer. It deliberately
+        // does not turn on `debug`, which is the engine's overlay —
+        // every player's state named over his head is not what somebody
+        // chasing a frame rate asked for.
+        const asked = new URLSearchParams(location.search);
+        if (config && asked.get("perf") === "1") {
+            config.perf = true;
+        }
+        // …and `?grain=full` / `?grain=spare` / `?grain=far` set the
+        // finest cut the twenty-two are drawn at, which the machine's own
+        // tier would otherwise decide; a man far from the camera is cut
+        // coarser still, and `far` cuts everybody at the coarsest. This is
+        // what makes the decision checkable: a viewer can watch the same
+        // match each way on his own computer and read the frame cost off
+        // the bar each time.
+        if (config && ["full", "spare", "far"].includes(asked.get("grain"))) {
+            config.grain = asked.get("grain");
+        }
+        // …and `?device=handheld` / `?device=roomy` force what kind of
+        // machine the viewer takes this to be, which decides the
+        // sampling, the squad grain AND how much crowd is built.
+        //
+        // A diagnostic first: a phone that reloads the tab rather than
+        // opening the match leaves nothing to read afterwards, because
+        // the renderer was killed rather than having failed. Being able
+        // to ask for the small scene from the address bar of the device
+        // that is failing is the only bisection available there.
+        if (config && ["handheld", "roomy"].includes(asked.get("device"))) {
+            config.device = asked.get("device");
+        }
+        // …and the four knobs that take the scene APART, which is a
+        // different job from `?device=` and the reason they exist
+        // separately from it.
+        //
+        // `?device=handheld` builds the small scene; these say WHICH part
+        // of the big one was too large. A tab killed for its memory leaves
+        // no console, no stack and no error page — the renderer is
+        // destroyed and the browser simply starts the page again — so on
+        // the phone that is failing there is nothing to read afterwards
+        // and nothing to attach a debugger to. Bisection from the address
+        // bar is the whole instrument:
+        //
+        //   ?crowd=off      the four banks of spectators, ~88% of the
+        //                   scene's geometry
+        //   ?squad=off      the twenty-two and their faces
+        //   ?stage=1.3      how many megapixels the replay is drawn into,
+        //                   which sets the render attachments
+        //   ?readahead=1    how many chunks of the recording are parsed
+        //                   at once
+        //
+        // Each is validated here rather than in the viewer so a typo is an
+        // ignored parameter and not a match that will not open.
+        if (config && ["off", "handheld", "full"].includes(asked.get("crowd"))) {
+            config.crowd = asked.get("crowd");
+        }
+        if (config && asked.get("squad") === "off") {
+            config.squad = "off";
+        }
+        // ⚠ Both read through `has` first: `Number(null)` is 0, not NaN,
+        // so an absent `?readahead` would otherwise read as "fetch
+        // nothing ahead" and the replay would stall at every chunk
+        // boundary on every page in the game.
+        const megapixels = asked.has("stage") ? Number(asked.get("stage")) : NaN;
+        if (config && megapixels > 0 && megapixels <= 32) {
+            config.stage = megapixels;
+        }
+        const readAhead = asked.has("readahead") ? Number(asked.get("readahead")) : NaN;
+        if (config && Number.isInteger(readAhead) && readAhead >= 0 && readAhead <= 8) {
+            config.readahead = readAhead;
+        }
+        return config;
     }
+
+    async function startViewer() {
+        const refreshRate = displayRefresh();
+        const [glue, module] = await Promise.all([
+            import(glueUrl),
+            compileInWorker(),
+        ]);
+        if (signal.aborted) {
+            return;
+        }
+        if (module) {
+            preparing();
+            await paintBeforeWork();
+            const config = viewerConfig(await refreshRate);
+            if (await startRenderWorker(module, config)) {
+                return;
+            }
+        }
+        if (signal.aborted) {
+            return;
+        }
+        const source = module ?? await directResponse();
+        if (signal.aborted) {
+            return;
+        }
+        await glue.default({ module_or_path: source });
+        const refresh = await refreshRate;
+        if (signal.aborted) {
+            return;
+        }
+        show("starting", STARTING_AT);
+        await paintBeforeWork();
+        if (!signal.aborted) {
+            viewerStarted = true;
+            glue.MatchViewer.start(JSON.stringify(viewerConfig(refresh)));
+        }
+    }
+
+    const canvas = document.getElementById("match-canvas");
+    document.addEventListener("match-viewer-error", (event) => fail(event.detail));
+    canvas.addEventListener("webglcontextlost", () => fail(new Error("match viewer lost its graphics context")));
+    window.addEventListener("pagehide", () => {
+        startup.abort();
+        if (viewerStarted) {
+            canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+        }
+    }, { once: true });
+    window.addEventListener("pageshow", (event) => {
+        // A restored document holds the canceled loader and its released context.
+        if (event.persisted && signal.aborted) {
+            window.location.reload();
+        }
+    });
+    startViewer().catch(fail);
 </script>
 {% endif %}
 {% endblock %}

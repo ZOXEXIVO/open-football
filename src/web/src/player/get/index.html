@@ -36,7 +36,6 @@
                     </div>
                     <div class="fm-ph-id-col contract">
                         {% if let Some(loan) = player.loan_status %}
-                        <div class="fm-ph-meta"><span class="fm-detail-value">{{ i18n.t("team") }} <a href="/{{ lang }}/teams/{{ player.team_slug }}">{{ player.team_name }}</a></span></div>
                         <div class="fm-ph-loan">
                             {% if loan.is_loan_in %}
                             <span class="fm-ph-loan-label loan-in">{{ i18n.t("on_loan") }}</span> <span class="fm-ph-loan-text">{{ i18n.t("loan_from") }} <a href="/{{ lang }}/teams/{{ loan.club_slug }}">{{ loan.club_name }}</a></span>

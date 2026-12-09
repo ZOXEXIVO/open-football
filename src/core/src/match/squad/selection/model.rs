@@ -497,6 +497,7 @@ pub enum EligibilityReason {
     SuspendedInCompetition,
     CupTied,
     LoanClause,
+    LoanExpired,
     MoveAgreed,
     InternationalDuty,
     ReturningFromInjury,
@@ -530,6 +531,14 @@ impl EligibilityEvaluator {
         }
         if !is_friendly && player.is_suspended_in(fixture.family) {
             return blocked(EligibilityReason::SuspendedInCompetition);
+        }
+        if fixture.club_id.is_some()
+            && player
+                .contract_loan
+                .as_ref()
+                .is_some_and(|loan| date > loan.expiration)
+        {
+            return blocked(EligibilityReason::LoanExpired);
         }
         if fixture.cup_slug.as_deref().is_some_and(|cup| {
             player.cup_tied_for(

@@ -1321,12 +1321,7 @@ impl WageStructureSnapshot {
         teams
             .iter()
             .flat_map(|t| t.players.players.iter())
-            .filter_map(|p| {
-                p.contract_loan
-                    .as_ref()
-                    .or(p.contract.as_ref())
-                    .map(|c| c.salary)
-            })
+            .map(Player::roster_wage)
             .fold(0u32, |acc, s| acc.saturating_add(s))
     }
 
@@ -1347,20 +1342,17 @@ impl WageStructureSnapshot {
             // not anchor the borrower's top earner — the renewal AI
             // would then refuse to offer reasonable wages to permanent
             // squad members because "we already pay X".
-            let c = if let Some(loan) = p.contract_loan.as_ref() {
-                loan
-            } else if let Some(c) = p.contract.as_ref() {
-                c
-            } else {
+            if p.contract_loan.is_none() && p.contract.is_none() {
                 continue;
-            };
-            bill = bill.saturating_add(c.salary);
-            if c.salary > top {
+            }
+            let wage = p.roster_wage();
+            bill = bill.saturating_add(wage);
+            if wage > top {
                 second = top;
-                top = c.salary;
+                top = wage;
                 top_id = Some(p.id);
-            } else if c.salary > second {
-                second = c.salary;
+            } else if wage > second {
+                second = wage;
             }
             // Squad-status counters use the player's *resolved* status —
             // a loanee's status sits on the parent contract; we still
@@ -1372,11 +1364,11 @@ impl WageStructureSnapshot {
                 .unwrap_or(PlayerSquadStatus::FirstTeamRegular);
             match status {
                 PlayerSquadStatus::KeyPlayer | PlayerSquadStatus::FirstTeamRegular => {
-                    first_team_sum = first_team_sum.saturating_add(c.salary);
+                    first_team_sum = first_team_sum.saturating_add(wage);
                     first_team_count += 1;
                 }
                 PlayerSquadStatus::FirstTeamSquadRotation | PlayerSquadStatus::MainBackupPlayer => {
-                    backup_sum = backup_sum.saturating_add(c.salary);
+                    backup_sum = backup_sum.saturating_add(wage);
                     backup_count += 1;
                 }
                 _ => {}

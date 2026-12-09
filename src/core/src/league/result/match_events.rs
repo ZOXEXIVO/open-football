@@ -1,5 +1,5 @@
 use super::LeagueResult;
-use super::data_access::LeagueProcessAccess;
+use super::data_access::{LeagueProcessAccess, LoanAppearanceFee};
 use crate::ConflictLocation;
 use crate::HappinessEventType;
 use crate::Person;
@@ -1921,16 +1921,12 @@ impl LeagueResult {
     }
 
     fn process_loan_match_fees<D: LeagueProcessAccess>(details: &MatchResultRaw, data: &mut D) {
-        // Collect fee transfers: (parent_club_id, borrowing_club_id, fee).
-        //
         // The parent-funded fee is earned only by putting the loanee on the
         // pitch — and it's weighted toward *starting* him: a start banks the
         // full fee, a substitute cameo only the reduced share (see
         // `PlayerClubContract::loan_fee_for_appearance`). Tying the money to a
         // start is precisely what gives the borrowing club a reason to name the
         // player in its XI rather than stash him on the bench.
-        let mut fee_transfers: Vec<(u32, u32, u32)> = Vec::new();
-
         // `main` is the starting XI; `substitutes_used` are the bench players
         // who actually came on. Pair each id with whether it started so the fee
         // can be sized accordingly.
@@ -1964,19 +1960,12 @@ impl LeagueResult {
                     && let (Some(parent_id), Some(borrowing_id)) =
                         (loan.loan_from_club_id, loan.loan_to_club_id)
                 {
-                    fee_transfers.push((parent_id, borrowing_id, fee));
+                    data.settle_loan_appearance_fee(LoanAppearanceFee {
+                        parent_club_id: parent_id,
+                        borrowing_club_id: borrowing_id,
+                        amount: fee,
+                    });
                 }
-            }
-        }
-
-        // Apply financial transactions
-        for (parent_club_id, borrowing_club_id, fee) in fee_transfers {
-            let amount = fee as i64;
-            if let Some(parent_club) = data.club_mut(parent_club_id) {
-                parent_club.finance.balance.push_expense_loan_fees(amount);
-            }
-            if let Some(borrowing_club) = data.club_mut(borrowing_club_id) {
-                borrowing_club.finance.balance.push_income_loan_fees(amount);
             }
         }
     }

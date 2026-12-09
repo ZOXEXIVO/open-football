@@ -8019,10 +8019,6 @@ a.fm-seasonstep-arrow:hover {
     border-width: 2px;
 }
 
-.match-loader-clear .match-loader-note {
-    display: none;
-}
-
 /* One ring turning at a constant rate. It says nothing about progress — the
    bar below does that — and is here purely so the frame is never still. */
 .match-loader-ring {
@@ -8093,19 +8089,10 @@ a.fm-seasonstep-arrow:hover {
     }
 }
 
-.match-loader-note {
-    max-width: 34em;
-    margin: 0;
-    color: #6c7c93;
-    font-size: 12px;
-    line-height: 1.5;
-}
-
 /* What the viewer is holding, in megabytes. Only ever on screen under
    `?perf=1`, and set in a monospace face because it is a column of figures
    somebody is watching change from phase to phase — a proportional face makes
-   a number that has grown look like a number that has moved. Dimmer than the
-   note above it: it is instrumentation sharing a panel with a product. */
+   a number that has grown look like a number that has moved. */
 .match-loader-bill {
     margin: 0;
     color: #55637a;
@@ -8121,11 +8108,7 @@ a.fm-seasonstep-arrow:hover {
     border-top-color: #d9534f;
 }
 
-/* Neither of these means anything any more: a bar cannot report progress
-   toward something that is not going to happen, and the note is about a wait
-   that is over. */
-.match-loader-failed .match-loader-track,
-.match-loader-failed .match-loader-note {
+.match-loader-failed .match-loader-track {
     display: none;
 }
 

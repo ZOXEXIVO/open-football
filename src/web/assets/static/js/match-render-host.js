@@ -1,0 +1,291 @@
+export class MatchRenderHost {
+    constructor(canvas, worker, signal) {
+        this.canvas = canvas;
+        this.worker = worker;
+        this.signal = signal;
+        this.events = [];
+        this.samples = new Map();
+        this.inFlight = false;
+        this.frame = null;
+        this.audio = new ReplayAudio();
+    }
+
+    size() {
+        const scale = window.devicePixelRatio || 1;
+        return {
+            scale,
+            width: Math.max(1, Math.round(this.canvas.clientWidth * scale)),
+            height: Math.max(1, Math.round(this.canvas.clientHeight * scale)),
+        };
+    }
+
+    watch() {
+        const canvas = this.canvas;
+        const signal = this.signal;
+        const listen = (target, type, listener, options = {}) => {
+            target.addEventListener(type, listener, { ...options, signal });
+        };
+        const resize = () => this.sample("resize", { type: "resize", ...this.size() });
+        const observer = new ResizeObserver(resize);
+        observer.observe(canvas);
+        listen(window, "resize", resize);
+        listen(document, "fullscreenchange", resize);
+        listen(document, "webkitfullscreenchange", resize);
+        signal.addEventListener("abort", () => {
+            observer.disconnect();
+            cancelAnimationFrame(this.frame);
+            this.audio.close();
+        }, { once: true });
+
+        canvas.tabIndex = 0;
+        listen(canvas, "focus", () => this.queue({ type: "focus", focused: true }));
+        const blur = () => this.queue({ type: "focus", focused: false });
+        listen(canvas, "blur", blur);
+        listen(window, "blur", blur);
+        listen(canvas, "contextmenu", (event) => event.preventDefault());
+        listen(canvas, "pointerdown", (event) => this.pointer(event, "started"));
+        listen(canvas, "pointermove", (event) => this.pointer(event, "moved"));
+        listen(canvas, "pointerup", (event) => this.pointer(event, "ended"));
+        listen(canvas, "pointercancel", (event) => this.pointer(event, "canceled"));
+        listen(canvas, "pointerleave", () => this.queue({ type: "leave" }));
+        listen(canvas, "wheel", (event) => this.wheel(event), { passive: false });
+        listen(canvas, "keydown", (event) => this.key(event, true));
+        listen(canvas, "keyup", (event) => this.key(event, false));
+        this.queue({ type: "focus", focused: document.activeElement === canvas });
+    }
+
+    pointer(event, phase) {
+        const box = this.canvas.getBoundingClientRect();
+        const x = event.clientX - box.left;
+        const y = event.clientY - box.top;
+        if (phase === "started") {
+            this.canvas.focus({ preventScroll: true });
+            this.canvas.setPointerCapture(event.pointerId);
+            this.audio.wake();
+            if (event.button === 1 || event.button === 2) {
+                event.preventDefault();
+            }
+        }
+        if (event.pointerType === "touch") {
+            const input = { type: "touch", id: event.pointerId, x, y, phase };
+            if (phase === "moved") {
+                this.sample(`touch:${event.pointerId}`, input);
+            } else {
+                this.queue(input);
+            }
+            return;
+        }
+        this.sample("cursor", { type: "cursor", x, y });
+        if (phase !== "moved" && event.button >= 0) {
+            this.queue({ type: "button", button: event.button, pressed: phase === "started" });
+        } else if (phase === "canceled") {
+            this.queue({ type: "focus", focused: false });
+        }
+    }
+
+    wheel(event) {
+        event.preventDefault();
+        const pixels = event.deltaMode !== WheelEvent.DOM_DELTA_LINE;
+        const old = this.samples.get(pixels ? "scroll-pixels" : "scroll-lines");
+        const x = -event.deltaX + (old?.x ?? 0);
+        const y = -event.deltaY + (old?.y ?? 0);
+        this.sample(pixels ? "scroll-pixels" : "scroll-lines", { type: "wheel", x, y, pixels });
+    }
+
+    key(event, pressed) {
+        if (event.code === "Tab") {
+            return;
+        }
+        if (event.code === "Space" || event.code.startsWith("Arrow")) {
+            event.preventDefault();
+        }
+        if (!event.repeat) {
+            if (pressed) {
+                this.audio.wake();
+            }
+            this.queue({ type: "key", code: event.code, pressed, repeat: false });
+        }
+    }
+
+    sample(key, value) {
+        this.samples.set(key, value);
+        this.schedule();
+    }
+
+    queue(event) {
+        this.events.push(...this.samples.values(), event);
+        this.samples.clear();
+        this.schedule();
+    }
+
+    schedule() {
+        if (this.inFlight || this.frame !== null || this.signal.aborted) {
+            return;
+        }
+        this.frame = requestAnimationFrame(() => {
+            this.frame = null;
+            const events = this.events.splice(0).concat([...this.samples.values()]);
+            this.samples.clear();
+            if (events.length) {
+                this.inFlight = true;
+                this.worker.postMessage({ type: "input", events });
+            }
+        });
+    }
+
+    acknowledge() {
+        this.inFlight = false;
+        this.schedule();
+    }
+
+    focusIfFree() {
+        if (document.activeElement === document.body) {
+            this.canvas.focus({ preventScroll: true });
+        }
+    }
+
+    playAudio(detail) {
+        this.audio.play(JSON.parse(detail));
+    }
+
+    async decodePortrait({ id, blob, width, height }) {
+        const url = URL.createObjectURL(blob);
+        let result = null;
+        let transfer = [];
+        try {
+            const image = new Image(width || undefined, height || undefined);
+            image.src = url;
+            await image.decode();
+            const canvas = new OffscreenCanvas(width || image.naturalWidth, height || image.naturalHeight);
+            const context = canvas.getContext("2d", { willReadFrequently: true });
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            result = [canvas.width, canvas.height, pixels.buffer];
+            transfer = [pixels.buffer];
+        } catch {
+            // The viewer already has a fallback face.
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+        if (!this.signal.aborted) {
+            this.worker.postMessage({ type: "portrait", id, result }, transfer);
+        }
+    }
+}
+
+class ReplayAudio {
+    constructor() {
+        this.context = null;
+        this.asked = false;
+        this.level = 0;
+    }
+
+    open() {
+        if (this.asked) {
+            return;
+        }
+        this.asked = true;
+        try {
+            const context = new AudioContext();
+            const ceiling = context.createDynamicsCompressor();
+            ceiling.threshold.value = -1;
+            ceiling.knee.value = 1;
+            ceiling.ratio.value = 20;
+            ceiling.attack.value = 0.001;
+            ceiling.release.value = 0.10;
+            const master = context.createGain();
+            master.gain.value = this.level;
+            master.connect(ceiling).connect(context.destination);
+            this.master = master;
+            this.context = context;
+        } catch {
+            // A browser can refuse Web Audio without preventing the replay.
+        }
+    }
+
+    wake() {
+        this.open();
+        if (this.context?.state === "suspended") {
+            this.context.resume().catch(() => {});
+        }
+    }
+
+    close() {
+        this.context?.close().catch(() => {});
+    }
+
+    weave() {
+        const rate = this.context.sampleRate;
+        const noise = this.context.createBuffer(1, Math.floor(rate * 2.5), rate);
+        const data = noise.getChannelData(0);
+        let seed = 0x2545F491;
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
+        for (let i = 0; i < data.length; i += 1) {
+            seed ^= seed << 13;
+            seed ^= seed >>> 17;
+            seed ^= seed << 5;
+            const white = (seed >>> 8) / 8388608 - 1;
+            b0 = 0.99765 * b0 + white * 0.0990460;
+            b1 = 0.96300 * b1 + white * 0.2965164;
+            b2 = 0.57000 * b2 + white * 1.0526913;
+            data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.30;
+        }
+        return noise;
+    }
+
+    play(command) {
+        if (command.action === "listen") {
+            this.level = command.level;
+            if (this.level > 0) {
+                this.open();
+            }
+            if (this.context) {
+                this.master.gain.setTargetAtTime(this.level, this.context.currentTime, 0.08);
+            }
+            return;
+        }
+        if (this.context?.state !== "running") {
+            return;
+        }
+        const output = this.context.createStereoPanner();
+        output.pan.value = Math.max(-1, Math.min(1, command.pan));
+        output.connect(this.master);
+        const at = this.context.currentTime + Math.max(command.delay ?? 0, 0.006);
+        if (command.action === "net") {
+            this.edge(output, at, command.offset, 3000, 0.5, 0.45, 0.012, 0.34);
+        } else {
+            const knock = command.knock;
+            const thump = this.context.createOscillator();
+            thump.frequency.setValueAtTime(knock.from, at);
+            thump.frequency.exponentialRampToValueAtTime(knock.to, at + knock.fall);
+            thump.connect(this.envelope(output, at, knock.level, 0.003, knock.fall * 1.8));
+            thump.start(at);
+            thump.stop(at + knock.fall * 2 + 0.02);
+            this.edge(output, at, command.offset, knock.edge, knock.q, knock.level * knock.edge_mix, 0.0015, knock.snap);
+        }
+    }
+
+    envelope(output, at, level, attack, decay) {
+        const gain = this.context.createGain();
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.linearRampToValueAtTime(level, at + attack);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+        gain.connect(output);
+        return gain;
+    }
+
+    edge(output, at, offset, frequency, q, level, attack, decay) {
+        const source = this.context.createBufferSource();
+        const filter = this.context.createBiquadFilter();
+        this.noise ??= this.weave();
+        source.buffer = this.noise;
+        filter.type = "bandpass";
+        filter.frequency.value = frequency;
+        filter.Q.value = q;
+        source.connect(filter).connect(this.envelope(output, at, level, attack, decay));
+        source.start(at, offset);
+        source.stop(at + decay + 0.06);
+    }
+}

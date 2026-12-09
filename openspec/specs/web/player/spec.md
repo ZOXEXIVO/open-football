@@ -364,6 +364,12 @@ Neither refusal changes anything.
 - **THEN** the system SHALL move the player to the destination roster under a loan contract that references the
   original parent club, set the loan expiration from the parent league's season end (or a default), extend the
   parent contract to cover the loan if needed, and record the loan in transfer history
+- **AND** the submitted deal SHALL have a zero upfront fee and no appearance fee, contingent payment, purchase clause, minimum appearances or promised playing time. The clubs SHALL share the wage under ordinary loan rules.
+- **AND** the contract page SHALL show the loan wage and expiry and omit the match-fee row
+
+#### Scenario: A manual loan cannot duplicate an active spell
+- **WHEN** the editor submits the loan a second time for a player already on loan, or names the player's own club as the borrower
+- **THEN** the action SHALL refuse the request and preserve both clubs' rosters, finances, registration and history
 
 #### Scenario: Editing contract terms
 - **WHEN** an editor submits a new salary and/or expiration date (and, if the player is on loan, loan terms) that
@@ -552,14 +558,24 @@ The Development page SHALL connect a development signing to its stated purpose, 
 
 ### Requirement: The player pages explain a change of playing squad
 
-The player overview SHALL identify his current regular squad within the club and, for an active loan, the lending club. For a permanent change of squad within a club, the player's Events feed SHALL show the date, the previous and new squads and the sporting or eligibility reason in the selected language. A review that confirms his placement or a call-up for one fixture SHALL produce zero permanent-move entries.
+The player overview loan header SHALL show the loan direction and the club on the other side of the loan: for a player loaned in, the header SHALL name the lending club; for a player loaned out, it SHALL name the borrowing club. The header SHALL NOT show the player's current team as a separate team line. For a permanent change of squad within a club, the player's Events feed SHALL show the date, the previous and new squads and the sporting or eligibility reason in the selected language. A review that confirms his placement or a call-up for one fixture SHALL produce zero permanent-move entries.
+
+#### Scenario: Loaned-in player header
+
+- **WHEN** a user opens the profile of a player loaned from Spartak Moscow to Bari U20
+- **THEN** the header SHALL show "On loan" with "Loan from Spartak Moscow" and SHALL NOT show a "Team Bari U20" line
+
+#### Scenario: Loaned-out player header
+
+- **WHEN** a user opens the profile of a player loaned from his parent club to a borrowing club
+- **THEN** the header SHALL show "On loan" with the borrowing club and SHALL NOT show the borrowing club's team as a separate team line
 
 #### Scenario: First team to U20 for regular football
 
 - **WHEN** a borrower moves a winger from its first team to its U20s for regular football and the user opens his profile
-- **THEN** the profile identifies the borrower's U20s as his squad and names his parent club, the U20 roster lists him as an incoming loanee, and his Events feed explains the move once
+- **THEN** the loan line names his parent club, the U20 roster lists him as an incoming loanee, and his Events feed explains the move once
 
 #### Scenario: A one-game senior call-up
 
 - **WHEN** the winger subsequently appears for the first team as cover for a fixture
-- **THEN** the profile still identifies the U20s as his regular squad and the call-up creates no permanent promotion entry
+- **THEN** the loan header still names his parent club and the call-up creates no permanent promotion entry

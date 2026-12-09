@@ -1,4 +1,7 @@
+mod editor;
 mod retention;
+
+pub use editor::LoanEditError;
 
 use super::types::DeferredTransfer;
 use crate::club::Person;
@@ -40,7 +43,7 @@ use crate::{
     RivalThreatResponse, TeamInfo, TeamType,
 };
 use chrono::Duration;
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use log::debug;
 
 use std::cell::OnceCell;
@@ -1268,46 +1271,32 @@ impl TransferExecutor {
     }
 
     fn loan<W: MarketWorld>(data: &mut W, registration: Registration<'_>, date: NaiveDate) -> bool {
-        let Some(loan) = Self::begin_cross_country_loan(data, registration, date) else {
+        let transfer = registration.transfer;
+        if !Self::can_register(data, transfer, transfer.fee, date) {
+            return false;
+        }
+        let Some(country) = data.country(transfer.selling_country_id) else {
             return false;
         };
-        Self::finish_cross_country_loan(data, registration, loan, date)
-    }
-
-    fn begin_cross_country_loan<W: MarketWorld>(
-        data: &mut W,
-        registration: Registration<'_>,
-        date: NaiveDate,
-    ) -> Option<CrossCountryLoan> {
-        let transfer = registration.transfer;
+        let Some(owner) = country
+            .clubs
+            .iter()
+            .find(|c| c.id == transfer.selling_club_id)
+        else {
+            return false;
+        };
         let player_id = transfer.player_id;
-        let selling_country_id = transfer.selling_country_id;
-        let selling_club_id = transfer.selling_club_id;
-        let buying_country_id = transfer.buying_country_id;
-        let buying_club_id = transfer.buying_club_id;
-        let loan_fee = transfer.fee;
-
-        let can_accept = Self::can_register(data, transfer, loan_fee, date);
-        if !can_accept {
-            debug!(
-                "Loan rejected before mutation: club {} cannot accept player {}",
-                buying_club_id, player_id
-            );
-            return None;
-        }
-
-        let (loan_end, parent_league_reputation, history_source_info) =
-            Self::loan_parent_context(data, selling_country_id, selling_club_id, player_id, date);
         let loan_end = transfer
             .personal_terms
             .as_ref()
             .and_then(|terms| terms.loan_end)
-            .unwrap_or(loan_end);
-        let owner = data
-            .country(selling_country_id)?
-            .clubs
-            .iter()
-            .find(|c| c.id == selling_club_id)?;
+            .unwrap_or_else(|| {
+                LoanPipeline::league_season_end(
+                    owner.teams.main().and_then(|team| team.league_id),
+                    country,
+                    date,
+                )
+            });
         let development =
             transfer
                 .personal_terms
@@ -1325,41 +1314,63 @@ impl TransferExecutor {
                 .and_then(|p| p.contract.as_ref())
                 .is_none_or(|c| c.expiration <= loan_end + chrono::Duration::days(90))
         {
-            return None;
+            return false;
         }
-        if loan_end <= date {
-            return None;
-        }
-        let taken = Self::take_from_seller(data, registration, loan_fee, date);
-        let Some((player, from_info, _, parent_team_id)) = taken else {
-            debug!(
-                "Loan failed: player {} not found in country {}",
-                player_id, selling_country_id
-            );
-            return None;
-        };
-        let Some(buying_club_index) = data.country(buying_country_id).and_then(|country| {
-            country
-                .clubs
-                .iter()
-                .position(|club| club.id == buying_club_id)
-        }) else {
-            debug!(
-                "Loan failed: borrowing club {} not found in country {}",
-                buying_club_id, buying_country_id
-            );
-            ExecutionLookup::return_player(
-                data,
-                selling_country_id,
-                selling_club_id,
-                player,
-                loan_fee,
-                true,
-            );
-            return None;
-        };
+        Self::complete_loan(data, registration, loan_end, date)
+    }
 
-        Some(CrossCountryLoan {
+    fn complete_loan<W: MarketWorld>(
+        data: &mut W,
+        registration: Registration<'_>,
+        loan_end: NaiveDate,
+        date: NaiveDate,
+    ) -> bool {
+        let transfer = registration.transfer;
+        if loan_end <= date || transfer.selling_club_id == transfer.buying_club_id {
+            return false;
+        }
+        let Some(buying_club_index) =
+            data.country(transfer.buying_country_id)
+                .and_then(|country| {
+                    country.clubs.iter().position(|club| {
+                        club.id == transfer.buying_club_id && !club.teams.teams.is_empty()
+                    })
+                })
+        else {
+            return false;
+        };
+        let Some(country) = data.country(transfer.selling_country_id) else {
+            return false;
+        };
+        let Some(owner) = country
+            .clubs
+            .iter()
+            .find(|club| club.id == transfer.selling_club_id)
+        else {
+            return false;
+        };
+        let Some(main) = owner.teams.main() else {
+            return false;
+        };
+        if owner
+            .teams
+            .iter()
+            .find_map(|team| team.players.find(transfer.player_id))
+            .is_none_or(|p| p.is_on_loan())
+        {
+            return false;
+        }
+        let parent_league_reputation =
+            ExecutionLookup::selling_league_reputation(country, main.league_id);
+        let history_source_info =
+            TransferExecution::resolve_history_source_info(country, owner.id, transfer.player_id);
+        let loan_fee = transfer.fee;
+        let Some((player, from_info, _, parent_team_id)) =
+            Self::take_from_seller(data, registration, loan_fee, date)
+        else {
+            return false;
+        };
+        let loan = CrossCountryLoan {
             player,
             from_info,
             history_source_info,
@@ -1368,7 +1379,8 @@ impl TransferExecutor {
             parent_team_id,
             loan_fee,
             buying_club_index,
-        })
+        };
+        Self::finish_cross_country_loan(data, registration, loan, date)
     }
 
     fn finish_cross_country_loan<W: MarketWorld>(
@@ -1632,55 +1644,6 @@ impl TransferExecutor {
         }
     }
 
-    /// Everything the parent's side supplies, read before
-    /// `take_from_seller` grabs the mut-borrow: when the loan ends, what the
-    /// parent's league is worth (the transfer-environment profile scores the
-    /// cross-country move on it), and which squad spell he actually leaves.
-    fn loan_parent_context<W: MarketWorld>(
-        data: &W,
-        selling_country_id: u32,
-        selling_club_id: u32,
-        player_id: u32,
-        date: NaiveDate,
-    ) -> (NaiveDate, u16, Option<TeamInfo>) {
-        // Get loan end date from selling country's league before taking the player
-        let selling_league_id = data
-            .country(selling_country_id)
-            .and_then(|c| c.clubs.iter().find(|cl| cl.id == selling_club_id))
-            .and_then(|cl| cl.teams.main())
-            .and_then(|t| t.league_id);
-
-        let loan_end = data
-            .country(selling_country_id)
-            .map(|c| LoanPipeline::league_season_end(selling_league_id, c, date))
-            .unwrap_or_else(|| {
-                let year = if date.month() >= 6 {
-                    date.year() + 1
-                } else {
-                    date.year()
-                };
-                NaiveDate::from_ymd_opt(year, 5, 31).unwrap_or(date)
-            });
-
-        // Snapshot the parent's league rep BEFORE `take_player_from_selling_country`
-        // grabs the mut-borrow — the rep feeds `LoanCompletion` so the
-        // transfer-environment profile in `process_transfer_shock` can score
-        // the cross-country move.
-        let parent_league_reputation = data
-            .country(selling_country_id)
-            .map(|c| ExecutionLookup::selling_league_reputation(c, selling_league_id))
-            .unwrap_or(0);
-
-        // Squad the player physically occupies — the loan must depart THIS
-        // spell, not the club Main team. Resolved before the take mutates the
-        // roster; the shock still anchors on the parent Main team via `from_info`.
-        let history_source_info = data.country(selling_country_id).and_then(|c| {
-            TransferExecution::resolve_history_source_info(c, selling_club_id, player_id)
-        });
-
-        (loan_end, parent_league_reputation, history_source_info)
-    }
-
     /// Write the loan onto the player: the parent contract is extended only
     /// once the destination has resolved, so a collapsed placement never
     /// leaves extra contract years behind.
@@ -1875,11 +1838,12 @@ impl ExecutionLookup {
         parent_desire_to_develop: f32,
     ) -> PlayerClubContract {
         // Parent wage drives the loan split: borrower covers the majority,
-        // parent keeps paying the rest. Falls back to the player's current
-        // contract salary when the pipeline didn't stage an explicit wage.
-        let parent_wage = transfer
-            .agreed_annual_wage
-            .or_else(|| player.contract.as_ref().map(|c| c.salary))
+        // parent keeps paying the rest of the player's existing contract.
+        let parent_wage = player
+            .contract
+            .as_ref()
+            .map(|c| c.salary)
+            .or(transfer.agreed_annual_wage)
             .unwrap_or(1_000);
         // V2 split scales borrower share with their reputation/appetite and
         // softens it when the parent is loaning the player out for development
@@ -1895,13 +1859,6 @@ impl ExecutionLookup {
             .as_ref()
             .and_then(|terms| terms.borrower_wage)
             .unwrap_or(borrower_wage);
-        // Wage-contribution percentage = borrower share of total. Computed
-        // back from borrower_wage / parent_wage so it stays consistent with
-        // the split helper. Capped at 100; floored at 0.
-        let contribution_pct = ((borrower_wage as f64 / parent_wage.max(1) as f64) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u8;
-
         let mut contract = PlayerClubContract::new_loan(
             borrower_wage,
             loan_end,
@@ -1915,13 +1872,19 @@ impl ExecutionLookup {
         // while this was left `None`, and the club paper's loan column has
         // no way to say "two appearances in fourteen fixtures" without it.
         .starting_on(signing_date)
-        .with_loan_match_fee(match_fee)
-        .with_loan_wage_contribution(contribution_pct)
         .with_loan_recall(
             loan_end
                 .checked_sub_signed(Duration::days(90))
                 .unwrap_or(loan_end),
         );
+        contract.set_loan_wage(borrower_wage, parent_wage);
+
+        let match_fee = transfer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.loan_match_fee)
+            .unwrap_or(match_fee);
+        contract.loan_match_fee = (match_fee > 0).then_some(match_fee);
 
         if let Some(terms) = &transfer.personal_terms {
             contract.loan_min_appearances = terms.loan_min_appearances;
@@ -4356,7 +4319,9 @@ mod development_pathway_tests {
 }
 
 #[cfg(test)]
-mod loan_history_source_tests {
+mod history {
+    mod editor;
+
     use super::super::{DeferredTransferOps, NegotiationPass, TransferTick};
     use super::*;
     use crate::academy::ClubAcademy;
@@ -4871,6 +4836,7 @@ mod loan_history_source_tests {
         let terms = PersonalTermsOffer {
             squad_status_promise: PromisedSquadStatus::of_status(&role.status),
             loan_end: Some(LoanHistoryFixtures::d(2027, 6, 20)),
+            loan_match_fee: Some(0),
             playing_time: Some(role.clone()),
             loan_min_appearances: Some(7),
             ..PersonalTermsOffer::default()
@@ -4883,6 +4849,13 @@ mod loan_history_source_tests {
                 .contract_loan
                 .unwrap();
             assert_eq!(contract.started, Some(date));
+            let (wage, fee) = WageCalculator::loan_wage_split_v2(100_000, 0.4, 0.0);
+            assert_eq!(contract.salary, wage);
+            assert_eq!(contract.loan_match_fee, agreement.is_none().then_some(fee));
+            assert_eq!(
+                contract.loan_recall_available_after,
+                Some(contract.expiration - Duration::days(90))
+            );
             assert!((contract.expiration - date).num_days() < 185);
             if let Some(end) = agreement.as_ref().and_then(|terms| terms.loan_end) {
                 assert_eq!(contract.expiration, end);

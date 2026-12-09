@@ -68,6 +68,9 @@ pub trait LeagueProcessAccess {
     fn league_mut(&mut self, id: u32) -> Option<&mut League>;
     fn club(&self, id: u32) -> Option<&Club>;
     fn club_mut(&mut self, id: u32) -> Option<&mut Club>;
+    fn settle_loan_appearance_fee(&mut self, fee: LoanAppearanceFee) {
+        fee.settle(self);
+    }
     fn team(&self, id: u32) -> Option<&Team>;
     fn team_mut(&mut self, id: u32) -> Option<&mut Team>;
     fn player(&self, id: u32) -> Option<&Player>;
@@ -115,6 +118,34 @@ pub trait LeagueProcessAccess {
         contract_club_id: u32,
         interaction: DeferredContractInteraction,
     ) -> bool;
+}
+
+#[derive(Clone, Copy)]
+pub struct LoanAppearanceFee {
+    pub parent_club_id: u32,
+    pub borrowing_club_id: u32,
+    pub amount: u32,
+}
+
+impl LoanAppearanceFee {
+    /// Book both sides together. A local view without either club must
+    /// leave the whole payment for the world result drain.
+    fn settle(self, data: &mut (impl LeagueProcessAccess + ?Sized)) -> bool {
+        if data.club_mut(self.borrowing_club_id).is_none() {
+            return false;
+        }
+        let Some(parent) = data.club_mut(self.parent_club_id) else {
+            return false;
+        };
+        let amount = i64::from(self.amount);
+        parent.finance.balance.push_expense_loan_fees(amount);
+        data.club_mut(self.borrowing_club_id)
+            .expect("borrower was resolved before debiting the parent")
+            .finance
+            .balance
+            .push_income_loan_fees(amount);
+        true
+    }
 }
 
 /// A contract interaction (renewal / extension request) staged by the
@@ -262,6 +293,12 @@ pub struct CountryProcessCtx<'a> {
 }
 
 impl<'a> LeagueProcessAccess for CountryProcessCtx<'a> {
+    fn settle_loan_appearance_fee(&mut self, fee: LoanAppearanceFee) {
+        if !fee.settle(self) {
+            self.deferred.loan_appearance_fees.push(fee);
+        }
+    }
+
     fn date(&self) -> NaiveDateTime {
         self.date
     }
@@ -511,6 +548,12 @@ pub struct ClubProcessCtx<'a> {
 }
 
 impl<'a> LeagueProcessAccess for ClubProcessCtx<'a> {
+    fn settle_loan_appearance_fee(&mut self, fee: LoanAppearanceFee) {
+        if !fee.settle(self) {
+            self.deferred.loan_appearance_fees.push(fee);
+        }
+    }
+
     fn date(&self) -> NaiveDateTime {
         self.date
     }
@@ -714,6 +757,7 @@ pub struct DeferredGlobalOps {
     /// after the parallel pass. Produced by board sacking logic.
     pub free_agent_staff: Vec<Staff>,
     pub football_assurances: Vec<AssuranceOutcome>,
+    pub loan_appearance_fees: Vec<LoanAppearanceFee>,
     /// Club ids that need `manager_market::execute_appointment` to
     /// finalise a permanent hire from the global free-agent staff
     /// pool. Produced when the board's search window has elapsed.
@@ -732,6 +776,7 @@ impl DeferredGlobalOps {
     pub fn is_empty(&self) -> bool {
         self.free_agent_staff.is_empty()
             && self.football_assurances.is_empty()
+            && self.loan_appearance_fees.is_empty()
             && self.pending_appointments.is_empty()
             && self.free_agent_players.is_empty()
     }
@@ -742,6 +787,7 @@ impl DeferredGlobalOps {
     pub fn merge(&mut self, other: DeferredGlobalOps) {
         self.free_agent_staff.extend(other.free_agent_staff);
         self.football_assurances.extend(other.football_assurances);
+        self.loan_appearance_fees.extend(other.loan_appearance_fees);
         self.pending_appointments.extend(other.pending_appointments);
         self.free_agent_players.extend(other.free_agent_players);
     }

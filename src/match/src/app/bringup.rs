@@ -1,62 +1,22 @@
 //! Building the stadium over several frames instead of one, and telling the
 //! page how far along it is.
 //!
-//! ## What this exists to fix
+//! Each course creates part of the opening scene and gives the browser a frame
+//! before the next course. The loader's progress follows the scene setup, and
+//! `ready` follows a completed draw and the settling delay.
 //!
-//! Opening a match for the first time in a browser session froze the tab for
-//! the better part of half a minute. Measured on an RTX 3080 Ti against a
-//! local server — so with the download and the recording effectively free —
-//! the main thread was unavailable for 26.9 s, and 23.7 s of that was four
-//! calls to `getProgramParameter(LINK_STATUS)`: the browser blocking while
-//! ANGLE translated Bevy's PBR fragment shader to HLSL and D3D compiled it.
-//! Four programs, four to six seconds each, and there is nothing to be done
-//! about the cost of one of them here — wgpu's WebGL2 backend links a program
-//! and asks for its status in the next statement, so the link is synchronous
-//! whatever the driver would have been willing to do in the background.
-//! (`KHR_parallel_shader_compile` is advertised by the browser and unused by
-//! the backend; making use of it is a wgpu change, not one available here.)
-//!
-//! What CAN be fixed is that three of the four landed in ONE 18.2 s hole. The
-//! whole scene was spawned in `Startup`, so every pipeline it needs was queued
-//! on the same frame and the render sub-app created them back to back without
-//! ever returning to the browser. Nothing repainted, no click was answered,
-//! and the loading message on the page could not so much as change its text.
-//!
-//! So the scene is laid out one course at a time, a course per frame. The
-//! shader a course needs is compiled in that frame's render pass and the next
-//! frame does not start until the browser has had the thread back: it
-//! repaints, it answers the pointer, and the page's loading readout moves on a
-//! notch. The total is barely changed — this is not an optimisation, it is the
-//! difference between a page that is busy and a page that is dead.
-//!
-//! ## And why the page is told about it
-//!
-//! A progress bar only the viewer can fill is the only honest one: the page
-//! has no way to know that the turf is down and the stands are not. Each
-//! course dispatches a `match-viewer-progress` event on the document naming
-//! what it has just finished, and the match page turns that into a phase line
-//! and a bar. The last one is `ready`, which is what takes the overlay off —
-//! deliberately not the first drawn frame, because the frame the squad first
-//! appears on is itself one of the four expensive ones.
-//!
-//! ⚠ **And "the squad appeared" means DRAWN, not dressed.** The two used to be
-//! the same frame and are not any more: the pre-match line-up
-//! ([`crate::broadcast::lineup`]) asks for the whole starting eleven to be
-//! built the moment the page opens, so a man is dressed while the recording is
-//! still in flight and stands `Hidden` for as long as it takes to arrive. The
-//! shader his kit needs is not linked when he is built — it is linked the first
-//! time a render pass has to DRAW him. Reading "ready" off the dressing put the
-//! overlay away eight seconds early and dropped the four-second link into the
-//! opening shot of the ceremony, which is the one place in the replay it is
-//! guaranteed to be noticed. See [`Self::squad_on_screen`].
+//! The squad is dressed before its recording arrives. A dressed player can
+//! still be hidden or waiting for a pipeline, so readiness comes from the
+//! render sub-app. See [`RenderReadiness`].
 
 use crate::app::bill::MemoryBill;
 use crate::app::config::ViewerConfig;
 use crate::app::quality::{Footprint, Quality};
-use crate::players::actors::{PlayerActor, Undressed};
+use crate::app::readiness::RenderReadiness;
 use crate::players::body::Grain;
 use crate::recording::loader::ChunkLoader;
 use crate::scene::pitch::Stands;
+use bevy::app::AppExit;
 use bevy::prelude::*;
 
 /// How far through the bring-up the scene is.
@@ -70,9 +30,6 @@ pub struct Bringup {
     /// [`Self::COURSES`] the structure is up and only the recording is
     /// outstanding.
     course: usize,
-    /// Whether a footballer has been DRAWN yet — see [`Self::squad_on_screen`],
-    /// which is careful about why being dressed is not the same question.
-    squad_out: bool,
     /// When the squad came out, on the real clock. See [`Self::SETTLE`].
     settle_at: Option<f32>,
     /// The last phase the page was told about, so nothing is said twice.
@@ -104,7 +61,6 @@ impl Default for Bringup {
         Bringup {
             warming: 0,
             course: 1,
-            squad_out: false,
             settle_at: None,
             told: None,
         }
@@ -239,26 +195,12 @@ impl Bringup {
         self.warming >= Self::WARM_UP
     }
 
-    /// **Has a footballer been drawn yet**, which is the question the settle
-    /// clock is actually asking.
-    ///
-    /// ⚠ **Not "has anybody been dressed".** Dressing a man queues his
-    /// materials; it does not compile the shader they need, because nothing has
-    /// asked to draw him yet. The link happens in the render pass of the first
-    /// frame he is VISIBLE, and with the line-up ceremony in front of the match
-    /// those two frames are seconds apart — the eleven are built as the page
-    /// opens and shown when the recording lands. Asked the wrong question the
-    /// overlay came off with an empty pitch behind it and the four-second link
-    /// fell into the ceremony's first shot.
-    ///
-    /// Undressed men are excluded because a body is what carries the meshes: a
-    /// man with no meshes cannot queue a pipeline however visible he is.
-    fn squad_on_screen(
-        squad: &Query<&Visibility, (With<PlayerActor>, Without<Undressed>)>,
-    ) -> bool {
-        squad
-            .iter()
-            .any(|visibility| *visibility != Visibility::Hidden)
+    pub fn stadium_built(&self) -> bool {
+        self.course > Self::STANDS
+    }
+
+    pub fn ready(&self) -> bool {
+        self.told == Some(Phase::Ready)
     }
 
     /// Advances the course and keeps the page's readout current.
@@ -271,8 +213,13 @@ impl Bringup {
         loader: Res<ChunkLoader>,
         config: Res<ViewerConfig>,
         time: Res<Time<Real>>,
-        squad: Query<&Visibility, (With<PlayerActor>, Without<Undressed>)>,
+        readiness: Res<RenderReadiness>,
+        mut exit: MessageWriter<AppExit>,
     ) {
+        if readiness.failed() {
+            exit.write(AppExit::error());
+            return;
+        }
         if bringup.told == Some(Phase::Ready) {
             return;
         }
@@ -300,14 +247,11 @@ impl Bringup {
             return;
         }
 
-        // Registered behind the whole `Update` chain, so this is the frame's
-        // own answer and not the previous one's: the ceremony stands the line
-        // up and the replay reveals whoever is on the pitch well before this
-        // runs. Latched, because a man can go back off — a substitute, or the
-        // ceremony handing the pitch over — and the shader stays linked.
-        bringup.squad_out |= Self::squad_on_screen(&squad);
+        if !readiness.stadium() {
+            return;
+        }
 
-        if bringup.squad_out {
+        if readiness.squad() {
             let now = time.elapsed_secs();
             let since = *bringup.settle_at.get_or_insert(now);
             let phase = if now - since >= Self::SETTLE {
@@ -374,6 +318,7 @@ impl Progress {
 
     #[cfg(target_arch = "wasm32")]
     fn dispatch(phase: Phase, courses: usize, footprint: Footprint) {
+        use crate::app::browser::Browser;
         use wasm_bindgen::JsValue;
 
         let (name, done) = match phase {
@@ -415,15 +360,7 @@ impl Progress {
             JsValue::from_f64(MemoryBill::mib(MemoryBill::total()) as f64),
         );
 
-        let init = web_sys::CustomEventInit::new();
-        init.set_detail(&detail);
-
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict(Self::EVENT, &init) {
-            let _ = document.dispatch_event(&event);
-        }
+        Browser::dispatch(Self::EVENT, &detail);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

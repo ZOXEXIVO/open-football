@@ -91,6 +91,7 @@ swash = "0.2.10"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3"
+raw-window-handle = "0.6.2"
 web-sys = { version = "0.3", features = [
     "console",
     "Headers",
@@ -98,6 +99,11 @@ web-sys = { version = "0.3", features = [
     "RequestInit",
     "Response",
     "Window",
+    "DedicatedWorkerGlobalScope",
+    "WorkerLocation",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
+    "ImageBitmap",
     # Real faces: a player's photograph (or the drawn portrait behind it) is
     # fetched as a blob, handed to the browser's own PNG/SVG decoder through an
     # image element, and read back off a canvas — see `portrait.rs`, which

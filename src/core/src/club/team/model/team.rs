@@ -1154,6 +1154,15 @@ mod payroll_tests {
     }
 
     #[test]
+    fn an_existing_loan_cannot_bill_more_than_the_parent_wage() {
+        let mut p = make_player(7, 2_000);
+        p.contract_loan = Some(PlayerClubContract::new_loan(2_400, d(2027, 6, 30), 1, 1, 2));
+        assert_eq!(p.owner_wage(), 0);
+        let team = build_team_with(vec![p]);
+        assert_eq!(team.get_annual_salary(), 2_000);
+    }
+
+    #[test]
     fn wage_structure_uses_loan_salary_for_loanees_not_parent() {
         // Borrower has one permanent player (100k) and one loaned-in
         // player whose parent contract is 1M but loan contract is just

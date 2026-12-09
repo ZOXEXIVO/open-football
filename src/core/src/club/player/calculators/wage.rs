@@ -94,7 +94,7 @@ impl WageCalculator {
     /// player isn't worse off financially for going out.
     pub fn loan_wage_split(parent_annual_wage: u32) -> (u32, u32) {
         let parent = parent_annual_wage.max(1_000) as f64;
-        let borrower = (parent * 0.55).max(2_400.0) as u32;
+        let borrower = ((parent * 0.55).max(2_400.0) as u32).min(parent_annual_wage);
         let match_fee = (parent * 0.008).max(150.0) as u32;
         (borrower, match_fee)
     }
@@ -128,7 +128,7 @@ impl WageCalculator {
         let desire = parent_desire_to_develop.clamp(0.0, 1.0) as f64;
         let floor = Self::LOAN_SHARE_FLOOR - desire * Self::LOAN_SHARE_SUBSIDY;
         let share = (share - desire * 0.10).clamp(floor, 0.85);
-        let borrower = (parent * share).max(2_400.0) as u32;
+        let borrower = ((parent * share).max(2_400.0) as u32).min(parent_annual_wage);
         // Match fee climbs with borrower size AND with how badly the parent
         // wants the player developed: a club loaning out a prized prospect pays
         // a beefier per-start fee to make the borrower actually field him, so
@@ -558,6 +558,17 @@ mod tests {
             ),
         );
         assert!(elite.expected_wage > minor.expected_wage * 2);
+    }
+
+    #[test]
+    fn loan_wage_splits_respect_low_parent_contracts() {
+        for salary in [0, 1_000, 2_000] {
+            assert_eq!(WageCalculator::loan_wage_split(salary).0, salary);
+            assert_eq!(
+                WageCalculator::loan_wage_split_v2(salary, 0.6, 0.0).0,
+                salary
+            );
+        }
     }
 
     #[test]

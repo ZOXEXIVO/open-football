@@ -15,7 +15,11 @@
 
 pub(crate) mod bill;
 pub(crate) mod bringup;
+pub(crate) mod browser;
 pub(crate) mod config;
 pub(crate) mod perf;
 pub(crate) mod quality;
+pub(crate) mod readiness;
 pub(crate) mod stage;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod worker;

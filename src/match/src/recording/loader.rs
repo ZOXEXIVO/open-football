@@ -1,4 +1,5 @@
 use crate::app::bill::{Held, MemoryBill};
+use crate::app::browser::Browser;
 use crate::app::config::ViewerConfig;
 use crate::app::perf::FrameCost;
 use crate::app::quality::{Footprint, Quality};
@@ -309,8 +310,7 @@ onmessage = async (event) => {
         if !url.starts_with('/') {
             return url.to_string();
         }
-        web_sys::window()
-            .and_then(|window| window.location().origin().ok())
+        Browser::origin()
             .map(|origin| format!("{origin}{url}"))
             .unwrap_or_else(|| url.to_string())
     }
@@ -875,8 +875,7 @@ impl ChunkLoader {
     /// straight `memcpy` — and `serde_json` is as happy reading a slice as a
     /// string.
     async fn get(url: String) -> Option<Vec<u8>> {
-        let window = web_sys::window()?;
-        let response: Response = JsFuture::from(window.fetch_with_str(&url))
+        let response: Response = JsFuture::from(Browser::fetch(&url)?)
             .await
             .ok()?
             .dyn_into()

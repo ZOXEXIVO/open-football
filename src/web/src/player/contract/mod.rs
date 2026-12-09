@@ -414,13 +414,18 @@ impl LoanDetailDto {
             from_club_slug: from_slug,
             to_club_name: to_name,
             to_club_slug: to_slug,
-            salary: FormattingUtils::format_money(loan.salary as f64),
+            salary: FormattingUtils::format_money(f64::from(player.roster_wage())),
             expiration: loan.expiration.format("%d.%m.%Y").to_string(),
             match_fee: loan
                 .loan_match_fee
                 .filter(|fee| *fee > 0)
                 .map(|fee| FormattingUtils::format_money(fee as f64)),
-            wage_contribution: loan.loan_wage_contribution_pct.map(|pct| format!("{pct}%")),
+            wage_contribution: player
+                .contract
+                .as_ref()
+                .map(|parent| loan.loan_wage_share_of(parent.salary))
+                .or(loan.loan_wage_contribution_pct)
+                .map(|pct| format!("{pct}%")),
             min_appearances: loan.loan_min_appearances,
         })
     }

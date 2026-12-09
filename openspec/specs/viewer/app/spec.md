@@ -6,7 +6,7 @@ Capture the existing observable behavior of the match replay viewer's top-level 
 ## Requirements
 
 ### Requirement: Staged scene bring-up with progress reporting
-The viewer SHALL construct its opening scene over multiple frames rather than in a single frame, and SHALL report its build progress to the hosting page as a sequence of named phases (starting, building, recording, squad, ready) so the page can render a loading indicator that reflects real progress.
+The viewer SHALL construct its opening scene over multiple frames rather than in a single frame, and SHALL report its build progress to the hosting page as a sequence of named phases (starting, building, recording, squad, ready) so the page can render a loading indicator that reflects real progress. The viewer SHALL keep the hosting page able to repaint and respond to input while preparing the graphics pipelines required for the opening scene and the first visible players.
 
 #### Scenario: Opening a match for the first time
 - **WHEN** a viewer session is started for a match
@@ -15,6 +15,16 @@ The viewer SHALL construct its opening scene over multiple frames rather than in
 #### Scenario: A phase is only reported once
 - **WHEN** the viewer remains in the same phase across multiple frames
 - **THEN** the hosting page is not sent duplicate notifications for that phase; a notification is only sent when the phase changes
+
+#### Scenario: The opening scene needs uncached graphics pipelines
+- **WHEN** a cold viewer session prepares the pipelines needed to draw the stadium and squad
+- **THEN** the hosting page can repaint the loader and process input while those pipelines are prepared
+- **AND** the viewer reports ready after the pipeline-dependent first draw and the existing settling condition are satisfied
+
+#### Scenario: The browser renders the replay in a worker
+- **WHEN** the worker initializes a transferred WebGL2 canvas, including on a browser without parallel shader polling
+- **THEN** the viewer runs the replay and its rendering on the worker, reports the same startup phases to the page, and allows the page to repaint and handle input during driver work
+- **AND** the replay responds to existing camera and playback controls, canvas resizes, device quality choices, and audio controls
 
 ### Requirement: Overlay stays up until players are visibly on the pitch
 The viewer SHALL keep the loading state active until footballers have actually been drawn on screen (not merely constructed) and a short settling delay has elapsed, so that the frame in which player materials first compile does not appear as a visible stall inside the reveal.

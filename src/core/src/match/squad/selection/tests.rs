@@ -143,6 +143,68 @@ fn call_up_readiness_does_not_use_a_weak_fringe_player_or_empty_group_as_a_pass(
 }
 
 #[test]
+fn stronger_adult_reserve_competes_for_the_bench() {
+    let (mut team, mut youth) = call_up_fixture();
+    let date = Utc::now().date_naive();
+    let shirt = PlayerPositionType::Striker;
+    for (id, level) in [(901, 90), (902, 120)] {
+        let mut player = make_test_player(id, &[(shirt, 20)], level, date);
+        player.birth_date = date - Duration::days(27 * 365);
+        team.players.add(player);
+    }
+    let reserve = team.players.take_player(&902).unwrap();
+    youth.positions = reserve.positions.clone();
+    let ctx = SelectionContext {
+        date,
+        bench_size: 1,
+        match_importance: 1.0,
+        ..Default::default()
+    };
+    let staff = TestCoach::good_youth();
+    let squad = SquadSelector::select_with_context(&team, &staff, &[&reserve, &youth], &ctx);
+    assert_eq!(
+        squad.substitutes.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![reserve.id]
+    );
+}
+
+#[test]
+fn an_expired_loan_blocks_selection_even_with_a_manager_pin() {
+    let (mut team, _) = call_up_fixture();
+    let player = &mut team.players.players[1];
+    let id = player.id;
+    let date = Utc::now().date_naive();
+    player.is_force_match_selection = true;
+    player.contract_loan = Some(PlayerClubContract::new_loan(
+        100,
+        date,
+        20,
+        200,
+        team.club_id,
+    ));
+    let mut ctx = SelectionContext {
+        date,
+        eligibility: FixtureEligibility {
+            club_id: Some(team.club_id),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let staff = TestCoach::good_youth();
+    let selected = |ctx: &SelectionContext| {
+        let squad = SquadSelector::select_with_context(&team, &staff, &[], ctx);
+        squad
+            .main_squad
+            .iter()
+            .chain(&squad.substitutes)
+            .any(|p| p.id == id)
+    };
+    assert!(selected(&ctx));
+    ctx.date += Duration::days(1);
+    assert!(!selected(&ctx));
+}
+
+#[test]
 fn call_up_starting_standard_tightens_for_important_matches() {
     let (team, mut youth) = call_up_fixture();
     // A 20-level gap in observed form passes the routine band (24), but not the must-win

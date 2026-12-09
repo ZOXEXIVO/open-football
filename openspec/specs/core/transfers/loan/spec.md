@@ -385,3 +385,25 @@ The borrower SHALL be able to place a player with any of its eligible squads thr
 
 - **WHEN** the loan expires or is cancelled through an available action while the player is with a youth or reserve side
 - **THEN** the return finds him there, restores him once to his parent club and preserves his record of football played for the borrower
+
+### Requirement: Loan completion and sporting treatment follow the deal terms
+
+A completed editor loan SHALL use the ordinary loan lifecycle from registration with the borrower through return to the parent. For the same player, terms, football evidence and fixture conditions, the way the deal was initiated SHALL have no effect on squad placement, planned minutes, match eligibility, selection or fee settlement. The clubs SHALL retain the parent ownership, borrower registration, wage share, recall terms and career record produced by ordinary loan completion. A loan with an absent appearance fee SHALL supply zero fee-based playing-time entitlement and zero appearance payments.
+
+#### Scenario: A young striker arrives on a fee-free loan
+
+- **WHEN** an editor lends a 17-year-old striker with no playing-time promise and the borrower has fit, demonstrably stronger strikers to cover the same role
+- **THEN** the coach SHALL apply the same squad review and competitive selection as for an otherwise identical standard loan with the same terms
+- **AND** the move itself SHALL confer no minimum share of minutes or place on the bench. The striker SHALL remain eligible to earn a place or supply emergency cover under the ordinary rules.
+
+#### Scenario: A fee-free loanee plays a competitive match
+
+- **WHEN** a player on a loan with no appearance fee starts or comes on as a substitute
+- **THEN** his playing record SHALL credit the appearance and both clubs SHALL book zero appearance-fee income and expense
+- **AND** an ordinary contract carrying a positive appearance fee SHALL still settle its applicable start or substitute amount
+
+#### Scenario: A loan spans squads and borders
+
+- **WHEN** a player from a parent's second team joins another club on a manual loan, changes squads at the borrower and returns on expiry or cancellation
+- **THEN** the clubs SHALL record one loan, preserve the identity and statistics of the departing squad, credit appearances to the side represented and close the active registration once
+- **AND** the same lifecycle SHALL apply to a domestic and a cross-border move

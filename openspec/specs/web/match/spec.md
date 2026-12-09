@@ -39,6 +39,34 @@ The system SHALL emit, inline in the page, a JSON configuration describing every
 - **WHEN** match recordings are disabled for the running instance
 - **THEN** the page shows a message explaining recordings are off, without a viewer configuration or replay stage
 
+### Requirement: The match page remains responsive while loading the replay engine
+For a match with an available 3D replay, the match page SHALL keep the loading indicator repainting and allow navigation and page controls to respond while it downloads and prepares the WebAssembly viewer. It SHALL request the viewer assets for the build identified by the page and use the browser's normal HTTP caching for repeat visits to that build. The loader SHALL display localized status and use measured progress or the actual startup phase.
+
+#### Scenario: First replay after a viewer build changes
+- **WHEN** a match page references a viewer build the browser has not cached
+- **THEN** the page loads the JavaScript and Wasm for that build, and the loader can repaint and the match page can handle input throughout download, preparation, and the transition into scene startup
+- **AND** the loader advances from download status to engine preparation and the viewer's reported phases as that work progresses
+
+#### Scenario: Opening a replay again on the same deployment
+- **WHEN** the browser has a fresh cached copy of the active viewer build
+- **THEN** it can reuse the cached assets and start the replay with the same responsive loader and readiness transition
+
+#### Scenario: Download progress cannot be measured
+- **WHEN** the browser cannot determine the fraction of viewer bytes received
+- **THEN** the localized loading status remains active and advances when the engine reaches the next phase
+
+#### Scenario: Viewer startup fails
+- **WHEN** the viewer JavaScript or Wasm fails to load, the Wasm cannot be initialized, or the renderer reports an unrecoverable startup failure
+- **THEN** the loader shows the localized failure state, and the scoreboard, squads, and navigation remain usable
+
+#### Scenario: The browser supports a worker-owned WebGL2 canvas
+- **WHEN** the page starts the replay on a browser that can render its canvas in a dedicated worker
+- **THEN** the replay starts in the worker and the page continues to handle focus, viewport changes, fullscreen, and audio activation
+
+#### Scenario: The user leaves a worker-hosted replay
+- **WHEN** a match page with an active replay worker is left or restored from browser history
+- **THEN** the departed page releases the worker and its canvas resources, and the restored match starts one fresh replay session
+
 ### Requirement: Match metadata endpoint reports chunk layout
 The system SHALL serve replay metadata at `/api/match/{match_id}/metadata`, returning the chunk count, the duration each chunk covers, the total match duration, and — for a clipped recording — the list of `[start, end]` millisecond ranges the recording actually covers.
 

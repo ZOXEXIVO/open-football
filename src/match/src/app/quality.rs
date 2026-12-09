@@ -372,9 +372,13 @@ impl Quality {
     /// can be spawned already carrying the answer — a tier decided on the first
     /// frame is a tier that costs nothing to adopt.
     pub fn probe(footprint: Footprint, canvas: &str) -> Self {
-        let named = match Self::renderer() {
+        Self::for_canvas(footprint, Self::canvas(canvas), Self::renderer().as_deref())
+    }
+
+    pub fn for_canvas(footprint: Footprint, canvas: UVec2, renderer: Option<&str>) -> Self {
+        let named = match renderer {
             Some(name) => {
-                let integrated = Self::is_integrated(&name);
+                let integrated = Self::is_integrated(name);
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
                     "match viewer — renderer: {name} ({})",
                     if integrated { "integrated" } else { "discrete" }
@@ -414,7 +418,6 @@ impl Quality {
         // four-megapixel canvas — 412 MiB of attachments on a laptop
         // fullscreen — and there was no fourth test. Asking the canvas what it
         // costs needs none of the three.
-        let canvas = Self::canvas(canvas);
         let affordable = Stage::affords_multisampling(canvas);
         let tier = if named || footprint == Footprint::Handheld || !affordable {
             Tier::PostProcessed
