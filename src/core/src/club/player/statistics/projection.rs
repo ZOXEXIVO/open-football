@@ -389,6 +389,11 @@ struct HistoryRowOrder {
     active_row_key: Option<(u16, String, String)>,
     seasons_ended_on_loan: FxHashSet<u16>,
     continuing_homes: FxHashSet<(u16, String, String)>,
+    /// The last day a loan spell in each season ended, when known. A bare
+    /// home registration that ends AFTER this day is the player coming back
+    /// from the loan, not a pre-loan or alongside-loan stop, so it is
+    /// ordered by the normal chronology instead of sinking below the loan.
+    last_loan_end_by_season: FxHashMap<u16, NaiveDate>,
 }
 
 impl HistoryRowOrder {
@@ -397,9 +402,13 @@ impl HistoryRowOrder {
     ///   3 — the active spell: where the player is RIGHT NOW is the most
     ///       recent thing in his career whatever the stored days say.
     ///   2 — a continuing home (returned and STAYED).
-    ///   1 — every ordinary row, loan or home, left to the chronology.
+    ///   1 — every ordinary row, loan or home, left to the chronology. A
+    ///       bare home registration whose spell ended after the season's
+    ///       last loan is a return and belongs here too — unless the season
+    ///       ended with him still out on loan (or carrying a loan into the
+    ///       next season), where the parent row is only a registration stop.
     ///   0 — a BARE REGISTRATION: a home row the player never appeared
-    ///       in and did not continue at.
+    ///       in, did not continue at, and did not arrive at after a loan.
     fn rank(&self, row: &PlayerHistoryRow) -> u8 {
         let is_continuing_home = !row.is_loan
             && self.continuing_homes.contains(&(
@@ -409,13 +418,22 @@ impl HistoryRowOrder {
             ));
         let fee_proves_a_spell = row.transfer_fee.is_some()
             && !self.seasons_ended_on_loan.contains(&row.season.start_year);
+        let is_bare_registration =
+            !row.is_loan && row.statistics.total_games() == 0 && !fee_proves_a_spell;
+        let is_post_loan_return = is_bare_registration
+            && !self.seasons_ended_on_loan.contains(&row.season.start_year)
+            && row.spell_end.is_some_and(|end| {
+                self.last_loan_end_by_season
+                    .get(&row.season.start_year)
+                    .is_some_and(|loan_end| end > *loan_end)
+            });
         if self.active_row_key.as_ref().is_some_and(|(y, t, l)| {
             row.season.start_year == *y && &row.team_slug == t && &row.league_slug == l
         }) {
             3
         } else if is_continuing_home {
             2
-        } else if !row.is_loan && row.statistics.total_games() == 0 && !fee_proves_a_spell {
+        } else if is_bare_registration && !is_post_loan_return {
             0
         } else {
             1
@@ -1246,6 +1264,7 @@ impl PlayerStatisticsProjection {
             active_row_key,
             seasons_ended_on_loan,
             continuing_homes,
+            last_loan_end_by_season: Self::last_loan_ends_by_season(result),
         };
         result.sort_by(|a, b| {
             b.season
@@ -1276,6 +1295,21 @@ impl PlayerStatisticsProjection {
             })
             .map(|r| r.season.start_year)
             .collect()
+    }
+
+    /// The latest known end day of a loan spell per season. Used to tell a
+    /// bare parent row the player returned to AFTER the loan from a bare
+    /// parent registration that sat before or alongside it.
+    fn last_loan_ends_by_season(result: &[PlayerHistoryRow]) -> FxHashMap<u16, NaiveDate> {
+        let mut ends: FxHashMap<u16, NaiveDate> = FxHashMap::default();
+        for row in result.iter().filter(|row| row.is_loan) {
+            if let Some(end) = row.spell_end {
+                ends.entry(row.season.start_year)
+                    .and_modify(|known| *known = (*known).max(end))
+                    .or_insert(end);
+            }
+        }
+        ends
     }
 
     /// Home rows that continue into the next season with real content (or
@@ -2468,6 +2502,354 @@ mod tests {
             ]),
             "the club the player returned to must sit above the loan that ended, \
              before he has played a game of the new season"
+        );
+    }
+
+    #[test]
+    fn bare_parent_return_after_the_loan_sorts_above_it_and_keeps_loan_seasons_together() {
+        // Existing-save shape of the reported Sokolić/Bari page: a 2026/27
+        // Bari loan, a 2027/28 Bari loan, and a 0-app River Plate return
+        // whose spell ended after the loan. The return is the season's
+        // later spell, so it must lead the season; sinking it below the
+        // loan puts the parent row between the two Bari seasons.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        first_loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(first_loan);
+        let mut second_loan = ledger_league(2, 2027, "bari", "serie-c", true, 13);
+        second_loan.spell_end = Some(d(2027, 12, 15));
+        hist.season_ledger.push(second_loan);
+        // The ledger clamps a spell's last day to the season window: River's
+        // real return runs 15 Dec–21 Jul, recorded as 31 May 2028.
+        let mut returned = ledger_league(3, 2027, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2028, 5, 31));
+        returned.coverage_days = Some(168);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2028, 11, 6));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "the post-loan parent return must sort above the loan it followed, \
+             keeping the two Bari loan seasons together"
+        );
+    }
+
+    #[test]
+    fn parent_spell_before_the_loan_stays_below_it() {
+        // A real pre-loan parent spell (it has appearances, so the filter
+        // keeps it) precedes the loan and must stay below it even when its
+        // seq_id is inflated by a later re-placement.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut parent = ledger_league(9, 2026, "river-plate", "primera", false, 4);
+        parent.spell_end = Some(d(2026, 8, 6));
+        hist.season_ledger.push(parent);
+        let mut loan = ledger_league(2, 2026, "bari", "serie-c", true, 30);
+        loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(loan);
+        hist.current
+            .push(active_home("river-plate", "primera", 2027, 10));
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 10, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2026, true),
+                ("river-plate", 2026, false),
+            ]),
+            "a pre-loan parent spell must not float above the loan that followed"
+        );
+    }
+
+    /// A 2026/27 Bari loan plus a 2027/28 Bari loan, then a River return in
+    /// the final season. `final_loan_end`, `return_end`, the return's apps
+    /// and its coverage vary to place the return at each point of the season.
+    fn two_season_loan_with_return(
+        final_loan_end: NaiveDate,
+        return_end: NaiveDate,
+        return_played: u16,
+        return_coverage: Option<u16>,
+        render: NaiveDate,
+    ) -> Vec<PlayerHistoryRow> {
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        first_loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(first_loan);
+        let mut second_loan = ledger_league(2, 2027, "bari", "serie-c", true, 13);
+        second_loan.spell_end = Some(final_loan_end);
+        hist.season_ledger.push(second_loan);
+        let mut returned = ledger_league(3, 2027, "river-plate", "primera", false, return_played);
+        returned.spell_end = Some(return_end);
+        returned.coverage_days = return_coverage;
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        PlayerStatisticsProjection::player_history_rows(&hist, &live, render)
+    }
+
+    #[test]
+    fn return_early_in_the_season_keeps_both_loan_years_together() {
+        // The second loan ends in September; the player is home for almost
+        // the whole campaign, but plays no senior game there.
+        let rows = two_season_loan_with_return(
+            d(2027, 9, 30),
+            d(2028, 5, 31),
+            0,
+            Some(243),
+            d(2028, 11, 6),
+        );
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "an early-season return must top the final loan season"
+        );
+    }
+
+    #[test]
+    fn return_midway_through_the_season_keeps_both_loan_years_together() {
+        // The second loan ends at the winter break.
+        let rows = two_season_loan_with_return(
+            d(2027, 12, 15),
+            d(2028, 5, 31),
+            0,
+            Some(168),
+            d(2028, 11, 6),
+        );
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "a mid-season return must top the final loan season"
+        );
+    }
+
+    #[test]
+    fn return_with_appearances_late_in_the_season_tops_the_final_loan() {
+        // The second loan ends in March; the player comes home and plays.
+        let rows =
+            two_season_loan_with_return(d(2028, 3, 31), d(2028, 5, 31), 4, None, d(2028, 11, 6));
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "a late return with appearances must top the final loan season"
+        );
+    }
+
+    #[test]
+    fn return_without_appearances_late_in_the_season_is_noise() {
+        // The same March return with no senior games covers under 40% of
+        // the season, so the parent row is dropped rather than splitting
+        // the two loan years.
+        let rows = two_season_loan_with_return(
+            d(2028, 3, 31),
+            d(2028, 5, 31),
+            0,
+            Some(61),
+            d(2028, 11, 6),
+        );
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "a short empty late return must not appear or split the loans"
+        );
+    }
+
+    #[test]
+    fn return_on_the_last_day_of_the_season_is_not_a_displayed_spell() {
+        // The loan runs to the season's last day. The parent registration
+        // that follows has no in-season time and no continuation; it must
+        // not appear between the two loan years.
+        let rows =
+            two_season_loan_with_return(d(2028, 5, 31), d(2028, 5, 31), 0, None, d(2028, 11, 6));
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "a last-day registration must not split the two loan years"
+        );
+    }
+
+    #[test]
+    fn return_before_the_new_season_has_no_split_to_make() {
+        // The loan ends at the previous season close, so the whole 2027/28
+        // row is the parent. The earlier Bari loan stays below it.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(loan);
+        let mut returned = ledger_league(2, 2027, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2028, 5, 31));
+        returned.coverage_days = Some(300);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2028, 11, 6));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2027, false), ("bari", 2026, true)]),
+            "a return before the new season simply starts the parent season"
+        );
+    }
+
+    #[test]
+    fn return_in_the_following_season_keeps_both_loan_years_together() {
+        // The loan runs through the whole 2027/28 season and the player
+        // returns only in 2028/29. The parent row is a later season, so
+        // both Bari years stay contiguous underneath it.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        first_loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(first_loan);
+        let mut second_loan = ledger_league(2, 2027, "bari", "serie-c", true, 13);
+        second_loan.spell_end = Some(d(2028, 5, 31));
+        hist.season_ledger.push(second_loan);
+        let mut returned = ledger_league(3, 2028, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2029, 5, 31));
+        returned.coverage_days = Some(300);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2029, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2028, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "a next-season return must not split the two loan years"
+        );
+    }
+
+    #[test]
+    fn three_season_loan_with_post_loan_return_keeps_every_loan_season_together() {
+        // A 3-season Bari loan whose last season ends in December, followed
+        // by a 0-app River return that runs to the season close. The return
+        // belongs above the final loan year; all three Bari years stay
+        // contiguous underneath it.
+        let mut hist = PlayerStatisticsHistory::new();
+        for (seq, year, played, end) in [
+            (1, 2026, 30, d(2027, 5, 31)),
+            (2, 2027, 25, d(2028, 5, 31)),
+            (3, 2028, 13, d(2028, 12, 15)),
+        ] {
+            let mut loan = ledger_league(seq, year, "bari", "serie-c", true, played);
+            loan.spell_end = Some(end);
+            hist.season_ledger.push(loan);
+        }
+        let mut returned = ledger_league(4, 2028, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2029, 5, 31));
+        returned.coverage_days = Some(168);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2029, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2028, false),
+                ("bari", 2028, true),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "the post-loan return must top the final season and leave all three \
+             Bari loan years together"
+        );
+    }
+
+    #[test]
+    fn post_loan_return_before_a_later_loan_stays_below_both_loans() {
+        // The player returns to the parent for a long 0-app spell, then
+        // goes out on a second loan in the same season. The spell covers
+        // enough of the season to survive the noise filter, but it did not
+        // continue and is not the season's last spell; both loans stay
+        // above it and remain together.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 10);
+        first_loan.spell_end = Some(d(2026, 8, 31));
+        hist.season_ledger.push(first_loan);
+        let mut parent_stop = ledger_league(2, 2026, "river-plate", "primera", false, 0);
+        parent_stop.spell_end = Some(d(2027, 2, 28));
+        parent_stop.coverage_days = Some(180);
+        hist.season_ledger.push(parent_stop);
+        let mut second_loan = ledger_league(3, 2026, "palermo", "serie-b", true, 20);
+        second_loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(second_loan);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("palermo", 2026, true),
+                ("bari", 2026, true),
+                ("river-plate", 2026, false),
+            ]),
+            "a between-loans parent stop must not split the two loan rows"
+        );
+    }
+
+    #[test]
+    fn reverse_calendar_return_keeps_the_two_borrower_loan_seasons_together() {
+        // Bari player loaned to River Plate for two calendar-year seasons,
+        // then returning to Bari for the rest of the European campaign. The
+        // Bari return is the later spell and must lead 2027/28, leaving the
+        // 2027 and 2026 River loan seasons contiguous.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "river-plate", "primera", true, 30);
+        first_loan.spell_end = Some(d(2026, 12, 15));
+        hist.season_ledger.push(first_loan);
+        let mut second_loan = ledger_league(2, 2027, "river-plate", "primera", true, 25);
+        second_loan.spell_end = Some(d(2027, 12, 15));
+        hist.season_ledger.push(second_loan);
+        let mut returned = ledger_league(3, 2027, "bari", "serie-c", false, 0);
+        returned.spell_end = Some(d(2028, 5, 31));
+        returned.coverage_days = Some(150);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2028, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("bari", 2027, false),
+                ("river-plate", 2027, true),
+                ("river-plate", 2026, true),
+            ]),
+            "the reverse-calendar return must top 2027/28 and leave both River \
+             loan seasons together"
         );
     }
 

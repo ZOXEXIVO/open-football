@@ -35,7 +35,6 @@ impl TransferExecutor {
         if owner.id == borrower_id || player.is_on_loan() {
             return Err(LoanEditError::InvalidLoan);
         }
-        let owner_main = owner.teams.main().ok_or(LoanEditError::NotFound)?;
         let (bci, bcoi, bcli, bti) = data
             .find_club_main_team(borrower_id)
             .ok_or(LoanEditError::NotFound)?;
@@ -47,7 +46,16 @@ impl TransferExecutor {
             .get(bti)
             .ok_or(LoanEditError::NotFound)?;
         let tomorrow = date.succ_opt().ok_or(LoanEditError::InvalidLoan)?;
-        let first_end = LoanPipeline::league_season_end(owner_main.league_id, country, tomorrow);
+        // A season on loan is a season the player spends in the BORROWER's
+        // league. Anchoring the term to the owner's calendar ends a
+        // two-season loan at the owner's turnover — a December close for an
+        // Argentine parent — halfway through the borrower's August–May
+        // second season. That mid-season return both cuts the borrower's
+        // campaign short and leaves a 0-app parent row between two loan
+        // rows on the player's history page. The AI loan paths already use
+        // `LoanPipeline::season_end` on the borrower for this reason.
+        let first_end =
+            LoanPipeline::league_season_end(destination.league_id, borrower_country, tomorrow);
         let end = first_end
             .checked_add_months(Months::new(12 * (seasons.clamp(1, 5) - 1)))
             .ok_or(LoanEditError::InvalidLoan)?;

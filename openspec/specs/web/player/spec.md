@@ -362,10 +362,15 @@ Neither refusal changes anything.
 #### Scenario: Manual loan
 - **WHEN** an editor submits a loan action with a destination club id and a season count
 - **THEN** the system SHALL move the player to the destination roster under a loan contract that references the
-  original parent club, set the loan expiration from the parent league's season end (or a default), extend the
-  parent contract to cover the loan if needed, and record the loan in transfer history
+  original parent club, set the loan expiration from the borrower league's season end (or a default), adding one
+  year per additional requested season, extend the parent contract to cover the loan if needed, and record the loan
+  in transfer history
 - **AND** the submitted deal SHALL have a zero upfront fee and no appearance fee, contingent payment, purchase clause, minimum appearances or promised playing time. The clubs SHALL share the wage under ordinary loan rules.
 - **AND** the contract page SHALL show the loan wage and expiry and omit the match-fee row
+
+#### Scenario: A two-season loan crosses a different calendar
+- **WHEN** an editor lends a player for two seasons from a parent whose league closes in December to a borrower whose league closes in May
+- **THEN** the loan SHALL expire at the borrower's second May close, not at the parent's December turnover halfway through that season
 
 #### Scenario: A manual loan cannot duplicate an active spell
 - **WHEN** the editor submits the loan a second time for a player already on loan, or names the player's own club as the borrower

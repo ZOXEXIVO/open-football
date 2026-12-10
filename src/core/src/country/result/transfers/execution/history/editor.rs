@@ -139,6 +139,114 @@ fn editor_loan_registers_once_at_home_and_abroad() {
     }
 }
 
+/// A cross-calendar pair: one club stays in the May-closing country and
+/// the other moves to a December-closing Argentina. `owner_in_argentina`
+/// selects the reported Sokolić/Bari direction or the reverse one.
+struct CrossCalendarFixture;
+
+impl CrossCalendarFixture {
+    fn world(owner_in_argentina: bool) -> (SimulatorData, DeferredTransfer) {
+        let (mut data, transfer) = Fx::world(false);
+        let moved_club_id = if owner_in_argentina { 100 } else { 200 };
+        let clubs = &mut data.continents[0].countries[0].clubs;
+        let position = clubs
+            .iter()
+            .position(|club| club.id == moved_club_id)
+            .unwrap();
+        let moved = clubs.remove(position);
+        let calendar_league = |id: u32, name: &str, slug: &str| {
+            League::new(
+                id,
+                name.to_string(),
+                slug.to_string(),
+                2,
+                5_500,
+                LeagueSettings {
+                    season_starting_half: DayMonthPeriod::new(1, 2, 31, 12),
+                    season_ending_half: DayMonthPeriod::new(1, 1, 15, 12),
+                    tier: 1,
+                    promotion_spots: 0,
+                    relegation_spots: 0,
+                    league_group: None,
+                    split_season: false,
+                },
+                false,
+            )
+        };
+        let argentina = Country::builder()
+            .id(2)
+            .code("ar".to_string())
+            .slug("argentina".to_string())
+            .name("Argentina".to_string())
+            .continent_id(1)
+            .reputation(5_500)
+            .leagues(LeagueCollection::new(vec![
+                calendar_league(10, "Primera Division", "primera-division"),
+                calendar_league(11, "Primera B", "primera-b"),
+            ]))
+            .clubs(vec![moved])
+            .build()
+            .unwrap();
+        data.continents[0].countries.push(argentina);
+        data.reconcile_indexes();
+        (data, transfer)
+    }
+}
+
+#[test]
+fn editor_loan_ends_with_the_borrowers_season_not_the_owners_calendar() {
+    // A loan from River Plate to Bari must run to the end of Bari's last
+    // requested season. Anchoring it to the owner's calendar ended a
+    // two-season deal on 15 Dec 2027 — halfway through Bari's 2027/28 —
+    // and the return to River left a 0-app parent row between the two Bari
+    // loan rows on the History page. The same year-by-year anchor keeps
+    // 3, 4 and 5-season loans ending on Bari's May close.
+    for (seasons, close_year) in [(1, 2027), (2, 2028), (3, 2029), (4, 2030), (5, 2031)] {
+        let (mut data, _) = CrossCalendarFixture::world(true);
+
+        TransferExecutor::editor_loan(&mut data, 500, 200, seasons).unwrap();
+
+        let loan = data.player(500).unwrap().contract_loan.as_ref().unwrap();
+        assert_eq!(
+            loan.expiration,
+            Fx::d(close_year, 5, 31),
+            "{seasons} season(s) at Bari must run to the borrower's close \
+             on 31 May {close_year}, not River's December turnover"
+        );
+    }
+}
+
+#[test]
+fn editor_loan_ending_in_argentina_uses_the_argentine_close() {
+    // The reverse direction: a Bari player borrowed by River Plate must
+    // come home at the end of River's December campaign, not sit in
+    // Argentina until Bari's May close. Every requested season adds one
+    // Argentine close.
+    for (seasons, close_year) in [(1, 2026), (2, 2027), (3, 2028), (4, 2029), (5, 2030)] {
+        let (mut data, _) = CrossCalendarFixture::world(false);
+
+        TransferExecutor::editor_loan(&mut data, 500, 200, seasons).unwrap();
+
+        let loan = data.player(500).unwrap().contract_loan.as_ref().unwrap();
+        assert_eq!(
+            loan.expiration,
+            Fx::d(close_year, 12, 15),
+            "{seasons} season(s) at River Plate must run to the borrower's \
+             December close on 15 Dec {close_year}, not Bari's May close"
+        );
+    }
+}
+
+#[test]
+fn loan_end_fallback_uses_the_borrowers_calendar() {
+    // An accepted loan without an explicit end date must still follow the
+    // borrower's season, never the owner's December turnover.
+    let (data, transfer) = CrossCalendarFixture::world(true);
+    let fallback = TransferExecutor::borrower_league_season_end(&data, &transfer, data.date.date());
+
+    assert_eq!(fallback, Some(Fx::d(2027, 5, 31)));
+}
+
 #[test]
 fn editor_loan_young_striker_competes_on_the_same_terms_as_a_fee_free_market_loan() {
     let (mut world, mut transfer) = Fx::world(true);

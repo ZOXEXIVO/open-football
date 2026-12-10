@@ -1270,6 +1270,27 @@ impl TransferExecutor {
         true
     }
 
+    /// The borrower's next league close, used when an accepted loan carries
+    /// no explicit end date. A season on loan is played in the borrower's
+    /// league; the owner's calendar may turn over halfway through it (an
+    /// Argentine parent's December close against an Italian borrower's May).
+    /// Falls back to the owner's calendar only when the borrower cannot be
+    /// resolved.
+    fn borrower_league_season_end<W: MarketWorld>(
+        data: &W,
+        transfer: &DeferredTransfer,
+        date: NaiveDate,
+    ) -> Option<NaiveDate> {
+        let country = data.country(transfer.buying_country_id)?;
+        let league_id = country
+            .clubs
+            .iter()
+            .find(|club| club.id == transfer.buying_club_id)
+            .and_then(|club| club.teams.main().or_else(|| club.teams.teams.first()))
+            .and_then(|team| team.league_id);
+        Some(LoanPipeline::league_season_end(league_id, country, date))
+    }
+
     fn loan<W: MarketWorld>(data: &mut W, registration: Registration<'_>, date: NaiveDate) -> bool {
         let transfer = registration.transfer;
         if !Self::can_register(data, transfer, transfer.fee, date) {
@@ -1290,6 +1311,7 @@ impl TransferExecutor {
             .personal_terms
             .as_ref()
             .and_then(|terms| terms.loan_end)
+            .or_else(|| Self::borrower_league_season_end(data, transfer, date))
             .unwrap_or_else(|| {
                 LoanPipeline::league_season_end(
                     owner.teams.main().and_then(|team| team.league_id),
