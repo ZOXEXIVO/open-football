@@ -437,9 +437,7 @@ impl SimulatorData {
         }
         let plan = &club.transfer_plan;
         let team_slug = club
-            .teams
-            .teams
-            .first()
+            .first_team()
             .map(|t| t.slug.clone())
             .unwrap_or_default();
 
@@ -711,9 +709,7 @@ impl SimulatorData {
 
                     if is_interested {
                         let team_slug = club
-                            .teams
-                            .teams
-                            .first()
+                            .first_team()
                             .map(|t| t.slug.clone())
                             .unwrap_or_default();
                         interested.push((club.id, club.name.clone(), team_slug));
@@ -741,7 +737,6 @@ impl SimulatorData {
 // ════════════════════════════════════════════════════════════════════
 
 use crate::StaffPosition;
-use crate::TeamType;
 use crate::transfers::pipeline::{
     DetailedScoutingReport, ScoutingAssignment, ShortlistCandidateStatus, TransferRequest,
 };
@@ -1394,14 +1389,7 @@ impl<'a> ClubScoutingDashboardBuilder<'a> {
                     .data
                     .club(k.last_known_club_id)
                     .map(|c| {
-                        let team_slug = c
-                            .teams
-                            .teams
-                            .iter()
-                            .find(|t| t.team_type == TeamType::Main)
-                            .or_else(|| c.teams.teams.first())
-                            .map(|t| t.slug.clone())
-                            .unwrap_or_default();
+                        let team_slug = c.first_team().map(|t| t.slug.clone()).unwrap_or_default();
                         (c.name.clone(), team_slug)
                     })
                     .unwrap_or_default();

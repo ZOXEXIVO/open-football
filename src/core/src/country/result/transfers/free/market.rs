@@ -670,17 +670,16 @@ impl FreeAgentMarketPass {
         // national / world blend); reading raw `world` — usually the
         // lowest of the three — understated every buyer's band and
         // biased the whole pool toward `AboveMaximumAbility`.
-        let main_team = club.teams.main().or_else(|| club.teams.teams.first());
+        let main_team = club.first_team();
         let Some(ladder) = main_team.map(|t| t.squad_ladder()) else {
             return ClubOutcome::Next;
         };
         let buyer_club_score = main_team
             .map(|t| t.reputation.overall_score().clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let buyer_league_reputation = main_team
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let buyer_league_reputation = country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         // Man-management is the closest analogue to "negotiator
         // skill" in the staff attribute schema. Staff skills run
@@ -1062,7 +1061,7 @@ impl FreeAgentMarketPass {
                 .clubs
                 .iter()
                 .find(|club| club.id == best.club_id)
-                .and_then(|club| club.teams.teams.first())
+                .and_then(|club| club.first_team())
                 .map(|team| team.reputation.overall_score().clamp(0.0, 1.0))
                 .unwrap_or(0.3)
         };
@@ -1247,7 +1246,7 @@ impl FreeAgentMarketPass {
             .clubs
             .iter()
             .find(|c| c.id == signing.to_club_id)
-            .and_then(|c| c.teams.teams.first())
+            .and_then(|c| c.first_team())
             .and_then(|t| t.staffs.find_negotiator().map(|s| s.id));
 
         let neg_id = country.transfer_market.next_negotiation_id;
@@ -1424,7 +1423,7 @@ impl FreeAgentMarketPass {
             .clubs
             .iter()
             .find(|club| club.id == club_id)
-            .and_then(|club| club.teams.teams.first())
+            .and_then(|club| club.first_team())
             .and_then(|team| team.league_id)
             .and_then(|league_id| {
                 country

@@ -13,12 +13,14 @@ pub mod home;
 pub mod interest;
 pub mod legacy;
 mod scan;
+mod term;
 #[cfg(test)]
 mod tests;
 
 pub use agreement::*;
 pub use guard::*;
 pub use home::*;
+pub use term::{LoanLength, LoanTerm};
 
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::view::player::PlayerView;
@@ -155,13 +157,7 @@ impl LoanPipeline {
         borrower_club_id: u32,
         date: NaiveDate,
     ) -> NaiveDate {
-        let league_id = country
-            .clubs
-            .iter()
-            .find(|c| c.id == borrower_club_id)
-            .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()))
-            .and_then(|t| t.league_id);
-        Self::league_season_end(league_id, country, date)
+        Self::league_season_end(country.club_league_id(borrower_club_id), country, date)
     }
 
     pub(crate) fn league_season_end(
@@ -170,7 +166,7 @@ impl LoanPipeline {
         date: NaiveDate,
     ) -> NaiveDate {
         league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
+            .and_then(|id| country.league(id))
             .map(|league| league.settings.next_season_end(date).unwrap_or(date))
             .unwrap_or_else(|| {
                 let year = if date.month() >= 6 {
@@ -401,12 +397,9 @@ impl LoanPipeline {
     /// division gate, which then defers to the club-standing one rather than
     /// inventing a verdict.
     pub(crate) fn club_league_reputation(country: &Country, club: &Club) -> u16 {
-        club.teams
-            .main()
-            .or_else(|| club.teams.teams.first())
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0)
     }
 
@@ -536,7 +529,7 @@ impl LoanPipeline {
                 return false;
             }
 
-            let team_id = club.teams.teams.first().map(|t| t.id).unwrap_or(0);
+            let team_id = club.first_team().map(|t| t.id).unwrap_or(0);
 
             let quoted = player
                 .mandate()

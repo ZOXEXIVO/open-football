@@ -194,7 +194,7 @@ impl InvestmentRelevance {
 
         let mut believed_by_group: FxHashMap<PlayerFieldPositionGroup, Vec<f32>> =
             FxHashMap::default();
-        if let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) {
+        if let Some(team) = club.first_team() {
             for p in team.players.players.iter() {
                 let opinion = ClubOpinion::of(club.id, p.id, judging);
                 believed_by_group
@@ -584,12 +584,9 @@ impl FormWatch {
         // ── Collect discovery candidates (immutable read). ──
         let mut candidates: Vec<BreakoutCandidate> = Vec::new();
         for club in &country.clubs {
-            let parent_league_reputation = club
-                .teams
-                .main()
-                .and_then(|t| t.league_id)
-                .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-                .map(|l| l.reputation)
+            let parent_league_reputation = country
+                .club_league(club.id)
+                .map(|league| league.reputation)
                 .unwrap_or(0);
             // One context per club: the standing read asks where every
             // player sits in his own depth chart, and the summary of an
@@ -740,9 +737,7 @@ impl FormWatch {
         for action in actions {
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
                 let rec_cap = club
-                    .teams
-                    .teams
-                    .first()
+                    .first_team()
                     .map(|t| {
                         StaffRecommendations::staff_recommendation_cap_score(
                             t.reputation.level(),
@@ -855,9 +850,7 @@ impl FormWatch {
             return;
         }
         let club_overall_score = club
-            .teams
-            .main()
-            .or_else(|| club.teams.teams.first())
+            .first_team()
             .map(|t| t.reputation.overall_score())
             .unwrap_or(0.0);
         // How many files this department carries at once, and how many

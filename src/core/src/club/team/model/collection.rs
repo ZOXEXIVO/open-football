@@ -94,6 +94,13 @@ impl TeamCollection {
         self.teams.iter().find(|t| t.team_type == TeamType::Main)
     }
 
+    /// The squad that represents the club: the Main side when one exists,
+    /// otherwise the first registered squad (fixtures, or a club with no
+    /// senior team).
+    pub fn main_or_first(&self) -> Option<&Team> {
+        self.main().or_else(|| self.teams.first())
+    }
+
     /// The named coach who can speak for the club when recruiting. A staffed
     /// coaching role can cover a vacancy, but a stand-in without an id cannot.
     pub fn recruitment_manager(&self) -> Option<&Staff> {
@@ -165,6 +172,12 @@ impl TeamCollection {
         self.teams
             .iter_mut()
             .find(|t| t.team_type == TeamType::Main)
+    }
+
+    /// Mutable variant of [`Self::main_or_first`].
+    pub fn main_or_first_mut(&mut self) -> Option<&mut Team> {
+        let index = self.main_index().unwrap_or(0);
+        self.teams.get_mut(index)
     }
 
     /// Array index of the main team, if any.

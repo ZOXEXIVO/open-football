@@ -1,4 +1,6 @@
-use super::ledger::{PlayerStatCompetitionKind, PlayerStatLedgerEntry};
+use super::ledger::{
+    LoanReturn, LoanReturnCause, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
+};
 use super::types::{CompetitiveTally, PlayerStatistics, SecondaryTeamStatistics, TeamInfo};
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::happiness::LoanSpellVerdict;
@@ -42,6 +44,10 @@ pub struct PlayerStatisticsHistory {
     pub current_secondary: Vec<SecondaryTeamStatistics>,
     /// One observation per completed loan, independent of season and competition rows.
     pub completed_loans: Vec<CompletedLoanSpell>,
+    /// One event per returned parent spell, keyed by the spell's sequence
+    /// id. Histories written before this field existed carry no entry and
+    /// fall back to the date-based projection rule.
+    pub loan_returns: Vec<LoanReturn>,
     next_seq: u32,
 }
 
@@ -241,6 +247,7 @@ impl PlayerStatisticsHistory {
             season_ledger: AppendLog::new(),
             current_secondary: Vec::new(),
             completed_loans: Vec::new(),
+            loan_returns: Vec::new(),
             next_seq: 0,
         }
     }
@@ -296,6 +303,7 @@ impl PlayerStatisticsHistory {
             season_ledger,
             current_secondary: Vec::new(),
             completed_loans: Vec::new(),
+            loan_returns: Vec::new(),
             next_seq,
         }
     }
@@ -701,7 +709,7 @@ impl PlayerStatisticsHistory {
         is_loan: bool,
         fee: Option<f64>,
         date: NaiveDate,
-    ) {
+    ) -> u32 {
         let (league_name, league_slug) =
             self.resolve_league_for(&team.slug, &team.league_name, &team.league_slug);
         let seq = self.next_seq();
@@ -718,6 +726,7 @@ impl PlayerStatisticsHistory {
             departed_date: None,
             seq_id: seq,
         });
+        seq
     }
 
     /// Resolve the league name/slug for a new entry, preferring the
@@ -1082,6 +1091,7 @@ impl PlayerStatisticsHistory {
         borrowing: &TeamInfo,
         parent: &TeamInfo,
         date: NaiveDate,
+        cause: LoanReturnCause,
     ) {
         self.upsert_current(borrowing, remaining_stats, true, None, date);
 
@@ -1109,8 +1119,30 @@ impl PlayerStatisticsHistory {
                 && Season::from_date(e.joined_date).start_year > return_season)
         });
 
-        // Restore the player's parent-club spell now that he is back.
-        self.restore_parent_spell_on_return(parent, date);
+        // Restore the player's parent-club spell now that he is back, and
+        // record the return against it.
+        let parent_seq = self.restore_parent_spell_on_return(parent, date);
+        self.record_return_event(parent_seq, date, cause);
+    }
+
+    /// One return event per restored parent spell: a later return to the
+    /// same still-active spell updates the event's date and cause rather
+    /// than adding a second one.
+    fn record_return_event(&mut self, parent_seq: u32, date: NaiveDate, cause: LoanReturnCause) {
+        if let Some(event) = self
+            .loan_returns
+            .iter_mut()
+            .find(|event| event.parent_seq == parent_seq)
+        {
+            event.date = date;
+            event.cause = cause;
+        } else {
+            self.loan_returns.push(LoanReturn {
+                parent_seq,
+                date,
+                cause,
+            });
+        }
     }
 
     /// Bring the parent-club spell back to life when a loan ends (natural
@@ -1138,14 +1170,14 @@ impl PlayerStatisticsHistory {
     /// post-loan time-at-club is measured from today. When no parent entry
     /// exists at all (the season-end snapshot drained `current` before the
     /// return ran) a fresh one is created.
-    fn restore_parent_spell_on_return(&mut self, parent: &TeamInfo, date: NaiveDate) {
+    fn restore_parent_spell_on_return(&mut self, parent: &TeamInfo, date: NaiveDate) -> u32 {
         if let Some(pos) = self
             .current
             .iter()
             .rposition(|e| !e.is_loan && e.departed_date.is_some())
         {
             if self.current[pos].statistics.total_games() > 0 {
-                self.push_new_entry(parent, PlayerStatistics::default(), false, None, date);
+                self.push_new_entry(parent, PlayerStatistics::default(), false, None, date)
             } else {
                 let entry = &mut self.current[pos];
                 entry.departed_date = None;
@@ -1154,12 +1186,16 @@ impl PlayerStatisticsHistory {
                 if entry.transfer_fee.is_none() {
                     entry.joined_date = date;
                 }
+                entry.seq_id
             }
-        } else if !self.current.iter().any(|e| !e.is_loan) {
+        } else if let Some(active) = self.current.iter().rev().find(|e| !e.is_loan) {
+            // A parent spell is already active — the return belongs to it.
+            active.seq_id
+        } else {
             // No parent entry exists — happens when the season-end snapshot
             // drained `current` before the loan return ran. Create one so the
             // parent club has a current-season entry the projection can show.
-            self.push_new_entry(parent, PlayerStatistics::default(), false, None, date);
+            self.push_new_entry(parent, PlayerStatistics::default(), false, None, date)
         }
     }
 
@@ -1188,7 +1224,8 @@ impl PlayerStatisticsHistory {
 
         // Restore the parent-club spell — identical rules to a natural
         // loan return (never reactivate a played stint; see the helper).
-        self.restore_parent_spell_on_return(parent, date);
+        let parent_seq = self.restore_parent_spell_on_return(parent, date);
+        self.record_return_event(parent_seq, date, LoanReturnCause::Cancellation);
     }
 
     /// Record a release to the free-agent pool. Snapshots in-flight stats
@@ -2789,6 +2826,7 @@ mod club_career_apps_tests {
             &team("albacete"),
             &team("cordoba"),
             d(2025, 6, 30),
+            LoanReturnCause::EndOfSpell,
         );
         hist.record_transfer(
             PlayerStatistics::default(),
@@ -2900,6 +2938,7 @@ mod club_career_apps_tests {
             &team("frosinone"),
             &team("juventus"),
             d(2025, 6, 30),
+            LoanReturnCause::EndOfSpell,
         );
         assert!(hist.only_ever_at_current_club());
     }
@@ -4468,5 +4507,121 @@ mod continental_tests {
             .unwrap();
         assert_eq!(active.statistics.played, 27, "20 live league + 7 live cup");
         assert_eq!(active.statistics.goals, 7, "4 live league + 3 live cup");
+    }
+}
+
+#[cfg(test)]
+mod loan_return_tests {
+    use super::*;
+
+    fn d(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    fn team(slug: &str) -> TeamInfo {
+        TeamInfo {
+            name: slug.to_string(),
+            slug: slug.to_string(),
+            reputation: 5_000,
+            league_name: String::new(),
+            league_slug: String::new(),
+        }
+    }
+
+    fn loaned_out() -> PlayerStatisticsHistory {
+        let mut hist = PlayerStatisticsHistory::new();
+        hist.seed_initial_team(&team("river-plate"), d(2026, 8, 1), false);
+        hist.record_loan(
+            PlayerStatistics::default(),
+            &team("river-plate"),
+            &team("bari"),
+            0.0,
+            d(2026, 8, 10),
+        );
+        hist
+    }
+
+    #[test]
+    fn a_return_records_the_restored_parent_spell_and_its_cause() {
+        let mut hist = loaned_out();
+        let parent_seq = hist
+            .current
+            .iter()
+            .find(|entry| !entry.is_loan)
+            .expect("the parent spell must exist")
+            .seq_id;
+
+        hist.record_loan_return(
+            PlayerStatistics::default(),
+            &team("bari"),
+            &team("river-plate"),
+            d(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
+
+        assert_eq!(
+            hist.loan_returns,
+            vec![LoanReturn {
+                parent_seq,
+                date: d(2027, 5, 31),
+                cause: LoanReturnCause::EndOfSpell,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_later_return_to_the_same_parent_spell_upserts_the_event() {
+        let mut hist = loaned_out();
+        hist.record_loan_return(
+            PlayerStatistics::default(),
+            &team("bari"),
+            &team("river-plate"),
+            d(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
+        hist.record_loan(
+            PlayerStatistics::default(),
+            &team("river-plate"),
+            &team("bari"),
+            0.0,
+            d(2027, 7, 1),
+        );
+        hist.record_loan_return(
+            PlayerStatistics::default(),
+            &team("bari"),
+            &team("river-plate"),
+            d(2028, 1, 15),
+            LoanReturnCause::Recall,
+        );
+
+        assert_eq!(
+            hist.loan_returns,
+            vec![LoanReturn {
+                parent_seq: hist
+                    .current
+                    .iter()
+                    .find(|entry| !entry.is_loan)
+                    .expect("the parent spell must exist")
+                    .seq_id,
+                date: d(2028, 1, 15),
+                cause: LoanReturnCause::Recall,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_loan_records_a_cancellation() {
+        let mut hist = loaned_out();
+        hist.record_cancel_loan(
+            PlayerStatistics::default(),
+            &team("bari"),
+            &team("river-plate"),
+            true,
+            d(2026, 12, 1),
+        );
+
+        assert_eq!(hist.loan_returns.len(), 1);
+        assert_eq!(hist.loan_returns[0].date, d(2026, 12, 1));
+        assert_eq!(hist.loan_returns[0].cause, LoanReturnCause::Cancellation);
     }
 }

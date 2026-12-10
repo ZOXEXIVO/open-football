@@ -156,14 +156,9 @@ impl PlayerStanceBuilder {
             .main()
             .map(|t| t.reputation.overall_score())
             .unwrap_or(0.3);
-        let seller_league_rep = inputs
-            .seller_club
-            .teams
-            .main()
-            .or_else(|| inputs.seller_club.teams.teams.first())
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let seller_league_rep = country
+            .club_league(inputs.seller_club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
 
         let current_wage = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
@@ -518,13 +513,8 @@ impl OfferViewBuilder {
             .language_profile
             .affinity_for(Language::country_language_mask(&buyer_country.code));
         let league_level = buyer_country
-            .clubs
-            .iter()
-            .find(|c| c.id == buyer_club_id)
-            .and_then(|c| c.teams.main().or_else(|| c.teams.teams.first()))
-            .and_then(|t| t.league_id)
-            .and_then(|lid| buyer_country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+            .club_league(buyer_club_id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         OfferView {
             kind,

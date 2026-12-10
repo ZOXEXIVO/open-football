@@ -99,9 +99,7 @@ impl Country {
             .clubs
             .iter()
             .filter(|c| {
-                c.teams
-                    .teams
-                    .first()
+                c.first_team()
                     .map(|t| t.reputation.overall_score() >= 0.6)
                     .unwrap_or(false)
             })

@@ -1,10 +1,9 @@
 use super::{DeferredTransfer, PersonalTermsOffer, Registration, TransferExecutor};
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::reason::TransferReason;
-use crate::transfers::loan::LoanPipeline;
+use crate::transfers::loan::{LoanLength, LoanTerm};
 use crate::transfers::{CompletedTransfer, TransferType};
 use crate::world::SimulatorData;
-use chrono::Months;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoanEditError {
@@ -52,12 +51,13 @@ impl TransferExecutor {
         // Argentine parent — halfway through the borrower's August–May
         // second season. That mid-season return both cuts the borrower's
         // campaign short and leaves a 0-app parent row between two loan
-        // rows on the player's history page. The AI loan paths already use
-        // `LoanPipeline::season_end` on the borrower for this reason.
-        let first_end =
-            LoanPipeline::league_season_end(destination.league_id, borrower_country, tomorrow);
-        let end = first_end
-            .checked_add_months(Months::new(12 * (seasons.clamp(1, 5) - 1)))
+        // rows on the player's history page.
+        let league = borrower_country
+            .leagues
+            .leagues
+            .iter()
+            .find(|league| Some(league.id) == destination.league_id);
+        let term = LoanTerm::resolve(league, tomorrow, LoanLength::Seasons(seasons.clamp(1, 5)))
             .ok_or(LoanEditError::InvalidLoan)?;
         let mut deal = DeferredTransfer::unnegotiated(
             player_id,
@@ -71,7 +71,7 @@ impl TransferExecutor {
         );
         deal.is_loan = true;
         deal.personal_terms = Some(PersonalTermsOffer {
-            loan_end: Some(end),
+            loan_end: Some(term.end),
             loan_match_fee: Some(0),
             ..Default::default()
         });
@@ -85,11 +85,11 @@ impl TransferExecutor {
             destination.name.clone(),
             date,
             CurrencyValue::new(0.0, Currency::Usd),
-            TransferType::Loan(end),
+            TransferType::Loan(term.end),
         )
         .with_reason(TransferReason::key("signing_reason_manual"))
         .with_origin_country(country.id);
-        if !Self::complete_loan(data, Registration::arrival(&deal), end, date) {
+        if !Self::complete_loan(data, Registration::arrival(&deal), term, date) {
             return Err(LoanEditError::InvalidLoan);
         }
         data.continents[bci].countries[bcoi]

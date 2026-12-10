@@ -670,7 +670,7 @@ impl ClubView {
             .clubs
             .iter()
             .find(|c| c.id == club_id)
-            .and_then(|c| c.teams.teams.first())
+            .and_then(|c| c.first_team())
             .map(|t| t.reputation.attractiveness_factor())
             .unwrap_or(0.3)
     }
@@ -680,7 +680,7 @@ impl ClubView {
             .clubs
             .iter()
             .find(|c| c.id == club_id)
-            .and_then(|c| c.teams.teams.first())
+            .and_then(|c| c.first_team())
             .map(|t| t.reputation.level())
             .unwrap_or(ReputationLevel::Amateur)
     }

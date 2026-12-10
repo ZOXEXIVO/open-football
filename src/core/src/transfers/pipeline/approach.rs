@@ -1015,10 +1015,10 @@ impl OfferClauses {
     /// seller's asking price.
     const OPTION_OF_ASKING: f64 = 0.7;
 
-    /// How long a loan runs. The market reads it both for the history
-    /// record and to bind the negotiation to a LOAN listing when the player
-    /// is also transfer-listed — a loan bid anchored on the permanent
-    /// asking price escalated toward the full valuation.
+    /// How long a loan runs, as the compatibility month count the offer
+    /// carries. It also binds the negotiation to a LOAN listing when the
+    /// player is also transfer-listed — a loan bid anchored on the
+    /// permanent asking price escalated toward the full valuation.
     pub(crate) fn attach_loan_duration(offer: &mut TransferOffer, is_loan: bool) {
         if is_loan && offer.loan_duration_months.is_none() {
             offer.loan_duration_months = Some(Self::DEFAULT_LOAN_MONTHS);

@@ -588,6 +588,27 @@ impl LeagueSettings {
         NaiveDate::from_ymd_opt(year, month_day.0, month_day.1)
     }
 
+    /// The close of the borrower's campaign `extra_seasons` campaigns
+    /// after the one a spell starting on `date` can first play in.
+    ///
+    /// A multi-season loan must end on successive real season closes, not
+    /// on a `+12 months` step: a borrower whose league closes in May and
+    /// one whose league closes in December do not share a calendar. The
+    /// next close is found from the day after the previous one, so a loan
+    /// that starts exactly on a close refuses a same-day term instead of
+    /// registering an empty spell.
+    pub(crate) fn season_end_after(
+        &self,
+        date: NaiveDate,
+        extra_seasons: u32,
+    ) -> Option<NaiveDate> {
+        let mut end = self.next_season_end(date)?;
+        for _ in 0..extra_seasons {
+            end = self.next_season_end(end.succ_opt()?)?;
+        }
+        (end > date).then_some(end)
+    }
+
     pub fn season_calendar(&self) -> SeasonCalendar {
         SeasonCalendar::new(&self.season_starting_half, &self.season_ending_half)
     }
@@ -701,6 +722,86 @@ mod competition_level_tests {
     #[test]
     fn competitive_league_is_senior_football() {
         assert_eq!(league(false).competition_level(), CompetitionLevel::Senior);
+    }
+}
+
+#[cfg(test)]
+mod season_end_tests {
+    use super::*;
+
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    fn league(ending: DayMonthPeriod) -> League {
+        let settings = LeagueSettings {
+            season_starting_half: DayMonthPeriod::new(1, 8, 31, 12),
+            season_ending_half: ending,
+            tier: 1,
+            promotion_spots: 0,
+            relegation_spots: 0,
+            league_group: None,
+            split_season: false,
+        };
+        League::new(1, "L".into(), "l".into(), 1, 5_000, settings, false)
+    }
+
+    fn may_closing() -> League {
+        league(DayMonthPeriod::new(1, 1, 31, 5))
+    }
+
+    fn december_closing() -> League {
+        league(DayMonthPeriod::new(1, 1, 31, 12))
+    }
+
+    #[test]
+    fn may_closing_league_ends_on_its_own_close() {
+        assert_eq!(
+            may_closing().settings.season_end_after(date(2026, 7, 1), 0),
+            Some(date(2027, 5, 31))
+        );
+    }
+
+    #[test]
+    fn december_closing_league_ends_on_its_own_close() {
+        assert_eq!(
+            december_closing()
+                .settings
+                .season_end_after(date(2026, 7, 1), 0),
+            Some(date(2026, 12, 31))
+        );
+    }
+
+    #[test]
+    fn one_extra_season_steps_to_the_following_close() {
+        assert_eq!(
+            may_closing().settings.season_end_after(date(2026, 7, 1), 1),
+            Some(date(2028, 5, 31))
+        );
+    }
+
+    #[test]
+    fn three_extra_seasons_step_through_real_calendars() {
+        assert_eq!(
+            may_closing().settings.season_end_after(date(2026, 7, 1), 3),
+            Some(date(2030, 5, 31))
+        );
+    }
+
+    #[test]
+    fn a_close_on_or_before_the_start_is_refused() {
+        assert_eq!(
+            may_closing()
+                .settings
+                .season_end_after(date(2027, 5, 31), 0),
+            None
+        );
+        assert_eq!(
+            december_closing()
+                .settings
+                .season_end_after(date(2026, 12, 31), 0),
+            None
+        );
     }
 }
 

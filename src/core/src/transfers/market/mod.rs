@@ -735,6 +735,9 @@ impl TransferMarket {
         }
     }
 
+    /// Complete an accepted negotiation. A loan must carry the end the
+    /// negotiation layer already resolved, so the completed-transfer
+    /// record can never disagree with the loan contract.
     pub fn complete_transfer(
         &mut self,
         negotiation_id: u32,
@@ -742,11 +745,17 @@ impl TransferMarket {
         player_name: String,
         from_team_name: String,
         to_team_name: String,
+        resolved_loan_end: Option<NaiveDate>,
     ) -> Option<CompletedTransfer> {
         if let Some(negotiation) = self.negotiations.get(&negotiation_id) {
             if negotiation.status != NegotiationStatus::Accepted {
                 return None;
             }
+            let loan_end = if negotiation.is_loan {
+                resolved_loan_end?
+            } else {
+                current_date
+            };
 
             let listing_idx = negotiation.listing_id as usize;
             let listing = self.listings.get_mut(listing_idx)?;
@@ -762,29 +771,9 @@ impl TransferMarket {
 
             // Use negotiation's is_loan flag (not listing type) since a buying club
             // may approach a Transfer-listed player as a loan or vice versa.
-            //
-            // For loans, use the explicit `loan_duration_months` field —
-            // the legacy code accidentally reused `contract_length` (which
-            // documents itself as YEARS for permanent deals) and treated
-            // it as months, producing a 30-day loan end for "1 year".
-            // Falling back to ~6 months keeps the market-history record
-            // sensible when no explicit duration is staged; the parent
-            // contract's `loan_to_club_id` end date is computed separately
-            // off the parent league's season calendar in `execution.rs`.
+            // The end date is resolved once by the negotiation layer, so
+            // this record, the contract and the career ledger all name it.
             let transfer_type = if negotiation.is_loan {
-                let loan_end = negotiation
-                    .current_offer
-                    .loan_duration_months
-                    .map(|months| {
-                        current_date
-                            .checked_add_signed(Duration::days(months as i64 * 30))
-                            .unwrap_or(current_date)
-                    })
-                    .unwrap_or_else(|| {
-                        current_date
-                            .checked_add_signed(Duration::days(180))
-                            .unwrap_or(current_date)
-                    });
                 TransferType::Loan(loan_end)
             } else if listing.listing_type == TransferListingType::EndOfContract {
                 TransferType::Free
@@ -1067,7 +1056,10 @@ impl TransferMarket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::league::{DayMonthPeriod, League, LeagueSettings};
     use crate::shared::{Currency, CurrencyValue};
+    use crate::transfers::deal::offer::PersonalTermsOffer;
+    use crate::transfers::loan::LoanTerm;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -1314,5 +1306,104 @@ mod tests {
                 .is_empty()
         );
         assert!(market.pending_clauses.is_empty());
+    }
+
+    fn loan_league() -> League {
+        let settings = LeagueSettings {
+            season_starting_half: DayMonthPeriod::new(1, 8, 31, 12),
+            season_ending_half: DayMonthPeriod::new(1, 1, 31, 5),
+            tier: 1,
+            promotion_spots: 0,
+            relegation_spots: 0,
+            league_group: None,
+            split_season: false,
+        };
+        League::new(1, "L".into(), "l".into(), 1, 5_000, settings, false)
+    }
+
+    fn accepted_loan() -> (TransferMarket, u32) {
+        let mut market = TransferMarket::new();
+        market.add_listing(TransferListing::new(
+            10,
+            1,
+            100,
+            money(1_000_000.0),
+            d(2026, 7, 1),
+            TransferListingType::Loan,
+        ));
+        let id = market
+            .start_negotiation(10, 2, offer(2, 850_000.0), d(2026, 7, 1), 0.5, 0.6, 24, 0.5)
+            .unwrap();
+        let negotiation = market.negotiations.get_mut(&id).unwrap();
+        negotiation.is_loan = true;
+        negotiation.accept();
+        (market, id)
+    }
+
+    #[test]
+    fn complete_transfer_records_the_resolved_loan_end() {
+        let (mut market, id) = accepted_loan();
+        let end = d(2027, 5, 31);
+        let completed = market
+            .complete_transfer(
+                id,
+                d(2026, 7, 1),
+                "Player".into(),
+                "Owner".into(),
+                "Borrower".into(),
+                Some(end),
+            )
+            .expect("an accepted loan with a resolved end must complete");
+        match completed.transfer_type {
+            TransferType::Loan(recorded) => assert_eq!(recorded, end),
+            other => panic!("expected a loan record, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn complete_transfer_refuses_a_loan_without_a_resolved_end() {
+        let (mut market, id) = accepted_loan();
+        assert!(
+            market
+                .complete_transfer(
+                    id,
+                    d(2026, 7, 1),
+                    "Player".into(),
+                    "Owner".into(),
+                    "Borrower".into(),
+                    None,
+                )
+                .is_none()
+        );
+        assert_eq!(
+            market.listings[0].status,
+            TransferListingStatus::InNegotiation,
+            "a refused loan must not close the listing as completed"
+        );
+    }
+
+    #[test]
+    fn an_explicit_personal_terms_end_is_the_resolved_loan_term() {
+        let mut offer = offer(2, 850_000.0);
+        offer.personal_terms = Some(PersonalTermsOffer {
+            loan_end: Some(d(2027, 1, 31)),
+            ..Default::default()
+        });
+        let term = LoanTerm::from_offer(&offer, Some(&loan_league()), d(2026, 7, 1));
+        assert_eq!(term.map(|term| term.end), Some(d(2027, 1, 31)));
+    }
+
+    #[test]
+    fn a_month_only_offer_resolves_its_agreed_months() {
+        let offer = offer(2, 850_000.0).with_loan_duration_months(6);
+        let term = LoanTerm::from_offer(&offer, Some(&loan_league()), d(2026, 7, 1));
+        assert_eq!(term.map(|term| term.end), Some(d(2027, 1, 1)));
+    }
+
+    #[test]
+    fn an_offer_with_no_term_falls_back_to_one_season() {
+        let offer = offer(2, 850_000.0);
+        let term = LoanTerm::from_offer(&offer, Some(&loan_league()), d(2026, 7, 1));
+        assert_eq!(term.map(|term| term.end), Some(d(2027, 5, 31)));
     }
 }

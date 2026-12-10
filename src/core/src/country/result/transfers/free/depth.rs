@@ -73,9 +73,7 @@ impl EmergencyDepthRequestPlanner {
             // uses; an absent main team falls back to the first team
             // like the rest of the emergency pass.
             let rep_score = club
-                .teams
-                .main()
-                .or_else(|| club.teams.teams.first())
+                .first_team()
                 .map(|t| t.reputation.overall_score())
                 .unwrap_or(0.0);
             let plan = &mut club.transfer_plan;

@@ -1,3 +1,4 @@
+use super::LoanReturnCause;
 use crate::PlayerStatCompetitionKind;
 use crate::PlayerStatistics;
 use crate::TeamInfo;
@@ -471,11 +472,17 @@ impl Player {
     /// cups are frozen under the BORROWING team before the live buckets
     /// reset; otherwise the loan-period games leak into the parent
     /// spell that starts fresh on return.
-    pub fn on_loan_return(&mut self, borrowing: &TeamInfo, parent: &TeamInfo, date: NaiveDate) {
+    pub fn on_loan_return(
+        &mut self,
+        borrowing: &TeamInfo,
+        parent: &TeamInfo,
+        date: NaiveDate,
+        cause: LoanReturnCause,
+    ) {
         let season_year = self.spell_season_anchor(&borrowing.slug, date);
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history
-            .record_loan_return(stats, borrowing, parent, date);
+            .record_loan_return(stats, borrowing, parent, date, cause);
         self.record_move(date);
         // Any force-selection pin belonged to the borrowing club's spell —
         // the parent's manager hasn't asked for this player, so the pin must
@@ -979,7 +986,12 @@ mod tests {
 
         // Loan returns: the player lands on the parent MAIN team, then
         // staff move him back to the reserve "2" side.
-        player.on_loan_return(&sibit, &spartak_main, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &sibit,
+            &spartak_main,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.on_intra_club_move(&spartak_main, &spartak2, true, true, make_date(2027, 6, 1));
 
         // Season ends while rostered at Spartak 2.
@@ -1096,7 +1108,12 @@ mod tests {
         // Season 2 of the loan (2029/30): 16 more games at Krylya.
         player.statistics = make_stats(16, 3);
         // Loan expires; player returns and is moved back to the reserve.
-        player.on_loan_return(&krylya, &spartak_main, make_date(2030, 5, 31));
+        player.on_loan_return(
+            &krylya,
+            &spartak_main,
+            make_date(2030, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
         player.on_intra_club_move(&spartak_main, &spartak2, true, true, make_date(2030, 6, 1));
         player.on_season_end(Season::new(2029), &spartak2, make_date(2030, 6, 5));
@@ -1227,7 +1244,12 @@ mod tests {
 
         let borrowing = make_team("Torino", "torino");
         let parent = make_team("Juventus", "juventus");
-        player.on_loan_return(&borrowing, &parent, make_date(2032, 5, 31));
+        player.on_loan_return(
+            &borrowing,
+            &parent,
+            make_date(2032, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
 
         assert_eq!(player.statistics.played, 0);
         // Upsert updates existing Torino loan entry with 15 games
@@ -1260,7 +1282,12 @@ mod tests {
 
         let borrowing = make_team("Torino", "torino");
         let parent = make_team("Juventus", "juventus");
-        player.on_loan_return(&borrowing, &parent, make_date(2032, 5, 31));
+        player.on_loan_return(
+            &borrowing,
+            &parent,
+            make_date(2032, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // Live buckets cleared.
         assert_eq!(player.friendly_statistics.played, 0);
@@ -1307,7 +1334,12 @@ mod tests {
 
         let borrowing = make_team("Torino", "torino");
         let parent = make_team("Juventus", "juventus");
-        player.on_loan_return(&borrowing, &parent, make_date(2032, 5, 31));
+        player.on_loan_return(
+            &borrowing,
+            &parent,
+            make_date(2032, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
 
         assert!(
             !player.is_force_match_selection,
@@ -1350,7 +1382,12 @@ mod tests {
             player.on_loan(&juve, &palermo, 0.0, make_date(2026, 8, 10));
             player.statistics = make_stats(38, 0);
             player.contract_loan = None;
-            player.on_loan_return(&palermo, &juve, make_date(2027, 6, 30));
+            player.on_loan_return(
+                &palermo,
+                &juve,
+                make_date(2027, 6, 30),
+                LoanReturnCause::EndOfSpell,
+            );
             player.on_season_end(Season::new(2026), &juve, make_date(2027, 7, 5));
             // Fresh 2-year loan (expires summer 2029).
             player.contract_loan = Some(crate::PlayerClubContract::new_loan(
@@ -1446,7 +1483,12 @@ mod tests {
         // Year 2 (2027/28), no apps. Loan expires June 2028 → the player
         // returns to Juventus BEFORE the August season-end snapshot.
         p.contract_loan = None;
-        p.on_loan_return(&bari, &juve, make_date(2028, 6, 30));
+        p.on_loan_return(
+            &bari,
+            &juve,
+            make_date(2028, 6, 30),
+            LoanReturnCause::EndOfSpell,
+        );
         p.on_season_end(Season::new(2027), &juve, make_date(2028, 8, 15));
 
         let live = crate::PlayerLiveStatsInput {
@@ -1640,7 +1682,12 @@ mod tests {
         // The monthly return pass catches the expiry two weeks into the
         // new season; the player spends 2028/29 benched at Juventus.
         p.contract_loan = None;
-        p.on_loan_return(&palermo, &juve, make_date(2028, 8, 28));
+        p.on_loan_return(
+            &palermo,
+            &juve,
+            make_date(2028, 8, 28),
+            LoanReturnCause::EndOfSpell,
+        );
         p.statistics = make_stats(0, 0);
         p.on_season_end(Season::new(2028), &juve, make_date(2029, 8, 15));
 
@@ -1681,7 +1728,7 @@ mod tests {
             p.contract_loan = Some(loan_contract_until(2027, 6, 30));
             p.on_loan(&juve, &palermo, 0.0, make_date(2026, 8, 10));
             p.contract_loan = None;
-            p.on_loan_return(&palermo, &juve, recall);
+            p.on_loan_return(&palermo, &juve, recall, LoanReturnCause::EndOfSpell);
             p.on_season_end(Season::new(2026), &juve, make_date(2027, 8, 15));
             history_rows_of(&p, make_date(2027, 10, 1))
         };
@@ -1761,7 +1808,12 @@ mod tests {
         p.on_manual_loan(&river, &river, &boca, make_date(2026, 4, 1));
         p.statistics = make_stats(5, 0);
         p.contract_loan = None;
-        p.on_loan_return(&boca, &river, make_date(2026, 6, 1));
+        p.on_loan_return(
+            &boca,
+            &river,
+            make_date(2026, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         p.statistics = make_stats(3, 0);
 
         let rows = history_rows_of(&p, make_date(2026, 7, 14));
@@ -1891,7 +1943,12 @@ mod tests {
                 statistics: make_stats(1, 0),
             });
         p.contract_loan = None;
-        p.on_loan_return(&naxxar, &floriana, make_date(2027, 1, 1));
+        p.on_loan_return(
+            &naxxar,
+            &floriana,
+            make_date(2027, 1, 1),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // Loan #2 to Naxxar, 24 Jul 2027.
         p.contract_loan = Some(loan_contract_until(2028, 6, 30));
@@ -1903,7 +1960,12 @@ mod tests {
         // 2027/28: 23 apps on loan; natural return 30 Jun 2028.
         p.statistics = make_stats(23, 0);
         p.contract_loan = None;
-        p.on_loan_return(&naxxar, &floriana, make_date(2028, 6, 30));
+        p.on_loan_return(
+            &naxxar,
+            &floriana,
+            make_date(2028, 6, 30),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // Malta snapshot 25 Aug 2028 closing 2027 — player home at Floriana.
         p.on_season_end(Season::new(2027), &floriana, make_date(2028, 8, 25));
@@ -1999,7 +2061,12 @@ mod tests {
         p.on_manual_loan(&wikki, &wikki, &brno, make_date(2026, 8, 22));
         p.statistics = make_stats(18, 0);
         p.contract_loan = None;
-        p.on_loan_return(&brno, &wikki, make_date(2027, 1, 10));
+        p.on_loan_return(
+            &brno,
+            &wikki,
+            make_date(2027, 1, 10),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // A month at Wikki — 10 apps — then out on loan to Rubin.
         p.statistics = make_stats(10, 0);
@@ -2060,7 +2127,12 @@ mod tests {
 
         // Loan returns; back at River, plays 3 more.
         p.contract_loan = None;
-        p.on_loan_return(&boca, &river, make_date(2027, 1, 10));
+        p.on_loan_return(
+            &boca,
+            &river,
+            make_date(2027, 1, 10),
+            LoanReturnCause::EndOfSpell,
+        );
         p.statistics = make_stats(3, 0);
 
         let rows = history_rows_of(&p, make_date(2027, 2, 1));
@@ -2103,14 +2175,19 @@ mod tests {
         p.statistics = make_stats(5, 0);
         let d_return = make_date(2026, 12, 1);
         p.contract_loan = None;
-        p.on_loan_return(&boca, &river, d_return);
+        p.on_loan_return(&boca, &river, d_return, LoanReturnCause::EndOfSpell);
 
         // SAME DAY D: loan to Velez, +7 apps, then returns.
         p.contract_loan = Some(loan_contract_until(2027, 6, 30));
         p.on_manual_loan(&river, &river, &velez, d_return);
         p.statistics = make_stats(7, 1);
         p.contract_loan = None;
-        p.on_loan_return(&velez, &river, make_date(2027, 2, 1));
+        p.on_loan_return(
+            &velez,
+            &river,
+            make_date(2027, 2, 1),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // Plays 3 more back at River for good.
         p.statistics = make_stats(3, 0);
@@ -2456,7 +2533,12 @@ mod tests {
 
         // Play 10 games at Torino on loan
         player.statistics = make_stats(10, 2);
-        player.on_loan_return(&torino, &juve, make_date(2028, 5, 31));
+        player.on_loan_return(
+            &torino,
+            &juve,
+            make_date(2028, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // Back at Juve, 0 more games before season end
         player.statistics = make_stats(0, 0);
@@ -2591,7 +2673,12 @@ mod tests {
 
         // Loan return (happens after snapshot, just like real game)
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&monza, &inter, make_date(2026, 6, 1));
+        player.on_loan_return(
+            &monza,
+            &inter,
+            make_date(2026, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Season 2026/27: back at Inter, full season --
@@ -2687,7 +2774,12 @@ mod tests {
         ));
         player.on_season_end(Season::new(2025), &birkirkara, make_date(2026, 8, 1));
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&birkirkara, &gzira, make_date(2026, 6, 1));
+        player.on_loan_return(
+            &birkirkara,
+            &gzira,
+            make_date(2026, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Season 2026/27: at Gzira, then loaned to Marsaxlokk --
@@ -2705,7 +2797,12 @@ mod tests {
         ));
         player.on_season_end(Season::new(2026), &marsaxlokk, make_date(2027, 8, 1));
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&marsaxlokk, &gzira, make_date(2027, 6, 1));
+        player.on_loan_return(
+            &marsaxlokk,
+            &gzira,
+            make_date(2027, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Season 2027/28: back at Gzira, plays full season --
@@ -2914,7 +3011,12 @@ mod tests {
         ));
         player.on_season_end(Season::new(2026), &empoli, make_date(2027, 8, 1));
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&empoli, &juve, make_date(2027, 6, 1));
+        player.on_loan_return(
+            &empoli,
+            &juve,
+            make_date(2027, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         let history = &player.statistics_history.items;
@@ -2999,7 +3101,12 @@ mod tests {
 
         // Play 18 games at Mosta
         player.statistics = make_stats(18, 5);
-        player.on_loan_return(&mosta, &gzira, make_date(2026, 5, 26));
+        player.on_loan_return(
+            &mosta,
+            &gzira,
+            make_date(2026, 5, 26),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Back at Gzira for just 5 days, 0 games (season ends May 31)
@@ -3053,7 +3160,12 @@ mod tests {
         player.on_loan(&gzira, &mosta, 200.0, make_date(2025, 8, 10));
 
         player.statistics = make_stats(18, 5);
-        player.on_loan_return(&mosta, &gzira, make_date(2026, 5, 26));
+        player.on_loan_return(
+            &mosta,
+            &gzira,
+            make_date(2026, 5, 26),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Back at Gzira for 5 days BUT played 1 game (sub appearance)
@@ -3140,7 +3252,12 @@ mod tests {
         player.on_loan(&roma, &torino, 30_000.0, make_date(2025, 9, 1));
 
         player.statistics = make_stats(15, 3);
-        player.on_loan_return(&torino, &roma, make_date(2026, 3, 31));
+        player.on_loan_return(
+            &torino,
+            &roma,
+            make_date(2026, 3, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Back at Roma for ~60 days (April + May), 0 games — but 20% of season
@@ -3199,7 +3316,12 @@ mod tests {
         player.statistics = make_stats(0, 0);
 
         // Loan return (Russia processes first, moves player back to Floriana)
-        player.on_loan_return(&spartak, &floriana, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &spartak,
+            &floriana,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Malta snapshot runs — player is at Floriana now
@@ -3254,7 +3376,12 @@ mod tests {
         player.statistics = make_stats(15, 3);
 
         // Loan return
-        player.on_loan_return(&spartak, &floriana, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &spartak,
+            &floriana,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Malta snapshot
@@ -3329,7 +3456,12 @@ mod tests {
         player.statistics = make_stats(20, 4);
 
         // Loan return (before season end, like real game flow)
-        player.on_loan_return(&floriana, &spartak, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &floriana,
+            &spartak,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // Season end 2026/27 — player is back at Spartak (Russia processes)
@@ -3359,7 +3491,12 @@ mod tests {
 
         // Loan return after season end
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&floriana, &spartak, make_date(2029, 5, 31));
+        player.on_loan_return(
+            &floriana,
+            &spartak,
+            make_date(2029, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Verify history --
@@ -3476,7 +3613,12 @@ mod tests {
         player.statistics = make_stats(20, 4);
 
         // Loan return (before season end snapshot)
-        player.on_loan_return(&floriana, &spartak, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &floriana,
+            &spartak,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // *** KEY DIFFERENCE: Russia's Season(2026) snapshot has NOT run yet ***
@@ -3509,7 +3651,12 @@ mod tests {
 
         // Loan return
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&floriana, &spartak, make_date(2029, 5, 31));
+        player.on_loan_return(
+            &floriana,
+            &spartak,
+            make_date(2029, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Verify history --
@@ -3848,7 +3995,12 @@ mod tests {
         player.statistics = make_stats(20, 3);
 
         // Loan expires in May → player returns mid-season
-        player.on_loan_return(&zabbar, &floriana, make_date(2030, 5, 1));
+        player.on_loan_return(
+            &zabbar,
+            &floriana,
+            make_date(2030, 5, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Season end snapshot: player is now at Floriana --
@@ -3944,7 +4096,12 @@ mod tests {
         player.on_season_end(Season::new(2026), &deportivo, make_date(2027, 2, 1));
 
         // Loan return (May 2027)
-        player.on_loan_return(&deportivo, &dynamo, make_date(2027, 5, 31));
+        player.on_loan_return(
+            &deportivo,
+            &dynamo,
+            make_date(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // -- Season 2027/28: player back at Dynamo --
@@ -4331,7 +4488,12 @@ mod tests {
 
         // Loan returns to Spartak for 2027/28.
         player.statistics = make_stats(0, 0);
-        player.on_loan_return(&zenit, &spartak, make_date(2027, 6, 1));
+        player.on_loan_return(
+            &zenit,
+            &spartak,
+            make_date(2027, 6, 1),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         // 2027/28 in progress: the active Spartak spell (1 sub app live).
@@ -4430,7 +4592,12 @@ mod tests {
             ));
             player.statistics = make_stats(19, 3);
             if returned {
-                player.on_loan_return(&rostov, &spartak, make_date(2028, 6, 1));
+                player.on_loan_return(
+                    &rostov,
+                    &spartak,
+                    make_date(2028, 6, 1),
+                    LoanReturnCause::EndOfSpell,
+                );
                 player.contract_loan = None;
             }
 
@@ -4498,7 +4665,12 @@ mod tests {
         player.statistics = make_stats(0, 0);
         player.on_season_end(Season::new(2026), &zenit, make_date(2027, 8, 1));
         // Back at Spartak for 2027/28.
-        player.on_loan_return(&zenit, &spartak, make_date(2027, 8, 2));
+        player.on_loan_return(
+            &zenit,
+            &spartak,
+            make_date(2027, 8, 2),
+            LoanReturnCause::EndOfSpell,
+        );
         player.contract_loan = None;
 
         let empty = PlayerStatistics::default();
@@ -4595,7 +4767,12 @@ mod tests {
 
         // Inter 2028/29 (20 apps), mid-season recall to River on 15.01.2029.
         player.statistics = make_stats(20, 0);
-        player.on_loan_return(&inter, &river, make_date(2029, 1, 15));
+        player.on_loan_return(
+            &inter,
+            &river,
+            make_date(2029, 1, 15),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // River -> Palermo free loan on 11.11.2029 (0 River apps in between).
         player.statistics = make_stats(0, 0);
@@ -4701,7 +4878,12 @@ mod tests {
 
         // Danubio 2028/29 (26 apps), mid-season return to River on 15.01.2029.
         player.statistics = make_stats(26, 0);
-        player.on_loan_return(&danubio, &river, make_date(2029, 1, 15));
+        player.on_loan_return(
+            &danubio,
+            &river,
+            make_date(2029, 1, 15),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // 2028/29 season-end at River (0 parent apps) — freezes the return-
         // season parent registration and re-seeds River for 2029/30.
@@ -5639,7 +5821,12 @@ mod drain_invariants_tests {
             statistics: stats(2, 1),
         });
 
-        p.on_loan_return(&torino, &parent, d(2027, 5, 31));
+        p.on_loan_return(
+            &torino,
+            &parent,
+            d(2027, 5, 31),
+            LoanReturnCause::EndOfSpell,
+        );
 
         let empty = PlayerStatistics::default();
         let live = PlayerLiveStatsInput {
@@ -5857,7 +6044,12 @@ mod drain_invariants_tests {
 
         // Return to Juventus mid-season — drain freezes everything under
         // Torino.
-        p.on_loan_return(&torino, &parent, d(2027, 1, 15));
+        p.on_loan_return(
+            &torino,
+            &parent,
+            d(2027, 1, 15),
+            LoanReturnCause::EndOfSpell,
+        );
 
         // At Juventus, play more — both league and a new cup tie + friendly.
         p.statistics = stats(8, 2);

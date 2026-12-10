@@ -90,7 +90,7 @@ impl LoanBorrowerProfile {
     /// the country's league table); zero when it plays none.
     /// [`Self::with_best_in_group`] adds the per-group half.
     pub fn of(club: &Club, date: NaiveDate, league_rep: u16) -> Option<Self> {
-        let team = club.teams.main().or_else(|| club.teams.teams.first())?;
+        let team = club.first_team()?;
         let wage_bill: i64 = club
             .teams
             .iter()
@@ -230,7 +230,7 @@ impl LoanAssetGuard {
         ranks: Option<&ClubGroupRanks>,
     ) -> Option<Self> {
         let contract = player.contract.as_ref()?;
-        let team = club.teams.main().or_else(|| club.teams.teams.first())?;
+        let team = club.first_team()?;
         let group = player.position().position_group();
         let (parent_rank, parent_best_in_group) = match ranks {
             Some(ranks) => (ranks.ability_rank(player.id), ranks.best(group)),

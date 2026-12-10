@@ -345,11 +345,7 @@ impl ListingBroadcast {
             let Some(parent_club) = country.clubs.iter().find(|c| c.id == listing.club_id) else {
                 continue;
             };
-            let Some(parent_team) = parent_club
-                .teams
-                .main()
-                .or_else(|| parent_club.teams.teams.first())
-            else {
+            let Some(parent_team) = parent_club.first_team() else {
                 continue;
             };
             let parent_tier = parent_team.reputation.level();
@@ -1073,11 +1069,7 @@ impl ListingBroadcast {
             let Some(parent_club) = country.clubs.iter().find(|c| c.id == listing.club_id) else {
                 continue;
             };
-            let Some(parent_team) = parent_club
-                .teams
-                .main()
-                .or_else(|| parent_club.teams.teams.first())
-            else {
+            let Some(parent_team) = parent_club.first_team() else {
                 continue;
             };
             let Some(player) = PlayerView::find_player_in_country(country, listing.player_id)
@@ -1280,7 +1272,7 @@ impl ListingBroadcast {
                 if club.id == s.parent_club_id || club.is_rival(s.parent_club_id) {
                     continue;
                 }
-                let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+                let Some(team) = club.first_team() else {
                     continue;
                 };
                 if !(tier..=s.parent_tier).contains(&team.reputation.level()) {

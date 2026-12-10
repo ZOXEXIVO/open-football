@@ -1146,5 +1146,3 @@ impl PlayerViewModel {
         }
     }
 }
-
-

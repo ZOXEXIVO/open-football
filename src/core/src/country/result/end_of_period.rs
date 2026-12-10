@@ -11,6 +11,7 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::events::TransferCompletion;
 use crate::club::player::happiness::PlayingTimeFrustrationConfig;
 use crate::club::player::mind::SpellChange;
+use crate::club::player::statistics::LoanReturnCause;
 use crate::club::staff::SeparationCause;
 use crate::club::staff::SpellCloser;
 use crate::club::staff::perception::AbilityEstimator;
@@ -58,6 +59,16 @@ enum LoanReturnReason {
     EndOfSpell,
     Recall,
     Cancellation,
+}
+
+impl LoanReturnReason {
+    fn cause(self) -> LoanReturnCause {
+        match self {
+            LoanReturnReason::EndOfSpell => LoanReturnCause::EndOfSpell,
+            LoanReturnReason::Recall => LoanReturnCause::Recall,
+            LoanReturnReason::Cancellation => LoanReturnCause::Cancellation,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -895,7 +906,7 @@ impl CountryResult {
         let country = &data.continents[ci].countries[coi];
         country.clubs[cli].teams.teams[ti]
             .league_id
-            .and_then(|id| country.leagues.leagues.iter().find(|l| l.id == id))
+            .and_then(|id| country.league(id))
             .map_or(0, |l| l.reputation)
     }
 
@@ -1093,8 +1104,9 @@ impl CountryResult {
         if !event.current(data) {
             return;
         }
+        let cause = reason.cause();
         let Some(parent_pos) = data.find_club_main_team(event.parent_club_id) else {
-            Self::close_external_loan(data, &event, date);
+            Self::close_external_loan(data, &event, date, cause);
             return;
         };
         let parent_info = Self::parent_loan_team_info(data, parent_pos);
@@ -1109,7 +1121,7 @@ impl CountryResult {
         let parent_info_country = data.continents[pci].countries[pcoi].id;
         let parent_team = &data.continents[pci].countries[pcoi].clubs[pcli].teams.teams[pti];
         let (spell, loan_band, loan_apps, loan_rating) =
-            Self::record_loan_spell(&mut player, &event, &parent_info, parent_team, date);
+            Self::record_loan_spell(&mut player, &event, &parent_info, parent_team, date, cause);
         Self::place_returned_player(
             data,
             player,
@@ -1155,14 +1167,19 @@ impl CountryResult {
         }
     }
 
-    fn close_external_loan(data: &mut SimulatorData, event: &LoanReturnEvent, date: NaiveDate) {
+    fn close_external_loan(
+        data: &mut SimulatorData,
+        event: &LoanReturnEvent,
+        date: NaiveDate,
+        cause: LoanReturnCause,
+    ) {
         let Some((mut player, last_association)) = Self::take_loaned_player(data, event, date)
         else {
             return;
         };
         let owner = (event.parent_club_id != 0).then_some(event.parent_club_id);
         let parent = data.external_registrations.team(owner);
-        Self::close_borrower_spell(&mut player, event, &parent, date);
+        Self::close_borrower_spell(&mut player, event, &parent, date, cause);
         player.decision_history.add_move(
             date,
             &event.borrowing_info.name,
@@ -1198,7 +1215,7 @@ impl CountryResult {
         let team = &country.clubs[pcli].teams.teams[pti];
         let league = team
             .league_id
-            .and_then(|league_id| country.leagues.leagues.iter().find(|l| l.id == league_id));
+            .and_then(|league_id| country.league(league_id));
         TeamInfo {
             name: team.name.clone(),
             slug: team.slug.clone(),
@@ -1257,13 +1274,14 @@ impl CountryResult {
         event: &LoanReturnEvent,
         parent_info: &TeamInfo,
         date: NaiveDate,
+        cause: LoanReturnCause,
     ) -> LoanSpellRecord {
         let spell = player
             .close_loan_evidence(event.borrowing_club_id, date)
             .unwrap_or_else(|| player.loan_spell_record(date));
 
         player.close_recruitment_pledges(date);
-        player.on_loan_return(&event.borrowing_info, parent_info, date);
+        player.on_loan_return(&event.borrowing_info, parent_info, date, cause);
         player.on_spell_change(
             SpellChange::loan_return(
                 event.borrowing_club_id,
@@ -1290,8 +1308,9 @@ impl CountryResult {
         parent_info: &TeamInfo,
         parent: &Team,
         date: NaiveDate,
+        cause: LoanReturnCause,
     ) -> (LoanSpellRecord, f32, u16, f32) {
-        let spell = Self::close_borrower_spell(player, event, parent_info, date);
+        let spell = Self::close_borrower_spell(player, event, parent_info, date, cause);
         let loan_apps = spell.appearances;
         let loan_rating = spell.average_rating.unwrap_or(0.0);
         let spell_verdict = spell.verdict;
@@ -1506,10 +1525,7 @@ impl CountryResult {
             club.teams.main().unwrap_or(team)
         };
         let mut info = identity.history_info();
-        if let Some(league) = identity
-            .league_id
-            .and_then(|id| country.leagues.leagues.iter().find(|l| l.id == id))
-        {
+        if let Some(league) = identity.league_id.and_then(|id| country.league(id)) {
             info.league_name.clone_from(&league.name);
             info.league_slug.clone_from(&league.slug);
         }

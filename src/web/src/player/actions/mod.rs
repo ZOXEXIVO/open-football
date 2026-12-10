@@ -10,7 +10,9 @@ use chrono::NaiveDate;
 use core::club::player::calculators::WageCalculator;
 use core::club::player::mind::SpellChange;
 use core::club::player::transfer::ReleaseContext;
-use core::country::result::transfers::{DeferredTransfer, GlobalFreeAgentPool, LoanEditError, TransferExecutor};
+use core::country::result::transfers::{
+    DeferredTransfer, GlobalFreeAgentPool, LoanEditError, TransferExecutor,
+};
 use core::shared::{Currency, CurrencyValue};
 use core::transfers::deal::offer::PromisedSquadStatus;
 use core::transfers::deal::reason::TransferReason;

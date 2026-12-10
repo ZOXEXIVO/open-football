@@ -173,9 +173,7 @@ impl ScoutMarketDesk {
             Self::retire_aged_scouts(club, date);
 
             let reputation = club
-                .teams
-                .main()
-                .or_else(|| club.teams.teams.first())
+                .first_team()
                 .map(|t| t.reputation.world as i16)
                 .unwrap_or(0);
 

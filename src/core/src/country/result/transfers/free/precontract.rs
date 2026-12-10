@@ -619,7 +619,7 @@ impl PreContractManager {
                 continue;
             }
 
-            let Some(main_team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+            let Some(main_team) = club.first_team() else {
                 continue;
             };
             let Some((request, role)) = Self::request(club, player, main_team, config, date) else {

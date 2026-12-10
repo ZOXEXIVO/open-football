@@ -41,9 +41,9 @@ use crate::transfers::gate::{
     MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility,
     TransferPlausibilityInputs,
 };
-use crate::transfers::loan::LoanPipeline;
 use crate::transfers::loan::agreement::LoanTerms;
 use crate::transfers::loan::guard::{LoanAssetGuard, LoanBorrowerProfile, LoanGuardVerdict};
+use crate::transfers::loan::{LoanPipeline, LoanTerm};
 use crate::transfers::pipeline::InterestStage;
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::advice::report::AdviceReport;
@@ -405,20 +405,11 @@ impl NegotiationPass {
             .clubs
             .iter()
             .find(|c| c.id == neg_data.selling_club_id)?;
-        let seller_league_rep = selling_club
-            .teams
-            .teams
-            .first()
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let seller_league_rep = country
+            .club_league(selling_club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
-        let buying_club = country
-            .clubs
-            .iter()
-            .find(|c| c.id == neg_data.buying_club_id);
-        let interested_league_id =
-            buying_club.and_then(|c| c.teams.teams.first().and_then(|t| t.league_id));
+        let interested_league_id = country.club_league_id(neg_data.buying_club_id);
         let buying_country_id = country.id;
         let seller_country_id = neg_data.selling_country_id.unwrap_or(country.id);
         let is_home_country = player.country_id == buying_country_id;
@@ -495,11 +486,7 @@ impl NegotiationPass {
                 }
             }
             Some(selling_country_id) => {
-                let interested_league_id = country
-                    .clubs
-                    .iter()
-                    .find(|c| c.id == neg_data.buying_club_id)
-                    .and_then(|c| c.teams.teams.first().and_then(|t| t.league_id));
+                let interested_league_id = country.club_league_id(neg_data.buying_club_id);
                 let hint = BuyerContinentalPathHint {
                     league_reputation: neg_data.buying_league_reputation,
                 };
@@ -2735,6 +2722,27 @@ impl NegotiationPass {
         false
     }
 
+    /// The accepted loan's end, resolved once against the buying club's
+    /// calendar. `None` for a permanent deal and for a loan whose league
+    /// cannot be resolved.
+    fn resolved_loan_end(
+        country: &Country,
+        neg_data: &NegotiationData,
+        neg_id: u32,
+        date: NaiveDate,
+    ) -> Option<NaiveDate> {
+        if !neg_data.is_loan {
+            return None;
+        }
+        let league = country.club_league(neg_data.buying_club_id);
+        country
+            .transfer_market
+            .negotiations
+            .get(&neg_id)
+            .and_then(|negotiation| LoanTerm::from_offer(&negotiation.current_offer, league, date))
+            .map(|term| term.end)
+    }
+
     /// The beats an arrival is owed: the names that go on the record, the
     /// bidders who lost him, and the owner's cheque — all read while the
     /// negotiation row `complete_transfer` is about to retire still exists.
@@ -2773,6 +2781,14 @@ impl NegotiationPass {
             .map(|c| c.name.clone())
             .unwrap_or_default();
 
+        // The loan's term is resolved here, once, against the buying
+        // club's calendar; the completed-transfer record and the deferred
+        // execution both carry this end.
+        let loan_end = Self::resolved_loan_end(country, neg_data, neg_id, date);
+        if neg_data.is_loan && loan_end.is_none() {
+            return;
+        }
+
         // Snapshot losing bidders BEFORE `complete_transfer` flips
         // their negotiations to Rejected — each must release its
         // plan's negotiation slot (and advance its shortlist), or the
@@ -2792,6 +2808,7 @@ impl NegotiationPass {
             player_name,
             from_team_name,
             to_team_name,
+            loan_end,
         ) {
             summary.completed_transfers += 1;
             summary.total_fees_exchanged += completed.fee.amount;
@@ -2813,6 +2830,12 @@ impl NegotiationPass {
                 .get(&neg_id)
                 .map(|n| n.current_offer.clauses.clone())
                 .unwrap_or_default();
+            let mut personal_terms = neg_data.personal_terms.clone();
+            if let Some(end) = loan_end {
+                personal_terms
+                    .get_or_insert_with(PersonalTermsOffer::default)
+                    .loan_end = Some(end);
+            }
             outcomes.deferred.push(DeferredTransfer {
                 negotiation_id: Some(neg_id),
                 player_id: neg_data.player_id,
@@ -2826,7 +2849,7 @@ impl NegotiationPass {
                 buying_league_reputation: neg_data.buying_league_reputation,
                 sell_on_percentage: neg_data.sell_on_percentage,
                 loan_future_fee: neg_data.loan_future_fee,
-                personal_terms: neg_data.personal_terms.clone(),
+                personal_terms,
                 offer_clauses,
                 mandate: neg_data.mandate,
             });

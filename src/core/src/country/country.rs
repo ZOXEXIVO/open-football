@@ -293,6 +293,17 @@ impl Country {
             .map(|c| &mut c.league)
     }
 
+    /// The league the club's first team plays in, when both resolve.
+    pub fn club_league(&self, club_id: u32) -> Option<&League> {
+        self.league(self.club_league_id(club_id)?)
+    }
+
+    /// The league id the club's first team is registered in, when it has
+    /// one.
+    pub fn club_league_id(&self, club_id: u32) -> Option<u32> {
+        self.club(club_id)?.league_id()
+    }
+
     /// True iff `club_id` belongs to this country. Used as a cheap
     /// guard for "is this entity in my country" checks that were
     /// previously `data.country_by_club(id).map(|c| c.id) == Some(self.id)`.

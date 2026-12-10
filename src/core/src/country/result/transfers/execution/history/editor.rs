@@ -213,6 +213,22 @@ fn editor_loan_ends_with_the_borrowers_season_not_the_owners_calendar() {
             "{seasons} season(s) at Bari must run to the borrower's close \
              on 31 May {close_year}, not River's December turnover"
         );
+        let completed = data
+            .country(1)
+            .unwrap()
+            .transfer_market
+            .transfer_history
+            .iter()
+            .rev()
+            .find_map(|record| match &record.transfer_type {
+                TransferType::Loan(end) if record.player_id == 500 => Some(*end),
+                _ => None,
+            })
+            .expect("the editor loan must write a completed-transfer record");
+        assert_eq!(
+            completed, loan.expiration,
+            "the contract and the record must name the same borrower close"
+        );
     }
 }
 
@@ -242,9 +258,43 @@ fn loan_end_fallback_uses_the_borrowers_calendar() {
     // An accepted loan without an explicit end date must still follow the
     // borrower's season, never the owner's December turnover.
     let (data, transfer) = CrossCalendarFixture::world(true);
-    let fallback = TransferExecutor::borrower_league_season_end(&data, &transfer, data.date.date());
+    let league = TransferExecutor::borrower_league(&data, &transfer);
+    let fallback = LoanTerm::resolve(league, data.date.date(), LoanLength::Seasons(1));
 
-    assert_eq!(fallback, Some(Fx::d(2027, 5, 31)));
+    assert_eq!(fallback.map(|term| term.end), Some(Fx::d(2027, 5, 31)));
+}
+
+#[test]
+fn a_loan_term_that_does_not_end_after_its_start_is_refused() {
+    // The editor resolves the next season from tomorrow, so asking one
+    // day before the borrower's close gives a term that ends on its own
+    // start. Refusing it must leave the player where he was and write no
+    // completed-transfer record.
+    let (mut data, _) = CrossCalendarFixture::world(true);
+    data.date = Fx::d(2027, 5, 30).and_hms_opt(12, 0, 0).unwrap();
+    let history_before = data
+        .country(1)
+        .unwrap()
+        .transfer_market
+        .transfer_history
+        .len();
+
+    assert_eq!(
+        TransferExecutor::editor_loan(&mut data, 500, 200, 1),
+        Err(LoanEditError::InvalidLoan)
+    );
+    assert_eq!(
+        data.player_with_team(500).map(|(_, team)| team.club_id),
+        Some(100)
+    );
+    assert_eq!(
+        data.country(1)
+            .unwrap()
+            .transfer_market
+            .transfer_history
+            .len(),
+        history_before
+    );
 }
 
 #[test]

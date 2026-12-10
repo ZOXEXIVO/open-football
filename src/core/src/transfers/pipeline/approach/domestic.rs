@@ -599,17 +599,12 @@ impl DomesticApproachPass {
             .clubs
             .iter()
             .find(|c| c.id == selling_club_id)
-            .and_then(|c| c.teams.teams.first())
+            .and_then(|c| c.first_team())
             .map(|t| t.reputation.overall_score())
             .unwrap_or(0.3);
         let selling_league_reputation = country
-            .clubs
-            .iter()
-            .find(|c| c.id == selling_club_id)
-            .and_then(|c| c.teams.teams.first())
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+            .club_league(selling_club_id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         (selling_rep_score, selling_league_reputation)
     }
@@ -651,7 +646,7 @@ impl DomesticApproachPass {
                     .clubs
                     .iter()
                     .find(|c| c.id == action.selling_club_id)
-                    .and_then(|c| c.teams.teams.first())
+                    .and_then(|c| c.first_team())
                     .map(|t| t.id)
                     .unwrap_or(0);
 

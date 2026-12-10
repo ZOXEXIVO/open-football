@@ -235,7 +235,7 @@ impl WatchDemand {
             if brief.slots.is_empty() && brief.behind.is_empty() {
                 continue;
             }
-            let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+            let Some(team) = club.first_team() else {
                 continue;
             };
             demand.reach = demand.reach.union(ReachMask::of_club(
@@ -641,23 +641,17 @@ impl MarketKnowledge {
             }
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == club_id) {
                 let overall_score = club
-                    .teams
-                    .main()
-                    .or_else(|| club.teams.teams.first())
+                    .first_team()
                     .map(|t| t.reputation.overall_score())
                     .unwrap_or(0.0);
-                let watcher_id =
-                    club.teams
-                        .main()
-                        .or_else(|| club.teams.teams.first())
-                        .map(|team| {
-                            let resolved = team.staffs.resolve_for_transfers();
-                            resolved
-                                .director_of_football
-                                .map(|s| s.id)
-                                .or_else(|| resolved.scouts.first().map(|s| s.id))
-                                .unwrap_or(team.staffs.head_coach().id)
-                        });
+                let watcher_id = club.first_team().map(|team| {
+                    let resolved = team.staffs.resolve_for_transfers();
+                    resolved
+                        .director_of_football
+                        .map(|s| s.id)
+                        .or_else(|| resolved.scouts.first().map(|s| s.id))
+                        .unwrap_or(team.staffs.head_coach().id)
+                });
                 for (entry, reading) in entries {
                     club.transfer_plan.board(reading, entry);
                 }
@@ -783,7 +777,7 @@ impl MarketKnowledge {
         if brief.slots.is_empty() && brief.behind.is_empty() {
             return Vec::new();
         }
-        let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+        let Some(team) = club.first_team() else {
             return Vec::new();
         };
         let overall_score = team.reputation.overall_score();

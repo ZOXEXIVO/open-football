@@ -297,9 +297,7 @@ impl FreeAgentMarketAuditor {
                         continue;
                     }
                     let club_score = club
-                        .teams
-                        .main()
-                        .or_else(|| club.teams.teams.first())
+                        .first_team()
                         .map(|team| team.reputation.overall_score().clamp(0.0, 1.0))
                         .unwrap_or(0.0);
                     let min_ca = FreeAgentMarketCalculator::min_acceptable_ca(

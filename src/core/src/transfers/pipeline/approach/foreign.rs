@@ -530,9 +530,7 @@ impl ForeignApproachPass {
         let suitor = Suitor::of(buy_country, buy_club, date);
         let buying_rep = suitor.standing;
         let rep_level = buy_club
-            .teams
-            .main()
-            .or_else(|| buy_club.teams.teams.first())
+            .first_team()
             .map(|t| t.reputation.level())
             .unwrap_or(ReputationLevel::Amateur);
         let budget = suitor.spend();
@@ -730,7 +728,7 @@ impl ForeignApproachPass {
         // the places the two copies had already diverged; each is spelled
         // out here rather than quietly resolved by the merge, because each
         // one moves money and wants its own census run.
-        let buy_team = buy_club.teams.teams.first()?;
+        let buy_team = buy_club.first_team()?;
         let outcome = ApproachBuilder::build(
             &ApproachBuyer {
                 club: buy_club,
@@ -787,9 +785,7 @@ impl ForeignApproachPass {
     /// The buying team's average current ability, floored at 50 for an empty
     /// roster.
     fn avg_ability(club: &Club, date: NaiveDate) -> u8 {
-        club.teams
-            .teams
-            .first()
+        club.first_team()
             .map(|t| {
                 let avg = AbilityEstimator::squad_level(&t.players, date);
                 if avg == 0 { 50 } else { avg }
@@ -800,9 +796,7 @@ impl ForeignApproachPass {
     /// The standing the valuation model reads, falling back to ability when
     /// the club's market-value score has not been seeded.
     fn buyer_valuation_reputation(club: &Club, avg_ability: u8) -> u16 {
-        club.teams
-            .teams
-            .first()
+        club.first_team()
             .map(|t| t.reputation.market_value_score())
             .filter(|&s| s > 0)
             .unwrap_or_else(|| (avg_ability as u16).saturating_mul(100).min(10_000))
@@ -855,18 +849,12 @@ impl ForeignApproachPass {
         let selling_club_name = sell_club.name.clone();
 
         let selling_rep = sell_club
-            .teams
-            .teams
-            .first()
+            .first_team()
             .map(|t| t.reputation.world as f32 / 10000.0)
             .unwrap_or(0.3);
-        let selling_league_reputation = sell_club
-            .teams
-            .teams
-            .first()
-            .and_then(|t| t.league_id)
-            .and_then(|lid| sell_country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let selling_league_reputation = sell_country
+            .club_league(sell_club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
 
         Some(ForeignSeller {

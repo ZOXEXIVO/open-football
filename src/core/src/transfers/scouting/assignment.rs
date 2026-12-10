@@ -114,9 +114,7 @@ impl<'a> ClubScan<'a> {
         // tier cutoff. Built once per club and shared by every assignment.
         let home_region = ScoutingRegion::from_country(country.continent_id, &country.code);
         let club_overall_score = club
-            .teams
-            .main()
-            .or_else(|| club.teams.teams.first())
+            .first_team()
             .map(|t| t.reputation.overall_score())
             .unwrap_or(0.0);
         let club_scout_reach: FxHashSet<ScoutingRegion> =

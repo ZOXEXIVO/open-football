@@ -70,13 +70,13 @@ pub struct TransferOffer {
     /// age-banded default. Read by `complete_transfer` only for
     /// permanent moves; for loans, see [`loan_duration_months`].
     pub contract_length_years: Option<u8>,
-    /// Loan length in **months** the buyer is requesting. `None` lets
-    /// the execution layer compute the loan-end from the parent
-    /// league's season calendar (the usual case). Kept separate from
+    /// Loan length in **months** the buyer is requesting. It is a
+    /// compatibility input converted to an agreed end by
+    /// [`Self::loan_end`]; `None` falls back to one season in the buying
+    /// club's league during negotiation. Kept separate from
     /// [`contract_length_years`] because callers historically passed a
-    /// single `contract_length` field whose units were ambiguous —
-    /// `complete_transfer` treated it as months for loans while
-    /// `with_contract_length` documented it as years.
+    /// single `contract_length` field whose units were ambiguous — the
+    /// two are different lengths in different units.
     pub loan_duration_months: Option<u8>,
     /// Personal-terms package the buyer is willing to commit to the
     /// player. Populated when the offer flows through the structured

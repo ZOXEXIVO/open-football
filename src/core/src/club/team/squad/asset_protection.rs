@@ -128,9 +128,7 @@ impl SquadEvidenceContext {
     /// signal.
     pub fn current_season_sample(date: NaiveDate, club: &Club) -> Self {
         let _ = date;
-        club.teams
-            .main()
-            .or_else(|| club.teams.teams.first())
+        club.first_team()
             .map(|team| Self::from_squad(&team.players))
             .unwrap_or(SquadEvidenceContext {
                 club_matches_proxy: 0,
@@ -264,7 +262,7 @@ impl SquadAssetContext {
     /// Build the classifier context from a club's senior (main) squad,
     /// with the club's youth registrations folded into the RANK view only.
     pub fn build(club: &Club, date: NaiveDate) -> Self {
-        let Some(main) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+        let Some(main) = club.first_team() else {
             return Self::for_squad(&PlayerCollection::new(Vec::new()));
         };
         let profile = CoachProfile::from_staff(main.staffs.head_coach());

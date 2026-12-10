@@ -12,6 +12,7 @@ use rustc_hash::FxHashMap;
 
 use crate::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::LoanReturnCause;
 use crate::competitions::global::GlobalCompetitionFixture;
 use crate::continent::Continent;
 use crate::continent::national::{NationalCompetitionPhase, NationalTeamCompetitions};
@@ -997,7 +998,12 @@ fn international_record_survives_a_loan_and_the_return() {
         "the loan out must not drain the international record"
     );
 
-    player.on_loan_return(&borrower, &parent, d(2027, 6, 30));
+    player.on_loan_return(
+        &borrower,
+        &parent,
+        d(2027, 6, 30),
+        LoanReturnCause::EndOfSpell,
+    );
     let slice = player
         .international_statistics
         .first()

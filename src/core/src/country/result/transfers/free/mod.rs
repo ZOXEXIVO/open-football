@@ -905,13 +905,9 @@ impl FreeAgentPass {
             {
                 continue;
             }
-            let league_rep = club
-                .teams
-                .main()
-                .or_else(|| club.teams.teams.first())
-                .and_then(|t| t.league_id)
-                .and_then(|id| country.leagues.leagues.iter().find(|l| l.id == id))
-                .map_or(0, |l| l.reputation);
+            let league_rep = country
+                .club_league(club.id)
+                .map_or(0, |league| league.reputation);
             let incoming = ClubView::incoming_payroll(country, club.id, 0) as u32;
             let commitments = ClubView::loans(country, club.id).fold(incoming, |bill, loan| {
                 bill.saturating_add(loan.retained_wage)
@@ -1729,14 +1725,13 @@ impl FreeAgentPass {
         // request-driven path so emergency deals fit on the same
         // market scale as the rest of the pipeline (overall_score,
         // the unit the tier anchor curves are calibrated for).
-        let main_team = club.teams.main().or_else(|| club.teams.teams.first());
+        let main_team = club.first_team();
         let buyer_club_score = main_team
             .map(|t| t.reputation.overall_score().clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let buyer_league_reputation = main_team
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let buyer_league_reputation = country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         let buyer_negotiator_skill = main_team
             .and_then(|t| t.staffs.find_negotiator())
@@ -2927,13 +2922,12 @@ impl MarketClearingBuyer {
             .iter()
             .filter(|club| !club.teams.teams.is_empty() && ClubView::can_accept_player(club))
             .filter_map(|club| {
-                let main_team = club.teams.main().or_else(|| club.teams.teams.first())?;
+                let main_team = club.first_team()?;
                 // overall_score — the unit the tier anchor curves expect.
                 let club_score = main_team.reputation.overall_score().clamp(0.0, 1.0);
-                let league_reputation = main_team
-                    .league_id
-                    .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-                    .map(|l| l.reputation)
+                let league_reputation = country
+                    .club_league(club.id)
+                    .map(|league| league.reputation)
                     .unwrap_or(0);
                 let negotiator_skill = main_team
                     .staffs
@@ -3228,11 +3222,10 @@ impl GlobalFreeAgentPool {
     ) -> Option<BuyingClubSnapshot> {
         let country = data.country(buying_country_id)?;
         let club = country.clubs.iter().find(|c| c.id == buying_club_id)?;
-        let main_team = club.teams.main().or_else(|| club.teams.teams.first())?;
-        let (league_name, league_slug, league_reputation) = main_team
-            .league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| (l.name.clone(), l.slug.clone(), l.reputation))
+        let main_team = club.first_team()?;
+        let (league_name, league_slug, league_reputation) = country
+            .club_league(buying_club_id)
+            .map(|league| (league.name.clone(), league.slug.clone(), league.reputation))
             .unwrap_or_default();
         Some(BuyingClubSnapshot {
             to_info: TeamInfo {

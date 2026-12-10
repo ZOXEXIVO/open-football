@@ -873,9 +873,7 @@ impl ListingPass {
         let is_promising_youth = age <= 23 && pa > ca + 10;
 
         let rep_level = club
-            .teams
-            .teams
-            .first()
+            .first_team()
             .map(|t| t.reputation.level())
             .unwrap_or(ReputationLevel::Amateur);
 
@@ -1203,7 +1201,7 @@ impl ListingPass {
         // via the formal-designation branch above. Without this fallback,
         // the starting goalkeeper at every club was fair game for the
         // numeric listing paths on day one.
-        if let Some(main_team) = club.teams.teams.first() {
+        if let Some(main_team) = club.first_team() {
             let group = player.position().position_group();
             let player_ca = player.player_attributes.current_ability;
             let group_top_ca = main_team
@@ -1288,9 +1286,7 @@ impl ListingPass {
     /// What this club expects of a starter, read off its main team's
     /// reputation — the same anchor the recruitment brief shops against.
     fn club_level(club: &Club) -> Option<ClubLevelAnchor> {
-        club.teams
-            .main()
-            .or_else(|| club.teams.teams.first())
+        club.first_team()
             .map(|team| ClubLevelAnchor::for_reputation(team.reputation.overall_score()))
     }
 
@@ -1303,21 +1299,18 @@ impl ListingPass {
         group: PlayerFieldPositionGroup,
         level: &ClubLevelAnchor,
     ) -> bool {
-        club.teams
-            .main()
-            .or_else(|| club.teams.teams.first())
-            .is_some_and(|team| {
-                team.players
-                    .iter()
-                    .filter(|p| !p.is_on_loan())
-                    .filter(|p| p.position().position_group() == group)
-                    .any(|p| level.meets_key_level(p.player_attributes.current_ability, group))
-            })
+        club.first_team().is_some_and(|team| {
+            team.players
+                .iter()
+                .filter(|p| !p.is_on_loan())
+                .filter(|p| p.position().position_group() == group)
+                .any(|p| level.meets_key_level(p.player_attributes.current_ability, group))
+        })
     }
 
     /// Returns true if the player's position group already has enough players.
     fn position_group_has_depth(club: &Club, player: &Player, _date: NaiveDate) -> bool {
-        let team = match club.teams.teams.first() {
+        let team = match club.first_team() {
             Some(t) => t,
             None => return false,
         };
@@ -2182,9 +2175,7 @@ impl ListingPass {
 
         // Below-average players in large squads — wealth-aware threshold
         let squad_size = club
-            .teams
-            .teams
-            .first()
+            .first_team()
             .map(|t| t.players.players.len())
             .unwrap_or(0);
         let max_comfortable_squad = match rep_level {

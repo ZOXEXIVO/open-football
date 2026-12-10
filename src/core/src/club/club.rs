@@ -1,4 +1,3 @@
-use crate::TeamCollection;
 use crate::club::ClubFinances;
 use crate::club::academy::{AcademyDevelopmentIdentity, ClubAcademy};
 use crate::club::board::ClubBoard;
@@ -10,6 +9,7 @@ use crate::club::tick::squad::KeyDeparture;
 use crate::shared::Location;
 use crate::transfers::market::knowledge::{ClubMarketLedger, LoanPlacementLedger};
 use crate::transfers::pipeline::ClubTransferPlan;
+use crate::{Team, TeamCollection};
 use chrono::NaiveDate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +182,22 @@ impl Club {
             loan_placements: LoanPlacementLedger::default(),
             affairs: ClubAffairLog::new(),
         }
+    }
+
+    /// The squad that represents the club: Main when one exists,
+    /// otherwise the first registered squad.
+    pub fn first_team(&self) -> Option<&Team> {
+        self.teams.main_or_first()
+    }
+
+    /// Mutable variant of [`Self::first_team`].
+    pub fn first_team_mut(&mut self) -> Option<&mut Team> {
+        self.teams.main_or_first_mut()
+    }
+
+    /// The competition the club's first team plays in, when registered.
+    pub fn league_id(&self) -> Option<u32> {
+        self.first_team()?.league_id
     }
 
     pub fn is_rival(&self, other_club_id: u32) -> bool {

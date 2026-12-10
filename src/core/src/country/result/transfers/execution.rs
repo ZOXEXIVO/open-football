@@ -17,6 +17,7 @@ use crate::club::player::model::player::SellOnObligation;
 use crate::club::staff::SeparationCause;
 use crate::club::staff::mind::StaffSubMind;
 use crate::club::tick::{DepartedPlayer, DepartureKind};
+use crate::league::League;
 use crate::transfers::MarketLedgerUpdate;
 use crate::transfers::TransferRoutePolicy;
 use crate::transfers::TransferWindowManager;
@@ -26,7 +27,7 @@ use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::offer::{PersonalTermsOffer, TransferClause};
 use crate::transfers::deal::pitch::PitchClaim;
 use crate::transfers::gate::fit::SquadRegistrationLimits;
-use crate::transfers::loan::LoanPipeline;
+use crate::transfers::loan::{LoanLength, LoanPipeline, LoanTerm};
 use crate::transfers::market::{ClauseTrigger, TransferMarket};
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::approach::ApproachPass;
@@ -73,7 +74,7 @@ impl TransferExecution {
         let club = country.clubs.iter().find(|c| c.id == club_id)?;
         let target = match club.teams.find_team_with_player(player_id) {
             Some(team) if team.team_type.is_own_team() => team,
-            _ => club.teams.main().or_else(|| club.teams.teams.first())?,
+            _ => club.first_team()?,
         };
         let (league_name, league_slug) =
             ExecutionLookup::selling_league_labels(country, target.league_id);
@@ -623,7 +624,7 @@ struct CrossCountryLoan {
     player: Player,
     from_info: TeamInfo,
     history_source_info: Option<TeamInfo>,
-    loan_end: NaiveDate,
+    term: LoanTerm,
     parent_league_reputation: u16,
     parent_team_id: u32,
     loan_fee: f64,
@@ -1270,25 +1271,22 @@ impl TransferExecutor {
         true
     }
 
-    /// The borrower's next league close, used when an accepted loan carries
-    /// no explicit end date. A season on loan is played in the borrower's
-    /// league; the owner's calendar may turn over halfway through it (an
-    /// Argentine parent's December close against an Italian borrower's May).
-    /// Falls back to the owner's calendar only when the borrower cannot be
-    /// resolved.
-    fn borrower_league_season_end<W: MarketWorld>(
-        data: &W,
+    /// The borrower's league. A season on loan is played in the borrower's
+    /// competition, whose calendar sets the term; the owner's calendar may
+    /// turn over halfway through it (an Argentine parent's December close
+    /// against an Italian borrower's May).
+    fn borrower_league<'a, W: MarketWorld>(
+        data: &'a W,
         transfer: &DeferredTransfer,
-        date: NaiveDate,
-    ) -> Option<NaiveDate> {
-        let country = data.country(transfer.buying_country_id)?;
-        let league_id = country
-            .clubs
-            .iter()
-            .find(|club| club.id == transfer.buying_club_id)
-            .and_then(|club| club.teams.main().or_else(|| club.teams.teams.first()))
-            .and_then(|team| team.league_id);
-        Some(LoanPipeline::league_season_end(league_id, country, date))
+    ) -> Option<&'a League> {
+        data.country(transfer.buying_country_id)?
+            .club_league(transfer.buying_club_id)
+    }
+
+    /// The owner's league, the fallback only when the borrower cannot be
+    /// resolved.
+    fn owner_league<'a>(country: &'a Country, owner: &Club) -> Option<&'a League> {
+        country.club_league(owner.id)
     }
 
     fn loan<W: MarketWorld>(data: &mut W, registration: Registration<'_>, date: NaiveDate) -> bool {
@@ -1307,18 +1305,16 @@ impl TransferExecutor {
             return false;
         };
         let player_id = transfer.player_id;
-        let loan_end = transfer
+        let length = transfer
             .personal_terms
             .as_ref()
             .and_then(|terms| terms.loan_end)
-            .or_else(|| Self::borrower_league_season_end(data, transfer, date))
-            .unwrap_or_else(|| {
-                LoanPipeline::league_season_end(
-                    owner.teams.main().and_then(|team| team.league_id),
-                    country,
-                    date,
-                )
-            });
+            .map_or(LoanLength::Seasons(1), LoanLength::Until);
+        let league =
+            Self::borrower_league(data, transfer).or_else(|| Self::owner_league(country, owner));
+        let Some(term) = LoanTerm::resolve(league, date, length) else {
+            return false;
+        };
         let development =
             transfer
                 .personal_terms
@@ -1334,21 +1330,21 @@ impl TransferExecutor {
                 .iter()
                 .find_map(|team| team.players.find(player_id))
                 .and_then(|p| p.contract.as_ref())
-                .is_none_or(|c| c.expiration <= loan_end + chrono::Duration::days(90))
+                .is_none_or(|c| c.expiration <= term.end + chrono::Duration::days(90))
         {
             return false;
         }
-        Self::complete_loan(data, registration, loan_end, date)
+        Self::complete_loan(data, registration, term, date)
     }
 
     fn complete_loan<W: MarketWorld>(
         data: &mut W,
         registration: Registration<'_>,
-        loan_end: NaiveDate,
+        term: LoanTerm,
         date: NaiveDate,
     ) -> bool {
         let transfer = registration.transfer;
-        if loan_end <= date || transfer.selling_club_id == transfer.buying_club_id {
+        if term.end <= date || transfer.selling_club_id == transfer.buying_club_id {
             return false;
         }
         let Some(buying_club_index) =
@@ -1396,7 +1392,7 @@ impl TransferExecutor {
             player,
             from_info,
             history_source_info,
-            loan_end,
+            term,
             parent_league_reputation,
             parent_team_id,
             loan_fee,
@@ -1435,7 +1431,7 @@ impl TransferExecutor {
             &mut player,
             registration,
             loan.loan_fee,
-            loan.loan_end,
+            loan.term,
             date,
             loan.parent_team_id,
             buying_club_id,
@@ -1675,7 +1671,7 @@ impl TransferExecutor {
         player: &mut Player,
         registration: Registration<'_>,
         loan_fee: f64,
-        loan_end: NaiveDate,
+        term: LoanTerm,
         date: NaiveDate,
         parent_team_id: u32,
         buying_club_id: u32,
@@ -1686,7 +1682,7 @@ impl TransferExecutor {
         let transfer = registration.transfer;
         // Extend the parent contract only once the destination has resolved —
         // a collapsed placement must not leave extra contract years behind.
-        player.ensure_contract_covers_loan_end(loan_end);
+        player.ensure_contract_covers_loan_end(term.end);
 
         let to_info = ExecutionLookup::buying_club_info(buying_country, buying_club_id);
 
@@ -1707,7 +1703,7 @@ impl TransferExecutor {
         let parent_desire = player.loan_subsidy();
         let loan_contract = ExecutionLookup::loan_contract(
             transfer,
-            loan_end,
+            term.end,
             date,
             parent_team_id,
             player,
@@ -1794,7 +1790,7 @@ impl ExecutionLookup {
     /// the one that defines their tier. Returns 0 when unresolved.
     fn selling_league_reputation(country: &Country, selling_league_id: Option<u32>) -> u16 {
         selling_league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
+            .and_then(|lid| country.league(lid))
             .and_then(|l| {
                 if l.friendly {
                     country.leagues.leagues.iter().find(|ml| !ml.friendly)
@@ -1816,7 +1812,7 @@ impl ExecutionLookup {
         selling_league_id: Option<u32>,
     ) -> (String, String) {
         selling_league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
+            .and_then(|lid| country.league(lid))
             .and_then(|l| {
                 if l.friendly {
                     country.leagues.leagues.iter().find(|ml| !ml.friendly)
@@ -1829,25 +1825,19 @@ impl ExecutionLookup {
     }
 
     fn buying_club_info(country: &Country, buying_club_id: u32) -> Option<TeamInfo> {
-        country
-            .clubs
-            .iter()
-            .find(|c| c.id == buying_club_id)
-            .and_then(|c| {
-                let main_team = c.teams.main().or(c.teams.teams.first())?;
-                let (league_name, league_slug) = main_team
-                    .league_id
-                    .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-                    .map(|l| (l.name.clone(), l.slug.clone()))
-                    .unwrap_or_default();
-                Some(TeamInfo {
-                    name: main_team.name.clone(),
-                    slug: main_team.slug.clone(),
-                    reputation: main_team.reputation.world,
-                    league_name,
-                    league_slug,
-                })
-            })
+        let club = country.club(buying_club_id)?;
+        let main_team = club.first_team()?;
+        let (league_name, league_slug) = country
+            .club_league(buying_club_id)
+            .map(|league| (league.name.clone(), league.slug.clone()))
+            .unwrap_or_default();
+        Some(TeamInfo {
+            name: main_team.name.clone(),
+            slug: main_team.slug.clone(),
+            reputation: main_team.reputation.world,
+            league_name,
+            league_slug,
+        })
     }
 
     fn loan_contract(
@@ -4342,6 +4332,7 @@ mod development_pathway_tests {
 
 #[cfg(test)]
 mod history {
+    mod consistency;
     mod editor;
 
     use super::super::{DeferredTransferOps, NegotiationPass, TransferTick};
@@ -4615,6 +4606,11 @@ mod history {
             country.clubs[buyer].finance.transfer_budget =
                 Some(CurrencyValue::new(100.0, Currency::Usd));
             let fee = CurrencyValue::new(70.0, Currency::Usd);
+            let offer = TransferOffer::new(fee.clone(), 200, date);
+            let loan_end =
+                LoanTerm::from_offer(&offer, country.club_league(transfer.buying_club_id), date)
+                    .expect("fixture league must resolve a loan term")
+                    .end;
             let market = &mut country.transfer_market;
             market.add_listing(TransferListing::new(
                 500,
@@ -4624,7 +4620,6 @@ mod history {
                 date,
                 TransferListingType::Loan,
             ));
-            let offer = TransferOffer::new(fee, 200, date);
             let id = market
                 .start_negotiation(500, 200, offer, date, 0.5, 0.5, 25, 0.5)
                 .unwrap();
@@ -4645,11 +4640,22 @@ mod history {
             assert!(
                 country
                     .transfer_market
-                    .complete_transfer(id, date, String::new(), String::new(), String::new())
+                    .complete_transfer(
+                        id,
+                        date,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        Some(loan_end),
+                    )
                     .is_some()
             );
             transfer.fee = 70.0;
             transfer.negotiation_id = Some(id);
+            transfer
+                .personal_terms
+                .get_or_insert_with(PersonalTermsOffer::default)
+                .loan_end = Some(loan_end);
             id
         }
     }

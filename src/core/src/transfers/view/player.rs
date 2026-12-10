@@ -597,18 +597,15 @@ impl PlayerView {
             club.teams.main().map(|t| t.reputation.world).unwrap_or(0) as f32 / 10_000.0
         };
         let league_rep = |club: &Club| -> u16 {
-            club.teams
-                .teams
-                .first()
-                .and_then(|t| t.league_id)
-                .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-                .map(|l| l.reputation)
+            country
+                .club_league(club.id)
+                .map(|league| league.reputation)
                 .unwrap_or(0)
         };
 
         TransferInterestSignal {
             interested_club_id: buyer_club.id,
-            interested_league_id: buyer_club.teams.teams.first().and_then(|t| t.league_id),
+            interested_league_id: buyer_club.league_id(),
             buyer_rep: rep01(buyer_club),
             seller_rep: rep01(seller_club),
             buyer_league_rep: league_rep(buyer_club),

@@ -86,7 +86,7 @@ pub(crate) struct BuyerScan {
 
 impl BuyerScan {
     pub(crate) fn build(country: &Country, club: &Club, date: NaiveDate) -> Option<BuyerScan> {
-        let team = club.teams.main().or_else(|| club.teams.teams.first())?;
+        let team = club.first_team()?;
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
         let rep_score = team.reputation.overall_score();
         let plan_total_budget = club.transfer_plan.total_budget;

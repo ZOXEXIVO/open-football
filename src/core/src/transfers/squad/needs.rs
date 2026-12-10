@@ -111,7 +111,7 @@ impl FirstTeamSquadNeeds {
     /// first available team if `main()` is None (test fixtures); an
     /// entirely team-less club reports every slot as missing.
     pub fn for_club(club: &Club) -> Self {
-        let main = club.teams.main().or_else(|| club.teams.teams.first());
+        let main = club.first_team();
         let main_team_size = main.map(|t| t.players.players.len()).unwrap_or(0);
         let (gk, def, mid, fwd) = main
             .map(|t| {

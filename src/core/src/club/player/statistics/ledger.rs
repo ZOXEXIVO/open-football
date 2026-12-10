@@ -114,6 +114,26 @@ pub struct PlayerStatLedgerEntry {
     pub statistics: PlayerStatistics,
 }
 
+/// Why a loan spell ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoanReturnCause {
+    /// The agreed term ran out.
+    EndOfSpell,
+    /// The parent called him back early.
+    Recall,
+    /// The loan was cancelled before its term.
+    Cancellation,
+}
+
+/// A loan return, attached to the parent spell it restored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoanReturn {
+    /// `seq_id` of the parent-club spell the return restored.
+    pub parent_seq: u32,
+    pub date: NaiveDate,
+    pub cause: LoanReturnCause,
+}
+
 /// One competition row on the player Overview, after the projection has
 /// grouped per-competition slices for the current season.
 #[derive(Debug, Clone)]
@@ -145,6 +165,10 @@ pub struct PlayerHistoryRow {
     /// into this row — the day the player's stay at this club ended
     /// inside this season. Orders rows within a season.
     pub spell_end: Option<NaiveDate>,
+    /// The return event that restored this parent spell, when one was
+    /// recorded. `None` for loan rows and for histories written before
+    /// returns were stored.
+    pub returned: Option<LoanReturn>,
     pub statistics: PlayerStatistics,
 }
 

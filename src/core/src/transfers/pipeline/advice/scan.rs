@@ -205,10 +205,9 @@ impl SnapshotPass {
         let parent_club_score = main_team_ref
             .map(|t| t.reputation.overall_score())
             .unwrap_or(0.0);
-        let parent_league_reputation = main_team_ref
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let parent_league_reputation = country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
 
         // Pull the seller's full market context once per club —
@@ -1800,7 +1799,7 @@ impl AdviceCommit {
                         club.id, action.club_id,
                         "staff recommendations: staged actions must belong to their own club"
                     );
-                    let team = club.teams.teams.first();
+                    let team = club.first_team();
                     let rep = team
                         .map(|t| t.reputation.level())
                         .unwrap_or(ReputationLevel::Amateur);

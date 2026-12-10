@@ -186,9 +186,8 @@ impl LoanBoard {
                     continue;
                 }
                 let group = player.position().position_group();
-                let parent_club = country.clubs.iter().find(|c| c.id == listing.club_id);
-                let parent_team =
-                    parent_club.and_then(|c| c.teams.main().or(c.teams.teams.first()));
+                let parent_club = country.club(listing.club_id);
+                let parent_team = parent_club.and_then(|club| club.first_team());
                 let parent_rep = parent_team.map(|t| t.reputation.world).unwrap_or(0);
                 let parent_best_in_group = parent_team
                     .map(|t| {
@@ -300,7 +299,7 @@ impl LoanBoard {
     /// One club's cold-approach pool, read off its own roster.
     fn unsolicited_targets(country: &Country, club: &Club, date: NaiveDate) -> Vec<LoanListing> {
         let mut unsolicited_targets: Vec<LoanListing> = Vec::new();
-        let parent_team = match club.teams.main().or_else(|| club.teams.teams.first()) {
+        let parent_team = match club.first_team() {
             Some(t) => t,
             None => return unsolicited_targets,
         };
@@ -1275,7 +1274,7 @@ impl LoanScanCommit {
                 .clubs
                 .iter()
                 .find(|c| c.id == action.selling_club_id)
-                .and_then(|c| c.teams.teams.first())
+                .and_then(|c| c.first_team())
                 .map(|t| t.id)
                 .unwrap_or(0);
             country

@@ -25,7 +25,7 @@ impl ContractRenewalManager {
         commitments: u32,
         renewed: &mut FxHashSet<u32>,
     ) {
-        let Some(main) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+        let Some(main) = club.first_team() else {
             return;
         };
         let (coach, skill, judgement) = Self::resolve_staff(main);

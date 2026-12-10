@@ -36,8 +36,8 @@ use crate::world::SimulatorData;
 use crate::{Country, PlayerStatusType};
 use chrono::NaiveDate;
 use config::TransferConfig;
-pub use execution::{LoanEditError, TransferExecutor};
 use execution::TransferMoves;
+pub use execution::{LoanEditError, TransferExecutor};
 pub use free::GlobalFreeAgentPool;
 use free::GlobalFreeAgentSigning;
 pub(crate) use free::GlobalFreeAgentSummary;
@@ -397,13 +397,9 @@ impl TransferTick {
                 .iter()
                 .find(|c| c.id == pending.selling_club_id)
                 .map(|club| {
-                    let league_rep = club
-                        .teams
-                        .teams
-                        .first()
-                        .and_then(|t| t.league_id)
-                        .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-                        .map(|l| l.reputation)
+                    let league_rep = country
+                        .club_league(club.id)
+                        .map(|league| league.reputation)
                         .unwrap_or(0);
                     (club.is_rival(pending.interested_club_id), league_rep)
                 })

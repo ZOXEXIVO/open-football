@@ -246,9 +246,7 @@ impl UpgradeMath {
     /// sees them do, which is the same currency the scout's assessment of
     /// the target is denominated in.
     pub(crate) fn incumbent_level(club: &Club, group: PlayerFieldPositionGroup) -> f32 {
-        club.teams
-            .main()
-            .or_else(|| club.teams.teams.first())
+        club.first_team()
             .map(|team| {
                 team.players
                     .players

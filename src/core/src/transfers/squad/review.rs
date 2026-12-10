@@ -123,7 +123,7 @@ impl<'a> SquadReview<'a> {
             raw_budget
         };
 
-        let Some(team) = club.teams.main().or_else(|| club.teams.teams.first()) else {
+        let Some(team) = club.first_team() else {
             return Self::bootstrap(club, budget, false);
         };
         let players = &team.players.players;

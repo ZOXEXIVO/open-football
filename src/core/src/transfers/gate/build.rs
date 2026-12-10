@@ -78,11 +78,10 @@ impl<'a> Suitor<'a> {
     const KNOWLEDGE_FLOOR: f32 = 0.5;
 
     pub(crate) fn of(country: &'a Country, club: &'a Club, date: NaiveDate) -> Self {
-        let first_team = club.teams.main().or_else(|| club.teams.teams.first());
-        let league_id = first_team.and_then(|t| t.league_id);
-        let division = league_id
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let first_team = club.first_team();
+        let division = country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         let total_wages: u32 = club.teams.iter().map(|t| t.get_annual_salary()).sum();
         let wage_budget = club
@@ -111,7 +110,7 @@ impl<'a> Suitor<'a> {
             date,
             country_id: country.id,
             country_code: &country.code,
-            league_id,
+            league_id: club.league_id(),
             standing: first_team
                 .map(|t| t.reputation.overall_score())
                 .unwrap_or(0.3),

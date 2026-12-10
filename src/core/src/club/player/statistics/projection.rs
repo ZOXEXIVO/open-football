@@ -16,8 +16,9 @@
 
 use super::history::{ContinentalSeasonStats, CurrentSeasonEntry, PlayerStatisticsHistory};
 use super::ledger::{
-    DomesticCupOverride, PlayerCompetitionStatsRow, PlayerHistoryRow, PlayerHistoryRowBreakdown,
-    PlayerLiveStatsInput, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
+    DomesticCupOverride, LoanReturn, PlayerCompetitionStatsRow, PlayerHistoryRow,
+    PlayerHistoryRowBreakdown, PlayerLiveStatsInput, PlayerStatCompetitionKind,
+    PlayerStatLedgerEntry,
 };
 use super::types::PlayerStatistics;
 use crate::league::Season;
@@ -402,42 +403,74 @@ impl HistoryRowOrder {
     ///   3 — the active spell: where the player is RIGHT NOW is the most
     ///       recent thing in his career whatever the stored days say.
     ///   2 — a continuing home (returned and STAYED).
-    ///   1 — every ordinary row, loan or home, left to the chronology. A
-    ///       bare home registration whose spell ended after the season's
-    ///       last loan is a return and belongs here too — unless the season
-    ///       ended with him still out on loan (or carrying a loan into the
-    ///       next season), where the parent row is only a registration stop.
+    ///   1 — every ordinary row, loan or home. A parent row with a
+    ///       recorded return is an ordinary row: the return places it
+    ///       above the loan it followed through the normal chronology.
     ///   0 — a BARE REGISTRATION: a home row the player never appeared
-    ///       in, did not continue at, and did not arrive at after a loan.
+    ///       in, did not continue at, did not arrive at after a loan and
+    ///       carries no fee that proves a real spell.
     fn rank(&self, row: &PlayerHistoryRow) -> u8 {
-        let is_continuing_home = !row.is_loan
+        if self.active(row) {
+            3
+        } else if self.continuing_home(row) {
+            2
+        } else if self.bare_registration(row) {
+            0
+        } else {
+            1
+        }
+    }
+
+    fn active(&self, row: &PlayerHistoryRow) -> bool {
+        self.active_row_key
+            .as_ref()
+            .is_some_and(|(year, team, league)| {
+                row.season.start_year == *year
+                    && &row.team_slug == team
+                    && &row.league_slug == league
+            })
+    }
+
+    fn continuing_home(&self, row: &PlayerHistoryRow) -> bool {
+        !row.is_loan
             && self.continuing_homes.contains(&(
                 row.season.start_year,
                 row.team_slug.clone(),
                 row.league_slug.clone(),
-            ));
-        let fee_proves_a_spell = row.transfer_fee.is_some()
-            && !self.seasons_ended_on_loan.contains(&row.season.start_year);
-        let is_bare_registration =
-            !row.is_loan && row.statistics.total_games() == 0 && !fee_proves_a_spell;
-        let is_post_loan_return = is_bare_registration
+            ))
+    }
+
+    /// A fee proves a real spell unless the season ended with the player
+    /// still out on loan; a parent registration left behind is not a spell.
+    fn fee_backed_spell(&self, row: &PlayerHistoryRow) -> bool {
+        row.transfer_fee.is_some() && !self.seasons_ended_on_loan.contains(&row.season.start_year)
+    }
+
+    /// A recorded return, or the chronological fallback for records
+    /// written before returns were stored.
+    fn returned(&self, row: &PlayerHistoryRow) -> bool {
+        row.returned.is_some() || self.legacy_return(row)
+    }
+
+    /// The date-only return rule for a history with no return event: a
+    /// 0-app parent row whose spell ended after the season's last loan
+    /// (and in a season that did not end on loan) is the return.
+    fn legacy_return(&self, row: &PlayerHistoryRow) -> bool {
+        !row.is_loan
+            && row.statistics.total_games() == 0
             && !self.seasons_ended_on_loan.contains(&row.season.start_year)
             && row.spell_end.is_some_and(|end| {
                 self.last_loan_end_by_season
                     .get(&row.season.start_year)
                     .is_some_and(|loan_end| end > *loan_end)
-            });
-        if self.active_row_key.as_ref().is_some_and(|(y, t, l)| {
-            row.season.start_year == *y && &row.team_slug == t && &row.league_slug == l
-        }) {
-            3
-        } else if is_continuing_home {
-            2
-        } else if is_bare_registration && !is_post_loan_return {
-            0
-        } else {
-            1
-        }
+            })
+    }
+
+    fn bare_registration(&self, row: &PlayerHistoryRow) -> bool {
+        !row.is_loan
+            && row.statistics.total_games() == 0
+            && !self.fee_backed_spell(row)
+            && !self.returned(row)
     }
 }
 
@@ -1099,8 +1132,10 @@ impl PlayerStatisticsProjection {
     /// the matches belong to*, never the loan flag — that's metadata
     /// the row picks up from its own League slice.
     ///
-    /// Output is sorted by season-year descending, then by `seq_id`
-    /// descending so the most recent row surfaces first.
+    /// Output is sorted by season-year descending, then by the
+    /// [`HistoryRowOrder`] position and the spell's last day, so the
+    /// active spell surfaces first and a return sits above the loan it
+    /// followed.
     pub fn player_history_rows(
         history: &PlayerStatisticsHistory,
         live: &PlayerLiveStatsInput<'_>,
@@ -1111,7 +1146,8 @@ impl PlayerStatisticsProjection {
         // career rows so domestic cups are counted from exactly one
         // source.
         let ledger = Self::build_ledger(history, live, None, current_date);
-        let (mut rows, order, row_coverage) = Self::collect_history_rows(ledger);
+        let (mut rows, order, row_coverage) =
+            Self::collect_history_rows(ledger, &history.loan_returns);
 
         let protected_seqs = Self::protected_history_seqs(history, current_date);
         let filter = HistoryNoiseFilter::new(&rows, protected_seqs, row_coverage);
@@ -1136,7 +1172,10 @@ impl PlayerStatisticsProjection {
     /// Group the ledger into one row per `(season, team, league)`, in
     /// first-seen order, while accumulating League coverage and the
     /// latest League spell metadata per row.
-    fn collect_history_rows(ledger: Vec<PlayerStatLedgerEntry>) -> HistoryRows {
+    fn collect_history_rows(
+        ledger: Vec<PlayerStatLedgerEntry>,
+        loan_returns: &[LoanReturn],
+    ) -> HistoryRows {
         let mut rows: FxHashMap<RowKey, PlayerHistoryRow> = FxHashMap::default();
         let mut order: Vec<RowKey> = Vec::new();
         // Highest seq_id of a LEAGUE entry seen per row. League entries
@@ -1166,9 +1205,19 @@ impl PlayerStatisticsProjection {
                     is_loan: false,
                     transfer_fee: None,
                     spell_end: None,
+                    returned: None,
                     statistics: PlayerStatistics::default(),
                 }
             });
+            if let Some(event) = loan_returns
+                .iter()
+                .find(|event| event.parent_seq == entry.seq_id)
+                && row
+                    .returned
+                    .is_none_or(|existing| event.date >= existing.date)
+            {
+                row.returned = Some(*event);
+            }
             row.statistics.merge_from(&entry.statistics);
             row.seq_id = row.seq_id.max(entry.seq_id);
             // The row ends when its LAST spell ended — a club left and
@@ -1440,6 +1489,7 @@ impl PlayerStatisticsProjection {
                 league_name: anchor.league_name.clone(),
                 is_loan: false,
                 transfer_fee: None,
+                returned: None,
                 statistics: PlayerStatistics::default(),
             });
         }
@@ -1664,7 +1714,7 @@ mod tests {
     use crate::club::player::statistics::history::{
         ContinentalSeasonStats, CurrentSeasonEntry, PlayerStatisticsHistoryItem,
     };
-    use crate::club::player::statistics::ledger::LiveCupSlice;
+    use crate::club::player::statistics::ledger::{LiveCupSlice, LoanReturnCause};
     use crate::club::player::statistics::types::TeamInfo;
     use crate::continent::competitions::CHAMPIONS_LEAGUE_SLUG;
 
@@ -2539,6 +2589,98 @@ mod tests {
             ]),
             "the post-loan parent return must sort above the loan it followed, \
              keeping the two Bari loan seasons together"
+        );
+    }
+
+    #[test]
+    fn recorded_return_after_a_two_season_loan_keeps_the_loan_years_together() {
+        // Two Bari loan seasons, then a River return recorded as an event.
+        // The event must place the parent above the final loan without
+        // splitting the two loan years.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        first_loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(first_loan);
+        let mut second_loan = ledger_league(2, 2027, "bari", "serie-c", true, 13);
+        second_loan.spell_end = Some(d(2027, 12, 15));
+        hist.season_ledger.push(second_loan);
+        let mut returned = ledger_league(3, 2027, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2028, 5, 31));
+        returned.coverage_days = Some(168);
+        hist.season_ledger.push(returned);
+        hist.loan_returns.push(LoanReturn {
+            parent_seq: 3,
+            date: d(2027, 12, 15),
+            cause: LoanReturnCause::EndOfSpell,
+        });
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2028, 11, 6));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("river-plate", 2027, false),
+                ("bari", 2027, true),
+                ("bari", 2026, true),
+            ]),
+            "a recorded return must top the final loan and keep both loan years adjacent"
+        );
+    }
+
+    #[test]
+    fn a_recorded_return_is_not_a_bare_registration() {
+        // The parent registration carries a return event but its stored
+        // spell_end is only the loan's own end day. The date fallback
+        // would read it as a bare stop; the event makes it an ordinary
+        // row and the later seq places it above the loan.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        loan.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(loan);
+        let mut returned = ledger_league(2, 2026, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2027, 5, 31));
+        returned.coverage_days = Some(200);
+        hist.season_ledger.push(returned);
+        hist.loan_returns.push(LoanReturn {
+            parent_seq: 2,
+            date: d(2027, 5, 31),
+            cause: LoanReturnCause::EndOfSpell,
+        });
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2026, false), ("bari", 2026, true),]),
+            "a recorded return must rank the parent row above the loan, not as a bare stop"
+        );
+    }
+
+    #[test]
+    fn legacy_return_without_an_event_uses_dates() {
+        // A history written before return events existed still places a
+        // 0-app parent spell that ends after the loan above that loan.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        loan.spell_end = Some(d(2026, 12, 15));
+        hist.season_ledger.push(loan);
+        let mut returned = ledger_league(2, 2026, "river-plate", "primera", false, 0);
+        returned.spell_end = Some(d(2027, 5, 31));
+        returned.coverage_days = Some(168);
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2026, false), ("bari", 2026, true),]),
+            "the chronological fallback must still read a legacy return"
         );
     }
 

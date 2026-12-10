@@ -292,7 +292,7 @@ impl ClubResult {
         contract_club_id: u32,
     ) -> Option<ReactiveRenewalContext> {
         data.club(contract_club_id).map(|club| {
-            let main_team = club.teams.teams.first();
+            let main_team = club.first_team();
             let (neg, judge) = main_team
                 .map(|team| {
                     let staff = team
@@ -795,7 +795,7 @@ impl ClubResult {
     ) -> Option<(UnresolvedSalaryDecision, CurrencyValue, u32)> {
         let date = data.date().date();
         let club = data.club(club_id)?;
-        let main_team = club.teams.teams.first()?;
+        let main_team = club.first_team()?;
         let player = data.player(player_id)?;
         if !Self::salary_fallback_eligible(player, date, trigger) {
             return None;

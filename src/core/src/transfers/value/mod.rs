@@ -102,10 +102,9 @@ impl PlayerValuationCalculator {
     pub fn seller_context(country: &Country, club: &Club) -> (u16, u16) {
         let main = club.teams.main();
         let club_rep = main.map(|t| t.reputation.market_value_score()).unwrap_or(0);
-        let league_rep = main
-            .and_then(|t| t.league_id)
-            .and_then(|lid| country.leagues.leagues.iter().find(|l| l.id == lid))
-            .map(|l| l.reputation)
+        let league_rep = country
+            .club_league(club.id)
+            .map(|league| league.reputation)
             .unwrap_or(0);
         (league_rep, club_rep)
     }

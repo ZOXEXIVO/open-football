@@ -1,6 +1,8 @@
 use super::{CountryProcessCtx, LeagueResult};
 use crate::club::player::statistics::TestDisplay;
-use crate::club::player::statistics::{AppearanceCompetition, RecruitmentExperience};
+use crate::club::player::statistics::{
+    AppearanceCompetition, LoanReturnCause, RecruitmentExperience,
+};
 use crate::competitions::global::GlobalCompetitions;
 use crate::continent::Continent;
 use crate::continent::competitions::{CompetitionStage, CompetitionTier};
@@ -265,7 +267,7 @@ impl Madrid {
             .take_player(&Self::PLAYER)
             .unwrap();
         player.close_loan_evidence(200, Self::date(6));
-        player.on_loan_return(&away, &home, Self::date(6));
+        player.on_loan_return(&away, &home, Self::date(6), LoanReturnCause::EndOfSpell);
         player.contract_loan = None;
         TestDisplay::preseason(&mut player, Self::date(1), 110);
         player
@@ -403,7 +405,12 @@ fn football_audit_returning_loanee_keeps_the_cup_draw_year_across_a_ledger_drain
     Madrid::cameo(&mut tie, 17);
     Madrid::play(&mut world, &mut tie);
     let player = world.player_mut(Madrid::PLAYER).unwrap();
-    player.on_loan_return(&borrowing, &parent, Madrid::date(5));
+    player.on_loan_return(
+        &borrowing,
+        &parent,
+        Madrid::date(5),
+        LoanReturnCause::EndOfSpell,
+    );
     assert!(player.cup_statistics_by_competition.is_empty());
     assert!(player.cup_tied_for(
         "copa-del-rey",
@@ -522,7 +529,12 @@ fn madrid_and_castilla_keep_the_football_they_fielded_through_release_and_rollov
         Madrid::play(&mut world, &mut fixture);
     }
     let player = world.player_mut(Madrid::PLAYER).unwrap();
-    player.on_loan_return(&borrower, &parent, Madrid::date(16));
+    player.on_loan_return(
+        &borrower,
+        &parent,
+        Madrid::date(16),
+        LoanReturnCause::EndOfSpell,
+    );
     player.contract_loan = None;
     player.on_release(&parent, Madrid::date(17));
     player.on_free_agent_signing(&new_team, Madrid::date(20));
