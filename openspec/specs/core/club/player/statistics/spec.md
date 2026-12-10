@@ -72,3 +72,31 @@ For a senior continental club fixture the record SHALL retain the competition, f
 
 - **WHEN** one older row documents two Copa Libertadores appearances without a round or minutes and another documents only two unspecified senior cup appearances
 - **THEN** the first supports competition-specific experience with unknown round and minutes, and the second contributes only general senior cup evidence
+
+### Requirement: A loan return records its cause and the parent spell it restores
+
+When a loan ends, the player's record SHALL store that he returned, the cause (end of spell, recall or cancellation), and that the restored parent spell began with that return. The career history SHALL order a parent row that follows a loan above the loan it returned from, and SHALL NOT infer a return only by comparing dates. A record written before this marker existed SHALL remain readable through the chronological fallback.
+
+#### Scenario: Return after a two-season loan
+
+- **WHEN** a player spends two consecutive seasons on loan and then returns to his parent
+- **THEN** the return is recorded against the season it happened in
+- **AND** the parent row sits above the final loan row, and both loan seasons remain adjacent
+
+#### Scenario: A pre-loan parent spell stays below the loan
+
+- **WHEN** a player has a parent spell before going on loan in the same season
+- **THEN** that spell keeps its real chronological place below the loan
+- **AND** it is not mistaken for a return because its dates are close to the loan's end
+
+#### Scenario: A recall is recorded as a recall
+
+- **WHEN** a parent recalls a player before the loan's agreed end
+- **THEN** the record names the recall as the cause
+- **AND** the parent row is placed above the loan without creating a future phantom loan season
+
+#### Scenario: A legacy save without the marker still reads correctly
+
+- **WHEN** a player's record was written before return causes and parent-spell origins were stored
+- **THEN** the career history uses the existing chronological fallback to place the parent row
+- **AND** reading the record does not drop or duplicate a loan season

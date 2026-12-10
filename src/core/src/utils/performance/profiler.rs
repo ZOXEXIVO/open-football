@@ -263,11 +263,39 @@ impl PerformanceProfiler {
         if regions.is_empty() {
             return;
         }
+
         // Depth-0 phases partition the tick, so their sum is the run's
         // profiled wall time; everything else is already inside one of them.
-        let is_top = |r: &&MeasuredRegion| r.depth == 0 && !r.is_stage;
-        let top_wall: u64 = regions.iter().filter(is_top).map(|r| r.wall_ns).sum();
-        let top_cpu: u64 = regions.iter().filter(is_top).map(|r| r.cpu_ns).sum();
+        let top_wall = Self::top_sum(&regions, |r| r.wall_ns);
+        let top_cpu = Self::top_sum(&regions, |r| r.cpu_ns);
+        Self::print_summary(label, top_wall, top_cpu);
+
+        let counted = regions.iter().any(|r| r.allocations.is_some());
+        if counted {
+            Self::print_allocations(&regions);
+        }
+        Self::print_table_header(counted);
+        for row in regions.iter() {
+            Self::print_region_row(row, top_wall, counted);
+        }
+        Self::print_headroom(&regions, top_wall);
+
+        regions.clear();
+        drop(regions);
+        PerformanceSampler::report();
+    }
+
+    /// A depth-0 phase row: the tick's own time, not a stage's.
+    fn is_top(region: &MeasuredRegion) -> bool {
+        region.depth == 0 && !region.is_stage
+    }
+
+    /// Sum `field` over the depth-0 phases.
+    fn top_sum(regions: &[MeasuredRegion], field: fn(&MeasuredRegion) -> u64) -> u64 {
+        regions.iter().filter(|r| Self::is_top(r)).map(field).sum()
+    }
+
+    fn print_summary(label: &str, top_wall: u64, top_cpu: u64) {
         eprintln!(
             "\n[PERFORMANCE {}] profiled wall {:.2} s   cpu {:.2} s   avg {:.1} cores",
             label,
@@ -275,23 +303,26 @@ impl PerformanceProfiler {
             top_cpu as f64 / 1e9,
             Self::ratio(top_cpu, top_wall),
         );
-        let counted = regions.iter().any(|r| r.allocations.is_some());
-        if counted {
-            let top_allocations = regions
-                .iter()
-                .filter(is_top)
-                .filter_map(|r| r.allocations)
-                .fold(AllocationCount::default(), |mut sum, c| {
-                    sum.add(c);
-                    sum
-                });
-            eprintln!(
-                "allocations {:.1} M   reallocations {:.1} M   requested {:.1} GB",
-                top_allocations.allocations as f64 / 1e6,
-                top_allocations.reallocations as f64 / 1e6,
-                top_allocations.bytes as f64 / 1_073_741_824.0,
-            );
-        }
+    }
+
+    fn print_allocations(regions: &[MeasuredRegion]) {
+        let top_allocations = regions
+            .iter()
+            .filter(|r| Self::is_top(r))
+            .filter_map(|r| r.allocations)
+            .fold(AllocationCount::default(), |mut sum, c| {
+                sum.add(c);
+                sum
+            });
+        eprintln!(
+            "allocations {:.1} M   reallocations {:.1} M   requested {:.1} GB",
+            top_allocations.allocations as f64 / 1e6,
+            top_allocations.reallocations as f64 / 1e6,
+            top_allocations.bytes as f64 / 1_073_741_824.0,
+        );
+    }
+
+    fn print_table_header(counted: bool) {
         eprintln!(
             "{:<34} {:>10} {:>7} {:>11} {:>7} {:>9} {:>7}{}  straggler",
             "phase",
@@ -307,46 +338,50 @@ impl PerformanceProfiler {
                 String::new()
             },
         );
-        for row in regions.iter() {
-            let wall_ms = row.wall_ns as f64 / 1e6;
-            let cores = if row.is_stage {
-                // Load-balance ceiling: total thread-time over the straggler.
-                Self::ratio(row.wall_ns, row.max_ns)
-            } else {
-                Self::ratio(row.cpu_ns, row.wall_ns)
-            };
-            let indent = "  ".repeat(row.depth as usize);
-            let heap = match (counted, row.allocations) {
-                (false, _) => String::new(),
-                (true, None) => format!(" {:>9} {:>9} {:>9}", "", "", ""),
-                (true, Some(c)) => format!(
-                    " {:>9.2} {:>9.2} {:>9.1}",
-                    c.allocations as f64 / 1e6,
-                    c.reallocations as f64 / 1e6,
-                    c.bytes as f64 / 1_048_576.0,
-                ),
-            };
-            eprintln!(
-                "{:<34} {:>10.1} {:>6.1}% {:>11.1} {:>7.2} {:>9.1} {:>7}{}  {}",
-                format!("{indent}{}", row.name),
-                wall_ms,
-                Self::ratio(row.wall_ns, top_wall) * 100.0,
-                row.cpu_ns as f64 / 1e6,
-                cores,
-                row.max_ns as f64 / 1e6,
-                row.calls,
-                heap,
-                row.max_label,
-            );
-        }
-        // How much wall time would vanish if every phase ran at the box's
-        // full width — the number this whole module exists to shrink.
+    }
+
+    fn print_region_row(row: &MeasuredRegion, top_wall: u64, counted: bool) {
+        let wall_ms = row.wall_ns as f64 / 1e6;
+        let cores = if row.is_stage {
+            // Load-balance ceiling: total thread-time over the straggler.
+            Self::ratio(row.wall_ns, row.max_ns)
+        } else {
+            Self::ratio(row.cpu_ns, row.wall_ns)
+        };
+        let indent = "  ".repeat(row.depth as usize);
+        let heap = match (counted, row.allocations) {
+            (false, _) => String::new(),
+            (true, None) => format!(" {:>9} {:>9} {:>9}", "", "", ""),
+            (true, Some(c)) => format!(
+                " {:>9.2} {:>9.2} {:>9.1}",
+                c.allocations as f64 / 1e6,
+                c.reallocations as f64 / 1e6,
+                c.bytes as f64 / 1_048_576.0,
+            ),
+        };
+        eprintln!(
+            "{:<34} {:>10.1} {:>6.1}% {:>11.1} {:>7.2} {:>9.1} {:>7}{}  {}",
+            format!("{indent}{}", row.name),
+            wall_ms,
+            Self::ratio(row.wall_ns, top_wall) * 100.0,
+            row.cpu_ns as f64 / 1e6,
+            cores,
+            row.max_ns as f64 / 1e6,
+            row.calls,
+            heap,
+            row.max_label,
+        );
+    }
+
+    /// How much wall time would vanish if every phase ran at the box's full
+    /// width — the number this whole module exists to shrink.
+    fn print_headroom(regions: &[MeasuredRegion], top_wall: u64) {
         let width = available_parallelism()
             .map(|n| n.get() as f64)
             .unwrap_or(1.0);
         let ideal: f64 = regions
             .iter()
-            .filter(is_top)
+            .filter(|r| Self::is_top(r))
             .map(|r| r.cpu_ns as f64 / 1e9 / width)
             .sum();
         let profiled = top_wall as f64 / 1e9;
@@ -355,9 +390,6 @@ impl PerformanceProfiler {
             profiled - ideal,
             (profiled - ideal) / profiled.max(1e-9) * 100.0,
         );
-        regions.clear();
-        drop(regions);
-        PerformanceSampler::report();
     }
 
     fn regions() -> &'static Mutex<Vec<MeasuredRegion>> {

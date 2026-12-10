@@ -24,7 +24,7 @@ pub use recruitment::*;
 pub use watchlist::MarketKnowledge;
 
 use crate::club::player::statistics::RecruitmentObservation;
-use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment};
+use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment, RoleReading};
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::ReportBasis;
 use crate::transfers::scouting::assignment::{CandidatePool, ClubScan};
@@ -1734,71 +1734,7 @@ impl ScoutingPass {
             .collect();
         let mut updates = Vec::new();
         for club in &country.clubs {
-            let plan = &club.transfer_plan;
-            let scout = club
-                .teams
-                .iter()
-                .flat_map(|t| t.staffs.iter())
-                .filter(|s| {
-                    s.contract.as_ref().is_some_and(|c| {
-                        matches!(c.position, StaffPosition::Scout | StaffPosition::ChiefScout)
-                    })
-                })
-                .max_by_key(|s| {
-                    (
-                        s.staff_attributes.knowledge.judging_player_ability,
-                        Reverse(s.id),
-                    )
-                });
-            let profile = scout.map(CoachProfile::from_staff);
-            let observer = profile
-                .as_ref()
-                .map_or(FootballObserver::Public, FootballObserver::External);
-            let mut candidates: Vec<_> = plan
-                .shadow_reports
-                .iter()
-                .filter(|s| s.recorded_on < date)
-                .collect();
-            candidates.sort_by_key(|s| (s.recorded_on, s.report.player_id));
-            for shadow in candidates
-                .into_iter()
-                .take(config.shadow_refresh_count(plan.shadow_reports.len()))
-            {
-                let Some(&player) = players.get(&shadow.report.player_id) else {
-                    continue;
-                };
-                let assignment = plan
-                    .scouting_assignments
-                    .iter()
-                    .find(|a| a.id == shadow.report.assignment_id);
-                let duty = assignment
-                    .map(|a| a.duty)
-                    .or_else(|| shadow.report.basis.as_ref().map(|b| b.duty))
-                    .unwrap_or(TacticalDuty::Support);
-                let shirt = assignment.map_or_else(|| player.position(), |a| a.target_position);
-                let Some(evidence) =
-                    Self::new_shadow_example(player, shirt, shadow.recorded_on, date)
-                else {
-                    continue;
-                };
-                let read = RoleAssessment::read(player, shirt, duty, observer, date);
-                let Some(current) = read.for_shirt() else {
-                    continue;
-                };
-                let forecast = read.projection().unwrap_or(current);
-                let basis = ReportBasis {
-                    advice: None,
-                    confidence: current.confidence,
-                    observer: scout.map(|s| s.id),
-                    date,
-                    duty,
-                    reason: assignment.and_then(|a| a.reason.clone()),
-                    evidence: Some(evidence),
-                    attended: false,
-                    question: (current.confidence < 0.30).then_some("sc_watch_minutes"),
-                };
-                updates.push((club.id, player.id, current, forecast, basis));
-            }
+            updates.extend(Self::shadow_updates_for_club(club, &players, date, &config));
         }
         for (club_id, player_id, current, forecast, basis) in updates {
             if let Some(shadow) = country
@@ -1820,6 +1756,85 @@ impl ScoutingPass {
                 shadow.recorded_on = date;
             }
         }
+    }
+
+    /// One club's refreshed shadow reports: the oldest archives first, up to
+    /// this week's refresh allowance, each re-read against the latest
+    /// performance for its assigned shirt.
+    fn shadow_updates_for_club(
+        club: &Club,
+        players: &FxHashMap<u32, &Player>,
+        date: NaiveDate,
+        config: &ScoutingConfig,
+    ) -> Vec<(u32, u32, RoleReading, RoleReading, ReportBasis)> {
+        let plan = &club.transfer_plan;
+        let scout = club
+            .teams
+            .iter()
+            .flat_map(|t| t.staffs.iter())
+            .filter(|s| {
+                s.contract.as_ref().is_some_and(|c| {
+                    matches!(c.position, StaffPosition::Scout | StaffPosition::ChiefScout)
+                })
+            })
+            .max_by_key(|s| {
+                (
+                    s.staff_attributes.knowledge.judging_player_ability,
+                    Reverse(s.id),
+                )
+            });
+        let profile = scout.map(CoachProfile::from_staff);
+        let observer = profile
+            .as_ref()
+            .map_or(FootballObserver::Public, FootballObserver::External);
+
+        let mut candidates: Vec<_> = plan
+            .shadow_reports
+            .iter()
+            .filter(|s| s.recorded_on < date)
+            .collect();
+        candidates.sort_by_key(|s| (s.recorded_on, s.report.player_id));
+
+        let mut updates = Vec::new();
+        for shadow in candidates
+            .into_iter()
+            .take(config.shadow_refresh_count(plan.shadow_reports.len()))
+        {
+            let Some(&player) = players.get(&shadow.report.player_id) else {
+                continue;
+            };
+            let assignment = plan
+                .scouting_assignments
+                .iter()
+                .find(|a| a.id == shadow.report.assignment_id);
+            let duty = assignment
+                .map(|a| a.duty)
+                .or_else(|| shadow.report.basis.as_ref().map(|b| b.duty))
+                .unwrap_or(TacticalDuty::Support);
+            let shirt = assignment.map_or_else(|| player.position(), |a| a.target_position);
+            let Some(evidence) = Self::new_shadow_example(player, shirt, shadow.recorded_on, date)
+            else {
+                continue;
+            };
+            let read = RoleAssessment::read(player, shirt, duty, observer, date);
+            let Some(current) = read.for_shirt() else {
+                continue;
+            };
+            let forecast = read.projection().unwrap_or(current);
+            let basis = ReportBasis {
+                advice: None,
+                confidence: current.confidence,
+                observer: scout.map(|s| s.id),
+                date,
+                duty,
+                reason: assignment.and_then(|a| a.reason.clone()),
+                evidence: Some(evidence),
+                attended: false,
+                question: (current.confidence < 0.30).then_some("sc_watch_minutes"),
+            };
+            updates.push((club.id, player.id, current, forecast, basis));
+        }
+        updates
     }
 
     /// The latest dated performance for the assigned shirt since the previous report.

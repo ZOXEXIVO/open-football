@@ -1160,7 +1160,7 @@ impl TransferExecutor {
     fn finish_cross_country_move<W: MarketWorld>(
         data: &mut W,
         registration: Registration<'_>,
-        mut player: Player,
+        player: Player,
         from_info: &TeamInfo,
         history_source: &TeamInfo,
         selling_league_id: Option<u32>,
@@ -1185,68 +1185,25 @@ impl TransferExecutor {
                 "Transfer failed: buying club {} not found in country {}",
                 buying_club_id, buying_country_id
             );
-            ExecutionLookup::return_player(
-                data,
-                selling_country_id,
-                selling_club_id,
-                player,
-                upfront,
-                false,
-            );
-            return false;
+            return Self::abort_cross_country_move(data, transfer, player, upfront);
         };
         let selling_league_reputation = data
             .country(selling_country_id)
             .map(|country| ExecutionLookup::selling_league_reputation(country, selling_league_id))
             .unwrap_or(0);
         let Some(buying_country) = data.country_mut(buying_country_id) else {
-            ExecutionLookup::return_player(
-                data,
-                selling_country_id,
-                selling_club_id,
-                player,
-                upfront,
-                false,
-            );
-            return false;
+            return Self::abort_cross_country_move(data, transfer, player, upfront);
         };
 
-        let to = ExecutionLookup::buying_club_info(buying_country, buying_club_id)
-            .unwrap_or_else(ExecutionLookup::empty_team_info);
-        let obligations = player.drain_sell_on_obligations();
-        let signing_bonus = player
-            .contract
-            .as_mut()
-            .map_or(0, |c| c.take_signing_bonus());
-        let source_is_rival = buying_country.clubs[buying_club_index].is_rival(selling_club_id);
-
-        player.register_transfer(
-            TransferCompletion {
-                from: from_info,
-                history_source,
-                to: &to,
-                fee,
-                date,
-                selling_club_id,
-                buying_club_id,
-                agreed_wage: transfer.agreed_annual_wage,
-                buying_league_reputation: transfer.buying_league_reputation,
-                selling_league_reputation,
-                record_sell_on: transfer.sell_on_percentage,
-                personal_terms: transfer.personal_terms.clone(),
-                mandate: transfer.mandate,
-                source_is_rival,
-                record_decision: true,
-                loan_buyout: false,
-            },
-            registration.squad,
-        );
-
-        Self::install_at_buyer(
+        let (signing_bonus, obligations) = Self::register_at_buyer(
             buying_country,
             buying_club_index,
-            player,
+            transfer,
             registration,
+            player,
+            from_info,
+            history_source,
+            selling_league_reputation,
             upfront,
             date,
         );
@@ -1269,6 +1226,83 @@ impl TransferExecutor {
             player_id, selling_country_id, buying_country_id, fee
         );
         true
+    }
+
+    /// Hand the player back to the selling side after a lookup failure.
+    fn abort_cross_country_move<W: MarketWorld>(
+        data: &mut W,
+        transfer: &DeferredTransfer,
+        player: Player,
+        upfront: f64,
+    ) -> bool {
+        ExecutionLookup::return_player(
+            data,
+            transfer.selling_country_id,
+            transfer.selling_club_id,
+            player,
+            upfront,
+            false,
+        );
+        false
+    }
+
+    /// Register the signing and install the player at the buyer. Returns the
+    /// signing bonus the seller owes and the sell-on obligations still to be
+    /// settled.
+    #[allow(clippy::too_many_arguments)]
+    fn register_at_buyer(
+        buying_country: &mut Country,
+        buying_club_index: usize,
+        transfer: &DeferredTransfer,
+        registration: Registration<'_>,
+        mut player: Player,
+        from_info: &TeamInfo,
+        history_source: &TeamInfo,
+        selling_league_reputation: u16,
+        upfront: f64,
+        date: NaiveDate,
+    ) -> (i64, Vec<SellOnObligation>) {
+        let to = ExecutionLookup::buying_club_info(buying_country, transfer.buying_club_id)
+            .unwrap_or_else(ExecutionLookup::empty_team_info);
+        let obligations = player.drain_sell_on_obligations();
+        let signing_bonus = player
+            .contract
+            .as_mut()
+            .map_or(0, |c| c.take_signing_bonus());
+        let source_is_rival =
+            buying_country.clubs[buying_club_index].is_rival(transfer.selling_club_id);
+
+        player.register_transfer(
+            TransferCompletion {
+                from: from_info,
+                history_source,
+                to: &to,
+                fee: transfer.fee,
+                date,
+                selling_club_id: transfer.selling_club_id,
+                buying_club_id: transfer.buying_club_id,
+                agreed_wage: transfer.agreed_annual_wage,
+                buying_league_reputation: transfer.buying_league_reputation,
+                selling_league_reputation,
+                record_sell_on: transfer.sell_on_percentage,
+                personal_terms: transfer.personal_terms.clone(),
+                mandate: transfer.mandate,
+                source_is_rival,
+                record_decision: true,
+                loan_buyout: false,
+            },
+            registration.squad,
+        );
+
+        Self::install_at_buyer(
+            buying_country,
+            buying_club_index,
+            player,
+            registration,
+            upfront,
+            date,
+        );
+        (signing_bonus, obligations)
     }
 
     /// The borrower's league. A season on loan is played in the borrower's

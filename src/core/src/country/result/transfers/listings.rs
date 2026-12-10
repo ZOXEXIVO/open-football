@@ -863,44 +863,7 @@ impl ListingPass {
             return ListingDecision::Keep;
         }
 
-        let age = player.age(date);
-        let ca = player.player_attributes.current_ability;
-        // Clubs can't see biological PA — listing decisions read the
-        // observable ceiling (visible ability + age/mentals projection).
-        let pa = PotentialEstimator::observable_ceiling(player, date);
-        let ca_i = ca as i16;
-        let avg = analysis.quality_level as i16;
-        let is_promising_youth = age <= 23 && pa > ca + 10;
-
-        let rep_level = club
-            .first_team()
-            .map(|t| t.reputation.level())
-            .unwrap_or(ReputationLevel::Amateur);
-
-        // Affordability evidence for the contract-stalemate trigger at the
-        // end of this function.
-        let affordability = AffordabilityInput {
-            wage_budget_headroom: club
-                .board
-                .season_targets
-                .as_ref()
-                .map(|t| t.wage_budget as u32)
-                .map(|budget| {
-                    let total_wages: u32 = club.teams.iter().map(|t| t.get_annual_salary()).sum();
-                    budget.saturating_sub(total_wages)
-                }),
-            current_salary: player.contract.as_ref().map(|c| c.salary).unwrap_or(0),
-        };
-
-        let reading = ListingReading {
-            age,
-            ca_i,
-            avg,
-            is_promising_youth,
-            rep_level,
-            parent_holds,
-            affordability,
-        };
+        let (reading, pa) = Self::listing_reading(player, analysis, club, date, parent_holds);
 
         if let Some(decision) = Self::unhappiness_verdict(player, club, date, parent_holds) {
             return decision;
@@ -941,6 +904,54 @@ impl ListingPass {
         }
 
         ListingDecision::Keep
+    }
+
+    /// The listing read: age and observable ceilings against the squad, the
+    /// club's tier, and what it can afford. Returns the reading plus the
+    /// observable ceiling the contract-runout gate also needs.
+    fn listing_reading(
+        player: &Player,
+        analysis: &SquadAnalysis,
+        club: &Club,
+        date: NaiveDate,
+        parent_holds: bool,
+    ) -> (ListingReading, u8) {
+        let age = player.age(date);
+        let ca = player.player_attributes.current_ability;
+        // Clubs can't see biological PA — listing decisions read the
+        // observable ceiling (visible ability + age/mentals projection).
+        let pa = PotentialEstimator::observable_ceiling(player, date);
+        let rep_level = club
+            .first_team()
+            .map(|t| t.reputation.level())
+            .unwrap_or(ReputationLevel::Amateur);
+        let reading = ListingReading {
+            age,
+            ca_i: ca as i16,
+            avg: analysis.quality_level as i16,
+            is_promising_youth: age <= 23 && pa > ca + 10,
+            rep_level,
+            parent_holds,
+            affordability: Self::affordability_input(club, player),
+        };
+        (reading, pa)
+    }
+
+    /// Wage headroom against the board's budget, and the player's own salary:
+    /// the evidence the contract-stalemate trigger reads.
+    fn affordability_input(club: &Club, player: &Player) -> AffordabilityInput {
+        AffordabilityInput {
+            wage_budget_headroom: club
+                .board
+                .season_targets
+                .as_ref()
+                .map(|t| t.wage_budget as u32)
+                .map(|budget| {
+                    let total_wages: u32 = club.teams.iter().map(|t| t.get_annual_salary()).sum();
+                    budget.saturating_sub(total_wages)
+                }),
+            current_salary: player.contract.as_ref().map(|c| c.salary).unwrap_or(0),
+        }
     }
 
     /// Decide between Transfer and Loan based on player profile and club context.

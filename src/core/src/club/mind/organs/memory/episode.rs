@@ -212,6 +212,8 @@ pub struct EpisodeSpec {
     /// they resist the ledger's drift back to neutral.
     pub betrayal: bool,
     pub domain: EpisodeDomain,
+    /// Localisation key for the memory card this episode produces.
+    pub key: &'static str,
 }
 
 impl EpisodeSpec {
@@ -224,6 +226,7 @@ impl EpisodeSpec {
             flashbulb: false,
             betrayal: false,
             domain,
+            key: "",
         }
     }
 
@@ -246,6 +249,12 @@ impl EpisodeSpec {
             ..Self::ordinary(intensity, valence, domain)
         }
     }
+
+    /// Attach this kind's localisation key. Every row in the catalog has one.
+    pub const fn with_key(mut self, key: &'static str) -> Self {
+        self.key = key;
+        self
+    }
 }
 
 impl EpisodeKind {
@@ -262,418 +271,515 @@ impl EpisodeKind {
     const SPECS: &[(EpisodeKind, EpisodeSpec)] = &[
         (
             EpisodeKind::None,
-            EpisodeSpec::ordinary(0.0, 0.0, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.0, 0.0, EpisodeDomain::Career).with_key("mind_episode_none"),
         ),
         // Career landmarks
         (
             EpisodeKind::SeniorDebut,
-            EpisodeSpec::defining(0.95, 0.90, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.95, 0.90, EpisodeDomain::Career)
+                .with_key("mind_episode_senior_debut"),
         ),
         (
             EpisodeKind::FirstGoalForClub,
-            EpisodeSpec::ordinary(0.70, 0.75, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.70, 0.75, EpisodeDomain::Career)
+                .with_key("mind_episode_first_goal"),
         ),
         (
             EpisodeKind::WonLeagueTitle,
-            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career),
+            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career)
+                .with_key("mind_episode_won_league"),
         ),
         (
             EpisodeKind::WonDomesticCup,
-            EpisodeSpec::ordinary(0.75, 0.80, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.75, 0.80, EpisodeDomain::Career)
+                .with_key("mind_episode_won_cup"),
         ),
         (
             EpisodeKind::WonContinentalTrophy,
-            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career),
+            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career)
+                .with_key("mind_episode_won_continental"),
         ),
         (
             EpisodeKind::Relegated,
-            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Career)
+                .with_key("mind_episode_relegated"),
         ),
         (
             EpisodeKind::Promoted,
-            EpisodeSpec::ordinary(0.80, 0.80, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.80, 0.80, EpisodeDomain::Career)
+                .with_key("mind_episode_promoted"),
         ),
         (
             EpisodeKind::SignedForClub,
-            EpisodeSpec::ordinary(0.55, 0.35, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.55, 0.35, EpisodeDomain::Career)
+                .with_key("mind_episode_signed"),
         ),
         (
             EpisodeKind::SoldAgainstWill,
-            EpisodeSpec::defining(0.90, -0.85, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.90, -0.85, EpisodeDomain::Career)
+                .with_key("mind_episode_sold_against_will"),
         ),
         (
             EpisodeKind::ReleasedByClub,
-            EpisodeSpec::ordinary(0.75, -0.70, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.75, -0.70, EpisodeDomain::Career)
+                .with_key("mind_episode_released"),
         ),
         (
             EpisodeKind::LoanedOut,
-            EpisodeSpec::ordinary(0.50, -0.25, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.50, -0.25, EpisodeDomain::Career)
+                .with_key("mind_episode_loaned_out"),
         ),
         (
             EpisodeKind::ContractRenewed,
-            EpisodeSpec::ordinary(0.45, 0.50, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.45, 0.50, EpisodeDomain::Career)
+                .with_key("mind_episode_contract_renewed"),
         ),
         (
             EpisodeKind::CaptaincyAwarded,
-            EpisodeSpec::defining(0.80, 0.85, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.80, 0.85, EpisodeDomain::Career)
+                .with_key("mind_episode_captaincy_awarded"),
         ),
         (
             EpisodeKind::CaptaincyRemoved,
-            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Career)
+                .with_key("mind_episode_captaincy_removed"),
         ),
         (
             EpisodeKind::ClubServantMilestone,
-            EpisodeSpec::defining(0.75, 0.80, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.75, 0.80, EpisodeDomain::Career)
+                .with_key("mind_episode_club_servant"),
         ),
         // The manager
         (
             EpisodeKind::ManagerPromiseKept,
-            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Professional)
+                .with_key("mind_episode_promise_kept"),
         ),
         (
             EpisodeKind::ManagerPromiseBroken,
-            EpisodeSpec::betrayal(0.85, -0.85, EpisodeDomain::Professional),
+            EpisodeSpec::betrayal(0.85, -0.85, EpisodeDomain::Professional)
+                .with_key("mind_episode_promise_broken"),
         ),
         (
             EpisodeKind::ManagerPublicPraise,
-            EpisodeSpec::ordinary(0.45, 0.55, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.45, 0.55, EpisodeDomain::Professional)
+                .with_key("mind_episode_manager_praise"),
         ),
         (
             EpisodeKind::ManagerPublicCriticism,
-            EpisodeSpec::ordinary(0.60, -0.65, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.60, -0.65, EpisodeDomain::Professional)
+                .with_key("mind_episode_manager_criticism"),
         ),
         (
             EpisodeKind::ManagerPrivateBacking,
-            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Professional)
+                .with_key("mind_episode_manager_backing"),
         ),
         (
             EpisodeKind::ManagerFrozenOut,
-            EpisodeSpec::ordinary(0.80, -0.80, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.80, -0.80, EpisodeDomain::Professional)
+                .with_key("mind_episode_frozen_out"),
         ),
         (
             EpisodeKind::ManagerSignedARival,
-            EpisodeSpec::ordinary(0.50, -0.40, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.50, -0.40, EpisodeDomain::Professional)
+                .with_key("mind_episode_signed_rival"),
         ),
         (
             EpisodeKind::ManagerLeftClub,
-            EpisodeSpec::ordinary(0.45, 0.00, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.45, 0.00, EpisodeDomain::Professional)
+                .with_key("mind_episode_manager_left"),
         ),
         (
             EpisodeKind::ManagerArrived,
-            EpisodeSpec::ordinary(0.40, 0.00, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.40, 0.00, EpisodeDomain::Professional)
+                .with_key("mind_episode_manager_arrived"),
         ),
         // Selection and role
         (
             EpisodeKind::StartedBigMatch,
-            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Competitive)
+                .with_key("mind_episode_started_big_match"),
         ),
         (
             EpisodeKind::LeftOutOfBigMatch,
-            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Competitive)
+                .with_key("mind_episode_left_out_big_match"),
         ),
         (
             EpisodeKind::DroppedToBench,
-            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Competitive)
+                .with_key("mind_episode_dropped"),
         ),
         (
             EpisodeKind::WonStartingPlace,
-            EpisodeSpec::ordinary(0.65, 0.70, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.65, 0.70, EpisodeDomain::Competitive)
+                .with_key("mind_episode_won_place"),
         ),
         (
             EpisodeKind::LostStartingPlace,
-            EpisodeSpec::ordinary(0.65, -0.65, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.65, -0.65, EpisodeDomain::Competitive)
+                .with_key("mind_episode_lost_place"),
         ),
         (
             EpisodeKind::SubbedOffEarly,
-            EpisodeSpec::ordinary(0.40, -0.45, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.40, -0.45, EpisodeDomain::Competitive)
+                .with_key("mind_episode_subbed_early"),
         ),
         (
             EpisodeKind::RoleDowngraded,
-            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Professional)
+                .with_key("mind_episode_role_downgraded"),
         ),
         (
             EpisodeKind::RoleUpgraded,
-            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Professional),
+            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Professional)
+                .with_key("mind_episode_role_upgraded"),
         ),
         // On the pitch
         (
             EpisodeKind::DecisiveGoal,
-            EpisodeSpec::ordinary(0.75, 0.85, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.75, 0.85, EpisodeDomain::Competitive)
+                .with_key("mind_episode_decisive_goal"),
         ),
         (
             EpisodeKind::ManOfTheMatch,
-            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Competitive)
+                .with_key("mind_episode_motm"),
         ),
         (
             EpisodeKind::CostlyError,
-            EpisodeSpec::ordinary(0.70, -0.75, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.70, -0.75, EpisodeDomain::Competitive)
+                .with_key("mind_episode_costly_error"),
         ),
         (
             EpisodeKind::SentOff,
-            EpisodeSpec::ordinary(0.65, -0.70, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.65, -0.70, EpisodeDomain::Competitive)
+                .with_key("mind_episode_sent_off"),
         ),
         (
             EpisodeKind::MissedDecisivePenalty,
-            EpisodeSpec::defining(0.85, -0.85, EpisodeDomain::Competitive),
+            EpisodeSpec::defining(0.85, -0.85, EpisodeDomain::Competitive)
+                .with_key("mind_episode_missed_penalty"),
         ),
         (
             EpisodeKind::PenaltySaved,
-            EpisodeSpec::ordinary(0.60, 0.65, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.60, 0.65, EpisodeDomain::Competitive)
+                .with_key("mind_episode_penalty_saved"),
         ),
         (
             EpisodeKind::MatchSavingDisplay,
-            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.55, 0.60, EpisodeDomain::Competitive)
+                .with_key("mind_episode_match_saving_display"),
         ),
         (
             EpisodeKind::HeavyDefeat,
-            EpisodeSpec::ordinary(0.45, -0.50, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.45, -0.50, EpisodeDomain::Competitive)
+                .with_key("mind_episode_heavy_defeat"),
         ),
         (
             EpisodeKind::DerbyWin,
-            EpisodeSpec::ordinary(0.65, 0.75, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.65, 0.75, EpisodeDomain::Competitive)
+                .with_key("mind_episode_derby_win"),
         ),
         (
             EpisodeKind::DerbyDefeat,
-            EpisodeSpec::ordinary(0.60, -0.65, EpisodeDomain::Competitive),
+            EpisodeSpec::ordinary(0.60, -0.65, EpisodeDomain::Competitive)
+                .with_key("mind_episode_derby_defeat"),
         ),
         // The dressing room
         (
             EpisodeKind::TeammateBefriended,
-            EpisodeSpec::ordinary(0.45, 0.55, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.45, 0.55, EpisodeDomain::Social)
+                .with_key("mind_episode_befriended"),
         ),
         (
             EpisodeKind::TeammateConflict,
-            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Social)
+                .with_key("mind_episode_teammate_conflict"),
         ),
         (
             EpisodeKind::MentorSupport,
-            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Social)
+                .with_key("mind_episode_mentor_support"),
         ),
         (
             EpisodeKind::FeltIsolated,
-            EpisodeSpec::ordinary(0.55, -0.60, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.55, -0.60, EpisodeDomain::Social)
+                .with_key("mind_episode_isolated"),
         ),
         (
             EpisodeKind::WelcomedBySquad,
-            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Social)
+                .with_key("mind_episode_welcomed"),
         ),
         (
             EpisodeKind::SquadBackedHim,
-            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Social)
+                .with_key("mind_episode_squad_backed"),
         ),
         (
             EpisodeKind::SquadTurnedOnHim,
-            EpisodeSpec::ordinary(0.75, -0.80, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.75, -0.80, EpisodeDomain::Social)
+                .with_key("mind_episode_squad_turned"),
         ),
         // Fans and media
         (
             EpisodeKind::FansAdoration,
-            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Social)
+                .with_key("mind_episode_fans_adoration"),
         ),
         (
             EpisodeKind::FansHostility,
-            EpisodeSpec::ordinary(0.65, -0.70, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.65, -0.70, EpisodeDomain::Social)
+                .with_key("mind_episode_fans_hostility"),
         ),
         (
             EpisodeKind::MediaPraise,
-            EpisodeSpec::ordinary(0.35, 0.40, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.35, 0.40, EpisodeDomain::Social)
+                .with_key("mind_episode_media_praise"),
         ),
         (
             EpisodeKind::MediaAttack,
-            EpisodeSpec::ordinary(0.50, -0.55, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.50, -0.55, EpisodeDomain::Social)
+                .with_key("mind_episode_media_attack"),
         ),
         // Money
         (
             EpisodeKind::BigPayRise,
-            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Financial),
+            EpisodeSpec::ordinary(0.50, 0.60, EpisodeDomain::Financial)
+                .with_key("mind_episode_pay_rise"),
         ),
         (
             EpisodeKind::WageBelowPeers,
-            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Financial),
+            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Financial)
+                .with_key("mind_episode_wage_below_peers"),
         ),
         (
             EpisodeKind::ClubRefusedTerms,
-            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Financial),
+            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Financial)
+                .with_key("mind_episode_refused_terms"),
         ),
         (
             EpisodeKind::ClubBrokeWagePromise,
-            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Financial),
+            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Financial)
+                .with_key("mind_episode_broke_wage_promise"),
         ),
         // The body
         (
             EpisodeKind::SeriousInjury,
-            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Body),
+            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Body)
+                .with_key("mind_episode_serious_injury"),
         ),
         (
             EpisodeKind::CareerThreateningInjury,
-            EpisodeSpec::defining(0.95, -0.95, EpisodeDomain::Body),
+            EpisodeSpec::defining(0.95, -0.95, EpisodeDomain::Body)
+                .with_key("mind_episode_career_injury"),
         ),
         (
             EpisodeKind::ReturnedFromLongInjury,
-            EpisodeSpec::ordinary(0.65, 0.70, EpisodeDomain::Body),
+            EpisodeSpec::ordinary(0.65, 0.70, EpisodeDomain::Body)
+                .with_key("mind_episode_returned_from_injury"),
         ),
         // International
         (
             EpisodeKind::FirstCap,
-            EpisodeSpec::defining(0.95, 0.90, EpisodeDomain::Career),
+            EpisodeSpec::defining(0.95, 0.90, EpisodeDomain::Career)
+                .with_key("mind_episode_first_cap"),
         ),
         (
             EpisodeKind::NationalSnub,
-            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Career)
+                .with_key("mind_episode_national_snub"),
         ),
         (
             EpisodeKind::MajorTournamentSquad,
-            EpisodeSpec::ordinary(0.70, 0.75, EpisodeDomain::Career),
+            EpisodeSpec::ordinary(0.70, 0.75, EpisodeDomain::Career)
+                .with_key("mind_episode_tournament_squad"),
         ),
         (
             EpisodeKind::NationalTeamGlory,
-            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career),
+            EpisodeSpec::defining(1.00, 1.00, EpisodeDomain::Career)
+                .with_key("mind_episode_national_glory"),
         ),
         // Life
         (
             EpisodeKind::FamilySettled,
-            EpisodeSpec::ordinary(0.50, 0.55, EpisodeDomain::Life),
+            EpisodeSpec::ordinary(0.50, 0.55, EpisodeDomain::Life)
+                .with_key("mind_episode_family_settled"),
         ),
         (
             EpisodeKind::FamilyUnsettled,
-            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Life),
+            EpisodeSpec::ordinary(0.60, -0.60, EpisodeDomain::Life)
+                .with_key("mind_episode_family_unsettled"),
         ),
         (
             EpisodeKind::Bereavement,
-            EpisodeSpec::defining(0.95, -0.90, EpisodeDomain::Life),
+            EpisodeSpec::defining(0.95, -0.90, EpisodeDomain::Life)
+                .with_key("mind_episode_bereavement"),
         ),
         (
             EpisodeKind::ChildBorn,
-            EpisodeSpec::defining(0.90, 0.95, EpisodeDomain::Life),
+            EpisodeSpec::defining(0.90, 0.95, EpisodeDomain::Life)
+                .with_key("mind_episode_child_born"),
         ),
         // His career
         (
             EpisodeKind::AppointedManager,
-            EpisodeSpec::defining(0.85, 0.80, EpisodeDomain::Management),
+            EpisodeSpec::defining(0.85, 0.80, EpisodeDomain::Management)
+                .with_key("mind_episode_appointed_manager"),
         ),
         (
             EpisodeKind::SackedByClub,
-            EpisodeSpec::defining(0.95, -0.90, EpisodeDomain::Management),
+            EpisodeSpec::defining(0.95, -0.90, EpisodeDomain::Management)
+                .with_key("mind_episode_sacked"),
         ),
         (
             EpisodeKind::ResignedFromClub,
-            EpisodeSpec::ordinary(0.70, -0.30, EpisodeDomain::Management),
+            EpisodeSpec::ordinary(0.70, -0.30, EpisodeDomain::Management)
+                .with_key("mind_episode_resigned"),
         ),
         (
             EpisodeKind::CaretakerSpell,
-            EpisodeSpec::ordinary(0.45, 0.10, EpisodeDomain::Management),
+            EpisodeSpec::ordinary(0.45, 0.10, EpisodeDomain::Management)
+                .with_key("mind_episode_caretaker_spell"),
         ),
         (
             EpisodeKind::PromotedFromWithin,
-            EpisodeSpec::defining(0.80, 0.85, EpisodeDomain::Management),
+            EpisodeSpec::defining(0.80, 0.85, EpisodeDomain::Management)
+                .with_key("mind_episode_promoted_from_within"),
         ),
         (
             EpisodeKind::WonManagerOfTheMonth,
-            EpisodeSpec::ordinary(0.40, 0.55, EpisodeDomain::Management),
+            EpisodeSpec::ordinary(0.40, 0.55, EpisodeDomain::Management)
+                .with_key("mind_episode_manager_of_the_month"),
         ),
         (
             EpisodeKind::SurvivedARelegationFight,
-            EpisodeSpec::defining(0.85, 0.85, EpisodeDomain::Management),
+            EpisodeSpec::defining(0.85, 0.85, EpisodeDomain::Management)
+                .with_key("mind_episode_survived_relegation_fight"),
         ),
         (
             EpisodeKind::FailedToSurviveIt,
-            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Management),
+            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Management)
+                .with_key("mind_episode_failed_relegation_fight"),
         ),
         // The board. Three of these are betrayals rather than
         // setbacks: a refused target is a decision he disagrees
         // with, a broken promise is a different thing entirely.
         (
             EpisodeKind::BoardKeptItsPromise,
-            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Boardroom),
+            EpisodeSpec::ordinary(0.55, 0.65, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_board_kept_promise"),
         ),
         (
             EpisodeKind::BoardBrokeItsPromise,
-            EpisodeSpec::betrayal(0.85, -0.85, EpisodeDomain::Boardroom),
+            EpisodeSpec::betrayal(0.85, -0.85, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_board_broke_promise"),
         ),
         (
             EpisodeKind::BoardRefusedMyTarget,
-            EpisodeSpec::ordinary(0.55, -0.50, EpisodeDomain::Boardroom),
+            EpisodeSpec::ordinary(0.55, -0.50, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_board_refused_target"),
         ),
         (
             EpisodeKind::BoardBackedMeInTheWindow,
-            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Boardroom),
+            EpisodeSpec::ordinary(0.60, 0.70, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_board_backed_me"),
         ),
         (
             EpisodeKind::BoardSoldMyBestPlayer,
-            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Boardroom),
+            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_board_sold_best_player"),
         ),
         // The public vote of confidence. Faintly negative on
         // purpose — in football it is what a board says on the way
         // to sacking someone, and every manager knows it.
         (
             EpisodeKind::GivenAVoteOfConfidence,
-            EpisodeSpec::ordinary(0.50, -0.10, EpisodeDomain::Boardroom),
+            EpisodeSpec::ordinary(0.50, -0.10, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_vote_of_confidence"),
         ),
         (
             EpisodeKind::ChairmanUndercutMePublicly,
-            EpisodeSpec::ordinary(0.75, -0.75, EpisodeDomain::Boardroom),
+            EpisodeSpec::ordinary(0.75, -0.75, EpisodeDomain::Boardroom)
+                .with_key("mind_episode_chairman_undercut_me"),
         ),
         // The squad
         (
             EpisodeKind::LostTheDressingRoom,
-            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Squad),
+            EpisodeSpec::defining(0.90, -0.90, EpisodeDomain::Squad)
+                .with_key("mind_episode_lost_dressing_room"),
         ),
         (
             EpisodeKind::SquadFoughtForMe,
-            EpisodeSpec::ordinary(0.70, 0.80, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.70, 0.80, EpisodeDomain::Squad)
+                .with_key("mind_episode_squad_fought_for_me"),
         ),
         (
             EpisodeKind::PlayerRefusedToPlayForMe,
-            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Squad),
+            EpisodeSpec::betrayal(0.80, -0.80, EpisodeDomain::Squad)
+                .with_key("mind_episode_player_refused_to_play"),
         ),
         (
             EpisodeKind::PlayerRepaidMyFaith,
-            EpisodeSpec::ordinary(0.60, 0.75, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.60, 0.75, EpisodeDomain::Squad)
+                .with_key("mind_episode_player_repaid_faith"),
         ),
         (
             EpisodeKind::PlayerWalkedOutOnMe,
-            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.55, -0.55, EpisodeDomain::Squad)
+                .with_key("mind_episode_player_walked_out"),
         ),
         (
             EpisodeKind::PlayerLeftWithMyBlessing,
-            EpisodeSpec::ordinary(0.35, 0.30, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.35, 0.30, EpisodeDomain::Squad)
+                .with_key("mind_episode_player_left_blessing"),
         ),
         // Sign supplied by the emit site: how a reunion feels is the
         // whole question, and the catalog cannot answer it.
         (
             EpisodeKind::ReunitedWithAPlayerIKnow,
-            EpisodeSpec::ordinary(0.40, 0.0, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.40, 0.0, EpisodeDomain::Squad)
+                .with_key("mind_episode_reunited_with_player"),
         ),
         (
             EpisodeKind::SignedAPlayerIWanted,
-            EpisodeSpec::ordinary(0.50, 0.55, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.50, 0.55, EpisodeDomain::Squad)
+                .with_key("mind_episode_signed_player_i_wanted"),
         ),
         (
             EpisodeKind::SignedAPlayerIDidNotWant,
-            EpisodeSpec::ordinary(0.55, -0.50, EpisodeDomain::Squad),
+            EpisodeSpec::ordinary(0.55, -0.50, EpisodeDomain::Squad)
+                .with_key("mind_episode_signed_player_i_did_not_want"),
         ),
         // His football
         (
             EpisodeKind::MyGambleCameOff,
-            EpisodeSpec::ordinary(0.65, 0.75, EpisodeDomain::Philosophy),
+            EpisodeSpec::ordinary(0.65, 0.75, EpisodeDomain::Philosophy)
+                .with_key("mind_episode_gamble_came_off"),
         ),
         (
             EpisodeKind::MyGambleBackfired,
-            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Philosophy),
+            EpisodeSpec::ordinary(0.70, -0.70, EpisodeDomain::Philosophy)
+                .with_key("mind_episode_gamble_backfired"),
         ),
         // Standing. Shares the social domain with the player rows —
         // supporters and the press treat both the same way.
         (
             EpisodeKind::SupportersTurnedOnMe,
-            EpisodeSpec::ordinary(0.75, -0.80, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.75, -0.80, EpisodeDomain::Social)
+                .with_key("mind_episode_supporters_turned"),
         ),
         (
             EpisodeKind::SupportersSangMyName,
-            EpisodeSpec::ordinary(0.65, 0.80, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.65, 0.80, EpisodeDomain::Social)
+                .with_key("mind_episode_supporters_sang_my_name"),
         ),
         (
             EpisodeKind::MediaWroteMeOff,
-            EpisodeSpec::ordinary(0.50, -0.55, EpisodeDomain::Social),
+            EpisodeSpec::ordinary(0.50, -0.55, EpisodeDomain::Social)
+                .with_key("mind_episode_media_wrote_me_off"),
         ),
     ];
 
@@ -695,106 +801,7 @@ impl EpisodeKind {
     /// Localisation key. Every kind must have one; the i18n parity test
     /// walks [`EpisodeKind::ALL`] to enforce it.
     pub fn as_i18n_key(self) -> &'static str {
-        match self {
-            EpisodeKind::None => "mind_episode_none",
-            EpisodeKind::SeniorDebut => "mind_episode_senior_debut",
-            EpisodeKind::FirstGoalForClub => "mind_episode_first_goal",
-            EpisodeKind::WonLeagueTitle => "mind_episode_won_league",
-            EpisodeKind::WonDomesticCup => "mind_episode_won_cup",
-            EpisodeKind::WonContinentalTrophy => "mind_episode_won_continental",
-            EpisodeKind::Relegated => "mind_episode_relegated",
-            EpisodeKind::Promoted => "mind_episode_promoted",
-            EpisodeKind::SignedForClub => "mind_episode_signed",
-            EpisodeKind::SoldAgainstWill => "mind_episode_sold_against_will",
-            EpisodeKind::ReleasedByClub => "mind_episode_released",
-            EpisodeKind::LoanedOut => "mind_episode_loaned_out",
-            EpisodeKind::ContractRenewed => "mind_episode_contract_renewed",
-            EpisodeKind::CaptaincyAwarded => "mind_episode_captaincy_awarded",
-            EpisodeKind::CaptaincyRemoved => "mind_episode_captaincy_removed",
-            EpisodeKind::ClubServantMilestone => "mind_episode_club_servant",
-            EpisodeKind::ManagerPromiseKept => "mind_episode_promise_kept",
-            EpisodeKind::ManagerPromiseBroken => "mind_episode_promise_broken",
-            EpisodeKind::ManagerPublicPraise => "mind_episode_manager_praise",
-            EpisodeKind::ManagerPublicCriticism => "mind_episode_manager_criticism",
-            EpisodeKind::ManagerPrivateBacking => "mind_episode_manager_backing",
-            EpisodeKind::ManagerFrozenOut => "mind_episode_frozen_out",
-            EpisodeKind::ManagerSignedARival => "mind_episode_signed_rival",
-            EpisodeKind::ManagerLeftClub => "mind_episode_manager_left",
-            EpisodeKind::ManagerArrived => "mind_episode_manager_arrived",
-            EpisodeKind::StartedBigMatch => "mind_episode_started_big_match",
-            EpisodeKind::LeftOutOfBigMatch => "mind_episode_left_out_big_match",
-            EpisodeKind::DroppedToBench => "mind_episode_dropped",
-            EpisodeKind::WonStartingPlace => "mind_episode_won_place",
-            EpisodeKind::LostStartingPlace => "mind_episode_lost_place",
-            EpisodeKind::SubbedOffEarly => "mind_episode_subbed_early",
-            EpisodeKind::RoleDowngraded => "mind_episode_role_downgraded",
-            EpisodeKind::RoleUpgraded => "mind_episode_role_upgraded",
-            EpisodeKind::DecisiveGoal => "mind_episode_decisive_goal",
-            EpisodeKind::ManOfTheMatch => "mind_episode_motm",
-            EpisodeKind::CostlyError => "mind_episode_costly_error",
-            EpisodeKind::SentOff => "mind_episode_sent_off",
-            EpisodeKind::MissedDecisivePenalty => "mind_episode_missed_penalty",
-            EpisodeKind::PenaltySaved => "mind_episode_penalty_saved",
-            EpisodeKind::MatchSavingDisplay => "mind_episode_match_saving_display",
-            EpisodeKind::HeavyDefeat => "mind_episode_heavy_defeat",
-            EpisodeKind::DerbyWin => "mind_episode_derby_win",
-            EpisodeKind::DerbyDefeat => "mind_episode_derby_defeat",
-            EpisodeKind::TeammateBefriended => "mind_episode_befriended",
-            EpisodeKind::TeammateConflict => "mind_episode_teammate_conflict",
-            EpisodeKind::MentorSupport => "mind_episode_mentor_support",
-            EpisodeKind::FeltIsolated => "mind_episode_isolated",
-            EpisodeKind::WelcomedBySquad => "mind_episode_welcomed",
-            EpisodeKind::SquadBackedHim => "mind_episode_squad_backed",
-            EpisodeKind::SquadTurnedOnHim => "mind_episode_squad_turned",
-            EpisodeKind::FansAdoration => "mind_episode_fans_adoration",
-            EpisodeKind::FansHostility => "mind_episode_fans_hostility",
-            EpisodeKind::MediaPraise => "mind_episode_media_praise",
-            EpisodeKind::MediaAttack => "mind_episode_media_attack",
-            EpisodeKind::BigPayRise => "mind_episode_pay_rise",
-            EpisodeKind::WageBelowPeers => "mind_episode_wage_below_peers",
-            EpisodeKind::ClubRefusedTerms => "mind_episode_refused_terms",
-            EpisodeKind::ClubBrokeWagePromise => "mind_episode_broke_wage_promise",
-            EpisodeKind::SeriousInjury => "mind_episode_serious_injury",
-            EpisodeKind::CareerThreateningInjury => "mind_episode_career_injury",
-            EpisodeKind::ReturnedFromLongInjury => "mind_episode_returned_from_injury",
-            EpisodeKind::FirstCap => "mind_episode_first_cap",
-            EpisodeKind::NationalSnub => "mind_episode_national_snub",
-            EpisodeKind::MajorTournamentSquad => "mind_episode_tournament_squad",
-            EpisodeKind::NationalTeamGlory => "mind_episode_national_glory",
-            EpisodeKind::FamilySettled => "mind_episode_family_settled",
-            EpisodeKind::FamilyUnsettled => "mind_episode_family_unsettled",
-            EpisodeKind::Bereavement => "mind_episode_bereavement",
-            EpisodeKind::ChildBorn => "mind_episode_child_born",
-            EpisodeKind::AppointedManager => "mind_episode_appointed_manager",
-            EpisodeKind::SackedByClub => "mind_episode_sacked",
-            EpisodeKind::ResignedFromClub => "mind_episode_resigned",
-            EpisodeKind::CaretakerSpell => "mind_episode_caretaker_spell",
-            EpisodeKind::PromotedFromWithin => "mind_episode_promoted_from_within",
-            EpisodeKind::WonManagerOfTheMonth => "mind_episode_manager_of_the_month",
-            EpisodeKind::SurvivedARelegationFight => "mind_episode_survived_relegation_fight",
-            EpisodeKind::FailedToSurviveIt => "mind_episode_failed_relegation_fight",
-            EpisodeKind::BoardKeptItsPromise => "mind_episode_board_kept_promise",
-            EpisodeKind::BoardBrokeItsPromise => "mind_episode_board_broke_promise",
-            EpisodeKind::BoardRefusedMyTarget => "mind_episode_board_refused_target",
-            EpisodeKind::BoardBackedMeInTheWindow => "mind_episode_board_backed_me",
-            EpisodeKind::BoardSoldMyBestPlayer => "mind_episode_board_sold_best_player",
-            EpisodeKind::GivenAVoteOfConfidence => "mind_episode_vote_of_confidence",
-            EpisodeKind::ChairmanUndercutMePublicly => "mind_episode_chairman_undercut_me",
-            EpisodeKind::LostTheDressingRoom => "mind_episode_lost_dressing_room",
-            EpisodeKind::SquadFoughtForMe => "mind_episode_squad_fought_for_me",
-            EpisodeKind::PlayerRefusedToPlayForMe => "mind_episode_player_refused_to_play",
-            EpisodeKind::PlayerRepaidMyFaith => "mind_episode_player_repaid_faith",
-            EpisodeKind::PlayerWalkedOutOnMe => "mind_episode_player_walked_out",
-            EpisodeKind::PlayerLeftWithMyBlessing => "mind_episode_player_left_blessing",
-            EpisodeKind::ReunitedWithAPlayerIKnow => "mind_episode_reunited_with_player",
-            EpisodeKind::SignedAPlayerIWanted => "mind_episode_signed_player_i_wanted",
-            EpisodeKind::SignedAPlayerIDidNotWant => "mind_episode_signed_player_i_did_not_want",
-            EpisodeKind::MyGambleCameOff => "mind_episode_gamble_came_off",
-            EpisodeKind::MyGambleBackfired => "mind_episode_gamble_backfired",
-            EpisodeKind::SupportersTurnedOnMe => "mind_episode_supporters_turned",
-            EpisodeKind::SupportersSangMyName => "mind_episode_supporters_sang_my_name",
-            EpisodeKind::MediaWroteMeOff => "mind_episode_media_wrote_me_off",
-        }
+        self.spec().key
     }
 
     /// Every real kind (excluding [`EpisodeKind::None`]). Kept in

@@ -199,6 +199,62 @@ per-competition breakdown, and season totals) plus career-aggregate totals.
 - **THEN** the system SHALL still return the full season history and career totals, with team-scoped page chrome
   omitted
 
+### Requirement: Career history shows every loan spell and only meaningful parent spells
+
+The career history page SHALL show a loan row for every loan spell that existed, even with zero appearances. A parent-club row SHALL appear only when the player appeared there, covered at least 40% of that season's days, holds the debut or origin record, or carries a fee that proves a real spell. A row that does not meet this rule SHALL be hidden when another row represents the season.
+
+#### Scenario: A loan row with no appearances still appears
+
+- **WHEN** a player spends a season on loan and makes no senior appearance for the borrower
+- **THEN** the career history still shows the loan row with the borrower and the loan flag
+- **AND** the row is not dropped as an empty season
+
+#### Scenario: A bare parent registration is hidden during a loan
+
+- **WHEN** a player is on loan for the season and has a zero-appearance parent registration covering no meaningful part of it
+- **THEN** the parent row is hidden
+- **AND** the loan row alone represents that season
+
+#### Scenario: A parent row with meaningful coverage is kept
+
+- **WHEN** a player returns to his parent and a zero-appearance parent row covers at least 40% of the season's days
+- **THEN** the parent row is shown
+- **AND** it is placed according to the return-ordering rule
+
+#### Scenario: The debut record is kept
+
+- **WHEN** a player's first senior season is a zero-appearance parent registration
+- **THEN** that debut row is shown even if another row represents the season
+- **AND** later empty parent registrations do not inherit that protection
+
+### Requirement: Career history keeps consecutive loan seasons contiguous
+
+When a loan is followed by a return to the parent, the parent row SHALL appear above the loan it returned from. A parent registration that did not follow a loan SHALL stay below the loan. Consecutive loan seasons SHALL remain adjacent, including when a zero-appearance parent row survives between them.
+
+#### Scenario: Two consecutive loan seasons with a zero-appearance return
+
+- **WHEN** a player spends two seasons on loan at the same borrower and a zero-appearance parent row follows the second loan
+- **THEN** the parent row appears above the second loan
+- **AND** the two loan seasons remain adjacent
+
+#### Scenario: An early return from the final loan with meaningful coverage
+
+- **WHEN** the final loan of a multi-season spell ends early in the season and the player's zero-appearance parent row covers the rest of it
+- **THEN** the parent row appears above that final loan
+- **AND** the loan seasons remain adjacent
+
+#### Scenario: A pre-loan parent stop stays below
+
+- **WHEN** a player has a parent spell before the loan in the same season
+- **THEN** that parent row stays below the loan
+- **AND** it does not split the loan seasons
+
+#### Scenario: A last-day return does not create a split
+
+- **WHEN** a loan runs to the season's last day and the parent registration that follows has no in-season time and no continuation
+- **THEN** the parent row is not shown between the loan seasons
+- **AND** the loan seasons remain adjacent
+
 ### Requirement: Player match log page
 The system SHALL provide, for a player and an optional season filter, a chronological list of every match they
 appeared in across their career (not merely their current team's schedule), with opponent, competition, home/away

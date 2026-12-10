@@ -2,6 +2,8 @@ use super::assurance::{
     AssuranceObservation, AssuranceOffer, AssuranceReview, ConsequenceContext, MoraleConsequence,
     ReviewEvidence,
 };
+use super::pledge::RecruitmentPledge;
+use super::usage::PlayerUsage;
 use crate::PlayerSquadStatus;
 use crate::TeamType;
 use crate::club::player::adaptation::PendingSigning;
@@ -780,6 +782,126 @@ impl ManagerPromise {
     }
 }
 
+/// The player-level facts every due promise is judged against in one review.
+struct PromiseReview<'a> {
+    player: u32,
+    date: NaiveDate,
+    club: Option<u32>,
+    usage: PlayerUsage,
+    minimum_loan_appearances: Option<u16>,
+    opportunity_judgeable: bool,
+    high_squad_status: bool,
+    recent_events: &'a [HappinessEvent],
+    pledges: &'a [RecruitmentPledge],
+}
+
+/// What to do with one promise after judging it.
+enum PromiseVerdict {
+    /// Still owed or not yet judgeable: keep it on the list.
+    Keep,
+    /// Consumed without an outcome (unobservable, or covered by a pledge).
+    Drop,
+    /// Due and judged: drop it and settle this outcome.
+    Settled(super::settlement::AssuranceOutcome, f32),
+}
+
+impl PromiseReview<'_> {
+    fn evidence(&self, promise: &ManagerPromise) -> ReviewEvidence {
+        ReviewEvidence {
+            player: self.player,
+            date: self.date,
+            club: self.club,
+            usage: self.usage,
+            minimum_loan_appearances: self.minimum_loan_appearances,
+            opportunity_judgeable: self.opportunity_judgeable,
+            in_preferred_position: u32::from(promise.origin.in_position) * 2
+                > u32::from(promise.origin.known_assignments),
+            high_squad_status: self.high_squad_status,
+        }
+    }
+
+    fn judge(&self, promise: &ManagerPromise) -> PromiseVerdict {
+        let evidence = self.evidence(promise);
+        if self.pledges.iter().any(|pledge| pledge.covers(promise)) {
+            evidence.report(promise, AssuranceReview::CoveredByPledge);
+            return PromiseVerdict::Keep;
+        }
+        if self.date < promise.deadline {
+            return PromiseVerdict::Keep;
+        }
+        let since_promise = promise.usage_since_promise(self.usage);
+        if promise
+            .involvement_progress(self.usage, self.minimum_loan_appearances)
+            .is_some()
+            && since_promise.eligible == 0
+        {
+            evidence.report(promise, AssuranceReview::NoEligibleFixture);
+            return PromiseVerdict::Keep;
+        }
+
+        if promise.kind == ManagerPromiseKind::PreferredPosition
+            && promise.origin.known_assignments < 3
+        {
+            evidence.report(promise, AssuranceReview::Unobservable);
+            return PromiseVerdict::Drop;
+        }
+        let kept = promise.is_kept(
+            self.usage,
+            self.minimum_loan_appearances,
+            self.date,
+            evidence.in_preferred_position,
+            self.high_squad_status,
+            self.recent_events,
+        );
+
+        // Zero-match invariant: a playing-time / loan-development promise
+        // can't be "broken" before the club has given the player real
+        // eligible match opportunities and the grace / sample rules are
+        // satisfied. Keep it pending instead of firing a PromiseBroken on
+        // elapsed days alone. An unnumbered "you'll play more" uses a
+        // calendar estimate. A player who took every available appearance
+        // has yet to be passed over.
+        let no_chance_overlooked = promise.kind == ManagerPromiseKind::PlayingTime
+            && promise.target_value == 0
+            && since_promise.appearances >= since_promise.eligible;
+        if !kept
+            && matches!(
+                promise.kind,
+                ManagerPromiseKind::PlayingTime | ManagerPromiseKind::LoanDevelopment
+            )
+            && (!self.opportunity_judgeable || no_chance_overlooked)
+        {
+            evidence.report(promise, AssuranceReview::AwaitingOpportunities);
+            return PromiseVerdict::Keep;
+        }
+
+        // Importance × credibility weighting. Kept lifts ~half as hard as a
+        // broken promise hurts ("hard to build, easy to lose"), mirroring the
+        // rapport asymmetry.
+        let weight = promise.outcome_weight();
+        evidence.report(
+            promise,
+            if kept {
+                AssuranceReview::Kept
+            } else {
+                AssuranceReview::Missed
+            },
+        );
+        let id = super::settlement::AssuranceId::ordinary(evidence.player, promise);
+        PromiseVerdict::Settled(
+            super::settlement::AssuranceOutcome::new(
+                id,
+                self.date,
+                promise.deadline,
+                promise.target_value,
+                promise.involvement_progress(self.usage, self.minimum_loan_appearances),
+                kept,
+            ),
+            weight,
+        )
+    }
+}
+
 impl Player {
     pub fn builder() -> PlayerBuilder {
         PlayerBuilder::new()
@@ -1372,7 +1494,7 @@ impl Player {
 
     /// Keep a separate receipt for each due and observable term.
     fn evaluate_promises(&mut self, now: NaiveDate, club_id: Option<u32>) -> PromiseOutcomes {
-        let usage = super::usage::PlayerUsage::of(self);
+        let usage = PlayerUsage::of(self);
         let mut outcomes = Vec::new();
 
         // Snapshot whether a KeyPlayer / FirstTeamRegular status currently
@@ -1386,9 +1508,9 @@ impl Player {
             .as_ref()
             .and_then(|c| c.loan_min_appearances);
 
-        // Match-opportunity gate for playing-time promises. A "you'll play"
-        // / loan-development promise must not be judged broken until the
-        // club has actually played eligible official matches the player was
+        // Match-opportunity gate for playing-time promises. A "you'll play" /
+        // loan-development promise must not be judged broken until the club
+        // has actually played eligible official matches the player was
         // overlooked for AND the grace / sample rules are met.
         let pt_cfg = PlayingTimeFrustrationConfig::default();
         let pt_opp = self.playing_time_opportunity(now);
@@ -1396,102 +1518,26 @@ impl Player {
         let playing_time_judgeable = pt_opp
             .can_judge(pt_status.as_ref(), &pt_cfg, loan_min_apps)
             .is_some();
-        let recent_events = &self.happiness.recent_events;
-        let evidence = ReviewEvidence {
+
+        let review = PromiseReview {
             player: self.id,
             date: now,
             club: club_id,
             usage,
             minimum_loan_appearances: loan_min_apps,
             opportunity_judgeable: playing_time_judgeable,
-            in_preferred_position: false,
             high_squad_status: high_status,
+            recent_events: &self.happiness.recent_events,
+            pledges: &self.decision_history.recruitment_pledges,
         };
 
-        self.promises.retain(|p| {
-            let evidence = ReviewEvidence {
-                in_preferred_position: u32::from(p.origin.in_position) * 2
-                    > u32::from(p.origin.known_assignments),
-                ..evidence
-            };
-            if self
-                .decision_history
-                .recruitment_pledges
-                .iter()
-                .any(|pledge| pledge.covers(p))
-            {
-                evidence.report(p, AssuranceReview::CoveredByPledge);
-                return true;
+        self.promises.retain(|p| match review.judge(p) {
+            PromiseVerdict::Keep => true,
+            PromiseVerdict::Drop => false,
+            PromiseVerdict::Settled(outcome, weight) => {
+                outcomes.push((outcome, weight));
+                false
             }
-            if now < p.deadline {
-                return true;
-            }
-            let since_promise = p.usage_since_promise(usage);
-            if p.involvement_progress(usage, loan_min_apps).is_some() && since_promise.eligible == 0
-            {
-                evidence.report(p, AssuranceReview::NoEligibleFixture);
-                return true;
-            }
-
-            if p.kind == ManagerPromiseKind::PreferredPosition && p.origin.known_assignments < 3 {
-                evidence.report(p, AssuranceReview::Unobservable);
-                return false;
-            }
-            let kept = p.is_kept(
-                usage,
-                loan_min_apps,
-                now,
-                evidence.in_preferred_position,
-                high_status,
-                recent_events,
-            );
-
-            // Zero-match invariant: a playing-time / loan-development
-            // promise can't be "broken" before the club has given the player
-            // real eligible match opportunities and the grace / sample rules
-            // are satisfied. Keep it pending instead of firing a
-            // PromiseBroken on elapsed days alone.
-            // An unnumbered "you'll play more" uses a calendar estimate. A player
-            // who took every available appearance has yet to be passed over.
-            let no_chance_overlooked = p.kind == ManagerPromiseKind::PlayingTime
-                && p.target_value == 0
-                && since_promise.appearances >= since_promise.eligible;
-            if !kept
-                && matches!(
-                    p.kind,
-                    ManagerPromiseKind::PlayingTime | ManagerPromiseKind::LoanDevelopment
-                )
-                && (!playing_time_judgeable || no_chance_overlooked)
-            {
-                evidence.report(p, AssuranceReview::AwaitingOpportunities);
-                return true;
-            }
-
-            // Importance × credibility weighting. Kept lifts ~half as hard
-            // as a broken promise hurts ("hard to build, easy to lose")
-            // mirroring the rapport asymmetry.
-            let weight = p.outcome_weight();
-            evidence.report(
-                p,
-                if kept {
-                    AssuranceReview::Kept
-                } else {
-                    AssuranceReview::Missed
-                },
-            );
-            let id = super::settlement::AssuranceId::ordinary(evidence.player, p);
-            outcomes.push((
-                super::settlement::AssuranceOutcome::new(
-                    id,
-                    now,
-                    p.deadline,
-                    p.target_value,
-                    p.involvement_progress(usage, loan_min_apps),
-                    kept,
-                ),
-                weight,
-            ));
-            false
         });
 
         outcomes

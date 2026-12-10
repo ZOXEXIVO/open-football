@@ -129,6 +129,23 @@ struct ForeignBorrower<'a> {
     open_requests: Vec<TransferRequest>,
 }
 
+/// The per-club lookups and numbers a cross-border borrower turn runs on,
+/// resolved once before the final assembly.
+struct BorrowerFacts<'a> {
+    max_loan_fee: f64,
+    avg_ability: u8,
+    scout_regions: Vec<ScoutingRegion>,
+    scout_countries: Vec<(u32, u8)>,
+    max_scans: usize,
+    position_depth: BorrowerPositionDepth,
+    profile: Option<LoanBorrowerProfile>,
+    buyer_ctx: Suitor<'a>,
+    taste: BorrowerTaste,
+    foreign_slots: ForeignSlotCount,
+    pending_foreign: u32,
+    open_requests: Vec<TransferRequest>,
+}
+
 impl ForeignBorrower<'_> {
     /// Floor under the knowledge half of the reach — a club may LOOK at a
     /// market it does not work. The same floor
@@ -1031,10 +1048,7 @@ impl ForeignLoanScan {
         placement_reach: &'a PlacementReachIndex,
         invited: bool,
     ) -> Option<ForeignBorrower<'a>> {
-        let pending_loans = &load.pending_loans;
-        let active_counts = &load.active_counts;
         let club = &country.clubs[club_idx];
-
         let plan = &club.transfer_plan;
         if !plan.initialized && !invited {
             return None;
@@ -1042,23 +1056,56 @@ impl ForeignLoanScan {
 
         let team = club.teams.main()?;
         let rep_level = team.reputation.level();
-        // Who runs the ORDINARY foreign loan scan — the request path
-        // plus the proactive pickup, over the whole foreign pool — and
-        // who runs the COMPATRIOT SWEEP instead.
+        // Who runs the ORDINARY foreign loan scan — the request path plus the
+        // proactive pickup, over the whole foreign pool — and who runs the
+        // COMPATRIOT SWEEP instead.
         let (ordinary_foreign_scan, compatriot_sweep) = if invited {
             (true, false)
         } else {
             Self::scan_modes(club, plan, board, rep_level)?
         };
-        // The slice each branch actually looks at.
         let borrower_league_rep = LoanPipeline::club_league_reputation(country, club);
 
-        // Check concurrent negotiation limits
-        let actual_active = active_counts.get(&club.id).copied().unwrap_or(0);
+        // Check concurrent negotiation limits.
+        let actual_active = load.active_counts.get(&club.id).copied().unwrap_or(0);
         if actual_active >= plan.max_concurrent_negotiations {
             return None;
         }
 
+        let facts = Self::borrower_facts(
+            country,
+            club,
+            team,
+            date,
+            load,
+            borrower_league_rep,
+            rep_level,
+        );
+        Some(Self::assemble_borrower(
+            country,
+            club,
+            team,
+            plan,
+            date,
+            market_map,
+            placement_reach,
+            ordinary_foreign_scan,
+            compatriot_sweep,
+            borrower_league_rep,
+            facts,
+        ))
+    }
+
+    /// The per-club numbers and lookups the borrower turn reads, resolved once.
+    fn borrower_facts<'a>(
+        country: &'a Country,
+        club: &'a Club,
+        team: &Team,
+        date: NaiveDate,
+        load: &MarketLoad,
+        borrower_league_rep: u16,
+        rep_level: ReputationLevel,
+    ) -> BorrowerFacts<'a> {
         let balance = club.finance.balance.balance;
         let max_loan_fee = if balance < 0 {
             30_000.0
@@ -1066,46 +1113,25 @@ impl ForeignLoanScan {
             (balance as f64 * 0.15).min(500_000.0)
         };
 
-        let avg_ability = {
-            let avg = team.players.current_ability_avg();
-            if avg == 0 { 50 } else { avg }
-        };
-
-        // Get scout known regions for this club
-        let scout_regions = Self::scout_regions(club);
-        // …and the COUNTRY axis of the same department, which is the unit
-        // market knowledge is measured in. Inverted for the reason the buy
-        // side inverts it: a scout knows a handful of countries, so one
-        // pass over the department answers every question the scan will
-        // ask.
-        let scout_countries = Self::scout_country_levels(club);
-
-        // Check unfulfilled transfer requests. Emergency
-        // free-agent depth requests are excluded — they're
-        // serviced by the free-agent matcher only, not by loans.
-        let max_scans: usize = match rep_level {
-            ReputationLevel::Elite => 3,
-            _ => 2,
-        };
-
-        // Borrower-side depth snapshot — the same gate the
-        // domestic scan uses to avoid loaning into an already-full
-        // position. Building it once here keeps the filter inside
-        // `foreign_loans.iter()` cheap.
-        let borrower_position_depth = BorrowerPositionDepth::snapshot(team)
-            .with_pending_loans(pending_loans.get(&club.id).map_or(&[], |v| v.as_slice()));
-        // What this club's year and payroll can carry — the same two
-        // money terms the domestic scan prices, which cross a border
-        // unchanged: a Segunda club's revenue is a Segunda club's
-        // revenue whoever the parent is.
-        let foreign_borrower_profile = LoanBorrowerProfile::of(club, date, borrower_league_rep);
-
+        // Borrower-side depth snapshot — the same gate the domestic scan uses
+        // to avoid loaning into an already-full position. Building it once here
+        // keeps the filter inside `foreign_loans.iter()` cheap.
+        let position_depth = BorrowerPositionDepth::snapshot(team).with_pending_loans(
+            load.pending_loans
+                .get(&club.id)
+                .map_or(&[], |v| v.as_slice()),
+        );
+        // What this club's year and payroll can carry — the same two money
+        // terms the domestic scan prices, which cross a border unchanged: a
+        // Segunda club's revenue is a Segunda club's revenue whoever the
+        // parent is.
+        let profile = LoanBorrowerProfile::of(club, date, borrower_league_rep);
         // Staged-plausibility buyer context, built once per club so the
-        // foreign-loan filter can run the same cross-border veto the
-        // scouting / permanent paths use. The candidate `PlayerSummary`
-        // carries the seller-side context, so no selling-country ref is
-        // needed here.
-        let buyer_loan_ctx = Suitor::of(country, club, date);
+        // foreign-loan filter can run the same cross-border veto the scouting /
+        // permanent paths use. The candidate `PlayerSummary` carries the
+        // seller-side context, so no selling-country ref is needed here.
+        let buyer_ctx = Suitor::of(country, club, date);
+        let avg_ability = Self::squad_average(team);
 
         // Same preference model the domestic scan uses. The cross-border
         // branches ranked on `(same_region, skill_ability)`, which made the
@@ -1126,21 +1152,60 @@ impl ForeignLoanScan {
             avg_ability,
             max_loan_fee,
         );
-        let open_requests: Vec<TransferRequest> = plan
-            .transfer_requests
+
+        BorrowerFacts {
+            max_loan_fee,
+            avg_ability,
+            scout_regions: Self::scout_regions(club),
+            scout_countries: Self::scout_country_levels(club),
+            max_scans: match rep_level {
+                ReputationLevel::Elite => 3,
+                _ => 2,
+            },
+            position_depth,
+            profile,
+            buyer_ctx,
+            taste,
+            foreign_slots: SquadRegistrationLimits::new(country.id, &country.regulations)
+                .count(club),
+            pending_foreign: load.pending_foreign.get(&club.id).copied().unwrap_or(0),
+            open_requests: Self::open_transfer_requests(&club.transfer_plan),
+        }
+    }
+
+    /// The squad average a loan target is read against; zero reads as 50.
+    fn squad_average(team: &Team) -> u8 {
+        let avg = team.players.current_ability_avg();
+        if avg == 0 { 50 } else { avg }
+    }
+
+    /// The club's live requests — fulfilled and abandoned ones are done.
+    fn open_transfer_requests(plan: &ClubTransferPlan) -> Vec<TransferRequest> {
+        plan.transfer_requests
             .iter()
             .filter(|r| {
                 r.status != TransferRequestStatus::Fulfilled
                     && r.status != TransferRequestStatus::Abandoned
             })
             .cloned()
-            .collect();
-        // Cultural proximity stays a preference, as it was — but as a
+            .collect()
+    }
 
-        // The request path walks the whole foreign pool by position
-        // group, so it belongs to the ordinary scan alone — a
-
-        Some(ForeignBorrower {
+    /// Build the resolved borrower turn from its gating and facts.
+    fn assemble_borrower<'a>(
+        country: &'a Country,
+        club: &'a Club,
+        team: &'a Team,
+        plan: &'a ClubTransferPlan,
+        date: NaiveDate,
+        market_map: &'a MarketMap,
+        placement_reach: &'a PlacementReachIndex,
+        ordinary_foreign_scan: bool,
+        compatriot_sweep: bool,
+        borrower_league_rep: u16,
+        facts: BorrowerFacts<'a>,
+    ) -> ForeignBorrower<'a> {
+        ForeignBorrower {
             football: LoanFootballBoard::new(
                 country,
                 club,
@@ -1158,24 +1223,23 @@ impl ForeignLoanScan {
             ordinary_foreign_scan,
             compatriot_sweep,
             borrower_league_rep,
-            max_loan_fee,
-            avg_ability,
-            scout_regions,
-            max_scans,
-            borrower_position_depth,
-            foreign_borrower_profile,
-            buyer_loan_ctx,
-            taste,
-            foreign_slots: SquadRegistrationLimits::new(country.id, &country.regulations)
-                .count(club),
-            pending_foreign: load.pending_foreign.get(&club.id).copied().unwrap_or(0),
-            scout_countries,
+            max_loan_fee: facts.max_loan_fee,
+            avg_ability: facts.avg_ability,
+            scout_regions: facts.scout_regions,
+            max_scans: facts.max_scans,
+            borrower_position_depth: facts.position_depth,
+            foreign_borrower_profile: facts.profile,
+            buyer_loan_ctx: facts.buyer_ctx,
+            taste: facts.taste,
+            foreign_slots: facts.foreign_slots,
+            pending_foreign: facts.pending_foreign,
+            scout_countries: facts.scout_countries,
             knowledge: RefCell::new(FxHashMap::default()),
             market_map,
             placement_reach,
             date,
-            open_requests,
-        })
+            open_requests: facts.open_requests,
+        }
     }
 
     /// Which of the two cross-border branches this club runs, if any.

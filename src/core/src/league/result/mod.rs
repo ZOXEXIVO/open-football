@@ -19,7 +19,15 @@ use crate::r#match::MatchResult;
 use crate::r#match::TeamScore;
 use crate::world::SimulatorData;
 use crate::{MatchHistoryItem, SimulationResult};
+use chrono::{NaiveDateTime, NaiveTime};
 use std::sync::Arc;
+
+/// Which half of a fixture a history entry is written for.
+#[derive(Clone, Copy)]
+enum FixtureSide {
+    Home,
+    Away,
+}
 
 pub struct LeagueResult {
     pub league_id: u32,
@@ -135,7 +143,7 @@ impl LeagueResult {
             .and_then(|d| d.fixture)
             .map_or(today, |f| f.date.and_time(today.time()));
 
-        // Update league schedule (skip for friendlies without a league)
+        // Update league schedule (skip for friendlies without a league).
         let kickoff = data.league_mut(result.league_id).and_then(|league| {
             league
                 .schedule
@@ -143,106 +151,106 @@ impl LeagueResult {
             league.schedule.kickoff_of(&result.id).map(|at| at.time())
         });
         let match_id: Arc<str> = Arc::from(result.id.as_str());
-
         let home_team_id = result.score.home_team.team_id;
         let away_team_id = result.score.away_team.team_id;
-        // Credit a home match against the club's matchday counter so the
-        // monthly finance pass can scale the gate by actual fixtures
-        // rather than a hardcoded `* 2`. Friendlies don't draw paying
-        // crowds for the model, so they're skipped.
-        if !update && !result.friendly {
-            let home_club_id = data.team(home_team_id).map(|t| t.club_id);
-            if let Some(club_id) = home_club_id
-                && let Some(home_club) = data.club_mut(club_id)
-            {
-                home_club.finance.record_home_match();
-            }
-        }
-        // Pull the per-side final tactic the engine recorded — captures
-        // any in-match shape change so the team's match history mirrors
-        // what the coach really did, not just what was on the team
-        // sheet.
-        let final_home_tactic = result.details.as_ref().and_then(|d| d.final_home_tactic);
-        let final_away_tactic = result.details.as_ref().and_then(|d| d.final_away_tactic);
-        let tactic_summary = result.details.as_ref().map(|d| {
-            (
-                (
-                    d.starting_home_tactic,
-                    d.coach_home.first_shape_change_minute(),
-                ),
-                (
-                    d.starting_away_tactic,
-                    d.coach_away.first_shape_change_minute(),
-                ),
-            )
-        });
-        let home_starting_eleven = result
-            .details
-            .as_ref()
-            .map(|d| d.left_team_players.starter_slots.clone())
-            .unwrap_or_default();
-        let away_starting_eleven = result
-            .details
-            .as_ref()
-            .map(|d| d.right_team_players.starter_slots.clone())
-            .unwrap_or_default();
-        let home_substitutes_used = result
-            .details
-            .as_ref()
-            .map(|d| d.left_team_players.substitutes_used.clone())
-            .unwrap_or_default();
-        let away_substitutes_used = result
-            .details
-            .as_ref()
-            .map(|d| d.right_team_players.substitutes_used.clone())
-            .unwrap_or_default();
 
+        Self::credit_home_gate(result, data, update, home_team_id);
+
+        let home_item = Self::history_item(
+            result,
+            now,
+            FixtureSide::Home,
+            Arc::clone(&match_id),
+            kickoff,
+        );
         let home_team = data
             .team_mut(home_team_id)
             .unwrap_or_else(|| panic!("home team not found: {}", home_team_id));
-        let mut home_item = MatchHistoryItem::new(
-            now,
-            // rival is the OPPONENT, not us. The legacy code stored the
-            // team's own id here, which broke every consumer that read
-            // `rival_team_id` to find the opposing club (web tactics
-            // history, opponent-tactic feed, etc.).
-            away_team_id,
-            (
-                TeamScore::from(&result.score.home_team),
-                TeamScore::from(&result.score.away_team),
-            ),
-        )
-        .with_venue(true)
-        .with_tactic(final_home_tactic)
-        .with_starting_eleven(home_starting_eleven)
-        .with_substitutes_used(home_substitutes_used)
-        .with_fixture(Arc::clone(&match_id), result.league_id, kickoff);
-        if let Some(((start, change_minute), _)) = tactic_summary {
-            home_item = home_item.with_tactic_summary(start, final_home_tactic, change_minute);
-        }
-        home_item.lineups_applied = result.details.is_some();
         home_team.match_history.record_result(home_item, update);
 
+        let away_item = Self::history_item(result, now, FixtureSide::Away, match_id, kickoff);
         let away_team = data
             .team_mut(away_team_id)
             .unwrap_or_else(|| panic!("away team not found: {}", away_team_id));
-        let mut away_item = MatchHistoryItem::new(
-            now,
-            home_team_id,
-            (
+        away_team.match_history.record_result(away_item, update);
+    }
+
+    /// Credit a home match against the club's matchday counter so the monthly
+    /// finance pass can scale the gate by actual fixtures rather than a
+    /// hardcoded `* 2`. Friendlies don't draw paying crowds for the model, so
+    /// they're skipped.
+    fn credit_home_gate<D: data_access::LeagueProcessAccess>(
+        result: &MatchResult,
+        data: &mut D,
+        update: bool,
+        home_team_id: u32,
+    ) {
+        if update || result.friendly {
+            return;
+        }
+        let home_club_id = data.team(home_team_id).map(|t| t.club_id);
+        if let Some(club_id) = home_club_id
+            && let Some(home_club) = data.club_mut(club_id)
+        {
+            home_club.finance.record_home_match();
+        }
+    }
+
+    /// The history entry this side writes for the fixture. The opponent id,
+    /// scoreline, shape and lineup are all read from the same result, so the
+    /// home and away entries cannot drift apart.
+    fn history_item(
+        result: &MatchResult,
+        now: NaiveDateTime,
+        side: FixtureSide,
+        match_id: Arc<str>,
+        kickoff: Option<NaiveTime>,
+    ) -> MatchHistoryItem {
+        let details = result.details.as_ref();
+        let (is_home, opponent_team_id, own_score, other_score, lineup, tactic) = match side {
+            FixtureSide::Home => (
+                true,
+                result.score.away_team.team_id,
+                TeamScore::from(&result.score.home_team),
+                TeamScore::from(&result.score.away_team),
+                details.map(|d| &d.left_team_players),
+                details.map(|d| {
+                    (
+                        d.starting_home_tactic,
+                        d.final_home_tactic,
+                        d.coach_home.first_shape_change_minute(),
+                    )
+                }),
+            ),
+            FixtureSide::Away => (
+                false,
+                result.score.home_team.team_id,
                 TeamScore::from(&result.score.away_team),
                 TeamScore::from(&result.score.home_team),
+                details.map(|d| &d.right_team_players),
+                details.map(|d| {
+                    (
+                        d.starting_away_tactic,
+                        d.final_away_tactic,
+                        d.coach_away.first_shape_change_minute(),
+                    )
+                }),
             ),
-        )
-        .with_venue(false)
-        .with_tactic(final_away_tactic)
-        .with_starting_eleven(away_starting_eleven)
-        .with_substitutes_used(away_substitutes_used)
-        .with_fixture(match_id, result.league_id, kickoff);
-        if let Some((_, (start, change_minute))) = tactic_summary {
-            away_item = away_item.with_tactic_summary(start, final_away_tactic, change_minute);
+        };
+
+        let starting_eleven = lineup.map_or_else(Vec::new, |l| l.starter_slots.clone());
+        let substitutes_used = lineup.map_or_else(Vec::new, |l| l.substitutes_used.clone());
+        let mut item = MatchHistoryItem::new(now, opponent_team_id, (own_score, other_score))
+            .with_venue(is_home)
+            .with_tactic(tactic.and_then(|(_, final_tactic, _)| final_tactic))
+            .with_starting_eleven(starting_eleven)
+            .with_substitutes_used(substitutes_used)
+            .with_fixture(match_id, result.league_id, kickoff);
+
+        if let Some((starting_tactic, final_tactic, change_minute)) = tactic {
+            item = item.with_tactic_summary(starting_tactic, final_tactic, change_minute);
         }
-        away_item.lineups_applied = result.details.is_some();
-        away_team.match_history.record_result(away_item, update);
+        item.lineups_applied = details.is_some();
+        item
     }
 }

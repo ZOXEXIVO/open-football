@@ -1212,143 +1212,149 @@ impl<'a> SquadReview<'a> {
 
     /// STEP 5 — small-club squad padding and loan needs.
     fn padding_and_loan_requests(&self, ledger: &mut ReviewLedger) {
-        let club = self.club;
-        let rep_level = self.rep_level;
-        let squad = self.squad.as_slice();
-        let avg_ability = self.avg_ability;
-        let available_budget = ledger.available_budget;
-        let discretionary_unit = ledger.discretionary_unit;
-        let mut budget_used = ledger.budget_used;
-        let mut next_id = ledger.next_id;
-        let mut requests = take(&mut ledger.requests);
-
-        // ──────────────────────────────────────────────────────────
-        // STEP 5: Small club squad padding & loan needs
-        // ──────────────────────────────────────────────────────────
-
         let is_small = matches!(
-            rep_level,
+            self.rep_level,
             ReputationLevel::Regional | ReputationLevel::Local | ReputationLevel::Amateur
         );
-
-        if is_small {
-            // Squad below the published first-team minimum? Request
-            // group-aware padding rather than a stack of generic
-            // midfielders. Iterates the same signing-plan helper the
-            // emergency free-agent pass uses, so the two paths can't
-            // disagree about which group is actually missing bodies.
-            if squad.len() < MIN_FIRST_TEAM_SQUAD {
-                let needs = FirstTeamSquadNeeds::for_club(club);
-                let mut emitted = 0u8;
-                // Keep generated-padding-per-tick at 3 to match the
-                // previous behaviour — the goal is gentle catch-up,
-                // not an avalanche of low-quality signings every
-                // weekly evaluation cycle.
-                let max_pad_requests = 3u8;
-                for slot in needs.signing_plan() {
-                    if emitted >= max_pad_requests {
-                        break;
-                    }
-                    // In-batch dedup: a Critical FormationGap emitted by
-                    // step 3 THIS evaluation already covers the group —
-                    // stacking an Optional padding request on top gave
-                    // one hole two independent pursuit tracks. (The
-                    // pass-2 filter only dedups new-vs-existing, never
-                    // within the batch.)
-                    if requests
-                        .iter()
-                        .any(|r| r.position.position_group() == slot.group)
-                    {
-                        continue;
-                    }
-                    // Padding allocates `budget_per_need * 0.3` so a
-                    // small club still leaves headroom for upgrades.
-                    // Free-agent fee is zero, but the same request
-                    // can also be filled by a cheap paid signing —
-                    // when budget is exhausted we still emit the
-                    // request with zero allocation so the FA matcher
-                    // and emergency pass can both react.
-                    let alloc =
-                        (discretionary_unit * 0.3).min((available_budget - budget_used).max(0.0));
-                    let representative_pos =
-                        EmergencyGroupSlot::representative_position(slot.group);
-                    requests.push(TransferRequest::new(
-                        next_id,
-                        representative_pos,
-                        TransferNeedPriority::Optional,
-                        TransferNeedReason::SquadPadding,
-                        avg_ability.saturating_sub(20),
-                        avg_ability.saturating_sub(10),
-                        alloc.max(0.0),
-                    ));
-                    next_id += 1;
-                    if alloc > 0.0 {
-                        budget_used += alloc;
-                    }
-                    emitted += 1;
-                }
-            }
-
-            // No experienced players? Request one
-            let has_experienced = squad
-                .iter()
-                .any(|p| p.age >= 28 && p.current_ability >= avg_ability);
-            if !has_experienced && budget_used < available_budget {
-                let alloc = (discretionary_unit * 0.3).min(available_budget - budget_used);
-                if alloc > 0.0 {
-                    requests.push(TransferRequest::new(
-                        next_id,
-                        PlayerPositionType::MidfielderCenter,
-                        TransferNeedPriority::Optional,
-                        TransferNeedReason::ExperiencedHead,
-                        avg_ability.saturating_sub(5),
-                        avg_ability,
-                        alloc,
-                    ));
-                    next_id += 1;
-                    budget_used += alloc;
-                }
-            }
-
-            // Long-term injuries? Request cover
-            let long_injured: Vec<_> = squad
-                .iter()
-                .filter(|p| p.is_injured && p.recovery_days > 30)
-                .collect();
-            for injured in long_injured.iter().take(2) {
-                if budget_used >= available_budget {
-                    break;
-                }
-                // In-batch dedup: the injury usually IS why step 3 already
-                // emitted a gap/depth request for this group — a second
-                // request would give the same hole two pursuit tracks.
-                if requests.iter().any(|r| {
-                    r.position.position_group() == injured.primary_position.position_group()
-                }) {
-                    continue;
-                }
-                let alloc = (discretionary_unit * 0.3).min(available_budget - budget_used);
-                if alloc <= 0.0 {
-                    break;
-                }
-
-                requests.push(TransferRequest::new(
-                    next_id,
-                    injured.primary_position,
-                    TransferNeedPriority::Important,
-                    TransferNeedReason::InjuryCoverLoan,
-                    avg_ability.saturating_sub(15),
-                    avg_ability.saturating_sub(5),
-                    alloc,
-                ));
-                next_id += 1;
-                budget_used += alloc;
-            }
+        if !is_small {
+            return;
         }
 
-        ledger.requests = requests;
-        ledger.budget_used = budget_used;
-        ledger.next_id = next_id;
+        self.request_squad_padding(ledger);
+        self.request_experienced_head(ledger);
+        self.request_injury_cover(ledger);
+    }
+
+    /// Squad below the published first-team minimum? Request group-aware
+    /// padding rather than a stack of generic midfielders. Iterates the same
+    /// signing-plan helper the emergency free-agent pass uses, so the two
+    /// paths can't disagree about which group is actually missing bodies.
+    fn request_squad_padding(&self, ledger: &mut ReviewLedger) {
+        if self.squad.len() >= MIN_FIRST_TEAM_SQUAD {
+            return;
+        }
+
+        let needs = FirstTeamSquadNeeds::for_club(self.club);
+        // Keep generated-padding-per-tick at 3 to match the previous
+        // behaviour — the goal is gentle catch-up, not an avalanche of
+        // low-quality signings every weekly evaluation cycle.
+        let mut emitted = 0u8;
+        for slot in needs.signing_plan() {
+            if emitted >= 3 {
+                break;
+            }
+            // In-batch dedup: a Critical FormationGap emitted by step 3 THIS
+            // evaluation already covers the group — stacking an Optional
+            // padding request on top gave one hole two independent pursuit
+            // tracks. (The pass-2 filter only dedups new-vs-existing, never
+            // within the batch.)
+            if ledger
+                .requests
+                .iter()
+                .any(|r| r.position.position_group() == slot.group)
+            {
+                continue;
+            }
+            // Padding allocates `budget_per_need * 0.3` so a small club still
+            // leaves headroom for upgrades. Free-agent fee is zero, but the
+            // same request can also be filled by a cheap paid signing — when
+            // budget is exhausted we still emit the request with zero
+            // allocation so the FA matcher and emergency pass can both react.
+            let alloc = self.padding_allocation(ledger);
+            let representative_pos = EmergencyGroupSlot::representative_position(slot.group);
+            ledger.requests.push(TransferRequest::new(
+                ledger.next_id,
+                representative_pos,
+                TransferNeedPriority::Optional,
+                TransferNeedReason::SquadPadding,
+                self.avg_ability.saturating_sub(20),
+                self.avg_ability.saturating_sub(10),
+                alloc.max(0.0),
+            ));
+            ledger.next_id += 1;
+            if alloc > 0.0 {
+                ledger.budget_used += alloc;
+            }
+            emitted += 1;
+        }
+    }
+
+    /// The squad has no senior head to lean on. Ask for one experienced
+    /// midfielder while there is money left.
+    fn request_experienced_head(&self, ledger: &mut ReviewLedger) {
+        let has_experienced = self
+            .squad
+            .iter()
+            .any(|p| p.age >= 28 && p.current_ability >= self.avg_ability);
+        if has_experienced || ledger.budget_used >= ledger.available_budget {
+            return;
+        }
+
+        let alloc = self.padding_allocation(ledger);
+        if alloc <= 0.0 {
+            return;
+        }
+
+        ledger.requests.push(TransferRequest::new(
+            ledger.next_id,
+            PlayerPositionType::MidfielderCenter,
+            TransferNeedPriority::Optional,
+            TransferNeedReason::ExperiencedHead,
+            self.avg_ability.saturating_sub(5),
+            self.avg_ability,
+            alloc,
+        ));
+        ledger.next_id += 1;
+        ledger.budget_used += alloc;
+    }
+
+    /// Long-term injuries? Request cover for up to two of them, group-deduped
+    /// against requests step 3 already raised.
+    fn request_injury_cover(&self, ledger: &mut ReviewLedger) {
+        let long_injured: Vec<_> = self
+            .squad
+            .iter()
+            .filter(|p| p.is_injured && p.recovery_days > 30)
+            .collect();
+        for injured in long_injured.iter().take(2) {
+            if ledger.budget_used >= ledger.available_budget {
+                break;
+            }
+            // In-batch dedup: the injury usually IS why step 3 already emitted
+            // a gap/depth request for this group — a second request would give
+            // the same hole two pursuit tracks.
+            let group = injured.primary_position.position_group();
+            if ledger
+                .requests
+                .iter()
+                .any(|r| r.position.position_group() == group)
+            {
+                continue;
+            }
+            let alloc = self.padding_allocation(ledger);
+            if alloc <= 0.0 {
+                break;
+            }
+
+            ledger.requests.push(TransferRequest::new(
+                ledger.next_id,
+                injured.primary_position,
+                TransferNeedPriority::Important,
+                TransferNeedReason::InjuryCoverLoan,
+                self.avg_ability.saturating_sub(15),
+                self.avg_ability.saturating_sub(5),
+                alloc,
+            ));
+            ledger.next_id += 1;
+            ledger.budget_used += alloc;
+        }
+    }
+
+    /// A padding request's share of the discretionary pot: 30% of the
+    /// per-need unit, never more than what is still unspent.
+    fn padding_allocation(&self, ledger: &ReviewLedger) -> f64 {
+        (ledger.discretionary_unit * 0.3)
+            .min((ledger.available_budget - ledger.budget_used).max(0.0))
     }
 
     /// STEP 6 — who goes out on loan, and who the club would list outright;

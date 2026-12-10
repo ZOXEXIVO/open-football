@@ -794,6 +794,42 @@ impl KeeperRotationPlan {
         pool: &[&'p Player],
         used_ids: &[u32],
     ) -> Option<&'p Player> {
+        let candidates = Self::eligible_keepers(sel, pool, used_ids);
+        match candidates.len() {
+            0 => return None,
+            1 => return Some(candidates[0]),
+            _ => {}
+        }
+
+        let plan = Self::share_plan(sel, &candidates);
+        let incumbent_id = Self::incumbent(&candidates);
+        let development = (1.0 - sel.stakes).max(0.0);
+
+        candidates
+            .iter()
+            .enumerate()
+            .max_by(|(ia, a), (ib, b)| {
+                Self::keeper_score(sel, &plan, incumbent_id, *ia, a, development)
+                    .partial_cmp(&Self::keeper_score(
+                        sel,
+                        &plan,
+                        incumbent_id,
+                        *ib,
+                        b,
+                        development,
+                    ))
+                    .unwrap_or(Ordering::Equal)
+            })
+            .map(|(_, p)| *p)
+    }
+
+    /// Keepers still available for this shirt, honouring any forced pick and
+    /// preferring those at/above the condition floor.
+    fn eligible_keepers<'p>(
+        sel: &DevelopmentSelection<'_>,
+        pool: &[&'p Player],
+        used_ids: &[u32],
+    ) -> Vec<&'p Player> {
         let mut candidates: Vec<_> = pool
             .iter()
             .copied()
@@ -811,16 +847,14 @@ impl KeeperRotationPlan {
                 p.player_attributes.condition_percentage() >= Self::PREFERRED_CONDITION
             });
         }
-        match candidates.len() {
-            0 => return None,
-            1 => return Some(candidates[0]),
-            _ => {}
-        }
+        candidates
+    }
 
-        // The share plan — priority weights, quality hierarchy, target
-        // splits — is drawn over the squad's own keepers only. A guest
-        // neither claims a share nor shrinks the residents'; he enters
-        // scoring with fixed pull and mid-hierarchy quality.
+    /// The share plan — priority weights, quality hierarchy, target splits —
+    /// is drawn over the squad's own keepers only. A guest neither claims a
+    /// share nor shrinks the residents'; he enters scoring with fixed pull and
+    /// mid-hierarchy quality.
+    fn share_plan(sel: &DevelopmentSelection<'_>, candidates: &[&Player]) -> KeeperSharePlan {
         let own_idx: Vec<usize> = candidates
             .iter()
             .enumerate()
@@ -882,38 +916,51 @@ impl KeeperRotationPlan {
             quality[i] = level_norm.of(own_levels[k]);
         }
 
-        let incumbent_id = candidates
+        KeeperSharePlan { standing, quality }
+    }
+
+    /// The keeper who currently holds the gloves, if anybody played recently
+    /// enough to count as the incumbent.
+    fn incumbent(candidates: &[&Player]) -> Option<u32> {
+        candidates
             .iter()
             .min_by_key(|p| p.player_attributes.days_since_last_match)
             .filter(|p| p.player_attributes.days_since_last_match <= Self::INCUMBENT_MAX_IDLE_DAYS)
-            .map(|p| p.id);
-
-        let development = (1.0 - sel.stakes).max(0.0);
-        let score = |i: usize, p: &Player| -> f32 {
-            let hold = if incumbent_id == Some(p.id) {
-                Self::BLOCK_HOLD
-            } else {
-                0.0
-            };
-            let condition_norm =
-                (p.player_attributes.condition_percentage() as f32 / 100.0).clamp(0.0, 1.0);
-            (standing[i] + hold) * development
-                + quality[i]
-                    * 20.0
-                    * (Self::QUALITY_WEIGHT_BASE + Self::QUALITY_WEIGHT_STAKES * sel.stakes)
-                + condition_norm * Self::CONDITION_NUDGE
-        };
-
-        candidates
-            .iter()
-            .enumerate()
-            .max_by(|(ia, a), (ib, b)| {
-                score(*ia, a)
-                    .partial_cmp(&score(*ib, b))
-                    .unwrap_or(Ordering::Equal)
-            })
-            .map(|(_, p)| *p)
+            .map(|p| p.id)
     }
+
+    /// Score one candidate: his standing against the minutes plan (plus the
+    /// incumbent's block bonus), observable quality, and a condition nudge.
+    fn keeper_score(
+        sel: &DevelopmentSelection<'_>,
+        plan: &KeeperSharePlan,
+        incumbent_id: Option<u32>,
+        index: usize,
+        player: &Player,
+        development: f32,
+    ) -> f32 {
+        let hold = if incumbent_id == Some(player.id) {
+            Self::BLOCK_HOLD
+        } else {
+            0.0
+        };
+        let condition_norm =
+            (player.player_attributes.condition_percentage() as f32 / 100.0).clamp(0.0, 1.0);
+        (plan.standing[index] + hold) * development
+            + plan.quality[index]
+                * 20.0
+                * (Self::QUALITY_WEIGHT_BASE + Self::QUALITY_WEIGHT_STAKES * sel.stakes)
+            + condition_norm * Self::CONDITION_NUDGE
+    }
+}
+
+/// The per-candidate terms of a keeper's slice of the minutes plan.
+struct KeeperSharePlan {
+    /// Deficit against his target starts; guests get a fixed practice pull.
+    standing: Vec<f32>,
+    /// Observable level, normalised across the squad's own keepers; guests
+    /// sit pegged to the middle of the hierarchy.
+    quality: Vec<f32>,
 }
 
 /// Want-away nudge for rotation / development selection. Unlike the

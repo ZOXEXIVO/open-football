@@ -866,16 +866,12 @@ impl Club {
         date: NaiveDate,
         bid: Option<super::ReturnBid>,
     ) {
-        let verdict = spell.verdict;
         let Some(main_idx) = self.teams.main_index() else {
             return;
         };
         let anchor =
             ClubLevelAnchor::for_reputation(self.teams.teams[main_idx].reputation.overall_score());
         let bar = PromotionBar::snapshot(&self.teams.teams[main_idx], date);
-        let philosophy = self.philosophy;
-        let club_id = self.id;
-
         let Some(team_idx) = self
             .teams
             .teams
@@ -884,72 +880,121 @@ impl Club {
         else {
             return;
         };
-        // Against the MAIN squad, whatever roster the return happened to
-        // put him on. Ranking a returnee among the reserves he was parked
-        // with is a queue he is not in, and it is the queue the verdict
-        // reads to decide whether anybody is in his way.
+        // Against the MAIN squad, whatever roster the return happened to put
+        // him on. Ranking a returnee among the reserves he was parked with is
+        // a queue he is not in, and it is the queue the verdict reads to
+        // decide whether anybody is in his way.
         let ranks = Self::group_standing(&self.teams.teams[main_idx], date);
-        let (decision, keep_on_main, market) = {
-            let Some(player) = self.teams.teams[team_idx].players.find(player_id) else {
-                return;
-            };
-            if player
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.last_loan_reviewed_on == Some(date))
-            {
-                return;
-            }
-            let market = ReturnMarket::read(self, player, bid, date);
-            let (rank, best) = ranks
-                .iter()
-                .find(|(g, _, _)| *g == player.position().position_group())
-                .map(|(_, best, levels)| {
-                    let level = AbilityEstimator::level_on(player, date);
-                    (levels.iter().filter(|&&l| l > level).count() as u8, *best)
-                })
-                .unwrap_or((0, 0));
-            let signals = PathwayReview::signals(player, date, &anchor, &bar, rank, best)
-                .on_the_spell(spell, spell_band, home_share);
-            let owned;
-            let plan = match player.plan.as_ref() {
-                Some(plan) => plan,
-                None => {
-                    owned = player.default_plan(
-                        PlayerPlanRole::Development,
-                        PathwayStage::Reassess,
-                        date,
-                    );
-                    &owned
-                }
-            };
-            let keeper_role = player.positions.is_goalkeeper()
-                && self.senior_keeper_roles(date).contains(player_id);
-            let ordinary = if keeper_role {
-                LoanReturnVerdict::promote(
-                    PathwayStage::Rotation,
-                    PromisedSquadStatus::FirstTeamSquadRotation,
-                    PathwayReview::SUCCESSFUL_PROMISE_DAYS,
-                )
-            } else {
-                PathwayReview::after_loan(verdict, &signals, plan, &philosophy)
-            };
-            let decision = market.map_or(ordinary, |m| {
-                m.decision(ordinary, keeper_role, plan, home_share, verdict)
-            });
-            // A man the club means to cash in stays where his own band
-            // puts him: he is worth a premium because he is a first-team
-            // player, and a reserve is not.
-            let keep_on_main = match decision.stage {
-                Some(PathwayStage::SellAtPeak) => {
-                    PathwayReview::standing_stage(&signals).is_first_team()
-                }
-                Some(stage) => stage.is_first_team(),
-                None => false,
-            };
-            (decision, keep_on_main || keeper_role, market)
+
+        let Some((decision, keep_on_main, market)) = self.loan_return_verdict(
+            player_id, team_idx, &ranks, &anchor, &bar, spell, spell_band, home_share, date, bid,
+        ) else {
+            return;
         };
 
+        self.apply_loan_return(
+            player_id,
+            team_idx,
+            main_idx,
+            decision,
+            keep_on_main,
+            market,
+            spell,
+            home_share,
+            date,
+        );
+    }
+
+    /// Read the spell and decide what the returnee is now: his stage, whether
+    /// he keeps a first-team shirt, and the market context for recording it.
+    /// `None` when there is no decision to make (no player, or already
+    /// reviewed today).
+    fn loan_return_verdict(
+        &self,
+        player_id: u32,
+        team_idx: usize,
+        ranks: &[(PlayerFieldPositionGroup, u8, Vec<u8>)],
+        anchor: &ClubLevelAnchor,
+        bar: &PromotionBar,
+        spell: &LoanSpellRecord,
+        spell_band: f32,
+        home_share: f32,
+        date: NaiveDate,
+        bid: Option<super::ReturnBid>,
+    ) -> Option<(LoanReturnVerdict, bool, Option<ReturnMarket>)> {
+        let verdict = spell.verdict;
+        let philosophy = self.philosophy;
+        let player = self.teams.teams[team_idx].players.find(player_id)?;
+        if player
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.last_loan_reviewed_on == Some(date))
+        {
+            return None;
+        }
+
+        let market = ReturnMarket::read(self, player, bid, date);
+        let (rank, best) = ranks
+            .iter()
+            .find(|(g, _, _)| *g == player.position().position_group())
+            .map(|(_, best, levels)| {
+                let level = AbilityEstimator::level_on(player, date);
+                (levels.iter().filter(|&&l| l > level).count() as u8, *best)
+            })
+            .unwrap_or((0, 0));
+        let signals = PathwayReview::signals(player, date, anchor, bar, rank, best)
+            .on_the_spell(spell, spell_band, home_share);
+        let owned;
+        let plan = match player.plan.as_ref() {
+            Some(plan) => plan,
+            None => {
+                owned =
+                    player.default_plan(PlayerPlanRole::Development, PathwayStage::Reassess, date);
+                &owned
+            }
+        };
+        let keeper_role =
+            player.positions.is_goalkeeper() && self.senior_keeper_roles(date).contains(player_id);
+        let ordinary = if keeper_role {
+            LoanReturnVerdict::promote(
+                PathwayStage::Rotation,
+                PromisedSquadStatus::FirstTeamSquadRotation,
+                PathwayReview::SUCCESSFUL_PROMISE_DAYS,
+            )
+        } else {
+            PathwayReview::after_loan(verdict, &signals, plan, &philosophy)
+        };
+        let decision = market.map_or(ordinary, |m| {
+            m.decision(ordinary, keeper_role, plan, home_share, verdict)
+        });
+        // A man the club means to cash in stays where his own band puts him:
+        // he is worth a premium because he is a first-team player, and a
+        // reserve is not.
+        let keep_on_main = match decision.stage {
+            Some(PathwayStage::SellAtPeak) => {
+                PathwayReview::standing_stage(&signals).is_first_team()
+            }
+            Some(stage) => stage.is_first_team(),
+            None => false,
+        };
+        Some((decision, keep_on_main || keeper_role, market))
+    }
+
+    /// Write the verdict back onto the player and the club: stage revision,
+    /// any follow-up loan, roster move, and the market record.
+    fn apply_loan_return(
+        &mut self,
+        player_id: u32,
+        team_idx: usize,
+        main_idx: usize,
+        decision: LoanReturnVerdict,
+        keep_on_main: bool,
+        market: Option<ReturnMarket>,
+        spell: &LoanSpellRecord,
+        home_share: f32,
+        date: NaiveDate,
+    ) {
+        let club_id = self.id;
         let Some(player) = self.teams.teams[team_idx].players.find_mut(player_id) else {
             return;
         };

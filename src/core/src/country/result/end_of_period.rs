@@ -45,8 +45,9 @@ use crate::world::{ExternalRegistration, ExternalSale, SimulatorData};
 use crate::{
     Club, ClubResult, Country, HappinessEventCause, HappinessEventContext, HappinessEventScope,
     HappinessEventSeverity, HappinessEventType, LoanEventContext, LoanEventKind, LoanSpellRecord,
-    Person, Player, PlayerFieldPositionGroup, PlayerHappiness, PlayerSquadStatus, RetirementReason,
-    SeasonOutcomeContext, SeasonOutcomeKind, StaffPosition, Team, TeamInfo, TeamType,
+    Person, Player, PlayerClubContract, PlayerFieldPositionGroup, PlayerHappiness,
+    PlayerSquadStatus, RetirementReason, SeasonOutcomeContext, SeasonOutcomeKind, StaffPosition,
+    Team, TeamInfo, TeamType,
 };
 use chrono::{Datelike, NaiveDate};
 use log::{debug, info};
@@ -1552,19 +1553,12 @@ impl CountryResult {
     /// fringe role picks up `UnsettledAfterLoanReturn` there.
     pub(super) fn process_loan_recalls(data: &mut SimulatorData, country_id: u32, date: NaiveDate) {
         // Twice a month. A spell that has gone wrong is a fortnight of a
-        // boy's season, and a depth emergency at the parent is this
-        // weekend's problem — a monthly pass answered either of them an
-        // average of a fortnight late.
+        // boy's season, and a depth emergency at the parent is this weekend's
+        // problem — a monthly pass answered either of them an average of a
+        // fortnight late.
         if date.day() != 1 && date.day() != 15 {
             return;
         }
-        // An imminent natural return needs no recall.
-        const MIN_DAYS_LEFT: i64 = 30;
-        // Give the spell a month before yanking the player back.
-        const SETTLE_DAYS: i64 = 30;
-        // How fresh the failing-loan pressure mood must be.
-        const FAILING_MOOD_DAYS: u16 = 45;
-
         let Some(country) = data.country(country_id) else {
             return;
         };
@@ -1584,66 +1578,32 @@ impl CountryResult {
                     }) else {
                         continue;
                     };
-                    // Recall must be contractually available and worth it.
-                    let window_open = loan
-                        .loan_recall_available_after
-                        .map(|d| d <= date)
-                        .unwrap_or(false);
-                    if !window_open {
-                        continue;
-                    }
-                    if (loan.expiration - date).num_days() < MIN_DAYS_LEFT {
-                        continue;
-                    }
-                    if loan
-                        .started
-                        .map(|s| (date - s).num_days() < SETTLE_DAYS)
-                        .unwrap_or(true)
-                    {
+                    if !Self::recall_window_open(loan, date) {
                         continue;
                     }
 
                     let failing = player.happiness.has_recent_event(
                         &HappinessEventType::LoanRecallRequested,
-                        FAILING_MOOD_DAYS,
+                        Self::FAILING_MOOD_DAYS,
                     );
-
                     let group = player.position().position_group();
-                    let mut emergency = false;
-                    if !failing && !player.player_attributes.is_injured {
-                        // Depth emergency at the parent: fit senior cover
-                        // in this group below half the ideal depth.
-                        if let Some((ci, coi, cli, ti)) = data.find_club_main_team(parent_club_id) {
-                            let parent_team =
-                                &data.continents[ci].countries[coi].clubs[cli].teams.teams[ti];
-                            let fit = parent_team
-                                .players
-                                .iter()
-                                .filter(|p| p.position().position_group() == group)
-                                .filter(|p| !p.player_attributes.is_injured && p.contract.is_some())
-                                .count();
-                            let floor = group.ideal_squad_depth().div_ceil(2);
-                            emergency =
-                                fit < floor && !emergency_taken.contains(&(parent_club_id, group));
-                        }
-                    }
+                    let emergency = !failing
+                        && !player.player_attributes.is_injured
+                        && Self::parent_needs_depth(data, parent_club_id, group, &emergency_taken);
                     if !failing && !emergency {
                         continue;
                     }
                     if emergency {
                         emergency_taken.insert((parent_club_id, group));
                     }
-                    events.push(LoanReturnEvent {
-                        started: loan.started,
-                        expires: loan.expiration,
-                        player_id: player.id,
-                        borrowing_club_id: club.id,
+                    events.push(Self::recall_event(
+                        country,
+                        club,
+                        team,
+                        player,
+                        loan,
                         parent_club_id,
-                        borrowing_info: Self::loan_team_info(country, club, team),
-                        buyout: None,
-                        turned_down: None,
-                        declined_buyout: None,
-                    });
+                    ));
                 }
             }
         }
@@ -1651,22 +1611,92 @@ impl CountryResult {
         for event in events {
             let player_id = event.player_id;
             Self::execute_loan_return(data, event, date, LoanReturnReason::Recall);
-            // Stamp the recall on the player's decision history so the
-            // early return reads as a club decision, not a mystery.
-            if let Some((ci, coi, cli, ti)) = data.find_player_position(player_id)
-                && let Some(player) = data.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-                    .players
-                    .players
-                    .iter_mut()
-                    .find(|p| p.id == player_id)
-            {
-                player.decision_history.add(
-                    date,
-                    String::new(),
-                    "dec_loan_recalled".to_string(),
-                    String::new(),
-                );
-            }
+            Self::stamp_recall(data, player_id, date);
+        }
+    }
+
+    /// An imminent natural return needs no recall.
+    const MIN_DAYS_LEFT: i64 = 30;
+    /// Give the spell a month before yanking the player back.
+    const SETTLE_DAYS: i64 = 30;
+    /// How fresh the failing-loan pressure mood must be.
+    const FAILING_MOOD_DAYS: u16 = 45;
+
+    /// Whether the loan may be recalled yet: contractually available, not
+    /// about to expire naturally, and settled for at least a month.
+    fn recall_window_open(loan: &PlayerClubContract, date: NaiveDate) -> bool {
+        let available = loan
+            .loan_recall_available_after
+            .map(|d| d <= date)
+            .unwrap_or(false);
+        available
+            && (loan.expiration - date).num_days() >= Self::MIN_DAYS_LEFT
+            && loan
+                .started
+                .map(|s| (date - s).num_days() >= Self::SETTLE_DAYS)
+                .unwrap_or(false)
+    }
+
+    /// Depth emergency at the parent: fit senior cover in this group below
+    /// half the ideal depth, and only once per (parent, group) per pass.
+    fn parent_needs_depth(
+        data: &SimulatorData,
+        parent_club_id: u32,
+        group: PlayerFieldPositionGroup,
+        emergency_taken: &FxHashSet<(u32, PlayerFieldPositionGroup)>,
+    ) -> bool {
+        let Some((ci, coi, cli, ti)) = data.find_club_main_team(parent_club_id) else {
+            return false;
+        };
+        let parent_team = &data.continents[ci].countries[coi].clubs[cli].teams.teams[ti];
+        let fit = parent_team
+            .players
+            .iter()
+            .filter(|p| p.position().position_group() == group)
+            .filter(|p| !p.player_attributes.is_injured && p.contract.is_some())
+            .count();
+        let floor = group.ideal_squad_depth().div_ceil(2);
+        fit < floor && !emergency_taken.contains(&(parent_club_id, group))
+    }
+
+    /// The recall event for one loanee.
+    fn recall_event(
+        country: &Country,
+        club: &Club,
+        team: &Team,
+        player: &Player,
+        loan: &PlayerClubContract,
+        parent_club_id: u32,
+    ) -> LoanReturnEvent {
+        LoanReturnEvent {
+            started: loan.started,
+            expires: loan.expiration,
+            player_id: player.id,
+            borrowing_club_id: club.id,
+            parent_club_id,
+            borrowing_info: Self::loan_team_info(country, club, team),
+            buyout: None,
+            turned_down: None,
+            declined_buyout: None,
+        }
+    }
+
+    /// Stamp the recall on the player's decision history so the early return
+    /// reads as a club decision, not a mystery.
+    fn stamp_recall(data: &mut SimulatorData, player_id: u32, date: NaiveDate) {
+        if let Some((ci, coi, cli, ti)) = data.find_player_position(player_id)
+            && let Some(player) = data.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
+                .players
+                .players
+                .iter_mut()
+                .find(|p| p.id == player_id)
+        {
+            player.decision_history.add(
+                date,
+                String::new(),
+                "dec_loan_recalled".to_string(),
+                String::new(),
+            );
         }
     }
 

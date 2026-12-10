@@ -33,7 +33,7 @@ use crate::transfers::pipeline::{
     ClubTransferPlan, ReportRiskFlag, ShortlistCandidate, ShortlistCandidateStatus,
     TransferRequestStatus,
 };
-use crate::transfers::pipeline::{FileReading, ReportBasis, TransferNeedPriority};
+use crate::transfers::pipeline::{FileReading, ReportBasis, TransferNeedPriority, TransferRequest};
 use crate::transfers::scouting::recruitment::{
     BoardRecruitmentDossier, RecruitmentDecision, RecruitmentDecisionType, RecruitmentMeeting,
     ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring, ScoutVote,
@@ -1013,7 +1013,6 @@ impl MeetingPass {
         let estimated_fee = case.estimated_fee;
         let assessed_ability = case.assessed_ability;
         let request_id = case.request_id;
-        let monitorings = case.monitorings;
         // Decision logic — driven by consensus and risk.
         let active_request =
             request_id.and_then(|id| plan.transfer_requests.iter().find(|r| r.id == id));
@@ -1023,64 +1022,28 @@ impl MeetingPass {
 
         let (mut decision_type, mut reason_key) = case.recommendation(priority_critical);
 
-        // The room votes; the department's last reading of the move says how
-        // far the vote may take it. A vote the reading does not allow leaves
-        // the file as it is, to be watched further.
-        let lead = Self::strongest_monitoring(monitorings);
+        let lead = Self::strongest_monitoring(case.monitorings);
         let mut basis = lead.and_then(|m| m.basis.clone());
-        if !matches!(decision_type, RecruitmentDecisionType::Reject)
-            && (case.split || lead.is_none_or(|m| !m.has_source() || m.confidence < 0.45))
-        {
-            decision_type = RecruitmentDecisionType::KeepMonitoring;
-            reason_key = "meeting_reason_split_or_insufficient_confidence";
-            if let Some(basis) = &mut basis {
-                if case.split {
-                    basis.question = Some("sc_watch_duty");
-                } else {
-                    basis.question.get_or_insert("sc_watch_minutes");
-                }
-            }
-        }
-        if lead.is_some_and(|m| m.source == ScoutMonitoringSource::StaffRecommendation)
-            && active_request.is_none_or(|r| {
-                basis.as_ref().is_none_or(|b| {
-                    b.advice.is_none()
-                        || b.reason.as_ref() != Some(&r.reason)
-                        || b.duty != r.duty
-                        || b.question.is_some()
-                })
-            })
-            && !matches!(decision_type, RecruitmentDecisionType::Reject)
-        {
-            decision_type = RecruitmentDecisionType::KeepMonitoring;
-            reason_key = "meeting_reason_split_or_insufficient_confidence";
-        }
-        let reading = plan.file_reading(player_id).copied();
-        let allows = |action: PursuitAction| reading.is_some_and(|r| r.allows(action));
-        if matches!(decision_type, RecruitmentDecisionType::StartNegotiation)
-            && !allows(PursuitAction::Negotiate)
-        {
-            decision_type = RecruitmentDecisionType::PromoteToShortlist;
-            reason_key = "meeting_reason_consensus_signing";
-        }
-        if matches!(
-            decision_type,
-            RecruitmentDecisionType::PromoteToShortlist | RecruitmentDecisionType::AskBoardApproval
-        ) && !allows(PursuitAction::Shortlist)
-        {
-            decision_type = RecruitmentDecisionType::KeepMonitoring;
-            reason_key = "meeting_reason_split_or_insufficient_confidence";
-        }
+        Self::apply_confidence_gate(
+            case,
+            lead,
+            active_request,
+            &mut decision_type,
+            &mut reason_key,
+            &mut basis,
+        );
 
-        // For Reject decisions, push onto the rejection blocklist
-        // for the standard window (so re-scouting doesn't re-flag).
+        let reading = plan.file_reading(player_id).copied();
+        Self::apply_reading_gate(&mut decision_type, &mut reason_key, reading);
+
+        // For Reject decisions, push onto the rejection blocklist for the
+        // standard window (so re-scouting doesn't re-flag).
         if matches!(decision_type, RecruitmentDecisionType::Reject) {
             rejections.push((player_id, 6));
         }
 
-        // For shortlist promotions / board asks / direct
-        // negotiations, queue the candidate up for the
-        // pass-2 mutation.
+        // For shortlist promotions / board asks / direct negotiations, queue
+        // the candidate up for the pass-2 mutation.
         if matches!(
             decision_type,
             RecruitmentDecisionType::PromoteToShortlist
@@ -1116,6 +1079,70 @@ impl MeetingPass {
             board_risk_score: case.board_risk_score,
             budget_fit,
             reason_key,
+        }
+    }
+
+    /// The room votes; the department's last reading of the move says how far
+    /// the vote may take it. A vote the reading does not allow leaves the file
+    /// as it is, to be watched further.
+    fn apply_confidence_gate(
+        case: &MeetingCase<'_>,
+        lead: Option<&ScoutPlayerMonitoring>,
+        active_request: Option<&TransferRequest>,
+        decision_type: &mut RecruitmentDecisionType,
+        reason_key: &mut &'static str,
+        basis: &mut Option<ReportBasis>,
+    ) {
+        if !matches!(*decision_type, RecruitmentDecisionType::Reject)
+            && (case.split || lead.is_none_or(|m| !m.has_source() || m.confidence < 0.45))
+        {
+            *decision_type = RecruitmentDecisionType::KeepMonitoring;
+            *reason_key = "meeting_reason_split_or_insufficient_confidence";
+            if let Some(basis) = basis {
+                if case.split {
+                    basis.question = Some("sc_watch_duty");
+                } else {
+                    basis.question.get_or_insert("sc_watch_minutes");
+                }
+            }
+        }
+        if lead.is_some_and(|m| m.source == ScoutMonitoringSource::StaffRecommendation)
+            && active_request.is_none_or(|r| {
+                basis.as_ref().is_none_or(|b| {
+                    b.advice.is_none()
+                        || b.reason.as_ref() != Some(&r.reason)
+                        || b.duty != r.duty
+                        || b.question.is_some()
+                })
+            })
+            && !matches!(*decision_type, RecruitmentDecisionType::Reject)
+        {
+            *decision_type = RecruitmentDecisionType::KeepMonitoring;
+            *reason_key = "meeting_reason_split_or_insufficient_confidence";
+        }
+    }
+
+    /// The file reading caps what the meeting may recommend: no negotiation
+    /// without `Negotiate`, no shortlist or board ask without `Shortlist`.
+    fn apply_reading_gate(
+        decision_type: &mut RecruitmentDecisionType,
+        reason_key: &mut &'static str,
+        reading: Option<FileReading>,
+    ) {
+        let allows = |action: PursuitAction| reading.is_some_and(|r| r.allows(action));
+        if matches!(*decision_type, RecruitmentDecisionType::StartNegotiation)
+            && !allows(PursuitAction::Negotiate)
+        {
+            *decision_type = RecruitmentDecisionType::PromoteToShortlist;
+            *reason_key = "meeting_reason_consensus_signing";
+        }
+        if matches!(
+            *decision_type,
+            RecruitmentDecisionType::PromoteToShortlist | RecruitmentDecisionType::AskBoardApproval
+        ) && !allows(PursuitAction::Shortlist)
+        {
+            *decision_type = RecruitmentDecisionType::KeepMonitoring;
+            *reason_key = "meeting_reason_split_or_insufficient_confidence";
         }
     }
 }

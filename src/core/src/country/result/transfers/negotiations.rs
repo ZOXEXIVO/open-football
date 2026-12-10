@@ -2328,56 +2328,110 @@ impl NegotiationPass {
         is_pool_free_agent: bool,
         outcomes: &mut NegotiationOutcomes,
     ) -> bool {
-        // or alternate creation path can't complete a closed route.
-        if is_foreign
-            && TransferRoutePolicy::is_blocked(&neg_data.selling_country_code, &country.code, date)
-        {
-            if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-                negotiation.reject_with_reason(NegotiationRejectionReason::CountryPairRouteBlocked);
-            }
-            // An agreed move refused at the registration desk — the
-            // player had said yes; the collapse is a real story beat.
-            NegotiationPass::notify_player_stage(
-                country,
-                outcomes,
-                neg_data,
-                TransferInterestStage::MoveCollapsed,
-                TransferInterestSource::ClubBriefing,
-                false,
-            );
-            ApproachPass::on_negotiation_resolved(
-                country,
-                neg_data.buying_club_id,
-                neg_data.player_id,
-                false,
-            );
+        if Self::medical_route_blocked(country, neg_data, neg_id, date, is_foreign, outcomes) {
             return false;
         }
 
         // Verify the player is still at the selling club (domestic) or not
-        // already claimed by another deferred transfer (foreign)
+        // already claimed by another deferred transfer (foreign).
         if !Self::available_for_medical(country, neg_data, outcomes, is_foreign, is_pool_free_agent)
         {
-            if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-                negotiation
-                    .reject_with_reason(NegotiationRejectionReason::SellerRefusedToNegotiate);
-            }
-            if !is_foreign && !is_pool_free_agent {
-                NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
-            }
-            ApproachPass::on_negotiation_resolved(
+            Self::reject_unavailable_player(
                 country,
-                neg_data.buying_club_id,
-                neg_data.player_id,
-                false,
+                neg_data,
+                neg_id,
+                is_foreign,
+                is_pool_free_agent,
             );
             return false;
         }
 
-        // A staged free-agent pursuit completes days after the club
-        // decided on him. If it has filled the position since, the man
-        // would arrive surplus — it walks away, as it would never have
-        // staged the offer against today's squad.
+        if Self::arrival_no_longer_wanted(country, neg_data, neg_id, date) {
+            if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+                negotiation.reject_with_reason(NegotiationRejectionReason::SquadNoLongerNeedsHim);
+            }
+            Self::resolved_without_deal(country, neg_data);
+            return false;
+        }
+
+        true
+    }
+
+    /// A country-pair route that closed between agreement and registration:
+    /// reject the negotiation and record the move as a real collapse.
+    fn medical_route_blocked(
+        country: &mut Country,
+        neg_data: &NegotiationData,
+        neg_id: u32,
+        date: NaiveDate,
+        is_foreign: bool,
+        outcomes: &mut NegotiationOutcomes,
+    ) -> bool {
+        if !is_foreign
+            || !TransferRoutePolicy::is_blocked(&neg_data.selling_country_code, &country.code, date)
+        {
+            return false;
+        }
+
+        if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+            negotiation.reject_with_reason(NegotiationRejectionReason::CountryPairRouteBlocked);
+        }
+        // An agreed move refused at the registration desk — the player had
+        // said yes; the collapse is a real story beat.
+        NegotiationPass::notify_player_stage(
+            country,
+            outcomes,
+            neg_data,
+            TransferInterestStage::MoveCollapsed,
+            TransferInterestSource::ClubBriefing,
+            false,
+        );
+        Self::resolved_without_deal(country, neg_data);
+        true
+    }
+
+    /// The seller no longer holds the player (domestic) or somebody else has
+    /// already claimed him (foreign). Reject and, for a domestic non-pool
+    /// move, put the listing back on the market.
+    fn reject_unavailable_player(
+        country: &mut Country,
+        neg_data: &NegotiationData,
+        neg_id: u32,
+        is_foreign: bool,
+        is_pool_free_agent: bool,
+    ) {
+        if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+            negotiation.reject_with_reason(NegotiationRejectionReason::SellerRefusedToNegotiate);
+        }
+        if !is_foreign && !is_pool_free_agent {
+            NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
+        }
+        Self::resolved_without_deal(country, neg_data);
+    }
+
+    /// Tell the approach pipeline that the negotiation ended without a deal.
+    fn resolved_without_deal(country: &mut Country, neg_data: &NegotiationData) {
+        ApproachPass::on_negotiation_resolved(
+            country,
+            neg_data.buying_club_id,
+            neg_data.player_id,
+            false,
+        );
+    }
+
+    /// Whether the staged arrival has become pointless in the days since the
+    /// club agreed: the slot filled up, the promised role was withdrawn, the
+    /// prospect projection closed, or the medical advice no longer holds.
+    fn arrival_no_longer_wanted(
+        country: &Country,
+        neg_data: &NegotiationData,
+        neg_id: u32,
+        date: NaiveDate,
+    ) -> bool {
+        // A staged free-agent pursuit completes days after the club decided on
+        // him. If it has filled the position since, the man would arrive
+        // surplus — it walks away, as it would never have staged the offer
+        // against today's squad.
         let arrival = country
             .transfer_market
             .negotiations
@@ -2422,24 +2476,11 @@ impl NegotiationPass {
                             })
                     })
             });
-        if now_surplus
+
+        now_surplus
             || role_withdrawn
             || project_closed
             || !AdviceReport::still_agreed(country, neg_id, date)
-        {
-            if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-                negotiation.reject_with_reason(NegotiationRejectionReason::SquadNoLongerNeedsHim);
-            }
-            ApproachPass::on_negotiation_resolved(
-                country,
-                neg_data.buying_club_id,
-                neg_data.player_id,
-                false,
-            );
-            return false;
-        }
-
-        true
     }
 
     /// He passed it. Execute the move    /// beat the arrival is owed.

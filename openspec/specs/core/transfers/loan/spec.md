@@ -407,3 +407,31 @@ A completed editor loan SHALL use the ordinary loan lifecycle from registration 
 - **WHEN** a player from a parent's second team joins another club on a manual loan, changes squads at the borrower and returns on expiry or cancellation
 - **THEN** the clubs SHALL record one loan, preserve the identity and statistics of the departing squad, credit appearances to the side represented and close the active registration once
 - **AND** the same lifecycle SHALL apply to a domestic and a cross-border move
+
+### Requirement: A loan's term is resolved once against the borrower's calendar
+
+Every loan SHALL have one resolved end date: an explicit agreed end as agreed, a season request against the borrower's league calendar, or a legacy month duration as calendar months from the offer date. The loan contract, completed-transfer record, career record and return SHALL all use that date. A multi-season loan SHALL end on the borrower's successive season closes. No path SHALL compute a different end date for the same loan.
+
+#### Scenario: A two-season loan crosses calendars
+
+- **WHEN** a player is lent for two seasons from a parent whose league closes in December to a borrower whose league closes in May
+- **THEN** the loan ends at the borrower's second May close, not at the parent's December turnover
+- **AND** the contract, the completed-transfer record and the career record all name that same end date
+
+#### Scenario: A duration-only market loan carries its resolved end into the record
+
+- **WHEN** a buying club agrees a loan with a duration but no explicit end date
+- **THEN** the offer accessor resolves the end to that many calendar months from the offer date
+- **AND** the completed-transfer record and the loan contract store that resolved date rather than a separately calculated month count
+
+#### Scenario: A loan with no agreed term falls back to the borrower, not the owner
+
+- **WHEN** an accepted deferred loan carries neither an end date nor a duration, and the borrower can be resolved
+- **THEN** the loan ends on the borrower's next league season close
+- **AND** the owner's calendar is used only when the borrower cannot be resolved
+
+#### Scenario: A loan end is never earlier than its start
+
+- **WHEN** the resolved season close is on or before the loan's start date
+- **THEN** the loan is refused rather than registered with an invalid term
+- **AND** neither club's roster, finances or history changes

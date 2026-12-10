@@ -676,21 +676,7 @@ impl EmergencyFillContext<'_> {
 
             let urgent = projected.is_urgent();
             let strictness = EmergencySlotStrictness::from_reason(slot.reason, urgent);
-            let buyer_ctx = EmergencyBuyerContext {
-                club_id: club.id,
-                country_reputation: self.buyer_rep,
-                country_code: self.buyer_country_code.clone(),
-                continent_id: self.buyer_continent_id,
-                region_prestige: self.buyer_region_prestige,
-                club_reputation_score: anchors.club_score,
-                league_reputation: anchors.league_reputation,
-                negotiator_skill: anchors.negotiator_skill,
-                urgent,
-                strictness,
-                import_capacity: self.visibility.import_capacity(),
-                country_id: self.buyer_country_id,
-                foreign_slots_free: anchors.foreign_slots.free(),
-            };
+            let buyer_ctx = self.buyer_context(club, anchors, urgent, strictness);
 
             let Some(best) = EmergencyCandidatePicker::pick(
                 self.candidates,
@@ -706,12 +692,7 @@ impl EmergencyFillContext<'_> {
                 continue;
             };
 
-            let role = ladder
-                .as_ref()
-                .and_then(|ladder| {
-                    BuyerRoleFit::arriving(ladder, best.ability, best.age, slot.group)
-                })
-                .unwrap_or(BuyerRoleFit::Emergency);
+            let role = Self::arriving_role(ladder.as_ref(), best, slot);
             recorder.offer(club.id, best);
             let Some(pricing) = FreeAgentPass::emergency_offer_accepted(
                 best,
@@ -729,22 +710,69 @@ impl EmergencyFillContext<'_> {
                 continue;
             };
 
-            signings.push(FreeAgentSigning::for_opening(
-                best,
-                club.id,
-                TransferReason::key(slot.reason),
-                pricing.signed_terms(best),
-                slot.group,
-                None,
-            ));
+            Self::record_emergency_signing(club, slot, best, pricing, signings);
             projected.apply_signing(slot.group);
             club_signed += 1;
             *country_signed += 1;
-            debug!(
-                "Emergency squad fill: club {} → player {} ({:?}, {}, wage={})",
-                club.id, best.player_id, slot.group, slot.reason, pricing.offer_wage
-            );
         }
+    }
+
+    /// The buyer-side snapshot the emergency picker reads for one slot.
+    fn buyer_context(
+        &self,
+        club: &Club,
+        anchors: EmergencyClubAnchors,
+        urgent: bool,
+        strictness: EmergencyStrictness,
+    ) -> EmergencyBuyerContext {
+        EmergencyBuyerContext {
+            club_id: club.id,
+            country_reputation: self.buyer_rep,
+            country_code: self.buyer_country_code.clone(),
+            continent_id: self.buyer_continent_id,
+            region_prestige: self.buyer_region_prestige,
+            club_reputation_score: anchors.club_score,
+            league_reputation: anchors.league_reputation,
+            negotiator_skill: anchors.negotiator_skill,
+            urgent,
+            strictness,
+            import_capacity: self.visibility.import_capacity(),
+            country_id: self.buyer_country_id,
+            foreign_slots_free: anchors.foreign_slots.free(),
+        }
+    }
+
+    /// The role an emergency arrival is filed under for this slot.
+    fn arriving_role(
+        ladder: Option<&SquadLadder>,
+        best: &FreeAgentCandidate<'_>,
+        slot: EmergencyGroupSlot,
+    ) -> BuyerRoleFit {
+        ladder
+            .and_then(|ladder| BuyerRoleFit::arriving(ladder, best.ability, best.age, slot.group))
+            .unwrap_or(BuyerRoleFit::Emergency)
+    }
+
+    /// Book the signing and its diagnostic line.
+    fn record_emergency_signing(
+        club: &Club,
+        slot: EmergencyGroupSlot,
+        best: &FreeAgentCandidate<'_>,
+        pricing: FreeAgentOfferPricing,
+        signings: &mut Vec<FreeAgentSigning>,
+    ) {
+        signings.push(FreeAgentSigning::for_opening(
+            best,
+            club.id,
+            TransferReason::key(slot.reason),
+            pricing.signed_terms(best),
+            slot.group,
+            None,
+        ));
+        debug!(
+            "Emergency squad fill: club {} → player {} ({:?}, {}, wage={})",
+            club.id, best.player_id, slot.group, slot.reason, pricing.offer_wage
+        );
     }
 }
 
