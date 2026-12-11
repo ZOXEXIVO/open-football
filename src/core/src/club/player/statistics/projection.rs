@@ -257,7 +257,7 @@ pub struct PlayerStatisticsProjection;
 /// Row protection and drop rules for the History projection.
 struct HistoryNoiseFilter {
     snapshot: Vec<PlayerHistoryRow>,
-    protected_seqs: Vec<u32>,
+    active_seq: Option<u32>,
     debut_year: Option<u16>,
     origin_seq: Option<u32>,
     row_coverage: FxHashMap<RowKey, Option<u16>>,
@@ -266,7 +266,7 @@ struct HistoryNoiseFilter {
 impl HistoryNoiseFilter {
     fn new(
         rows: &FxHashMap<RowKey, PlayerHistoryRow>,
-        protected_seqs: Vec<u32>,
+        active_seq: Option<u32>,
         row_coverage: FxHashMap<RowKey, Option<u16>>,
     ) -> Self {
         let snapshot: Vec<PlayerHistoryRow> = rows.values().cloned().collect();
@@ -283,7 +283,7 @@ impl HistoryNoiseFilter {
             .min();
         HistoryNoiseFilter {
             snapshot,
-            protected_seqs,
+            active_seq,
             debut_year,
             origin_seq,
             row_coverage,
@@ -291,10 +291,7 @@ impl HistoryNoiseFilter {
     }
 
     fn keeps(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
-        if self.protected_seqs.contains(&row.seq_id) {
-            return true;
-        }
-        if Some(row.season.start_year) == self.debut_year && Some(row.seq_id) == self.origin_seq {
+        if Some(row.seq_id) == self.active_seq {
             return true;
         }
         if row.statistics.total_games() > 0 {
@@ -361,11 +358,15 @@ impl HistoryNoiseFilter {
     /// than 40% of the season is display noise. Without coverage data, a
     /// 0-app row is dropped only when a sibling non-loan team in the same
     /// season has real content — the intra-club bounce pattern. When a
-    /// visible loan represents the season, a bare parent registration is
-    /// not kept, however much of the season it covers.
+    /// visible loan represents the season, no parent registration is kept,
+    /// not even the debut/origin row: the player was at the borrower, not
+    /// here.
     fn keeps_non_loan(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
         if self.loan_represents_season(row.season.start_year) {
             return false;
+        }
+        if Some(row.season.start_year) == self.debut_year && Some(row.seq_id) == self.origin_seq {
+            return true;
         }
         if let Some(days) = self.row_coverage.get(key).copied().flatten() {
             let season_span = (row.season.end_date() - row.season.start_date())
@@ -1167,10 +1168,10 @@ impl PlayerStatisticsProjection {
         let (mut rows, order, row_coverage) =
             Self::collect_history_rows(ledger, &history.loan_returns);
 
-        let protected_seqs = Self::protected_history_seqs(history, current_date);
-        let filter = HistoryNoiseFilter::new(&rows, protected_seqs, row_coverage);
-        // Drop noise rows: 0-game / no-fee entries that are neither
-        // protected nor the sole record of the season.
+        let active_seq = Self::active_history_seq(history, current_date);
+        let filter = HistoryNoiseFilter::new(&rows, active_seq, row_coverage);
+        // Drop noise rows: 0-game / no-fee entries that are neither the
+        // active spell nor the season's representative.
         rows.retain(|key, row| filter.keeps(key, row));
 
         let mut result: Vec<PlayerHistoryRow> = order
@@ -1283,21 +1284,14 @@ impl PlayerStatisticsProjection {
     /// The anchor current-season spell is always shown — even at 0 games —
     /// so the renderer can say "this is where the player is right now".
     /// With no active entry (non-senior roster) the latest spell plays that
-    /// role. The earliest seq_id in the player's career is protected on a
-    /// first/only season so a manual transfer out before any senior game
-    /// cannot erase the origin row.
-    fn protected_history_seqs(
+    /// role. A debut/origin row gets no separate protection here: it is
+    /// kept by `keeps_non_loan` only when no visible loan represents its
+    /// season.
+    fn active_history_seq(
         history: &PlayerStatisticsHistory,
         current_date: NaiveDate,
-    ) -> Vec<u32> {
-        let active_seq: Option<u32> =
-            Self::live_anchor_index(history, current_date).map(|idx| history.current[idx].seq_id);
-        let initial_seq: Option<u32> = if history.items.is_empty() {
-            history.current.iter().map(|e| e.seq_id).min()
-        } else {
-            None
-        };
-        [active_seq, initial_seq].into_iter().flatten().collect()
+    ) -> Option<u32> {
+        Self::live_anchor_index(history, current_date).map(|idx| history.current[idx].seq_id)
     }
 
     /// Order rows for one season: the active spell on top, then a
@@ -2348,20 +2342,9 @@ mod tests {
         }
 
         fn assert_no_empty_parent_beside_loan(&self, rows: &[PlayerHistoryRow]) {
-            let debut_year = rows.iter().map(|row| row.season.start_year).min();
-            let origin_seq = rows
-                .iter()
-                .filter(|row| Some(row.season.start_year) == debut_year)
-                .map(|row| row.seq_id)
-                .min();
             for row in rows.iter().filter(|row| {
                 !row.is_loan && row.statistics.total_games() == 0 && row.transfer_fee.is_none()
             }) {
-                let is_origin =
-                    Some(row.season.start_year) == debut_year && Some(row.seq_id) == origin_seq;
-                if is_origin {
-                    continue;
-                }
                 let visible_loan = rows
                     .iter()
                     .any(|other| other.is_loan && other.season.start_year == row.season.start_year);
@@ -2534,11 +2517,10 @@ mod tests {
                 ..Default::default()
             },
             HistoryShape {
-                label: "one loan, debut origin registration",
+                label: "one loan, debut origin registration is hidden",
                 parent_is_origin: true,
                 prior_played_season: false,
                 parent_coverage: None,
-                parent_visible: true,
                 ..Default::default()
             },
             HistoryShape {
@@ -2831,19 +2813,12 @@ mod tests {
     }
 
     #[test]
-    fn perpetual_loanee_zero_app_parent_sorts_below_its_loan() {
+    fn perpetual_loanee_zero_app_registration_is_hidden_beside_the_loan() {
         // Sebastiano Nava repro: a Juventus player repeatedly loaned to
         // Palermo, who never actually appears for Juventus. In 2026/27 he is
-        // registered at Juventus (0 apps — his debut/origin row) and loaned
-        // to Palermo; 2027/28 is a quiet Juventus season with NO loan (0 apps,
+        // on loan at Palermo; the Juventus registration is not a spell and
+        // is hidden. 2027/28 is a quiet Juventus season with NO loan (0 apps,
         // the sole record of that year); 2028/29 is the active Palermo loan.
-        //
-        // The 2026/27 Juventus row trivially "continues" into the 2027/28
-        // Juventus row, so the continuing-home heuristic used to promote it
-        // ABOVE the 2026/27 Palermo loan — splitting the loans and rendering
-        // `Juventus` on top of `Palermo Loan`. A 0-app parent registration is
-        // NOT a returned-and-stayed home spell: the loan is the season's real
-        // story and must stay on top.
         let mut hist = PlayerStatisticsHistory::new();
         hist.season_ledger
             .push(ledger_league(1, 2026, "juventus", "serie-a", false, 0));
@@ -2870,10 +2845,9 @@ mod tests {
                 ("palermo", 2028, true),
                 ("juventus", 2027, false),
                 ("palermo", 2026, true),
-                ("juventus", 2026, false),
             ]),
-            "a 0-app parent registration must sort below the loan it accompanies, \
-             even though a later same-club home row makes it trivially 'continue'"
+            "the loan season is represented by the loan; the empty parent \
+             registration is not shown"
         );
     }
 
@@ -2923,10 +2897,10 @@ mod tests {
                 ("palermo", 2028, true),
                 ("palermo", 2027, true),
                 ("palermo", 2026, true),
-                ("river-plate", 2026, false),
             ]),
             "a 0-app free signing that carries the next season must sort above \
-             the same-season loan it followed"
+             the same-season loan it followed; the loan season shows no parent \
+             registration"
         );
     }
 
@@ -2941,7 +2915,8 @@ mod tests {
         // loan-outranks-home rule is for PAST seasons and must not float
         // the just-ended loan above the club he now plays for.
         let mut hist = PlayerStatisticsHistory::new();
-        // Origin + the first two loan seasons, frozen.
+        // The first two loan seasons are frozen; the 2026/27 Juventus
+        // registration belongs to a loan season and is hidden.
         hist.season_ledger
             .push(ledger_league(0, 2026, "juventus", "serie-a", false, 0));
         hist.season_ledger
@@ -2994,10 +2969,9 @@ mod tests {
                 ("palermo", 2028, true),
                 ("palermo", 2027, true),
                 ("palermo", 2026, true),
-                ("juventus", 2026, false),
             ]),
             "the active parent-return row must top the current season, above the \
-             loan the player just finished"
+             loan the player just finished; the old loan-season registration is hidden"
         );
     }
 
@@ -5147,12 +5121,10 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_empty_loan_row_alongside_owning_club_row() {
-        // User rule: every loan spell must show, even at 0 apps. A player
-        // loaned out who never featured still gets the loan row; the
-        // owning-club "career home" row coexists with it. Neither erases
-        // the other — only a sibling that actually PLAYED games would mark
-        // the loan a phantom (covered by a separate test).
+    fn history_keeps_empty_loan_row_without_owning_club_registration() {
+        // Every loan spell must show, even at 0 apps. The player is at the
+        // borrower for the season, so the owning-club registration is not
+        // a second spell and must not coexist with it.
         let parent = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak-moscow".to_string(),
@@ -5201,19 +5173,19 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(
-            rows.iter().any(|r| r.season.start_year == 2026
+            !rows.iter().any(|r| r.season.start_year == 2026
                 && r.team_slug == "spartak-moscow"
                 && !r.is_loan),
-            "owning-club row must coexist with the loan"
+            "the owning-club registration must not coexist with the loan"
         );
     }
 
     #[test]
-    fn history_drops_owning_club_row_for_later_full_loan_season_but_keeps_debut() {
+    fn history_drops_owning_club_rows_for_full_loan_seasons() {
         // User report: a player owned by Spartak spends 2026/27 (debut),
-        // 2027/28 and 2028/29 on loan. The debut Spartak row stays; the
-        // 0-app Spartak rows for the later full-loan seasons are redundant
-        // noise and must drop. The loan rows always remain.
+        // 2027/28 and 2028/29 on loan. The player was at the borrower in
+        // every one of those seasons, so no empty Spartak registration is
+        // shown; the loan rows represent each season.
         let spartak = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak".to_string(),
@@ -5271,10 +5243,11 @@ mod tests {
             rows.iter()
                 .any(|r| r.season.start_year == y && r.team_slug == slug && r.is_loan == loan)
         };
-        // Debut owning-club row kept; later full-loan owning-club rows dropped.
+        // Every season was spent at a borrower: no owning-club row, even
+        // in the debut season.
         assert!(
-            has(2026, "spartak", false),
-            "debut owning-club row must stay"
+            !has(2026, "spartak", false),
+            "debut owning-club registration must not stand in for the loan season"
         );
         assert!(
             !has(2027, "spartak", false),
@@ -5291,14 +5264,11 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_parent_club_row_during_loan_out_season_after_freeze() {
-        // User-reported repro: a player owned by Spartak is loaned to
-        // Zenit for their debut season. During the season the table shows
-        // both rows; once the season freezes, the Spartak 0-app parent
-        // row must NOT collapse — it's the player's owning club ("career
-        // home"), and the loan sibling alone shouldn't erase it. The
-        // re-seed drops the parent fee to `None`, so the fee gate must
-        // not be what decides this.
+    fn history_hides_parent_registration_during_loan_out_season_after_freeze() {
+        // A player owned by Spartak is loaned to Zenit for their debut
+        // season. The player was at Zenit, so the loan row is the season's
+        // representative. The empty Spartak registration does not survive
+        // the freeze beside it.
         let spartak = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak-moscow".to_string(),
@@ -5346,10 +5316,10 @@ mod tests {
         let live = empty_live(&empty_stats);
         let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 9, 1));
         assert!(
-            rows.iter().any(|r| r.season.start_year == 2026
+            !rows.iter().any(|r| r.season.start_year == 2026
                 && r.team_slug == "spartak-moscow"
                 && !r.is_loan),
-            "parent-club row must survive the freeze alongside the loan row; got {:?}",
+            "the parent registration must not survive beside the loan; got {:?}",
             rows.iter()
                 .map(|r| format!(
                     "{}:{}{}",
@@ -5362,7 +5332,7 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|r| r.season.start_year == 2026 && r.team_slug == "zenit" && r.is_loan),
-            "loan row must remain too"
+            "loan row must remain"
         );
     }
 

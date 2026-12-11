@@ -1581,7 +1581,6 @@ mod tests {
                 (2028, "palermo", true),
                 (2027, "palermo", true),
                 (2026, "palermo", true),
-                (2026, "juventus", false),
             ] {
                 assert!(
                     rows.iter().any(|r| (r.0, r.1.as_str(), r.2) == want),
@@ -1589,8 +1588,8 @@ mod tests {
                 );
             }
             assert!(
-                !rows.iter().any(|r| r.0 == 2027 && r.1 == "juventus"),
-                "{label}: no phantom parent row mid-loan: {rows:?}"
+                !rows.iter().any(|r| r.1 == "juventus"),
+                "{label}: no parent registration in a loan season: {rows:?}"
             );
         };
         expect(
@@ -1739,8 +1738,8 @@ mod tests {
             "a six-week 0-app loan is still a real spell and must show: {early:?}"
         );
         assert!(
-            early.iter().any(|r| r.0 == 2026 && r.1 == "juventus"),
-            "the debut-club row carries the season: {early:?}"
+            !early.iter().any(|r| r.0 == 2026 && r.1 == "juventus"),
+            "the empty parent registration must stay hidden: {early:?}"
         );
 
         let late = drive(make_date(2027, 2, 20));
@@ -4810,10 +4809,9 @@ mod tests {
                 ("inter".to_string(), 2028, true),
                 ("inter".to_string(), 2027, true),
                 ("inter".to_string(), 2026, true),
-                ("river-plate".to_string(), 2026, false),
             ],
             "clean career thread: Palermo loan on top, three consecutive Inter \
-             loan years, River Plate origin at the foot"
+             loan years; the River registration is hidden"
         );
     }
 
@@ -4912,16 +4910,8 @@ mod tests {
             "the Danubio 2028/29 loan row must be present; got {order:?}"
         );
 
-        // The 2026/27 River ORIGIN row (no return that season — fully loaned
-        // out) stays at the FOOT, below the Danubio loan: it does not continue.
-        let river_2026 = pos("river-plate", 2026, false);
-        let danubio_2026 = pos("danubio", 2026, true);
-        assert!(
-            river_2026 > danubio_2026,
-            "the River origin row (no return in 2026/27) stays below the loan; got {order:?}"
-        );
-
-        // Full expected top-to-bottom thread.
+        // Full expected top-to-bottom thread. The River origin registration
+        // belongs to a loan season and is hidden too.
         assert_eq!(
             order,
             vec![
@@ -4929,10 +4919,8 @@ mod tests {
                 ("danubio".to_string(), 2028, true),
                 ("danubio".to_string(), 2027, true),
                 ("danubio".to_string(), 2026, true),
-                ("river-plate".to_string(), 2026, false),
             ],
-            "River traceable down the page: 2029/30 → the Danubio loans, \
-             origin at the foot"
+            "River traceable down the page: 2029/30 → the Danubio loans"
         );
     }
 }
