@@ -577,3 +577,55 @@ impl PlayerHistoryStats {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::PlayerHistoryRow;
+    use core::competitions::global::GlobalCompetitions;
+    use core::league::Season;
+
+    #[test]
+    fn loan_only_season_maps_to_a_loan_row_unchanged() {
+        let date = chrono::NaiveDate::from_ymd_opt(2027, 10, 1)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let data = SimulatorData::new(date, Vec::new(), GlobalCompetitions::new(Vec::new()));
+        let i18n = I18n::for_test(HashMap::from([(
+            "fee_free".to_string(),
+            "Free".to_string(),
+        )]));
+        let mut location_cache = HashMap::new();
+        let row = PlayerHistoryRow {
+            seq_id: 1,
+            season: Season::new(2026),
+            team_slug: "river-plate".to_string(),
+            team_name: "River Plate".to_string(),
+            team_reputation: 5_000,
+            league_slug: "primera".to_string(),
+            league_name: "Primera".to_string(),
+            is_loan: true,
+            transfer_fee: Some(0.0),
+            spell_end: None,
+            returned: None,
+            statistics: PlayerStatistics::default(),
+        };
+
+        let item = HistoryView::season_item(
+            row,
+            &HashMap::new(),
+            &mut location_cache,
+            &data,
+            &i18n,
+            "en",
+        );
+
+        assert!(item.is_loan, "the loan label must survive the web mapping");
+        assert_eq!(item.season, "2026/27");
+        assert_eq!(item.team_name, "River Plate");
+        assert_eq!(item.stats.played, 0);
+        assert_eq!(item.stats.played_subs, 0);
+        assert_eq!(item.transfer_fee, "Free");
+    }
+}

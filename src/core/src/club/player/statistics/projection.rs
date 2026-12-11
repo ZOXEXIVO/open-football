@@ -55,6 +55,14 @@ impl RowKey {
             league_slug: entry.league_slug.clone(),
         }
     }
+
+    fn from_row(row: &PlayerHistoryRow) -> Self {
+        Self {
+            season_year: row.season.start_year,
+            team_slug: row.team_slug.clone(),
+            league_slug: row.league_slug.clone(),
+        }
+    }
 }
 
 /// Tracks which competition the ledger entries merged into an
@@ -306,6 +314,19 @@ impl HistoryNoiseFilter {
         self.keeps_non_loan(key, row)
     }
 
+    /// Whether a loan row the filter keeps represents this season. A
+    /// visible loan is the season's story, so a bare parent registration
+    /// cannot claim the same season. Asking through `keeps` reuses the
+    /// exact survival rule; loan rows never enter `keeps_non_loan`, so
+    /// there is no recursion.
+    fn loan_represents_season(&self, season: u16) -> bool {
+        self.snapshot.iter().any(|row| {
+            row.is_loan
+                && row.season.start_year == season
+                && self.keeps(&RowKey::from_row(row), row)
+        })
+    }
+
     /// Every loan spell is a real part of the career — even at 0 apps and
     /// even short. The only loan rows dropped are the tail of an older
     /// multi-season loan (a sliver under a season the player never really
@@ -339,8 +360,13 @@ impl HistoryNoiseFilter {
     /// Time-based collapse for non-loan rows: a 0-app spell covering less
     /// than 40% of the season is display noise. Without coverage data, a
     /// 0-app row is dropped only when a sibling non-loan team in the same
-    /// season has real content — the intra-club bounce pattern.
+    /// season has real content — the intra-club bounce pattern. When a
+    /// visible loan represents the season, a bare parent registration is
+    /// not kept, however much of the season it covers.
     fn keeps_non_loan(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
+        if self.loan_represents_season(row.season.start_year) {
+            return false;
+        }
         if let Some(days) = self.row_coverage.get(key).copied().flatten() {
             let season_span = (row.season.end_date() - row.season.start_date())
                 .num_days()
@@ -356,21 +382,13 @@ impl HistoryNoiseFilter {
         if phantom_alongside_other_senior {
             return false;
         }
-        // Owning-club 0-app row during a loan-out season: the loan rows
-        // already represent the season. The debut season's owning-club
-        // record is preserved as "where the career began".
-        let loaned_out_this_season = self
-            .snapshot
-            .iter()
-            .any(|other| other.season.start_year == row.season.start_year && other.is_loan);
-        if loaned_out_this_season {
-            return Some(row.season.start_year) == self.debut_year;
-        }
-        // A 0-app non-loan row with no contesting sibling is the sole
-        // record of the season (the U18/U21 "career home" row) and is
-        // kept.
+        // A 0-app non-loan row with no contesting non-loan sibling is the
+        // sole record of the season (the U18/U21 "career home" row) and
+        // is kept. Loans do not contest it here: a visible loan would have
+        // returned above, and a dropped loan will not render.
         let is_sole_record_of_season = !self.snapshot.iter().any(|other| {
-            other.season.start_year == row.season.start_year
+            !other.is_loan
+                && other.season.start_year == row.season.start_year
                 && (other.team_slug != row.team_slug || other.league_slug != row.league_slug)
         });
         is_sole_record_of_season || row.transfer_fee.is_some()
@@ -1940,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn loan_sorts_above_reserve_home_row_within_season() {
+    fn empty_reserve_home_row_is_hidden_behind_the_loan() {
         // User-reported repro (Ruslan Pichienko): a reserve-home player's
         // "Spartak Moscow 2" parent row rendered ABOVE the "Dinamo
         // Vladivostok" loan that chronologically came first in the same
@@ -1948,9 +1966,9 @@ mod tests {
         // the player landed on the Main team and
         // `move_loan_returns_to_reserve` opened a FRESH reserve spell, so
         // the season-long home row took a seq_id (30) higher than the loan
-        // it contained (20). Pure seq-desc ordering then floats the home
-        // above the loan. Main-home players never get re-placed to the
-        // reserve, which is why "it works for Main teams".
+        // it contained (20). The home row is a 0-app, no-fee registration,
+        // so the visible loan now represents the season and the phantom
+        // reserve row is hidden entirely.
         let mut hist = PlayerStatisticsHistory::new();
         // Frozen 2026/27: the earlier loan (low seq) + the inflated home row.
         hist.season_ledger.push(PlayerStatLedgerEntry {
@@ -2012,23 +2030,13 @@ mod tests {
 
         let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 10, 1));
 
-        let pos = |slug: &str, year: u16| {
-            rows.iter()
-                .position(|r| r.team_slug == slug && r.season.start_year == year)
-        };
-        let vladivostok = pos("dinamo-vladivostok", 2026).expect("Vladivostok loan row missing");
-        let home = pos("spartak-moscow-2", 2026).expect("Spartak Moscow 2 home row missing");
-        assert!(
-            vladivostok < home,
-            "loan (Dinamo Vladivostok) must sort above the parent home row \
-             (Spartak Moscow 2) in the same season; got vladivostok={vladivostok}, home={home}"
-        );
-
-        // Sanity: the active current-season spell stays on top overall.
         assert_eq!(
-            rows.first().map(|r| r.team_slug.as_str()),
-            Some("dinamo-vologda"),
-            "active current-season spell stays at the top"
+            order_of(&rows),
+            expect(&[
+                ("dinamo-vologda", 2027, true),
+                ("dinamo-vladivostok", 2026, true),
+            ]),
+            "the empty reserve home row must not survive beside the loan"
         );
     }
 
@@ -2108,6 +2116,493 @@ mod tests {
         rows.iter()
             .map(|(s, y, l)| (s.to_string(), *y, *l))
             .collect()
+    }
+
+    // ---- Shape-matrix invariant suite --------------------------------
+    //
+    // The named tests above pin individual reports. This fixture
+    // enumerates the loan/return shape matrix instead: each case renders a
+    // career and the shared assertions check the projection invariants, so
+    // the next report is a missing shape rather than another rule.
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LoanSurvival {
+        Visible,
+        ZeroDay,
+        Tail,
+    }
+
+    /// One point in the career-history shape matrix. Defaults describe a
+    /// single visible loan season followed by an empty parent return.
+    #[derive(Debug, Clone)]
+    struct HistoryShape {
+        label: &'static str,
+        loan_seasons: u16,
+        first_year: u16,
+        final_loan_end: NaiveDate,
+        parent_offset: u16,
+        parent_end: NaiveDate,
+        parent_played: u16,
+        parent_fee: Option<f64>,
+        parent_coverage: Option<u16>,
+        parent_is_origin: bool,
+        prior_played_season: bool,
+        returned_event: bool,
+        loan_survival: LoanSurvival,
+        loan_played: u16,
+        parent_slug: &'static str,
+        parent_league: &'static str,
+        borrower_slug: &'static str,
+        borrower_league: &'static str,
+        parent_visible: bool,
+    }
+
+    impl Default for HistoryShape {
+        fn default() -> Self {
+            Self {
+                label: "default",
+                loan_seasons: 1,
+                first_year: 2026,
+                final_loan_end: d(2027, 9, 30),
+                parent_offset: 0,
+                parent_end: d(2028, 5, 31),
+                parent_played: 0,
+                parent_fee: None,
+                parent_coverage: Some(240),
+                parent_is_origin: false,
+                prior_played_season: true,
+                returned_event: false,
+                loan_survival: LoanSurvival::Visible,
+                loan_played: 20,
+                parent_slug: "juventus",
+                parent_league: "serie-a",
+                borrower_slug: "river-plate",
+                borrower_league: "primera",
+                parent_visible: false,
+            }
+        }
+    }
+
+    impl HistoryShape {
+        fn last_loan_year(&self) -> u16 {
+            self.first_year + self.loan_seasons.saturating_sub(1)
+        }
+
+        fn parent_year(&self) -> u16 {
+            if self.parent_is_origin {
+                self.first_year
+            } else {
+                self.last_loan_year() + self.parent_offset
+            }
+        }
+
+        fn loan_visible(&self, index: u16) -> bool {
+            match self.loan_survival {
+                LoanSurvival::Visible => true,
+                LoanSurvival::ZeroDay => false,
+                LoanSurvival::Tail => index + 1 < self.loan_seasons,
+            }
+        }
+
+        fn render(&self) -> Vec<PlayerHistoryRow> {
+            let mut hist = PlayerStatisticsHistory::new();
+            let mut seq = 1u32;
+            if self.prior_played_season {
+                hist.season_ledger.push(ledger_league(
+                    seq,
+                    self.first_year - 1,
+                    self.parent_slug,
+                    self.parent_league,
+                    false,
+                    20,
+                ));
+                seq += 1;
+            }
+            if self.parent_is_origin {
+                let mut origin = ledger_league(
+                    seq,
+                    self.first_year,
+                    self.parent_slug,
+                    self.parent_league,
+                    false,
+                    self.parent_played,
+                );
+                origin.transfer_fee = self.parent_fee;
+                origin.coverage_days = self.parent_coverage;
+                origin.spell_end = Some(self.parent_end);
+                hist.season_ledger.push(origin);
+                seq += 1;
+            }
+            for index in 0..self.loan_seasons {
+                let year = self.first_year + index;
+                let (played, coverage) = match self.loan_survival {
+                    LoanSurvival::Visible => (self.loan_played, Some(200)),
+                    LoanSurvival::ZeroDay => (0, Some(0)),
+                    LoanSurvival::Tail if index + 1 == self.loan_seasons => (0, Some(10)),
+                    LoanSurvival::Tail => (self.loan_played, Some(200)),
+                };
+                let mut loan = ledger_league(
+                    seq,
+                    year,
+                    self.borrower_slug,
+                    self.borrower_league,
+                    true,
+                    played,
+                );
+                loan.coverage_days = coverage;
+                loan.spell_end = Some(if index + 1 == self.loan_seasons {
+                    self.final_loan_end
+                } else {
+                    Season::new(year).end_date()
+                });
+                hist.season_ledger.push(loan);
+                seq += 1;
+            }
+            if !self.parent_is_origin {
+                let mut parent = ledger_league(
+                    seq,
+                    self.parent_year(),
+                    self.parent_slug,
+                    self.parent_league,
+                    false,
+                    self.parent_played,
+                );
+                parent.transfer_fee = self.parent_fee;
+                parent.coverage_days = self.parent_coverage;
+                parent.spell_end = Some(self.parent_end);
+                hist.season_ledger.push(parent);
+                if self.returned_event {
+                    hist.loan_returns.push(LoanReturn {
+                        parent_seq: seq,
+                        date: self.parent_end,
+                        cause: LoanReturnCause::EndOfSpell,
+                    });
+                }
+            }
+            let empty = PlayerStatistics::default();
+            let live = empty_live(&empty);
+            let max_year = self.parent_year().max(self.last_loan_year());
+            PlayerStatisticsProjection::player_history_rows(
+                &hist,
+                &live,
+                d(max_year as i32 + 1, 10, 1),
+            )
+        }
+
+        fn parent_row<'a>(&self, rows: &'a [PlayerHistoryRow]) -> Option<&'a PlayerHistoryRow> {
+            rows.iter().find(|row| {
+                !row.is_loan
+                    && row.team_slug == self.parent_slug
+                    && row.season.start_year == self.parent_year()
+            })
+        }
+
+        fn assert_invariants(&self) {
+            let rows = self.render();
+            assert_eq!(
+                self.parent_row(&rows).is_some(),
+                self.parent_visible,
+                "{}: parent visibility mismatch; rows: {:?}",
+                self.label,
+                order_of(&rows)
+            );
+            self.assert_loans(&rows);
+            self.assert_representatives(&rows);
+            self.assert_no_empty_parent_beside_loan(&rows);
+            self.assert_returns_order_above_loans(&rows);
+            self.assert_consecutive_loans_adjacent(&rows);
+            self.assert_return_event_does_not_reveal();
+        }
+
+        fn assert_loans(&self, rows: &[PlayerHistoryRow]) {
+            for index in 0..self.loan_seasons {
+                let year = self.first_year + index;
+                let loan = rows.iter().find(|row| {
+                    row.is_loan
+                        && row.team_slug == self.borrower_slug
+                        && row.season.start_year == year
+                });
+                assert_eq!(
+                    loan.is_some(),
+                    self.loan_visible(index),
+                    "{}: loan row for {year} visibility mismatch; rows: {:?}",
+                    self.label,
+                    order_of(rows)
+                );
+            }
+        }
+
+        fn assert_representatives(&self, rows: &[PlayerHistoryRow]) {
+            for index in 0..self.loan_seasons {
+                if self.loan_visible(index) {
+                    continue;
+                }
+                let year = self.first_year + index;
+                assert!(
+                    rows.iter().any(|row| row.season.start_year == year),
+                    "{}: dropped loan left {year} without a representative; rows: {:?}",
+                    self.label,
+                    order_of(rows)
+                );
+            }
+        }
+
+        fn assert_no_empty_parent_beside_loan(&self, rows: &[PlayerHistoryRow]) {
+            let debut_year = rows.iter().map(|row| row.season.start_year).min();
+            let origin_seq = rows
+                .iter()
+                .filter(|row| Some(row.season.start_year) == debut_year)
+                .map(|row| row.seq_id)
+                .min();
+            for row in rows.iter().filter(|row| {
+                !row.is_loan && row.statistics.total_games() == 0 && row.transfer_fee.is_none()
+            }) {
+                let is_origin =
+                    Some(row.season.start_year) == debut_year && Some(row.seq_id) == origin_seq;
+                if is_origin {
+                    continue;
+                }
+                let visible_loan = rows
+                    .iter()
+                    .any(|other| other.is_loan && other.season.start_year == row.season.start_year);
+                assert!(
+                    !visible_loan,
+                    "{}: empty parent row {} {} shown beside a visible loan; rows: {:?}",
+                    self.label,
+                    row.team_slug,
+                    row.season.start_year,
+                    order_of(rows)
+                );
+            }
+        }
+
+        fn assert_returns_order_above_loans(&self, rows: &[PlayerHistoryRow]) {
+            for (index, row) in rows.iter().enumerate() {
+                if row.is_loan || row.returned.is_none() {
+                    continue;
+                }
+                let has_evidence = row.statistics.total_games() > 0 || row.transfer_fee.is_some();
+                if !has_evidence {
+                    continue;
+                }
+                let Some(loan_index) = rows.iter().position(|other| {
+                    other.is_loan && other.season.start_year == row.season.start_year
+                }) else {
+                    continue;
+                };
+                assert!(
+                    index < loan_index,
+                    "{}: visible return row {} {} must rank above its loan; rows: {:?}",
+                    self.label,
+                    row.team_slug,
+                    row.season.start_year,
+                    order_of(rows)
+                );
+            }
+        }
+
+        fn assert_consecutive_loans_adjacent(&self, rows: &[PlayerHistoryRow]) {
+            let loan_positions: Vec<(u16, usize)> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.is_loan && row.team_slug == self.borrower_slug)
+                .map(|(index, row)| (row.season.start_year, index))
+                .collect();
+            for pair in loan_positions.windows(2) {
+                let (later_year, later_index) = pair[0];
+                let (earlier_year, earlier_index) = pair[1];
+                if later_year == earlier_year + 1 {
+                    assert_eq!(
+                        later_index + 1,
+                        earlier_index,
+                        "{}: consecutive loan seasons {later_year}/{earlier_year} are not adjacent; rows: {:?}",
+                        self.label,
+                        order_of(rows)
+                    );
+                }
+            }
+        }
+
+        fn assert_return_event_does_not_reveal(&self) {
+            let rows = self.render();
+            if self.parent_row(&rows).is_some()
+                || self.parent_played > 0
+                || self.parent_fee.is_some()
+                || self.parent_is_origin
+            {
+                return;
+            }
+            let mut with_return = self.clone();
+            with_return.returned_event = true;
+            let revealed = with_return.render();
+            assert!(
+                with_return.parent_row(&revealed).is_none(),
+                "{}: adding a return event revealed an empty parent row; rows: {:?}",
+                self.label,
+                order_of(&revealed)
+            );
+        }
+    }
+
+    fn history_shape_cases() -> Vec<HistoryShape> {
+        vec![
+            HistoryShape {
+                label: "one loan, empty early return",
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, empty mid-season return",
+                final_loan_end: d(2027, 12, 15),
+                parent_coverage: Some(168),
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, empty last-day return",
+                final_loan_end: d(2028, 5, 31),
+                parent_coverage: None,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, empty return next season",
+                final_loan_end: d(2027, 5, 31),
+                parent_offset: 1,
+                parent_end: d(2028, 5, 31),
+                parent_coverage: Some(300),
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "two loans, empty early return",
+                loan_seasons: 2,
+                final_loan_end: d(2027, 9, 30),
+                parent_coverage: Some(243),
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "two loans, empty mid-season return",
+                loan_seasons: 2,
+                final_loan_end: d(2027, 12, 15),
+                parent_coverage: Some(168),
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "two loans, empty last-day return",
+                loan_seasons: 2,
+                final_loan_end: d(2028, 5, 31),
+                parent_coverage: None,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "two loans, empty return next season",
+                loan_seasons: 2,
+                final_loan_end: d(2028, 5, 31),
+                parent_offset: 1,
+                parent_end: d(2029, 5, 31),
+                parent_coverage: Some(300),
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "three loans, empty mid-season return",
+                loan_seasons: 3,
+                final_loan_end: d(2028, 12, 15),
+                parent_coverage: Some(168),
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, one official appearance",
+                parent_played: 1,
+                parent_coverage: Some(10),
+                returned_event: true,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, many appearances",
+                parent_played: 30,
+                parent_coverage: Some(10),
+                returned_event: true,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, fee-backed parent spell",
+                parent_fee: Some(1_000_000.0),
+                parent_coverage: Some(10),
+                returned_event: true,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, debut origin registration",
+                parent_is_origin: true,
+                prior_played_season: false,
+                parent_coverage: None,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan, zero-day loan dropped, parent sole record",
+                loan_survival: LoanSurvival::ZeroDay,
+                loan_played: 0,
+                parent_coverage: None,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "two loans, tail dropped, parent sole record",
+                loan_seasons: 2,
+                loan_survival: LoanSurvival::Tail,
+                parent_coverage: None,
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "one loan with no appearances is still shown",
+                loan_played: 0,
+                parent_coverage: Some(240),
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "youth Main alias parent row",
+                parent_slug: "krasnodar",
+                parent_league: "russian-premier-league",
+                borrower_slug: "kuban",
+                borrower_league: "russian-second-league",
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "calendar-year borrower",
+                final_loan_end: d(2026, 12, 15),
+                parent_end: d(2027, 5, 31),
+                parent_coverage: Some(168),
+                parent_slug: "bari",
+                parent_league: "serie-c",
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "quiet season above 40% coverage",
+                loan_seasons: 0,
+                parent_coverage: Some(200),
+                parent_end: d(2027, 5, 31),
+                parent_visible: true,
+                ..Default::default()
+            },
+            HistoryShape {
+                label: "quiet season below 40% coverage",
+                loan_seasons: 0,
+                parent_coverage: Some(20),
+                parent_end: d(2027, 5, 31),
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn history_shape_invariants_hold_across_the_matrix() {
+        for shape in history_shape_cases() {
+            shape.assert_invariants();
+        }
     }
 
     #[test]
@@ -2507,15 +3002,13 @@ mod tests {
     }
 
     #[test]
-    fn returned_home_stays_above_finished_loan_after_the_season_rolls_over() {
+    fn empty_return_home_is_hidden_after_the_season_rolls_over() {
         // Fernando Gimenez repro (live player page): a Nacional player spends
         // three seasons on loan at Inter, the loan ends inside 2034/35, and he
         // goes home. The season then rolls over. His 2034/35 Nacional return
-        // row has 0 apps, and so does the 2035/36 Nacional row it continues
-        // into — that campaign has barely started — so BOTH content arms fail
-        // and the finished Inter loan floated above the club he had already
-        // come home to. He is at Nacional today under a permanent
-        // registration, which settles the order on its own.
+        // row has 0 apps, so the visible Inter loan represents that season and
+        // the empty parent row stays hidden. The 2035/36 Nacional row is the
+        // active permanent spell and remains as "where he is now".
         let mut hist = PlayerStatisticsHistory::new();
         hist.season_ledger
             .push(ledger_league(1, 2032, "inter", "serie-a", true, 43));
@@ -2523,8 +3016,7 @@ mod tests {
             .push(ledger_league(2, 2033, "inter", "serie-a", true, 33));
         hist.season_ledger
             .push(ledger_league(3, 2034, "inter", "serie-a", true, 17));
-        // The return leg: 0 apps and no fee, kept by the quiet-row collapse
-        // only because it covered a real slice of the season.
+        // The empty return leg, kept previously by the coverage rule.
         let mut back_home = ledger_league(4, 2034, "nacional", "primera-division", false, 0);
         back_home.coverage_days = Some(160);
         hist.season_ledger.push(back_home);
@@ -2545,23 +3037,22 @@ mod tests {
             order_of(&rows),
             expect(&[
                 ("nacional", 2035, false),
-                ("nacional", 2034, false),
                 ("inter", 2034, true),
                 ("inter", 2033, true),
                 ("inter", 2032, true),
             ]),
-            "the club the player returned to must sit above the loan that ended, \
-             before he has played a game of the new season"
+            "the active parent spell stays, but the empty return row must not \
+             outrank the loan it followed"
         );
     }
 
     #[test]
-    fn bare_parent_return_after_the_loan_sorts_above_it_and_keeps_loan_seasons_together() {
-        // Existing-save shape of the reported Sokolić/Bari page: a 2026/27
-        // Bari loan, a 2027/28 Bari loan, and a 0-app River Plate return
-        // whose spell ended after the loan. The return is the season's
-        // later spell, so it must lead the season; sinking it below the
-        // loan puts the parent row between the two Bari seasons.
+    fn bare_parent_return_after_the_loan_is_hidden_and_keeps_loan_seasons_together() {
+        // Reported Sokolić/Bari shape: a 2026/27 Bari loan, a 2027/28
+        // Bari loan, and a 0-app River Plate return whose spell ended after
+        // the loan. The Bari loan represents the season; the empty parent
+        // registration is hidden even though it covered most of the season,
+        // and the two Bari loan seasons stay adjacent.
         let mut hist = PlayerStatisticsHistory::new();
         let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
         first_loan.spell_end = Some(d(2027, 5, 31));
@@ -2582,21 +3073,17 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("river-plate", 2027, false),
-                ("bari", 2027, true),
-                ("bari", 2026, true),
-            ]),
-            "the post-loan parent return must sort above the loan it followed, \
-             keeping the two Bari loan seasons together"
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "the loan alone must represent the season, keeping the two Bari \
+             loan seasons together"
         );
     }
 
     #[test]
-    fn recorded_return_after_a_two_season_loan_keeps_the_loan_years_together() {
+    fn recorded_return_without_parent_appearances_keeps_the_loan_years_together() {
         // Two Bari loan seasons, then a River return recorded as an event.
-        // The event must place the parent above the final loan without
-        // splitting the two loan years.
+        // The event is an ordering fact, not evidence: the 0-app parent row
+        // stays hidden and the two loan years remain adjacent.
         let mut hist = PlayerStatisticsHistory::new();
         let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
         first_loan.spell_end = Some(d(2027, 5, 31));
@@ -2620,21 +3107,18 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("river-plate", 2027, false),
-                ("bari", 2027, true),
-                ("bari", 2026, true),
-            ]),
-            "a recorded return must top the final loan and keep both loan years adjacent"
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "a recorded return cannot make an empty parent row visible; both \
+             loan years stay adjacent"
         );
     }
 
     #[test]
-    fn a_recorded_return_is_not_a_bare_registration() {
+    fn a_recorded_return_does_not_rescue_an_empty_parent_registration() {
         // The parent registration carries a return event but its stored
-        // spell_end is only the loan's own end day. The date fallback
-        // would read it as a bare stop; the event makes it an ordinary
-        // row and the later seq places it above the loan.
+        // spell_end is only the loan's own end day. The event proves the
+        // chronology, not a spell: with no appearances and no fee beside a
+        // visible loan, the parent row stays hidden.
         let mut hist = PlayerStatisticsHistory::new();
         let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
         loan.spell_end = Some(d(2027, 5, 31));
@@ -2655,15 +3139,157 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[("river-plate", 2026, false), ("bari", 2026, true),]),
-            "a recorded return must rank the parent row above the loan, not as a bare stop"
+            expect(&[("bari", 2026, true)]),
+            "a recorded return must not promote a 0-app parent registration"
         );
     }
 
     #[test]
-    fn legacy_return_without_an_event_uses_dates() {
+    fn empty_parent_return_covering_most_of_the_season_is_hidden_beside_loan() {
+        // The reported Nava shape: a visible loan represents the season and
+        // the parent registration that follows covers most of it, but the
+        // player never appeared for the parent and paid no fee. Coverage is
+        // not evidence, so the parent row must stay hidden.
+        let mut hist = PlayerStatisticsHistory::new();
+        hist.season_ledger
+            .push(ledger_league(1, 2025, "juventus", "serie-a", false, 20));
+        let mut loan = ledger_league(2, 2026, "river-plate", "primera", true, 0);
+        loan.coverage_days = Some(200);
+        loan.spell_end = Some(d(2026, 10, 1));
+        hist.season_ledger.push(loan);
+        let mut parent = ledger_league(3, 2026, "juventus", "serie-a", false, 0);
+        parent.spell_end = Some(d(2027, 5, 31));
+        parent.coverage_days = Some(240);
+        hist.season_ledger.push(parent);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2026, true), ("juventus", 2025, false),]),
+            "a bare parent return must not surface above a visible loan"
+        );
+    }
+
+    #[test]
+    fn dropped_zero_day_loan_leaves_the_bare_parent_row_as_sole_record() {
+        // The loan row is a zero-day artifact and will not render. The
+        // parent row is then the season's only record, so the loan must not
+        // act as a visibility gate.
+        let mut hist = PlayerStatisticsHistory::new();
+        hist.season_ledger
+            .push(ledger_league(1, 2024, "juventus", "serie-a", false, 20));
+        hist.season_ledger
+            .push(ledger_league(2, 2025, "juventus", "serie-a", false, 0));
+        let mut loan = ledger_league(3, 2025, "river-plate", "primera", true, 0);
+        loan.coverage_days = Some(0);
+        hist.season_ledger.push(loan);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2026, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("juventus", 2025, false), ("juventus", 2024, false)]),
+            "a dropped loan must not erase the parent row that remains"
+        );
+    }
+
+    #[test]
+    fn one_official_parent_appearance_keeps_the_return_above_the_loan() {
+        // A single official senior appearance is evidence. The row stays,
+        // and its later spell end keeps it above the loan. A prior season
+        // keeps the 2026/27 rows from becoming the career origin.
+        let mut hist = PlayerStatisticsHistory::new();
+        hist.season_ledger
+            .push(ledger_league(1, 2025, "juventus", "serie-a", false, 20));
+        let mut loan = ledger_league(2, 2026, "river-plate", "primera", true, 0);
+        loan.coverage_days = Some(200);
+        loan.spell_end = Some(d(2026, 10, 1));
+        hist.season_ledger.push(loan);
+        let mut parent = ledger_league(3, 2026, "juventus", "serie-a", false, 1);
+        parent.spell_end = Some(d(2027, 5, 31));
+        parent.coverage_days = Some(10);
+        hist.season_ledger.push(parent);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[
+                ("juventus", 2026, false),
+                ("river-plate", 2026, true),
+                ("juventus", 2025, false),
+            ]),
+            "one official appearance proves the parent spell, so it sits above the loan"
+        );
+    }
+
+    #[test]
+    fn a_friendly_only_parent_slate_does_not_keep_the_empty_return_row() {
+        // Friendlies do not count in career history. A parent row with only
+        // friendly games is still an empty registration and stays hidden
+        // beside a visible loan.
+        let mut hist = PlayerStatisticsHistory::new();
+        hist.season_ledger
+            .push(ledger_league(1, 2025, "juventus", "serie-a", false, 20));
+        let mut loan = ledger_league(2, 2026, "river-plate", "primera", true, 0);
+        loan.coverage_days = Some(200);
+        loan.spell_end = Some(d(2026, 10, 1));
+        hist.season_ledger.push(loan);
+        let mut parent = ledger_league(3, 2026, "juventus", "serie-a", false, 0);
+        parent.spell_end = Some(d(2027, 5, 31));
+        parent.coverage_days = Some(240);
+        hist.season_ledger.push(parent);
+        let mut friendly = ledger_league(4, 2026, "juventus", "serie-a", false, 3);
+        friendly.competition_kind = PlayerStatCompetitionKind::Friendly;
+        friendly.competition_slug = "friendly".to_string();
+        hist.season_ledger.push(friendly);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2026, true), ("juventus", 2025, false),]),
+            "friendly appearances are not history evidence for a parent row"
+        );
+    }
+
+    #[test]
+    fn legacy_return_with_appearances_uses_dates() {
         // A history written before return events existed still places a
-        // 0-app parent spell that ends after the loan above that loan.
+        // parent spell that ends after the loan above that loan. The row has
+        // real appearances, so visibility does not depend on the event.
+        let mut hist = PlayerStatisticsHistory::new();
+        let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
+        loan.spell_end = Some(d(2026, 12, 15));
+        hist.season_ledger.push(loan);
+        let mut returned = ledger_league(2, 2026, "river-plate", "primera", false, 4);
+        returned.spell_end = Some(d(2027, 5, 31));
+        hist.season_ledger.push(returned);
+
+        let empty = PlayerStatistics::default();
+        let live = empty_live(&empty);
+        let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 11, 1));
+
+        assert_eq!(
+            order_of(&rows),
+            expect(&[("river-plate", 2026, false), ("bari", 2026, true),]),
+            "the chronological fallback must still order a legacy parent spell"
+        );
+    }
+
+    #[test]
+    fn legacy_empty_return_beside_a_loan_is_hidden() {
+        // The same date shape without appearances: the date fallback proves
+        // chronology, not a spell, so the parent row stays hidden.
         let mut hist = PlayerStatisticsHistory::new();
         let mut loan = ledger_league(1, 2026, "bari", "serie-c", true, 30);
         loan.spell_end = Some(d(2026, 12, 15));
@@ -2679,8 +3305,8 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[("river-plate", 2026, false), ("bari", 2026, true),]),
-            "the chronological fallback must still read a legacy return"
+            expect(&[("bari", 2026, true)]),
+            "a legacy 0-app return beside a visible loan must not be shown"
         );
     }
 
@@ -2742,9 +3368,10 @@ mod tests {
     }
 
     #[test]
-    fn return_early_in_the_season_keeps_both_loan_years_together() {
+    fn empty_early_return_is_hidden_and_keeps_both_loan_years_together() {
         // The second loan ends in September; the player is home for almost
-        // the whole campaign, but plays no senior game there.
+        // the whole campaign, but plays no senior game there. The loan row
+        // represents the season and the two Bari seasons stay adjacent.
         let rows = two_season_loan_with_return(
             d(2027, 9, 30),
             d(2028, 5, 31),
@@ -2754,18 +3381,15 @@ mod tests {
         );
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("river-plate", 2027, false),
-                ("bari", 2027, true),
-                ("bari", 2026, true),
-            ]),
-            "an early-season return must top the final loan season"
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "an empty early-season return must not split the loan seasons"
         );
     }
 
     #[test]
-    fn return_midway_through_the_season_keeps_both_loan_years_together() {
-        // The second loan ends at the winter break.
+    fn empty_midway_return_is_hidden_and_keeps_both_loan_years_together() {
+        // The second loan ends at the winter break; the empty parent row is
+        // still hidden despite covering the rest of the season.
         let rows = two_season_loan_with_return(
             d(2027, 12, 15),
             d(2028, 5, 31),
@@ -2775,12 +3399,8 @@ mod tests {
         );
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("river-plate", 2027, false),
-                ("bari", 2027, true),
-                ("bari", 2026, true),
-            ]),
-            "a mid-season return must top the final loan season"
+            expect(&[("bari", 2027, true), ("bari", 2026, true)]),
+            "an empty mid-season return must not split the loan seasons"
         );
     }
 
@@ -2892,9 +3512,9 @@ mod tests {
     #[test]
     fn three_season_loan_with_post_loan_return_keeps_every_loan_season_together() {
         // A 3-season Bari loan whose last season ends in December, followed
-        // by a 0-app River return that runs to the season close. The return
-        // belongs above the final loan year; all three Bari years stay
-        // contiguous underneath it.
+        // by a 0-app River return that runs to the season close. The Bari
+        // loan represents the final season; the empty return is hidden and
+        // all three Bari years stay contiguous.
         let mut hist = PlayerStatisticsHistory::new();
         for (seq, year, played, end) in [
             (1, 2026, 30, d(2027, 5, 31)),
@@ -2917,23 +3537,20 @@ mod tests {
         assert_eq!(
             order_of(&rows),
             expect(&[
-                ("river-plate", 2028, false),
                 ("bari", 2028, true),
                 ("bari", 2027, true),
                 ("bari", 2026, true),
             ]),
-            "the post-loan return must top the final season and leave all three \
-             Bari loan years together"
+            "the empty post-loan return must not appear between the loan years"
         );
     }
 
     #[test]
-    fn post_loan_return_before_a_later_loan_stays_below_both_loans() {
+    fn empty_parent_stop_between_two_loans_is_hidden() {
         // The player returns to the parent for a long 0-app spell, then
-        // goes out on a second loan in the same season. The spell covers
-        // enough of the season to survive the noise filter, but it did not
-        // continue and is not the season's last spell; both loans stay
-        // above it and remain together.
+        // goes out on a second loan in the same season. The parent
+        // registration is empty, so the visible loans represent the season
+        // and the parent row stays hidden between them.
         let mut hist = PlayerStatisticsHistory::new();
         let mut first_loan = ledger_league(1, 2026, "bari", "serie-c", true, 10);
         first_loan.spell_end = Some(d(2026, 8, 31));
@@ -2952,21 +3569,17 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("palermo", 2026, true),
-                ("bari", 2026, true),
-                ("river-plate", 2026, false),
-            ]),
-            "a between-loans parent stop must not split the two loan rows"
+            expect(&[("palermo", 2026, true), ("bari", 2026, true)]),
+            "an empty parent stop must not appear between the two loan rows"
         );
     }
 
     #[test]
-    fn reverse_calendar_return_keeps_the_two_borrower_loan_seasons_together() {
+    fn empty_reverse_calendar_return_keeps_the_loan_seasons_together() {
         // Bari player loaned to River Plate for two calendar-year seasons,
         // then returning to Bari for the rest of the European campaign. The
-        // Bari return is the later spell and must lead 2027/28, leaving the
-        // 2027 and 2026 River loan seasons contiguous.
+        // Bari return is a 0-app registration, so the River loan represents
+        // 2027/28 and both River loan seasons stay contiguous.
         let mut hist = PlayerStatisticsHistory::new();
         let mut first_loan = ledger_league(1, 2026, "river-plate", "primera", true, 30);
         first_loan.spell_end = Some(d(2026, 12, 15));
@@ -2985,13 +3598,8 @@ mod tests {
 
         assert_eq!(
             order_of(&rows),
-            expect(&[
-                ("bari", 2027, false),
-                ("river-plate", 2027, true),
-                ("river-plate", 2026, true),
-            ]),
-            "the reverse-calendar return must top 2027/28 and leave both River \
-             loan seasons together"
+            expect(&[("river-plate", 2027, true), ("river-plate", 2026, true)]),
+            "the empty reverse-calendar return must not split the River loan seasons"
         );
     }
 

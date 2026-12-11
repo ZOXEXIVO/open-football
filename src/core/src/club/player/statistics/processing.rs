@@ -2214,12 +2214,12 @@ mod tests {
 
     // ---------------------------------------------------------------
     // A long 0-app registration at the parent club before a winter loan
-    // (Aug→Jan ≈ 57% of the season) is a real stint per the 40% rule and
-    // must coexist with the loan row — sorted below it, since the loan is
-    // the season's real story.
+    // (Aug→Jan ≈ 57% of the season) is still an empty registration when
+    // the loan is visible: the loan row represents the season and the
+    // parent row must stay hidden despite its coverage.
     // ---------------------------------------------------------------
     #[test]
-    fn half_season_parent_stint_before_winter_loan_shows_below_loan_row() {
+    fn half_season_parent_stint_before_winter_loan_is_hidden() {
         let juve = team_with_league("Juventus", "juventus", "Serie A", "serie-a");
         let palermo = team_with_league("Palermo", "palermo", "Serie B", "serie-b");
         let mut p = make_player();
@@ -2245,13 +2245,9 @@ mod tests {
             "loan row with games must render: {rows:?}"
         );
         assert!(
-            juve_pos.is_some(),
-            "a 57%-of-season parent registration is a real stint and must \
-             render even at 0 apps: {rows:?}"
-        );
-        assert!(
-            palermo_pos.unwrap() < juve_pos.unwrap(),
-            "within the season the loan outranks the quiet parent stint: {rows:?}"
+            juve_pos.is_none(),
+            "the 57%-of-season empty parent registration must stay hidden \
+             beside the visible loan: {rows:?}"
         );
     }
 
@@ -4822,28 +4818,18 @@ mod tests {
     }
 
     #[test]
-    fn returned_and_stayed_parent_outranks_the_loan_it_followed() {
+    fn empty_returned_and_stayed_parent_row_is_hidden_beside_the_loan() {
         // Luciano Sokolić repro — the SINGLE three-year-loan variant from the
         // live History page (River Plate → Danubio, one long loan, no second
         // move). River (Argentina, calendar-year league) loaned him to Danubio
-        // (Uruguay) on 01.08.2026; he was recalled/returned to River mid-final-
-        // season (15.01.2029) with 0 senior parent apps THAT season, and STAYED
-        // — River is his club again from 2029/30 on (real apps). The 2028/29
-        // group rendered in the WRONG order:
+        // (Uruguay) on 01.08.2026; he was returned to River mid-final-season
+        // (15.01.2029) with 0 senior parent apps THAT season, and STAYED —
+        // River is his club again from 2029/30 on (real apps).
         //
-        //   2028/29 Danubio (Loan, 26)
-        //   2028/29 River Plate (0)      <- the club he returned to and still
-        //                                   plays for, shown BELOW the loan.
-        //
-        // Unlike `loan_return_between_two_loans_…`, no second loan opens, so
-        // `flush_stale_entries` never fires — the return-season 0-app parent
-        // row survives via the ≥40% coverage rule and is ranked by the
-        // projection's `continuing_homes` gate. That gate keyed on apps in the
-        // RETURN-season row (0 here), mis-ranking it as a non-continuing
-        // registration below the loan. The returned-and-stayed parent must sit
-        // ABOVE the loan it followed so the current club traces straight down
-        // the page; the row's continuity is proven by the NEXT season's River
-        // row carrying real apps.
+        // The 2028/29 River registration is empty: the Danubio loan is the
+        // season's only football evidence, so the parent row is hidden. The
+        // 2029/30 River row (where he is now) still carries the thread, and
+        // the 2026/27 origin stays at the foot.
         use crate::club::player::statistics::projection::PlayerStatisticsProjection;
 
         let river = TeamInfo {
@@ -4917,18 +4903,13 @@ mod tests {
         let river_2028 = pos("river-plate", 2028, false);
         let danubio_2028 = pos("danubio", 2028, true);
         assert!(
-            river_2028.is_some(),
-            "the 0-app River return row for 2028/29 must survive (≥40% coverage); got {order:?}"
+            river_2028.is_none(),
+            "the 0-app River return row for 2028/29 must be hidden because the \
+             Danubio loan represents the season; got {order:?}"
         );
         assert!(
             danubio_2028.is_some(),
             "the Danubio 2028/29 loan row must be present; got {order:?}"
-        );
-        // The returned-and-stayed parent sits ABOVE the loan it followed.
-        assert!(
-            river_2028 < danubio_2028,
-            "the returned-and-stayed River row must render ABOVE the Danubio \
-             loan it followed within 2028/29; got {order:?}"
         );
 
         // The 2026/27 River ORIGIN row (no return that season — fully loaned
@@ -4945,14 +4926,13 @@ mod tests {
             order,
             vec![
                 ("river-plate".to_string(), 2029, false),
-                ("river-plate".to_string(), 2028, false),
                 ("danubio".to_string(), 2028, true),
                 ("danubio".to_string(), 2027, true),
                 ("danubio".to_string(), 2026, true),
                 ("river-plate".to_string(), 2026, false),
             ],
-            "River traceable down the page: 2029/30 → 2028/29 returns on top of \
-             the Danubio loans, origin at the foot"
+            "River traceable down the page: 2029/30 → the Danubio loans, \
+             origin at the foot"
         );
     }
 }
