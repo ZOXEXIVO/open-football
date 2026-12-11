@@ -18,6 +18,10 @@ faced and goals prevented.
 Volumes SHALL be in real-football units, with per-90-minute means set by his position group, and SHALL scale with the
 minutes he played.
 
+A side with three available outfield substitutes SHALL make exactly three changes, at drawn second-half minutes. A
+side with fewer available substitutes SHALL make as many as its bench allows. An injury SHALL use one of the same
+three changes when one is left; a sending-off SHALL use none.
+
 Each line SHALL agree with the match:
 
 - a side's goals on its players' lines plus its own goals credited by the opponent SHALL equal its score
@@ -65,6 +69,12 @@ The same seed SHALL draw the same match.
 
 - **WHEN** two players at the same position in the same fixture differ widely in ability, over many draws
 - **THEN** the better player's mean line shows more of what his position does and a higher rating
+
+#### Scenario: The better forward gets the goals
+
+- **WHEN** two forwards in the same side differ widely in ability, over many draws
+- **THEN** the better forward scores the larger share of the side's goals, and the side's most likely scorer
+  reflects his role and ability
 
 #### Scenario: A bad day shows in the line
 

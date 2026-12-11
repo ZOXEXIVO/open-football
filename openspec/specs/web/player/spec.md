@@ -201,7 +201,7 @@ per-competition breakdown, and season totals) plus career-aggregate totals.
 
 ### Requirement: Career history shows every loan spell and only meaningful parent spells
 
-The career history page SHALL show a loan row for every loan spell that existed, even with zero appearances. A parent-club row SHALL appear only when the player appeared there, covered at least 40% of that season's days, holds the debut or origin record, or carries a fee that proves a real spell. A row that does not meet this rule SHALL be hidden when another row represents the season.
+The career history page SHALL show a loan row for every loan spell, even with zero appearances. A parent-club row SHALL appear when the player made at least one official senior appearance there or carries a fee proving a real spell. A zero-appearance, no-fee parent row SHALL appear only when no visible loan row represents the season and it is the season's sole record or covers at least 40% of the season's days. A recorded loan return or debut/origin status SHALL NOT by itself make it visible.
 
 #### Scenario: A loan row with no appearances still appears
 
@@ -215,43 +215,61 @@ The career history page SHALL show a loan row for every loan spell that existed,
 - **THEN** the parent row is hidden
 - **AND** the loan row alone represents that season
 
+#### Scenario: A zero-appearance return to the parent is hidden
+
+- **WHEN** a player returns from a loan, makes no appearance for the parent, pays no fee, and the loan row is visible
+- **THEN** the parent row is hidden even when its registration covers at least 40% of the season
+- **AND** the loan row alone represents that season
+
+#### Scenario: A single official appearance keeps the parent row
+
+- **WHEN** a player returns from a loan and makes one official senior appearance for the parent in that season
+- **THEN** the parent row is shown above the loan
+- **AND** it reports that appearance instead of being hidden as an empty registration
+
 #### Scenario: A parent row with meaningful coverage is kept
 
-- **WHEN** a player returns to his parent and a zero-appearance parent row covers at least 40% of the season's days
+- **WHEN** a season has no visible loan row and a zero-appearance parent row covers at least 40% of that season's days
 - **THEN** the parent row is shown
-- **AND** it is placed according to the return-ordering rule
 
 #### Scenario: The debut record is kept
 
-- **WHEN** a player's first senior season is a zero-appearance parent registration
-- **THEN** that debut row is shown even if another row represents the season
+- **WHEN** a player's first senior season is a zero-appearance parent registration and no visible loan row represents the season
+- **THEN** that debut row is shown
+- **AND** a debut registration in a season represented by a loan is hidden
 - **AND** later empty parent registrations do not inherit that protection
 
 ### Requirement: Career history keeps consecutive loan seasons contiguous
 
-When a loan is followed by a return to the parent, the parent row SHALL appear above the loan it returned from. A parent registration that did not follow a loan SHALL stay below the loan. Consecutive loan seasons SHALL remain adjacent, including when a zero-appearance parent row survives between them.
+When a loan is followed by a return to the parent and the parent row is visible, the parent row SHALL appear above the loan it returned from. A visible parent registration that did not follow a loan SHALL stay below the loan. A hidden zero-appearance parent registration SHALL NOT split consecutive loan seasons, which SHALL remain adjacent.
 
 #### Scenario: Two consecutive loan seasons with a zero-appearance return
 
-- **WHEN** a player spends two seasons on loan at the same borrower and a zero-appearance parent row follows the second loan
-- **THEN** the parent row appears above the second loan
+- **WHEN** a player spends two seasons on loan at the same borrower and returns to a parent where he makes no appearance and pays no fee
+- **THEN** the parent registration is not shown
 - **AND** the two loan seasons remain adjacent
 
 #### Scenario: An early return from the final loan with meaningful coverage
 
-- **WHEN** the final loan of a multi-season spell ends early in the season and the player's zero-appearance parent row covers the rest of it
+- **WHEN** the final loan of a multi-season spell ends early in the season and the player appears for his parent in the rest of it
 - **THEN** the parent row appears above that final loan
+- **AND** the loan seasons remain adjacent
+
+#### Scenario: An early return from the final loan without appearances
+
+- **WHEN** the final loan of a multi-season spell ends early in the season and the player makes no parent appearance in the rest of it
+- **THEN** the parent row is not shown
 - **AND** the loan seasons remain adjacent
 
 #### Scenario: A pre-loan parent stop stays below
 
-- **WHEN** a player has a parent spell before the loan in the same season
+- **WHEN** a player has a visible parent spell before the loan in the same season
 - **THEN** that parent row stays below the loan
 - **AND** it does not split the loan seasons
 
 #### Scenario: A last-day return does not create a split
 
-- **WHEN** a loan runs to the season's last day and the parent registration that follows has no in-season time and no continuation
+- **WHEN** a loan runs to the season's last day and the parent registration that follows has no in-season time, no fee and no continuation
 - **THEN** the parent row is not shown between the loan seasons
 - **AND** the loan seasons remain adjacent
 

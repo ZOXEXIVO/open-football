@@ -75,28 +75,68 @@ For a senior continental club fixture the record SHALL retain the competition, f
 
 ### Requirement: A loan return records its cause and the parent spell it restores
 
-When a loan ends, the player's record SHALL store that he returned, the cause (end of spell, recall or cancellation), and that the restored parent spell began with that return. The career history SHALL order a parent row that follows a loan above the loan it returned from, and SHALL NOT infer a return only by comparing dates. A record written before this marker existed SHALL remain readable through the chronological fallback.
+When a loan ends, the player's record SHALL store the return, its cause (end of spell, recall or cancellation), and the restored parent spell. The career history SHALL use the return only to order a visible parent row above the loan, and SHALL NOT infer a return only by comparing dates. A return SHALL NOT by itself make a zero-appearance, no-fee parent registration visible. A legacy record without the marker SHALL remain readable through the date fallback.
 
 #### Scenario: Return after a two-season loan
 
-- **WHEN** a player spends two consecutive seasons on loan and then returns to his parent
+- **WHEN** a player spends two consecutive seasons on loan, returns to his parent, and appears for the parent
 - **THEN** the return is recorded against the season it happened in
 - **AND** the parent row sits above the final loan row, and both loan seasons remain adjacent
 
+#### Scenario: Return without a parent appearance
+
+- **WHEN** a player spends two consecutive seasons on loan and returns to a parent where he makes no appearance and pays no fee
+- **THEN** the return is recorded
+- **AND** the parent registration is not shown
+- **AND** the two loan seasons remain adjacent
+
 #### Scenario: A pre-loan parent spell stays below the loan
 
-- **WHEN** a player has a parent spell before going on loan in the same season
+- **WHEN** a player has a parent spell before going on loan in the same season and that spell has appearances
 - **THEN** that spell keeps its real chronological place below the loan
 - **AND** it is not mistaken for a return because its dates are close to the loan's end
 
 #### Scenario: A recall is recorded as a recall
 
-- **WHEN** a parent recalls a player before the loan's agreed end
+- **WHEN** a parent recalls a player before the loan's agreed end and the player appears for the parent
 - **THEN** the record names the recall as the cause
 - **AND** the parent row is placed above the loan without creating a future phantom loan season
+- **AND** a recall with no parent appearance leaves the loan row as the season's representative
 
 #### Scenario: A legacy save without the marker still reads correctly
 
 - **WHEN** a player's record was written before return causes and parent-spell origins were stored
 - **THEN** the career history uses the existing chronological fallback to place the parent row
 - **AND** reading the record does not drop or duplicate a loan season
+
+### Requirement: Career-history visibility is evidence-based
+
+The history projection SHALL show a zero-appearance non-loan row only when it carries a proving fee or is its season's only row outside a loan. When a visible loan row exists, no zero-appearance, no-fee parent row SHALL be shown for that season, whatever its coverage, return event, or debut/origin status.
+
+#### Scenario: Zero-appearance parent return beside a loan
+
+- **WHEN** a player returns from a loan to his parent, makes no senior appearance, pays no fee, and the loan row is visible
+- **THEN** the parent row is hidden
+- **AND** the loan row alone represents the season
+
+#### Scenario: One official appearance keeps the parent row
+
+- **WHEN** the player returns from a loan and makes one official senior appearance for his parent in the same season
+- **THEN** the parent row is shown above the loan
+- **AND** the appearance prevents the row from being hidden as an empty registration
+
+#### Scenario: Debut registration beside a loan
+
+- **WHEN** the player's debut/origin record is a zero-appearance parent registration and the same season also has a visible loan row
+- **THEN** the debut/origin row is not shown
+- **AND** the loan row alone represents the season
+
+#### Scenario: Quiet season without a loan
+
+- **WHEN** a season has no loan row and a zero-appearance parent row covers at least 40% of the season
+- **THEN** the parent row is shown
+
+#### Scenario: A dropped loan does not erase the season
+
+- **WHEN** a loan row is itself dropped as a zero-day or tail artifact and no other row represents the season
+- **THEN** the parent row is the season's sole record and is shown

@@ -69,8 +69,9 @@ fn the_substitution_draw_holds_at_every_bench_the_competitions_allow() {
                     .iter()
                     .filter(|s| s.team_id == side.team_id)
                     .collect();
-                assert!(
-                    made.len() <= 5,
+                assert_eq!(
+                    made.len(),
+                    3,
                     "bench {size}, seed {seed}: {} changes",
                     made.len()
                 );
@@ -91,10 +92,9 @@ fn the_substitution_draw_holds_at_every_bench_the_competitions_allow() {
                 changes += made.len();
             }
         }
-        assert!(
-            changes as f32 / 400.0 > 2.0,
-            "bench {size}: sides still use their changes ({} a side)",
-            changes as f32 / 400.0
+        assert_eq!(
+            changes, 1200,
+            "bench {size}: every side uses exactly three changes"
         );
     }
 }
@@ -125,7 +125,7 @@ fn every_player_who_takes_the_pitch_is_credited_and_minutes_add_up() {
             (&away, &result.right_team_players),
         ] {
             let used = field.substitutes_used.len();
-            assert!((3..=5).contains(&used), "{used} substitutes used");
+            assert_eq!(used, 3, "{used} substitutes used");
             let keeper = side.main_squad[0].id;
             let keeper_sub = side.substitutes[0].id;
             assert_eq!(
@@ -144,7 +144,7 @@ fn every_player_who_takes_the_pitch_is_credited_and_minutes_add_up() {
                 .filter_map(|p| result.player_stats.get(&p.id))
                 .collect();
             let minutes: u32 = lines.iter().map(|s| s.minutes_played as u32).sum();
-            let whole_side_stayed_on = lines.iter().all(|s| s.red_cards == 0) && used < 5;
+            let whole_side_stayed_on = lines.iter().all(|s| s.red_cards == 0) && used == 3;
             if whole_side_stayed_on {
                 assert_eq!(minutes, 11 * 90, "eleven slots of 90 minutes");
             } else {
@@ -203,6 +203,99 @@ fn goal_details_agree_with_the_score_and_the_stat_lines() {
         assert_eq!(away_lines, away_goals as u16);
         assert!(home_assists <= home_lines && away_assists <= away_lines);
     }
+}
+
+#[test]
+fn a_stubbed_result_carries_its_tactics_and_man_of_the_match() {
+    let home = with_bench(squad(1, 100), 150);
+    let away = with_bench(squad(2, 200), 250);
+    for seed in 0..50 {
+        let result = play(&home, &away, seed, false);
+        assert_eq!(result.starting_home_tactic, Some(home.tactics.tactic_type));
+        assert_eq!(result.starting_away_tactic, Some(away.tactics.tactic_type));
+        assert_eq!(result.final_home_tactic, Some(home.tactics.tactic_type));
+        assert_eq!(result.final_away_tactic, Some(away.tactics.tactic_type));
+        let motm = result.player_of_the_match_id.expect("a man of the match");
+        let best = result
+            .player_stats
+            .values()
+            .map(|line| line.match_rating)
+            .fold(f32::MIN, f32::max);
+        assert_eq!(result.player_stats[&motm].match_rating, best);
+    }
+}
+
+#[test]
+fn the_better_forward_is_the_more_preferred_scorer() {
+    let away = ordinary(2, 200, ORDINARY_ABILITY);
+    let mut home = ordinary(1, 100, ORDINARY_ABILITY);
+    let (preferred, other) = (home.main_squad[9].id, home.main_squad[10].id);
+    make_ordinary(&mut home.main_squad[9], ORDINARY_ABILITY + 40);
+    make_ordinary(&mut home.main_squad[10], ORDINARY_ABILITY - 40);
+    let (mut preferred_goals, mut other_goals) = (0u32, 0u32);
+    for seed in 0..2000 {
+        let result = play(&home, &away, seed, false);
+        preferred_goals += u32::from(result.player_stats[&preferred].goals);
+        other_goals += u32::from(result.player_stats[&other].goals);
+    }
+    assert!(
+        preferred_goals > other_goals * 3 / 2,
+        "{preferred_goals} goals for the better forward against {other_goals}"
+    );
+}
+
+#[test]
+fn a_shootout_records_every_kick_and_its_taker() {
+    let home = with_bench(squad(1, 100), 150);
+    let away = with_bench(squad(2, 200), 250);
+    let home_players: Vec<u32> = home
+        .main_squad
+        .iter()
+        .chain(&home.substitutes)
+        .map(|p| p.id)
+        .collect();
+    let away_players: Vec<u32> = away
+        .main_squad
+        .iter()
+        .chain(&away.substitutes)
+        .map(|p| p.id)
+        .collect();
+    let mut shootouts = 0;
+    for seed in 0..300 {
+        let result = play(&home, &away, seed, true);
+        let score = result.score.as_ref().unwrap();
+        if !score.had_shootout() {
+            continue;
+        }
+        shootouts += 1;
+        assert!(!result.penalty_shootout.is_empty());
+        let made = |team_id: u32| {
+            result
+                .penalty_shootout
+                .iter()
+                .filter(move |kick| kick.team_id == team_id)
+        };
+        assert_eq!(
+            made(home.team_id).filter(|kick| kick.scored).count() as u8,
+            score.home_shootout
+        );
+        assert_eq!(
+            made(away.team_id).filter(|kick| kick.scored).count() as u8,
+            score.away_shootout
+        );
+        for kick in &result.penalty_shootout {
+            let takers = if kick.team_id == home.team_id {
+                &home_players
+            } else {
+                &away_players
+            };
+            assert!(
+                takers.contains(&kick.taker_id),
+                "taker was not in the squad"
+            );
+        }
+    }
+    assert!(shootouts > 0, "300 even ties went without a shootout");
 }
 
 #[test]
@@ -813,7 +906,7 @@ fn an_injury_reaches_the_player() {
                 .filter(|s| s.team_id == team)
                 .count();
             assert!(
-                changes_made >= 5
+                changes_made >= 3
                     || result
                         .substitutions
                         .iter()
