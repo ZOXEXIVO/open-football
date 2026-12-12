@@ -1,3 +1,4 @@
+use crate::club::player::mind::observation::CareerComparison;
 use crate::context::GlobalContext;
 use crate::continent::ContinentBuildOutput;
 use crate::country::result::transfers::NegotiationPass;
@@ -89,6 +90,10 @@ impl MatchdayPhase {
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
         NegotiationPass::decide_seller_fees(data, today);
+        if CareerComparison::enabled() {
+            data.snapshot_loan_market(today);
+        }
+        data.share_scout_tips(today);
         let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
         let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);

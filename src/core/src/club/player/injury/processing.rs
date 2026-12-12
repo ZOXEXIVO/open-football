@@ -135,6 +135,11 @@ impl Player {
         // Match readiness takes a hit on return — even a small injury blunts
         // sharpness. Long-term layoffs lose more.
         let recovery_left = self.player_attributes.recovery_days_remaining as f32;
+        if recovery_left >= 14.0
+            && let Some(job) = self.happiness.arrival.as_deref_mut()
+        {
+            job.protect_return(club_id, now);
+        }
         let readiness_drop = (recovery_left / 30.0 * 8.0).clamp(2.0, 12.0);
         self.skills.physical.match_readiness =
             (self.skills.physical.match_readiness - readiness_drop).max(0.0);

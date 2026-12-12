@@ -21,6 +21,7 @@ use crate::club::player::calculators::WageCalculator;
 use crate::club::player::contract::contract::{ContractBonus, ContractClause, ContractClauseType};
 use crate::club::player::mind::SpellChange;
 use crate::club::player::model::assurance::AssuranceObservation;
+use crate::club::player::model::placement::LoanBrief;
 use crate::club::player::player::{Player, SellOnObligation};
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
@@ -195,6 +196,7 @@ impl Player {
             self.on_loan_buyout(t.to, t.fee, t.date);
             self.happiness.loan_performance = None;
         } else if squad == PlayingSquad::Continuing {
+            self.begin_registration();
             self.record_sale_registration(t.history_source, t.to, t.fee, t.date);
             self.registered_in_place = Some(t.date);
         } else {
@@ -252,6 +254,7 @@ impl Player {
         // demotion/listing already reads like, now closing the loop on the
         // actual sale. A fee-bearing deal reads as a permanent transfer; a
         // free-of-charge club-to-club move reads as a free transfer.
+        self.observe_registration(t.date, t.buying_club_id);
         if t.record_decision {
             let decision = if t.fee > 0.0 {
                 "dec_transfer_completed"
@@ -312,7 +315,23 @@ impl Player {
             .statistics_history
             .last_known_senior_team_reputation()
             .unwrap_or(0);
+        let senior_opening = self.wants_first_minutes(date)
+            && personal_terms.is_some_and(|terms| {
+                terms
+                    .playing_time
+                    .as_ref()
+                    .is_some_and(|time| time.share > 0.0)
+                    || matches!(
+                        terms.squad_status_promise,
+                        Some(
+                            PromisedSquadStatus::FirstTeamRegular
+                                | PromisedSquadStatus::FirstTeamSquadRotation
+                                | PromisedSquadStatus::KeyPlayer
+                        )
+                    )
+            });
         self.on_free_agent_signing(to, date);
+        self.mind.career.football.senior_opening = senior_opening;
         // He arrives from nowhere: there is no club to leave and no
         // league to compare with, which is exactly what a free signing
         // is.
@@ -357,6 +376,7 @@ impl Player {
         });
         // A free-agent capture is a genuine recruitment decision — there is
         // no selling club, so the register shows the club he joined.
+        self.observe_registration(date, buying_club_id);
         self.decision_history.add(
             date,
             to.name.clone(),
@@ -386,6 +406,7 @@ impl Player {
         if let Some(owner) = l.loan_contract.loan_from_club_id {
             self.reconcile_ownership(owner, l.date);
         }
+        let brief = LoanBrief::at_departure(self, &l);
         let borrowing_id = l.borrowing_club_id;
         let desire_carry = self.snapshot_desire_carry();
         let source_club_reputation = l.from.reputation;
@@ -404,13 +425,16 @@ impl Player {
             self.reset_on_club_change();
         } else {
             self.record_loan_registration(l.history_source, l.to, l.loan_fee, l.date);
+            self.begin_registration();
             self.begin_retained_loan();
         }
         if let Some(parent) = self.contract.as_mut() {
             parent.loan_to_club_id = Some(borrowing_id);
         }
         self.contract_loan = Some(l.loan_contract);
+        self.open_placement(brief, borrowing_id, l.date);
         self.observe_loan_review(l.date, None, "signed");
+        self.observe_registration(l.date, borrowing_id);
         if squad == PlayingSquad::Joining {
             self.pending_signing = Some(PendingSigning {
                 previous_salary: None,

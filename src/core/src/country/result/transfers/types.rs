@@ -7,6 +7,7 @@ use crate::transfers::gate::appraisal::PlayerStance;
 use crate::transfers::loan::guard::LoanGuardVerdict;
 use crate::transfers::market::TransferListingOrigin;
 use crate::{Country, Player, PlayerPositionType, TransferInterestSource, TransferInterestStage};
+use chrono::NaiveDate;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -45,6 +46,7 @@ pub(crate) struct SquadAnalysis {
 
 /// Internal data extracted from a negotiation for phase resolution
 pub(crate) struct NegotiationData {
+    pub(crate) after_loan: Option<NaiveDate>,
     pub(crate) player_id: u32,
     pub(crate) selling_club_id: u32,
     pub(crate) buying_club_id: u32,

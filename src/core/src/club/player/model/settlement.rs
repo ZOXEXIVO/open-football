@@ -2,6 +2,7 @@ use super::assurance::{
     AssuranceObservation, AssuranceSource, ConsequenceContext, StandingConsequence,
 };
 use super::{ManagerPromise, ManagerPromiseKind, Player, pledge::RecruitmentPledge};
+use crate::club::player::mind::observation::CareerComparison;
 use crate::club::staff::coach::standing::{CoachStanding, StandingEvidence};
 use crate::transfers::deal::pitch::PitchClaim;
 use crate::{PlayerPositionType, PromiseKind, SimulatorData, Staff};
@@ -57,6 +58,7 @@ impl AssuranceSubject {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AssuranceOrigin {
+    pub registration: u32,
     pub club: Option<u32>,
     pub spell_began: Option<NaiveDate>,
     pub source: AssuranceSource,
@@ -67,6 +69,7 @@ pub struct AssuranceOrigin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssuranceId {
+    pub registration: u32,
     pub player: u32,
     pub speaker: Option<u32>,
     pub club: Option<u32>,
@@ -82,6 +85,7 @@ impl AssuranceId {
             player,
             speaker: p.made_by_staff_id,
             club: p.origin.club,
+            registration: p.origin.registration,
             spell_began: p.origin.spell_began,
             subject: AssuranceSubject::Manager(p.kind),
             made_on: p.made_on,
@@ -107,6 +111,7 @@ impl AssuranceId {
             player: p.pitch.player_id,
             speaker: Some(p.pitch.manager_id),
             club: Some(p.pitch.club_id),
+            registration: p.registration,
             spell_began: Some(p.signed_on),
             subject,
             made_on: p.signed_on,
@@ -239,6 +244,7 @@ impl Player {
         }
         history.retain(|r| r.awaiting_coach || (outcome.reviewed - r.reviewed).num_days() <= 180);
         history.push(outcome);
+        CareerComparison::settled(outcome);
         let id = outcome.id;
         let date = outcome.reviewed;
         if let Some(speaker) = id.speaker {

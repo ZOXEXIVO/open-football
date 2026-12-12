@@ -65,7 +65,11 @@ impl ProcessContractHandler {
             _ => 1.0,
         };
         let desired_salary = ((salary_anchor as f32) * greed_multiplier) as u32;
-        let desired_years = proposal.years.max(min_years);
+        let desired_years = if player.keeping_home_route(now) {
+            1
+        } else {
+            proposal.years.max(min_years)
+        };
 
         let demanded_status = match reason {
             RejectionReason::StatusBelowExpectation => Some(Self::promote_status(
@@ -165,11 +169,28 @@ impl ProcessContractHandler {
         now: NaiveDate,
         result: &mut PlayerResult,
     ) {
-        if Self::withdrawn_listing(player) {
+        if player.future_purchase.is_some() || Self::withdrawn_listing(player) {
             return;
         }
 
-        let min_acceptable_years = Self::player_minimum_years(player, now);
+        let home = player.contract.is_some() && player.keeping_home_route(now);
+        let min_acceptable_years = if home {
+            1
+        } else {
+            Self::player_minimum_years(player, now)
+        };
+        if home && proposal.years > 1 && proposal.release_clause.is_none() {
+            Self::reject(
+                player,
+                &proposal,
+                now,
+                result,
+                1,
+                RejectionReason::NoReleaseClause,
+                true,
+            );
+            return;
+        }
         if let Some(reason) = Self::initial_rejection(player, &proposal, min_acceptable_years) {
             Self::reject(
                 player,
@@ -522,7 +543,14 @@ impl ProcessContractHandler {
         let loyalty = player.attributes.loyalty;
         let morale = player.happiness.morale;
         let negotiation = proposal.negotiation_skill as f32;
+        let leadership = if player.leadership_pledged(now) {
+            4.0
+        } else {
+            0.0
+        };
         let accept_score = loyalty
+            + player.support_at_renewal(now)
+            + leadership
             + (morale / 10.0)
             + negotiation
             + agent.renewal_delta_with(1.0, sweetener_ratio, has_clause);
@@ -1097,6 +1125,40 @@ mod tests {
         let mut result = PlayerResult::new(p.id);
         ProcessContractHandler::process(p, proposal, d(2026, 5, 30), &mut result);
         !result.contract.contract_rejected
+    }
+
+    #[test]
+    fn personal_ties_m20() {
+        use crate::club::player::mind::MindSituation;
+        let today = d(2026, 5, 30);
+        let mut p = on_a_deal(dream(DreamKind::FinishAtHome, false));
+        p.birth_date = d(1993, 2, 1);
+        let ctx = p.mind_context(today, Some(7));
+        p.mind.pursue(
+            GoalKind::GoHome,
+            GoalOrigin::SelfDrive,
+            GoalEvidence::default(),
+            0.9,
+            &ctx,
+        );
+        let mut state = MindSituation {
+            age: 33,
+            is_abroad: true,
+            contract_days_left: 396,
+            division_reputation: 7000,
+            home_division: 0,
+            ..MindSituation::neutral()
+        };
+        p.review_objective(&state, today, 7);
+        let mut no_route = p.clone();
+        assert!(sign(&mut no_route, make_proposal(WAGE * 2, 4)));
+        state.home_division = 6500;
+        p.review_objective(&state, today, 7);
+        assert!(!sign(&mut p, make_proposal(WAGE * 2, 4)));
+        let ask = p.pending_contract_ask.as_ref().unwrap();
+        assert_eq!(ask.desired_years, 1);
+        assert!(ask.demanded_release_clause.is_some());
+        assert!(sign(&mut p, make_proposal(WAGE * 2, 1)));
     }
 
     #[test]

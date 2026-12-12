@@ -1,3 +1,4 @@
+mod practice;
 mod result;
 mod schedule;
 mod training;

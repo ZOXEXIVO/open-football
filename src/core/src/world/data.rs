@@ -1,7 +1,6 @@
 use super::CountryInfo;
 use super::FreeAgentFlowCounters;
 use super::FreeAgentPool;
-use crate::Staff;
 use crate::club::board::manager::ManagerApproach;
 use crate::club::staff::coach::standing::CoachStanding;
 use crate::competitions::GlobalCompetitions;
@@ -12,6 +11,7 @@ use crate::shared::SimulatorDataIndexes;
 use crate::transfers::market::map::{CountryTransferProfile, MarketMap};
 use crate::transfers::pipeline::PlayerSummary;
 use crate::utils::random::engine as rng_engine;
+use crate::{Club, Staff};
 use chrono::{Duration, NaiveDateTime};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -279,5 +279,14 @@ impl SimulatorData {
 
     pub fn next_date(&mut self) {
         self.date += Duration::days(1);
+    }
+}
+
+impl SimulatorData {
+    pub(crate) fn clubs(&self) -> impl Iterator<Item = &Club> {
+        self.continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .flat_map(|c| &c.clubs)
     }
 }

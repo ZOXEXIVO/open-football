@@ -79,6 +79,7 @@ pub(crate) struct LoanRegistration {
     passport: u32,
     end: NaiveDate,
     returns: bool,
+    sold: Option<NaiveDate>,
     pub retained_wage: u32,
     pub pending_raise: u32,
     full_wage: u32,
@@ -92,6 +93,7 @@ impl LoanRegistration {
             passport: player.country_id,
             end: loan.expiration,
             returns: !loan.loan_future_fee_obligation,
+            sold: player.future_purchase.map(|p| p.arrival),
             retained_wage: player.owner_wage(),
             pending_raise: player.mailbox.pending_raise(salary),
             full_wage: salary,
@@ -108,11 +110,11 @@ impl LoanRegistration {
             false,
             self.retained_wage,
         );
-        if self.returns {
+        if self.returns && self.sold.is_none_or(|d| d > self.end) {
             calendar.book(
                 ArrivalTerm {
                     start: self.end,
-                    end: None,
+                    end: self.sold,
                 },
                 senior,
                 self.passport != home,
@@ -213,11 +215,8 @@ impl ArrivalRoom {
         let mut fees = 0.0;
         for talk in country.transfer_market.incoming_for(club.id, except) {
             fees += Self::unreserved_fee(talk);
-            let stay = ArrivalTerm::offer(
-                &talk.current_offer,
-                talk.is_loan,
-                talk.current_offer.offered_date,
-            );
+            let stay =
+                ArrivalTerm::offer(&talk.current_offer, talk.is_loan, talk.registration_start());
             if !term.overlaps(stay) {
                 continue;
             }

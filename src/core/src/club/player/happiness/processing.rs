@@ -514,6 +514,7 @@ impl Player {
 
         // Decay old events weekly.
         self.happiness.decay_events();
+        self.review_treatment(now);
 
         // Unresolved transfer-interest speculation drag — counts visible
         // interest events landed in the past ~6 weeks and lets the owner-side
@@ -561,12 +562,18 @@ impl Player {
         season_state: TeamSeasonState,
     ) -> (f32, f32, bool) {
         // 1. Playing time vs squad status.
-        let playing_time_factor = self.calculate_playing_time_factor(now);
+        let raw_minutes = self.calculate_playing_time_factor(now);
+        let playing_time_factor = self.response_to_shortfall(raw_minutes, now);
         self.happiness.factors.playing_time = playing_time_factor;
 
         // 2. Salary vs ability.
-        let mut salary_factor =
+        let raw_salary =
             self.calculate_salary_factor(age, team_reputation, season_state.league_reputation);
+        let mut salary_factor = if raw_salary <= -9.0 {
+            raw_salary
+        } else {
+            self.response_to_shortfall(raw_salary, now)
+        };
 
         // After 2 years of unresolved salary unhappiness, the player accepts
         // the situation and salary frustration dampens — prevents permanent
@@ -636,11 +643,11 @@ impl Player {
         // promise_trust is a hard, real signal and is left undamped.
         let honeymoon = TransferHoneymoon::since(self.days_since_transfer(now));
         self.happiness.factors.role_clarity =
-            honeymoon.damp_negative(self.calculate_role_clarity());
+            honeymoon.damp_negative(self.response_to_shortfall(self.calculate_role_clarity(), now));
         self.happiness.factors.coach_credibility =
             honeymoon.damp_negative(self.calculate_coach_credibility(club_ctx));
-        self.happiness.factors.dressing_room_status =
-            honeymoon.damp_negative(self.calculate_dressing_room_status());
+        self.happiness.factors.dressing_room_status = honeymoon
+            .damp_negative(self.response_to_shortfall(self.calculate_dressing_room_status(), now));
         self.happiness.factors.club_fit = honeymoon.damp_negative(self.calculate_club_fit(
             team_reputation,
             season_state.league_reputation,
@@ -1517,7 +1524,7 @@ impl Player {
         let Some(day) = date else {
             return self.promise_trust_for(Some(speaker), kind);
         };
-        let score = self
+        let score: f32 = self
             .decision_history
             .assurance_outcomes
             .iter()
@@ -1528,7 +1535,11 @@ impl Player {
             })
             .map(|r| if r.kept { 1.5 } else { -3.5 })
             .sum();
-        self.belief_with_pending(score, Some(speaker), kind)
+        self.belief_with_pending(
+            score + self.coach_support(speaker, day),
+            Some(speaker),
+            kind,
+        )
     }
 
     fn belief_with_pending(
@@ -1813,6 +1824,34 @@ mod playing_time_opportunity_tests {
     }
 
     // ── Scenario 1: permanent transfer, 7 days, club played 0 matches ──
+    #[test]
+    fn arrival_h03() {
+        use crate::club::player::happiness::Arrival;
+        let mut player = build_player(120, PlayerSquadStatus::MainBackupPlayer, 150);
+        let asks = |p: &mut Player, raw| {
+            let mut result = PlayerResult::new(p.id);
+            p.update_salary_negotiation(
+                &mut result,
+                now(),
+                p.response_to_shortfall(raw, now()),
+                false,
+            );
+            result.contract.want_improve_contract
+        };
+        assert!(asks(&mut player.clone(), -6.0));
+        player.happiness.arrival = Some(Arrival::sole_offer(1, player.last_transfer_date.unwrap()));
+        assert!(!asks(&mut player, -6.0));
+        assert!(player.happiness.last_salary_negotiation.is_none());
+        let ordinary = player.calculate_playing_time_factor(now());
+        for _ in 0..12 {
+            player.happiness.note_official_non_appearance(true);
+        }
+        let before = player.calculate_playing_time_factor(now());
+        player.happiness.arrival = None;
+        assert!(before < ordinary);
+        assert_eq!(before, player.calculate_playing_time_factor(now()));
+    }
+
     #[test]
     fn zero_eligible_matches_blocks_factor_and_gate() {
         let p = build_player(130, PlayerSquadStatus::KeyPlayer, 7);

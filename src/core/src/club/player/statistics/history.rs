@@ -1068,6 +1068,17 @@ impl PlayerStatisticsHistory {
         fee: f64,
         date: NaiveDate,
     ) {
+        self.record_purchase(loan_stats, borrowing, borrowing, fee, date);
+    }
+
+    pub(crate) fn record_purchase(
+        &mut self,
+        loan_stats: PlayerStatistics,
+        borrowing: &TeamInfo,
+        buyer: &TeamInfo,
+        fee: f64,
+        date: NaiveDate,
+    ) {
         self.upsert_current(borrowing, loan_stats, true, None, date);
         self.mark_departed(&borrowing.slug, true, date);
         let buyout_season = Season::from_date(date).start_year;
@@ -1076,13 +1087,7 @@ impl PlayerStatisticsHistory {
                 && e.statistics.total_games() == 0
                 && Season::from_date(e.joined_date).start_year > buyout_season)
         });
-        self.push_new_entry(
-            borrowing,
-            PlayerStatistics::default(),
-            false,
-            Some(fee),
-            date,
-        );
+        self.push_new_entry(buyer, PlayerStatistics::default(), false, Some(fee), date);
     }
 
     pub fn record_loan_return(

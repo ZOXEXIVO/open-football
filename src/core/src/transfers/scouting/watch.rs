@@ -272,12 +272,7 @@ impl DomesticBrowse<'_> {
         group_ranks: &ClubGroupRanks,
     ) -> Option<BreakoutCandidate> {
         let experience = RecruitmentExperience::read(player, self.date);
-        if player.is_on_loan()
-            && (player.parent_club_id().is_none()
-                || experience
-                    .tournament_where(|_, row| row.example.is_loan)
-                    .is_none())
-        {
+        if player.is_on_loan() && player.parent_club_id().is_none() {
             return None;
         }
         let group = player.position().position_group();
@@ -633,10 +628,7 @@ impl FormWatch {
         // evidence, which makes his bar effectively higher, never lower.
         // Whether a club may follow him is the gate's question, asked per
         // buyer — not the reputation of the country he plays in.
-        for s in foreign_players
-            .iter()
-            .chain(foreign_players.tournament_loanees(country.id))
-        {
+        for s in foreign_players.iter() {
             let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s));
             // What a scout in the stands takes away that no scoreline
             // carries: how far above his own league's starter level he
@@ -1023,7 +1015,12 @@ impl FormWatch {
             confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
             estimated_value: s.estimated_value,
             reading: FileReading::of(
-                &TransferMovePlausibility::read(suitor, s, MoveTerms::purchase(true), market_map),
+                &TransferMovePlausibility::read(
+                    suitor,
+                    s,
+                    MoveTerms::purchase(true).when_available(s),
+                    market_map,
+                ),
                 date,
             ),
         }
@@ -1049,9 +1046,8 @@ impl FormWatch {
                 let s = &c.summary;
                 // Identity gates — own player, rival, or one this club is
                 // already tracking.
-                if s.club_id == club.id
-                    || s.loan_parent == Some(club.id)
-                    || club.is_rival(s.club_id)
+                if s.seller_id() == Some(club.id)
+                    || s.seller_id().is_some_and(|id| club.is_rival(id))
                 {
                     return None;
                 }
@@ -1105,8 +1101,13 @@ impl FormWatch {
                     }
                     return None;
                 }
-                if !TransferMovePlausibility::read(suitor, s, MoveTerms::purchase(true), market_map)
-                    .reaches(PursuitAction::KeepFile.needs())
+                if !TransferMovePlausibility::read(
+                    suitor,
+                    s,
+                    MoveTerms::purchase(true).when_available(s),
+                    market_map,
+                )
+                .reaches(PursuitAction::KeepFile.needs())
                 {
                     if TransferTrace::is(s.player_id) {
                         TransferTrace::line(
@@ -1153,7 +1154,10 @@ impl FormWatch {
                 // squad-need gates are unchanged.
                 let ctx = scan.buyer_context(s.position_group, true);
                 match ListedTargetScreen::evaluate(&view, &ctx) {
-                    ListedTargetVerdict::Accept(score) => Some((c, score)),
+                    ListedTargetVerdict::Accept(score) => {
+                        let interest = plan.tip_priority(s, date);
+                        Some((c, score * (1.0 + interest / 100.0)))
+                    }
                     ListedTargetVerdict::Reject(_) => None,
                 }
             })
@@ -1336,7 +1340,7 @@ mod breakout_watch_tests {
         /// average — contented, unlisted, no market flag of any kind.
         fn massalyga(ability: u8) -> PlayerSummary {
             let mut s = PlayerSummary {
-                loan_parent: None,
+                loan: None,
                 listed_loan_fee: None,
                 placement_contacts: None,
                 experience: Default::default(),

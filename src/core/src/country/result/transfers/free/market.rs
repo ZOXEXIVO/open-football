@@ -11,6 +11,8 @@
 //! country ([`FreeAgentWorld`]) and what it reports back to the tick
 //! ([`FreeAgentLedger`]). Both were spelled out at every call site.
 
+use super::choice::JobSearch;
+use super::competition::FreeAgentQuote;
 use super::depth::{
     DepthNegotiationAction, EmergencyDepthRequestPlanner, FreeAgentNegotiationStager,
 };
@@ -381,128 +383,125 @@ impl FreeAgentMarketPass {
 
         for club in &country.clubs {
             let division = LoanPipeline::club_league_reputation(country, club);
-            for team in &club.teams.teams {
-                for player in &team.players.players {
-                    // Loaned-in players belong to their parent club regardless
-                    // of whether the local record has a `contract` field set.
-                    // Check in both branches so a stale None-contract on a loan
-                    // can't accidentally mark the player as free.
-                    if player.is_on_loan() {
-                        continue;
-                    }
+            for (_, player) in club.teams.players_by_side() {
+                // Loaned-in players belong to their parent club regardless
+                // of whether the local record has a `contract` field set.
+                // Check in both branches so a stale None-contract on a loan
+                // can't accidentally mark the player as free.
+                if player.is_on_loan() {
+                    continue;
+                }
 
-                    let days_left = match &player.contract {
-                        Some(c) => (c.expiration - date).num_days(),
-                        None => 0, // already a free agent
-                    };
+                let days_left = match &player.contract {
+                    Some(c) => (c.expiration - date).num_days(),
+                    None => 0, // already a free agent
+                };
 
-                    // Loan returns settle after this pass. Keep the agreement and
-                    // its reservation for the next pass that can register him.
-                    if days_left <= 0
-                        && player.pending_pre_contract().is_some_and(|agreement| {
-                            ClubView::awaits_loan_departure(country, agreement, player, date)
-                        })
+                // Loan returns settle after this pass. Keep the agreement and
+                // its reservation for the next pass that can register him.
+                if days_left <= 0
+                    && player.pending_pre_contract().is_some_and(|agreement| {
+                        ClubView::awaits_loan_departure(country, agreement, player, date)
+                    })
+                {
+                    continue;
+                }
+
+                // Contract already expired — release player
+                if days_left <= 0 && player.contract.is_some() {
+                    expired_player_ids.push(player.id);
+                    // Still add as candidate (will be available after release below)
+                }
+
+                // Available for free agent signing: contract expired or
+                // the player has no contract at all. A player with a
+                // running contract — even one expiring next week —
+                // stays at his current club until it actually ends;
+                // otherwise we fabricate "free transfers" of players
+                // who were still under contract, which is the exact
+                // move real leagues prohibit. Pre-contract agreements
+                // (signed now, effective at contract end) would need
+                // their own deferred-execution flow, not this path.
+                if days_left <= 0 {
+                    // Skip if already mid-negotiation — but a staged
+                    // pre-contract also wears the `Trn` badge, and
+                    // for him THIS scan is the execution path (the
+                    // expiry routing honours the agreed club), so he
+                    // must pass through.
+                    if (player.statuses.has(PlayerStatusType::Trn)
+                        || player.statuses.has(PlayerStatusType::Bid))
+                        && player.pending_pre_contract().is_none()
                     {
                         continue;
                     }
 
-                    // Contract already expired — release player
-                    if days_left <= 0 && player.contract.is_some() {
-                        expired_player_ids.push(player.id);
-                        // Still add as candidate (will be available after release below)
-                    }
-
-                    // Available for free agent signing: contract expired or
-                    // the player has no contract at all. A player with a
-                    // running contract — even one expiring next week —
-                    // stays at his current club until it actually ends;
-                    // otherwise we fabricate "free transfers" of players
-                    // who were still under contract, which is the exact
-                    // move real leagues prohibit. Pre-contract agreements
-                    // (signed now, effective at contract end) would need
-                    // their own deferred-execution flow, not this path.
-                    if days_left <= 0 {
-                        // Skip if already mid-negotiation — but a staged
-                        // pre-contract also wears the `Trn` badge, and
-                        // for him THIS scan is the execution path (the
-                        // expiry routing honours the agreed club), so he
-                        // must pass through.
-                        if (player.statuses.has(PlayerStatusType::Trn)
-                            || player.statuses.has(PlayerStatusType::Bid))
-                            && player.pending_pre_contract().is_none()
-                        {
-                            continue;
-                        }
-
-                        let last_salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
-                        let passport = map.facts(player.country_id);
-                        candidates.push(FreeAgentCandidate {
-                            experience: RecruitmentExperience::read(player, date),
-                            arrival: ArrivalCandidate::observed(player, date),
-                            player_id: player.id,
-                            player_name: Cow::Owned(player.full_name.to_string()),
-                            club_id: club.id,
-                            club_name: Cow::Owned(club.name.clone()),
-                            ability: AbilityEstimator::level_on(player, date),
-                            // Signing decisions read the observable
-                            // ceiling, never hidden biological PA.
-                            potential: PotentialEstimator::observable_ceiling(player, date),
-                            recent_growth: PotentialEstimator::recent_growth(player, date),
-                            age: player.age(date),
-                            position_group: player.position().position_group(),
-                            days_to_expiry: days_left,
-                            nationality_country_reputation: passport.map_or(0, |f| f.reputation),
-                            nationality_region: passport.map_or_else(
-                                || {
-                                    ScoutingRegion::from_country(
-                                        country.continent_id,
-                                        &country.code,
-                                    )
-                                },
-                                |f| f.region,
-                            ),
-                            nationality_country_code: Cow::Owned(passport.map_or_else(
-                                || {
-                                    if player.country_id == country.id {
-                                        country.code.clone()
-                                    } else {
-                                        String::new()
-                                    }
-                                },
-                                |f| f.code.clone(),
-                            )),
-                            nationality_continent_id: passport.map_or(0, |f| f.continent_id),
-                            nationality_country_id: player.country_id,
-                            // Expiring contracts haven't entered the
-                            // market yet — pressure is zero, the player
-                            // is just transitioning. The new gates fall
-                            // back to the original behaviour for them
-                            // because `reference_reputation` matches
-                            // the buyer's country rep exactly.
-                            career_pressure: 0.0,
-                            days_free: 0,
-                            reference_reputation: country.reputation,
-                            last_salary,
-                            last_country_reputation: country.reputation,
-                            last_league_reputation: country.reputation,
-                            world_reputation: player.player_attributes.world_reputation,
-                            current_reputation: player.player_attributes.current_reputation,
-                            ambition_drive: (player.attributes.ambition / 20.0).clamp(0.0, 1.0),
-                            professionalism_norm: (player.attributes.professionalism / 20.0)
-                                .clamp(0.0, 1.0),
-                            // Expiring-contract candidates aren't on the
-                            // open market yet — no accumulated pity.
-                            failed_approach_streak: 0,
-                            is_global_pool: false,
-                            // An expiring domestic contract is, by
-                            // construction, a man playing right here,
-                            // and the division he plays in is one he does
-                            // not refuse.
-                            last_country_id: country.id,
-                            level_floor: player.level_floor(date, division),
-                            let_go_by: 0,
-                        });
-                    }
+                    let last_salary = player.contract.as_ref().map(|c| c.salary).unwrap_or(0);
+                    let passport = map.facts(player.country_id);
+                    let live_offers = FreeAgentQuote::domestic(country, player, date, map);
+                    let search = JobSearch::read(player, date, &live_offers);
+                    candidates.push(FreeAgentCandidate {
+                        live_offers: Cow::Owned(live_offers),
+                        search,
+                        experience: RecruitmentExperience::read(player, date),
+                        arrival: ArrivalCandidate::observed(player, date),
+                        player_id: player.id,
+                        player_name: Cow::Owned(player.full_name.to_string()),
+                        club_id: club.id,
+                        club_name: Cow::Owned(club.name.clone()),
+                        ability: AbilityEstimator::level_on(player, date),
+                        // Signing decisions read the observable
+                        // ceiling, never hidden biological PA.
+                        potential: PotentialEstimator::observable_ceiling(player, date),
+                        recent_growth: PotentialEstimator::recent_growth(player, date),
+                        age: player.age(date),
+                        position_group: player.position().position_group(),
+                        days_to_expiry: days_left,
+                        nationality_country_reputation: passport.map_or(0, |f| f.reputation),
+                        nationality_region: passport.map_or_else(
+                            || ScoutingRegion::from_country(country.continent_id, &country.code),
+                            |f| f.region,
+                        ),
+                        nationality_country_code: Cow::Owned(passport.map_or_else(
+                            || {
+                                if player.country_id == country.id {
+                                    country.code.clone()
+                                } else {
+                                    String::new()
+                                }
+                            },
+                            |f| f.code.clone(),
+                        )),
+                        nationality_continent_id: passport.map_or(0, |f| f.continent_id),
+                        nationality_country_id: player.country_id,
+                        // Expiring contracts haven't entered the
+                        // market yet — pressure is zero, the player
+                        // is just transitioning. The new gates fall
+                        // back to the original behaviour for them
+                        // because `reference_reputation` matches
+                        // the buyer's country rep exactly.
+                        career_pressure: search.map_or(0.0, |s| s.pressure),
+                        days_free: search.map_or(0, |s| s.days_on_market(date)),
+                        reference_reputation: country.reputation,
+                        last_salary,
+                        last_country_reputation: country.reputation,
+                        last_league_reputation: country.reputation,
+                        world_reputation: player.player_attributes.world_reputation,
+                        current_reputation: player.player_attributes.current_reputation,
+                        ambition_drive: (player.attributes.ambition / 20.0).clamp(0.0, 1.0),
+                        professionalism_norm: (player.attributes.professionalism / 20.0)
+                            .clamp(0.0, 1.0),
+                        // Expiring-contract candidates aren't on the
+                        // open market yet — no accumulated pity.
+                        failed_approach_streak: 0,
+                        is_global_pool: false,
+                        // An expiring domestic contract is, by
+                        // construction, a man playing right here,
+                        // and the division he plays in is one he does
+                        // not refuse.
+                        last_country_id: country.id,
+                        level_floor: player.level_floor(date, division),
+                        let_go_by: 0,
+                    });
                 }
             }
         }
@@ -543,6 +542,8 @@ impl FreeAgentMarketPass {
         candidates.reserve(global_pool.len());
         for fa in global_pool {
             candidates.push(FreeAgentCandidate {
+                search: fa.search,
+                live_offers: Cow::Borrowed(&fa.live_offers),
                 experience: fa.experience.clone(),
                 arrival: fa.arrival,
                 player_id: fa.player_id,
@@ -985,12 +986,13 @@ impl FreeAgentMarketPass {
         }
 
         state.recorder.offer(buyer.club.id, best);
-        if best.is_global_pool
-            && let Some(outcome) = Self::global_pool_answer(buyer, brief, best, role, market, state)
+        if (best.is_global_pool || best.search.is_some())
+            && let Some(outcome) = Self::answer(buyer, brief, best, role, market, state)
         {
             return outcome;
         }
         if !best.is_global_pool
+            && best.search.is_none()
             && IntegerUtils::random(1, 1000) as f32 / 1000.0
                 > best.floor_allows(buyer.league_reputation)
         {
@@ -1130,7 +1132,7 @@ impl FreeAgentMarketPass {
         ));
     }
     /// and the history record come out identical however he was found.
-    fn global_pool_answer(
+    fn answer(
         buyer: &FreeAgentBuyer<'_>,
         brief: &RequestBrief<'_>,
         best: &FreeAgentCandidate,
@@ -1173,28 +1175,28 @@ impl FreeAgentMarketPass {
         );
         let wage_fit =
             FreeAgentMarketCalculator::wage_score(pricing.offer_wage, pricing.reservation_wage);
-        let score = FreeAgentMarketCalculator::acceptance_score(
-            wage_fit,
-            FreeAgentMarketCalculator::role_score(pricing.role),
+        let prob = best.willingness(
+            buyer.club.id,
+            &pricing,
             FreeAgentMarketCalculator::prestige_score(
                 buyer_country_reputation,
                 best.reference_reputation,
                 rep_drop,
             ),
             FreeAgentMarketCalculator::quality_fit_score(best.ability, min_ca, max_ca),
-            best.career_pressure,
-        );
-        let threshold = FreeAgentMarketCalculator::acceptance_threshold(best.career_pressure);
-        let prob = FreeAgentMarketCalculator::acceptance_probability(score, threshold)
-            * best.floor_allows(buyer_league_reputation);
+        ) * best.floor_allows(buyer_league_reputation);
         let acceptance_roll = IntegerUtils::random(1, 1000) as f32 / 1000.0;
         // Every roll is an "offer received" — the player
         // got a concrete approach today. Track separately
         // whether they accepted so the pool-side state can
         // bump `offers_rejected_total` only on declines.
-        global_offered_ids.push(best.player_id);
+        if best.is_global_pool {
+            global_offered_ids.push(best.player_id);
+        }
         if acceptance_roll > prob {
-            global_rejected_ids.push(best.player_id);
+            if best.is_global_pool {
+                global_rejected_ids.push(best.player_id);
+            }
             // A clearly-underwater wage is the most
             // informative cause; otherwise it was the
             // overall composition.
@@ -1233,7 +1235,8 @@ impl FreeAgentMarketPass {
                     global_signings.push(global);
                 }
             } else {
-                Self::execute_domestic_signing(country, date, signing, ledger);
+                let observed = candidates.iter().find(|c| c.player_id == signing.player_id);
+                Self::execute_domestic_signing(country, date, signing, ledger, observed);
             }
         }
         global_signings
@@ -1344,6 +1347,7 @@ impl FreeAgentMarketPass {
         date: NaiveDate,
         signing: FreeAgentSigning,
         ledger: &mut FreeAgentLedger<'_>,
+        observed: Option<&FreeAgentCandidate<'_>>,
     ) {
         let to_club_name = country
             .clubs
@@ -1379,6 +1383,9 @@ impl FreeAgentMarketPass {
             return;
         }
 
+        let choice = observed
+            .filter(|_| !is_pre_contract)
+            .and_then(|c| c.arrival_at(signing.to_club_id, signing.terms, date));
         if !TransferExecutor::permanent(country, &deferred, date) {
             debug!(
                 "Free agent signing rejected: player {} from club {} to club {}",
@@ -1387,6 +1394,9 @@ impl FreeAgentMarketPass {
             return;
         }
 
+        if let Some(choice) = choice {
+            choice.register(country, signing.player_id, date);
+        }
         DevelopmentLoanPathway::stage_after_purchase(
             country,
             signing.to_club_id,
@@ -1825,10 +1835,39 @@ mod tests {
     }
 
     #[test]
+    fn free_choice_f01() {
+        use chrono::Duration;
+        let date = TestDate::today();
+        let willingness = |days| {
+            let mut player = TestPlayer::new(12)
+                .country_id(1)
+                .age(34)
+                .ability(115)
+                .build();
+            player.contract = None;
+            player.ensure_free_agent_state(date - Duration::days(days), 4500);
+            let mut country = TestCountry::new(1)
+                .clubs(vec![TestClub::new(1).players(vec![player]).build()])
+                .build();
+            let (players, _, _) =
+                FreeAgentMarketPass::expiring_here(&mut country, date, &MarketMap::default());
+            let pricing = FreeAgentOfferPricing {
+                role: BuyerRoleFit::Backup,
+                reservation_wage: 25000,
+                offer_wage: 21500,
+            };
+            players[0].willingness(2, &pricing, 0.3, 0.5)
+        };
+        assert_eq!(willingness(390), 1.0);
+        assert!(willingness(1) < 0.6);
+    }
+
+    #[test]
     fn direct_free_signings_honour_the_wages_reserved_for_other_players() {
         let date = TestDate::today();
         let mut player = TestPlayer::new(12).country_id(1).build();
         player.contract = None;
+        player.ensure_free_agent_state(TestDate::on(2022, 1, 1), 4000);
         let mut buyer = TestClub::new(2).build();
         buyer.finance.wage_budget = Some(CurrencyValue::new(10_000.0, Currency::Usd));
         let mut country = TestCountry::new(1)
@@ -1842,6 +1881,8 @@ mod tests {
             });
         let pending = TransferNegotiation::new(1, 11, 0, 1, 2, offer, date, 0.5, 0.5, 25, 0.5);
         country.transfer_market.negotiations.insert(1, pending);
+        let (candidates, _, _) =
+            FreeAgentMarketPass::expiring_here(&mut country, date, &MarketMap::default());
         let mut ledger = FreeAgentLedger {
             summary: &mut TransferActivitySummary::new(),
             domestic_signed_ids: &mut Vec::new(),
@@ -1854,16 +1895,30 @@ mod tests {
             date,
             FreeAgentSigning::test_offer(BuyerRoleFit::Backup, 4_001),
             &mut ledger,
+            candidates.first(),
         );
         assert!(ledger.domestic_signed_ids.is_empty());
+        assert!(country.player(12).unwrap().happiness.arrival.is_none());
         assert!(country.transfer_market.transfer_history.is_empty());
         FreeAgentMarketPass::execute_domestic_signing(
             &mut country,
             date,
             FreeAgentSigning::test_offer(BuyerRoleFit::Backup, 4_000),
             &mut ledger,
+            candidates.first(),
         );
         assert_eq!(ledger.domestic_signed_ids, &[12]);
+        let arrival = country
+            .player(12)
+            .unwrap()
+            .happiness
+            .arrival
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (arrival.club, arrival.registered, arrival.initial_relief),
+            (2, date, 1.0)
+        );
         assert_eq!(
             country.clubs[1]
                 .teams

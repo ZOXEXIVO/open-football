@@ -10,6 +10,7 @@ use super::super::PushUnique;
 use super::ManagerInteractionTopic;
 use crate::HappinessEventCause;
 use crate::club::player::contract::PlayerSquadStatus;
+use crate::club::player::interaction::InteractionTopic;
 
 // ────────────────────────────────────────────────────────────────
 // PrivateTalkRequestContext
@@ -30,12 +31,27 @@ pub enum PrivateTalkReason {
     CaptaincyOrStatus,
     /// Tactical role — the way he's being used, not pure non-selection.
     TacticalRole,
+    Development,
+    SettlingIn,
+    ContinentalRegistration,
     /// Manager relationship is in a bad spot — repeated criticism,
     /// broken promises, lost trust.
     ManagerRelationship,
 }
 
 impl PrivateTalkReason {
+    pub(crate) fn interaction_topic(self) -> InteractionTopic {
+        match self {
+            Self::CaptaincyOrStatus => InteractionTopic::Leadership,
+            Self::SettlingIn => InteractionTopic::IntegrationSupport,
+            Self::Contract | Self::ContinentalRegistration => InteractionTopic::ContractStatus,
+            Self::Development | Self::TacticalRole => InteractionTopic::TacticalRole,
+            Self::TransferStatus => InteractionTopic::TransferRequest,
+            Self::PlayingTime => InteractionTopic::PlayingTime,
+            Self::ManagerRelationship => InteractionTopic::PersonalIssue,
+        }
+    }
+
     pub fn as_i18n_key(&self) -> &'static str {
         match self {
             PrivateTalkReason::PlayingTime => "private_talk_reason_playing_time",
@@ -43,6 +59,11 @@ impl PrivateTalkReason {
             PrivateTalkReason::TransferStatus => "private_talk_reason_transfer_status",
             PrivateTalkReason::CaptaincyOrStatus => "private_talk_reason_captaincy_or_status",
             PrivateTalkReason::TacticalRole => "private_talk_reason_tactical_role",
+            PrivateTalkReason::Development => "private_talk_reason_development",
+            PrivateTalkReason::SettlingIn => "private_talk_reason_settling_in",
+            PrivateTalkReason::ContinentalRegistration => {
+                "private_talk_reason_continental_registration"
+            }
             PrivateTalkReason::ManagerRelationship => "private_talk_reason_manager_relationship",
         }
     }
@@ -57,6 +78,9 @@ impl PrivateTalkReason {
             PrivateTalkReason::TransferStatus => HappinessEventCause::ReputationTension,
             PrivateTalkReason::CaptaincyOrStatus => HappinessEventCause::LeadershipDispute,
             PrivateTalkReason::TacticalRole => HappinessEventCause::TacticalDisagreement,
+            PrivateTalkReason::Development => HappinessEventCause::ManagerSupport,
+            PrivateTalkReason::SettlingIn => HappinessEventCause::AdaptationIsolation,
+            PrivateTalkReason::ContinentalRegistration => HappinessEventCause::ManagerVerdict,
             PrivateTalkReason::ManagerRelationship => HappinessEventCause::LeadershipDispute,
         }
     }
@@ -67,7 +91,11 @@ impl PrivateTalkReason {
     pub fn as_manager_topic(&self) -> ManagerInteractionTopic {
         match self {
             PrivateTalkReason::PlayingTime => ManagerInteractionTopic::PlayingTime,
+            PrivateTalkReason::SettlingIn => ManagerInteractionTopic::Other,
             PrivateTalkReason::TacticalRole => ManagerInteractionTopic::Tactical,
+            PrivateTalkReason::Development | PrivateTalkReason::ContinentalRegistration => {
+                ManagerInteractionTopic::RoleClarification
+            }
             PrivateTalkReason::Contract => ManagerInteractionTopic::PromiseFollowUp,
             PrivateTalkReason::CaptaincyOrStatus => ManagerInteractionTopic::RoleClarification,
             PrivateTalkReason::TransferStatus => ManagerInteractionTopic::Other,

@@ -41,6 +41,12 @@ impl CountryClubFanout {
         let mut academy_transfers = Vec::new();
         Self::collect_academy_transfers(&clubs_results, &mut academy_transfers);
         Self::release_academy_players(&mut clubs_results, deferred);
+        for (club, result) in country.clubs.iter().zip(&mut clubs_results) {
+            for team in &mut result.teams {
+                team.behaviour
+                    .project_coaching(country, club, world.date.date());
+            }
+        }
         let club_results_after = Self::placeholders(&clubs_results);
 
         let staged_parts = Self::process_parallel(country, world, clubs_results, lookup);

@@ -62,6 +62,7 @@ pub struct RoomKeeper {
     pub development_apps: u16,
     /// Sample-regressed rating over that same bucket.
     pub form: f32,
+    pub(crate) repeated_claim_errors: bool,
     pub days_idle: u16,
     pub squad_status: Option<PlayerSquadStatus>,
     pub is_injured: bool,
@@ -144,6 +145,7 @@ impl RoomKeeper {
             senior_apps: stats.played + stats.played_subs + cup.played + cup.played_subs,
             development_apps: DevelopmentFormEvidence::games(player),
             form: DevelopmentFormEvidence::regressed_rating(player),
+            repeated_claim_errors: player.claim_problems(today),
             days_idle: player.player_attributes.days_since_last_match,
             squad_status: player.contract.as_ref().map(|c| c.squad_status.clone()),
             is_injured: player.player_attributes.is_injured,

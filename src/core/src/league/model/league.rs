@@ -694,6 +694,47 @@ impl Schedule {
     }
 }
 
+impl League {
+    /// Count a live race only when the club still has fixtures in which it
+    /// can gain or lose an automatic place.
+    pub(crate) fn promotion_deadline(&self, rank: usize, date: NaiveDate) -> Option<NaiveDate> {
+        let spots = usize::from(self.settings.promotion_spots);
+        let rows = &self.table.rows;
+        if spots == 0 || self.final_table.is_some() || self.is_cup || self.friendly {
+            return None;
+        }
+        let row = rows.get(rank)?;
+        let rival = rows.get(if rank < spots { spots } else { spots - 1 })?;
+        let gap = row.effective_points().abs_diff(rival.effective_points());
+        if gap > 6 || row.played < 6 {
+            return None;
+        }
+        let mut last = None;
+        let mut games = 0u8;
+        for fixture in self.schedule.tours.iter().flat_map(|t| &t.items) {
+            if fixture.result.is_some()
+                || fixture.date.date() < date
+                || (fixture.home_team_id != row.team_id && fixture.away_team_id != row.team_id)
+            {
+                continue;
+            }
+            games += 1;
+            if games > 10 {
+                return None;
+            }
+            last = last.max(Some(fixture.date.date()));
+        }
+        let chances = if rank < spots {
+            games
+                .saturating_add(row.played)
+                .saturating_sub(rival.played)
+        } else {
+            games
+        };
+        last.filter(|_| gap <= chances.saturating_mul(3))
+    }
+}
+
 #[cfg(test)]
 mod competition_level_tests {
     use super::*;
@@ -709,6 +750,32 @@ mod competition_level_tests {
             split_season: false,
         };
         League::new(1, "L".into(), "l".into(), 1, 5000, settings, friendly)
+    }
+
+    #[test]
+    fn promotion_requires_a_live_race_and_an_unplayed_fixture() {
+        use crate::league::ScheduleTour;
+        let mut league = league(false);
+        league.settings.promotion_spots = 1;
+        league.table = LeagueTable::new(&[1, 2]);
+        let date = NaiveDate::from_ymd_opt(2027, 4, 30).unwrap();
+        let kickoff = date.and_hms_opt(15, 0, 0).unwrap();
+        let mut tour = ScheduleTour::new(1, 1);
+        tour.items
+            .push(ScheduleItem::new(1, "race".into(), 1, 2, kickoff, None));
+        league.schedule.tours.push(tour);
+        for row in &mut league.table.rows {
+            row.played = 32;
+            row.points = 70;
+        }
+        league.table.rows[0].points = 72;
+        assert_eq!(league.promotion_deadline(0, date), Some(date));
+        assert_eq!(league.promotion_deadline(1, date), Some(date));
+        league.table.rows[0].points = 74;
+        assert_eq!(league.promotion_deadline(0, date), None);
+        assert_eq!(league.promotion_deadline(1, date), None);
+        league.table.rows[0].points = 72;
+        assert_eq!(league.promotion_deadline(0, date + Duration::days(1)), None);
     }
 
     #[test]

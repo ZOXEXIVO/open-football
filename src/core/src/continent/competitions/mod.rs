@@ -3,6 +3,9 @@ mod european_league;
 mod fixture;
 mod group_stage;
 mod qualification;
+mod registration;
+pub use registration::ContinentalSquad;
+pub(crate) use registration::ContinentalSquads;
 mod super_cup;
 mod types;
 

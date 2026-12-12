@@ -1,4 +1,6 @@
+use super::motivation::Motivation;
 use super::observation::{SessionAttribution, TrainingObservation};
+use super::{DrillReport, SessionReport};
 use crate::HappinessEventType;
 use crate::club::player::condition::load::RECOVERY_DEBT_HEAVY;
 use crate::club::player::development::{SessionWork, SkillKey};
@@ -55,6 +57,7 @@ struct OutcomeScores {
     baseline_score: f32,
     effort_score: f32,
     session_fit_score: f32,
+    execution_score: f32,
     physical_state_score: f32,
     coach_fit_score: f32,
     tactical_relevance_score: f32,
@@ -234,9 +237,29 @@ impl PlayerTraining {
         effects.morale_change = Self::morale_change_from_outcome(player, &outcome);
 
         let mut result = PlayerTrainingResult::new(player.id, effects);
-        result.report = (session.duration_minutes > 0
-            && session.session_type != TrainingType::RestDay)
-            .then(|| super::SessionReport {
+        result.report = Self::report(player, coach, session, date, &outcome);
+        result.attribution = attribution;
+        result.agreed_coaching = coaching;
+        result.session_performance = outcome.raw_score;
+        result.outcome = Some(outcome);
+        result
+    }
+
+    fn report(
+        player: &Player,
+        coach: &Staff,
+        session: &TrainingSession,
+        date: NaiveDateTime,
+        outcome: &TrainingOutcomeBreakdown,
+    ) -> Option<SessionReport> {
+        (session.duration_minutes > 0 && session.session_type != TrainingType::RestDay).then(|| {
+            SessionReport {
+                drill: Some(DrillReport {
+                    effort: outcome.effort_score,
+                    focus: outcome.focus_score,
+                    execution: outcome.execution_score,
+                }),
+                registration: player.registration,
                 date: date.date(),
                 place: Default::default(),
                 session: session.session_type.clone(),
@@ -244,12 +267,8 @@ impl PlayerTraining {
                 coach: coach.id,
                 position: player.position(),
                 grade: outcome.raw_score,
-            });
-        result.attribution = attribution;
-        result.agreed_coaching = coaching;
-        result.session_performance = outcome.raw_score;
-        result.outcome = Some(outcome);
-        result
+            }
+        })
     }
 
     fn apply_individual_plan(
@@ -273,6 +292,19 @@ impl PlayerTraining {
                 | TrainingType::RestDay
                 | TrainingType::VideoAnalysis
         );
+        if !is_recovery_family
+            && let Some(plan) = player.current_coaching()
+            && let Some(booking) = block
+            && plan.block == block
+            && coach.id == booking.specialist
+            && CoachingBlock::can_coach(coach, booking.focus)
+        {
+            // The assignment expires with the booking. Keep any unrelated individual plan.
+            if effects.work.reps(plan.focus) <= 0.0 {
+                effects.work.practise(plan.focus, 0.02);
+            }
+            delivered = true;
+        }
         if !is_recovery_family && let Some(plan) = &player.individual_training {
             let focus_reps = 0.02 * plan.intensity_modifier.clamp(0.5, 1.5);
             for focus in &plan.focus_areas {
@@ -708,6 +740,7 @@ impl PlayerTraining {
             coach_specialization_norm,
             rapport_norm,
             player_receptiveness,
+            &effects.work,
         );
         let raw = scores.raw_score;
         let baseline_score = scores.baseline_score;
@@ -757,6 +790,7 @@ impl PlayerTraining {
             delta_from_baseline: delta,
             effort_score: scores.effort_score,
             focus_score: scores.session_fit_score,
+            execution_score: scores.execution_score,
             physical_state_score: scores.physical_state_score,
             coach_fit_score: scores.coach_fit_score,
             tactical_fit_score: scores.tactical_relevance_score,
@@ -799,6 +833,7 @@ impl PlayerTraining {
         coach_specialization_norm: f32,
         rapport_norm: f32,
         player_receptiveness: f32,
+        work: &SessionWork,
     ) -> OutcomeScores {
         let pa = &player.attributes;
         let sk = &player.skills;
@@ -817,6 +852,8 @@ impl PlayerTraining {
                 .clamp(0.0, 1.0);
 
         // ── Physical state ────────────────────────────────────────
+        let motivation = Motivation::for_session(player, date.date(), session, work);
+        let effort_score = (effort_score + motivation.effort).clamp(0.0, 20.0);
         let physical_state_score = 20.0
             * (cond_pct / 100.0 * 0.45
                 + fitness_pct / 100.0 * 0.20
@@ -845,7 +882,8 @@ impl PlayerTraining {
                 + facility_fit_norm * 0.15)
                 .clamp(0.0, 1.0);
 
-        let session_fit_score = Self::session_fit_score(player, session);
+        let execution_score = Self::session_fit_score(player, session);
+        let session_fit_score = (execution_score + motivation.focus).clamp(1.0, 20.0);
         let tactical_relevance_score = (player_receptiveness * 12.5).clamp(2.0, 18.0);
 
         let consistency = pa.consistency.clamp(0.0, 20.0);
@@ -883,6 +921,7 @@ impl PlayerTraining {
             baseline_score,
             effort_score,
             session_fit_score,
+            execution_score,
             physical_state_score,
             coach_fit_score,
             tactical_relevance_score,
@@ -972,7 +1011,7 @@ impl PlayerTraining {
         if scores.coach_fit_score <= 6.0 {
             push(TrainingEventEvidence::CoachMismatch, &mut evidence);
         }
-        if scores.session_fit_score <= 6.0 {
+        if scores.execution_score <= 6.0 {
             push(TrainingEventEvidence::TacticalMismatch, &mut evidence);
         }
         if !ctx.positive && ctx.baseline_score >= 13.5 && ctx.delta <= -2.0 {
@@ -1379,6 +1418,41 @@ mod training_load_tests {
     }
 
     #[test]
+    fn arrival_h02() {
+        use crate::club::player::happiness::Arrival;
+        use chrono::Duration;
+        let today = d(2026, 8, 1);
+        let mut p = build_player(PlayerPositionType::MidfielderCenter);
+        let score = |player: &Player, kind| {
+            let session = session(kind, TrainingIntensity::Moderate);
+            PlayerTraining::outcome_scores(
+                player,
+                &session,
+                today,
+                0.6,
+                0.6,
+                0.6,
+                0.5,
+                0.7,
+                &SessionWork::default(),
+            )
+        };
+        let work = score(&p, TrainingType::Endurance);
+        let rest = score(&p, TrainingType::Recovery);
+        for days in [0, 46, 90, 182] {
+            p.happiness.arrival = Some(Arrival::sole_offer(7, today.date() - Duration::days(days)));
+            assert!(p.response_to_shortfall(-10.0, today.date()) > -5.0);
+            let fresh = score(&p, TrainingType::Endurance);
+            assert!(fresh.effort_score > work.effort_score);
+            assert_eq!(fresh.physical_state_score, work.physical_state_score);
+            assert_eq!(
+                score(&p, TrainingType::Recovery).effort_score,
+                rest.effort_score
+            );
+        }
+    }
+
+    #[test]
     fn endurance_costs_condition_not_recovers_it() {
         let player = build_player(PlayerPositionType::MidfielderCenter);
         let coach = StaffStub::build();
@@ -1427,6 +1501,24 @@ mod training_load_tests {
         PlayerTraining::train(&player, &coach, &drill, date, 0.6)
             .apply_to_player(&mut player, date.date());
         assert_eq!(player.training.sessions_completed, sessions + 1);
+        assert_eq!(player.training_history.session_reports().count(), 2);
+    }
+
+    #[test]
+    fn a_replayed_session_cannot_cross_registrations() {
+        let mut player = build_player(PlayerPositionType::MidfielderCenter);
+        let coach = StaffStub::build();
+        let date = d(2025, 9, 14);
+        let drill = session(TrainingType::Passing, TrainingIntensity::Moderate);
+        let first = PlayerTraining::train(&player, &coach, &drill, date, 0.6);
+        first.apply_to_player(&mut player, date.date());
+        player.begin_registration();
+        first.apply_to_player(&mut player, date.date());
+        let mut second = PlayerTraining::train(&player, &coach, &drill, date, 0.6);
+        second.report.as_mut().unwrap().ordinal = 0;
+        second.apply_to_player(&mut player, date.date());
+        second.apply_to_player(&mut player, date.date());
+        assert_eq!(player.training.sessions_completed, 2);
         assert_eq!(player.training_history.session_reports().count(), 2);
     }
 
@@ -2164,6 +2256,7 @@ mod training_load_tests {
             delta_from_baseline: -2.0,
             effort_score: 5.0,
             focus_score: 8.0,
+            execution_score: 8.0,
             physical_state_score: 14.0,
             coach_fit_score: 10.0,
             tactical_fit_score: 8.0,

@@ -199,6 +199,8 @@ impl TouchlineCase {
                 let at = date - chrono::Duration::days(i);
                 let mut result = PlayerTrainingResult::empty(player.id);
                 result.report = Some(SessionReport {
+                    drill: None,
+                    registration: player.registration,
                     date: at,
                     place: TrainingPlace {
                         club: Some(2),
@@ -545,4 +547,22 @@ fn the_cup_final_shirt_is_won_on_today_s_evidence() {
         .unwrap();
     TouchlineCase::fullback_evidence(prospect, case.date, true, 5.2);
     assert_eq!(case.cup_left_backs(), [TouchlineCase::SENIOR; 2]);
+}
+
+#[test]
+fn the_census_control_preserves_the_final_team_sheet_and_rng() {
+    use crate::club::player::mind::observation::CareerComparison;
+
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let case = RandomEngine::with_country_stream(1, TouchlineCase::new);
+    let replay = |control| {
+        CareerComparison::fixture(control, None, || {
+            RandomEngine::with_country_stream(2, || {
+                (case.cup_left_backs(), RandomEngine::gen_f32())
+            })
+        })
+    };
+    let baseline = replay(true);
+    assert_eq!(baseline.0, [TouchlineCase::SENIOR, TouchlineCase::PROSPECT]);
+    assert_eq!(replay(false), baseline);
 }

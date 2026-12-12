@@ -1,3 +1,4 @@
+use super::registration::Review;
 use super::{
     CHAMPIONS_LEAGUE_ID, CHAMPIONS_LEAGUE_SLUG, CONFERENCE_LEAGUE_ID, CONFERENCE_LEAGUE_SLUG,
     COPA_LIBERTADORES_ID, COPA_LIBERTADORES_SLUG, CompetitionStage, CompetitionTier,
@@ -207,7 +208,11 @@ impl ContinentalFixture<'_> {
             friendly: false,
             date,
             season_matches_played: None,
-            cup_slug: Some((self.tier.slug(), None)),
+            cup_slug: Some((self.tier.slug(), {
+                club.continental_squads
+                    .for_match(self.tier.slug(), date)
+                    .map(|s| s.edition())
+            })),
             bench_size: ContinentalRegulations::BENCH_SIZE,
         };
         let home_side = side(home_team, *home_club, away_team, true, home_stakes);
@@ -238,6 +243,7 @@ impl ContinentalFixture<'_> {
         ))
         .with_rivalry(if is_derby { 1.0 } else { 0.0 });
         fixture.continental_round = Some(tie.stage);
+        fixture.cup_edition = home_side.cup_slug.and_then(|(_, edition)| edition);
         fixture.first_leg_lead = self.first_leg_lead();
         Some(Match::make(
             match_id,
@@ -257,35 +263,40 @@ impl ContinentalCompetitions {
         &self,
         today: NaiveDate,
         clubs: &FxHashMap<u32, &Club>,
-    ) -> FxHashMap<u32, FixtureRun> {
+    ) -> FxHashMap<u32, (FixtureRun, Option<Review>)> {
         let competitions = [
             (
                 CompetitionTier::ChampionsLeague,
+                self.champions_league.season_year,
                 &self.champions_league.matches,
                 &self.champions_league.groups,
                 &self.champions_league.knockout_round,
             ),
             (
                 CompetitionTier::EuropaLeague,
+                self.europa_league.season_year,
                 &self.europa_league.matches,
                 &self.europa_league.groups,
                 &self.europa_league.knockout_round,
             ),
             (
                 CompetitionTier::ConferenceLeague,
+                self.conference_league.season_year,
                 &self.conference_league.matches,
                 &self.conference_league.groups,
                 &self.conference_league.knockout_round,
             ),
             (
                 CompetitionTier::CopaLibertadores,
+                self.copa_libertadores.season_year,
                 &self.copa_libertadores.matches,
                 &self.copa_libertadores.groups,
                 &self.copa_libertadores.knockout_round,
             ),
         ];
         let mut nearest: FxHashMap<u32, NearestFixtures> = FxHashMap::default();
-        for (tier, matches, groups, knockout) in competitions {
+        let mut next = FxHashMap::default();
+        for (tier, edition, matches, groups, knockout) in competitions {
             for tie in matches {
                 if tie.result.is_some() && tie.date <= today {
                     nearest
@@ -308,6 +319,11 @@ impl ContinentalCompetitions {
                 let Some((home, away)) = teams else {
                     continue;
                 };
+                for id in [tie.home_team, tie.away_team] {
+                    if next.get(&id).is_none_or(|(date, _)| tie.date < *date) {
+                        next.insert(id, (tie.date, Review::new(&tier, edition, tie.stage)));
+                    }
+                }
                 let (home_stakes, away_stakes) = ContinentalFixture {
                     tier: tier.clone(),
                     tie,
@@ -327,7 +343,15 @@ impl ContinentalCompetitions {
         }
         nearest
             .into_iter()
-            .map(|(club_id, fixtures)| (club_id, fixtures.into_run()))
+            .map(|(club_id, fixtures)| {
+                (
+                    club_id,
+                    (
+                        fixtures.into_run(),
+                        next.remove(&club_id).map(|(_, review)| review),
+                    ),
+                )
+            })
             .collect()
     }
 }

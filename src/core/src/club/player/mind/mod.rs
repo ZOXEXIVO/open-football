@@ -73,6 +73,8 @@ mod integration;
 // Re-exported here so every `club::player::mind::organs::…` path — and
 // every `super::organs::…` inside a faculty — keeps working unchanged.
 pub use crate::club::mind::organs;
+pub mod objective;
+pub mod observation;
 pub mod plan;
 pub mod professional;
 pub mod situation;

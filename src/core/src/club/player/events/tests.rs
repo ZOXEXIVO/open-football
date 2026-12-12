@@ -235,13 +235,15 @@ fn a_january_loan_retains_only_borrower_evidence_across_the_season_rollover() {
     assert_eq!(record.average_rating, None);
 }
 
+mod objectives;
+
 mod recruitment_pledge {
     use super::*;
     use crate::club::player::model::pledge::{PledgeOutcome, TitleEvidence};
     use crate::transfers::deal::offer::PersonalTermsOffer;
     use crate::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
 
-    fn invite(p: &Player, claim: PitchClaim) -> RecruitmentPitch {
+    pub(super) fn invite(p: &Player, claim: PitchClaim) -> RecruitmentPitch {
         RecruitmentPitch {
             coaching: None,
             manager_id: 19,

@@ -6,6 +6,7 @@ use crate::club::facilities::ClubFacilities;
 use crate::club::news::{ClubAffair, ClubAffairLog};
 use crate::club::status::ClubStatus;
 use crate::club::tick::squad::KeyDeparture;
+use crate::continent::competitions::ContinentalSquads;
 use crate::shared::Location;
 use crate::transfers::market::knowledge::{ClubMarketLedger, LoanPlacementLedger};
 use crate::transfers::pipeline::ClubTransferPlan;
@@ -105,6 +106,7 @@ pub struct Club {
     pub colors: ClubColors,
 
     pub teams: TeamCollection,
+    pub(crate) continental_squads: ContinentalSquads,
 
     pub transfer_plan: ClubTransferPlan,
 
@@ -172,6 +174,7 @@ impl Club {
             colors,
             board: ClubBoard::new(),
             teams,
+            continental_squads: ContinentalSquads::default(),
             transfer_plan: ClubTransferPlan::new(),
             philosophy,
             philosophy_under_review: false,

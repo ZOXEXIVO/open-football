@@ -94,6 +94,16 @@ impl TeamBehaviour {
         let candidates = Self::cool_and_dedup_talk_candidates(candidates, players, today);
 
         // Max 4 talks per week, +1 emergency slot for influential players.
+        for (player_id, talk_type, _) in candidates.iter().skip(5) {
+            if talk_type.concerns_work()
+                && let Some(day) = today
+                && let Some(plan) = players.find(*player_id).and_then(Player::current_coaching)
+                && plan.id.speaker == Some(manager.id)
+                && plan.review <= day
+            {
+                result.delayed_reviews.push(plan.id);
+            }
+        }
         for (player_id, talk_type, _) in candidates.iter().take(5) {
             if let Some(player) = players.find(*player_id) {
                 let talk_result =
@@ -154,11 +164,17 @@ impl TeamBehaviour {
             && !player.statuses.has(PlayerStatusType::Req)
             && let Some(reason) = PrivateTalkInbox::pending_reason(player, date)
         {
-            talk_candidates.push((
-                player.id,
-                PrivateTalkInbox::talk_type_for(reason, player),
-                95,
-            ));
+            let kind = PrivateTalkInbox::talk_type_for(reason, player);
+            if !kind.concerns_work() {
+                talk_candidates.push((player.id, kind, 95));
+            } else if player.current_coaching().is_none() && player.can_discuss_work(date) {
+                let priority = if player.has_supported_request(date) {
+                    88
+                } else {
+                    80
+                };
+                talk_candidates.push((player.id, kind, priority));
+            }
         }
 
         // Proactive: coach talks to high-ability players showing early
@@ -235,6 +251,13 @@ impl TeamBehaviour {
         // crept above 0.65 is showing the warning signs of a dressing-room
         // incident before anything formal has happened. Catch it early.
         if let Some(date) = today {
+            if let Some(priority) = player.work_priority(manager, date) {
+                talk_candidates.push((
+                    player.id,
+                    ManagerTalkType::Objective(PrivateTalkReason::Development),
+                    priority,
+                ));
+            }
             let bond = CoachPlayerBond::build(player, manager, date);
             if let Some(candidate) = ConflictTalkGate::candidate_for(player.id, bond.conflict_risk)
             {
@@ -419,6 +442,8 @@ impl TeamBehaviour {
         match (talk_type, actual_success) {
             (ManagerTalkType::PlayingTimeTalk, true) => (10.0, 0.3),
             (ManagerTalkType::PlayingTimeTalk, false) => (-5.0, -0.1),
+            (ManagerTalkType::Objective(_), true) => (3.0, 0.2),
+            (ManagerTalkType::Objective(_), false) => (-1.0, -0.1),
             (ManagerTalkType::MoraleTalk, true) => (8.0, 0.3),
             (ManagerTalkType::MoraleTalk, false) => (-3.0, -0.2),
             (ManagerTalkType::TransferDiscussion, true) => (5.0, 0.2),
@@ -566,6 +591,7 @@ impl TeamBehaviour {
                 _ => None,
             };
             if let Some(talk) = talk
+                && (arc == CareerArc::StepUp || !player.willing_to_wait(current_date))
                 && !player
                     .interactions
                     .topic_on_cooldown(talk.topic(), current_date)
@@ -588,8 +614,9 @@ impl TeamBehaviour {
         // has no playing-time grievance to raise yet.
         let frustration_mult = gate?;
 
-        let playing_time_factor =
+        let raw =
             ComplaintPlayingTime::deficit(player, &opp, &cfg, current_date) * frustration_mult;
+        let playing_time_factor = player.response_to_shortfall(raw, current_date);
 
         if playing_time_factor <= cfg.complaint_threshold {
             // A young player normally asks for a development LOAN, not a
@@ -1154,11 +1181,7 @@ impl ComplaintPlayingTime {
         let expected_share = player.own_expected_start_share(status, date);
         let expected_raw = eligible * expected_share;
         let expected = expected_raw.max(1.0);
-        let actual = opp.actual_involvement_score(cfg);
-        if actual >= expected_raw {
-            return 0.0;
-        }
-        let deficit_ratio = ((expected_raw - actual) / expected).clamp(0.0, 1.0);
+        let deficit_ratio = (player.matches_owed(opp, cfg, date) / expected).clamp(0.0, 1.0);
         (cfg.max_negative_playing_time_factor * deficit_ratio)
             .clamp(cfg.max_negative_playing_time_factor, 0.0)
     }
@@ -1214,7 +1237,7 @@ impl Staff {
                     InteractionTone::Evasive
                 }
             }
-            ManagerTalkType::MoraleTalk => {
+            ManagerTalkType::Objective(_) | ManagerTalkType::MoraleTalk => {
                 if man_mgmt >= 13 {
                     InteractionTone::Supportive
                 } else {
@@ -1381,6 +1404,10 @@ impl PrivateTalkInbox {
     /// The pending request's dominant grievance, if the player has
     /// knocked on the door and nobody has talked to him since.
     fn pending_reason(player: &Player, today: NaiveDate) -> Option<PrivateTalkReason> {
+        Self::pending_concern(player, today).or_else(|| player.objective_request(today))
+    }
+
+    fn pending_concern(player: &Player, today: NaiveDate) -> Option<PrivateTalkReason> {
         let event = player.happiness.recent_events.iter().find(|e| {
             e.event_type == HappinessEventType::AskedForPrivateTalk
                 && e.days_ago <= Self::REQUEST_WINDOW_DAYS
@@ -1420,6 +1447,15 @@ impl PrivateTalkInbox {
         match reason {
             PrivateTalkReason::PlayingTime if being_moved_on => ManagerTalkType::MovingOnTalk,
             PrivateTalkReason::PlayingTime => ManagerTalkType::PlayingTimeTalk,
+            PrivateTalkReason::ContinentalRegistration
+            | PrivateTalkReason::Development
+            | PrivateTalkReason::TacticalRole
+            | PrivateTalkReason::SettlingIn => ManagerTalkType::Objective(reason),
+            PrivateTalkReason::CaptaincyOrStatus | PrivateTalkReason::Contract
+                if player.mind.career.objective.and_then(|aim| aim.request()) == Some(reason) =>
+            {
+                ManagerTalkType::Objective(reason)
+            }
             PrivateTalkReason::TransferStatus
                 if being_moved_on && !player.statuses.has(PlayerStatusType::Req) =>
             {
@@ -1428,7 +1464,6 @@ impl PrivateTalkInbox {
             PrivateTalkReason::TransferStatus => ManagerTalkType::TransferDiscussion,
             PrivateTalkReason::Contract
             | PrivateTalkReason::CaptaincyOrStatus
-            | PrivateTalkReason::TacticalRole
             | PrivateTalkReason::ManagerRelationship => ManagerTalkType::MoraleTalk,
         }
     }
@@ -1984,6 +2019,19 @@ mod plan_escalation_tests {
     }
 
     #[test]
+    fn arrival_h08() {
+        use crate::club::player::happiness::Arrival;
+        let mut player = Fx::player(25, Some((CareerArc::StepUp, PlanStage::Asking, 0.0)));
+        player.happiness.arrival = Some(Arrival::sole_offer(7, Fx::date() - Duration::days(120)));
+        assert!(player.willing_to_wait(Fx::date()));
+        let result = Fx::run(&PlayerCollection::new(vec![player]), TeamType::Main);
+        assert_eq!(
+            result.manager_talks[0].talk_type,
+            ManagerTalkType::TransferDiscussion
+        );
+    }
+
+    #[test]
     fn a_man_who_has_outgrown_the_place_asks_for_the_move() {
         let players = PlayerCollection::new(vec![Fx::player(
             25,
@@ -2038,6 +2086,26 @@ mod plan_escalation_tests {
             result.manager_talks.is_empty(),
             "the rung IS the escalation — an unspoken arc reaches nobody"
         );
+    }
+
+    #[test]
+    fn arrival_h01() {
+        use crate::club::player::happiness::Arrival;
+        let day = Fx::date();
+        let mut player = Fx::player(25, None);
+        player.last_transfer_date = Some(day - Duration::days(130));
+        for _ in 0..20 {
+            player.happiness.note_official_non_appearance(true);
+        }
+        player.happiness.note_official_appearance(true);
+        let cfg = PlayingTimeFrustrationConfig::default();
+        let owed = |p: &Player| p.matches_owed(&p.playing_time_opportunity(day), &cfg, day);
+        let before = owed(&player);
+        assert!(TeamBehaviour::playing_time_complaint(&player, day).is_some());
+        player.happiness.arrival = Some(Arrival::sole_offer(7, player.last_transfer_date.unwrap()));
+        player.review_treatment(day);
+        assert_eq!(before, owed(&player));
+        assert!(TeamBehaviour::playing_time_complaint(&player, day).is_none());
     }
 
     #[test]

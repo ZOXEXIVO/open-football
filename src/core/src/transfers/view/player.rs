@@ -9,6 +9,7 @@
 //! [`CountryPlayerLookup`] travels with them because it is the same
 //! question asked many times with an index in front of it.
 
+mod loan;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::AbilityEstimator;
@@ -17,6 +18,7 @@ use crate::transfers::ScoutingRegion;
 use crate::transfers::market::TransferListingType;
 use crate::{TransferInterestSource, TransferInterestStage};
 use chrono::NaiveDate;
+pub use loan::LoanMarket;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -118,11 +120,7 @@ impl PlayerSummaryBuilder {
         player: &Player,
         date: NaiveDate,
     ) -> Option<PlayerSummary> {
-        let team = club
-            .teams
-            .teams
-            .iter()
-            .find(|t| t.players.find(player.id).is_some())?;
+        let team = club.teams.find_team_with_player(player.id)?;
         let ctx = SummaryClubContext::of(country, club, date, false);
         Some(Self::build(country, club, &ctx, team, player, date))
     }
@@ -150,6 +148,10 @@ impl PlayerSummaryBuilder {
     ) -> PlayerSummary {
         let mut summary =
             SummaryInputs::of(country, club, ctx, team, player, date).summary(experience);
+        if let Some(loan) = LoanMarket::for_player(country, team, player, date) {
+            loan.apply_to(&mut summary);
+            summary.loan = Some(loan);
+        }
         let stance = PlayerStance {
             fair_wage_at_current: Self::fair_wage(player, ctx, date, summary.skill_ability) as f64,
             ..PlayerStanceBuilder::from_summary(&summary, 0.0, ctx.country_region)
@@ -339,7 +341,7 @@ impl<'a> SummaryInputs<'a> {
                 .and_then(|m| m.prospect_appraisal)
                 .filter(|a| a.destinations.iter().flatten().any(|d| d.through > date))
                 .map(|a| Arc::new(a.destinations)),
-            loan_parent: player.parent_club_id(),
+            loan: None,
             experience,
             completed_loans: player.statistics_history.completed_loans.clone(),
             player_id: player.id,
@@ -372,8 +374,7 @@ impl<'a> SummaryInputs<'a> {
             adaptability: player.attributes.adaptability as u8,
             leave_pressure: self.leave_pressure,
             stay_pressure: self.stay_pressure,
-            parent_loan: ctx
-                .stage_parent_loan
+            parent_loan: (ctx.stage_parent_loan && !player.is_on_loan())
                 .then(|| LoanAssetGuard::parent_view(club, player, date, &ctx.group_ranks)),
             career_plan: player.mind.career.plan_view(MindClock::day(date)),
             anchors: player.anchor_view(date),
@@ -692,11 +693,7 @@ impl CountryPlayerLookup {
     ) -> Option<&PlayerSummary> {
         let &(club_idx, slot) = self.slot_by_player.get(&player_id)?;
         let club = country.clubs.get(club_idx as usize)?;
-        let team = club
-            .teams
-            .teams
-            .iter()
-            .find(|t| t.players.find(player_id).is_some())?;
+        let team = club.teams.find_team_with_player(player_id)?;
         let player = team.players.find(player_id)?;
         let ctx = self.contexts[club_idx as usize]
             .get_or_init(|| SummaryClubContext::of(country, club, date, false));

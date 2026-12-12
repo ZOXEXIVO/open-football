@@ -1,8 +1,10 @@
+use super::model::{EligibilityDecision, EligibilityEvaluator, SeniorTrial};
 use super::{DEFAULT_SQUAD_SIZE, PitchLine, ScoringEngine, SelectionContext, TacticalDuty};
 use crate::club::staff::perception::{SeniorRole, SeniorStandard};
 use crate::club::team::tactics::coverage::ShirtAssignments;
 use crate::transfers::pipeline::TransferTrace;
-use crate::{Player, Tactics, Team, TeamType};
+use crate::{Player, PlayerPositionType, Tactics, Team, TeamType};
+use rustc_hash::FxHashMap;
 
 pub(super) struct FixtureCandidates<'a> {
     ordinary: Vec<&'a Player>,
@@ -68,6 +70,87 @@ impl<'a> FixtureCandidates<'a> {
             ordinary,
             emergency: emergency.into_iter().map(|(p, _)| p).collect(),
         }
+    }
+
+    /// A trial is a possible use of rotation for a particular shirt. Only
+    /// compare the ordinary candidates, before any emergency fills.
+    pub fn trials(
+        &self,
+        team: &Team,
+        ctx: &SelectionContext,
+        tactics: &Tactics,
+        engine: &ScoringEngine,
+    ) -> FxHashMap<u32, f32> {
+        let mut trials = FxHashMap::default();
+        if team.team_type != TeamType::Main || ctx.is_friendly || ctx.room() == 0.0 {
+            return trials;
+        }
+        let policy = SeniorTrial::for_fixture(&engine.profile, ctx);
+        let slots = tactics.positions();
+        for &player in &self.ordinary {
+            let shirt = player.position();
+            if engine.forced(player) || !slots.contains(&shirt) || shirt.is_goalkeeper() {
+                continue;
+            }
+            let duty = TacticalDuty::for_shirt(shirt, Some(tactics));
+            let assessment = engine.reading_for(player, shirt, duty);
+            if assessment.development_share <= 0.0 {
+                continue;
+            }
+            let priority = policy.priority(player, team, ctx.date);
+            if priority <= 0.0
+                || !matches!(
+                    EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, false),
+                    EligibilityDecision::Eligible
+                )
+            {
+                continue;
+            }
+            let Some(level) = assessment.for_shirt().filter(|r| r.confidence >= 0.20) else {
+                continue;
+            };
+            let Some(regular) = self.regular_level(player, shirt, slots, duty, engine) else {
+                continue;
+            };
+            // A gap of 15 points is the full ordinary call-up band. Reduce
+            // the case proportionally well before that gap is reached.
+            let close = (1.0 - (regular - level.level) / 15.0).clamp(0.0, 1.0);
+            let ready = ((engine.match_readiness(player) - 13.0) / 5.0).clamp(0.0, 1.0);
+            let opportunity = 2.0 * priority * close * ready;
+            if opportunity > 0.0 {
+                trials.insert(player.id, opportunity);
+            }
+        }
+        trials
+    }
+
+    /// Do not move a pinned regular out of his position to make room
+    /// for a trial. A second identical shirt may still be open.
+    fn regular_level(
+        &self,
+        challenger: &Player,
+        shirt: PlayerPositionType,
+        slots: &[PlayerPositionType],
+        duty: TacticalDuty,
+        engine: &ScoringEngine,
+    ) -> Option<f32> {
+        let mut open = slots.iter().filter(|&&slot| slot == shirt).count();
+        let mut regular = None::<f32>;
+        for &p in &self.ordinary {
+            if engine.forced(p) && p.position() == shirt {
+                open = open.saturating_sub(1);
+                continue;
+            }
+            if p.id == challenger.id || !engine.owns_player(p) || !p.positions.has_position(shirt) {
+                continue;
+            }
+            if let Some(read) = engine.reading_for(p, shirt, duty).for_shirt()
+                && read.confidence >= 0.20
+            {
+                regular = Some(regular.map_or(read.level, |level| level.max(read.level)));
+            }
+        }
+        regular.filter(|_| open > 0)
     }
 
     pub fn starters(&self, tactics: &Tactics) -> Vec<&'a Player> {

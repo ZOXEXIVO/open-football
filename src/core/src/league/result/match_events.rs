@@ -5,6 +5,7 @@ use crate::HappinessEventType;
 use crate::Person;
 use crate::PlayerFieldPositionGroup;
 use crate::PlayerPositionType;
+use crate::TeamType;
 use crate::club::mind::organs::memory::ActorRef;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::contract::ContractBonusType;
@@ -41,9 +42,7 @@ use crate::r#match::engine::rating::{EngineVolumeCalibration, RatingContext};
 use crate::r#match::engine::result::MatchResultRaw;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::r#match::squad::selection::model::{
-    EligibilityDecision, EligibilityEvaluator, EligibilityReason, FixtureEligibility,
-};
+use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligibility};
 use crate::r#match::{FieldSquad, MatchResult};
 use crate::transfers::pipeline::KnownPlayerMemory;
 use crate::transfers::value::scouting::ScoutingFees;
@@ -1367,6 +1366,17 @@ impl LeagueResult {
 
             let snapshot =
                 SideRelationshipSnapshot::build(side, result, data, now, scored, conceded);
+            if snapshot.team_won
+                && let Some(captain) = snapshot.players.iter().find(|p| p.is_captain)
+                && data.team(side.team_id).is_some_and(|team| {
+                    team.team_type == TeamType::Main
+                        && team.vice_captain_id == Some(captain.id)
+                        && team.captain_id.is_some_and(|id| !side.main.contains(&id))
+                })
+                && let Some(player) = data.player_mut(captain.id)
+            {
+                player.led_as_deputy(now);
+            }
             let updates = Self::relationship_updates(&snapshot, data, best_player_id);
             // Track per-player visible event count so we cap at 2.
             let mut event_budget: FxHashMap<u32, u8> = FxHashMap::default();
@@ -2737,6 +2747,10 @@ impl MatchOutcomeDispatcher {
             return;
         };
         let fixture = FixtureEligibility {
+            continental: club
+                .continental_squads
+                .for_match(ctx.competition_slug, state.today_date)
+                .cloned(),
             opponent_club_id: state.opponent_club_id,
             cup_slug: ctx.is_cup.then(|| ctx.competition_slug.to_owned()),
             cup_edition: context.cup_edition,
@@ -2745,17 +2759,7 @@ impl MatchOutcomeDispatcher {
             team_slug: context.side.slug.clone(),
             team_id: side.team_id,
         };
-        for player in club
-            .teams
-            .teams
-            .iter_mut()
-            .flat_map(|t| t.players.players.iter_mut())
-            .filter(|p| {
-                p.contract_loan
-                    .as_ref()
-                    .is_some_and(|l| l.loan_playing_time.is_some())
-            })
-        {
+        for player in club.teams.players_mut().filter(|p| p.is_on_loan()) {
             let started = side.main.contains(&player.id);
             let played = started || side.substitutes_used.contains(&player.id);
             let appearance = played.then(|| {
@@ -2771,13 +2775,11 @@ impl MatchOutcomeDispatcher {
                     .unwrap_or(0);
                 (started, minutes)
             });
-            let eligible = matches!(
-                EligibilityEvaluator::evaluate(player, &fixture, state.today_date, ctx.is_friendly),
-                EligibilityDecision::Eligible
-                    | EligibilityDecision::SoftLimited { .. }
-                    | EligibilityDecision::HardBlocked {
-                        reason: EligibilityReason::WithAnotherSide
-                    }
+            let eligible = EligibilityEvaluator::loan_opportunity(
+                player,
+                &fixture,
+                state.today_date,
+                ctx.is_friendly,
             );
             player.observe_loan_role_fixture(context, eligible, appearance);
         }

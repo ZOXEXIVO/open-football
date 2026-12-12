@@ -247,7 +247,11 @@ impl PreContractManager {
                         .iter()
                         .find_map(|t| t.players.find(decision.player_id))
                 })
-                .is_some_and(|p| p.pending_pre_contract().is_none() && p.contract.is_some());
+                .is_some_and(|p| {
+                    p.pending_pre_contract().is_none()
+                        && p.future_purchase.is_none()
+                        && p.contract.is_some()
+                });
             if !available {
                 continue;
             }
@@ -486,6 +490,7 @@ impl PreContractManager {
             buying_rep,
             &MarketMap::default(),
         );
+        offer.available_from = Some(decision.joining);
         OfferViewBuilder::apply_terms(
             &mut offer,
             country,
@@ -526,7 +531,10 @@ impl PreContractManager {
                             .push((club.id, player.id));
                         continue;
                     }
-                    if player.is_on_loan() || player.is_retired() {
+                    if player.future_purchase.is_some()
+                        || player.is_on_loan()
+                        || player.is_retired()
+                    {
                         continue;
                     }
                     let Some(contract) = player.contract.as_ref() else {

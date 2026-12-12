@@ -868,10 +868,7 @@ impl ArrivalProjection {
                 .as_ref()?
                 .playing_time
                 .as_ref()?;
-            Some((
-                role,
-                ArrivalTerm::playing_time(&talk.current_offer, talk.is_loan),
-            ))
+            Some((role, talk.shirt_term()))
         });
         let future = ClubView::incoming_pre_contracts(country, buyer, except).filter_map(
             |(p, agreement)| {
@@ -990,6 +987,34 @@ impl ArrivalProjection {
             candidate.level = level;
         }
         candidate
+    }
+
+    pub(crate) fn post_loan_role(
+        country: &Country,
+        buyer: u32,
+        player: &PlayerSummary,
+        today: NaiveDate,
+        start: NaiveDate,
+    ) -> Option<BorrowerPlayingTime> {
+        let first = u16::try_from((start - today).num_days()).ok()?;
+        let candidate = ArrivalCandidate {
+            id: player.player_id,
+            position: player.position,
+            roles: player.role_levels,
+            level: player.skill_ability,
+            age: player.age,
+            nationality: player.nationality_country_id,
+        };
+        let brief = PlayerSquadStatus::FirstTeamSquadRotation;
+        Self::read_during(
+            country,
+            buyer,
+            candidate,
+            brief,
+            first..first.checked_add(365)?,
+            today,
+        )
+        .map(|p| p.role)
     }
 
     fn read_during(

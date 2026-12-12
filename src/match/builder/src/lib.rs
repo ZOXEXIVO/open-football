@@ -23,6 +23,7 @@ pub struct MatchViewer;
 impl MatchViewer {
     pub const TARGET: &'static str = "wasm32-unknown-unknown";
     pub const OUT_NAME: &'static str = "match_viewer";
+    const WORKER_FRAME: &'static str = include_str!("worker-frame.js");
     /// Set to skip the (slow) wasm build and keep whatever is already staged.
     pub const SKIP_ENV: &'static str = "OPEN_FOOTBALL_SKIP_MATCH_VIEWER";
 
@@ -220,6 +221,7 @@ impl MatchViewer {
             .map_err(|error| format!("could not read {}: {}", wasm.display(), error))?;
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
+        Self::WORKER_FRAME.hash(&mut hasher);
         Ok(format!("{:x}", hasher.finish()))
     }
 
@@ -298,6 +300,9 @@ impl MatchViewer {
         }
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
+        if let Ok(script) = fs::read(assets_dir.join(Self::script_file())) {
+            script.hash(&mut hasher);
+        }
         let hash = format!("{:x}", hasher.finish());
         hash[..8.min(hash.len())].to_string()
     }
@@ -429,9 +434,12 @@ impl MatchViewer {
             format!("{}_bg.wasm", Self::OUT_NAME),
         ] {
             let source = staging.join(&name);
-            let bytes = fs::read(&source)
+            let mut bytes = fs::read(&source)
                 .map_err(|error| format!("could not read {}: {}", source.display(), error))?;
-
+            if name.ends_with(".js") {
+                // The worker needs access to the generated WebGL imports.
+                bytes.extend_from_slice(Self::WORKER_FRAME.as_bytes());
+            }
             let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
             encoder
                 .write_all(&bytes)

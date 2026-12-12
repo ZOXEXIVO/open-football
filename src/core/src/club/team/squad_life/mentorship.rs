@@ -124,7 +124,15 @@ impl MentorshipScorer {
         }
 
         // Shared language — without it, the day-to-day mentoring barely lands.
+        score += 8.0 * mentee.mind.professional.seek_help(mentor.id, now);
         let shared_lang = Self::languages_overlap(mentor, mentee);
+        if shared_lang
+            && mentee
+                .placement()
+                .is_some_and(|l| l.parent.partner == Some(mentor.id))
+        {
+            score += 12.0;
+        }
         if shared_lang {
             score += 15.0;
         } else {
@@ -168,7 +176,7 @@ impl MentorshipScorer {
         score
     }
 
-    fn languages_overlap(a: &Player, b: &Player) -> bool {
+    pub(crate) fn languages_overlap(a: &Player, b: &Player) -> bool {
         let a_set: FxHashSet<Language> = a
             .languages
             .iter()
@@ -260,6 +268,9 @@ impl MentorshipProcessor {
                 );
             }
             mentee.statuses.add(date, PlayerStatusType::Tut);
+            if !(bad_mentor && bad_roll) {
+                players[*mentor_idx].mentored_on(date);
+            }
 
             applied.push(MentorshipPairing {
                 mentor_id,

@@ -17,6 +17,7 @@ impl WorldPass {
     pub fn run(data: &mut SimulatorData) {
         let today = data.date.date();
         data.expire_external_registrations(today);
+        data.review_placements(today);
 
         // Order within the manager market is load-bearing — see
         // `ManagerMarketTick::run` for the dependency rationale.

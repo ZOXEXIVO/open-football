@@ -1087,7 +1087,7 @@ impl Actors {
     /// How far up a standing body its shadow's middle lands, as a share of its
     /// height. Low, because the legs are the wider half of a footballer's
     /// outline and so carry most of the shadow with them.
-    const SHADOW_CENTRE: f32 = 0.42;
+    const SHADOW_CENTRE: f32 = 0.34;
     /// And how far the disc floats above the turf, in metres — clear of the
     /// grass and the paint.
     const SHADOW_LIFT: f32 = 0.018;
@@ -2997,7 +2997,7 @@ impl Actors {
             // penalty spot does not put its shadow on the penalty spot.
             let offset = Self::sun_throw() * drawn.y.max(0.0);
             // Fade and spread the patch with height, the way a real one does.
-            let spread = 0.62 * (1.0 + (drawn.y * 0.08).min(0.7));
+            let spread = 0.51 * (1.0 + (drawn.y.max(0.0) * 0.16).min(1.0));
             let rotation = transform.rotation;
             transform.set_if_neq(Transform {
                 translation: Vec3::new(drawn.x + offset.x, 0.02, drawn.z + offset.y),
@@ -4765,13 +4765,8 @@ impl Actors {
 
     /// Lays each player's shadow on the grass where the stadium light puts it.
     ///
-    /// The scene has no shadow maps — they are the single most expensive thing
-    /// it could ask a WebGL2 context for — so every shadow on this pitch is a
-    /// painted disc that somebody has to place. Placed symmetrically under the
-    /// boots, as these were, twenty-two footballers stand on twenty-two neat
-    /// pools of their own and the whole squad reads as pasted onto the turf:
-    /// the light comes from 28° off the vertical, so a real one lands the best
-    /// part of half a metre to the side and is stretched along that bearing.
+    /// The soft patch holds the boots to the turf on both rendering tiers.
+    /// It is also the only shadow on devices without the depth pass.
     ///
     /// Its own system, after the body has been moved, and reading the actor's
     /// world transform rather than hanging off it — see [`Silhouette`].
@@ -4820,7 +4815,7 @@ impl Actors {
             // shared by the whole squad and so cannot be faded per player, but
             // spreading the same painted disc over more grass thins it, which
             // is most of what a keeper half a metre up needs from it.
-            let spread = Self::FOOTPRINT * 0.86 * (1.0 + 0.30 * actor.lift().min(1.2));
+            let spread = Self::FOOTPRINT * 0.79 * (1.0 + 0.38 * actor.lift().min(1.2));
             transform.set_if_neq(Transform {
                 translation,
                 rotation: Quat::from_rotation_y(bearing),

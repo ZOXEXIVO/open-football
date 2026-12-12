@@ -4,6 +4,7 @@
 
 pub mod auction;
 pub mod coaching;
+pub mod future;
 pub mod negotiation;
 pub mod offer;
 pub mod pitch;

@@ -7985,6 +7985,8 @@ a.fm-seasonstep-arrow:hover {
     /* Not flat black: the stage's own ground with a little lift, so the fade
        at the end reveals the pitch rather than brightening into it. */
     background: radial-gradient(circle at 50% 45%, #101823 0%, #080c12 70%);
+    isolation: isolate;
+    contain: layout paint;
     opacity: 1;
     transition: opacity 0.35s ease;
 }
@@ -8029,6 +8031,7 @@ a.fm-seasonstep-arrow:hover {
     border-top-color: #4a9eff;
     will-change: transform;
     animation: match-loader-spin 0.9s linear infinite;
+    flex-shrink: 0;
 }
 
 @keyframes match-loader-spin {
@@ -8052,21 +8055,19 @@ a.fm-seasonstep-arrow:hover {
     background: rgba(255, 255, 255, 0.08);
 }
 
-/* The bar's width is written from script, so it does NOT move during a stall.
-   It steps between them, which is the truth about a shader link: nothing is
-   known about how far along it is until it is over. The sweep inside it is
-   what covers the stall. */
+/* Scale the fill only when a real progress update arrives. */
 .match-loader-fill {
-    position: relative;
-    width: 0;
     height: 100%;
     border-radius: 2px;
     background: #4a9eff;
-    transition: width 0.3s ease;
-    overflow: hidden;
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform 0.3s ease;
 }
 
-.match-loader-fill::after {
+/* The sweep belongs to the whole track. It stays visible before the
+   first download byte and while the GPU is busy with one program. */
+.match-loader-track::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -8118,7 +8119,7 @@ a.fm-seasonstep-arrow:hover {
 
 @media (prefers-reduced-motion: reduce) {
     .match-loader-ring,
-    .match-loader-fill::after {
+    .match-loader-track::after {
         animation: none;
     }
 }

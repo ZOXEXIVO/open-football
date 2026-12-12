@@ -25,6 +25,7 @@ use super::ownership::FootballReview;
 use super::returning::ReturnMarket;
 use crate::club::board::ClubBoard;
 use crate::club::player::PlayerUsage;
+use crate::club::player::model::placement::{LoanAssessment, LoanRoute};
 use crate::club::player::squad::intention::IntentionEvidence;
 use crate::club::team::squad::SquadManager;
 use crate::club::tick::tick::ClubTickResult;
@@ -438,6 +439,31 @@ pub(crate) struct LoanReturnVerdict {
     /// decision is a sale.
     pub asking_multiple: Option<f32>,
     pub review_in_days: i64,
+}
+
+impl LoanReturnVerdict {
+    fn after_placement(self, assessment: LoanAssessment, band: f32) -> Self {
+        match assessment.route {
+            LoanRoute::Restart => Self::hold(),
+            LoanRoute::ChangeRole => Self::loan_again(LoanOutReason::NeedsFirstTeamMinutes, band),
+            LoanRoute::StrongerLoan if self.asking_multiple.is_none() => Self::loan_again(
+                LoanOutReason::BlockedByDepth,
+                (band - 0.5 * LevelBand::ONE_LEVEL).max(LevelBand::MIN),
+            ),
+            LoanRoute::Permanent => Self::sell(PathwayStage::MoveOn, 1.0),
+            LoanRoute::Audition
+                if !self.stage.is_some_and(PathwayStage::is_first_team) || !assessment.proven() =>
+            {
+                Self {
+                    stage: Some(PathwayStage::Rotation),
+                    review_in_days: 42,
+                    ..Self::hold()
+                }
+            }
+            LoanRoute::SeekEvidence if self.promise.is_some() => Self::hold(),
+            _ => self,
+        }
+    }
 }
 
 impl LoanReturnVerdict {
@@ -964,6 +990,12 @@ impl Club {
         } else {
             PathwayReview::after_loan(verdict, &signals, plan, &philosophy)
         };
+        let ordinary =
+            if !keeper_role && let Some(review) = player.reviewed_placement(self.id, date) {
+                ordinary.after_placement(review, spell_band)
+            } else {
+                ordinary
+            };
         let decision = market.map_or(ordinary, |m| {
             m.decision(ordinary, keeper_role, plan, home_share, verdict)
         });
@@ -1341,6 +1373,7 @@ impl ClubSystem for PathwaySystem {
         ctx: &ClubTickContext<'_>,
         _out: &mut ClubTickResult,
     ) -> SystemOutcome {
+        club.teams.notice_peer_progress(club.id, ctx.date());
         club.review_pathways(ctx.date());
         SystemOutcome::new(0, 1)
     }

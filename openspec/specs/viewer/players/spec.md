@@ -80,7 +80,7 @@ Each side's shirt, shorts, socks, trim and printed numbers/names SHALL be derive
 - **THEN** they wear two different fixed shades of the same keeper color family, distinguishable from each other and from the grass
 
 ### Requirement: A player's face is a real photograph when one is available, never a hybrid
-The viewer SHALL request the picture URLs supplied for a player (photograph first, then a drawn portrait) after that player has been dressed for the pitch, and SHALL replace his drawn/default face, matching skin tone, and hair color with values read from whichever picture is fetched successfully; a player whose picture never arrives keeps his originally drawn face rather than a partial repaint.
+Every player SHALL have a complete generated face, skin and hair from first display. After dressing the player the viewer SHALL try his supplied photograph first, then his supplied drawn portrait if the photograph is absent, unusable, blocked or times out. The first usable picture SHALL replace the frontal features as one coherent image, with matching hair and skin treatment on that player alone. No failed or pending request SHALL leave a blank face or partial repaint.
 
 #### Scenario: A player's photograph fetch fails or is blocked
 - **WHEN** the photograph URL 404s, is cross-origin blocked, or the request never resolves
@@ -88,7 +88,16 @@ The viewer SHALL request the picture URLs supplied for a player (photograph firs
 
 #### Scenario: A photograph arrives successfully
 - **WHEN** a player's photograph is fetched, decoded and its background keyed out
-- **THEN** the viewer repaints that player's face sheet with the photograph, retones his skin and shared-limb materials to the nearest shared tone sampled from the picture, and hides the drawn hair cap so his own photographed hair shows instead
+- **THEN** the viewer repaints that player's face sheet with the photograph, retones his skin and shared-limb materials to the nearest shared tone sampled from the picture, and hides the drawn hair cap so his own photographed hair shows
+
+#### Scenario: Pictures are unavailable or slow
+- **WHEN** a starter or substitute has no picture URLs, both sources fail or an image is still pending
+- **THEN** he has visible eyes, brows, nose, mouth and a continuous skin and hair treatment on his own shaped head from the first frame he is shown
+- **AND** playback and the opening reveal proceed without waiting for a portrait
+
+#### Scenario: A late response arrives after fallback
+- **WHEN** an expired photo request completes after the drawn portrait has been accepted
+- **THEN** the accepted face remains stable and no other player sharing the kit or skin tone changes
 
 ### Requirement: Portrait fetching is rate-limited to protect frame time and network priority
 The viewer SHALL space out portrait requests and fold at most one decoded picture into the scene per frame, rather than issuing or applying a whole squad's worth of picture fetches at once.
@@ -268,3 +277,33 @@ All added motion state SHALL obey existing pause, buffering, full-time, line-up,
 #### Scenario: Playback runs at sixteen times normal speed
 - **WHEN** 16x playback would advance a player's legs by more than a quarter stride per rendered frame
 - **THEN** the stride remains limited to a quarter cycle per frame and does not wheel backward
+
+### Requirement: Footballers have individual three-dimensional head shapes
+
+The viewer SHALL give each footballer a stable head shape derived from his identity. The untextured head SHALL show a forehead and brow, recessed eye sockets, a projecting nose, cheekbones, a jaw angle, a distinct chin and a transition under the jaw into the neck. These features SHALL shape the surface itself. No detail level SHALL reduce the head to an oval with a face painted on it.
+
+#### Scenario: Inspect the silhouette without the picture
+- **WHEN** a head is viewed from the front, three quarters and the side with a neutral surface and hair hidden
+- **THEN** its front outline narrows from the cheeks through the jaw to the chin
+- **AND** its profile shows the nose ahead of the eye sockets, a break below the lower lip and a chin ahead of the throat
+
+#### Scenario: Compare a starting eleven at the same scale
+- **WHEN** the starting eleven of the review fixture are shown with the same lighting and normalized head height
+- **THEN** at least four distinct head profiles can be distinguished by differences in jaw width, cheek contour and chin or brow projection independently of coloring, hair and overall size
+
+#### Scenario: Follow one player through a change in detail
+- **WHEN** a camera approaches and retreats across the available detail levels, including while a portrait arrives
+- **THEN** the same brow, cheek, jaw and chin profile stays with that player, with aligned eyes, a continuous neck and no exposed scalp through fitted hair
+- **AND** seeking back or replaying the lineup restores the same identity
+
+### Requirement: Athletic proportions vary independently of overall size
+
+The viewer SHALL vary the shoulder-to-waist taper and upper and lower limb fullness across player identities independently of overall height and girth. Proportions SHALL remain stable across dressing, substitution and camera changes, and SHALL preserve the existing movement, shirt printing and recorded contacts.
+
+#### Scenario: Compare equal-height players
+- **WHEN** two reference players with different builds are shown at the same height and normalized shoulder width
+- **THEN** their torso taper and limb contours still differ, and both collars meet their necks and both pairs of sleeves meet their arms
+
+#### Scenario: Inspect a sprint and a diving save
+- **WHEN** a player turns and strikes or a goalkeeper reaches and lands
+- **THEN** their clothing follows their joints without holes or detached lettering, and foot plants, glove contact and the recorded root path keep their existing timing and positions

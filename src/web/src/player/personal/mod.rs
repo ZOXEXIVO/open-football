@@ -1,6 +1,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::PI;
 pub mod routes;
+use super::career::CareerNotes;
 
 use crate::player::events::CareerPlace;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -82,6 +83,7 @@ pub struct PlayerPersonalTemplate {
     /// below. `None` for a man who has decided nothing, which is most
     /// footballers most weeks.
     pub career_plan: Option<CareerPlanDto>,
+    pub aims: Vec<String>,
     /// What he is after, loudest first.
     pub wants: Vec<MindWantDto>,
     /// What he remembers about this club. `None` for a player who has
@@ -279,6 +281,7 @@ impl PlayerPersonalPage {
             reputation: view.reputation,
             career_anchors: view.career_anchors,
             career_plan: view.career_plan,
+            aims: view.aims,
             wants: view.wants,
             mind: view.mind,
         }
@@ -299,6 +302,7 @@ struct PersonalView {
     reputation: ReputationDto,
     career_anchors: Option<CareerAnchorsDto>,
     career_plan: Option<CareerPlanDto>,
+    aims: Vec<String>,
     wants: Vec<MindWantDto>,
     mind: Option<MindDto>,
 }
@@ -354,6 +358,7 @@ impl PersonalView {
             reputation,
             career_anchors,
             career_plan,
+            aims: CareerNotes::aims(player, data, i18n),
             wants,
             mind,
         }
@@ -1748,6 +1753,7 @@ mod page_tests {
                     ending: None,
                     living: false,
                 }),
+                aims: Vec::new(),
                 career_plan: Some(CareerPlanDto {
                     arc: i18n.t("career_arc_step_down_to_play").to_string(),
                     stage: i18n.t("plan_stage_asking").to_string(),

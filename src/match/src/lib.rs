@@ -50,6 +50,7 @@ use crate::app::readiness::RenderReadiness;
 use crate::app::stage::Stage;
 #[cfg(target_arch = "wasm32")]
 use crate::app::worker::WorkerWindow;
+use crate::art::textures::Textures;
 use crate::art::typeface::Typeface;
 use crate::broadcast::camera::{CameraFlight, CameraOrbit, CameraZoom, TvCamera};
 use crate::broadcast::changeover::ChangeoverShot;
@@ -65,6 +66,8 @@ use crate::players::portrait::Portraits;
 use crate::recording::loader::ChunkLoader;
 use crate::recording::playback::{EventLog, Playback, RecordedSpans};
 use crate::recording::replay::ReplayTracks;
+use crate::scene::crowd::EndReaction;
+use crate::scene::daylight::Daylight;
 use crate::scene::net::Netting;
 use crate::scene::pitch::{Bank, Pitch};
 use crate::scene::sky::Sky;
@@ -245,15 +248,13 @@ impl MatchViewer {
         // After `DefaultPlugins`, which is what creates `Assets<Font>`, and
         // before any of the spawns below put text on the screen.
         app.add_plugins(Typeface);
-        // Bevy allocates shadow textures even with every shadow map disabled:
-        // a 1024-square cubemap and a 2048-square layer cost 40 MiB. The
-        // viewer uses contact discs, so only the shader bindings need backing.
+        // Start with just the bindings until the render adapter is known.
         app.insert_resource(PointLightShadowMap { size: 1 });
         app.insert_resource(DirectionalLightShadowMap { size: 1 });
         // Only ever seen if the dome somehow is not: `Sky` is carried by
         // the lens and covers the frame. Held at the gradient's zenith so
         // that if it ever does show, it shows as more sky.
-        app.insert_resource(ClearColor(Color::srgb(0.030, 0.048, 0.098)));
+        app.insert_resource(ClearColor(Textures::ZENITH));
         // Asked BEFORE the app is built and inserted here rather than
         // initialised as a system, because `TvCamera::spawn` reads it: a
         // tier settled on the first frame costs nothing to adopt, where
@@ -425,6 +426,7 @@ impl MatchViewer {
     }
 
     fn register_bringup(app: &mut App) {
+        app.add_systems(PreUpdate, Daylight::sunlight_only);
         // The stadium, a course per frame rather than all of it on the
         // first one. Each of these queues a render pipeline the browser
         // then blocks for seconds compiling, and running them on separate
@@ -434,6 +436,7 @@ impl MatchViewer {
         app.add_systems(
             Update,
             (
+                    Daylight::spawn.run_if(Bringup::on(1)),
                     Pitch::lay_turf.run_if(Bringup::on(1)),
                     Pitch::lay_surround.run_if(Bringup::on(2)),
                     Pitch::paint_markings.run_if(Bringup::on(3)),
@@ -781,6 +784,8 @@ impl MatchViewer {
         app.add_systems(
             Update,
             (
+                EndReaction::follow.after(Aftermath::follow_playhead),
+                Daylight::adapt.after(Quality::relent),
                 GoalShot::settle
                     .after(ChangeoverShot::settle)
                     .before(TvCamera::follow_play),

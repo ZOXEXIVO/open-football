@@ -55,6 +55,10 @@ impl Fixture {
 
     /// A settled first-team regular with an empty mind.
     fn player() -> Player {
+        Self::builder().build().unwrap()
+    }
+
+    fn builder() -> PlayerBuilder {
         let mut contract = PlayerClubContract::new(50_000, Self::date(2032, 6, 30));
         contract.squad_status = PlayerSquadStatus::FirstTeamRegular;
 
@@ -73,8 +77,6 @@ impl Fixture {
             })
             .player_attributes(PlayerAttributes::default())
             .contract(Some(contract))
-            .build()
-            .unwrap()
     }
 
     /// A starting-role promise whose deadline has passed. Judged broken
@@ -1895,4 +1897,212 @@ fn a_loanee_sold_on_keeps_neither_club() {
         p.mind.goals().get(GoalKind::GoHome).is_some(),
         "a third foreign club is not home"
     );
+}
+
+#[test]
+fn no_evidence_does_not_invent_an_aim_a_teacher_or_a_lifeline() {
+    use crate::RetirementReason;
+
+    let date = Fixture::date(2026, 8, 1);
+    let loan = PlayerClubContract::new_loan(4000, Fixture::date(2027, 6, 1), 4, 40, CLUB);
+    let imported = Fixture::builder()
+        .contract_loan(Some(loan))
+        .build()
+        .unwrap();
+    let generated = Fixture::builder().generated(true).build().unwrap();
+    let mut retired = Fixture::player();
+    retired.announce_retirement(date, RetirementReason::Age);
+    let mut moved = Fixture::builder()
+        .last_transfer_date(Some(date))
+        .build()
+        .unwrap();
+    moved.on_spell_change(SpellChange::transfer(3, false), CLUB, date);
+    assert!(retired.is_retired());
+    assert!(generated.generated);
+    assert!(imported.contract_loan.is_some());
+    for player in [Fixture::player(), generated, imported, retired, moved] {
+        assert!(player.mind.career.objective.is_none());
+        assert!(
+            player
+                .mind
+                .professional
+                .examples
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(player.happiness.arrival.is_none());
+    }
+}
+
+#[test]
+fn the_same_review_belongs_to_one_speaker_and_registration() {
+    use crate::club::player::model::settlement::AssuranceId;
+
+    let mut player = Fixture::player();
+    let date = Fixture::date(2026, 8, 1);
+    let mut promise = Fixture::overdue_promise(date, 80, false);
+    for _ in 0..8 {
+        player.on_match_overlooked(false);
+    }
+    let review = promise.deadline;
+    for speaker in [COACH, COACH + 1, COACH] {
+        promise.made_by_staff_id = Some(speaker);
+        player.promises.push(promise.clone());
+        player.verify_promises(review, Some(CLUB));
+    }
+    let first = AssuranceId::ordinary(player.id, &promise);
+    assert_eq!(player.claim_assurances(Some(COACH)).len(), 1);
+    assert!(player.claim_assurances(Some(COACH)).is_empty());
+    assert_eq!(player.claim_assurances(None).len(), 1);
+    player.begin_registration();
+    promise.origin.registration = player.registration;
+    assert_ne!(first, AssuranceId::ordinary(player.id, &promise));
+    player.promises.push(promise);
+    player.verify_promises(review, Some(CLUB));
+    assert_eq!(player.claim_assurances(Some(COACH)).len(), 1);
+}
+
+mod comparison {
+    use super::*;
+    use crate::TeamInfo;
+    use crate::club::player::mind::observation::{CareerComparison, CareerObserver, CareerReading};
+    use crate::club::player::model::settlement::AssuranceOutcome;
+    use crate::club::player::tick::{PlayerTick, PlayerTickOptions};
+    use crate::context::{GlobalContext, SimulationContext};
+    use crate::league::result::{CountryProcessCtx, DeferredGlobalOps, LeagueProcessAccess};
+    use crate::transfers::tests::kit::TestCountry;
+    use crate::utils::random::engine::RandomEngine;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Trace {
+        events: Mutex<Vec<(&'static str, NaiveDate, u32)>>,
+    }
+
+    impl CareerObserver for Trace {
+        fn registered(&self, reading: CareerReading) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(("registered", reading.date, reading.registration));
+        }
+
+        fn reflected(&self, reading: CareerReading) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(("reflected", reading.date, reading.registration));
+        }
+
+        fn settled(&self, outcome: AssuranceOutcome) {
+            self.events.lock().unwrap().push((
+                "settled",
+                outcome.reviewed,
+                outcome.id.registration,
+            ));
+        }
+    }
+
+    #[test]
+    fn registration_and_decisions_preserve_the_next_draw_with_or_without_observation() {
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let date = Fixture::date(2026, 8, 3);
+        let team = TeamInfo {
+            name: "Test FC".into(),
+            slug: "test-fc".into(),
+            reputation: 5000,
+            league_name: "Test League".into(),
+            league_slug: "test-league".into(),
+        };
+        let trace = Arc::new(Trace::default());
+        let run = |control: bool, observer| {
+            CareerComparison::fixture(control, observer, || {
+                assert_ne!(CareerComparison::enabled(), control);
+                RandomEngine::with_country_stream(42, || {
+                    let mut player = Fixture::builder().contract(None).build().unwrap();
+                    player.complete_free_agent_signing(&team, date, CLUB, 5000, None);
+                    let sim = SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap());
+                    let global = GlobalContext::new(sim).with_club(CLUB, "Test FC");
+                    let result = player.simulate(&global);
+                    let contract = player.contract.as_ref().unwrap();
+                    let plan = player.plan.as_ref().unwrap();
+                    assert_eq!((plan.owner, plan.started), (Some(CLUB), date));
+                    assert_eq!(player.last_transfer_date(), Some(date));
+                    assert!(!result.is_transfer_requested);
+                    (
+                        contract.salary,
+                        contract.expiration,
+                        result.unhappy,
+                        player.mind.strongest_goal().map(|g| g.kind),
+                        player.mind.wants_to_leave(),
+                        RandomEngine::gen_f32(),
+                    )
+                })
+            })
+        };
+        let baseline = run(true, None);
+        assert_eq!(baseline, run(true, Some(trace.clone())));
+        assert_eq!(baseline, run(false, None));
+        assert_eq!(baseline, run(false, Some(trace.clone())));
+        assert_eq!(
+            trace.events.lock().unwrap().as_slice(),
+            [("registered", date, 1), ("reflected", date, 1)].repeat(2)
+        );
+    }
+
+    #[test]
+    fn a_review_due_today_follows_reflection_and_leaves_the_worker_once() {
+        let date = Fixture::date(2026, 8, 3);
+        let mut player = Fixture::player();
+        for _ in 0..8 {
+            player.on_match_overlooked(false);
+        }
+        player.promises.push(Fixture::overdue_promise(
+            date - Duration::days(90),
+            80,
+            false,
+        ));
+        let trace = Arc::new(Trace::default());
+        let mut country = TestCountry::new(1).build();
+        let mut deferred = DeferredGlobalOps::new();
+        CareerComparison::fixture(false, Some(trace.clone()), || {
+            for offset in [0, 1, 7] {
+                let at = (date + Duration::days(offset))
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap();
+                let global =
+                    GlobalContext::new(SimulationContext::new(at)).with_club(CLUB, "Test FC");
+                let (mut result, order) =
+                    PlayerTick::run_with_trace(&mut player, global, PlayerTickOptions::new());
+                assert_eq!(
+                    order
+                        .ids()
+                        .filter(|id| id.as_str() == "player.mind")
+                        .count(),
+                    usize::from(offset != 1)
+                );
+                let mut worker = CountryProcessCtx {
+                    country: &mut country,
+                    date: at,
+                    indexes_ref: None,
+                    country_info_ref: &Default::default(),
+                    lookup: None,
+                    deferred: &mut deferred,
+                };
+                assert!(worker.country_mut(2).is_none());
+                result.process(&mut worker);
+                result.process(&mut worker);
+            }
+        });
+        assert_eq!(deferred.football_assurances.len(), 1);
+        assert_eq!(deferred.football_assurances[0].id.speaker, Some(COACH));
+        assert_eq!(
+            trace.events.lock().unwrap().as_slice(),
+            [
+                ("reflected", date, 0),
+                ("settled", date, 0),
+                ("reflected", date + Duration::days(7), 0)
+            ]
+        );
+    }
 }

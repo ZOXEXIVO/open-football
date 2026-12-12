@@ -2,12 +2,13 @@ use super::RotationSystem;
 use super::assignment::MatchdayAssignmentPass;
 use super::system::RotationApply;
 use crate::academy::ClubAcademy;
+use crate::club::player::events::discipline::CompetitionFamily;
 use crate::club::player::model::builder::PlayerBuilder;
 use crate::club::player::statistics::TestDisplay;
 use crate::club::staff::PlanReading;
 use crate::club::team::fitness::fixture_window::FixtureRun;
 use crate::r#match::squad::selection::model::{
-    EligibilityDecision, EligibilityEvaluator, FixtureEligibility,
+    EligibilityDecision, EligibilityEvaluator, EligibilityReason, FixtureEligibility,
 };
 use crate::shared::Location;
 use crate::shared::fullname::FullName;
@@ -566,4 +567,117 @@ fn rotation_runs_alone_without_finance_board_or_a_match() {
     assert!(out.finance.is_none(), "no finance pass");
     assert!(out.board.is_none(), "no board pass");
     assert!(out.teams.is_empty(), "no match or team pass");
+}
+
+/// A U20 outfielder whose Force Match Selection the manager has set.
+fn pinned_u20_player(id: u32) -> Player {
+    let mut player = Eve::player(id, PlayerPositionType::MidfielderCenter, 19, 90);
+    player.is_force_match_selection = true;
+    player
+}
+
+/// The U20 side with a keeper of its own and the pinned man.
+fn u20_side(pinned: Player) -> Team {
+    Eve::plays_a_development_fixture(Eve::team(
+        OTHER,
+        TeamType::U20,
+        vec![Eve::keeper(210, 19, 90), pinned],
+    ))
+}
+
+#[test]
+fn a_pinned_u20_player_is_placed_with_the_first_team_on_a_double_matchday() {
+    let main = Eve::competes(Eve::team(MAIN, TeamType::Main, Eve::first_team(16)), 1);
+    let u20 = u20_side(pinned_u20_player(200));
+    let mut club = Eve::club(vec![main, u20]);
+    club.assign_matchday_sides(Eve::today());
+
+    assert_eq!(
+        Eve::side_of(&club, 200),
+        Some(MAIN),
+        "the pin is with the first team, not the side he is registered with"
+    );
+
+    let assignments = MatchdayAssignmentPass::new(&club, Eve::tomorrow()).run();
+    assert_eq!(
+        assignments.iter().filter(|a| a.player_id == 200).count(),
+        1,
+        "the pin is one record and the other passes leave it alone"
+    );
+}
+
+#[test]
+fn a_pinned_player_stays_with_his_side_when_the_first_team_is_idle() {
+    let main = Eve::team(MAIN, TeamType::Main, Eve::first_team(16));
+    let u20 = u20_side(pinned_u20_player(200));
+    let mut club = Eve::club(vec![main, u20]);
+    club.assign_matchday_sides(Eve::today());
+
+    assert_eq!(
+        Eve::side_of(&club, 200),
+        None,
+        "without a first-team fixture the pin moves nobody"
+    );
+}
+
+#[test]
+fn the_pin_is_withdrawn_when_the_first_team_has_no_fixture() {
+    let main = Eve::competes(Eve::team(MAIN, TeamType::Main, Eve::first_team(16)), 1);
+    let u20 = u20_side(pinned_u20_player(200));
+    let mut club = Eve::club(vec![main, u20]);
+    club.assign_matchday_sides(Eve::today());
+    assert_eq!(Eve::side_of(&club, 200), Some(MAIN));
+
+    let idle = club.teams.teams.iter_mut().find(|t| t.id == MAIN).unwrap();
+    idle.fixture_window.domestic = FixtureRun::default();
+    club.assign_matchday_sides(Eve::today());
+    assert_eq!(
+        Eve::side_of(&club, 200),
+        None,
+        "the next pass clears the pin when the first team no longer plays"
+    );
+}
+
+#[test]
+fn an_assigned_pin_is_blocked_from_his_registered_side() {
+    let main = Eve::competes(Eve::team(MAIN, TeamType::Main, Eve::first_team(16)), 1);
+    let u20 = u20_side(pinned_u20_player(200));
+    let mut club = Eve::club(vec![main, u20]);
+    club.assign_matchday_sides(Eve::today());
+
+    let player = club.teams.teams[1].players.find(200).unwrap();
+    let asked_by = |team_id: u32| {
+        EligibilityEvaluator::evaluate(
+            player,
+            &FixtureEligibility {
+                team_id,
+                ..Default::default()
+            },
+            Eve::tomorrow(),
+            false,
+        )
+    };
+    assert!(matches!(
+        asked_by(OTHER),
+        EligibilityDecision::HardBlocked {
+            reason: EligibilityReason::WithAnotherSide
+        }
+    ));
+    assert!(matches!(asked_by(MAIN), EligibilityDecision::Eligible));
+}
+
+#[test]
+fn a_suspended_pin_is_not_made() {
+    let mut suspended = pinned_u20_player(200);
+    suspended.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Domestic);
+    let main = Eve::competes(Eve::team(MAIN, TeamType::Main, Eve::first_team(16)), 1);
+    let u20 = u20_side(suspended);
+    let mut club = Eve::club(vec![main, u20]);
+    club.assign_matchday_sides(Eve::today());
+
+    assert_eq!(
+        Eve::side_of(&club, 200),
+        None,
+        "a ban in the first team's competition keeps the pin off the sheet"
+    );
 }

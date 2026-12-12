@@ -1,9 +1,12 @@
 pub mod assurance;
 pub mod builder;
+pub mod coaching;
 pub mod collection;
 pub mod growth;
+pub mod placement;
 pub mod player;
 pub mod pledge;
+pub mod registration;
 pub mod result;
 pub mod settlement;
 pub mod usage;

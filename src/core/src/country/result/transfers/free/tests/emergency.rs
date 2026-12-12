@@ -13,7 +13,9 @@ use crate::shared::Location;
 use crate::shared::fullname::FullName;
 use crate::transfers::deal::negotiation::NegotiationRejectionReason;
 use crate::transfers::market::TransferListingStatus;
-use crate::transfers::market::map::{CorridorWeight, CountryTransferProfile, MarketCountryFacts};
+use crate::transfers::market::map::{
+    CorridorWeight, CountryTransferProfile, MarketCountryFacts, RegionPrestigeTable,
+};
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::{ShortlistCandidateStatus, TransferNeedPriority};
 use crate::transfers::squad::needs::EmergencyContractTermsPolicy;
@@ -168,6 +170,8 @@ impl EmergencyFillFixtures {
     ) -> FreeAgentCandidate<'static> {
         let code = if same_country { "en" } else { "ar" };
         FreeAgentCandidate {
+            search: None,
+            live_offers: Default::default(),
             experience: Default::default(),
             arrival: FreeArrivalFixture::observed(player_id, position_group, ability, age, 0),
             player_id,
@@ -1290,6 +1294,8 @@ impl CrossRegionFixtures {
         career_pressure: f32,
     ) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            search: None,
+            live_offers: Default::default(),
             experience: Default::default(),
             arrival: FreeArrivalFixture::observed(player_id, group, ability, age, 0),
             player_id,
@@ -1328,6 +1334,7 @@ impl CrossRegionFixtures {
 
 #[test]
 fn realism_region_gate_blocks_russian_to_algerian_depth_at_low_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Russian player + Algerian club + Strict (depth) slot must
     // block before scoring even runs. Pressure 0.5 is comfortably
     // below the `Strict + cross-continent` cutoff of 0.85.
@@ -1622,6 +1629,7 @@ fn an_emergency_slot_will_not_sign_a_foreigner_it_cannot_register() {
 
 #[test]
 fn realism_region_gate_passes_russian_to_algerian_at_very_high_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Same cross-continent move but with the player on the very
     // verge of retiring (pressure 0.92) — Strict region gate now
     // lets it through. The rep / quality gates do their own
@@ -1646,6 +1654,7 @@ fn realism_region_gate_passes_russian_to_algerian_at_very_high_pressure() {
 
 #[test]
 fn realism_region_gate_lets_gk_flexible_pass_where_depth_strict_blocks() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Same candidate, same buyer — only the slot strictness
     // changes. Flexible (no-keeper GK fill) now requires a 0.65
     // pressure floor, so the test runs at 0.70: well past Flexible
@@ -1676,6 +1685,7 @@ fn realism_region_gate_lets_gk_flexible_pass_where_depth_strict_blocks() {
 
 #[test]
 fn realism_region_gate_blocks_russian_to_african_gk_at_routine_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Regression: a Russian free-agent keeper was signing for a
     // Cameroonian club via `emergency_squad_fill_gk` (Flexible
     // strictness) at routine career pressure. The Flexible floor
@@ -1716,6 +1726,7 @@ fn realism_region_gate_blocks_russian_to_african_gk_at_routine_pressure() {
 
 #[test]
 fn realism_region_gate_passes_russian_to_african_gk_at_high_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Same Russian → Cameroonian GK case as the blocking test
     // above, but at 0.78 — comfortably above the Flexible floor
     // of 0.65 and the Standard floor of 0.75. A near-retirement
@@ -1921,6 +1932,7 @@ fn depth_strictness_does_not_get_urgent_rep_bonus() {
 
 #[test]
 fn realism_region_gate_blocks_russian_to_algerian_standard_at_low_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Standard slot (urgent sub-11 outfield fill) now also fires
     // the hard cross-continent guard. Same Russian → Algerian
     // case as the Strict test, but at the Standard pressure
@@ -1945,6 +1957,7 @@ fn realism_region_gate_blocks_russian_to_algerian_standard_at_low_pressure() {
 
 #[test]
 fn realism_region_gate_passes_russian_to_algerian_standard_at_high_pressure() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // The Standard floor is 0.75 — at 0.80 the Russian veteran
     // can land in Algeria for an urgent group fill, mirroring
     // the Strict path's "verge of retiring" carve-out.
@@ -2044,6 +2057,7 @@ impl DepthPipelineFixtures {
     ) -> GlobalFreeAgentSummary {
         let code = if same_country { "en" } else { "ar" };
         GlobalFreeAgentSummary {
+            search: None,
             live_offers: Vec::new(),
             experience: Default::default(),
             arrival: FreeArrivalFixture::observed(
@@ -2640,8 +2654,7 @@ fn pool_executor_writes_single_history_row_on_success() {
         reason: TransferReason::key(TransferNeedReason::DepthCover.as_signing_reason_key()),
         terms: None,
     };
-    let executed =
-        GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &TransferConfig::default());
+    let executed = GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &[]);
 
     assert!(executed, "unclaimed pool player must be signable");
     assert!(data.free_agents.is_empty(), "player leaves the pool");
@@ -2711,8 +2724,7 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
         reason: TransferReason::key(TransferNeedReason::DepthCover.as_signing_reason_key()),
         terms: None,
     };
-    let executed =
-        GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &TransferConfig::default());
+    let executed = GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &[]);
 
     assert!(!executed, "claimed player cannot be signed twice");
     let talk = &data.country(1).unwrap().transfer_market.negotiations[&99];
@@ -2722,7 +2734,7 @@ fn pool_executor_writes_no_history_when_player_already_claimed() {
         &mut data,
         &signing,
         date,
-        &TransferConfig::default()
+        &[]
     ));
     assert!(
         data.country(1)

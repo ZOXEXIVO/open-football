@@ -6,6 +6,7 @@
 //! event type. Cooldown gates prevent the same event firing twice when
 //! emit logic stutters (e.g. season-end ticking on consecutive days).
 
+use crate::club::player::mind::observation::CareerComparison;
 use chrono::NaiveDate;
 
 use crate::club::player::behaviour_config::HappinessConfig;
@@ -452,6 +453,9 @@ impl Player {
         let personality = self.team_event_personality_factor(&event, age);
         let role = self.season_event_role_factor(&event, age);
         let mag = base * participation * personality * role * prestige.max(0.0);
+        if event == HappinessEventType::Relegated && CareerComparison::enabled() {
+            self.mind.career.football.relegated = Some(now);
+        }
         let happiness_ctx = HappinessEventContext::new(
             HappinessEventCause::Other,
             HappinessEventSeverity::Serious,

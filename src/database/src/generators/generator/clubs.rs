@@ -8,14 +8,12 @@ use core::club::academy::ClubAcademy;
 use core::club::board::vision::VisionYouthFocus;
 use core::context::NaiveTime;
 use core::shared::Location;
-use core::transfers::market::knowledge::{ClubMarketLedger, LoanPlacementLedger};
-use core::transfers::pipeline::{ClubTransferPlan, TransferTrace};
+use core::transfers::pipeline::TransferTrace;
 use core::{
-    Club, ClubAffairLog, ClubBoard, ClubColors, ClubFacilities, ClubFinances, ClubLevelAnchor,
-    ClubPhilosophy, ClubStatus, CountryEconomicFactors, FacilityLevel, Player, PlayerCollection,
-    PlayerFieldPositionGroup, ReputationLevel, SponsorPerformance, SponsorRenewalContext,
-    StaffCollection, TacticsSelector, Team, TeamCollection, TeamReputation, TeamType,
-    TrainingSchedule,
+    Club, ClubColors, ClubFacilities, ClubFinances, ClubLevelAnchor, ClubPhilosophy, ClubStatus,
+    CountryEconomicFactors, FacilityLevel, Player, PlayerCollection, PlayerFieldPositionGroup,
+    ReputationLevel, SponsorPerformance, SponsorRenewalContext, StaffCollection, TacticsSelector,
+    Team, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
 };
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -211,38 +209,25 @@ impl ClubFactory<'_, '_> {
         )
         .generate_initial_portfolio(WorldStart::utc_today());
 
-        Club {
-            id: club.id,
-            name: club.name.clone(),
-            location: Location {
+        let mut generated = Club::new(
+            club.id,
+            club.name.clone(),
+            Location {
                 city_id: club.location.city_id,
             },
-            board: ClubBoard::new(),
-            status: ClubStatus::Professional,
-            finance: ClubFinances::new(club.finance.balance as i64, sponsorship_book),
-            academy: ClubAcademy::new(academy_rating),
-            colors: ClubColors {
+            ClubFinances::new(club.finance.balance as i64, sponsorship_book),
+            ClubAcademy::new(academy_rating),
+            ClubStatus::Professional,
+            ClubColors {
                 background: club.colors.background.clone(),
                 foreground: club.colors.foreground.clone(),
             },
-            transfer_plan: ClubTransferPlan::new(),
-            philosophy,
-            philosophy_under_review: false,
-            facilities,
-            rivals: club.rivals.clone(),
             teams,
-            // Bootstrapped from the squad's own foreign
-            // nationalities once the world is assembled — see
-            // `SimulatorData::bootstrap_market_ledgers`.
-            market_ledger: ClubMarketLedger::default(),
-            key_departures: Vec::new(),
-            // …and the lending half of the same memory, from the
-            // loanees the shipped world already has out.
-            loan_placements: LoanPlacementLedger::default(),
-            // A new world has no history behind it; the diary
-            // starts on the first thing that happens to the club.
-            affairs: ClubAffairLog::new(),
-        }
+            facilities,
+        );
+        generated.philosophy = philosophy;
+        generated.rivals.clone_from(&club.rivals);
+        generated
     }
 
     /// Pre-distribute ODB players for this club into `TeamType` buckets.

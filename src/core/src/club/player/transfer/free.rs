@@ -11,6 +11,7 @@
 
 use crate::club::board::mandate::SigningMandate;
 use crate::club::player::calculators::WageCalculator;
+use crate::club::player::mind::observation::CareerComparison;
 use crate::club::player::player::Player;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::transfers::deal::pitch::RecruitmentPitch;
@@ -156,6 +157,7 @@ impl FreeAgentBlockReason {
 #[derive(Debug, Clone)]
 pub struct FreeAgentMarketState {
     pub free_since: NaiveDate,
+    pub(crate) known_release: bool,
 
     pub last_club_id: Option<u32>,
     pub last_country_id: Option<u32>,
@@ -505,6 +507,9 @@ impl Player {
         if let Some(loan) = &self.contract_loan {
             return (!loan.loan_future_fee_obligation).then_some(loan.expiration);
         }
+        if let Some(purchase) = self.future_purchase {
+            return Some(purchase.arrival);
+        }
         self.pending_pre_contract()
             .and(self.contract.as_ref())
             .map(|contract| contract.expiration)
@@ -521,6 +526,9 @@ impl Player {
     /// executes later, which is exactly that status's meaning (and match
     /// selection protects a near-departed asset accordingly).
     pub fn stage_pre_contract(&mut self, agreement: PreContractAgreement, date: NaiveDate) {
+        if self.future_purchase.is_some() {
+            return;
+        }
         self.pending_pre_contract = Some(agreement);
         self.statuses.add(date, PlayerStatusType::Trn);
     }
@@ -545,6 +553,7 @@ impl Player {
     pub fn enter_free_agent_market(&mut self, ctx: ReleaseContext) {
         self.free_agent_state = Some(FreeAgentMarketState {
             free_since: ctx.date,
+            known_release: true,
             last_club_id: ctx.last_club_id,
             last_country_id: ctx.last_country_id,
             last_country_reputation: ctx.last_country_reputation,
@@ -583,13 +592,15 @@ impl Player {
         let club_score = (nat_rep as f32 / 10_000.0).clamp(0.0, 1.0) * 0.35;
         let inferred_salary =
             WageCalculator::expected_annual_wage(self, self.age(date), club_score, last_league_rep);
-        // Seed `free_since` 30 days in the past so a fresh database
-        // free agent isn't treated as "released yesterday". They've
-        // been on the market — the engine just hasn't been simulating
-        // their sit until now.
-        let free_since = date - Duration::days(30);
+        // The first observation starts an imported search. The comparison keeps the old estimate.
+        let free_since = if CareerComparison::enabled() {
+            date
+        } else {
+            date - Duration::days(30)
+        };
         self.free_agent_state = Some(FreeAgentMarketState {
             free_since,
+            known_release: false,
             last_club_id: None,
             last_country_id: Some(self.country_id),
             last_country_reputation: nat_rep,
@@ -684,6 +695,12 @@ impl Player {
     /// accept low offers, drop-tier moves, and (eventually) retire.
     /// Returns 0 when the player has no market state (i.e. is signed).
     pub fn career_pressure(&self, today: NaiveDate) -> f32 {
+        self.pressure_before_choice(today, &[])
+    }
+
+    /// The world records demand at most once per player-day. Treat dates still
+    /// represented in the choice as live, so a bid cannot be its own competition.
+    pub(crate) fn pressure_before_choice(&self, today: NaiveDate, live: &[NaiveDate]) -> f32 {
         let Some(state) = self.free_agent_state.as_ref() else {
             return 0.0;
         };
@@ -695,7 +712,16 @@ impl Player {
         let months_free = days_free as f32 / 30.0;
         let windows_missed = state.transfer_windows_missed(today) as f32;
         let offers_rejected = state.offers_rejected_total as f32;
-        let offers_30d = state.offers_received_30d(today);
+        let recent = || {
+            state
+                .recent_offer_dates
+                .iter()
+                .copied()
+                .filter(|day| *day <= today && !live.contains(day))
+        };
+        let offers_30d = recent()
+            .filter(|day| *day >= today - Duration::days(30))
+            .count();
 
         let age_pressure = if age < 22 {
             -0.10
@@ -732,7 +758,14 @@ impl Player {
         // so "nobody wants him" players lower their expectations faster —
         // exactly the "no offers → drop demands sooner" behaviour the
         // design model asks for.
-        let drought_days = state.days_since_last_offer(today);
+        let drought_days = if state
+            .last_offer_date
+            .is_some_and(|d| live.contains(&d) || d > today)
+        {
+            (today - recent().max().unwrap_or(state.free_since)).num_days()
+        } else {
+            state.days_since_last_offer(today)
+        };
         let drought_pressure = if drought_days >= 180 {
             0.15
         } else if drought_days >= 90 {

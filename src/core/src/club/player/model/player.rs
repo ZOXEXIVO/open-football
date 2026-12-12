@@ -46,6 +46,7 @@ use crate::context::GlobalContext;
 use crate::shared::fullname::FullName;
 use crate::transfers::HomePull;
 use crate::transfers::ScoutingRegion;
+use crate::transfers::deal::future::PurchaseCommitment;
 use crate::utils::DateUtils;
 use crate::{
     CompetitionStatistics, IndividualTrainingPlan, InternationalStatistics, NationalTeamLevel,
@@ -285,6 +286,9 @@ pub struct Player {
     /// Arrival at the current playing club. Personal adaptation and football
     /// commitments run from this date while the player remains with the squad.
     pub(crate) last_transfer_date: Option<NaiveDate>,
+    /// Local to this player. Zero covers the initial (including imported) registration.
+    pub(crate) registration: u32,
+    pub future_purchase: Option<PurchaseCommitment>,
     /// A later legal registration while playing for the same club.
     pub(crate) registered_in_place: Option<NaiveDate>,
 
@@ -508,6 +512,8 @@ impl Player {
             individual_training: None,
             languages: Vec::new(),
             last_transfer_date: None,
+            registration: 0,
+            future_purchase: None,
             registered_in_place: None,
             plan: None,
             closed_plans: Vec::new(),
@@ -793,6 +799,7 @@ struct PromiseReview<'a> {
     high_squad_status: bool,
     recent_events: &'a [HappinessEvent],
     pledges: &'a [RecruitmentPledge],
+    led_as_deputy: Option<NaiveDate>,
 }
 
 /// What to do with one promise after judging it.
@@ -845,14 +852,19 @@ impl PromiseReview<'_> {
             evidence.report(promise, AssuranceReview::Unobservable);
             return PromiseVerdict::Drop;
         }
-        let kept = promise.is_kept(
-            self.usage,
-            self.minimum_loan_appearances,
-            self.date,
-            evidence.in_preferred_position,
-            self.high_squad_status,
-            self.recent_events,
-        );
+        let led = promise.kind == ManagerPromiseKind::Captaincy
+            && self
+                .led_as_deputy
+                .is_some_and(|day| day > promise.made_on && day <= promise.deadline);
+        let kept = led
+            || promise.is_kept(
+                self.usage,
+                self.minimum_loan_appearances,
+                self.date,
+                evidence.in_preferred_position,
+                self.high_squad_status,
+                self.recent_events,
+            );
 
         // Zero-match invariant: a playing-time / loan-development promise
         // can't be "broken" before the club has given the player real
@@ -1224,7 +1236,9 @@ impl Player {
         current_window: Option<(NaiveDate, NaiveDate)>,
     ) -> bool {
         // Same-window protection: signed during this open window → protected
-        self.signed_in_window(current_window) || self.signing_protection_active(date)
+        self.future_purchase.is_some()
+            || self.signed_in_window(current_window)
+            || self.signing_protection_active(date)
     }
 
     /// Record a new manager promise — minimal-info path. Kept for legacy
@@ -1270,6 +1284,18 @@ impl Player {
         horizon_days: i64,
         offer: AssuranceOffer,
     ) {
+        if matches!(
+            kind,
+            ManagerPromiseKind::StartingRole | ManagerPromiseKind::PlayingTime
+        ) && self
+            .mind
+            .career
+            .football
+            .closed_on
+            .is_some_and(|date| date < made_on)
+        {
+            self.mind.career.football.closed_on = None;
+        }
         let deadline = made_on + Duration::days(horizon_days);
         let usage = super::usage::PlayerUsage::of(self);
         let baseline_apps = usage.appearances;
@@ -1284,6 +1310,7 @@ impl Player {
                 club: offer.club,
                 source: offer.source,
                 spell_began: self.last_transfer_date,
+                registration: self.registration,
                 position: (kind == ManagerPromiseKind::PreferredPosition).then(|| self.position()),
                 ..Default::default()
             },
@@ -1312,6 +1339,7 @@ impl Player {
             p.kind == kind
                 && p.made_by_staff_id == offer.speaker
                 && p.origin.club == offer.club
+                && p.origin.registration == self.registration
                 && p.origin.spell_began == promise.origin.spell_began
                 && (!signed && !signing
                     || p.origin.source == offer.source
@@ -1520,6 +1548,7 @@ impl Player {
             .is_some();
 
         let review = PromiseReview {
+            led_as_deputy: self.mind.career.football.deputy_win,
             player: self.id,
             date: now,
             club: club_id,
@@ -1809,6 +1838,8 @@ impl Player {
             // caller that holds the country context.
             days_to_main_window_close: u16::MAX,
             division_reputation: 0,
+            promotion_until: None,
+            home_division: 0,
             ceiling: 0,
             heart_club: self.favorite_clubs.first().copied().unwrap_or(0),
             player_id: self.id,
@@ -1878,6 +1909,8 @@ impl Player {
             self.weekly_mind_situation(ctx, now, team_reputation, club_country_id, country_code);
         self.remember_recent_mood(ctx.club.as_ref().map(|c| c.id), now.date());
         self.mind.tick_with(&mind_ctx, &situation);
+        self.review_objective(&situation, now.date(), mind_ctx.club_id);
+        self.observe_reflection(now.date(), ctx.club.as_ref().map(|club| club.id));
         // …and how badly he wants to go home, read here because the mind has
         // just thought and the picture is already built. The transfer pool
         // then reads two fields instead of rebuilding this for every player
@@ -1918,6 +1951,8 @@ impl Player {
             .filter(|standing| *standing > 0.0)
             .unwrap_or(team_reputation)
             .clamp(0.0, 1.0);
+        situation.home_division = ctx.simulation.home_leagues.reputation_of(self.country_id);
+        situation.promotion_until = ctx.club.as_ref().and_then(|club| club.promotion_until);
         situation.division_reputation = ctx
             .club
             .as_ref()

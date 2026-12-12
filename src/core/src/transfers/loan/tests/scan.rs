@@ -452,6 +452,8 @@ impl Fx {
                 .statistics_history
                 .completed_loans
                 .push(CompletedLoanSpell {
+                    assessment: None,
+                    registration: 0,
                     parent_club_id: 10,
                     borrower_club_id: borrower,
                     started: Some(end - Duration::days(160)),

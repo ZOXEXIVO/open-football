@@ -17,14 +17,18 @@ function reportError(error) {
     self.close();
 }
 
-function run(viewer, fpsCap) {
+function run(viewer, fpsCap, draw) {
     const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
     let next = 0;
-    function frame(now) {
+    async function frame(now) {
         try {
             if (now >= next) {
                 next = Math.max(now, next + interval);
-                viewer.frame();
+                await draw(viewer);
+                if (pendingInput) {
+                    sendInput(pendingInput);
+                    pendingInput = null;
+                }
             }
             self.requestAnimationFrame(frame);
         } catch (error) {
@@ -41,7 +45,14 @@ const portraits = new Map();
 
 self.decodeMatchPortrait = (blob, width, height) => new Promise((resolve) => {
     const id = ++portraitId;
-    portraits.set(id, resolve);
+    const timeout = setTimeout(() => {
+        portraits.delete(id);
+        resolve(null);
+    }, 4000);
+    portraits.set(id, result => {
+        clearTimeout(timeout);
+        resolve(result);
+    });
     self.postMessage({ type: "match-viewer-portrait", id, blob, width, height });
 });
 
@@ -57,11 +68,9 @@ self.addEventListener("message", async ({ data }) => {
         return;
     }
     if (data.type === "input") {
-        if (viewer) {
-            sendInput(data.events);
-        } else {
-            pendingInput = data.events;
-        }
+        // The host waits for acknowledgement before sending the next batch.
+        // Never re-enter the Rust app during a suspended render frame.
+        pendingInput = data.events;
         return;
     }
     const { canvas, module, config, glueUrl, width, height, scale, handheld } = data;
@@ -69,15 +78,20 @@ self.addEventListener("message", async ({ data }) => {
         canvas.width = width;
         canvas.height = height;
         canvas.addEventListener("webglcontextlost", () => reportError("match viewer lost its graphics context"));
-        const { default: init, ReplayWorker } = await import(glueUrl);
-        await init({ module_or_path: module });
+        const { default: init, matchFrame, ReplayWorker } = await import(glueUrl);
+        let draw = viewer => viewer.frame();
+        if (matchFrame) {
+            draw = await matchFrame(module);
+        } else {
+            await init({ module_or_path: module });
+        }
         self.postMessage({ type: "starting" });
         viewer = new ReplayWorker(canvas, JSON.stringify(config), scale, handheld);
         if (pendingInput) {
             sendInput(pendingInput);
             pendingInput = null;
         }
-        run(viewer, config.fps_cap ?? 120);
+        run(viewer, config.fps_cap ?? 120, draw);
     } catch (error) {
         reportError(error);
     }

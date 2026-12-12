@@ -135,3 +135,33 @@ Reducing the crowd's detail SHALL NOT change how many spectators there are, wher
 #### Scenario: A handheld device
 - **WHEN** the viewer runs on a handheld device and the page asks for no crowd override
 - **THEN** no crowd is built, as before
+
+### Requirement: Broadcast playback meets device targets and preserves frame pacing
+
+During a 60-second foreground replay of the reference large fixture at normal speed with 22 players and the default device settings, the viewer SHALL sustain at least 60 fps on the reference desktop and 30 fps on the reference physical handheld. Sustained fps is the number of frames drawn divided by elapsed playback test time, rounded to the nearest whole fps. The reference devices, browser versions, display settings, recording and camera path SHALL be fixed before collecting the original viewer baseline.
+
+For each device, the median and 95th percentile of whole-frame times SHALL each stay within 5% above the original viewer's corresponding measurement in matched runs. The viewer SHALL meet the targets without reducing the effective resolution, sampling quality, player detail or crowd coverage relative to that baseline. The comparisons SHALL use the median result of three runs per build for each metric.
+
+#### Scenario: The desktop shows a packed fixture
+- **WHEN** the default 1920 × 1080 desktop broadcast follows the ball across the pitch with spectators visible
+- **THEN** playback meets the 60 fps target and both frame-time limits with the same or better effective settings
+
+#### Scenario: The physical handheld plays the same fixture
+- **WHEN** the same recording plays in landscape on the reference handheld at its usual viewport with its default crowd setting
+- **THEN** playback meets the 30 fps target and both frame-time limits without an additional quality drop, a browser reload or a lost rendering context
+
+#### Scenario: A fast machine still exceeds the frame target after slowing down
+- **WHEN** average fps exceeds the device target but the median or 95th percentile frame time rises by more than 5% in the matched comparison
+- **THEN** the performance check fails for that device
+
+### Requirement: Richer artwork stays within startup and memory budgets
+
+Under the same cold-start conditions for each reference device, median time from opening the replay to the ready signal SHALL stay within 10% above baseline. Peak committed Wasm memory and reported scene asset bytes through startup and playback SHALL each stay within 10% above baseline. Comparisons SHALL use three matched runs and the median for each metric. The opening scene SHALL remain responsive on both supported hosting paths without waiting for player pictures.
+
+#### Scenario: Open with an empty browser cache
+- **WHEN** the replay starts on a worker-owned canvas or the page fallback with player pictures delayed
+- **THEN** the loader continues to repaint and accept input, the first visible players have complete faces, and the viewer reaches ready within the startup budget
+
+#### Scenario: Revisit players and both ends of the stadium
+- **WHEN** the same lineup, goal and substitution are revisited after the roster's pictures have settled and the required recording intervals are resident
+- **THEN** the memory limits hold and repeated camera changes or seeks do not accumulate additional copies of player or stadium resources

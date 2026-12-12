@@ -4,6 +4,7 @@ pub(crate) mod execution;
 pub mod free;
 mod listings;
 mod negotiations;
+mod purchase;
 #[cfg(test)]
 mod tests;
 
@@ -221,6 +222,9 @@ impl TransferTick {
         }
 
         Self::run_year_round_tail(country, current_date, foreign_players, market_map);
+        if window_open {
+            country.seek_post_loan_signings(world_pool, market_map, current_date);
+        }
 
         ops.pre_contract_signed = summary.signed_pre_contract;
         debug!(

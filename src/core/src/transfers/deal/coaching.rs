@@ -60,7 +60,12 @@ impl CoachingBlock {
         })
     }
 
-    fn has_capacity(team: &Team, specialist: &Staff, start: NaiveDate, end: NaiveDate) -> bool {
+    pub(crate) fn has_capacity(
+        team: &Team,
+        specialist: &Staff,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> bool {
         if !specialist
             .contract
             .as_ref()
@@ -72,11 +77,14 @@ impl CoachingBlock {
             .players
             .iter()
             .filter(|p| {
-                p.decision_history.recruitment_pledges.iter().any(|a| {
-                    a.pitch.coaching.is_some_and(|b| {
-                        b.specialist == specialist.id && b.review_on >= start && b.starts_on <= end
-                    }) && a.coaching_review.is_none()
-                })
+                p.has_coaching_slot(specialist.id, start, end)
+                    || p.decision_history.recruitment_pledges.iter().any(|a| {
+                        a.pitch.coaching.is_some_and(|b| {
+                            b.specialist == specialist.id
+                                && b.review_on >= start
+                                && b.starts_on <= end
+                        }) && a.coaching_review.is_none()
+                    })
             })
             .count();
         booked

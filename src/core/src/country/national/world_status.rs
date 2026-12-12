@@ -5,6 +5,8 @@
 //! can't reach them without breaking borrows.
 
 use super::NationalTeam;
+use crate::club::player::mind::objective::Measure;
+use crate::club::player::mind::observation::CareerComparison;
 use crate::club::player::mind::{ActorRef, EpisodeKind};
 use crate::continent::Continent;
 use crate::{
@@ -47,10 +49,8 @@ impl NationalTeam {
             .for_each(|country| {
                 for club in country.clubs.iter_mut() {
                     let club_id = club.id;
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            visit(player, club_id);
-                        }
+                    for player in club.teams.players_mut() {
+                        visit(player, club_id);
                     }
                 }
             });
@@ -69,6 +69,12 @@ impl NationalTeam {
         date: NaiveDate,
     ) {
         let called_up = Self::squad_ids(continents, |country| &country.national_team.squad);
+        let selected: FxHashSet<_> = continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .filter(|c| !c.national_team.squad.is_empty())
+            .map(|c| c.id)
+            .collect();
 
         Self::for_each_world_player(continents, |player, club_id| {
             let is_called_up = called_up.contains(&player.id);
@@ -79,9 +85,17 @@ impl NationalTeam {
                 if !was_in {
                     Self::record_callup(player, date, club_id);
                 }
-            } else if was_in {
-                player.statuses.remove(PlayerStatusType::Int);
-                Self::record_drop(player, date, club_id);
+            } else {
+                if was_in {
+                    player.statuses.remove(PlayerStatusType::Int);
+                }
+                let dropped = player.player_attributes.international_apps > 0
+                    && !player.player_attributes.is_injured
+                    && selected.contains(&player.country_id)
+                    && player.mind.career.international.overlooked(date);
+                if was_in || dropped {
+                    Self::record_drop(player, date, club_id);
+                }
             }
         });
     }
@@ -118,6 +132,21 @@ impl NationalTeam {
         // after months out is a lesser but real one. Filed with no actor --
         // the country picked him, and the country is not somebody he has a
         // standing account with.
+        if CareerComparison::enabled() {
+            player.mind.career.international.called(date);
+            if let Some(aim) = &mut player.mind.career.objective
+                && aim.measure == Measure::CallUp
+                && aim.chosen <= date
+            {
+                if caps == 0 {
+                    aim.measure = Measure::Caps;
+                } else {
+                    aim.progress = aim.target;
+                }
+                aim.review = date;
+            }
+            return;
+        }
         let mctx = player.mind_context(date, Some(club_id));
         player.mind.remember(
             if caps == 0 {

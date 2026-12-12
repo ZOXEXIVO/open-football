@@ -260,6 +260,16 @@ impl SeasonCase {
         let buyer = world.club_mut(2).unwrap();
         buyer.finance.transfer_budget = Some(CurrencyValue::new(100_000_000.0, Currency::Usd));
         buyer.finance.wage_budget = Some(CurrencyValue::new(20_000_000.0, Currency::Usd));
+        // The buyer started as a copy of the seller, including the captain
+        // and his higher-rated deputy. Give this bid an actual opening in
+        // the buyer's XI. The seller's cover still varies by scenario.
+        let squad = &mut buyer.teams.main_mut().unwrap().players;
+        for id in [1109, 1199] {
+            if let Some(forward) = squad.find_mut(id) {
+                forward.player_attributes.is_injured = true;
+                forward.player_attributes.injury_days_remaining = 28;
+            }
+        }
         let seller = world.club_mut(1).unwrap();
         seller.philosophy = if injured {
             ClubPhilosophy::SignToCompete
@@ -348,27 +358,32 @@ impl SeasonCase {
 #[test]
 fn an_owners_winter_bid_and_summer_handover_replay_from_the_same_world() {
     let _seed = RandomEngine::hold_seed_for_test(1701);
-    let winter = Ff::d(2027, 1, 28);
-    let mut world = SeasonCase::world(winter);
-    assert_eq!(
-        SeasonCase::bid(&mut world, winter, 109, SeasonCase::FEE, 8801),
-        None
-    );
-    assert_eq!(
-        world.country(1).unwrap().transfer_market.negotiations[&8801].rejection_reason,
-        Some(NegotiationRejectionReason::PlayerTooImportant)
-    );
-    SeasonCase::fixture(&mut world);
-    let mut minutes = 0;
-    while world.date.date() < Ff::d(2027, 8, 2) {
-        minutes += SeasonCase::tick(&mut world, 109);
-    }
-    assert!(minutes > 0);
-    assert_ne!(
-        Season::from_date(winter).start_year,
-        Season::from_date(world.date.date()).start_year
-    );
-    // Each summer bid arrives with the rest of the seller's XI uncommitted.
+    // The test runner assigns a different thread id in a full suite. Pin the
+    // opening world and winter as well as both summer branches below.
+    let mut world = RandomEngine::with_country_stream(116, || {
+        let winter = Ff::d(2027, 1, 28);
+        let mut world = SeasonCase::world(winter);
+        assert_eq!(
+            SeasonCase::bid(&mut world, winter, 109, SeasonCase::FEE, 8801),
+            None
+        );
+        assert_eq!(
+            world.country(1).unwrap().transfer_market.negotiations[&8801].rejection_reason,
+            Some(NegotiationRejectionReason::PlayerTooImportant)
+        );
+        SeasonCase::fixture(&mut world);
+        let mut minutes = 0;
+        while world.date.date() < Ff::d(2027, 8, 2) {
+            minutes += SeasonCase::tick(&mut world, 109);
+        }
+        assert!(minutes > 0);
+        assert_ne!(
+            Season::from_date(winter).start_year,
+            Season::from_date(world.date.date()).start_year
+        );
+        // Each summer bid arrives with the rest of the seller's XI uncommitted.
+        world
+    });
     // Other simultaneous sales are exercised in the ordered fee-round tests.
     world
         .country_mut(1)

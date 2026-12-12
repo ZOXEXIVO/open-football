@@ -17,6 +17,8 @@
 //! [`stance`]: crate::transfers::gate::stance
 //! [`fit`]: crate::transfers::gate::fit
 
+mod timing;
+use super::MoveTiming;
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
 use crate::club::staff::DossierTuning;
 use crate::transfers::scouting::tournament::TournamentCoverage;
@@ -44,6 +46,7 @@ use std::cell::RefCell;
 pub(crate) struct Suitor<'a> {
     pub(crate) tournaments: TournamentCoverage,
     club: &'a Club,
+    country: &'a Country,
     date: NaiveDate,
     pub country_id: u32,
     pub country_code: &'a str,
@@ -107,6 +110,7 @@ impl<'a> Suitor<'a> {
         Suitor {
             tournaments: TournamentCoverage::of(club, country),
             club,
+            country,
             date,
             country_id: country.id,
             country_code: &country.code,
@@ -253,13 +257,8 @@ impl TransferMovePlausibility {
         terms: MoveTerms,
         market_reach: f32,
     ) -> TransferMoveAssessment {
-        let mut reading = Self::assess(&MoveInputs::of(suitor, target, terms, market_reach));
-        if target.loan_parent.is_some() && reading.stage > super::TransferMoveStage::CanScoutQuietly
-        {
-            reading.stage = super::TransferMoveStage::CanScoutQuietly;
-            reading.blocking_reason = Some(super::TransferPlausibilityReason::PlayingOnLoan);
-        }
-        reading
+        let reading = Self::assess(&MoveInputs::of(suitor, target, terms, market_reach));
+        reading.for_timing(suitor, target, terms)
     }
 }
 
@@ -276,6 +275,7 @@ impl MoveTerms {
         fee: f64,
     ) -> Self {
         MoveTerms {
+            timing: MoveTiming::Immediate,
             is_loan,
             unsolicited,
             fee: Some(fee),
@@ -299,8 +299,9 @@ impl MoveInputs {
         terms: MoveTerms,
         market_reach: f32,
     ) -> TransferPlausibilityInputs {
-        let seller = &target.seller_ctx;
-        let same_country = target.country_id == suitor.country_id;
+        let seller = target.seller();
+        let authority = target.authority();
+        let same_country = authority.map_or(target.country_id, |a| a.country) == suitor.country_id;
         let same_league_or_division = same_country
             && match (suitor.league_id, seller.league_id) {
                 (Some(a), Some(b)) => a == b,
@@ -313,7 +314,8 @@ impl MoveInputs {
             buyer_league_rep: suitor.division,
             seller_league_rep: seller.league_reputation,
             buyer_world_rep: suitor.world_rep,
-            seller_world_rep: target.club_world_reputation,
+            seller_world_rep: authority
+                .map_or(target.club_world_reputation, |a| a.world_reputation),
             player_world_rep: target.world_reputation,
             player_current_rep: target.current_reputation,
             player_home_rep: target.home_reputation,
@@ -327,11 +329,18 @@ impl MoveInputs {
             contract_months_remaining: target.contract_months_remaining,
             current_salary: target.salary,
             estimated_value: terms.fee.unwrap_or(target.estimated_value),
-            player_appearances: target.appearances,
+            // Borrower starts describe his form, not his importance to the owner.
+            player_appearances: if authority.is_some() {
+                0
+            } else {
+                target.appearances
+            },
             seller_club_matches: seller.club_matches_played,
             seller_position_rank: seller.position_group_rank,
             player_ca: target.skill_ability,
-            best_group_ca_at_seller: target.club_best_in_group.max(target.skill_ability),
+            best_group_ca_at_seller: authority
+                .map_or(target.club_best_in_group, |a| a.best_in_group)
+                .max(target.skill_ability),
             is_loan: terms.is_loan,
             is_unsolicited: terms.unsolicited,
             seller_in_debt: seller.in_debt,
@@ -343,13 +352,15 @@ impl MoveInputs {
             same_country,
             same_league_or_division,
             country_pair_blocked: TransferRoutePolicy::is_blocked(
-                &target.country_code,
+                authority.map_or(target.country_code.as_str(), |a| a.code.as_str()),
                 suitor.country_code,
                 suitor.date,
             ),
             buyer_transfer_budget: suitor.transfer_budget,
             buyer_wage_budget: suitor.wage_budget,
-            buyer_total_wages: suitor.total_wages,
+            buyer_total_wages: suitor
+                .total_wages
+                .saturating_sub(terms.replaced_wage(suitor, target)),
             expected_annual_wage: suitor.level_wage_for(target),
             player_stage_inclination: seller.big_stage_inclination,
             // The reach is already the product of the corridor and what the
@@ -361,7 +372,7 @@ impl MoveInputs {
             buyer_top_earner: suitor.top_earner,
             parent_subsidy: target.parent_subsidy,
             pathway_stage: target.pathway_stage,
-            level_floor: target.level_floor,
+            level_floor: terms.level_floor(target),
             asking_wage: target.asking_wage,
             refusal_price: target.refusal_price,
             wage_ceiling: suitor.wage_ceiling_for(target),

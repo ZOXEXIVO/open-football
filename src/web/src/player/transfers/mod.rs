@@ -1,5 +1,7 @@
 use core::transfers::TransferType;
+mod purchases;
 pub mod routes;
+use purchases::PurchaseRow;
 
 use crate::leagues::address::LeagueAddress;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -62,6 +64,7 @@ pub struct PlayerTransfersTemplate {
     pub monitoring: Vec<PlayerMonitoringClubDto>,
     pub monitoring_count: usize,
     pub negotiations: Vec<PlayerNegotiationDto>,
+    purchases: Vec<PurchaseRow>,
     pub completed: Vec<PlayerCompletedTransferDto>,
 }
 
@@ -121,6 +124,7 @@ pub struct PlayerMonitoringScoutDto {
     pub confidence_pct: u8,
     pub times_watched: u16,
     pub matches_watched: u16,
+    pub fixture: Option<String>,
 }
 
 /// Flat per-entry row used while building the monitoring view; folded
@@ -139,6 +143,7 @@ struct PlayerMonitoringDto {
     confidence_pct: u8,
     times_watched: u16,
     matches_watched: u16,
+    fixture: Option<String>,
 }
 
 pub struct MonitoringLeague {
@@ -345,6 +350,7 @@ impl PlayerTransfersPage {
             monitoring: view.monitoring,
             monitoring_count: view.monitoring_count,
             negotiations: view.negotiations,
+            purchases: view.purchases,
             completed: view.completed,
         }
         .into_response())
@@ -358,6 +364,7 @@ struct TransfersView {
     monitoring: Vec<PlayerMonitoringClubDto>,
     monitoring_count: usize,
     negotiations: Vec<PlayerNegotiationDto>,
+    purchases: Vec<PurchaseRow>,
     completed: Vec<PlayerCompletedTransferDto>,
 }
 
@@ -411,6 +418,7 @@ impl TransfersView {
             ),
             listing: Self::listing(country, player),
             negotiations: Self::negotiations(country, data, player),
+            purchases: PurchaseRow::for_player(data, player.id, i18n),
             interested_clubs: data
                 .clubs_interested_in_player(player.id)
                 .into_iter()
@@ -477,6 +485,7 @@ impl TransfersView {
                     .values()
                     .filter(|n| {
                         n.player_id == player.id
+                            && n.after_loan.is_none()
                             && (n.status == NegotiationStatus::Pending
                                 || n.status == NegotiationStatus::Countered)
                     })
@@ -546,6 +555,9 @@ impl TransfersView {
                     confidence_pct: (row.confidence * 100.0).round().clamp(0.0, 100.0) as u8,
                     times_watched: row.times_watched,
                     matches_watched: row.matches_watched,
+                    fixture: row.scout_staff_id.and_then(|scout| {
+                        PurchaseRow::fixture(data, player.id, row.club_id, scout, i18n)
+                    }),
                 }
             })
             .collect();
@@ -569,6 +581,7 @@ impl TransfersView {
                 confidence_pct: row.confidence_pct,
                 times_watched: row.times_watched,
                 matches_watched: row.matches_watched,
+                fixture: row.fixture,
             };
             if let Some(&index) = group_by_club.get(&row.club_id) {
                 groups[index].scouts.push(scout);
@@ -657,6 +670,7 @@ impl TransfersView {
 
 #[cfg(test)]
 mod tests {
+    mod career;
     use super::*;
     use crate::player::PlayerRoutes;
     use crate::teams::transfers::routes::TeamTransfersRoutes;
@@ -1333,6 +1347,7 @@ mod tests {
             .decision_history
             .recruitment_pledges
             .push(RecruitmentPledge {
+                registration: 0,
                 pitch,
                 signed_on: observation_date(2),
                 coaching_days: 4,

@@ -17,9 +17,11 @@ use super::anchors::{
     AnchorView, CareerAnchors, CareerChapter, CareerDreamReview, CareerSummit, ChapterKind,
     DreamKind,
 };
+use super::objective::{FootballEvidence, InternationalEvidence, Measure, Objective};
+use super::observation::CareerComparison;
 use super::organs::MindOrgans;
 use super::organs::goals::{GoalDomain, GoalEvidence, GoalKind, GoalOrigin, GoalStatus};
-use super::organs::memory::{ActorRef, EpisodeKind, EpochDay, FactClaim, MindEpisode};
+use super::organs::memory::{ActorRef, EpisodeKind, EpochDay, FactClaim, MindClock, MindEpisode};
 use super::plan::{CareerArc, CareerPlan, CareerPlanView, CareerPlanner, PlanStage};
 use super::situation::MindSituation;
 use super::submind::{MindOption, MindView, MoodContribution, ReasonSet, SubMind};
@@ -91,6 +93,10 @@ pub struct CareerMind {
     /// The arc he is living out, and the deadline he gave it. One at a
     /// time — see [`CareerPlan`].
     pub plan: Option<CareerPlan>,
+    pub objective: Option<Objective>,
+    pub football: FootballEvidence,
+    pub international: InternationalEvidence,
+    pub invitation: Option<(EpochDay, u32)>,
     /// Arcs he has already tried, kept across an answered plan. A loan
     /// he never got is not forgotten because he broke through in the
     /// meantime, and a man on his third go is not starting fresh.
@@ -215,6 +221,24 @@ impl SubMind for CareerMind {
                     });
                 }
                 self.honours = self.honours.saturating_add(1);
+                if self
+                    .objective
+                    .is_some_and(|aim| aim.measure == Measure::Honours)
+                {
+                    self.objective = None;
+                }
+            }
+            EpisodeKind::CaptaincyRemoved if CareerComparison::enabled() => {
+                self.football.lost_captaincy = Some(MindClock::date(episode.when));
+            }
+            EpisodeKind::CaptaincyAwarded => {
+                self.football.lost_captaincy = None;
+                if self
+                    .objective
+                    .is_some_and(|aim| aim.measure == Measure::Captaincies)
+                {
+                    self.objective = None;
+                }
             }
             EpisodeKind::Relegated | EpisodeKind::ReleasedByClub | EpisodeKind::SoldAgainstWill => {
                 self.setbacks = self.setbacks.saturating_add(1);
@@ -374,8 +398,8 @@ impl CareerMind {
         }
         self.anchors.record_summit(s, club_id, today);
         if self.anchors.dream.is_some() {
-            self.anchors
-                .review_dream(s, club_id, self.improvement(), today);
+            let improvement = self.progress_for_review(today);
+            self.anchors.review_dream(s, club_id, improvement, today);
         } else if s.age >= CareerDreamReview::MIN_AGE && s.own_level > 0 {
             self.anchors.form_dream(s, club_id, today);
         }
@@ -951,10 +975,20 @@ impl CareerMind {
     /// mind.
     #[inline]
     pub fn plan_view(&self, today: EpochDay) -> CareerPlanView {
-        self.plan
+        let mut view = self
+            .plan
             .as_ref()
             .map(|plan| CareerPlanView::of(plan, today))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        view.priority = self
+            .objective
+            .filter(|aim| {
+                aim.progress < aim.target
+                    && MindClock::day(aim.chosen) <= today
+                    && today < MindClock::day(aim.review)
+            })
+            .and_then(Objective::priority);
+        view
     }
 
     /// Is he living what he dreamed of?

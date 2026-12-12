@@ -632,15 +632,14 @@ impl TransferPlan {
         player_id: u32,
         to_club_id: u32,
     ) -> Result<Option<(u32, ExtTeamInfo)>, StatusCode> {
-        let Some((ci, coi, cli, ti)) = sim.find_player_position(player_id) else {
+        let Some((ci, coi, cli, _)) = sim.find_player_position(player_id) else {
             return Ok(None);
         };
         let source = TeamLookup::by_indices(sim, ci, coi, cli).ok_or(StatusCode::NOT_FOUND)?;
-        let on_loan = sim.continents[ci].countries[coi].clubs[cli].teams.teams[ti]
-            .players
-            .find(player_id)
-            .is_some_and(|p| p.is_on_loan());
-        if on_loan || source.club_id == to_club_id {
+        let unavailable = sim
+            .player(player_id)
+            .is_some_and(|p| p.is_on_loan() || p.future_purchase.is_some());
+        if unavailable || source.club_id == to_club_id {
             return Err(StatusCode::BAD_REQUEST);
         }
         Ok(Some((sim.continents[ci].countries[coi].id, source)))
@@ -1717,6 +1716,7 @@ mod tests {
                 .is_some_and(|p| p.is_on_loan()),
             "the refusal leaves him on loan where he was"
         );
+        assert_eq!(sim.post_loan_negotiations(1).count(), 0);
         assert_eq!(
             TransferFixture::club_of(&sim, TransferFixture::BORROWER)
                 .finance

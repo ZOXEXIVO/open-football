@@ -343,6 +343,13 @@ fn a_real_match_kicks_off_with_a_pass() {
     // the taker spent thirty ticks looking for one, gave up, and carried
     // the ball into the opposition half by himself.
     let opening = result.position_data.get_passes_in_window(0, 1_000);
+    if cfg!(feature = "match-stub") {
+        assert!(
+            opening.is_empty(),
+            "the stub does not simulate kickoff actions"
+        );
+        return;
+    }
     assert!(
         !opening.is_empty(),
         "no pass in the first second of the match — the kick-off was carried"

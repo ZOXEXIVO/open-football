@@ -7,7 +7,7 @@ use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
 use crate::transfers::pipeline::{
     ClubTransferPlan, FileObservation, FileReading, PlayerSummary, RecommendationSource,
-    RecommendationType, ReportBasis, ScoutMatchAssignment, ShortlistCandidate,
+    RecommendationType, RecruitmentHorizon, ReportBasis, ScoutMatchAssignment, ShortlistCandidate,
     ShortlistCandidateStatus, StaffRecommendation, TransferNeedReason, TransferRequest,
     TransferRequestStatus,
 };
@@ -135,13 +135,13 @@ impl IntakeScan<'_> {
             .lookup
             .find_summary(self.country, rec.player_id, self.date)
             .or_else(|| self.world.find(rec.player_id))?;
-        if row.club_id == self.club.id {
+        if row.seller_id().is_none_or(|id| id == self.club.id) {
             return None;
         }
         let assessment = TransferMovePlausibility::read(
             &self.suitor,
             row,
-            MoveTerms::purchase(true),
+            MoveTerms::purchase(true).when_available(row),
             self.market_map,
         );
         let reading = FileReading::of(&assessment, self.date);
@@ -215,6 +215,9 @@ impl IntakeScan<'_> {
         existing: bool,
         reading: FileReading,
     ) -> Option<IntakeCandidate> {
+        if row.loan.is_some() && request.horizon() == RecruitmentHorizon::Immediate {
+            return None;
+        }
         if existing
             && (request.budget_allocation <= 0.0 || rec.estimated_fee > request.budget_allocation)
         {

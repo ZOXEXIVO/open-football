@@ -2320,6 +2320,8 @@ mod stalled_prospect_tests {
                 .statistics_history
                 .completed_loans
                 .push(CompletedLoanSpell {
+                    assessment: None,
+                    registration: 0,
                     parent_club_id: 1,
                     borrower_club_id: 2,
                     started: None,

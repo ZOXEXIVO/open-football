@@ -71,6 +71,15 @@ pub struct AppearanceEvidence {
     pub is_loan: bool,
 }
 
+impl AppearanceContext {
+    /// Scheduled age-group leagues use the friendly statistics bucket.
+    pub(crate) fn youth_league(&self, competition: &str) -> bool {
+        self.team_type.is_some_and(|t| t.is_youth())
+            && !competition.is_empty()
+            && self.side.league_slug == competition
+    }
+}
+
 impl AppearanceEvidence {
     fn senior_club(&self) -> bool {
         self.context.competition != Some(AppearanceCompetition::Friendly)

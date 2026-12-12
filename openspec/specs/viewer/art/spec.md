@@ -5,23 +5,32 @@ Captures the existing, observable visual behavior of the replay viewer's generat
 
 ## Requirements
 
-### Requirement: Every visual texture is generated at startup, never fetched
-The viewer SHALL produce every pixel surface it needs — player faces, portraits, shirt numbers and names, name plates, perimeter-board advertising, goal netting, turf, the football, stadium seating, the crowd, and the sky — by painting it locally when the replay starts, without requesting any image from a network asset server.
+### Requirement: Local surfaces are complete before optional player pictures arrive
+
+The viewer SHALL generate the initial player faces, kits, numbers, names, name plates, perimeter boards, goal netting, turf, football, stadium seating, spectators and sky locally by their first visible frame. Only the player photograph and drawn portrait URLs supplied by the host SHALL be eligible for network image requests.
 
 #### Scenario: Replay opens with no network image requests
-- **WHEN** the replay viewer starts up
-- **THEN** the pitch, stadium, kits, and every other visible surface are fully rendered from the first frame, with no loading gap spent waiting on downloaded images
+- **WHEN** a match with no player picture URLs opens
+- **THEN** the first revealed scene has complete player and ground surfaces without any network image request or visible loading gap
+
+#### Scenario: The host provides photographs and portraits
+- **WHEN** a replay opens with picture URLs
+- **THEN** all image requests are confined to those sources and a delay or failure leaves every surface fully drawn
 
 ### Requirement: Player faces are shown as photographs, generated portraits fill in the rest
-A player on the pitch SHALL be shown wearing his own photograph on the front of his head where one is known, and a portrait generated from his profile where it is not; the sides, back, and underside of the head that no photograph ever covers SHALL be filled by a procedurally painted face using the player's skin, hair, eye color, brow weight, beard style, and baldness.
+The viewer SHALL project the player's own usable photograph onto the front of his shaped head, with a generated portrait as fallback. It SHALL preserve facial proportions using one scale for both axes and place the eyes, nose and mouth on the corresponding facial features. The sides, back, underside and any uncovered edge SHALL remain opaque and use the player's skin, hair, eye color, brow weight, beard and baldness, matching the accepted picture's cheek and hair tones.
 
 #### Scenario: A player with a known photograph takes the field
-- **WHEN** a player who has a photograph is rendered
+- **WHEN** the viewer accepts a player's photograph
 - **THEN** his photograph appears on the front of his head, orthographically projected and scaled so his measured inter-pupil distance matches the head model's eye spacing, and the rest of the head (not covered by the photo) is filled with a generated face toned to match the photograph's cheek and hair coloring
 
 #### Scenario: A player's face never shows a hole or a mismatched patch
 - **WHEN** a photograph is too narrow, too short, or missing for a player
-- **THEN** the viewer falls back to a fully generated face rather than leaving a transparent gap or a visibly discolored patch on his head
+- **THEN** a fully generated face covers the head until a usable picture is available, without a transparent gap or a discolored patch
+
+#### Scenario: An oblique close-up reveals the sides
+- **WHEN** the lineup camera passes a photographed player and the viewer orbits toward the back
+- **THEN** there is one pair of eyes, one nose and one mouth, with no second set of features at the edge, stretched cheek, rectangular photo border, hard color seam or duplicate hairline
 
 ### Requirement: Shirts are lettered with numbers, back names, and a front name plate
 Every outfield shirt SHALL carry a squad number on the back, the player's surname above it when it can be printed, and a rounded name plate on the front showing the surname in the kit's print color knocked out of a plate in the shirt's own color; all lettering SHALL be drawn in capitals using one of two compiled-in typefaces (a Latin face and a wider-coverage fallback face), with unsupported accented characters folded to their closest plain Latin equivalent rather than dropped as a blank box.
@@ -57,18 +66,28 @@ The netting behind each goal SHALL be textured as a grid of cords rather than a 
 - **THEN** the cord pattern on the net's surface shows the deformation moving, rather than an unchanging flat translucent plane
 
 ### Requirement: Turf is painted as a mown lawn with visible mowing stripes
-The pitch surface SHALL be rendered as a dense sward of individually oriented grass blades — mostly laid flat by mowing with a minority standing upright and a speckle of pale cut tips — and SHALL show alternating light/dark banding where the mow direction reverses from strip to strip.
+The pitch surface SHALL be rendered as a dense sward of individually oriented grass blades — mostly laid flat by mowing with a minority standing upright and a speckle of pale cut tips — and SHALL show alternating light/dark banding where the mow direction reverses from strip to strip. A plain field SHALL retain directional grass texture without imposed bands. Blade relief, cut tips, worn areas and paint edges SHALL remain fixed to the turf and resolve smoothly with distance.
 
 #### Scenario: A wide shot of the pitch is shown
-- **WHEN** the camera frames the whole playing surface
-- **THEN** alternating mowing stripes are visible across the pitch, and the turf reads as a uniform mown lawn rather than as a flat green fill or a scratched/carpet-like texture
+- **WHEN** the camera frames the whole playing surface of a well-kept striped field
+- **THEN** alternating bands remain visible as broad changes in reflected light across a continuous grass surface
+
+#### Scenario: The camera drops to the goalmouth and pans away
+- **WHEN** a low shot crosses the painted goal area, worn patches and adjacent grass before returning to the gantry
+- **THEN** blade clumps, flattened or exposed patches and paint over the grass are distinguishable nearby
+- **AND** the wide view has no visible tile boundaries, crawling grain, harsh repeating scratches or flashing markings
 
 ### Requirement: The crowd is painted as individually distinguishable spectators
-Stand seating SHALL show spectators wearing mostly neutral, desaturated coats, with the home club's colors worn only in blocks tied to allegiance and the visiting club's colors worn only in the away end; each spectator's head SHALL be textured as a full wrapped head (front, sides, and back) with the more detailed painting concentrated on the front-facing quarter, so faces remain legible at typical broadcast distance while the crowd still reads as one ground rather than a wall of identical bodies.
+When the crowd is enabled, stand seating SHALL show spectators wearing mostly neutral, desaturated coats, with the home club's colors worn only in blocks tied to allegiance and the visiting club's colors worn only in the away end. Each spectator's head SHALL be textured as a full wrapped head (front, sides, and back) with the more detailed painting concentrated on the front-facing quarter, so faces remain legible at typical broadcast distance. Clothing SHALL show distinct collars, folds and combinations of outerwear, hats and scarves. These features SHALL stay with their wearers throughout the replay.
 
 #### Scenario: The camera pans across the home end and the away end
 - **WHEN** the broadcast camera shows both ends of the stadium
 - **THEN** the home end shows spectators in mostly neutral coats with a share in the home club's colors, and the away end's visiting block shows spectators in the away club's colors, with no bright club colors scattered through the neutral blocks between them
+
+#### Scenario: Seats are seen from close range and then across the pitch
+- **WHEN** the camera pans through a populated block and then zooms out
+- **THEN** neighboring supporters differ in clothing, head treatment and posture, with shaded fabric visible at close range
+- **AND** individual details merge into stable blocks at distance without repeating rows of identical figures or colors leaking across heads
 
 ### Requirement: Playback and event markers are drawn as simple vector icons
 The transport controls (play, pause, altitude/lift arrows) and the match-timeline event markers (a goal ball, a missed-chance exclamation mark, a substitution double-arrow) SHALL each be rendered as small, antialiased flat-white icons on transparent backgrounds, distinct enough in silhouette from one another that they are not confused at icon size (e.g. the goal marker is not confused with the plain playhead disc).
@@ -76,3 +95,15 @@ The transport controls (play, pause, altitude/lift arrows) and the match-timelin
 #### Scenario: A goal is marked on the match timeline
 - **WHEN** a goal event marker is placed on the timeline
 - **THEN** it renders as a ball shape with panel detail cut out of it rather than a plain filled circle, so it is visually distinct from the timeline's playhead marker
+
+### Requirement: Player materials remain distinct as the camera moves
+
+Shirt and shorts fabric SHALL show seams, folds and a fine weave at close range. Ribbing SHALL distinguish socks and cuffs, and boots SHALL have a smoother finish than fabric. Surface detail SHALL follow the moving garment, preserve kit and goalkeeper contrast and leave printed names, numbers and plates legible.
+
+#### Scenario: The substitution camera turns around a player
+- **WHEN** the camera moves from the player's front to his back and he starts running
+- **THEN** seams and knit detail stay attached to the cloth, trim stays within its borders and no pattern crosses the printed lettering or skin
+
+#### Scenario: The camera pulls back to normal play
+- **WHEN** the same players shrink to broadcast size and the shot pans
+- **THEN** fine threads resolve to stable team colors without flicker, shimmering stripes or color bleeding from adjacent surfaces

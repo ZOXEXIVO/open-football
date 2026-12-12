@@ -1,3 +1,4 @@
+mod delivery;
 mod editor;
 mod retention;
 
@@ -562,6 +563,7 @@ pub struct TransferExecutor;
 struct Registration<'a> {
     transfer: &'a DeferredTransfer,
     squad: PlayingSquad,
+    in_place: Option<u32>,
 }
 
 impl<'a> Registration<'a> {
@@ -569,6 +571,7 @@ impl<'a> Registration<'a> {
         Self {
             transfer,
             squad: PlayingSquad::Joining,
+            in_place: None,
         }
     }
 
@@ -576,6 +579,7 @@ impl<'a> Registration<'a> {
         Self {
             transfer,
             squad: PlayingSquad::Continuing,
+            in_place: None,
         }
     }
 
@@ -586,6 +590,8 @@ impl<'a> Registration<'a> {
             .then(|| ArrivalThreatProfile::from_player(&player, date));
         if self.squad == PlayingSquad::Joining {
             TransferExecution::register_signing(club, player, deal.personal_terms.as_ref(), date);
+        } else if let Some(team) = self.in_place.and_then(|id| club.teams.find_mut(id)) {
+            team.players.add(player);
         } else {
             TransferExecution::place_registration(club, player, None, date);
         }
@@ -752,6 +758,16 @@ impl TransferExecutor {
             && let Some(id) = transfer.negotiation_id
             && let Some(country) = data.country_mut(buying_country_id)
         {
+            if let Some(choice) = country
+                .transfer_market
+                .negotiations
+                .get(&id)
+                .and_then(|talk| talk.free_choice.as_deref())
+                && choice.arrival.club == transfer.buying_club_id
+                && !is_loan
+            {
+                choice.arrival.register(country, transfer.player_id, date);
+            }
             OwnerEnvelopeReservations::settle(country, id);
         }
         moved
@@ -1289,7 +1305,7 @@ impl TransferExecutor {
                 mandate: transfer.mandate,
                 source_is_rival,
                 record_decision: true,
-                loan_buyout: false,
+                loan_buyout: registration.in_place.is_some(),
             },
             registration.squad,
         );
@@ -3640,7 +3656,6 @@ mod development_pathway_tests {
 
     #[test]
     fn free_development_arrival_uses_the_same_loan_staging_as_a_purchase() {
-        use crate::country::result::transfers::config::TransferConfig;
         use crate::country::result::transfers::free::{
             GlobalFreeAgentPool, GlobalFreeAgentSigning,
         };
@@ -3673,7 +3688,7 @@ mod development_pathway_tests {
             &mut data,
             &signing,
             DevPathwayFixtures::date(),
-            &TransferConfig::default()
+            &[]
         ));
         assert_eq!(DevPathwayFixtures::dev_candidates(&data), 1);
     }

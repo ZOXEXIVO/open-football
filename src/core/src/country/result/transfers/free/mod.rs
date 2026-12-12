@@ -1,10 +1,12 @@
 pub mod audit;
+mod choice;
 pub(super) mod competition;
 mod depth;
 mod market;
 pub mod precontract;
 pub mod pricing;
 
+use self::choice::JobSearch;
 use self::depth::EmergencyDepthRequestIntent;
 use self::market::FreeAgentMarketPass;
 pub(crate) use self::market::{FreeAgentLedger, FreeAgentWorld};
@@ -90,6 +92,7 @@ static UNKNOWN_NATIONALITY_WARNED: LazyLock<Mutex<FxHashSet<u32>>> =
 /// for Malta" forever, even after a year of unemployment.
 #[derive(Clone)]
 pub struct GlobalFreeAgentSummary {
+    search: Option<JobSearch>,
     pub(super) live_offers: Vec<competition::FreeAgentQuote>,
     pub experience: RecruitmentExperience,
     pub(crate) arrival: ArrivalCandidate,
@@ -233,6 +236,8 @@ impl EmergencySignedTerms {
 #[allow(dead_code)]
 #[derive(Clone)]
 pub(super) struct FreeAgentCandidate<'a> {
+    search: Option<JobSearch>,
+    live_offers: Cow<'a, [competition::FreeAgentQuote]>,
     pub experience: RecruitmentExperience,
     pub(super) arrival: ArrivalCandidate,
     pub player_id: u32,
@@ -1356,20 +1361,16 @@ impl FreeAgentPass {
         recorder: &mut BlockReasonRecorder,
         tier: &MarketClearingTier,
     ) -> bool {
-        let score = FreeAgentMarketCalculator::acceptance_score(
-            offer.wage_fit,
-            FreeAgentMarketCalculator::role_score(offer.pricing.role),
+        let prob = candidate.willingness(
+            offer.buyer_club_id,
+            &offer.pricing,
             FreeAgentMarketCalculator::prestige_score(
                 offer.buyer_country_reputation,
                 candidate.reference_reputation,
                 offer.rep_drop,
             ),
             offer.quality_fit,
-            candidate.career_pressure,
-        );
-        let threshold = FreeAgentMarketCalculator::acceptance_threshold(candidate.career_pressure);
-        let prob = FreeAgentMarketCalculator::acceptance_probability(score, threshold)
-            * candidate.floor_allows(offer.buyer_league_reputation);
+        ) * candidate.floor_allows(offer.buyer_league_reputation);
         recorder.offer(offer.buyer_club_id, candidate);
         global_offered_ids.push(candidate.player_id);
         let acceptance_roll = IntegerUtils::random(1, 1000) as f32 / 1000.0;
@@ -1836,19 +1837,16 @@ impl FreeAgentPass {
             slot.group,
             best.career_pressure,
         );
-        let score = FreeAgentMarketCalculator::acceptance_score(
-            FreeAgentMarketCalculator::wage_score(pricing.offer_wage, pricing.reservation_wage),
-            FreeAgentMarketCalculator::role_score(pricing.role),
+        let base_prob = best.willingness(
+            club.id,
+            &pricing,
             FreeAgentMarketCalculator::prestige_score(
                 buyer_rep,
                 best.reference_reputation,
                 rep_drop,
             ),
             FreeAgentMarketCalculator::quality_fit_score(best.ability, min_ca, max_ca),
-            best.career_pressure,
         );
-        let threshold = FreeAgentMarketCalculator::acceptance_threshold(best.career_pressure);
-        let base_prob = FreeAgentMarketCalculator::acceptance_probability(score, threshold);
         let prob = (base_prob
             * EmergencySquadFillStrategy::EMERGENCY_ACCEPTANCE_MULTIPLIER
             * best.floor_allows(buyer_league_reputation))
@@ -3085,6 +3083,7 @@ impl GlobalFreeAgentPool {
             .map(|player| {
                 let mut summary = Self::summary_for_player(player, date, &nationality_cache);
                 if let Some(offers) = live_offers.get(&player.id) {
+                    summary.search = JobSearch::read(player, date, offers);
                     summary.live_offers.clone_from(offers);
                 }
                 summary
@@ -3178,6 +3177,7 @@ impl GlobalFreeAgentPool {
             .unwrap_or(0);
 
         GlobalFreeAgentSummary {
+            search: JobSearch::read(player, date, &[]),
             live_offers: Vec::new(),
             experience: RecruitmentExperience::read(player, date),
             arrival: ArrivalCandidate::observed(player, date),
@@ -3278,7 +3278,7 @@ impl GlobalFreeAgentPool {
         data: &mut SimulatorData,
         signing: &GlobalFreeAgentSigning,
         date: NaiveDate,
-        _config: &TransferConfig,
+        offers: &[competition::FreeAgentQuote],
     ) -> bool {
         let buyer = signing.buying_club_id;
         let country = signing.buying_country_id;
@@ -3291,6 +3291,7 @@ impl GlobalFreeAgentPool {
         let reserved = data
             .country_mut(country)
             .and_then(|c| c.transfer_market.pool_arrivals.remove(&(buyer, id)));
+        let choice = signing.accepted_job(data, date, offers);
         let signed = Self::register(
             data,
             signing,
@@ -3299,6 +3300,9 @@ impl GlobalFreeAgentPool {
             reserved.as_ref().and_then(|r| r.request_id),
         );
         if let Some(destination) = data.country_mut(country) {
+            if signed && let Some(choice) = choice {
+                choice.register(destination, id, date);
+            }
             if signed
                 && let Some(arrival) = reserved
                 && let Some(group) = arrival.fills_group

@@ -1,32 +1,16 @@
 use crate::app::bill::{Held, MemoryBill};
 use crate::app::config::{PlayerInfo, TeamColors, ViewerConfig};
-use crate::art::textures::{Beard, FaceLook, Textures};
-use bevy::asset::RenderAssetUsages;
+use crate::art::textures::{Beard, FaceLayout, FaceLook, Textures};
+use crate::players::body::BodyParts;
+mod fabric;
 use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use fabric::Fabric;
 use shared::Palette;
 
-/// One square of the wardrobe sheet: which cloth (or skin) a run of a merged
-/// mesh's triangles is painted from.
-///
-/// # Why a sheet exists at all
-///
-/// The viewer's frame is spent per ENTITY, and half the entities on a
-/// footballer were separate for exactly one reason: they wore a different
-/// material than the part they are welded to — a trim cuff on a shirt sleeve
-/// on a skin arm, a shorts leg on a thigh. A mesh takes one material, so
-/// merging those parts means one material that can answer with several
-/// colours, and the smallest device that does that is a strip of texels with
-/// every vertex of a part pointed at its own texel.
-///
-/// Every vertex of a region maps to the CENTRE of its texel and every
-/// triangle therefore interpolates a constant, so no filtering, mip or
-/// atlas-bleed caveat applies — the sheet behaves exactly like the flat
-/// colours it replaces. Roughness rides the same slots in a second strip
-/// (see [`Wardrobe::roughness_sheet`]), so the cloth keeps its matte and the
-/// skin its faint sheen inside one material.
-#[derive(Clone, Copy)]
+/// Adjacent material tiles share one draw. Leave a full texel of guard
+/// space even in the final 8x8 mip.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Swatch {
     Skin,
     Shirt,
@@ -36,9 +20,7 @@ pub enum Swatch {
 }
 
 impl Swatch {
-    /// How many texels wide a sheet is. Eight rather than the five in use, so
-    /// the layout has room without every sheet in memory changing shape.
-    pub const SPAN: usize = 8;
+    pub const SPAN: usize = 5;
 
     fn slot(self) -> usize {
         match self {
@@ -50,15 +32,21 @@ impl Swatch {
         }
     }
 
-    /// The UV every vertex of a region carries: the centre of its texel.
-    pub fn uv(self) -> [f32; 2] {
-        [(self.slot() as f32 + 0.5) / Self::SPAN as f32, 0.5]
+    pub fn map(self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let inset = |f: f32| 0.125 + 0.75 * f.clamp(0., 1.);
+        [
+            (self.slot() as f32 + inset(u)) / Self::SPAN as f32,
+            inset(v),
+        ]
     }
 
-    /// How rough each slot's surface is — the numbers the separate materials
-    /// used to carry, moved into texels. See [`Wardrobe::cloth`] for why
-    /// cloth sits high and [`Wardrobe::flesh`] for why skin does not.
-    const ROUGHNESS: [f32; Self::SPAN] = [0.62, 0.80, 0.78, 0.82, 0.88, 0.82, 0.82, 0.82];
+    #[cfg(test)]
+    pub fn contains(self, uv: [f32; 2]) -> bool {
+        let local = uv[0] * Self::SPAN as f32 - self.slot() as f32;
+        (0.1249..=0.8751).contains(&local) && (0.1249..=0.8751).contains(&uv[1])
+    }
+
+    const ROUGHNESS: [f32; Self::SPAN] = [0.62, 0.80, 0.78, 0.82, 0.88];
 }
 
 /// The colours one side takes the field in.
@@ -184,6 +172,25 @@ impl HairStyle {
 /// player's own profile page.
 pub struct Complexion;
 
+/// Shared rest shapes. Neither index depends on the club, lineup or camera.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct Profile {
+    pub head: usize,
+    pub build: usize,
+}
+
+impl Profile {
+    pub const HEADS: usize = 6;
+    pub const BUILDS: usize = 2;
+
+    pub fn of(id: u32) -> Self {
+        Self {
+            head: Complexion::hash(id ^ 0x64ab_373d) as usize % Self::HEADS,
+            build: Complexion::hash(id ^ 0xe152_8b65) as usize % Self::BUILDS,
+        }
+    }
+}
+
 impl Complexion {
     const BOOTS: [Color; 4] = [
         Color::srgb(0.06, 0.06, 0.07),
@@ -278,6 +285,10 @@ impl Complexion {
             },
             shaved: Self::hair_style(id) == HairStyle::Shaved,
         }
+    }
+
+    pub fn layout(id: u32) -> FaceLayout {
+        BodyParts::layout(Profile::of(id).head, Self::height(id) / Self::build(id))
     }
 
     pub fn hair_style(id: u32) -> HairStyle {
@@ -453,6 +464,7 @@ impl Complexion {
 /// with the rest of the squad.
 #[derive(Clone)]
 pub struct Outfit {
+    pub profile: Profile,
     /// Every stitch of the strip that is nobody's skin — shirt with its
     /// collar, shorts, socks with their turnover — as ONE sheeted material
     /// per strip. The parts that used to wear shirt, trim, shorts and socks
@@ -579,13 +591,22 @@ impl Wardrobe {
             .iter()
             .map(|hex| Self::flesh(materials, Complexion::tone(hex)))
             .collect();
+        let strands = Textures::strands(images);
         let hair: Vec<Handle<StandardMaterial>> = Palette::HAIR
             .iter()
-            .map(|hex| Self::cloth(materials, Complexion::tone(hex), 0.95))
+            .map(|hex| Self::hair(materials, Complexion::tone(hex), strands.clone()))
             .collect();
-        let boots: Vec<Handle<StandardMaterial>> = Complexion::BOOTS
+        let panel = images.add(Fabric::boot());
+        let boots = Complexion::BOOTS
             .iter()
-            .map(|color| Self::moulded(materials, *color, 0.35))
+            .map(|color| {
+                materials.add(StandardMaterial {
+                    base_color: *color,
+                    base_color_texture: Some(panel.clone()),
+                    perceptual_roughness: 0.31,
+                    ..default()
+                })
+            })
             .collect();
         let gloves = Self::moulded(materials, Self::GLOVES, 0.7);
 
@@ -702,62 +723,14 @@ impl Wardrobe {
         material
     }
 
-    /// One [`Swatch`] strip as pixels: the complexion, then the four cloths,
-    /// then padding in the last cloth so a stray UV lands on kit rather than
-    /// on black.
     fn sheet_image(skin: Color, wear: &[Color; 4]) -> Image {
-        let mut texels = Vec::with_capacity(Swatch::SPAN * 4);
-        let slots = [skin, wear[0], wear[1], wear[2], wear[3]];
-        for slot in 0..Swatch::SPAN {
-            let colour = slots.get(slot).unwrap_or(&wear[2]).to_srgba();
-            texels.extend_from_slice(&[
-                (colour.red * 255.0).round() as u8,
-                (colour.green * 255.0).round() as u8,
-                (colour.blue * 255.0).round() as u8,
-                255,
-            ]);
-        }
-        Image::new(
-            Extent3d {
-                width: Swatch::SPAN as u32,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            texels,
-            // The colours are authored in sRGB exactly as the flat materials'
-            // `base_color`s were, so the sampled texel and the old uniform
-            // decode to the same number.
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        )
+        Fabric::sheet(Some([skin, wear[0], wear[1], wear[2], wear[3]]))
     }
 
-    /// And the matching surface strip: roughness in the green channel, where
-    /// the standard material reads it, metal in the blue, which nothing on a
-    /// footballer is. Linear, not sRGB — these are numbers, not colours.
     fn roughness_image() -> Image {
-        let mut texels = Vec::with_capacity(Swatch::SPAN * 4);
-        for slot in 0..Swatch::SPAN {
-            texels.extend_from_slice(&[0, (Swatch::ROUGHNESS[slot] * 255.0).round() as u8, 0, 255]);
-        }
-        Image::new(
-            Extent3d {
-                width: Swatch::SPAN as u32,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            texels,
-            TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::RENDER_WORLD,
-        )
+        Fabric::sheet(None)
     }
 
-    /// A sheet as a material. White base and unit roughness, because the
-    /// texels are the values: the standard material multiplies both straight
-    /// through, so the identity is what keeps the swatches meaning what they
-    /// say.
     fn sheeted(
         materials: &mut Assets<StandardMaterial>,
         sheet: Handle<Image>,
@@ -812,6 +785,7 @@ impl Wardrobe {
                 .map(|(_, material)| material.clone())
         };
         Outfit {
+            profile: Profile::of(player.id),
             kit: self.kit_sheets[strip].clone(),
             limb,
             strip,
@@ -825,7 +799,7 @@ impl Wardrobe {
             // it is the shared ramp entry rather than a material of his own,
             // which is the one thing a face must never be: a picture folded
             // into it would go onto every player wearing that complexion.
-            face: own(&self.faces).unwrap_or_else(|| skin.clone()),
+            face: own(&self.faces).expect("dressing paints every face"),
             skin,
             hair: self.hair[Complexion::hair(player)].clone(),
             hair_style: Complexion::hair_style(player.id),
@@ -879,22 +853,19 @@ impl Wardrobe {
             let plated = Self::plated(materials, texture);
             self.plates.push((player.id, plated));
         }
-        // His head: a material of his own, in his own complexion, with nothing
-        // painted on the front of it yet.
-        //
-        // **A face on this pitch is a PHOTOGRAPH**, and the sheet the viewer
-        // could draw for him is not a second-best version of one — it is a
-        // different thing, and a squad wearing a mix of the two reads as half
-        // the men being somebody and half being nobody. So the picture is the
-        // only thing that ever goes on a head: the page serves a photograph
-        // for a real footballer and a drawn portrait for a regen, both of them
-        // pictures of the man, and [`Portraits::attach`] lays whichever came
-        // back over this material a few frames later.
-        //
-        // It has to be his own material even while it carries no picture,
-        // because that handle is what the arrival is folded into — see
-        // [`Portraits::send_for`], which is handed this and holds it.
-        let painted = Self::flesh(materials, Complexion::face(player).skin);
+        // Dress him completely before reveal. A picture can replace this
+        // player's sheet without changing the materials shared by teammates.
+        let texture = Textures::face(
+            images,
+            &Complexion::layout(player.id),
+            &Complexion::face(player),
+        );
+        let painted = materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            perceptual_roughness: 0.62,
+            reflectance: 0.35,
+            ..default()
+        });
         self.faces.push((player.id, painted));
     }
 
@@ -915,14 +886,15 @@ impl Wardrobe {
     /// A jersey is matte and dry and its highlight is diffuse. 0.18 puts the
     /// sheen most of the way out, and what is left of the shading on a chest
     /// is the shape of the chest.
-    fn cloth(
+    fn hair(
         materials: &mut Assets<StandardMaterial>,
         color: Color,
-        roughness: f32,
+        strands: Handle<Image>,
     ) -> Handle<StandardMaterial> {
         materials.add(StandardMaterial {
             base_color: color,
-            perceptual_roughness: roughness,
+            base_color_texture: Some(strands),
+            perceptual_roughness: 0.84,
             reflectance: 0.18,
             metallic: 0.0,
             ..default()
@@ -1057,6 +1029,84 @@ mod tests {
     /// `Srgba::hex`, because the fallback in [`Complexion::tone`] would put a
     /// whole ramp of complexions on one colour without saying so.
     #[test]
+    fn shapes_follow_the_player_independently_of_order_and_palette() {
+        let mut combinations = [[false; Profile::BUILDS]; Profile::HEADS];
+        for id in 100..356 {
+            let shape = Profile::of(id);
+            combinations[shape.head][shape.build] = true;
+            let info = PlayerInfo {
+                id,
+                ..player(4, 2, 1)
+            };
+            assert_eq!(Complexion::skin(&info), 4);
+            assert_eq!(Complexion::hair(&info), 2);
+            assert_eq!(Complexion::eyes(&info), 1);
+        }
+        assert!(combinations.into_iter().flatten().all(|seen| seen));
+        for start in [100, 200] {
+            let starters: Vec<_> = (start..start + 11).map(Profile::of).collect();
+            let mut seen = [false; Profile::HEADS];
+            for index in [4, 6, 8, 1, 0, 3, 5, 10, 7, 2, 9] {
+                let profile = Profile::of(start + index as u32);
+                assert_eq!(profile, starters[index]);
+                seen[profile.head] = true;
+            }
+            assert!(seen.into_iter().filter(|v| *v).count() >= 4);
+        }
+    }
+
+    #[test]
+    fn starter_and_replacement_keep_their_own_painted_faces() {
+        use serde_json::from_str;
+        let config: ViewerConfig = from_str(
+            r##"{"canvas":"#stage","api_base":"","match_time_ms":1,
+            "home":{"background":"#005090","foreground":"#ffffff"},
+            "away":{"background":"#da6100","foreground":"#ffffff"},"players":[]}"##,
+        )
+        .unwrap();
+        let mut images = Assets::default();
+        let mut materials = Assets::default();
+        let mut wardrobe = Wardrobe::new(&mut materials, &mut images, &config);
+        let mut sheets = Vec::new();
+        for (id, starting, skin) in [(100, true, 3), (117, false, 8)] {
+            let info = PlayerInfo {
+                id,
+                starting,
+                ..player(skin, 1, 0)
+            };
+            let first = wardrobe.outfit(&info, &mut materials, &mut images);
+            let held = (materials.len(), images.len());
+            let next = wardrobe.outfit(&info, &mut materials, &mut images);
+            assert_eq!(held, (materials.len(), images.len()));
+            assert_eq!(first.face, next.face);
+            let sheet = materials
+                .get(&first.face)
+                .unwrap()
+                .base_color_texture
+                .as_ref()
+                .unwrap();
+            let image = images.get(sheet).unwrap();
+            let pixels = image.data.as_ref().unwrap();
+            let layout = Complexion::layout(id);
+            let row = |y: f32| ((y - layout.foot) / layout.span * image.height() as f32) as usize;
+            let at = |x: usize, y: usize| pixels[4 * (image.width() as usize * y + x)];
+            let eye = row(layout.eyes);
+            let front = image.width() as usize / 4;
+            let darkest = (eye - 1..=eye + 1)
+                .flat_map(|y| (front + 7..front + 20).map(move |x| at(x, y)))
+                .min()
+                .unwrap();
+            assert!(darkest < at(front, row(layout.eyes - 0.022)));
+            assert_eq!(
+                materials.get(&first.skin).unwrap().base_color,
+                Complexion::face(&info).skin
+            );
+            sheets.push(pixels.clone());
+        }
+        assert_ne!(sheets[0], sheets[1]);
+    }
+
+    #[test]
     fn every_shared_colour_parses() {
         for hex in Palette::SKIN
             .iter()
@@ -1098,16 +1148,27 @@ mod tests {
             Complexion::tone(Palette::SKIN[3]),
             &[strip.shirt, strip.trim, strip.shorts, strip.socks],
         );
+        // Compare the entire wearable region, including highlights and folds.
         let texel = |swatch: Swatch| {
-            let x = (swatch.uv()[0] * Swatch::SPAN as f32) as usize;
-            let data = sheet.data.as_ref().expect("the sheet has pixels");
-            Color::srgb_u8(data[x * 4], data[x * 4 + 1], data[x * 4 + 2])
+            let data = sheet.data.as_ref().unwrap();
+            let tile = sheet.height() as usize;
+            let mut sum = Vec3::ZERO;
+            let mut count = 0;
+            for y in tile / 8..tile * 7 / 8 {
+                for x in tile / 8..tile * 7 / 8 {
+                    let i = (swatch.slot() * tile + x + sheet.width() as usize * y) * 4;
+                    sum += Vec3::new(data[i] as f32, data[i + 1] as f32, data[i + 2] as f32);
+                    count += 1;
+                }
+            }
+            let mean = sum / (255. * count as f32);
+            Color::srgb(mean.x, mean.y, mean.z)
         };
         let close = |painted: Color, worn: Color| {
             let (painted, worn) = (painted.to_srgba(), worn.to_srgba());
-            (painted.red - worn.red).abs() < 0.005
-                && (painted.green - worn.green).abs() < 0.005
-                && (painted.blue - worn.blue).abs() < 0.005
+            (painted.red - worn.red).abs() < 0.029
+                && (painted.green - worn.green).abs() < 0.029
+                && (painted.blue - worn.blue).abs() < 0.029
         };
         assert!(
             close(texel(Swatch::Shirt), strip.shirt),
@@ -1141,13 +1202,22 @@ mod tests {
             (Swatch::Shorts, 0.82),
             (Swatch::Socks, 0.88),
         ] {
-            let x = (swatch.uv()[0] * Swatch::SPAN as f32) as usize;
-            let painted = data[x * 4 + 1] as f32 / 255.0;
+            let tile = strip.height() as usize;
+            let painted = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(tile * strip.width() as usize)
+                .enumerate()
+                .filter(|(index, _)| index / tile % Swatch::SPAN == swatch.slot())
+                .map(|(_, texel)| texel[1] as f32)
+                .sum::<f32>()
+                / (255. * (tile * tile) as f32);
             assert!(
-                (painted - wanted).abs() < 0.01,
+                (painted - wanted).abs() < 0.012,
                 "{painted} where {wanted} belongs"
             );
-            assert_eq!(data[x * 4 + 2], 0, "nothing on a footballer is metal");
+            assert!(data.as_chunks::<4>().0.iter().all(|texel| texel[2] == 0));
         }
     }
 

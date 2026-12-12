@@ -263,6 +263,7 @@ impl Player {
 
     /// Move-local settling evidence ends with the spell that produced it.
     fn record_move(&mut self, date: NaiveDate) {
+        self.begin_registration();
         self.decision_history.last_mentoring_session = None;
         self.last_transfer_date = Some(date);
         self.registered_in_place = None;
@@ -270,7 +271,14 @@ impl Player {
 
     /// Record a permanent transfer (called by transfer execution).
     pub fn on_transfer(&mut self, from: &TeamInfo, to: &TeamInfo, fee: f64, date: NaiveDate) {
-        self.record_sale_registration(from, to, fee, date);
+        if self.is_on_loan() && self.future_purchase.is_some() {
+            let season = self.spell_season_anchor(&from.slug, date);
+            let stats = self.drain_match_stats(from, season, None);
+            self.statistics_history
+                .record_purchase(stats, from, to, fee, date);
+        } else {
+            self.record_sale_registration(from, to, fee, date);
+        }
         self.record_move(date);
     }
 
@@ -293,6 +301,7 @@ impl Player {
     /// the same club with the buyout fee. See
     /// [`PlayerStatisticsHistory::record_loan_buyout`].
     pub fn on_loan_buyout(&mut self, borrowing: &TeamInfo, fee: f64, date: NaiveDate) {
+        self.begin_registration();
         let season_year = self.spell_season_anchor(&borrowing.slug, date);
         let stats = self.drain_match_stats(borrowing, season_year, None);
         self.statistics_history

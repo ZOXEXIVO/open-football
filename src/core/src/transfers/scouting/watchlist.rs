@@ -66,7 +66,6 @@ struct WatchCandidate<'a> {
     player_id: u32,
     skill_ability: u8,
     age: u8,
-    club_id: u32,
     estimated_value: f64,
     is_loan_listed: bool,
 }
@@ -119,7 +118,6 @@ impl<'a> WatchCandidate<'a> {
             player_id: summary.player_id,
             skill_ability: summary.skill_ability,
             age: summary.age,
-            club_id: summary.club_id,
             estimated_value: summary.estimated_value,
             is_loan_listed: summary.is_loan_listed,
         }
@@ -276,7 +274,7 @@ impl WatchDemand {
                 && (summary.estimated_value <= shirt.dearest
                     || shirt.borrows
                         && MarketKnowledge::comes_without_a_fee(
-                            summary.is_loan_listed,
+                            summary.is_loan_listed || summary.loan.is_some(),
                             availability,
                         ))
         })
@@ -468,7 +466,11 @@ impl<'a> SlotBoard<'a> {
         board: &mut TopBoard<'a>,
     ) {
         let envelope_ceiling = MarketKnowledge::envelope_ceiling(slot);
-        if candidate.club_id == self.club.id || self.club.is_rival(candidate.club_id) {
+        if candidate
+            .summary
+            .seller_id()
+            .is_none_or(|id| id == self.club.id || self.club.is_rival(id))
+        {
             return;
         }
         // The envelope is a real constraint on a WATCHLIST, not just
@@ -478,7 +480,7 @@ impl<'a> SlotBoard<'a> {
         // men whose deals are running out.
         if terms.is_loan {
             if !MarketKnowledge::comes_without_a_fee(
-                candidate.is_loan_listed,
+                candidate.is_loan_listed || candidate.summary.loan.is_some(),
                 candidate.availability,
             ) {
                 return;
@@ -538,7 +540,14 @@ impl<'a> SlotBoard<'a> {
         if !board.admits(score, candidate.player_id) {
             return;
         }
+        let terms = terms.when_available(s);
         let assessment = TransferMovePlausibility::read(self.suitor, s, terms, self.market_map);
+        if s.loan.is_some()
+            && terms.is_loan
+            && !assessment.reaches(PursuitAction::Shortlist.needs())
+        {
+            return;
+        }
         if !assessment.reaches(PursuitAction::KeepFile.needs()) {
             return;
         }

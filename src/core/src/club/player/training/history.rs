@@ -3,8 +3,17 @@ use crate::{PlayerPositionType, PlayerSkills, TrainingType};
 use chrono::{NaiveDate, NaiveDateTime};
 use std::collections::VecDeque;
 
+#[derive(Clone, Copy, Debug)]
+pub struct DrillReport {
+    pub effort: f32,
+    pub focus: f32,
+    pub execution: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionReport {
+    pub drill: Option<DrillReport>,
+    pub registration: u32,
     pub date: NaiveDate,
     pub place: TrainingPlace,
     pub session: TrainingType,
@@ -16,7 +25,10 @@ pub struct SessionReport {
 
 impl SessionReport {
     fn same_session(&self, other: &Self) -> bool {
-        self.date == other.date && self.place == other.place && self.ordinal == other.ordinal
+        self.registration == other.registration
+            && self.date == other.date
+            && self.place == other.place
+            && self.ordinal == other.ordinal
     }
 }
 

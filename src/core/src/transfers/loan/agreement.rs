@@ -1136,6 +1136,7 @@ mod tests {
 
         fn plan(arc: CareerArc, stage: PlanStage) -> CareerPlanView {
             CareerPlanView {
+                priority: None,
                 arc: Some(arc),
                 stage: Some(stage),
                 band_floor: -0.2,
@@ -1398,6 +1399,28 @@ mod tests {
         });
         let unplanned = PlayerConsent::of(&Fx::consent());
         assert!(planned.score > unplanned.score);
+    }
+
+    #[test]
+    fn placement_l17() {
+        let stay = PlacementMinutes {
+            borrower: 7,
+            away: 0.72,
+            home: 0.1,
+            coaching: 0.8,
+        };
+        let bench = PlacementMinutes {
+            borrower: 9,
+            away: 0.10,
+            ..stay
+        };
+        let stronger = PlacementMinutes {
+            borrower: 9,
+            ..stay
+        };
+        assert!(stay.development_value(0.72) > bench.development_value(1.0));
+        assert!(stronger.development_value(1.0) > stay.development_value(0.72));
+        assert!(stay.consent() > bench.consent());
     }
 
     #[test]

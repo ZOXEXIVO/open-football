@@ -305,6 +305,58 @@ impl Garment {
         (positions, normals, indices)
     }
 
+    // Front and back share a continuous panel through the side seam.
+    // Blend into shoulder space as the arm takes the skin weights.
+    fn cloth_uv(pattern: &Pattern, p: Vec3, swatch: Swatch) -> [f32; 2] {
+        if pattern.shorts {
+            return swatch.map([0.5 + p.x / 0.43, (p.y + 0.32) / 0.38]);
+        }
+        let arm = pattern.arm.transform_point3(Vec3::new(p.x.abs(), p.y, p.z));
+        let sleeve = Vec2::new(0.5 + arm.x / 0.15, 1. + arm.y / 0.36);
+        let trunk = Vec2::new(0.5 + p.x / 0.43, (p.y + 0.02) / 0.61);
+        let blend = Relief::fade((p.x.abs() - 0.177) / 0.070);
+        swatch.map(trunk.lerp(sleeve, blend).to_array())
+    }
+
+    // Derivatives of shallow gathers in the rest pose. The skinning pass
+    // carries these normals with the cloth, including at a split cuff seam.
+    // Keep the print surface and the silhouette at their fitted positions.
+    fn folds(p: Vec3, n: Vec3, shorts: bool) -> Vec3 {
+        let side = p.x.signum();
+        let x = p.x.abs();
+        let y = p.y;
+        let seam = Relief::fade((x - 0.06) / 0.11);
+        let slope = if shorts {
+            let taper = Relief::fade((y + 0.33) / 0.08) * Relief::fade(-y / 0.06);
+            let bias = (y * 71. + x * 36. + p.z * 11.).cos();
+            let gather = (p.x * 91. + 2. * (y * 10.).sin() + p.z * 24.).cos();
+            Vec3::new(
+                side * bias * 0.059 + gather * 0.13,
+                bias * 0.12,
+                gather * 0.034,
+            ) * taper
+        } else {
+            let waist = Relief::fade((y + 0.01) / 0.05) * Relief::fade((0.27 - y) / 0.14);
+            let pull = (y * 92. + p.x * 21. - p.z * 13. + 1.7 * (p.x * 19.).sin()).cos();
+            let ripple = (y * 61. - p.x * 33. + p.z * 7.).cos();
+            let hem = Vec3::new(
+                pull * 0.042 - ripple * 0.064,
+                pull * 0.17 + ripple * 0.12,
+                -pull * 0.024,
+            );
+            let underarm = Relief::fade((y - 0.10) / 0.19) * Relief::fade((0.53 - y) / 0.09) * seam;
+            let crease = (y * 52. - x * 64. + 1.8 * (p.z * 19.).sin()).cos();
+            let gathers = (p.x * 85. + p.z * 22. + (y * 18.).sin()).cos();
+            let flank = Vec3::new(
+                gathers * 0.11 - side * crease * 0.13,
+                crease * 0.11,
+                gathers * 0.03,
+            );
+            hem * waist * (0.63 + 0.37 * seam) + flank * underarm
+        };
+        (n - (slope - n * n.dot(slope))).normalize_or(n)
+    }
+
     fn surface(grain: Grain, pattern: &Pattern, origin: Vec3, size: Vec3, cuff: bool) -> Mesh {
         let spacing = grain.cloth as f32 / 1000.0;
         let counts = (size / spacing).ceil().as_uvec3() + UVec3::ONE;
@@ -320,17 +372,25 @@ impl Garment {
             }
         }
         let (positions, normals, indices) = Self::march(pattern, &points, &values, counts);
-        let (positions, normals, uvs, indices) = if !cuff {
-            let count = positions.len();
+        let (positions, mut normals, uvs, indices) = if !cuff {
             let swatch = if pattern.shorts {
                 Swatch::Shorts
             } else {
                 Swatch::Shirt
             };
-            (positions, normals, vec![swatch.uv(); count], indices)
+            let uvs = positions
+                .iter()
+                .map(|p| Self::cloth_uv(pattern, Vec3::from(*p), swatch))
+                .collect();
+            (positions, normals, uvs, indices)
         } else {
             Self::trim(pattern, positions, normals, indices)
         };
+        if grain.cloth <= 20 {
+            for (p, n) in positions.iter().zip(&mut normals) {
+                *n = Self::folds(Vec3::from(*p), Vec3::from(*n), pattern.shorts).to_array();
+            }
+        }
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
@@ -391,8 +451,11 @@ impl Garment {
                             let index = out.0.len() as u32;
                             out.0.push(p.to_array());
                             out.1.push(n.to_array());
-                            out.2
-                                .push(if cuff { Swatch::Trim } else { Swatch::Shirt }.uv());
+                            out.2.push(Self::cloth_uv(
+                                pattern,
+                                p,
+                                if cuff { Swatch::Trim } else { Swatch::Shirt },
+                            ));
                             index
                         })
                     })
@@ -539,6 +602,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folds_are_shallow_and_do_not_disturb_the_chest_print() {
+        for normal in [Vec3::Z, Vec3::NEG_Z, Vec3::X] {
+            for y in -32..55 {
+                let p = Vec3::new(0.13, y as f32 * 0.01, 0.10);
+                let folded = Garment::folds(p, normal, y < 0);
+                assert!(folded.is_normalized() && folded.dot(normal) > 0.92);
+            }
+            assert_eq!(
+                Garment::folds(Vec3::new(0., 0.42, 0.12), normal, false),
+                normal
+            );
+        }
+    }
+
+    #[test]
     fn assembled_clothes_use_each_players_own_joints() {
         use crate::players::kit::HairStyle;
         let mut meshes = Assets::<Mesh>::default();
@@ -546,6 +624,7 @@ mod tests {
         let mut parts = BodyParts::new(&mut meshes, Grain::SPARE);
         parts.bind_clothes(&mut binds);
         let outfit = Outfit {
+            profile: Default::default(),
             kit: Handle::default(),
             limb: Handle::default(),
             strip: 0,
@@ -659,10 +738,9 @@ mod tests {
                     for &index in &tri[1..] {
                         let other = root(&mut parents, index);
                         parents[other] = first;
-                        assert_eq!(
-                            uvs[index], uvs[tri[0]],
-                            "a face interpolates between swatches"
-                        );
+                        assert!([Swatch::Shirt,Swatch::Trim,Swatch::Shorts].iter().any(|slot|
+                            slot.contains(uvs[index]) && slot.contains(uvs[tri[0]])),
+                            "a face interpolates between swatches");
                     }
                 }
                 let first = root(&mut parents, indices[0]);

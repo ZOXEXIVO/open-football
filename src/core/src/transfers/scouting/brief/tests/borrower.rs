@@ -1,0 +1,578 @@
+use super::*;
+use crate::PlayerClubContract;
+use crate::PlayerPositionType as Shirt;
+use crate::transfers::gate::TransferPlausibilityReason;
+use crate::transfers::pipeline::{PlayerObservation, TransferRequestStatus};
+use crate::transfers::scouting::ScoutingPass;
+use crate::transfers::view::player::PlayerSummaryBuilder;
+
+struct Division;
+impl Division {
+    const WINGER: Shirt = Shirt::AttackingMidfielderRight;
+    const TARGET: u32 = 81;
+    const SCOUT: u32 = 304;
+    fn day() -> NaiveDate {
+        TestDate::on(2026, 11, 16)
+    }
+    fn player(id: u32, shirt: Shirt, loan: bool) -> Player {
+        let mut p = TestPlayer::new(id)
+            .position(shirt)
+            .on(Self::day())
+            .age(19)
+            .contract_until(24_000, TestDate::on(2029, 6, 30))
+            .build();
+        if loan {
+            p.contract_loan = Some(
+                PlayerClubContract::new_loan(8_000, TestDate::on(2027, 6, 30), 1, 10, 2)
+                    .starting_on(TestDate::on(2026, 7, 1)),
+            );
+        }
+        p
+    }
+    fn job(c: &mut Club, idx: u32, shirt: Shirt) {
+        let reason = TransferNeedReason::DevelopmentSigning;
+        let mut req = TransferRequest::new(
+            idx,
+            shirt,
+            TransferNeedPriority::Important,
+            reason.clone(),
+            65,
+            80,
+            10_000_000.0,
+        );
+        let mut job =
+            ScoutingAssignment::new(idx, idx, Some(Self::SCOUT), shirt, 65, 16, 24, 10_000_000.0);
+        let duty = match shirt {
+            Shirt::DefenderCenter | Shirt::Goalkeeper => TacticalDuty::Defend,
+            _ => TacticalDuty::Attack,
+        };
+        req.duty = duty;
+        job.duty = duty;
+        job.reason = Some(reason);
+        job.horizon = req.horizon();
+        c.transfer_plan.scouting_assignments.push(job);
+        c.transfer_plan.transfer_requests.push(req);
+    }
+    fn country(shirt: Shirt) -> Country {
+        let mut buyer = TestClub::new(4)
+            .balance(40_000_000)
+            .reputation(5500)
+            .build();
+        buyer.finance.wage_budget = Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
+        buyer.finance.transfer_budget = Some(CurrencyValue::new(15_000_000.0, Currency::Usd));
+        Self::job(&mut buyer, 1, Shirt::Striker);
+        Self::job(&mut buyer, 2, shirt);
+        buyer
+            .transfer_plan
+            .scout_match_assignments
+            .push(ScoutMatchAssignment {
+                scout_staff_id: Self::SCOUT,
+                target_club_id: 3,
+                target_team_id: 30,
+                linked_assignment_ids: vec![1],
+                last_attended: None,
+            });
+        let owner = TestClub::new(1).reputation(6200).build();
+        let host = TestClub::new(2)
+            .reputation(3500)
+            .players(vec![Self::player(Self::TARGET, shirt, true)])
+            .build();
+        let mut c = TestCountry::new(1)
+            .name("Italy")
+            .code("it")
+            .league_reputation(4800)
+            .clubs(vec![owner, host, TestClub::new(3).build(), buyer])
+            .build();
+        c.leagues.leagues[0].name = "Serie B".to_string();
+        c
+    }
+    fn games(p: &mut Player, day: NaiveDate, grade: f32) {
+        for i in 0..6 {
+            Self::display(p, day - Duration::weeks(i), 90, grade, 4800);
+        }
+    }
+    fn display(p: &mut Player, day: NaiveDate, minutes: u16, grade: f32, opposition: u16) {
+        let pos = p.position();
+        let mut line = PlayerMatchEndStats::neutral(pos.position_group(), minutes, grade);
+        if grade > 7.0 {
+            match pos {
+                Shirt::Goalkeeper => {
+                    line.aerial_duels = Some(AerialDuels {
+                        attempts: 7,
+                        wins: 7,
+                    });
+                    line.saves = 6;
+                    line.shots_faced = 6;
+                }
+                Shirt::DefenderCenter => {
+                    line.interceptions = 6;
+                    line.blocks = 4;
+                    line.successful_pressures = 9;
+                    line.pressures = 10;
+                }
+                _ => {
+                    line.crosses_attempted = 7;
+                    line.crosses_completed = 6;
+                    line.progressive_carries = 7;
+                    line.key_passes = 5;
+                }
+            }
+        }
+        TestDisplay::fixture(
+            p,
+            day,
+            pos,
+            &line,
+            TeamType::Main,
+            &day.to_string(),
+            20,
+            minutes == 90,
+        );
+        let mut evidence = p.statistics.appearance_evidence().last().unwrap().clone();
+        let ctx = Arc::make_mut(&mut evidence.context);
+        ctx.club_id = Some(2);
+        ctx.opponent_team_id = Some(30);
+        ctx.opponent_reputation = Some(opposition);
+        ctx.league_reputation = Some(4800);
+        ctx.side.league_name = "Serie B".into();
+        evidence.is_loan = p.is_on_loan();
+        p.statistics.add_appearance_evidence(evidence);
+    }
+    fn game(c: &mut Country, day: NaiveDate, minutes: u16, grade: f32, opposition: u16) {
+        let player = c.player_mut(Self::TARGET).unwrap();
+        let pos = player.position();
+        if minutes > 0 {
+            Self::display(player, day, minutes, grade, opposition);
+        }
+        for (club, side, other) in [(2, 20, 30), (3, 30, 20)] {
+            let mut item = MatchHistoryItem::new(
+                day.and_hms_opt(16, 0, 0).unwrap(),
+                other,
+                (
+                    TeamScore::new_with_score(side, 1),
+                    TeamScore::new_with_score(other, 0),
+                ),
+            )
+            .with_fixture(day.to_string().into(), 1, None);
+            if side == 20 && minutes == 90 {
+                item = item.with_starting_eleven(vec![(Self::TARGET, pos)]);
+            } else if side == 20 && minutes > 0 {
+                item = item.with_substitutes_used(vec![Self::TARGET]);
+            }
+            c.club_mut(club)
+                .unwrap()
+                .teams
+                .main_mut()
+                .unwrap()
+                .match_history
+                .add(item);
+        }
+    }
+    fn visit(c: &mut Country, day: NaiveDate, minutes: u16, grade: f32, opposition: u16) {
+        Self::game(c, day, minutes, grade, opposition);
+        for _ in 0..2 {
+            ScoutingPass::process_match_scouting(c, day);
+        }
+    }
+    fn observed(c: &Country) -> &PlayerObservation {
+        &c.club(4).unwrap().transfer_plan.scouting_assignments[1].observations[0]
+    }
+    fn prepare() -> Country {
+        let mut c = Self::country(Self::WINGER);
+        Self::games(c.player_mut(Self::TARGET).unwrap(), Self::day(), 8.2);
+        c
+    }
+    fn preferred(c: &Country, date: NaiveDate) -> Option<u32> {
+        let summaries = ScoutingPass::collect_player_pool(c, date, false);
+        let candidates = summaries.iter().collect::<Vec<_>>();
+        let job = ScoutingJob::assigned(&c.club(4).unwrap().transfer_plan.scouting_assignments[1]);
+        job.priority(&c.club(4).unwrap().transfer_plan, &candidates, date)
+            .map(|p| p.player_id)
+    }
+    fn add_rival(c: &mut Country, level: f32, loan: bool, day: NaiveDate) {
+        let mut p = Self::player(82, Self::WINGER, loan);
+        if level > 0.0 {
+            Self::games(&mut p, day, level);
+        }
+        c.club_mut(2)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .add(p);
+    }
+}
+#[test]
+fn scouting_s01() {
+    let day = Division::day();
+    for loan in [true, false] {
+        let id = Division::TARGET;
+        let mut c = Division::country(Division::WINGER);
+        let player = c.player_mut(id).unwrap();
+        if !loan {
+            player.contract_loan = None;
+        }
+        Division::games(player, day, 8.2);
+        KeeperSearch::scan(&mut c, id, day);
+        let files = c.club(4).unwrap().transfer_plan.monitorings_for_player(id);
+        assert_eq!(files.len(), 1, "player {id}");
+        let basis = files[0].basis.as_ref().unwrap();
+        assert!(!basis.attended);
+        assert_eq!(
+            basis.evidence.as_ref().unwrap().example.context.competition,
+            Some(AppearanceCompetition::League)
+        );
+    }
+}
+#[test]
+fn scouting_s02() {
+    let mut c = Division::prepare();
+    Division::add_rival(&mut c, 6.6, true, Division::day());
+    assert_eq!(Division::preferred(&c, Division::day()), Some(81));
+}
+#[test]
+fn scouting_s03() {
+    let mut c = Division::prepare();
+    let day = Division::day();
+    let summary =
+        PlayerSummaryBuilder::one(&c, c.club(2).unwrap(), c.player(81).unwrap(), day).unwrap();
+    let mut loan = summary.loan.unwrap();
+    let seller = Arc::make_mut(&mut loan).authority.as_mut().unwrap();
+    seller.country = 777;
+    seller.code = "br".to_owned();
+    c.transfer_market.loan_market.insert(81, loan);
+    KeeperSearch::scan(&mut c, 81, day);
+    assert_eq!(
+        c.club(4)
+            .unwrap()
+            .transfer_plan
+            .monitorings_for_player(81)
+            .len(),
+        1
+    );
+}
+#[test]
+fn scouting_s04() {
+    let mut c = Division::country(Division::WINGER);
+    Division::add_rival(&mut c, 7.4, false, Division::day());
+    assert_eq!(Division::preferred(&c, Division::day()), Some(82));
+    KeeperSearch::scan(&mut c, 81, Division::day());
+    assert!(
+        c.club(4)
+            .unwrap()
+            .transfer_plan
+            .monitorings_for_player(81)
+            .is_empty()
+    );
+}
+#[test]
+fn scouting_s05() {
+    let c = Division::prepare();
+    let day = Division::day();
+    let mut s =
+        PlayerSummaryBuilder::one(&c, c.club(2).unwrap(), c.player(81).unwrap(), day).unwrap();
+    s.asking_wage = 10_000_000.0;
+    s.parent_subsidy = 0.85;
+    let suitor = Suitor::of(&c, c.club(4).unwrap(), day);
+    let read = |terms: MoveTerms| {
+        TransferMovePlausibility::read_at(&suitor, &s, terms.when_available(&s), 1.0)
+    };
+    assert_eq!(
+        read(MoveTerms::purchase(true)).blocking_reason,
+        Some(TransferPlausibilityReason::UnaffordableWages)
+    );
+    assert_eq!(
+        read(MoveTerms::loan(true)).blocking_reason,
+        Some(TransferPlausibilityReason::FutureEnquiry)
+    );
+    assert!(c.transfer_market.negotiations.is_empty());
+}
+#[test]
+fn scouting_s06() {
+    let mut c = Division::prepare();
+    let day = Division::day();
+    KeeperSearch::scan(&mut c, 81, day);
+    let mut p = c
+        .club_mut(2)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .take_player(&81)
+        .unwrap();
+    p.contract_loan = None;
+    c.club_mut(1)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .add(p);
+    KeeperSearch::review(&mut c, day + Duration::weeks(1));
+    let rows = c.club(4).unwrap().transfer_plan.monitorings_for_player(81);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_observed, day);
+    assert!(
+        rows[0]
+            .basis
+            .as_ref()
+            .unwrap()
+            .evidence
+            .as_ref()
+            .unwrap()
+            .example
+            .is_loan
+    );
+}
+#[test]
+fn scouting_s07() {
+    let mut c = Division::prepare();
+    let day = Division::day();
+    KeeperSearch::scan(&mut c, 81, day);
+    let plan = &mut c.club_mut(4).unwrap().transfer_plan;
+    assert!(!plan.monitorings_for_player(81).is_empty());
+    plan.transfer_requests[1].status = TransferRequestStatus::Fulfilled;
+    KeeperSearch::review(&mut c, day + Duration::weeks(1));
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert!(plan.monitorings_for_player(81).is_empty());
+    assert_eq!(
+        plan.scouting_assignments[1].observations[0].last_observed,
+        day
+    );
+}
+#[test]
+fn scouting_s08() {
+    let mut c = Division::country(Division::WINGER);
+    Division::visit(&mut c, Division::day(), 90, 8.3, 5300);
+    let row = Division::observed(&c);
+    assert_eq!(row.first_hand_minutes(), 90);
+    let game = &row.fixtures[0].evidence.example;
+    assert_eq!(
+        (game.context.team_id, game.context.opponent_team_id),
+        (Some(20), Some(30))
+    );
+    assert!(game.is_loan && game.performance.unwrap().progressive_carries > 0);
+    let file = c.club(4).unwrap().transfer_plan.monitorings_for_player(81)[0];
+    let basis = file.basis.as_ref().unwrap();
+    assert!(basis.attended && basis.question.is_some());
+}
+#[test]
+fn scouting_s09() {
+    let mut c = Division::country(Shirt::Goalkeeper);
+    Division::visit(&mut c, Division::day(), 90, 8.2, 7700);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert!(plan.scouting_assignments[0].observations.is_empty());
+    let row = Division::observed(&c);
+    assert_eq!(
+        row.fixtures[0]
+            .evidence
+            .example
+            .performance
+            .unwrap()
+            .aerial_duels
+            .unwrap()
+            .wins,
+        7
+    );
+    assert!(plan.shortlists.is_empty());
+    assert!(!plan.monitorings_for_player(81).is_empty());
+}
+#[test]
+fn scouting_s10() {
+    let mut c = Division::country(Shirt::DefenderCenter);
+    Division::visit(&mut c, Division::day(), 90, 7.7, 4800);
+    let row = Division::observed(&c);
+    let line = row.fixtures[0].evidence.example.performance.unwrap();
+    assert_eq!((line.goals, line.assists), (0, 0));
+    assert!(line.recoveries > 0 && line.blocks > 0 && !row.passed);
+}
+#[test]
+fn scouting_s11() {
+    let read = |minutes| {
+        let mut c = Division::country(Division::WINGER);
+        Division::visit(&mut c, Division::day(), minutes, 8.5, 5000);
+        let row = Division::observed(&c);
+        assert!(!row.passed);
+        row.confidence
+    };
+    assert!(read(9) < read(90));
+}
+#[test]
+fn scouting_s12() {
+    let read = |opposition| {
+        let mut c = Division::country(Division::WINGER);
+        for n in 0..2 {
+            Division::visit(
+                &mut c,
+                Division::day() + Duration::weeks(n),
+                90,
+                8.0,
+                opposition,
+            );
+        }
+        Division::observed(&c).confidence
+    };
+    assert!(read(8100) > read(4100));
+}
+#[test]
+fn scouting_s13() {
+    let mut c = Division::country(Division::WINGER);
+    Division::visit(&mut c, Division::day(), 90, 8.6, 6500);
+    let before = Division::observed(&c).assessed_ability;
+    Division::visit(&mut c, Division::day() + Duration::weeks(1), 90, 4.7, 6500);
+    let after = Division::observed(&c);
+    assert_eq!(after.fixtures.len(), 2);
+    assert!(after.assessed_ability < before);
+}
+
+#[test]
+fn scouting_s14() {
+    let mut c = Division::country(Division::WINGER);
+    Division::visit(&mut c, Division::day(), 0, 8.5, 5000);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert_eq!(
+        plan.scout_match_assignments[0].last_attended,
+        Some(Division::day())
+    );
+    assert!(plan.scouting_assignments[1].observations.is_empty());
+    assert!(c.scout_visits.iter().next().is_none());
+}
+#[test]
+fn scouting_s15() {
+    let mut c = Division::prepare();
+    let day = Division::day();
+    ScoutingPass::process_match_scouting(&mut c, day);
+    KeeperSearch::scan(&mut c, 81, day);
+    assert_eq!(Division::observed(&c).first_hand_minutes(), 0);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert!(plan.scout_match_assignments[0].last_attended.is_none());
+    assert!(
+        !plan.monitorings_for_player(81)[0]
+            .basis
+            .as_ref()
+            .unwrap()
+            .attended
+    );
+}
+#[test]
+fn scouting_s16() {
+    let mut c = Division::country(Division::WINGER);
+    let day = Division::day();
+    let buyer = c.club_mut(4).unwrap();
+    Division::job(buyer, 3, Division::WINGER);
+    let plan = &mut buyer.transfer_plan;
+    plan.transfer_requests[2].duty = TacticalDuty::Support;
+    plan.scouting_assignments[2].duty = TacticalDuty::Support;
+    plan.scout_match_assignments.push(ScoutMatchAssignment {
+        scout_staff_id: Division::SCOUT,
+        target_club_id: 2,
+        target_team_id: 20,
+        linked_assignment_ids: vec![2, 3],
+        last_attended: None,
+    });
+    Division::game(&mut c, day, 90, 8.2, 5000);
+    let staged = ScoutingPass::observe_matches(&c, day);
+    assert_eq!(staged.staff_events.len(), 1);
+    assert_eq!(staged.press_visits.len(), 1);
+    ScoutingPass::apply_match_scouting(&mut c, day, staged);
+    ScoutingPass::process_match_scouting(&mut c, day);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert_eq!(plan.appearance_interest[&81].len(), 1);
+    for job in &plan.scouting_assignments[1..] {
+        assert_eq!(job.observations.len(), 1);
+        assert_eq!(job.observations[0].first_hand_minutes(), 90);
+    }
+}
+#[test]
+fn scouting_s17() {
+    let mut c = Division::country(Division::WINGER);
+    c.player_mut(81).unwrap().contract.as_mut().unwrap().salary = 85_000_000;
+    Division::visit(&mut c, Division::day(), 90, 8.6, 6500);
+    assert!(Division::observed(&c).passed);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert!(plan.monitorings_for_player(81).is_empty() && plan.shortlists.is_empty());
+}
+#[test]
+fn scouting_s18() {
+    let mut c = Division::prepare();
+    let day = Division::day();
+    Division::add_rival(&mut c, 0.0, false, day);
+    let star = c.player_mut(82).unwrap();
+    star.player_attributes.world_reputation = 6900;
+    star.contract.as_mut().unwrap().salary = 160_000;
+    assert_eq!(Division::preferred(&c, day), Some(81));
+    let summary =
+        PlayerSummaryBuilder::one(&c, c.club(2).unwrap(), c.player(81).unwrap(), day).unwrap();
+    let suitor = Suitor::of(&c, c.club(4).unwrap(), day);
+    let reading = TransferMovePlausibility::read_at(
+        &suitor,
+        &summary,
+        MoveTerms::purchase(true).when_available(&summary),
+        1.0,
+    );
+    assert_eq!(summary.seller_id(), Some(1));
+    assert!(
+        reading.reaches(PursuitAction::Shortlist.needs()),
+        "{reading:?}"
+    );
+}
+#[test]
+fn scouting_s19() {
+    let mut c = Division::prepare();
+    let later = Division::day() + Duration::days(120);
+    Division::add_rival(&mut c, 7.3, true, later);
+    assert_eq!(Division::preferred(&c, later), Some(82));
+    assert_eq!(
+        c.player(81).unwrap().statistics.appearance_evidence().len(),
+        6
+    );
+}
+#[test]
+fn scouting_s20() {
+    let mut c = Division::country(Division::WINGER);
+    Division::visit(&mut c, Division::day(), 20, 8.5, 5000);
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert_eq!(plan.monitorings_for_player(81).len(), 1);
+    assert!(c.transfer_market.negotiations.is_empty());
+    let player = c.player(81).unwrap();
+    assert!(player.happiness.recent_events.is_empty());
+    assert!(!player.move_is_agreed());
+}
+
+impl TestCountry {
+    pub(crate) fn rival_loan_bids(first: NaiveDate) -> (SimulatorData, u32) {
+        let mut country = Division::country(Division::WINGER);
+        country.transfer_market.transfer_window_open = true;
+        let player = country.player_mut(Division::TARGET).unwrap();
+        player.contract.as_mut().unwrap().is_transfer_listed = true;
+        player.skills = PlayerSkills::flat_for_ability(115);
+        Division::games(player, first - Duration::weeks(6), 8.1);
+        {
+            player.happiness.eligible_official_matches_since_join = 10;
+            player.happiness.starts_since_join = 8;
+            player.happiness.official_minutes_since_join = 694;
+        }
+        let host = country.club_mut(2).unwrap();
+        host.finance.transfer_budget = Some(CurrencyValue::new(15_000_000.0, Currency::Usd));
+        host.finance.wage_budget = Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
+        {
+            for i in (1..=4).rev() {
+                Division::visit(&mut country, first - Duration::weeks(i), 90, 8.5, 5400);
+            }
+            assert!(Division::observed(&country).fixtures.len() >= 2);
+        }
+        let summaries = ScoutingPass::collect_player_pool(&country, first, false);
+        let index = WorldPoolIndex::build(&summaries);
+        let pool = WorldPool::new(&summaries, &index);
+        country.seek_post_loan_signings(pool, &MarketMap::default(), first);
+        assert_eq!(country.transfer_market.negotiations.len(), 2);
+        let data = SimulatorData::new(
+            first.and_hms_opt(9, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+            GlobalCompetitions::new(vec![]),
+        );
+        (data, Division::TARGET)
+    }
+}

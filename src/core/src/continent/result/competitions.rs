@@ -271,7 +271,6 @@ impl ContinentResult {
         let continent = data.continent_mut(continent_id)?;
         let mut results = ContinentalCompetitionResults::new();
 
-        let clubs_map = Self::get_clubs_map(&continent.countries);
         // Domestic fixtures dated today were played in the morning's batch;
         // a squad playing one lends nobody to a continental tie.
         let commitments = MatchdayCommitments::gather(
@@ -283,6 +282,8 @@ impl ContinentResult {
         // then the continent plays all of them in one dispatch: a Thursday
         // with two competitions costs one match's length, not two.
         let competitions = &mut continent.continental_competitions;
+        competitions.register_matchday(&mut continent.countries, date, &commitments);
+        let clubs_map = Self::get_clubs_map(&continent.countries);
         let mut days =
             Self::prepare_continental_matchdays(competitions, &clubs_map, date, &commitments);
 
@@ -459,7 +460,8 @@ impl ContinentResult {
             .iter_mut()
             .flat_map(|country| country.clubs.iter_mut())
         {
-            let run = runs.remove(&club.id).unwrap_or_default();
+            let (run, next) = runs.remove(&club.id).unwrap_or_default();
+            club.continental_squads.next = next;
             let Some(team) = club.teams.main_mut() else {
                 continue;
             };

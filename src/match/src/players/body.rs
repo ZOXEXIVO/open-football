@@ -12,11 +12,15 @@ use crate::app::bill::MemoryBill;
 use crate::app::quality::Tier;
 use crate::art::textures::FaceLayout;
 use crate::players::actors::Actors;
-use crate::players::kit::{Outfit, Swatch};
+use crate::players::kit::{Outfit, Profile, Swatch};
 use tailoring::{Part, Worn};
 
+mod build;
+use build::Variants;
 mod dive;
 mod garment;
+mod head;
+pub(crate) use head::Head;
 #[cfg(test)]
 mod hand_review;
 pub mod tailoring;
@@ -709,20 +713,15 @@ impl Sculptor {
         Self::joined(base, part.transformed_by(at))
     }
 
-    /// A part re-pointed at one square of the wardrobe sheet: every vertex's
-    /// UV becomes the centre of that [`Swatch`]'s texel.
-    ///
-    /// This is what widens [`Self::joined`] from "same material" to "same
-    /// SHEET". A lathe's own UVs wrap the surface, which only the face ever
-    /// used — every other part is a flat colour, so its UVs are free to say
-    /// which flat colour instead. A constant UV per region means every
-    /// triangle interpolates a constant, so no filtering or bleed caveat
-    /// comes with the sheet — see [`Swatch`] for the layout.
+    /// Keep the lathe's longitudinal coordinate and its split wrap seam.
     fn clad(mut part: Mesh, swatch: Swatch) -> Mesh {
-        let worn = part
-            .attribute(Mesh::ATTRIBUTE_UV_0)
-            .map_or(0, VertexAttributeValues::len);
-        part.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![swatch.uv(); worn]);
+        let Some(VertexAttributeValues::Float32x2(uvs)) = part.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+        else {
+            unreachable!()
+        };
+        for uv in uvs {
+            *uv = swatch.map(*uv);
+        }
         part
     }
 
@@ -1265,6 +1264,7 @@ impl Physique {
 /// a [`Joint`], anything with a per-player material (the face, the prints),
 /// and the cap of hair a portrait takes off.
 pub struct BodyParts {
+    variants: Variants,
     torso_long: Handle<Mesh>,
     bindposes: Handle<SkinnedMeshInverseBindposes>,
     shorts_bindposes: Handle<SkinnedMeshInverseBindposes>,
@@ -1702,7 +1702,8 @@ impl BodyParts {
             (taken(meshes, cuts.sock_top), Swatch::Shorts),
         ]);
 
-        let parts = BodyParts {
+        let mut parts = BodyParts {
+            variants: Variants::default(),
             torso_long: meshes.add(torso_long),
             bindposes: Handle::default(),
             shorts_bindposes: Handle::default(),
@@ -1726,6 +1727,7 @@ impl BodyParts {
             name: cuts.name,
             name_front: cuts.name_front,
         };
+        parts.variants = Variants::cut(&parts, meshes, grain);
         parts.narrow(meshes);
         parts
     }
@@ -1818,6 +1820,7 @@ impl BodyParts {
     /// the one thing a reader has to be able to check is that the list is
     /// complete. A part missing from here is a part missing from the bill.
     fn each(&self, visit: &mut impl FnMut(&Handle<Mesh>)) {
+        self.variants.each(visit);
         for handle in [
             &self.torso,
             &self.torso_long,
@@ -1907,7 +1910,7 @@ impl BodyParts {
             // swing below it. Its top ends close to the hip pivot so leaning
             // does not push the shorts through the back of the shirt.
             pelvis: meshes.add(garment::Garment::shorts(grain)),
-            head: meshes.add(Sculptor::part_at(grain, &Self::SKULL, grain.head_sides)),
+            head: meshes.add(Head::of(0).mesh(grain)),
             // Shaved, a crop, short back and sides, and a mop: the three caps
             // start lower at the temple, carry more volume and leave less
             // forehead in turn, which is the whole axis a squad varies along.
@@ -2250,11 +2253,18 @@ impl BodyParts {
     /// constant burial either sinks the hair to the crown or sits it down over
     /// the eyebrows, and there is no value in between that works.
     fn cap(grain: Grain, from: f32, swell: f32, recede: f32) -> Mesh {
-        Sculptor::lathe(
-            &Self::cap_rings(grain, from, swell, recede),
-            grain.head_sides,
-            Relief::SMOOTH,
-        )
+        // Keep the fitted edge and give the crown a swept part. The
+        // skulls share the same scalp above the temples.
+        let mut cap = Sculptor::new(grain.head_sides, Relief::SMOOTH);
+        cap.loft(&Self::cap_rings(grain, from, swell, recede), Vec3::ZERO);
+        for [x, y, z] in &mut cap.positions {
+            let crown = ((*y - Self::HAIRLINE) / 0.045).clamp(0.0, 1.0);
+            let wave = (*x * 170.0 + *z * 34.0).sin();
+            let part = (1.0 - ((*x + 0.027 + *z * 0.12) / 0.009).abs()).max(0.0);
+            *y += crown * swell * (0.50 + 0.16 * wave - 0.31 * part);
+            *x += crown * swell * 0.28;
+        }
+        cap.build()
     }
 
     /// The profile of that cap, apart from the lathe so the hairline it
@@ -2602,13 +2612,21 @@ impl BodyParts {
     /// answer to the grain would mean two painted sheets per face for a
     /// difference nothing can see. `foot` and `span` are read off the authored
     /// profile and are grain-independent already.
+    #[cfg(test)]
     pub fn face_layout() -> FaceLayout {
+        Self::layout(0, 1.0)
+    }
+
+    pub fn layout(profile: usize, aspect: f32) -> FaceLayout {
+        let surface = Head::of(profile);
         let foot = Self::SKULL[0].y;
         let crown = Self::SKULL[Self::SKULL.len() - 1].y;
         FaceLayout {
             foot,
             span: crown - foot,
-            cheek: Sculptor::section(&Self::skull(Grain::FULL), Self::EYES).x,
+            cheek: surface.width(Self::EYES),
+            surface,
+            aspect,
             eyes: Self::EYES,
             brow: Self::BROW,
             nostrils: Self::NOSTRILS,
@@ -3519,11 +3537,15 @@ pub struct Posture {
 }
 
 impl Posture {
+    // The upper arm and hand reverse more slowly than the bent forearm.
+    // A longer shoulder response especially softens the rapid return at a sprint.
+    const ARM_PERIODS: [f32; 3] = [0.23, 0.14, 0.22];
+
     pub fn of(gait: &Gait) -> Posture {
         let opened = Joint::opened(gait);
         let reach = [Joint::leg_reach(gait, -1.0), Joint::leg_reach(gait, 1.0)];
         let standing = 1.0 - Joint::cycling(gait);
-        let periods = [0.18, 0.14, 0.22];
+        let periods = Self::ARM_PERIODS;
         let mut harmonic = *gait;
         harmonic.cadence *= 2.0;
         let mut posture = Posture {
@@ -5047,6 +5069,19 @@ impl Joint {
                     )
     }
 
+    // Keep the eye line on the play as the shoulders roll into a cut and
+    // counter-rotate against the pelvis. Never damp an intentional header.
+    fn stabilise(gait: &Gait) -> Quat {
+        let moving = Self::upright(gait) * (1.0 - gait.header.max(gait.jump));
+        let twist = Self::CHEST_TWIST
+            * Self::cycling(gait)
+            * gait.spring
+            * (gait.phase - Self::CHEST_LAG).sin()
+            * gait.course.y;
+        let bank = Self::BANK * gait.turn * Self::banking(gait);
+        Quat::from_rotation_z(0.70 * bank * moving) * Quat::from_rotation_y(0.78 * twist * moving)
+    }
+
     fn pose_head(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
         let heading = pose.heading;
@@ -5057,6 +5092,7 @@ impl Joint {
         // dive's twist is: without it the whole head tips side to side
         // once per stride, which is the one thing nobody's does.
         let steady = -Self::rocking(gait);
+        Self::stabilise(gait) *
         Quat::from_rotation_y(
                     gait.look
                         - Self::DIVE_TWIST * gait.lead * gait.stretch * (1.0 - 0.5 * gait.grounded),
@@ -5092,6 +5128,15 @@ impl Joint {
                     )
     }
 
+    // Hands come away from the hips under braking. In a cut the outside
+    // arm extends further, while the near arm stays clear of the shirt.
+    fn balancing(&self, gait: &Gait) -> f32 {
+        let turn = gait.turn * Self::banking(gait);
+        let brake = (-gait.driving()).max(0.0);
+        let load = brake * 0.21 + 0.24 * (-self.side * turn).max(0.0) + 0.11 * gait.pivot;
+        load.min(0.38) * Self::upright(gait) * (1.0 - gait.power * Self::taper(gait.swing))
+    }
+
     fn pose_shoulder(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
         let posture = pose.posture;
@@ -5107,7 +5152,7 @@ impl Joint {
         // tighter, depending on the man.
         // — and wider again with the ball at his feet, which is a
         // man balancing over it rather than running freely.
-        let carriage = 0.15
+        let carriage = 0.15 + self.balancing(gait)
                     + 0.07 * gait.run
                     + 0.055 * gait.signature
                     + 0.045 * Self::cycling(gait) * posture.arm_swing(leg + FRAC_PI_2, 1)
@@ -5155,9 +5200,12 @@ impl Joint {
             + drift
             + counter
             + gait.arm_balance.y;
-        // And the counter-arm alone comes across his chest, which is
-        // the other half of paying for the turn.
-        let across = self.side * Self::KICK_ARM_SPREAD * kicking * (-striking).max(0.0);
+        // Spread the free arm on the backswing before sweeping it across
+        // the chest. Let the trailing arm open as the leg follows through.
+        let sweep = Self::through((-0.46, 0.24, Self::KICK_ARM_SPREAD), gait.swing);
+        let trail = Self::through((0.0, 0.08, 0.30), gait.swing);
+        let across =
+            self.side * kicking * (sweep * (-striking).max(0.0) - trail * striking.max(0.0));
         // Leave clearance beside the shirt when inertia brings the
         // inside arm inward. Deliberate kick poses keep their reach.
         let balance = gait.arm_balance.x.clamp(-0.7 * carriage, 0.7 * carriage);
@@ -5287,7 +5335,10 @@ impl Joint {
         let gait = pose.gait;
         let trailing = pose.trailing;
         let poise = Self::armed(gait);
+        // Cushion the landing of the split step before reaching. The save
+        // blend below still owns the hand target at full extension.
         let ready = ready
+            * Quat::from_rotation_z(self.side * poise * 0.15 * gait.land)
             * Quat::from_rotation_x(
                 Self::READY_PUMP * poise * Self::cycling(gait) * swing_arm * asymmetry,
             )
@@ -6407,7 +6458,11 @@ impl Joint {
         let middle = (Self::ANKLE_PLANTAR - Self::ANKLE_DORSI) * 0.5;
         let reach = (Self::ANKLE_PLANTAR + Self::ANKLE_DORSI) * 0.5;
         let free = (middle - reach * leg.sin() * gait.course.y) * stepping;
-        let support = Actors::ease((-leg.cos() - 0.25) / 0.55)
+        // At speed the shin sweeps through the recovery arc quickly. Start
+        // rolling the toes toward the turf earlier, retaining full support
+        // over the same part of the stride and the slower walking roll.
+        let roll = 0.55 + 0.35 * gait.run * gait.run;
+        let support = Actors::ease(1.0 - (leg.cos() + 0.80) / roll)
             * Actors::ease(stepping / Self::STRIDE_SETTLE)
             * gait.course.y.max(0.0)
             * (1.0 - Self::crouched(gait))
@@ -7622,7 +7677,7 @@ impl Footballer {
                 .spawn((
                     Joint::new(root, Limb::Pelvis, 0.0, hips),
                     Mesh3d(parts.pelvis.clone()),
-                    Worn::on(root, Part::Pelvis),
+                    Worn::on(root, outfit.profile, Part::Pelvis),
                     MeshMaterial3d(outfit.kit.clone()),
                     Transform::from_translation(hips),
                 ))
@@ -7650,12 +7705,19 @@ impl Footballer {
         let mut shoulders = Vec::new();
         let mut chest = body.spawn((
             Joint::new(root, Limb::Torso, 0.0, hips),
-            Mesh3d(if keeper {
-                parts.torso_long.clone()
-            } else {
-                parts.torso.clone()
-            }),
-            Worn::on(root, if keeper { Part::TorsoLong } else { Part::Torso }),
+            Mesh3d(
+                parts
+                    .worn(
+                        if keeper { Part::TorsoLong } else { Part::Torso },
+                        outfit.profile,
+                    )
+                    .clone(),
+            ),
+            Worn::on(
+                root,
+                outfit.profile,
+                if keeper { Part::TorsoLong } else { Part::Torso },
+            ),
             MeshMaterial3d(outfit.kit.clone()),
             Transform::from_translation(hips),
         ));
@@ -7667,7 +7729,7 @@ impl Footballer {
             if let Some(number) = outfit.number.clone() {
                 torso.spawn((
                     Mesh3d(parts.number.clone()),
-                    Worn::on(root, Part::Number),
+                    Worn::on(root, outfit.profile, Part::Number),
                     MeshMaterial3d(number),
                     Transform::default(),
                 ));
@@ -7675,7 +7737,7 @@ impl Footballer {
             if let Some(name) = outfit.name.clone() {
                 torso.spawn((
                     Mesh3d(parts.name.clone()),
-                    Worn::on(root, Part::Name),
+                    Worn::on(root, outfit.profile, Part::Name),
                     MeshMaterial3d(name),
                     Transform::default(),
                 ));
@@ -7687,7 +7749,7 @@ impl Footballer {
                 torso.spawn((
                     FrontPrint,
                     Mesh3d(parts.name_front.clone()),
-                    Worn::on(root, Part::NameFront),
+                    Worn::on(root, outfit.profile, Part::NameFront),
                     MeshMaterial3d(plate),
                     Transform::default(),
                     Visibility::Hidden,
@@ -7696,8 +7758,8 @@ impl Footballer {
             torso
                 .spawn((
                     Joint::new(root, Limb::Head, 0.0, neck),
-                    Mesh3d(parts.head.clone()),
-                    Worn::on(root, Part::Head),
+                    Mesh3d(parts.worn(Part::Head, outfit.profile).clone()),
+                    Worn::on(root, outfit.profile, Part::Head),
                     MeshMaterial3d(outfit.face.clone()),
                     Transform::from_translation(neck),
                 ))
@@ -7705,7 +7767,7 @@ impl Footballer {
                     if let Some(hair) = parts.hair[outfit.hair_style.index()].clone() {
                         head.spawn((
                             Mesh3d(hair),
-                            Worn::on(root, Part::Hair(outfit.hair_style.index())),
+                            Worn::on(root, outfit.profile, Part::Hair(outfit.hair_style.index())),
                             MeshMaterial3d(outfit.hair.clone()),
                             Thatch { actor: root },
                             Transform::default(),
@@ -7745,8 +7807,8 @@ impl Footballer {
         torso
             .spawn((
                 Joint::new(root, Limb::Shoulder, side, shoulder),
-                Mesh3d(parts.upper_arm.clone()),
-                Worn::on(root, Part::UpperArm),
+                Mesh3d(parts.worn(Part::UpperArm, outfit.profile).clone()),
+                Worn::on(root, outfit.profile, Part::UpperArm),
                 MeshMaterial3d(outfit.limb.clone()),
                 DressedFlesh {
                     actor: root,
@@ -7776,13 +7838,21 @@ impl Footballer {
         // cuff at the wrist, merged like the arm above it.
         let mut lower = arm.spawn((
             Joint::new(root, Limb::Elbow, side, elbow),
-            Mesh3d(if keeper {
-                parts.forearm_sleeved.clone()
-            } else {
-                parts.forearm.clone()
-            }),
+            Mesh3d(
+                parts
+                    .worn(
+                        if keeper {
+                            Part::ForearmSleeved
+                        } else {
+                            Part::Forearm
+                        },
+                        outfit.profile,
+                    )
+                    .clone(),
+            ),
             Worn::on(
                 root,
+                outfit.profile,
                 if keeper {
                     Part::ForearmSleeved
                 } else {
@@ -7826,6 +7896,7 @@ impl Footballer {
             }),
             Worn::on(
                 root,
+                outfit.profile,
                 if keeper {
                     Part::Glove
                 } else {
@@ -7862,7 +7933,11 @@ impl Footballer {
                     } else {
                         parts.finger.clone()
                     }),
-                    Worn::on(root, if thumb { Part::Thumb } else { Part::Finger }),
+                    Worn::on(
+                        root,
+                        outfit.profile,
+                        if thumb { Part::Thumb } else { Part::Finger },
+                    ),
                     MeshMaterial3d(outfit.hands.clone()),
                     at,
                 ));
@@ -7870,7 +7945,7 @@ impl Footballer {
                     digit.with_child((
                         Joint::new(root, Limb::ThumbTip, side, BodyParts::THUMB_JOINT),
                         Mesh3d(parts.thumbtip.clone()),
-                        Worn::on(root, Part::Thumbtip),
+                        Worn::on(root, outfit.profile, Part::Thumbtip),
                         MeshMaterial3d(outfit.hands.clone()),
                         Transform::from_translation(BodyParts::THUMB_JOINT),
                     ));
@@ -7879,7 +7954,7 @@ impl Footballer {
                 digit.with_child((
                     Joint::new(root, Limb::Knuckle(index), side, BodyParts::KNUCKLE_JOINT),
                     Mesh3d(parts.fingertip.clone()),
-                    Worn::on(root, Part::Fingertip),
+                    Worn::on(root, outfit.profile, Part::Fingertip),
                     MeshMaterial3d(outfit.hands.clone()),
                     Transform::from_translation(BodyParts::KNUCKLE_JOINT),
                 ));
@@ -7908,8 +7983,8 @@ impl Footballer {
             let leg = body
                 .spawn((
                     Joint::new(root, Limb::Hip, side, hip),
-                    Mesh3d(parts.thigh.clone()),
-                    Worn::on(root, Part::Thigh),
+                    Mesh3d(parts.worn(Part::Thigh, outfit.profile).clone()),
+                    Worn::on(root, outfit.profile, Part::Thigh),
                     MeshMaterial3d(outfit.limb.clone()),
                     DressedFlesh {
                         actor: root,
@@ -7920,8 +7995,8 @@ impl Footballer {
                 .with_children(|leg| {
                     leg.spawn((
                         Joint::new(root, Limb::Knee, side, knee),
-                        Mesh3d(parts.shin.clone()),
-                        Worn::on(root, Part::Shin),
+                        Mesh3d(parts.worn(Part::Shin, outfit.profile).clone()),
+                        Worn::on(root, outfit.profile, Part::Shin),
                         MeshMaterial3d(outfit.kit.clone()),
                         Transform::from_translation(knee),
                     ))
@@ -7934,7 +8009,7 @@ impl Footballer {
                         shin.spawn((
                             Joint::new(root, Limb::Ankle, side, ankle),
                             Mesh3d(parts.boot.clone()),
-                            Worn::on(root, Part::Boot),
+                            Worn::on(root, outfit.profile, Part::Boot),
                             MeshMaterial3d(outfit.boots.clone()),
                             Transform::from_translation(ankle),
                         ));
@@ -8640,6 +8715,36 @@ pub(crate) mod preview {
         part_mesh(canvas, lens, mesh, at, tint);
     }
 
+    #[test]
+    #[ignore = "writes untextured head views to MATCH_PICTURE_DUMP"]
+    fn dump_head_profiles() {
+        use std::env::var;
+        use std::fs::write;
+        use std::path::PathBuf;
+        let output = PathBuf::from(var("MATCH_PICTURE_DUMP").unwrap());
+        let layout = BodyParts::face_layout();
+        let at = Transform::from_xyz(0.0, -layout.foot - layout.span * 0.5, 0.0);
+        let grain = Grain::FULL;
+        let original = Sculptor::part_at(grain, &BodyParts::SKULL, grain.head_sides);
+        let profiles = (0..Profile::HEADS).map(|id| Head::of(id).mesh(grain));
+        for (index, mesh) in [original].into_iter().chain(profiles).enumerate() {
+            for (view, bearing) in [("front", PI), ("quarter", PI - 0.9), ("side", FRAC_PI_2)] {
+                let mut canvas = Canvas::new(320, 320);
+                let lens = Lens {
+                    bearing,
+                    bottom: -layout.span * 0.60,
+                    top: layout.span * 0.60,
+                };
+                part_mesh(&mut canvas, &lens, &mesh, at, Vec3::splat(0.76));
+                write(
+                    output.join(format!("profile_{index}_{view}.rgba")),
+                    canvas.pixels(),
+                )
+                .unwrap();
+            }
+        }
+    }
+
     fn part_mesh(canvas: &mut Canvas, lens: &Lens, mesh: &Mesh, at: Transform, tint: Vec3) {
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -8687,7 +8792,7 @@ pub(crate) mod preview {
             None
         };
         for triangle in indices.as_chunks::<3>().0 {
-            let tint = if cloth_uvs.is_some_and(|uvs| uvs[triangle[0]] == Swatch::Trim.uv()) {
+            let tint = if cloth_uvs.is_some_and(|uvs| Swatch::Trim.contains(uvs[triangle[0]])) {
                 TRIM
             } else {
                 tint
@@ -8707,6 +8812,23 @@ pub(crate) mod preview {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sprinters_roll_the_ankle_into_support_without_snapping() {
+        // Use the same sampling rate and limit as the replay census.
+        for speed in [6.0, 7.5, 8.25, 8.75] {
+            let gait = striding_at(speed, 0.0);
+            let step = gait.cadence / 60.0;
+            let pitch = |phase| Joint::ankle_pitch(&gait, phase);
+            let mut peak = 0.0_f32;
+            for sample in 0..360 {
+                let at = sample as f32 * TAU / 360.0;
+                let delta = pitch(at + step) - 2.0 * pitch(at) + pitch(at - step);
+                peak = peak.max(delta.abs() * 3600.0);
+            }
+            assert!(peak < 1500.0, "ankle at {speed} m/s reached {peak} rad/s^2");
+        }
+    }
+
     #[test]
     fn supporting_sole_stays_level_as_the_shin_moves_over_it() {
         for speed in [1.4, 3.0, 6.0, 7.5, 8.25, 8.75] {
@@ -8844,7 +8966,7 @@ mod tests {
     fn arm_inertia_increases_with_cadence_without_resonance() {
         use super::*;
         let mut gait = Gait::resting();
-        for period in [0.18, 0.14, 0.22] {
+        for period in Posture::ARM_PERIODS {
             let mut previous_lag = 0.0;
             for sample in 0..=100 {
                 gait.cadence = sample as f32 * 0.3;
@@ -8856,7 +8978,8 @@ mod tests {
         }
         gait.cadence = 12.0;
         // At the shoulder's reversal the elbow must still be moving.
-        let shoulder_peak = FRAC_PI_2 + Joint::ARM_LAG + Joint::arm_response(&gait, 0.18).1;
+        let shoulder_peak =
+            FRAC_PI_2 + Joint::ARM_LAG + Joint::arm_response(&gait, Posture::ARM_PERIODS[0]).1;
         let posture = Posture::of(&gait);
         let elbow_velocity = (posture.arm_swing(shoulder_peak + 0.01, 2)
             - posture.arm_swing(shoulder_peak - 0.01, 2))
@@ -10365,6 +10488,32 @@ mod tests {
 
     /// Every rotation a footballer puts into a ball is paid for somewhere: the
     /// arm opposite the kicking leg comes across and up.
+    #[test]
+    fn runners_hold_their_gaze_and_spread_their_arms_to_stop() {
+        let mut gait = running(0.93);
+        for frame in 0..60 {
+            gait.phase = frame as f32 * TAU / 60.0;
+            let turn = |part| step(part, 0.0, Vec3::ZERO, gait).rotation;
+            let forward = turn(Limb::Torso) * turn(Limb::Head) * Vec3::Z;
+            assert!(forward.x.abs() < 0.09, "{forward:?}");
+        }
+        let spread = |g| glove(1.0, g).x - glove(-1.0, g).x;
+        let brake = Gait { drive: -1., ..gait };
+        assert!(
+            spread(brake) > spread(gait) + 0.06,
+            "{} -> {}",
+            spread(gait),
+            spread(brake)
+        );
+        let cut = Gait { turn: 1., ..gait };
+        let shoulder = |side| Joint::new(Entity::PLACEHOLDER, Limb::Shoulder, side, Vec3::ZERO);
+        let delta = |side| {
+            let at = |g| shoulder(side).pose_in(&g, &Posture::of(&g)) * Vec3::NEG_Y;
+            (at(cut) - at(gait)).length()
+        };
+        assert!(delta(-1.) > delta(1.) + 0.08);
+    }
+
     #[test]
     fn the_arms_pay_for_the_kick() {
         let gait = kicking(0.0);
@@ -12344,16 +12493,13 @@ mod tests {
         ];
 
         let parts = BodyParts::new(&mut meshes, grain);
-        let swatches: Vec<[f32; 2]> = [
+        let swatches = [
             Swatch::Skin,
             Swatch::Shirt,
             Swatch::Trim,
             Swatch::Shorts,
             Swatch::Socks,
-        ]
-        .into_iter()
-        .map(Swatch::uv)
-        .collect();
+        ];
         for (name, handle, wanted) in [
             ("torso", &parts.torso, expected[0]),
             ("pelvis", &parts.pelvis, expected[1]),
@@ -12371,7 +12517,7 @@ mod tests {
             assert_eq!(uvs.len(), wanted, "the {name} lost vertices in the merge");
             for uv in uvs {
                 assert!(
-                    swatches.contains(uv),
+                    swatches.iter().any(|slot| slot.contains(*uv)),
                     "a {name} vertex points at {uv:?}, which is no swatch"
                 );
             }
@@ -12534,7 +12680,15 @@ mod tests {
     /// amount of care inside the texture generator can catch.
     #[test]
     fn the_face_goes_on_the_front() {
-        let head = Sculptor::part_at(Grain::FULL, &BodyParts::SKULL, Grain::FULL.head_sides);
+        for grain in Grain::ALL {
+            for index in 0..Profile::HEADS {
+                check_front(grain, index);
+            }
+        }
+    }
+
+    fn check_front(grain: Grain, index: usize) {
+        let head = Head::of(index).mesh(grain);
         let positions = head
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .and_then(|values| values.as_float3())
@@ -12590,10 +12744,23 @@ mod tests {
         assert!(layout.hairline < layout.foot + layout.span);
         // The cheek half-width is what turns an angle into a distance across
         // the face, so it has to be the skull's, at eye level.
-        assert!(
-            (layout.cheek - Sculptor::section(&BodyParts::skull(Grain::FULL), layout.eyes).x).abs()
-                < 1e-6
-        );
+        for grain in Grain::ALL {
+            for index in 0..Profile::HEADS {
+                let layout = BodyParts::layout(index, 1.);
+                let mesh = layout.surface.mesh(grain);
+                let eye = mesh
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap()
+                    .chunks(grain.head_sides + 1)
+                    .find(|row| (row[0][1] - layout.eyes).abs() < 1e-5)
+                    .unwrap();
+                assert!(
+                    (layout.cheek * 0.5_f32.sqrt() - eye[grain.head_sides / 8][0]).abs() < 1e-6
+                );
+            }
+        }
         // A face is about a fifth narrower than the head is deep, which is
         // what stops it reading as a barrel with eyes on it.
         let widest = BodyParts::SKULL
@@ -12621,12 +12788,14 @@ mod tests {
     #[test]
     fn the_hair_leaves_a_hairline() {
         for grain in Grain::ALL {
-            the_hair_leaves_a_hairline_at(grain);
+            for index in 0..Profile::HEADS {
+                the_hair_leaves_a_hairline_at(grain, index);
+            }
         }
     }
 
-    fn the_hair_leaves_a_hairline_at(grain: Grain) {
-        let layout = BodyParts::face_layout();
+    fn the_hair_leaves_a_hairline_at(grain: Grain, profile: usize) {
+        let layout = BodyParts::layout(profile, 1.);
         // The three caps, fullest last. Written out here rather than read back
         // off the meshes because what is being checked is the recipe.
         for (index, &(from, swell, recede)) in [
@@ -12680,7 +12849,7 @@ mod tests {
                     // Where the skull's surface sits inside the cap's ellipse:
                     // under 1 is covered, over 1 is hair growing out of a
                     // scalp that is showing through it.
-                    let across = angle.cos() * skull.x / hair.x.max(1e-4);
+                    let across = angle.cos() * layout.surface.width(y) / hair.x.max(1e-4);
                     let along =
                         (skull.offset + angle.sin() * skull.z - hair.offset) / hair.z.max(1e-4);
                     assert!(
@@ -12692,7 +12861,10 @@ mod tests {
 
             let temple = Sculptor::section(&rings, layout.eyes);
             let skull = Sculptor::section(&BodyParts::skull(grain), layout.eyes);
-            assert!(temple.x > skull.x, "cap {index} is bald at the temple");
+            assert!(
+                temple.x > layout.surface.width(layout.eyes),
+                "cap {index} is bald at the temple"
+            );
             assert!(
                 temple.offset - temple.z > skull.offset - skull.z - swell - 0.002,
                 "cap {index} is a mullet: it reaches {} behind a skull that stops at {}",

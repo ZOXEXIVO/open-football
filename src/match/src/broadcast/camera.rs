@@ -1,6 +1,7 @@
 use crate::app::config::ViewerConfig;
 use crate::app::quality::Quality;
 use crate::app::stage::Stage;
+use crate::art::textures::Textures;
 use crate::broadcast::changeover::ChangeoverShot;
 use crate::broadcast::focus::CameraSubject;
 use crate::broadcast::goal::GoalShot;
@@ -784,6 +785,8 @@ impl TvCamera {
             stage.target(),
             Projection::from(PerspectiveProjection {
                 fov: Self::FOV,
+                // Preserve depth precision at the far stands during low shots.
+                near: 0.24,
                 ..default()
             }),
             // How the edges in this scene are resolved, and the one setting
@@ -794,36 +797,18 @@ impl TvCamera {
             // them and why the swap is not a downgrade of the scene.
             quality.msaa(),
             quality.fxaa(),
-            // Carries the fill for the whole scene — see the note on the
-            // directional light in `Pitch::spawn`.
+            // Sky fill in the shade of the stands and under the brow.
             AmbientLight {
-                color: Color::srgb(0.84, 0.89, 1.0),
-                brightness: 900.0,
+                color: Color::srgb(0.83, 0.91, 1.0),
+                brightness: 1_340.0,
                 ..default()
             },
-            // Haze over the far end of the ground. Without it the turf simply
-            // stops at the edge of the surround and the pitch reads as a
-            // floating rectangle; with it the far side falls away into the
-            // background the way a long lens across a stadium does.
-            // Pushed out from where a gantry wanted it: down here every player
-            // is further from the lens, and the far side was fading into the
-            // haze along with the background it was meant to separate from.
-            // Haze colour has to move with the stands. Distant geometry tends
-            // toward it, so against the old near-black a pale stand simply
-            // faded to black at range and all the colour put into it was
-            // thrown away over the far side of the ground. A mid grey-blue
-            // reads as floodlit air — and is still dark enough that the far
-            // half of the turf does not wash out.
-            //
-            // The horizon stop of the sky gradient is this same colour, so the
-            // far stands do not fade to one value and then meet a background of
-            // another. See `Sky`, which used to be a near-black `ClearColor` and
-            // is now the dome that colour was standing in for.
+            // Distant geometry approaches the horizon colour of the sky.
             DistanceFog {
-                color: Color::srgb(0.200, 0.230, 0.280),
+                color: Textures::HORIZON,
                 falloff: FogFalloff::Linear {
-                    start: 100.0,
-                    end: 215.0,
+                    start: 82.0,
+                    end: 670.0,
                 },
                 ..default()
             },

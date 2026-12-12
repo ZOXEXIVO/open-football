@@ -1,6 +1,11 @@
+#[path = "../../../src/web/src/face/drawing.rs"]
+mod drawing;
+mod portraits;
 mod selection_replay;
 
+use axum::http::header as response_header;
 use axum::response::IntoResponse;
+use portraits::Portrait;
 use core::PlayerFieldPositionGroup;
 use core::block_diag::{BlockDiag, CrossPriceCensus, PassBlockCensus, StrikeOrigin};
 use core::club::player::Player;
@@ -449,6 +454,7 @@ struct PlayerJson {
     skin: u8,
     hair: u8,
     eyes: u8,
+    face: String,
 }
 
 impl PlayerJson {
@@ -475,6 +481,7 @@ impl PlayerJson {
             skin: look.skin as u8,
             hair: look.hair as u8,
             eyes: look.eyes as u8,
+            face: Portrait::url(id, name),
         }
     }
 }
@@ -18385,6 +18392,7 @@ async fn serve() {
 
     let app = axum::Router::new()
         .route("/", get(page_handler))
+        .route("/api/players/{player_id}/face.svg", get(Portrait::serve))
         .route("/api/match/{match_id}/metadata", get(metadata_handler))
         .route(
             "/api/match/{match_id}/chunk/{chunk_num}",
@@ -18392,6 +18400,14 @@ async fn serve() {
         )
         // Same URLs the web server uses, so the page markup is identical on
         // both sides.
+        .route("/static/js/match-render-host.js", get(|| async {
+            ([(response_header::CONTENT_TYPE, "text/javascript")],
+             include_str!("../../../src/web/assets/static/js/match-render-host.js"))
+        }))
+        .route("/static/js/match-render-worker.js", get(|| async {
+            ([(response_header::CONTENT_TYPE, "text/javascript")],
+             include_str!("../../../src/web/assets/static/js/match-render-worker.js"))
+        }))
         .route("/static/viewer/match_viewer.js", get(viewer_script_handler))
         .route(
             "/static/viewer/match_viewer_bg.wasm",

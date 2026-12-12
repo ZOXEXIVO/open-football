@@ -1,6 +1,6 @@
 use crate::club::finance::RevenueModel;
 use crate::club::staff::perception::{
-    AbilityEstimator, DevelopmentFormEvidence, SeniorRole, SeniorStandard,
+    AbilityEstimator, CoachProfile, DevelopmentFormEvidence, SeniorRole, SeniorStandard,
 };
 use crate::context::GlobalContext;
 use crate::league::simulation::context::MatchdaySide;
@@ -10,7 +10,9 @@ use crate::league::{
 };
 use crate::r#match::squad::selection::PitchLine;
 use crate::r#match::squad::selection::helpers::{KeeperAvailability, PlayerAvailability};
-use crate::r#match::squad::selection::model::{EligibilityDecision, EligibilityEvaluator};
+use crate::r#match::squad::selection::model::{
+    EligibilityDecision, EligibilityEvaluator, SeniorTrial,
+};
 use crate::r#match::{
     CompetitionKind, FixtureContext, Match, MatchResult, MatchSquad, SelectionCompetition,
     SelectionContext,
@@ -40,7 +42,7 @@ impl<'a> MatchdayLookup<'a> {
             FxHashMap::with_capacity_and_hasher(clubs.len(), Default::default());
         for club in clubs {
             club_by_id.insert(club.id, club);
-            for team in &club.teams.teams {
+            for team in club.teams.iter() {
                 team_by_id.insert(team.id, team);
             }
         }
@@ -70,7 +72,7 @@ impl League {
             .update_attendance_predictions(&self.table, day_of_week, current_date.month());
 
         for club in clubs {
-            for team in &club.teams.teams {
+            for team in club.teams.iter() {
                 if team.league_id == Some(self.id) {
                     self.check_fixture_congestion(team, current_date);
                 }
@@ -563,7 +565,7 @@ impl League {
         }
 
         let mut candidates = Vec::new();
-        for side in &club.teams.teams {
+        for side in club.teams.iter() {
             if side.id == team.id
                 || !matches!(
                     side.team_type,
@@ -613,10 +615,7 @@ impl League {
         let spoken_for = commitments.spoken_for(club, team_id);
 
         club.teams
-            .teams
-            .iter()
-            .filter(|t| t.id != team_id)
-            .flat_map(|t| t.players.iter())
+            .players_outside(team_id)
             .filter(|p| !spoken_for.contains(&p.id))
             .filter(|p| Self::is_player_available(p, is_friendly))
             .collect()
@@ -654,15 +653,10 @@ impl League {
         };
         let spoken_for = commitments.spoken_for(club, team_id);
 
+        let tiers = [TeamType::U20, TeamType::U21, TeamType::U23];
         let mut candidates: Vec<&Player> = club
             .teams
-            .teams
-            .iter()
-            .filter(|t| {
-                t.id != team_id
-                    && matches!(t.team_type, TeamType::U20 | TeamType::U21 | TeamType::U23)
-            })
-            .flat_map(|t| t.players.iter())
+            .players_in_other_tiers(team_id, tiers)
             .filter(|p| !spoken_for.contains(&p.id))
             .filter(|p| {
                 Self::is_player_available(p, true)
@@ -748,10 +742,7 @@ impl MatchdayCommitments {
     ) -> impl Iterator<Item = &'a Player> + use<'a> {
         let date = self.date;
         club.teams
-            .teams
-            .iter()
-            .filter(move |t| t.id != team_id)
-            .flat_map(|t| t.players.iter())
+            .players_outside(team_id)
             .filter(move |p| p.assigned_side_on(date) == Some(team_id))
     }
 
@@ -760,23 +751,16 @@ impl MatchdayCommitments {
     /// plays too — everyone, because the club lends to one side a day and
     /// the most senior is served first. A player the club assigned the day
     /// before is with that side and no other, whoever else plays.
-    fn spoken_for(&self, club: &Club, assembling_team_id: u32) -> FxHashSet<u32> {
+    pub(crate) fn spoken_for(&self, club: &Club, assembling_team_id: u32) -> FxHashSet<u32> {
         let rank = |t: &Team| (t.team_type.seniority(), t.id);
-        let outranked = club
-            .teams
-            .teams
-            .iter()
-            .find(|t| t.id == assembling_team_id)
-            .is_some_and(|assembling| {
-                club.teams
-                    .teams
-                    .iter()
-                    .any(|t| self.plays(t.id) && rank(t) < rank(assembling))
-            });
-        club.teams
-            .teams
-            .iter()
-            .flat_map(|t| t.players.iter().map(move |p| (t, p)))
+        let sides = &club.teams;
+        let outranked = sides.find(assembling_team_id).is_some_and(|assembling| {
+            sides
+                .iter()
+                .any(|t| self.plays(t.id) && rank(t) < rank(assembling))
+        });
+        sides
+            .players_by_side()
             .filter(|(t, p)| match p.assigned_side_on(self.date) {
                 Some(side) => side != assembling_team_id,
                 None => t.id != assembling_team_id && (outranked || self.plays(t.id)),
@@ -857,25 +841,28 @@ impl MatchdayPool {
 
         let mut reserves: Vec<_> = commitments.assigned_to(club, team_id).collect();
 
+        let available = |p: &&Player| {
+            League::is_player_available(p, is_friendly) && ctx.eligibility.registered(p)
+        };
+        if let Some(squad) = &ctx.eligibility.continental {
+            for p in club
+                .teams
+                .players_outside(team_id)
+                .filter(|p| squad.covers(p))
+            {
+                if !spoken_for.contains(&p.id) && reserves.iter().all(|other| other.id != p.id) {
+                    reserves.push(p);
+                }
+            }
+        }
         for p in club
             .teams
-            .teams
-            .iter()
-            .filter(|t| {
-                t.id != team_id
-                    && matches!(
-                        t.team_type,
-                        TeamType::B
-                            | TeamType::Second
-                            | TeamType::Reserve
-                            | TeamType::U21
-                            | TeamType::U23
-                    )
-            })
-            .flat_map(|t| t.players.iter())
-            .filter(|p| League::is_player_available(p, is_friendly))
-            .filter(|p| !spoken_for.contains(&p.id))
+            .reserve_players_outside(team_id)
+            .filter(available)
         {
+            if spoken_for.contains(&p.id) {
+                continue;
+            }
             if reserves.iter().any(|r| r.id == p.id) {
                 continue;
             }
@@ -886,6 +873,15 @@ impl MatchdayPool {
         // in the senior matchday pool (near-senior observable level, or
         // breakout youth-league form).
         if for_main_team {
+            // A manager's pin is a first-team pin. Offer every flagged player
+            // at the club to the first team even when his own side plays —
+            // the assignment pass has already settled him with Main, and the
+            // direct callers that never ran it still see him here.
+            for p in club.teams.pinned_outside(team_id).filter(available) {
+                if reserves.iter().all(|r| r.id != p.id) {
+                    reserves.push(p);
+                }
+            }
             YouthSeniorCallUp::sweep(club, team_id, ctx, &spoken_for, &mut reserves);
             // Keepers come up a different way, because the judgement is a
             // different one: not "is he as good as the man ahead of him"
@@ -924,22 +920,9 @@ impl KeeperCover {
     }
 }
 
-/// Gated senior call-up sweep: the U18-U20 academy players good enough to
-/// train and travel with the first team join the Main matchday reserve
-/// pool, where the competitive selector's future-pathway layer decides
-/// whether the fixture is right for a cameo (early cup rounds, dead
-/// rubbers, congestion). This is the missing first rung of the real-life
-/// introduction ladder — stay youth-rostered, get named in the senior
-/// squad, collect cameos, and only then earn the permanent move (the
-/// cameos feed `PromotionEvidence` in the weekly squad rebalance).
-///
-/// Visible skills must approach the senior playing standard. Breakout youth
-/// form widens the band modestly; it never bypasses readiness. A missing
-/// position group uses the senior outfield standard rather than admitting
-/// an unready youngster automatically. Capped per matchday so the academy
-/// sides keep their squads, and goalkeepers are excluded — GK borrowing stays with
-/// the emergency sweep, since a green keeper cameo is a different risk
-/// class from an outfield one.
+/// Offer at most two available academy outfielders. A run of strong
+/// displays can put a close contender on the shortlist. The first-team
+/// coach still compares him with eligible alternatives for the job.
 struct YouthSeniorCallUp;
 
 impl YouthSeniorCallUp {
@@ -962,42 +945,38 @@ impl YouthSeniorCallUp {
         spoken_for: &FxHashSet<u32>,
         reserves: &mut Vec<&'a Player>,
     ) {
-        let Some(main) = club.teams.teams.iter().find(|t| t.id == main_team_id) else {
+        let Some(main) = club.teams.find(main_team_id) else {
             return;
         };
 
         let standard = SeniorStandard::of(main, ctx.date);
+        let coach = CoachProfile::from_staff(main.staffs.head_coach());
+        let policy = SeniorTrial::for_fixture(&coach, ctx);
 
-        let mut candidates: Vec<(&'a Player, u8)> = Vec::new();
-        for team in club
-            .teams
-            .teams
-            .iter()
-            .filter(|t| t.id != main_team_id && Self::TIERS.contains(&t.team_type))
-        {
-            for p in team.players.iter() {
-                if p.positions.is_goalkeeper() {
-                    continue;
-                }
-                if !League::is_player_available(p, ctx.is_friendly) {
-                    continue;
-                }
-                if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
-                    continue;
-                }
-                let evidence = SeniorRole::read(p, p.position(), main, ctx.date);
-                let band = if Self::breakout_form(p) {
-                    Self::BREAKOUT_LEVEL_BAND
-                } else {
-                    Self::LEVEL_BAND
-                };
-                if standard.admits(main, p, evidence, band) {
-                    candidates.push((p, evidence.level(main, p.position()).unwrap_or_default()));
-                }
+        let mut candidates: Vec<(&'a Player, f32)> = Vec::new();
+        for p in club.teams.players_in_other_tiers(main_team_id, Self::TIERS) {
+            if p.positions.is_goalkeeper() {
+                continue;
+            }
+            if !League::is_player_available(p, ctx.is_friendly) || !ctx.eligibility.registered(p) {
+                continue;
+            }
+            if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
+                continue;
+            }
+            let evidence = SeniorRole::read(p, p.position(), main, ctx.date);
+            let trial = ctx.room() * policy.priority(p, main, ctx.date);
+            let band = if Self::breakout_form(p) {
+                Self::BREAKOUT_LEVEL_BAND
+            } else {
+                Self::LEVEL_BAND
+            };
+            if standard.admits(main, p, evidence, band) {
+                let level = evidence.level(main, p.position()).unwrap_or_default();
+                candidates.push((p, f32::from(level) + 5.0 * trial));
             }
         }
-
-        candidates.sort_by_key(|c| Reverse(c.1));
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (p, _) in candidates.into_iter().take(Self::MAX_PER_MATCHDAY) {
             reserves.push(p);
         }
@@ -1066,7 +1045,7 @@ impl MatchdayShortfall {
     ) {
         let is_friendly = ctx.is_friendly;
         let mut offered: FxHashSet<u32> = reserves.iter().map(|p| p.id).collect();
-        let Some(main) = club.teams.iter().find(|t| t.id == team_id) else {
+        let Some(main) = club.teams.find(team_id) else {
             return;
         };
         let selectable = |p: &&Player| {
@@ -1115,10 +1094,7 @@ impl MatchdayShortfall {
         for tier in Self::TIERS {
             let mut pool: Vec<&'a Player> = club
                 .teams
-                .teams
-                .iter()
-                .filter(|t| t.id != team_id && t.team_type == tier)
-                .flat_map(|t| t.players.iter())
+                .players_in_other_tiers(team_id, [tier])
                 .filter(|p| !p.positions.is_goalkeeper())
                 .filter(selectable)
                 .filter(|p| !offered.contains(&p.id) && !spoken_for.contains(&p.id))
@@ -1293,7 +1269,7 @@ mod tests {
         commitments: &MatchdayCommitments,
     ) -> Vec<&'a Player> {
         use crate::r#match::{SelectionContext, squad::selection::model::FixtureEligibility};
-        let team = club.teams.teams.iter().find(|t| t.id == team_id).unwrap();
+        let team = club.teams.by_id(team_id);
         let ctx = SelectionContext {
             date: md_date(),
             eligibility: FixtureEligibility {
@@ -1580,6 +1556,69 @@ mod tests {
             called_up, 2,
             "academy call-ups are capped so the youth side keeps its squad"
         );
+    }
+
+    #[test]
+    fn a_run_can_win_a_limited_call_up_without_borrowing_from_a_busy_side() {
+        use super::MatchdayPool;
+        use crate::r#match::{PlayerMatchEndStats, SelectionContext};
+        use crate::transfers::tests::kit::TestPlayer;
+        use chrono::Duration;
+
+        let role = PlayerPositionType::DefenderLeft;
+        use crate::club::staff::perception::SeniorRole;
+        use crate::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+        let mut main = md_team(1, 12, TeamType::Main, md_full_squad(100, 116));
+        let mut coach = StaffStub::build();
+        coach.contract = Some(StaffClubContract::new(
+            50000,
+            md_date() + Duration::days(700),
+            StaffPosition::Manager,
+            StaffStatus::Active,
+        ));
+        coach.staff_attributes.knowledge.judging_player_ability = 20;
+        coach.staff_attributes.knowledge.judging_player_potential = 20;
+        coach.staff_attributes.coaching.working_with_youngsters = 20;
+        coach.staff_attributes.mental.adaptability = 20;
+        main.staffs = StaffCollection::new(vec![coach]);
+        let mut prospect = TestPlayer::new(43).position(role).age(19).fit().build();
+        let line = PlayerMatchEndStats::neutral(role.position_group(), 90, 8.2);
+        for week in 1..=5 {
+            TestDisplay::record_for_team(
+                &mut prospect,
+                md_date() - Duration::weeks(week),
+                role,
+                &line,
+                TeamType::U19,
+            );
+        }
+        let evidence = SeniorRole::read(&prospect, role, &main, md_date());
+        let level = evidence.level(&main, role).unwrap();
+        let youth = md_team(
+            2,
+            12,
+            TeamType::U19,
+            vec![
+                md_player(41, role, level + 3),
+                md_player(42, role, level + 1),
+                prospect,
+            ],
+        );
+        let club = md_club(12, vec![main, youth]);
+        let pool = |stakes, commitments: &MatchdayCommitments| {
+            let ctx = SelectionContext {
+                date: md_date(),
+                match_importance: stakes,
+                ..Default::default()
+            };
+            MatchdayPool::offer(&club, club.teams.by_id(1), &ctx, commitments)
+        };
+        let single = md_commitments(&[1]);
+        assert!(!reserve_has(&pool(1.0, &single), 43));
+        let routine = pool(0.1, &single);
+        assert!(reserve_has(&routine, 43));
+        assert_eq!(routine.len(), 2);
+        assert!(!reserve_has(&pool(0.1, &md_commitments(&[1, 2])), 43));
     }
 
     #[test]
@@ -1882,6 +1921,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_u20_keeper_reaches_the_first_team_pool_on_a_shared_day() {
+        const PINNED: u32 = 210;
+        const MAIN_PIN: u32 = 114;
+        let mut main = md_first_team(1, 100, 5000);
+        main.players
+            .find_mut(MAIN_PIN)
+            .unwrap()
+            .is_force_match_selection = true;
+        let mut u20 = md_team(2, 100, TeamType::U20, md_full_squad(200, 80));
+        let mut keeper = md_player(PINNED, PlayerPositionType::Goalkeeper, 130);
+        keeper.is_force_match_selection = true;
+        *u20.players.find_mut(PINNED).unwrap() = keeper;
+        let club = md_club(100, vec![main, u20]);
+        // The U20 plays its own fixture on the same day, so its men are
+        // ordinarily spoken for.
+        let reserves = md_reserves(&club, 1, &md_commitments(&[1, 2]));
+
+        assert!(
+            reserve_has(&reserves, PINNED),
+            "the pin brings the U20 keeper into the first team pool anyway"
+        );
+        let mut ids: Vec<u32> = reserves.iter().map(|p| p.id).collect();
+        let offered = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), offered, "the pool names nobody twice");
+        assert!(
+            !reserve_has(&reserves, MAIN_PIN),
+            "a pinned first-team player is already on the first-team roster"
+        );
+    }
+
+    #[test]
     fn a_second_side_playing_alone_borrows_the_idle_academy() {
         let clubs = first_and_second_with_an_idle_u20();
         let second = md_reserves(&clubs[0], 2, &md_commitments(&[2]));
@@ -2149,7 +2221,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_first_team_and_u20_sheets_follow_the_football_assignment() {
+    fn concurrent_first_team_and_u20_sheets_follow_the_first_team_pin() {
         use crate::club::team::fitness::fixture_window::FixtureRun;
         use chrono::Duration;
         const WINGER: u32 = 210;
@@ -2171,7 +2243,13 @@ mod tests {
                 let mut club = md_club(100, vec![main, u20]);
                 club.assign_matchday_sides(date - Duration::days(1));
                 let player = club.teams.teams[1].players.find(WINGER).unwrap();
-                assert_eq!(player.assigned_side_on(date), short.then_some(1));
+                if forced {
+                    assert_eq!(
+                        player.assigned_side_on(date),
+                        Some(1),
+                        "forced={forced} short={short}: the pin is settled with the first team"
+                    );
+                }
                 assert_eq!(player.assigned_side_on(date + Duration::days(1)), None);
                 assert!(
                     player
@@ -2189,6 +2267,7 @@ mod tests {
                 let league = md_league(LeagueTable::default(), 0);
                 let ctx =
                     GlobalContext::new(SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap()));
+                let mut named_sides = Vec::new();
                 for (home, away) in [(1, 3), (2, 4)] {
                     let built = League::build_match(
                         &md_fixture(home, away, None),
@@ -2205,12 +2284,19 @@ mod tests {
                     );
                     let sheet = &built.home_squad;
                     let starts = sheet.main_squad.iter().any(|p| p.id == WINGER);
-                    assert_eq!(
-                        starts || sheet.substitutes.iter().any(|p| p.id == WINGER),
-                        (home == 1) == short
-                    );
-                    if forced && (home == 1) == short {
-                        assert!(starts);
+                    let named = starts || sheet.substitutes.iter().any(|p| p.id == WINGER);
+                    if named {
+                        named_sides.push(home);
+                    }
+                    if forced {
+                        assert_eq!(
+                            named,
+                            home == 1,
+                            "forced={forced} short={short}: the pin belongs to the first team"
+                        );
+                    }
+                    if forced && home == 1 {
+                        assert!(starts, "the pinned winger starts for the first team");
                         let raw = built
                             .play()
                             .details
@@ -2226,6 +2312,178 @@ mod tests {
                         );
                     }
                 }
+                assert!(
+                    named_sides.len() <= 1,
+                    "forced={forced} short={short}: one team sheet only, got {named_sides:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_idle_first_team_leaves_the_pin_with_his_own_side() {
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use chrono::Duration;
+        const PINNED: u32 = 210;
+        let date = md_date();
+        let main = md_first_team(1, 100, 5000);
+        let mut u20 = md_team(2, 100, TeamType::U20, md_full_squad(200, 80));
+        u20.fixture_window.domestic = FixtureRun::dated(&[date], &[], 0.4);
+        let mut pinned = md_player(PINNED, PlayerPositionType::MidfielderRight, 175);
+        pinned.is_force_match_selection = true;
+        *u20.players.find_mut(PINNED).unwrap() = pinned;
+        let mut club = md_club(100, vec![main, u20]);
+        club.assign_matchday_sides(date - Duration::days(1));
+        let player = club.teams.teams[1].players.find(PINNED).unwrap();
+        assert_eq!(
+            player.assigned_side_on(date),
+            None,
+            "with no first-team fixture the pin moves nobody"
+        );
+
+        let clubs = vec![club, md_club(400, vec![md_first_team(4, 400, 5000)])];
+        let commitments = md_commitments(&[2]);
+        let league = md_league(LeagueTable::default(), 0);
+        let ctx = GlobalContext::new(SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap()));
+        let built = League::build_match(
+            &md_fixture(2, 4, None),
+            &clubs,
+            &MatchdayLookup::build(&clubs),
+            &ctx,
+            &league.table,
+            &league.table_stakes(),
+            false,
+            false,
+            false,
+            league.regulations.bench_size,
+            &commitments,
+        );
+        assert!(
+            built.home_squad.main_squad.iter().any(|p| p.id == PINNED),
+            "the U20 side picks the pinned man by its ordinary rules"
+        );
+    }
+
+    #[test]
+    fn a_hard_blocked_pin_is_named_by_neither_club_side() {
+        use crate::club::player::events::discipline::CompetitionFamily;
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use crate::league::Season;
+        use crate::{
+            PlayerClubContract, PlayerStatCompetitionKind, PlayerStatLedgerEntry, PlayerStatistics,
+        };
+        use chrono::Duration;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Block {
+            Injured,
+            Suspended,
+            CupTied,
+            LoanBarred,
+        }
+
+        const PINNED: u32 = 210;
+        let date = md_date();
+        let season = Season::from_date(date).start_year;
+        for block in [
+            Block::Injured,
+            Block::Suspended,
+            Block::CupTied,
+            Block::LoanBarred,
+        ] {
+            let mut main = md_first_team(1, 100, 5000);
+            main.fixture_window.domestic = FixtureRun::dated(&[date], &[], 0.6);
+            let mut u20 = md_team(2, 100, TeamType::U20, md_full_squad(200, 80));
+            u20.fixture_window.domestic = FixtureRun::dated(&[date], &[], 0.4);
+            let mut pinned = md_player(PINNED, PlayerPositionType::MidfielderRight, 175);
+            pinned.is_force_match_selection = true;
+            match block {
+                Block::Injured => pinned.player_attributes.is_injured = true,
+                Block::Suspended => {
+                    pinned.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Domestic);
+                }
+                Block::CupTied => {
+                    pinned
+                        .statistics_history
+                        .season_ledger
+                        .push(PlayerStatLedgerEntry {
+                            seq_id: 0,
+                            season_start_year: season,
+                            team_slug: "old-club".into(),
+                            team_name: "Old Club".into(),
+                            team_reputation: 5_000,
+                            league_slug: "the-cup".into(),
+                            league_name: "The Cup".into(),
+                            competition_kind: PlayerStatCompetitionKind::DomesticCup,
+                            competition_slug: "the-cup".into(),
+                            is_loan: false,
+                            transfer_fee: None,
+                            coverage_days: None,
+                            spell_end: None,
+                            statistics: PlayerStatistics {
+                                played: 1,
+                                ..Default::default()
+                            },
+                        })
+                }
+                Block::LoanBarred => {
+                    pinned.contract_loan = Some(PlayerClubContract::new_loan(
+                        1000,
+                        date + Duration::days(200),
+                        300,
+                        770,
+                        1,
+                    ));
+                }
+            }
+            *u20.players.find_mut(PINNED).unwrap() = pinned;
+            let mut club = md_club(100, vec![main, u20]);
+            club.assign_matchday_sides(date - Duration::days(1));
+
+            let mut first_fixture = md_fixture(1, 3, None);
+            let cup = matches!(block, Block::CupTied);
+            if cup {
+                first_fixture.league_slug = "the-cup".into();
+                first_fixture.cup_edition = Some(season);
+                first_fixture.cup_round = Some(1);
+                first_fixture.cup_total_rounds = Some(1);
+            }
+            let clubs = vec![
+                club,
+                md_club(300, vec![md_first_team(3, 300, 5000)]),
+                md_club(400, vec![md_first_team(4, 400, 5000)]),
+            ];
+            let commitments = md_commitments(&[1, 2]);
+            let league = md_league(LeagueTable::default(), 0);
+            let ctx =
+                GlobalContext::new(SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap()));
+            let lookup = MatchdayLookup::build(&clubs);
+            let build = |fixture, is_cup: bool| {
+                League::build_match(
+                    fixture,
+                    &clubs,
+                    &lookup,
+                    &ctx,
+                    &league.table,
+                    &league.table_stakes(),
+                    false,
+                    is_cup,
+                    is_cup,
+                    league.regulations.bench_size,
+                    &commitments,
+                )
+            };
+            let first = build(&first_fixture, cup);
+            let youth = build(&md_fixture(2, 4, None), false);
+            for (label, sheet) in [
+                ("first team", &first.home_squad),
+                ("U20", &youth.home_squad),
+            ] {
+                assert!(
+                    !sheet.main_squad.iter().any(|p| p.id == PINNED)
+                        && !sheet.substitutes.iter().any(|p| p.id == PINNED),
+                    "{block:?}: the {label} named the pinned player"
+                );
             }
         }
     }
@@ -2700,7 +2958,7 @@ mod tests {
         ];
 
         let runs = competitions.fixture_runs(md_date(), &by_id);
-        let run = &runs[&100];
+        let run = &runs[&100].0;
         assert_eq!(run.recent, vec![md_date() - chrono::Duration::days(14)]);
         assert_eq!(run.upcoming.len(), 1);
         assert_eq!(run.upcoming[0].date, md_date() + chrono::Duration::days(3));

@@ -8,7 +8,7 @@ use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessm
 use crate::club::staff::{BenchAssessment, CoachPlayerBond};
 use crate::club::{PlayerFieldPositionGroup, PlayerPositionType, PositionCoverage, Staff};
 use crate::r#match::MatchPlayer;
-use crate::{Player, PlayerStatusType, SelectionScoreFactor, Tactics};
+use crate::{Player, PlayerStatusType, SelectionScoreFactor, Tactics, TeamType};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 
@@ -207,46 +207,43 @@ impl SlotScoreBreakdown {
 
 pub(crate) struct ScoringEngine {
     readings: FxHashMap<u32, [[RoleAssessment; 3]; 4]>,
+    pub(super) trials: FxHashMap<u32, f32>,
     /// Squad roles belong to the roster which assigned them. A borrowed
     /// player brings only the club-wide verdicts
     /// ([`PlayerSquadStatus::carries_across_squads`]) into this team.
     pub(crate) owning_roster: Option<rustc_hash::FxHashSet<u32>>,
     pub(crate) profile: CoachProfile,
-    fixture: Option<(u32, NaiveDate)>,
+    /// Only a first team honours a manager's match-selection pin.
+    first_team: bool,
     honor_force_selection: bool,
-    confirmed_callups: Vec<u32>,
 }
 
 impl ScoringEngine {
     pub fn from_staff(staff: &Staff) -> Self {
         Self {
             readings: FxHashMap::default(),
+            trials: FxHashMap::default(),
             owning_roster: None,
             profile: CoachProfile::from_staff(staff),
-            fixture: None,
+            first_team: false,
             honor_force_selection: true,
-            confirmed_callups: Vec::new(),
         }
     }
 
     pub(super) fn for_fixture(staff: &Staff, team: &Team, ctx: &SelectionContext) -> Self {
         Self {
             owning_roster: Some(team.players.iter().map(|p| p.id).collect()),
-            fixture: Some((team.id, ctx.date)),
+            first_team: team.team_type == TeamType::Main,
             honor_force_selection: !ctx.is_friendly,
-            confirmed_callups: ctx.confirmed_callups.clone(),
             ..Self::from_staff(staff)
         }
     }
 
+    /// Force Match Selection pins the player to the first team. A side
+    /// below it selects him by its ordinary rules, and a friendly honours
+    /// no pin at all.
     pub(super) fn forced(&self, player: &Player) -> bool {
-        self.honor_force_selection
-            && player.is_force_match_selection
-            && (self.owns_player(player)
-                || self.confirmed_callups.contains(&player.id)
-                || self
-                    .fixture
-                    .is_some_and(|(side, date)| player.assigned_side_on(date) == Some(side)))
+        self.honor_force_selection && self.first_team && player.is_force_match_selection
     }
 
     pub(crate) fn prepare(&mut self, players: &[&Player], club: u32, team: u32, date: NaiveDate) {

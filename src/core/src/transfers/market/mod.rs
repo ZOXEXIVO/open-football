@@ -13,6 +13,7 @@ pub mod window;
 
 use crate::transfers::squad::development::DevelopmentMarket;
 use crate::transfers::view::club::LoanRegistration;
+use crate::transfers::view::player::LoanMarket;
 pub use affinity::*;
 pub use knowledge::*;
 pub use map::*;
@@ -70,6 +71,7 @@ pub(crate) struct PoolArrival {
 
 #[derive(Debug, Clone)]
 pub struct TransferMarket {
+    pub(crate) loan_market: FxHashMap<u32, Arc<LoanMarket>>,
     pub(crate) development: Option<Arc<DevelopmentMarket>>,
     /// Per-owner changes to the morning's world loan snapshot.
     pub(crate) loan_changes: FxHashMap<u32, FxHashMap<u32, Option<LoanRegistration>>>,
@@ -417,11 +419,13 @@ impl TransferMarket {
             talk.buying_club_id == buyer
                 && talk.player_id != except_player
                 && talk.reserves_arrival()
+                && (talk.after_loan.is_none() || talk.delivery_pending())
         })
     }
 
     pub fn new() -> Self {
         TransferMarket {
+            loan_market: FxHashMap::default(),
             development: None,
             loan_changes: FxHashMap::default(),
             pool_arrivals: FxHashMap::default(),
@@ -748,7 +752,8 @@ impl TransferMarket {
         resolved_loan_end: Option<NaiveDate>,
     ) -> Option<CompletedTransfer> {
         if let Some(negotiation) = self.negotiations.get(&negotiation_id) {
-            if negotiation.status != NegotiationStatus::Accepted {
+            if negotiation.status != NegotiationStatus::Accepted || negotiation.after_loan.is_some()
+            {
                 return None;
             }
             let loan_end = if negotiation.is_loan {
@@ -906,6 +911,7 @@ impl TransferMarket {
         const RESOLVED_RETENTION_DAYS: i64 = 30;
         self.negotiations.retain(|_, n| {
             n.reserves_arrival()
+                || n.after_loan.as_deref().is_some_and(|p| p.signed.is_some())
                 || (current_date - n.expiry_date).num_days() < RESOLVED_RETENTION_DAYS
         });
     }

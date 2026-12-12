@@ -6,6 +6,7 @@
 //! [`sky`] the whole thing sits under.
 
 pub(crate) mod crowd;
+pub(crate) mod daylight;
 pub(crate) mod field;
 pub(crate) mod net;
 pub(crate) mod pitch;

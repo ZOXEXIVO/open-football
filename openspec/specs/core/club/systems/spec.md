@@ -154,8 +154,13 @@ implemented inline in the façade.
 
 Matchday side assignment and rotation policy SHALL be owned by a rotation
 system. It SHALL cover goalkeeper allocation, outfield shortfall cover, release
-of players short of football, and re-settlement after a fixture moves, and it
-SHALL be runnable without playing a match.
+of players short of football, first-team pins of players whose Force Match
+Selection is set, and re-settlement after a fixture moves, and it SHALL be
+runnable without playing a match. On a day the first team has a competitive
+fixture, it SHALL place each fit player at the club with Force Match Selection
+set with the first team, whatever side he is registered with and whatever
+fixtures the club's other sides have that day, and that placement SHALL last
+only for the fixture.
 
 #### Scenario: A fixture moves onto the day
 
@@ -171,6 +176,16 @@ SHALL be runnable without playing a match.
 
 - **WHEN** the rotation system runs in isolation
 - **THEN** no match is played and only matchday assignments change
+
+#### Scenario: A pinned U20 player on a double matchday
+
+- **WHEN** the first team and the U20 side both have a fixture and a U20 player with Force Match Selection set is fit to play
+- **THEN** the rotation system places him with the first team for that day and the U20 side sees him as assigned to another side
+
+#### Scenario: The first team is idle
+
+- **WHEN** only the U20 side has a fixture and a U20 player has Force Match Selection set
+- **THEN** the rotation system makes no first-team pin for that day
 
 ### Requirement: The player pipeline is a schedule with options
 

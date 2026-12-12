@@ -1,17 +1,8 @@
-//! What the ground stands under.
-//!
-//! There was nothing here before: past the back row of a stand the frame simply
-//! ran out into `ClearColor`, a near-black that was defensible on its own terms
-//! — a floodlit ground at night is a pale structure against a dark sky — but
-//! read as a hole rather than as air. The banks deliberately have no back wall,
-//! on the reasoning that "the rows now finish against the sky"; this is the sky
-//! they were meant to finish against.
-//!
-//! It is a dome rather than a cube map: the whole thing is one vertical
-//! gradient, and a gradient is a texture 4 texels wide, not six faces that have
-//! to be generated, packed and kept in agreement at the corners.
+//! A daylight sky carried with the lens, outside the shadow pass.
 
 use crate::art::textures::Textures;
+use crate::scene::pitch::Pitch;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::mesh::Mesh;
 use std::f32::consts::FRAC_PI_2;
@@ -34,16 +25,11 @@ impl Sky {
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut images: ResMut<Assets<Image>>,
     ) {
-        let gradient = Textures::sky(&mut images);
+        let gradient = Textures::sky(&mut images, Pitch::SUN);
         let shell = materials.add(StandardMaterial {
             base_color_texture: Some(gradient),
-            // Sky is not lit, it IS the light — running it through the
-            // directional and the ambient would tint it with the floodlights
-            // and put a shading terminator across the top of the frame.
+            // The texture already carries sky radiance and atmospheric haze.
             unlit: true,
-            // And it is not in the haze either. The falloff ends at 215 m, so
-            // a dome at 400 would be fogged to a flat wall of exactly the haze
-            // colour — which would take the gradient back out again.
             fog_enabled: false,
             // The lens is inside the sphere, so what faces it is the back of
             // every triangle and the default cull would discard the lot.
@@ -53,6 +39,7 @@ impl Sky {
 
         commands.spawn((
             Sky,
+            NotShadowCaster,
             Mesh3d(meshes.add(Sphere::new(Self::RADIUS).mesh().uv(32, 24))),
             MeshMaterial3d(shell),
             // Bevy's UV sphere is built around the z axis — v runs from the

@@ -5,6 +5,8 @@ authors.workspace = true
 edition.workspace = true
 
 [features]
+# Only enabled by the shipped-world test harness.
+career-census = []
 default = []
 
 # ── Match engine features ──────────────────────────────────────────────

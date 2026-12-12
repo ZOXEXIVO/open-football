@@ -97,6 +97,12 @@ impl MatchdaySide<'_> {
             week,
             room: None,
             eligibility: FixtureEligibility {
+                continental: self.cup_slug.and_then(|(slug, _)| {
+                    self.club?
+                        .continental_squads
+                        .for_match(slug, self.date)
+                        .cloned()
+                }),
                 opponent_club_id: Some(self.opponent.club_id),
                 cup_slug: self.cup_slug.map(|(slug, _)| slug.to_owned()),
                 cup_edition: self.cup_slug.and_then(|(_, edition)| edition),
@@ -112,13 +118,18 @@ impl MatchdaySide<'_> {
         // Friendlies skip the fixture model: the rotation selector never
         // reads it.
         if !self.friendly {
-            let model = MatchSelectionGameModel::build_for_fixture(
+            let mut model = MatchSelectionGameModel::build_for_fixture(
                 &ctx,
                 self.team,
                 self.opponent,
                 self.home,
                 self.derby,
             );
+            if self.team.team_type == TeamType::Main
+                && let Some(club) = self.club
+            {
+                model.board_advice = club.board.selection_advice(self.date);
+            }
             ctx.room = Some(FixtureRoom::for_side(
                 FixtureRoom::of(self.stakes, &week, &model.coach_tendencies),
                 self.team.team_type.development_weight(),

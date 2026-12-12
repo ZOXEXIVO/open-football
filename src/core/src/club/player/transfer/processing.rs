@@ -1,6 +1,7 @@
 use crate::club::player::StuckCareerScan;
 use crate::club::player::adaptation::{AdaptationFailureSignals, AdaptationSquadContext};
 use crate::club::player::behaviour_config::HappinessConfig;
+use crate::club::player::mind::objective::Action;
 use crate::club::player::mind::{
     CareerArc, GoalBridge, GoalEvidence, GoalKind, GoalOrigin, GoalStatus, MindClock,
 };
@@ -604,7 +605,7 @@ impl Player {
 
         self.tick_career_desire_moods(now, ctx, recently_transferred);
 
-        let football_ask = if recently_transferred {
+        let football_ask = if recently_transferred || self.mind.career.trial_in_progress(now) {
             None
         } else {
             self.first_team_football_ask(now)
@@ -1085,6 +1086,14 @@ impl Player {
     ) -> bool {
         // The relegation must be fresh — the exodus happens in the
         // window(s) right after the drop, not a year later.
+        if self
+            .mind
+            .career
+            .objective
+            .is_some_and(|aim| aim.action == Action::LeadRecovery && now < aim.review)
+        {
+            return false;
+        }
         if !self
             .happiness
             .has_recent_event(&HappinessEventType::Relegated, 150)
@@ -1214,7 +1223,11 @@ impl Player {
 
         let plan = self.mind.career.plan_view(MindClock::day(now));
         let stage = plan.stage?;
-        match plan.arc? {
+        let arc = plan.arc?;
+        if arc != CareerArc::StepUp && self.willing_to_wait(now) {
+            return None;
+        }
+        match arc {
             // He wants a season somewhere he plays, and has asked.
             CareerArc::ProveOnLoan if stage.is_asking() => {
                 Some(FirstTeamFootballAsk::Loan(plan.strength))

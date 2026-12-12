@@ -1,6 +1,9 @@
+use crate::club::board::BoardSelectionAdvice;
+use crate::club::player::calculators::PlayerValueCalculator;
 use crate::club::player::events::discipline::CompetitionFamily;
-use crate::club::staff::perception::CoachProfile;
+use crate::club::staff::perception::{CoachProfile, DevelopmentFormEvidence, SeniorRole};
 use crate::club::{ClubPhilosophy, PlayerPositionType, Staff};
+use crate::continent::competitions::ContinentalSquad;
 use crate::{MatchTacticType, Player, Team, TrainingFocus};
 use chrono::NaiveDate;
 
@@ -20,6 +23,7 @@ pub struct MatchSelectionGameModel {
     pub environmental_profile: EnvironmentSelectionProfile,
     pub squad_state: SquadStateProfile,
     pub coach_tendencies: CoachSelectionTendencies,
+    pub board_advice: BoardSelectionAdvice,
 }
 
 /// Coarse fixture classification — the manager's mental category for what
@@ -214,6 +218,7 @@ impl EnvironmentSelectionProfile {
 /// asked of the player, who owns the record it is read against.
 #[derive(Debug, Clone, Default)]
 pub struct FixtureEligibility {
+    pub continental: Option<ContinentalSquad>,
     /// The club on the other side.
     pub opponent_club_id: Option<u32>,
     /// The cup the fixture belongs to, when it is one.
@@ -226,6 +231,13 @@ pub struct FixtureEligibility {
     pub team_slug: String,
     /// The selecting team, as the club's assignments name it.
     pub team_id: u32,
+}
+
+impl FixtureEligibility {
+    pub(crate) fn registered(&self, player: &Player) -> bool {
+        self.family != CompetitionFamily::Continental
+            || self.continental.as_ref().is_none_or(|s| s.admits(player))
+    }
 }
 
 /// Snapshot of the selecting side's own state — depth and the medical
@@ -265,6 +277,67 @@ pub struct CoachSelectionTendencies {
     pub medical_caution: f32,
     pub form_reactivity: f32,
     pub relationship_bias: f32,
+}
+
+/// What the manager is willing to spend on a first-team trial. The same
+/// judgement informs the shortlist and the final assignment.
+pub(crate) struct SeniorTrial {
+    willingness: f32,
+    board: BoardSelectionAdvice,
+    receptiveness: f32,
+    development: f32,
+}
+
+impl SeniorTrial {
+    pub fn for_fixture(profile: &CoachProfile, ctx: &SelectionContext) -> Self {
+        let trust = ctx.game_model.as_ref().map_or_else(
+            || {
+                CoachSelectionTendencies::from_profile(profile, ctx.philosophy.as_ref())
+                    .academy_trust
+            },
+            |model| model.coach_tendencies.academy_trust,
+        );
+        let risk = 0.65 * profile.risk_tolerance + 0.35 * (1.0 - profile.conservatism);
+        Self {
+            willingness: trust * risk,
+            board: ctx
+                .game_model
+                .as_ref()
+                .map(|m| m.board_advice)
+                .unwrap_or_default(),
+            receptiveness: 0.30 * (1.0 - profile.stubbornness),
+            development: ctx
+                .philosophy
+                .unwrap_or(ClubPhilosophy::Balanced)
+                .development_lean(),
+        }
+    }
+
+    pub fn priority(&self, player: &Player, team: &Team, date: NaiveDate) -> f32 {
+        let form = DevelopmentFormEvidence::senior_trial(player, team.club_id, date);
+        if form <= 0.0 {
+            return 0.0;
+        }
+        // There is more to learn and more for other clubs to see before
+        // a player establishes a senior record. Use only visible appearances.
+        let seen = player.appearances_for_side(team.id, player.position(), date);
+        let exposure = PlayerValueCalculator::football_leverage(seen as f32);
+        let purpose = if player.is_on_the_market() {
+            1.0
+        } else {
+            self.development
+        };
+        let benefit = 0.65 + exposure * (0.15 + 0.20 * purpose);
+        let advice = if self
+            .board
+            .recommends(player.id, SeniorRole::developmental(player, date))
+        {
+            self.receptiveness
+        } else {
+            0.0
+        };
+        form * (self.willingness * (benefit + advice)).min(1.0)
+    }
 }
 
 impl CoachSelectionTendencies {
@@ -320,6 +393,7 @@ impl MatchSelectionGameModel {
             opponent_profile: OpponentSelectionProfile::neutral(),
             environmental_profile: EnvironmentSelectionProfile::neutral_home(),
             squad_state: SquadStateProfile::from_signals(available_len, staff),
+            board_advice: BoardSelectionAdvice::default(),
             coach_tendencies: CoachSelectionTendencies::from_profile(
                 &profile,
                 ctx.philosophy.as_ref(),
@@ -387,6 +461,7 @@ impl Default for MatchSelectionGameModel {
                 depth: 0.5,
                 medical_quality: 0.5,
             },
+            board_advice: BoardSelectionAdvice::default(),
             coach_tendencies: CoachSelectionTendencies::neutral(),
         }
     }
@@ -495,6 +570,7 @@ pub enum EligibilityDecision {
 pub enum EligibilityReason {
     Injured,
     SuspendedInCompetition,
+    Unregistered,
     CupTied,
     LoanClause,
     LoanExpired,
@@ -516,6 +592,24 @@ pub enum EligibilityReason {
 pub struct EligibilityEvaluator;
 
 impl EligibilityEvaluator {
+    /// Sending a loanee to the reserves remains a club choice. An unavailable
+    /// competition place, injury or suspension is outside his matchday chances.
+    pub(crate) fn loan_opportunity(
+        player: &Player,
+        fixture: &FixtureEligibility,
+        date: NaiveDate,
+        friendly: bool,
+    ) -> bool {
+        matches!(
+            Self::evaluate(player, fixture, date, friendly),
+            EligibilityDecision::Eligible
+                | EligibilityDecision::SoftLimited { .. }
+                | EligibilityDecision::HardBlocked {
+                    reason: EligibilityReason::WithAnotherSide
+                }
+        )
+    }
+
     pub fn evaluate(
         player: &Player,
         fixture: &FixtureEligibility,
@@ -531,6 +625,9 @@ impl EligibilityEvaluator {
         }
         if !is_friendly && player.is_suspended_in(fixture.family) {
             return blocked(EligibilityReason::SuspendedInCompetition);
+        }
+        if !is_friendly && !fixture.registered(player) {
+            return blocked(EligibilityReason::Unregistered);
         }
         if fixture.club_id.is_some()
             && player

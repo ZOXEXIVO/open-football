@@ -239,7 +239,14 @@ impl MarketDiscoveryDiagnosis {
             TransferPlausibilityReason::UnaffordableFee => {
                 AvailabilityBlockReason::AskingPriceTooHigh
             }
-            TransferPlausibilityReason::PlayingOnLoan => AvailabilityBlockReason::TooEarly,
+            TransferPlausibilityReason::PlayingOnLoan
+            |TransferPlausibilityReason::ProtectedByOwner
+            |TransferPlausibilityReason::ExistingCommitment
+            |TransferPlausibilityReason::FutureEnquiry => AvailabilityBlockReason::TooEarly,
+            TransferPlausibilityReason::RegistrationUnavailable
+            |TransferPlausibilityReason::OwnRegistration
+            |TransferPlausibilityReason::MissingSeller
+            |TransferPlausibilityReason::RightsExpire => AvailabilityBlockReason::NoPlausibleBuyer,
             TransferPlausibilityReason::NoSportingUpside => {
                 AvailabilityBlockReason::NoAffordableSquadNeed
             }

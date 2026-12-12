@@ -73,6 +73,13 @@ pub enum TransferPlausibilityReason {
     NoSportingUpside,
     LoanNotCredible,
     PlayingOnLoan,
+    OwnRegistration,
+    MissingSeller,
+    RightsExpire,
+    ProtectedByOwner,
+    ExistingCommitment,
+    RegistrationUnavailable,
+    FutureEnquiry,
     /// Real-world country-pair friction closes this route on the
     /// current sim date — see
     /// [`TransferRoutePolicy::is_blocked`]. The only
@@ -260,6 +267,7 @@ impl TransferMoveAssessment {
 /// What only the caller knows about the move it asks about.
 #[derive(Debug, Clone, Copy)]
 pub struct MoveTerms {
+    pub timing: MoveTiming,
     pub is_loan: bool,
     /// Nobody on his side put him on the market: the club reaches out cold.
     pub unsolicited: bool,
@@ -272,9 +280,17 @@ pub struct MoveTerms {
     pub manager_affinity: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveTiming {
+    Immediate,
+    AfterLoan,
+    LaterLoan,
+}
+
 impl MoveTerms {
     pub fn purchase(unsolicited: bool) -> Self {
         MoveTerms {
+            timing: MoveTiming::Immediate,
             is_loan: false,
             unsolicited,
             fee: None,

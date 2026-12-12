@@ -72,6 +72,9 @@ impl InternationalAppearance<'_> {
                 is_keeper,
                 self.team_goals_against,
             );
+            if let Some(date) = context.date {
+                player.international_appearance(date, side.level, self.position);
+            }
         }
         fresh
     }

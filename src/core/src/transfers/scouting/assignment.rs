@@ -11,10 +11,9 @@
 
 use super::*;
 use crate::StaffKnowledge;
+use crate::club::player::mind::observation::CareerComparison;
 use crate::transfers::ReportBasis;
-use crate::transfers::gate::{
-    MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility,
-};
+use crate::transfers::gate::{PursuitAction, TransferMoveAssessment, TransferMovePlausibility};
 use crate::transfers::pipeline::ReportRiskFlag;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
@@ -220,12 +219,12 @@ impl<'a> ClubScan<'a> {
         if matching.is_empty() {
             return;
         }
-        let matching = self.prefilter(assignment, matching);
+        let mut matching = self.prefilter(assignment, matching);
 
         let obs_per_day = config.observations_per_day(judging_ability);
 
         for _obs_round in 0..obs_per_day.min(matching.len()) {
-            self.observation_round(
+            let picked = self.observation_round(
                 assignment,
                 &matching,
                 judging_ability,
@@ -233,6 +232,9 @@ impl<'a> ClubScan<'a> {
                 scout_knowledge,
                 scout_known_regions,
             );
+            if CareerComparison::enabled() {
+                matching.retain(|p| p.player_id != picked);
+            }
         }
     }
 
@@ -260,9 +262,9 @@ impl<'a> ClubScan<'a> {
             // anyone who can wear it is a candidate for it. The pools
             // are already bucketed the same way, so this only re-states
             // the contract for callers that pass an unbucketed slice.
-            if p.club_id == club.id
+            if p.seller_id()
+                .is_none_or(|id| id == club.id || club.is_rival(id))
                 || !p.coverage.covers_group(target_group)
-                || club.is_rival(p.club_id)
             {
                 return false;
             }
@@ -277,7 +279,7 @@ impl<'a> ClubScan<'a> {
                 .get(&p.player_id)
                 .is_some_and(|screens| screens.contains(&(job, role.latest_match)))
                 && (role.for_shirt().is_none() || job.follow_up(role) != FollowUp::Pass)
-                && TransferMovePlausibility::read(suitor, p, MoveTerms::purchase(true), market_map)
+                && TransferMovePlausibility::read(suitor, p, job.terms(p), market_map)
                     .reaches(job.action().needs())
         };
 
@@ -287,7 +289,7 @@ impl<'a> ClubScan<'a> {
                 || scout_known_regions.contains(&p.region)
                 || suitor.tournaments.observed(&p.experience).is_some()
         };
-        let followed: FxHashSet<_> = assignment
+        let mut followed: FxHashSet<_> = assignment
             .observations
             .iter()
             .map(|o| o.player_id)
@@ -307,6 +309,26 @@ impl<'a> ClubScan<'a> {
         // the department's existing data-screen capacity is filled. A scarce
         // shirt still examines the whole market when it needs to find a name.
         let capacity = self.config.data_prefilter.pool_size_at_zero_skill;
+        let tipped = club
+            .transfer_plan
+            .scout_tips
+            .iter()
+            .filter_map(|tip| {
+                pool.known
+                    .get(&tip.player())
+                    .copied()
+                    .filter(|p| tip.matches(p))
+            })
+            .filter(in_reach)
+            .filter(|p| {
+                !followed.contains(&p.player_id) && club.transfer_plan.tip_priority(p, date) > 0.0
+            })
+            .filter(player_filter)
+            .take(capacity)
+            .collect::<Vec<_>>();
+        let remaining = capacity.saturating_sub(tipped.len());
+        followed.extend(tipped.iter().map(|p| p.player_id));
+        matching.extend(tipped);
         let offset = (date.num_days_from_ce() as usize)
             .wrapping_mul(capacity)
             .wrapping_add(assignment.id as usize * 97)
@@ -320,7 +342,7 @@ impl<'a> ClubScan<'a> {
                     .filter(in_reach)
                     .filter(|p| !followed.contains(&p.player_id))
                     .filter(player_filter)
-                    .take(capacity),
+                    .take(remaining),
             );
         }
         matching
@@ -391,7 +413,8 @@ impl<'a> ClubScan<'a> {
                         score * assignment.age_preference(p.age)
                             + jitter
                             + language_bonus
-                            + market_bonus,
+                            + market_bonus
+                            + club.transfer_plan.tip_priority(p, self.date),
                     )
                 })
                 .collect();
@@ -415,10 +438,12 @@ impl<'a> ClubScan<'a> {
         judging_potential: u8,
         scout_knowledge: Option<&StaffKnowledge>,
         scout_known_regions: &[ScoutingRegion],
-    ) {
+    ) -> u32 {
         let config = self.config;
         let country_id = self.country_id;
-        let target = Self::pick_target(assignment, matching, config);
+        let target = ScoutingJob::assigned(assignment)
+            .priority(&self.club.transfer_plan, matching, self.date)
+            .unwrap_or_else(|| Self::pick_target(assignment, matching, config));
 
         // Region penalty blends structural knowledge (in known_regions?)
         // with empirical experience (familiarity, 0-100). A veteran
@@ -463,6 +488,7 @@ impl<'a> ClubScan<'a> {
                 assessed_potential,
             },
         );
+        target.player_id
     }
 
     /// Deepen existing knowledge most of the time, widen the pool
@@ -561,7 +587,7 @@ impl<'a> ClubScan<'a> {
         let assessment = TransferMovePlausibility::read(
             &self.suitor,
             target,
-            MoveTerms::purchase(true),
+            ScoutingJob::assigned(assignment).terms(target),
             self.market_map,
         );
 

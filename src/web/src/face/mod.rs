@@ -1,21 +1,10 @@
-mod beard;
-mod body;
-mod canvas;
-mod color;
-mod features;
-mod generator;
-mod geometry;
-mod hair;
-mod identity;
+#[path = "drawing.rs"]
+mod drawing;
+mod photo;
 pub mod routes;
-mod shading;
 pub mod skin;
-mod tones;
 
-/// Cache-busting version for /face.svg URLs. Responses are served
-/// `immutable`, so bump this whenever generator output changes — every
-/// template injects it via `{{ crate::face::FACE_VERSION }}`.
-pub const FACE_VERSION: u32 = 16;
+pub use drawing::FACE_VERSION;
 
 /// Where the real head shots live: the picture library every `<img>` on the
 /// site already points at, and the first thing the match viewer tries for a
@@ -32,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use core::utils::DateUtils;
-use generator::{FaceFrame, FacePortrait};
+use drawing::{FaceFrame, FacePortrait};
 use skin::CountrySkin;
 
 use crate::GameAppData;

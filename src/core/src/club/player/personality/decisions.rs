@@ -1,3 +1,4 @@
+use crate::club::player::model::coaching::CoachingPlan;
 use crate::club::player::model::pledge::RecruitmentPledge;
 use crate::club::player::model::settlement::AssuranceOutcome;
 use crate::shared::AppendLog;
@@ -12,6 +13,7 @@ pub struct PlayerDecisionHistory {
     pub recruitment_pledges: Vec<RecruitmentPledge>,
     pub last_mentoring_session: Option<(NaiveDate, u32, bool)>,
     pub development_talks: Vec<PitchReply>,
+    pub coaching_plans: Vec<CoachingPlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +51,7 @@ impl PlayerDecisionHistory {
             recruitment_pledges: Vec::new(),
             last_mentoring_session: None,
             development_talks: Vec::new(),
+            coaching_plans: Vec::new(),
         }
     }
 

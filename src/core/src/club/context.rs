@@ -1,3 +1,5 @@
+use chrono::NaiveDate;
+
 #[derive(Clone)]
 pub struct ClubContext<'c> {
     pub id: u32,
@@ -17,6 +19,7 @@ pub struct ClubContext<'c> {
     /// Tier of the main team's primary league (1 = top flight, 2 = second
     /// division, …). Drives the TV revenue ladder.
     pub main_league_tier: u8,
+    pub promotion_until: Option<NaiveDate>,
     /// Best physiotherapy score on the club staff (0.0-1.0).
     /// Drives injury recovery speedup and preventive rest.
     pub medical_quality: f32,
@@ -73,6 +76,7 @@ impl<'c> ClubContext<'c> {
             total_league_matches: 0,
             league_matches_played: 0,
             main_league_tier: 1,
+            promotion_until: None,
             medical_quality: 0.35,
             sports_science_quality: 0.35,
             youth_coaching_quality: 0.35,

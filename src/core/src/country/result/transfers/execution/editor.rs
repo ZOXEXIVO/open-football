@@ -31,7 +31,7 @@ impl TransferExecutor {
             .players
             .find(player_id)
             .ok_or(LoanEditError::NotFound)?;
-        if owner.id == borrower_id || player.is_on_loan() {
+        if owner.id == borrower_id || player.is_on_loan() || player.future_purchase.is_some() {
             return Err(LoanEditError::InvalidLoan);
         }
         let (bci, bcoi, bcli, bti) = data

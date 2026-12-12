@@ -47,6 +47,7 @@ impl TitleEvidence {
 /// player's own response if asked to change those terms.
 #[derive(Debug, Clone, Copy)]
 pub struct RecruitmentPledge {
+    pub registration: u32,
     /// The successor who discussed the remaining work, and the player's answer.
     pub coaching_succession: Option<(NaiveDate, u32, bool)>,
     pub coaching_days: u16,
@@ -83,6 +84,7 @@ impl RecruitmentPledge {
                 .origin
                 .club
                 .is_none_or(|club| club == self.pitch.club_id)
+            && self.registration == promise.origin.registration
             && self.signed_on == promise.made_on
             && promise.made_by_staff_id == Some(self.pitch.manager_id)
             && Self::manager_promise(self.pitch.claim) == Some(promise.kind)
@@ -160,7 +162,8 @@ impl Player {
     ) {
         if pitch.player_id != self.id
             || self.decision_history.recruitment_pledges.iter().any(|p| {
-                p.pitch.manager_id == pitch.manager_id
+                p.registration == self.registration
+                    && p.pitch.manager_id == pitch.manager_id
                     && p.pitch.club_id == pitch.club_id
                     && p.pitch.opening_id == pitch.opening_id
                     && p.pitch.proposed_on == pitch.proposed_on
@@ -173,6 +176,7 @@ impl Player {
             block.assign(self, signed_on);
         }
         let pledge = RecruitmentPledge {
+            registration: self.registration,
             coaching_succession: None,
             coaching_days: 0,
             last_coaching_day: None,
@@ -214,6 +218,11 @@ impl Player {
             .filter(|p| p.signed_on <= date && p.coaching_review.is_none())
             .filter_map(|p| p.pitch.coaching)
             .find(|b| b.starts_on <= date && b.review_on >= date)
+            .or_else(|| {
+                self.current_coaching()
+                    .and_then(|p| p.block)
+                    .filter(|b| b.starts_on <= date && date <= b.review_on)
+            })
     }
 
     pub(crate) fn attend_coaching(

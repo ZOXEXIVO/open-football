@@ -1,5 +1,7 @@
 use super::{FootballObserver, RoleAssessment};
-use crate::club::player::statistics::AppearanceEvidence;
+use crate::TeamType;
+use crate::club::player::mind::observation::CareerComparison;
+use crate::club::player::statistics::{AppearanceCompetition, AppearanceEvidence};
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType, PlayerStatistics};
 use chrono::NaiveDate;
@@ -185,6 +187,66 @@ impl AbilityEstimator {
 pub struct DevelopmentFormEvidence;
 
 impl DevelopmentFormEvidence {
+    /// A run for this club in the player's own position. A senior start
+    /// spends the opportunity, so the same displays cannot keep winning it.
+    pub(crate) fn senior_trial(player: &Player, club: u32, date: NaiveDate) -> f32 {
+        if !CareerComparison::enabled() || player.positions.is_goalkeeper() {
+            return 0.0;
+        }
+        let role = player.position();
+        // One bit per day keeps duplicate fixtures from becoming a run.
+        let mut strong_days = 0u64;
+        let mut minutes = 0;
+        let mut grades = 0.0;
+        let mut last_start = None;
+        for row in player.public_appearances(date) {
+            let ctx = &row.context;
+            let (Some(day), Some(tier), Some(competition)) =
+                (ctx.date, ctx.team_type, ctx.competition)
+            else {
+                continue;
+            };
+            let age = (date - day).num_days();
+            if !(1..=42).contains(&age)
+                || ctx.club_id != Some(club)
+                || ctx.national_side.is_some()
+                || (competition == AppearanceCompetition::Friendly
+                    && !ctx.youth_league(&ctx.competition_slug))
+            {
+                continue;
+            }
+            if tier == TeamType::Main {
+                if row.starts.is_some_and(|count| count > 0) {
+                    last_start = last_start.max(Some(day));
+                }
+                continue;
+            }
+            if row.position != Some(role) || row.appearances != 1 {
+                continue;
+            }
+            let (Some(played), Some(grade)) = (row.minutes, row.performance.and_then(|m| m.rating))
+            else {
+                continue;
+            };
+            let played = played.min(90);
+            minutes += played;
+            grades += grade * played as f32;
+            if played >= 45 && grade >= 7.3 {
+                strong_days |= 1 << age;
+            }
+        }
+        if strong_days.count_ones() < 3 || minutes < 225 {
+            return 0.0;
+        }
+        let latest = strong_days.trailing_zeros();
+        if last_start.is_some_and(|day| (date - day).num_days() <= i64::from(latest)) {
+            return 0.0;
+        }
+        let recency = ((28.0 - latest as f32) / 14.0).clamp(0.0, 1.0);
+        let quality = ((grades / minutes as f32 - 7.1) / 0.9).clamp(0.0, 1.0);
+        quality * recency
+    }
+
     /// The busier of the friendly / official buckets and its appearance
     /// count (starts + sub cameos).
     fn bucket(player: &Player) -> (&PlayerStatistics, u16) {

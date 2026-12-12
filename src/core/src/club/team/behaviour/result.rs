@@ -7,26 +7,39 @@ use crate::club::player::interaction::{
 use crate::club::player::model::assurance::{
     AssuranceObservation, AssuranceOffer, AssuranceSource, ConsequenceContext,
 };
+use crate::club::player::model::settlement::AssuranceId;
 use crate::club::staff::coach::standing::{EvidenceLens, StandingEvidence};
 use crate::club::staff::perception::CoachProfile;
 use crate::context::GlobalContext;
 use crate::league::result::LeagueProcessAccess;
 use crate::transfers::deal::pitch::RecruitmentPitch;
+use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::{
     ChangeType, ConflictLocation, HappinessEventCause, HappinessEventChangeKind,
     HappinessEventContext, HappinessEventEvidence, HappinessEventFollowUp, HappinessEventScope,
     HappinessEventSeverity, HappinessEventType, LoanEventContext, LoanEventKind,
     ManagerInteractionEventContext, ManagerInteractionTone, ManagerInteractionTopic, Player,
     PlayerAcceptance, PlayerHappiness, PlayerPositionType, PlayerSquadStatus, PlayerStatusType,
-    PromiseKind, RelationshipChange, TeammateConflictContext, TeammateConflictReason,
+    PrivateTalkReason, PromiseKind, RelationshipChange, TeammateConflictContext,
+    TeammateConflictReason,
 };
+use crate::{Club, Country, PlayerCollection};
 use chrono::{Duration, NaiveDate};
 use std::cmp::Ordering;
+
+struct CoachingOpening {
+    player: u32,
+    registration: u32,
+    share: f32,
+}
 
 pub struct TeamBehaviourResult {
     pub players: PlayerBehaviourResult,
     pub manager_talks: Vec<ManagerTalkResult>,
     development_talk: Option<(u32, u32)>,
+    training_team: Option<u32>,
+    openings: Vec<CoachingOpening>,
+    pub(super) delayed_reviews: Vec<AssuranceId>,
     /// Head-coach-approved mutual contract terminations pending finance
     /// and player-state commit. Applied in `process()`.
     pub contract_terminations: Vec<ContractTermination>,
@@ -66,6 +79,9 @@ impl TeamBehaviourResult {
             players: PlayerBehaviourResult::new(),
             manager_talks: Vec::new(),
             development_talk: None,
+            training_team: None,
+            openings: Vec::new(),
+            delayed_reviews: Vec::new(),
             contract_terminations: Vec::new(),
             fines: Vec::new(),
         }
@@ -97,15 +113,17 @@ impl TeamBehaviourResult {
 
     pub(super) fn stage_development_talk(
         &mut self,
-        players: &crate::PlayerCollection,
+        players: &PlayerCollection,
         ctx: &GlobalContext<'_>,
     ) {
         let Some(team) = &ctx.team else { return };
         let date = ctx.simulation.date.date();
+        self.training_team = Some(team.id);
         self.development_talk = players
             .iter()
             .filter(|p| {
                 p.wants_development_talk(date)
+                    && p.current_coaching().is_none()
                     && !self.manager_talks.iter().any(|t| t.player_id == p.id)
             })
             .max_by(|a, b| a.attributes.ambition.total_cmp(&b.attributes.ambition))
@@ -234,6 +252,28 @@ impl TeamBehaviourResult {
         }
     }
 
+    // A club worker can see only its own squad. Read the other clubs' signed
+    // commitments before the split, but review the work after today's training.
+    pub(crate) fn project_coaching(&mut self, country: &Country, club: &Club, day: NaiveDate) {
+        let Some(team) = self.training_team.and_then(|id| club.teams.find(id)) else {
+            return;
+        };
+        for talk in self
+            .manager_talks
+            .iter()
+            .filter(|t| t.talk_type.concerns_work())
+        {
+            let Some(player) = team.players.find(talk.player_id) else {
+                continue;
+            };
+            self.openings.push(CoachingOpening {
+                player: player.id,
+                registration: player.registration,
+                share: ArrivalProjection::home_share(country, club.id, player, day),
+            });
+        }
+    }
+
     fn process_manager_talks<D: LeagueProcessAccess>(&self, data: &mut D) {
         let sim_date = data.date().date();
 
@@ -242,8 +282,38 @@ impl TeamBehaviourResult {
                 .indexes()
                 .and_then(|i| i.get_player_location(talk.player_id))
                 .map(|(_, _, id, _)| id);
+            let work = self.training_team.and_then(|team_id| {
+                if !talk.talk_type.concerns_work() {
+                    return None;
+                }
+                let team = data.team(team_id)?;
+                let player = team.players.find(talk.player_id)?;
+                let share = self
+                    .openings
+                    .iter()
+                    .find(|o| o.player == player.id && o.registration == player.registration)
+                    .map(|o| o.share)
+                    .or_else(|| {
+                        let country = data.country_by_club(team.club_id)?;
+                        Some(ArrivalProjection::home_share(
+                            country,
+                            team.club_id,
+                            player,
+                            sim_date,
+                        ))
+                    })?;
+                player.coaching_conversation(team, share, talk.staff_id, sim_date, talk.success)
+            });
             if let Some(player) = data.player_mut(talk.player_id) {
+                if let Some(plan) = work {
+                    player.agree_coaching(plan);
+                }
                 player.apply_manager_talk(talk, sim_date, club);
+            }
+        }
+        for &id in &self.delayed_reviews {
+            if let Some(player) = data.player_mut(id.player) {
+                player.delay_review(id, sim_date);
             }
         }
     }
@@ -412,6 +482,12 @@ impl Player {
                         );
                         promise_created = true;
                     }
+                }
+                ManagerTalkType::Objective(PrivateTalkReason::CaptaincyOrStatus)
+                    if self.can_offer_leadership(talk.staff_id, sim_date) =>
+                {
+                    self.record_assurance(ManagerPromiseKind::Captaincy, sim_date, 90, offer);
+                    promise_created = true;
                 }
                 ManagerTalkType::TransferDiscussion => {
                     // Coach agreed to consider sale next window. Record
@@ -1173,6 +1249,7 @@ pub struct ManagerTalkResult {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ManagerTalkType {
+    Objective(PrivateTalkReason),
     PlayingTimeTalk,
     MoraleTalk,
     TransferDiscussion,
@@ -1190,6 +1267,12 @@ pub enum ManagerTalkType {
 }
 
 impl ManagerTalkType {
+    pub(super) fn concerns_work(&self) -> bool {
+        matches!(
+            self,
+            Self::Objective(PrivateTalkReason::Development | PrivateTalkReason::TacticalRole)
+        )
+    }
     /// Translate the legacy talk type into the new [`InteractionTopic`]
     /// taxonomy. Used by `process_manager_talks` so the interaction log uses
     /// the football-specific topics rather than the implementation-shaped
@@ -1208,6 +1291,7 @@ impl ManagerTalkType {
                 InteractionTopic::TransferRequest
             }
             ManagerTalkType::LoanRequest => InteractionTopic::LoanRequest,
+            ManagerTalkType::Objective(reason) => reason.interaction_topic(),
         }
     }
 }
@@ -1333,6 +1417,7 @@ impl ManagerInteractionTopicMapper {
                 ManagerInteractionTopic::Other
             }
             ManagerTalkType::LoanRequest => ManagerInteractionTopic::Other,
+            ManagerTalkType::Objective(reason) => reason.as_manager_topic(),
         }
     }
 }
@@ -2103,6 +2188,101 @@ mod severity_cap_tests {
     /// unhappiness, but never that of a player the club is moving on: his
     /// grievance is that he is not wanted, and clearing it reset the
     /// six-month clock behind his own transfer request every week.
+    fn discuss(p: &mut Player, day: NaiveDate, reason: PrivateTalkReason) {
+        p.apply_manager_talk(
+            &ManagerTalkResult {
+                player_id: p.id,
+                staff_id: 7,
+                talk_type: ManagerTalkType::Objective(reason),
+                success: true,
+                morale_change: 3.0,
+                relationship_change: 0.2,
+                tone: InteractionTone::Supportive,
+                honest_framing: true,
+                mood_before: 50.0,
+            },
+            day,
+            Some(12),
+        );
+    }
+
+    #[test]
+    fn personal_ties_m16() {
+        use crate::club::player::mind::MindSituation;
+        use crate::club::player::model::SquadStandingView;
+        let today = Fixtures::date(2026, 6, 1);
+        let mut p = Fixtures::player(1);
+        p.squad_standing_view = Some(SquadStandingView {
+            head_coach_id: 7,
+            is_vice_captain: true,
+            ..Default::default()
+        });
+        let s = MindSituation {
+            is_vice_captain: true,
+            starter_ratio: 0.9,
+            days_at_club: 1000,
+            in_first_team: true,
+            contract_days_left: 150,
+            appearances_tracked: 15,
+            ambition: 15.0,
+            ..MindSituation::neutral()
+        };
+        p.review_objective(&s, today, 12);
+        assert!(p.objective_request(today).is_none());
+        p.led_as_deputy(today);
+        p.review_objective(&s, today, 12);
+        assert_eq!(
+            p.objective_request(today),
+            Some(PrivateTalkReason::CaptaincyOrStatus)
+        );
+        let mut changed = p.clone();
+        changed.squad_standing_view.as_mut().unwrap().head_coach_id = 8;
+        discuss(&mut changed, today, PrivateTalkReason::CaptaincyOrStatus);
+        assert!(!changed.leadership_pledged(today));
+        discuss(&mut p, today, PrivateTalkReason::CaptaincyOrStatus);
+        assert!(p.leadership_pledged(today));
+        assert_eq!(
+            p.interactions.entries.last().unwrap().topic,
+            InteractionTopic::Leadership
+        );
+        assert!(p.objective_request(today).is_none());
+    }
+
+    #[test]
+    fn personal_ties_m17() {
+        use crate::club::player::mind::{ActorRef, EpisodeKind, MindSituation};
+        let today = Fixtures::date(2026, 6, 1);
+        let mut p = Fixtures::player(1);
+        let s = MindSituation {
+            in_first_team: true,
+            starter_ratio: 0.95,
+            appearances_tracked: 14,
+            ..MindSituation::neutral()
+        };
+        let ctx = p.mind_context(today, Some(12));
+        p.mind
+            .remember(EpisodeKind::CaptaincyRemoved, ActorRef::club(12), &ctx);
+        p.review_objective(&s, today, 12);
+        let reason = PrivateTalkReason::CaptaincyOrStatus;
+        assert_eq!(p.objective_request(today), Some(reason));
+        discuss(&mut p, today, reason);
+        p.review_objective(&s, today, 12);
+        assert!(p.objective_request(today).is_none());
+        assert!(p.promises.is_empty());
+    }
+
+    #[test]
+    fn asking_about_the_continental_list_cannot_create_a_minutes_promise() {
+        let today = Fixtures::date(2026, 6, 1);
+        let mut p = Fixtures::player(1);
+        discuss(&mut p, today, PrivateTalkReason::ContinentalRegistration);
+        assert!(p.promises.is_empty());
+        assert_eq!(
+            p.interactions.entries.last().unwrap().topic,
+            InteractionTopic::ContractStatus
+        );
+    }
+
     #[test]
     fn a_promise_does_not_clear_the_unhappiness_of_a_player_being_moved_on() {
         let now = Fixtures::midnight(2026, 6, 1);

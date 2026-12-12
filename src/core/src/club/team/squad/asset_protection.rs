@@ -1885,6 +1885,8 @@ mod tests {
                 let at = Fx::date() - chrono::Duration::days(day);
                 let mut session = PlayerTrainingResult::empty(p.id);
                 session.report = Some(SessionReport {
+                    drill: None,
+                    registration: p.registration,
                     date: at,
                     place: TrainingPlace {
                         club: Some(100),

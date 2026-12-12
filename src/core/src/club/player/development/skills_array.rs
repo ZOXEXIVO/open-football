@@ -213,6 +213,10 @@ impl SkillCategory {
 }
 
 impl Player {
+    pub(crate) fn skill_level(&self, skill: SkillKey) -> f32 {
+        self.skills_to_array()[skill.idx()]
+    }
+
     pub(super) fn skills_to_array(&self) -> [f32; SKILL_COUNT] {
         let t = &self.skills.technical;
         let m = &self.skills.mental;

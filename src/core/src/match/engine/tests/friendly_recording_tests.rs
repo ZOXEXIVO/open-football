@@ -83,20 +83,24 @@ fn a_friendly_is_recorded_on_the_same_flag_as_a_league_match() {
     // bug this guards.
     MatchRuntime::set_recordings_mode(true);
     let (recorded, reach_ms) = friendly_recording("friendly-on", 100);
-    assert!(
-        recorded,
-        "a friendly played with recordings enabled produced no track at all"
-    );
-    // How MUCH of the match it keeps is `goal_clip_recording_tests`' business;
-    // all this needs is that the recorder was reached and kept running to the
-    // end. Measured against `MATCH_TIME_MS` rather than a literal, because a
-    // debug build plays 5-minute halves and a release build 45 — the first
-    // draft of this hardcoded ten minutes and failed on the exact number that
-    // proves it worked.
-    assert!(
-        reach_ms >= MATCH_TIME_MS - 60_000,
-        "the friendly's recording stops at {reach_ms} ms of a {MATCH_TIME_MS} ms match"
-    );
+    if cfg!(feature = "match-stub") {
+        assert!(!recorded, "a simulated scoreline must not invent a track");
+    } else {
+        assert!(
+            recorded,
+            "a friendly played with recordings enabled produced no track at all"
+        );
+        // How MUCH of the match it keeps is `goal_clip_recording_tests`' business;
+        // all this needs is that the recorder was reached and kept running to the
+        // end. Measured against `MATCH_TIME_MS` rather than a literal, because a
+        // debug build plays 5-minute halves and a release build 45 — the first
+        // draft of this hardcoded ten minutes and failed on the exact number that
+        // proves it worked.
+        assert!(
+            reach_ms >= MATCH_TIME_MS - 60_000,
+            "the friendly's recording stops at {reach_ms} ms of a {MATCH_TIME_MS} ms match"
+        );
+    }
 
     // ── …and the flag still turns it off.
     //

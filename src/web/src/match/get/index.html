@@ -525,7 +525,7 @@
             return;
         }
         shown = percent;
-        fill.style.width = (percent ?? 0) + "%";
+        fill.style.transform = "scaleX(" + (percent ?? 0) / 100 + ")";
         if (percent === null) {
             track.removeAttribute("aria-valuenow");
         } else {
@@ -538,7 +538,7 @@
             return;
         }
         done = true;
-        fill.style.width = "100%";
+        fill.style.transform = "scaleX(1)";
         track.setAttribute("aria-valuenow", "100");
         loader.classList.add("match-loader-gone");
         // After the fade, so the canvas is not left under a transparent box
@@ -687,89 +687,6 @@
             } catch {
                 complete(null);
             }
-        });
-    }
-
-    async function startRenderWorker(module, config) {
-        if (typeof canvas.transferControlToOffscreen !== "function" || signal.aborted) {
-            return false;
-        }
-        const { MatchRenderHost } = await import("/static/js/match-render-host.js?v={{ match_render_host_version }}");
-        if (signal.aborted) {
-            return false;
-        }
-        let worker;
-        try {
-            worker = new Worker("/static/js/match-render-worker.js?v={{ match_render_worker_version }}");
-        } catch {
-            return false;
-        }
-        const host = new MatchRenderHost(canvas, worker, signal);
-        return new Promise((resolve) => {
-            let transferred = false;
-            let stopped = false;
-            const stop = () => {
-                if (stopped) {
-                    return;
-                }
-                stopped = true;
-                worker.terminate();
-                signal.removeEventListener("abort", stop);
-                resolve(false);
-            };
-            signal.addEventListener("abort", stop, { once: true });
-            function report(error) {
-                if (transferred) {
-                    fail(error);
-                    startup.abort();
-                } else {
-                    stop();
-                }
-            }
-            worker.addEventListener("error", (event) => {
-                event.preventDefault();
-                report(event.message || "match renderer worker failed");
-            });
-            worker.addEventListener("messageerror", () => report("match renderer worker response could not be read"));
-            worker.addEventListener("message", ({ data }) => {
-                if (stopped) {
-                    return;
-                }
-                if (data.type === "capabilities") {
-                    if (!data.rendering) {
-                        stop();
-                        return;
-                    }
-                    try {
-                        const offscreen = canvas.transferControlToOffscreen();
-                        transferred = true;
-                        const handheld = matchMedia("(any-pointer: coarse)").matches
-                            || navigator.maxTouchPoints > 1 || /iPhone|iPad|Android|Mobile/.test(navigator.userAgent);
-                        worker.postMessage({
-                            type: "start", canvas: offscreen, module, config, glueUrl, handheld, ...host.size(),
-                        }, [offscreen]);
-                        host.watch();
-                        resolve(true);
-                    } catch (error) {
-                        report(error);
-                    }
-                } else if (data.type === "starting") {
-                    show("starting", STARTING_AT);
-                } else if (data.type === "input-accepted") {
-                    host.acknowledge();
-                } else if (data.type === "match-viewer-audio") {
-                    host.playAudio(data.detail);
-                } else if (data.type === "match-viewer-portrait") {
-                    host.decodePortrait(data);
-                } else if (data.type === "match-viewer-progress") {
-                    if (["recording", "squad", "ready"].includes(data.detail.phase)) {
-                        host.focusIfFree();
-                    }
-                    document.dispatchEvent(new CustomEvent(data.type, { detail: data.detail }));
-                } else if (data.type === "match-viewer-error") {
-                    report(data.detail);
-                }
-            });
         });
     }
 
@@ -946,32 +863,52 @@
         return config;
     }
 
-    async function startViewer() {
-        const refreshRate = displayRefresh();
-        const [glue, module] = await Promise.all([
-            import(glueUrl),
-            compileInWorker(),
-        ]);
-        if (signal.aborted) {
-            return;
-        }
-        if (module) {
-            preparing();
-            await paintBeforeWork();
-            const config = viewerConfig(await refreshRate);
-            if (await startRenderWorker(module, config)) {
-                return;
+    // The lineup starts as soon as the replay can draw. Warm a small
+    // number of same-origin photos while the shaders link. The renderer
+    // still owns decoding, validation and the per-player fallback.
+    async function warmHeadshots(players) {
+        const queue = (players || []).filter(player => player.starting &&
+            player.photo === "/api/players/" + player.id + "/photo.png");
+        async function next() {
+            while (queue.length && !done && !signal.aborted) {
+                const player = queue.shift();
+                try {
+                    const image = await fetch(player.photo, {signal, cache: "force-cache"});
+                    if (image.ok) await image.arrayBuffer();
+                } catch {
+                    // An unavailable photo never gates the match.
+                }
             }
         }
-        if (signal.aborted) {
-            return;
-        }
-        const source = module ?? await directResponse();
-        if (signal.aborted) {
-            return;
-        }
-        await glue.default({ module_or_path: source });
-        const refresh = await refreshRate;
+        await Promise.all([next(), next()]);
+    }
+
+    async function startViewer() {
+        const refreshRate = displayRefresh();
+        const workerUrl = "/static/js/match-render-worker.js?v={{ match_render_worker_version }}";
+        const [host, compiled] = await Promise.all([
+            import("/static/js/match-render-host.js?v={{ match_render_host_version }}").catch(() => null),
+            compileInWorker(),
+        ]);
+        if (signal.aborted) return;
+        // A missing compile worker should not also put the renderer on the page.
+        const source = compiled ?? await directResponse();
+        if (signal.aborted) return;
+        const module = compiled ?? (source instanceof Response && WebAssembly.compileStreaming
+            ? await WebAssembly.compileStreaming(source)
+            : await WebAssembly.compile(source instanceof Response ? await source.arrayBuffer() : source));
+        preparing();
+        await paintBeforeWork();
+        if (signal.aborted) return;
+        const config = viewerConfig(await refreshRate);
+        if (config) void warmHeadshots(config.players);
+        if (host && await host.startRenderWorker({
+            canvas, module, config, glueUrl, workerUrl, signal, fail,
+            starting: () => show("starting", STARTING_AT),
+        })) return;
+        if (signal.aborted) return;
+        const glue = await import(glueUrl);
+        await glue.default({ module_or_path: module });
         if (signal.aborted) {
             return;
         }
@@ -979,7 +916,7 @@
         await paintBeforeWork();
         if (!signal.aborted) {
             viewerStarted = true;
-            glue.MatchViewer.start(JSON.stringify(viewerConfig(refresh)));
+            glue.MatchViewer.start(JSON.stringify(config));
         }
     }
 

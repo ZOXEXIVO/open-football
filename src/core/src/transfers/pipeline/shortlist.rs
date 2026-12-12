@@ -354,7 +354,7 @@ impl ShortlistPass {
                 let reading = TransferMovePlausibility::read(
                     &buyer.suitor,
                     summary,
-                    MoveTerms::purchase(unsolicited),
+                    MoveTerms::purchase(unsolicited).when_available(summary),
                     buyer.market_map,
                 );
                 Some((c.player_id, FileReading::of(&reading, date)))
@@ -1409,6 +1409,9 @@ impl ReportScreen<'_> {
             return None;
         }
         let job = self.assignment;
+        if summary.loan.is_some() && job.horizon == RecruitmentHorizon::Immediate {
+            return None;
+        }
         if let Some(basis) = &report.basis
             && basis.duty != job.duty
         {
@@ -1464,7 +1467,7 @@ impl ReportScreen<'_> {
         let reading = TransferMovePlausibility::read(
             &self.buyer.suitor,
             summary,
-            MoveTerms::purchase(true),
+            MoveTerms::purchase(true).when_available(summary),
             self.buyer.market_map,
         );
         if !reading.reaches(PursuitAction::Shortlist.needs()) {

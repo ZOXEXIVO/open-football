@@ -131,13 +131,14 @@ impl Player {
     ///
     /// Cooldowned hard: being told once is a season-defining moment, and
     /// being told the same thing every month is noise.
-    pub fn on_told_where_he_stands(&mut self, _date: NaiveDate, role: PlannedRole) {
+    pub fn on_told_where_he_stands(&mut self, date: NaiveDate, role: PlannedRole) {
         const COOLDOWN_DAYS: u16 = 180;
         if !role.is_exit_path() {
             return;
         }
         // A man who asked to go and is put up for sale has been given
         // what he asked for.
+        self.mind.career.route_closed(date);
         if role == PlannedRole::ShopWindow && self.statuses.has(PlayerStatusType::Req) {
             return;
         }
@@ -368,8 +369,13 @@ impl Player {
 
         // Manager-relationship: erosion events plus broken promises plus
         // a heavily negative manager_relationship factor.
-        let mgr_signals = self.count_recent(&HappinessEventType::ManagerTrustEroding, 120) as f32
-            * 3.0
+        let unfulfilled = self.happiness.arrival.is_some()
+            && self.happiness.left_out_since_join >= 3
+            && self
+                .happiness
+                .has_recent_event(&HappinessEventType::PromiseBroken, 45);
+        let mgr_signals = if unfulfilled { 2.0 } else { 0.0 }
+            + self.count_recent(&HappinessEventType::ManagerTrustEroding, 120) as f32 * 3.0
             + self.count_recent(&HappinessEventType::PromiseBroken, 120) as f32 * 2.5
             + self.count_recent(&HappinessEventType::ManagerCriticism, 60) as f32 * 0.5
             + (-self.happiness.factors.manager_relationship * 0.3).max(0.0);

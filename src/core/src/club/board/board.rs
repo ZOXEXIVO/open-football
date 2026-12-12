@@ -21,7 +21,7 @@ use crate::club::board::manager::ManagerCandidate;
 use crate::club::board::mandate::MandateLedger;
 use crate::club::board::ownership::{ClubBenefactor, OwnershipModel};
 use crate::club::board::pressure::BoardPressure;
-use crate::club::board::promise::PromiseLedger;
+use crate::club::board::promise::{PromiseLedger, PromiseType};
 use crate::club::board::relationship::ManagerRelationship;
 use crate::club::board::scoring::BoardComponentScores;
 use crate::club::board::takeover::TakeoverWatch;
@@ -34,6 +34,20 @@ use crate::context::GlobalContext;
 use chrono::{Datelike, NaiveDate};
 
 use super::{BoardSchedule, BoardTickContext};
+
+/// Active requests that a manager can weigh when choosing a side.
+/// The board owns the deadlines and the outcome of each request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoardSelectionAdvice {
+    youth_minutes: bool,
+    showcase: Option<u32>,
+}
+
+impl BoardSelectionAdvice {
+    pub fn recommends(&self, player_id: u32, prospect: bool) -> bool {
+        self.showcase == Some(player_id) || (self.youth_minutes && prospect)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ClubBoard {
@@ -210,6 +224,25 @@ pub struct BoardIncomeRead {
     pub annual_wages: i64,
     /// Cash in the bank.
     pub balance: i64,
+}
+
+impl ClubBoard {
+    pub fn selection_advice(&self, day: NaiveDate) -> BoardSelectionAdvice {
+        let mut advice = BoardSelectionAdvice::default();
+        for request in self.promises.active() {
+            if request.created_at > day || request.is_overdue(day) {
+                continue;
+            }
+            match request.promise_type {
+                PromiseType::YouthMinutes => advice.youth_minutes = true,
+                PromiseType::SaleMandate => {
+                    advice.showcase = self.sale_mandate.map(|m| m.player_id)
+                }
+                _ => {}
+            }
+        }
+        advice
+    }
 }
 
 impl Default for ClubBoard {

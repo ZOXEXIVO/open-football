@@ -24,6 +24,7 @@ use crate::club::CareerRunway;
 use crate::club::player::development::DevelopmentRead;
 use crate::club::player::transfer::stage::LevelFloor;
 use crate::transfers::squad::LevelBand;
+use chrono::NaiveDate;
 
 /// How close a player is to his country's side.
 ///
@@ -205,6 +206,8 @@ pub struct MindSituation {
     /// The reputation of the division his club plays in, 0..10000. 0 = no
     /// view: filled by the caller that holds the club.
     pub division_reputation: u16,
+    pub promotion_until: Option<NaiveDate>,
+    pub home_division: u16,
     /// The furthest his level looks like going, 1..200. 0 = no view: filled
     /// by the caller that takes the weekly think.
     pub ceiling: u8,
@@ -265,6 +268,8 @@ impl MindSituation {
             national_standing: NationalStanding::Unknown,
             days_to_main_window_close: u16::MAX,
             division_reputation: 0,
+            promotion_until: None,
+            home_division: 0,
             ceiling: 0,
             heart_club: 0,
             player_id: 0,

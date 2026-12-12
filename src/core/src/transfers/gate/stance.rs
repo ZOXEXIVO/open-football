@@ -414,6 +414,8 @@ impl OfferViewBuilder {
             });
             offer.projected_shares = Some((away.unwrap_or(home), stance.starter_ratio));
         }
+        offer.contract_years = terms.and_then(|t| t.contract_years);
+        offer.projected_role = terms.and_then(|t| t.playing_time.as_ref().map(|r| r.position));
         offer.pitch = terms.and_then(|t| t.pitch);
         if offer.pitch.is_some() {
             offer.alternative_share = country
@@ -525,6 +527,12 @@ impl OfferViewBuilder {
             offered_wage,
             promised_status,
             projected_shares: None,
+            available_from: None,
+            contract_years: None,
+            projected_role: None,
+            continental_entry: buyer_country
+                .club(buyer_club_id)
+                .and_then(|club| club.continental_squads.open_to_signing()),
             settling_support: 0.0,
             pitch: None,
             alternative_share: None,
@@ -632,7 +640,7 @@ mod tests {
 
     fn brazilian_at_arsenal() -> PlayerSummary {
         let mut s = PlayerSummary {
-            loan_parent: None,
+            loan: None,
             listed_loan_fee: None,
             placement_contacts: None,
             experience: Default::default(),

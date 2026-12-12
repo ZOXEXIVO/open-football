@@ -1,10 +1,13 @@
 use crate::PlayerPositionType;
+use crate::club::player::mind::observation::CareerComparison;
 use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::transfers::gate::PursuitAction;
+use crate::transfers::gate::{MoveTerms, PursuitAction};
+use crate::transfers::pipeline::{ClubTransferPlan, PlayerSummary};
 use crate::transfers::pipeline::{
     RecruitmentHorizon, ScoutingAssignment, ScoutingRecommendation, TransferRequest,
 };
+use chrono::NaiveDate;
 
 /// The sporting terms a scout was asked to judge. A change of job makes an old
 /// decision worth reconsidering even if the player has not played again.
@@ -51,6 +54,58 @@ impl ScoutingJob {
             duty: r.duty,
             horizon: r.horizon(),
             minimum: r.min_ability,
+        }
+    }
+
+    /// Give a scarce visit to a player who has actually shown the duty.
+    /// Leave close calls and new prospects in the ordinary discovery draw.
+    pub(super) fn priority<'a>(
+        self,
+        plan: &ClubTransferPlan,
+        candidates: &[&'a PlayerSummary],
+        date: NaiveDate,
+    ) -> Option<&'a PlayerSummary> {
+        if !CareerComparison::enabled()
+            || candidates.len() < 2
+            || !candidates
+                .iter()
+                .any(|c| c.loan.is_some() || plan.tip_priority(c, date) > 0.0)
+        {
+            return None;
+        }
+        let mut best = None;
+        let mut high = 0.0;
+        let mut second = 0.0;
+        for &player in candidates {
+            let role = player.role(self.position, self.duty);
+            let Some(current) = role.for_shirt() else {
+                continue;
+            };
+            let Some(day) = role.latest_match.filter(|d| *d <= date) else {
+                continue;
+            };
+            let age = (date - day).num_days() as f32;
+            let freshness = (1.0 - (age - 21.0).max(0.0) / 90.0).max(0.0);
+            let level = role
+                .duty
+                .map_or(current.level, |d| current.level * 0.7 + d.level * 0.3);
+            let score = level * current.confidence * freshness + plan.tip_priority(player, date);
+            if score > high {
+                second = high;
+                high = score;
+                best = Some(player);
+            } else {
+                second = score.max(second);
+            }
+        }
+        best.filter(|_| high >= 30.0 && high - second >= 6.0)
+    }
+
+    pub fn terms(self, target: &PlayerSummary) -> MoveTerms {
+        let terms = MoveTerms::purchase(true);
+        match self.horizon {
+            RecruitmentHorizon::Immediate => terms,
+            RecruitmentHorizon::Development => terms.when_available(target),
         }
     }
 

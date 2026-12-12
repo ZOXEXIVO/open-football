@@ -32,6 +32,7 @@ use crate::recording::playback::Playback;
 use crate::scene::field::Field;
 use crate::scene::pitch::Pitch;
 use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
@@ -528,6 +529,7 @@ impl Netting {
             steps,
         );
         commands.spawn((
+            NotShadowCaster,
             Mesh3d(Pitch::stock(meshes, mesh)),
             MeshMaterial3d(material.clone()),
             // The vertices already carry the panel's world orientation, so

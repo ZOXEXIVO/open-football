@@ -38,6 +38,7 @@ use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::scouting::recruitment::{
     RecruitmentMeeting, ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring,
 };
+use crate::transfers::scouting::rumours::ScoutTip;
 use crate::transfers::squad::ledger::SellListEntry;
 use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
 use crate::transfers::squad::promotion::PromotionReview;
@@ -74,6 +75,7 @@ pub(super) mod processor {
     use crate::transfers::ScoutingRegion;
     use crate::transfers::loan::guard::ParentLoanView;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
+    use crate::transfers::view::player::LoanMarket;
     use crate::{
         PlayerFieldPositionGroup, PlayerPositionType, PlayerSquadStatus, PositionCoverage,
         RoleLevels,
@@ -130,7 +132,7 @@ pub(super) mod processor {
     /// one. Without it, cross-country candidates used to fall through every
     /// reputation/importance gate because the seller club lookup failed and
     /// the assessment returned "unknown" — read by the pipeline as "allowed".
-    #[derive(Clone)]
+    #[derive(Debug, Clone)]
     pub struct SellerPlausibilityContext {
         /// Selling club main-team reputation, 0.0..1.0 (`overall_score`).
         pub club_reputation_score: f32,
@@ -204,7 +206,7 @@ pub(super) mod processor {
     pub struct PlayerSummary {
         pub listed_loan_fee: Option<f64>,
         pub placement_contacts: Option<Arc<[Option<ProspectDestination>; 3]>>,
-        pub loan_parent: Option<u32>,
+        pub loan: Option<Arc<LoanMarket>>,
         pub experience: RecruitmentExperience,
         pub completed_loans: Vec<CompletedLoanSpell>,
         pub player_id: u32,
@@ -1119,11 +1121,7 @@ impl PlayerObservation {
         }
         let mut totals = [0.0_f32; 3];
         for game in &self.fixtures {
-            let weight = game
-                .evidence
-                .example
-                .minutes
-                .map_or(0.1, |m| m as f32 / 90.0);
+            let weight = Self::weight(&game.evidence);
             let votes = game.scouts.len() as f32;
             for (_, now, later) in &game.scouts {
                 totals[0] += weight * f32::from(*now) / votes;
@@ -1898,6 +1896,8 @@ pub struct ClubTransferPlan {
     /// archived. Drives the "who's watching whom" UI surfaces and the
     /// recruitment meeting agenda.
     pub scout_monitoring: Vec<ScoutPlayerMonitoring>,
+    /// Private leads, kept outside the observation and negotiation records.
+    pub(crate) scout_tips: Vec<ScoutTip>,
 
     /// Recruitment-meeting history. Capped at
     /// `RecruitmentMeeting::HISTORY_CAP` per club; older entries are
@@ -2586,9 +2586,14 @@ impl ClubTransferPlan {
                 MoveTerms::purchase(true)
             };
             let player = world.find(player_id);
-            let read = |terms| match player {
+            let read = |terms: MoveTerms| match player {
                 Some(summary) => FileReading::of(
-                    &TransferMovePlausibility::read(suitor, summary, terms, market_map),
+                    &TransferMovePlausibility::read(
+                        suitor,
+                        summary,
+                        terms.when_available(summary),
+                        market_map,
+                    ),
                     date,
                 ),
                 None => FileReading {
@@ -2650,7 +2655,8 @@ impl ClubTransferPlan {
         } else {
             PursuitAction::KeepFile
         };
-        if !reading.allows(action)
+        if player.loan.is_some() && action == PursuitAction::FillNow
+            || !reading.allows(action)
             || !player.coverage.covers_group(job.position.position_group())
             || row.basis.as_ref().is_some_and(|b| b.duty != job.duty)
         {
@@ -2803,6 +2809,7 @@ impl ClubTransferPlan {
             known_players: Vec::new(),
             appearance_interest: FxHashMap::default(),
             scout_monitoring: Vec::new(),
+            scout_tips: Vec::new(),
             recruitment_meetings: Vec::new(),
             next_monitoring_id: 1,
             next_meeting_id: 1,

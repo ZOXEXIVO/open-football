@@ -158,6 +158,7 @@ impl Club {
                 .with_development_lean(self.philosophy.development_lean());
 
             if let Some(previous) = preserved {
+                next.promotion_until = previous.promotion_until;
                 next = next
                     .with_league_position(
                         previous.league_position,

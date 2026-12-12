@@ -85,6 +85,9 @@ impl Player {
                     appearance.minutes,
                 ));
         }
+        self.mind.career.observe_football(o);
+        self.record_plan_game(o);
+        self.record_placement_game(o);
         self.record_match_appearance(o);
         self.record_match_stats(o, &home_slug);
         self.develop_from_match(o);
@@ -299,6 +302,11 @@ impl Player {
                 o.slot,
             );
             SeniorDebut::observe(self, o.date);
+            if o.stats.minutes_played > 0
+                && let Some(job) = self.happiness.arrival.as_deref_mut()
+            {
+                job.returned(o.club_id, o.date);
+            }
         }
 
         // Post-transfer match-opportunity tracking. Only official
@@ -328,11 +336,9 @@ impl Player {
         let is_starter = matches!(o.participation, MatchParticipation::Starter);
         let is_goalkeeper = self.position().is_goalkeeper();
         let development_fixture = o.is_friendly
-            && o.appearance.as_ref().is_some_and(|a| {
-                a.context.team_type.is_some_and(|t| t.is_youth())
-                    && !o.competition_slug.is_empty()
-                    && a.context.side.league_slug == o.competition_slug
-            });
+            && o.appearance
+                .as_ref()
+                .is_some_and(|a| a.context.youth_league(o.competition_slug));
         if (!o.is_friendly || development_fixture) && self.is_on_loan() {
             let spell = self
                 .happiness

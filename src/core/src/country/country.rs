@@ -154,6 +154,41 @@ pub struct Country {
     pub home_leagues: HomeLeagueTable,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ClubStanding {
+    rank: u8,
+    size: u8,
+    matches: u8,
+    played: u8,
+    tier: u8,
+    reputation: u16,
+    promotion_until: Option<NaiveDate>,
+}
+
+impl ClubStanding {
+    fn for_date(leagues: &LeagueCollection, date: NaiveDate) -> FxHashMap<u32, Self> {
+        let mut clubs = FxHashMap::default();
+        for league in leagues.leagues.iter().filter(|l| !l.friendly) {
+            let size = league.table.rows.len() as u8;
+            for (pos, row) in league.table.rows.iter().enumerate() {
+                clubs.insert(
+                    row.team_id,
+                    Self {
+                        rank: (pos + 1) as u8,
+                        size,
+                        matches: size.saturating_sub(1).saturating_mul(2),
+                        played: row.played,
+                        tier: league.settings.tier,
+                        reputation: league.reputation,
+                        promotion_until: league.promotion_deadline(pos, date),
+                    },
+                );
+            }
+        }
+        clubs
+    }
+}
+
 impl Country {
     /// Months to the tournament THIS player might be picked for. Falls
     /// back to the country's own confederation when his passport has
@@ -775,34 +810,7 @@ impl Country {
     pub(super) fn simulate_clubs(&mut self, ctx: &GlobalContext<'_>) -> Vec<ClubResult> {
         let prologue = PerformanceProfiler::stage_scope("country_club_prologue", 3);
         // Build team_id → (position, league_size, total_matches, matches_played, tier, league_rep)
-        let mut team_league_info: FxHashMap<u32, (u8, u8, u8, u8, u8, u16)> = FxHashMap::default();
-        for league in &self.leagues.leagues {
-            if league.friendly {
-                continue;
-            }
-            let league_size = league.table.rows.len() as u8;
-            let total_matches = if league_size > 1 {
-                (league_size - 1) * 2
-            } else {
-                0
-            };
-            let tier = league.settings.tier.max(1);
-            let league_rep = league.reputation;
-            for (pos, row) in league.table.rows.iter().enumerate() {
-                team_league_info.insert(
-                    row.team_id,
-                    (
-                        (pos + 1) as u8,
-                        league_size,
-                        total_matches,
-                        row.played,
-                        tier,
-                        league_rep,
-                    ),
-                );
-            }
-        }
-
+        let team_league_info = ClubStanding::for_date(&self.leagues, ctx.simulation.date.date());
         let country_reputation = self.reputation;
         drop(prologue);
 
@@ -814,9 +822,9 @@ impl Country {
                 // fixture_window). B/reserve squads in real lower
                 // divisions must develop at their own level, not the
                 // main team's.
-                for team in club.teams.teams.iter_mut() {
+                for team in club.teams.iter_mut() {
                     if let Some(info) = team_league_info.get(&team.id) {
-                        team.league_reputation = info.5;
+                        team.league_reputation = info.reputation;
                     }
                 }
 
@@ -825,7 +833,7 @@ impl Country {
                     .main()
                     .and_then(|t| team_league_info.get(&t.id))
                     .copied()
-                    .unwrap_or((0, 0, 0, 0, 1, 0));
+                    .unwrap_or_default();
 
                 let (main_blended_rep, main_world_rep) = club
                     .teams
@@ -842,19 +850,20 @@ impl Country {
                 let club_ctx = {
                     let mut c = club_ctx;
                     if let Some(ref mut cc) = c.club {
+                        cc.promotion_until = league_info.promotion_until;
                         *cc = cc
                             .clone()
                             .with_league_position(
-                                league_info.0,
-                                league_info.1,
-                                league_info.2,
-                                league_info.3,
+                                league_info.rank,
+                                league_info.size,
+                                league_info.matches,
+                                league_info.played,
                             )
-                            .with_main_league_tier(league_info.4)
+                            .with_main_league_tier(league_info.tier.max(1))
                             .with_reputations(
                                 main_blended_rep,
                                 main_world_rep,
-                                league_info.5,
+                                league_info.reputation,
                                 country_reputation,
                             );
                     }

@@ -26,6 +26,8 @@
 
 use super::ledger::PlayerStatCompetitionKind;
 use super::types::{PlayerStatistics, RatingLedger};
+use crate::TeamType;
+use crate::club::player::mind::observation::CareerComparison;
 use crate::league::Season;
 use crate::{Player, PlayerFieldPositionGroup};
 use chrono::{Datelike, NaiveDate};
@@ -59,6 +61,19 @@ impl FootballRecord {
     pub fn this_season(player: &Player) -> Self {
         let mut this = FootballRecord::default();
         this.add(&player.statistics, 1.0);
+        // Current league appearances for another side are stored separately
+        // until season close. Only the first team's guest record belongs here.
+        if CareerComparison::enabled() {
+            for spell in &player.statistics_history.current_secondary {
+                let stats = &spell.statistics;
+                if stats
+                    .fielding_side()
+                    .is_some_and(|s| s.team_type == Some(TeamType::Main))
+                {
+                    this.add(stats, 1.0);
+                }
+            }
+        }
         for spell in player
             .statistics_history
             .current

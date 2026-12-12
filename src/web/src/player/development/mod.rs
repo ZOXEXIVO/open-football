@@ -1,4 +1,5 @@
 mod career;
+use super::career::CareerNotes;
 
 use self::career::DevelopmentCareer;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -16,6 +17,7 @@ use std::ops::Deref;
 struct PlayerDevelopmentTemplate {
     chrome: PlayerPageChrome,
     development: Vec<DevelopmentCareer>,
+    trials: Vec<CareerNotes>,
 }
 
 impl Deref for PlayerDevelopmentTemplate {
@@ -55,6 +57,7 @@ impl PlayerDevelopmentPage {
             };
         let i18n = state.i18n.for_lang(&lang);
         let development = DevelopmentCareer::for_player(data, player, &i18n);
+        let trials = CareerNotes::discussions(player, data, &i18n);
         let chrome = PlayerPageChrome::build(
             data,
             i18n,
@@ -68,6 +71,7 @@ impl PlayerDevelopmentPage {
         Ok(PlayerDevelopmentTemplate {
             chrome,
             development,
+            trials,
         }
         .into_response())
     }

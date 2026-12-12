@@ -140,6 +140,7 @@ impl Rehearsal {
         // Prints and hair as a dressed man wears them, so the entity count is
         // the app's; nothing here is ever drawn, so no handle has to resolve.
         let outfit = Outfit {
+            profile: Default::default(),
             kit: Handle::default(),
             limb: Handle::default(),
             strip: 0,

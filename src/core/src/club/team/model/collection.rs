@@ -4,12 +4,13 @@ use crate::club::player::mind::{ActorRef, EpisodeKind};
 use crate::club::staff::coach::standing::EvidenceLens;
 use crate::club::staff::mind::organs::judgements::CoachDecisionState;
 use crate::club::staff::perception::{CoachProfile, PerceptionNoise};
+use crate::club::team::MatchHistoryItem;
 use crate::club::team::squad::SquadSatisfaction;
 use crate::club::team::squad::{ContractRenewalManager, SquadManager};
 use crate::context::GlobalContext;
 use crate::utils::SlowStep;
 use crate::{
-    HappinessEventType, PlayerStatusType, Staff, StaffPosition, Team, TeamResult, TeamType,
+    HappinessEventType, Player, PlayerStatusType, Staff, StaffPosition, Team, TeamResult, TeamType,
 };
 use chrono::NaiveDate;
 use rayon::iter::IntoParallelRefMutIterator;
@@ -71,6 +72,22 @@ impl TeamCollection {
 
     pub fn contains(&self, team_id: u32) -> bool {
         self.teams.iter().any(|t| t.id == team_id)
+    }
+
+    pub(crate) fn staff_mut(&mut self, staff_id: u32) -> Option<&mut Staff> {
+        self.iter_mut()
+            .find_map(|team| team.staffs.find_mut(staff_id))
+    }
+
+    pub(crate) fn scouts(&self, date: NaiveDate) -> impl Iterator<Item = &Staff> {
+        self.iter()
+            .flat_map(|team| team.staffs.iter())
+            .filter(move |staff| {
+                staff.contract.as_ref().is_some_and(|c| {
+                    c.expired > date
+                        && matches!(c.position, StaffPosition::Scout | StaffPosition::ChiefScout)
+                })
+            })
     }
 
     pub fn iter(&self) -> Iter<'_, Team> {
@@ -226,6 +243,66 @@ impl TeamCollection {
             .filter(|t| t.league_id == Some(league_id))
             .map(|t| t.id)
             .collect()
+    }
+
+    pub(crate) fn other_sides(&self, team_id: u32) -> impl Iterator<Item = &Team> {
+        self.iter().filter(move |t| t.id != team_id)
+    }
+
+    pub(crate) fn players_by_side(&self) -> impl Iterator<Item = (&Team, &Player)> {
+        self.iter()
+            .flat_map(|t| t.players.iter().map(move |p| (t, p)))
+    }
+
+    pub(crate) fn loanees(&self) -> impl Iterator<Item = (&Team, &Player)> {
+        self.players_by_side().filter(|(_, p)| p.is_on_loan())
+    }
+
+    pub(crate) fn players_mut(&mut self) -> impl Iterator<Item = &mut Player> {
+        self.iter_mut().flat_map(|t| t.players.iter_mut())
+    }
+
+    pub(crate) fn players_outside(&self, team_id: u32) -> impl Iterator<Item = &Player> {
+        self.other_sides(team_id).flat_map(|t| t.players.iter())
+    }
+
+    pub(crate) fn players_in_other_tiers<const N: usize>(
+        &self,
+        team_id: u32,
+        tiers: [TeamType; N],
+    ) -> impl Iterator<Item = &Player> {
+        self.other_sides(team_id)
+            .filter(move |t| tiers.contains(&t.team_type))
+            .flat_map(|t| t.players.iter())
+    }
+
+    /// A guest stays registered with his usual squad after taking the
+    /// field, so the roster of the side being watched is insufficient.
+    pub(crate) fn guests_in<'a>(
+        &'a self,
+        side: u32,
+        fixture: &'a MatchHistoryItem,
+    ) -> impl Iterator<Item = &'a Player> {
+        self.players_outside(side)
+            .filter(|p| fixture.took_the_field(p.id))
+    }
+
+    pub(crate) fn pinned_outside(&self, team_id: u32) -> impl Iterator<Item = &Player> {
+        self.players_outside(team_id)
+            .filter(|p| p.is_force_match_selection)
+    }
+
+    pub(crate) fn reserve_players_outside(&self, team_id: u32) -> impl Iterator<Item = &Player> {
+        self.players_in_other_tiers(
+            team_id,
+            [
+                TeamType::B,
+                TeamType::Second,
+                TeamType::Reserve,
+                TeamType::U21,
+                TeamType::U23,
+            ],
+        )
     }
 
     /// Is a player with this id currently registered with any of the

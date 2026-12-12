@@ -11,6 +11,24 @@
 //! conviction; this faculty is what reads them and decides what to do.
 
 use super::organs::MindOrgans;
+use crate::club::player::development::SkillKey;
+use chrono::NaiveDate;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PracticeExample {
+    pub teammate: u32,
+    pub club: u32,
+    pub team: u32,
+    pub observed: NaiveDate,
+    pub first_seen: NaiveDate,
+    pub helped: Option<NaiveDate>,
+    pub breakthrough: Option<NaiveDate>,
+    pub contacts: u8,
+    pub skill: SkillKey,
+    pub standard: u8,
+    pub salience: u8,
+    pub help: u8,
+}
 use super::organs::goals::{GoalDomain, GoalEvidence, GoalKind, GoalOrigin};
 use super::organs::memory::{ActorKind, ActorRef, EpisodeKind, EpochDay, FactClaim, MindEpisode};
 use super::situation::MindSituation;
@@ -19,6 +37,8 @@ use super::submind::{MindOption, MindView, MoodContribution, ReasonSet, SubMind}
 /// His read of the man picking the team.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProfessionalMind {
+    /// Personal memories survive a change of manager or squad.
+    pub examples: [Option<PracticeExample>; 3],
     /// Who he currently believes the manager to be. Compared against the
     /// situation each think, so a change of manager resets the read
     /// rather than carrying a grudge onto an innocent successor.
@@ -65,6 +85,14 @@ impl ProfessionalMind {
     #[inline]
     pub fn role_clarity(&self) -> f32 {
         self.clarity_pct as f32 / 100.0
+    }
+
+    pub(crate) fn coaching_feedback(&mut self, response: f32, held: bool) {
+        self.shift_rated(response * Self::SHIFT);
+        self.shift_clarity(if held { Self::SHIFT } else { -Self::SHIFT });
+        if held {
+            self.unexplained_weeks = 0;
+        }
     }
 
     fn shift_rated(&mut self, delta: f32) {

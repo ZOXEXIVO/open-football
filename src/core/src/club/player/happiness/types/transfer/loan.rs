@@ -1,6 +1,7 @@
 use crate::TeamType;
 use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
+use crate::club::player::model::placement::{LoanAssessment, LoanChallenge};
 use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
 use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
@@ -274,6 +275,7 @@ impl LoanSpellRecord {
 
 #[derive(Debug, Clone, Default)]
 pub struct LoanPerformance {
+    pub challenge: Option<LoanChallenge>,
     pub statistics: PlayerStatistics,
     pub standard_minutes: f32,
     /// Football already played for the borrower before signing a loan-back.
@@ -286,6 +288,8 @@ pub struct LoanPerformance {
 
 #[derive(Debug, Clone, Copy)]
 pub struct CompletedLoanSpell {
+    pub assessment: Option<LoanAssessment>,
+    pub registration: u32,
     pub parent_club_id: u32,
     pub borrower_club_id: u32,
     pub started: Option<NaiveDate>,
@@ -368,6 +372,13 @@ impl Player {
         appearance: Option<(bool, u16)>,
     ) {
         let Some(date) = context.date else { return };
+        if self
+            .placement()
+            .is_some_and(|p| p.last_fixture == Some(date))
+        {
+            return;
+        }
+        self.record_placement_fixture(context, eligible, appearance);
         let Some(loan) = &self.contract_loan else {
             return;
         };
@@ -550,6 +561,7 @@ impl Player {
         let loan = self.contract_loan.as_ref()?;
         let parent_club_id = loan.loan_from_club_id.unwrap_or(0);
         if let Some(last) = self.statistics_history.completed_loans.last()
+            && last.registration == self.registration
             && last.borrower_club_id == borrower_club_id
             && last.parent_club_id == parent_club_id
             && last.started == loan.started
@@ -560,6 +572,8 @@ impl Player {
         let involvement = self.loan_involvement(date);
         self.observe_loan_review(date, involvement, "spell_closed");
         let record = CompletedLoanSpell {
+            assessment: self.assess_placement(date),
+            registration: self.registration,
             parent_club_id,
             borrower_club_id,
             started: loan.started,

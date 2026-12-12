@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.9.119"
+version = "1.9.300"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"
@@ -129,6 +129,14 @@ strip = false
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+
+[dev-dependencies]
+flate2 = "1.1.11"
+chrono = "0.4.45"
+rayon = "1.12.0"
+sysinfo = { version = "0.40.5", features = ["system"] }
+# The journey census can switch the entire worker pool to the control run.
+simulator_core = { path = "src/core", package = "core", features = ["career-census"] }
 
 [dependencies]
 simulator_core = { path = "src/core", package = "core" }

@@ -54,7 +54,6 @@ impl<'a> MatchdayAssignmentPass<'a> {
     pub(crate) fn new(club: &'a Club, day: NaiveDate) -> Self {
         let mut sides: Vec<&Team> = club
             .teams
-            .teams
             .iter()
             .filter(|t| t.fixture_window.plays_on(day))
             .collect();
@@ -75,11 +74,32 @@ impl<'a> MatchdayAssignmentPass<'a> {
             return self.assignments;
         }
         self.held = self.held_by_the_first_team();
+        self.pin_force_selected();
         self.assign_senior_keepers();
         self.find_keepers();
         self.cover_senior_outfield_shortfall();
         self.release_from_the_first_team();
         self.assignments
+    }
+
+    /// A manager's pin is a first-team pin: on a day the first team has a
+    /// competitive fixture, every flagged player at the club goes with it,
+    /// whatever side he is registered with and whatever those sides play.
+    /// The pin is marked taken like any other assignment, so keeper
+    /// allocation, shortfall cover and release leave him where he is.
+    fn pin_force_selected(&mut self) {
+        let Some(main) = self.club.teams.main() else {
+            return;
+        };
+        let Some(family) = main.fixture_window.competes_on(self.day) else {
+            return;
+        };
+        for player in self.club.teams.pinned_outside(main.id) {
+            if self.taken.contains(&player.id) || !Self::can_play(player, Some(family)) {
+                continue;
+            }
+            self.assign(player, main);
+        }
     }
 
     fn cover_senior_outfield_shortfall(&mut self) {
@@ -96,7 +116,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
             return;
         }
         let mut candidates = Vec::new();
-        for donor in self.club.teams.iter().filter(|t| t.id != main.id) {
+        for donor in self.club.teams.other_sides(main.id) {
             let donor_family = donor.fixture_window.competes_on(self.day);
             let mut available: Vec<_> = donor
                 .players
@@ -241,9 +261,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
         let rank = side.team_type.seniority();
         self.club
             .teams
-            .teams
-            .iter()
-            .filter(|donor| donor.id != side.id)
+            .other_sides(side.id)
             .flat_map(|donor| {
                 let needs_one = donor.fixture_window.plays_on(self.day);
                 let kept = if needs_one {

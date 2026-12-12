@@ -133,7 +133,8 @@ impl Player {
         let temperament = (1.0 - resolve).clamp(0.5, 1.5);
         let role = EVER_PRESENT_RETIREMENT_PULL
             + (UNUSED_RETIREMENT_PULL - EVER_PRESENT_RETIREMENT_PULL) * (1.0 - involvement).powi(2);
-        (age_pull * temperament * role).min(0.85)
+        let ordinary = (age_pull * temperament * role).min(0.85);
+        self.retirement_with_prospects(date, ordinary)
     }
 
     /// Share of a full league season he played across every spell of the
@@ -203,6 +204,7 @@ impl Player {
         self.statuses.add(date, PlayerStatusType::Ret);
         self.contract = None;
         self.contract_loan = None;
+        self.mind.career.objective = None;
         self.retired = true;
     }
 
@@ -895,6 +897,62 @@ mod tests {
 
     fn chance(p: &Player, date: NaiveDate) -> f32 {
         p.retirement_chance(RetirementWindow::of(p), p.season_involvement(), date)
+    }
+
+    #[test]
+    fn playing_prospects_m21() {
+        use crate::club::player::mind::{MindSituation, objective::Action};
+        use chrono::Duration;
+        let today = d(2031, 5, 15);
+        let mut p = window_opening_striker(5);
+        let mut contract = PlayerClubContract::new(50_000, d(2032, 6, 30));
+        contract.squad_status = PlayerSquadStatus::MainBackupPlayer;
+        p.contract = Some(contract);
+        p.happiness
+            .add_event(HappinessEventType::CoachingCareerInterest, 2.0);
+        p.statuses.add(today, PlayerStatusType::Lrn);
+        let s = MindSituation {
+            age: 34,
+            ..MindSituation::neutral()
+        };
+        p.review_objective(&s, today, 7);
+        let before = chance(&p, today);
+        p.mentored_on(today);
+        p.review_objective(&s, today, 7);
+        assert_eq!(p.mind.career.objective.unwrap().action, Action::Mentor);
+        assert!(chance(&p, today) < before);
+        let later = today + Duration::days(70);
+        p.review_objective(&s, later, 7);
+        assert!(p.mind.career.objective.is_none());
+        assert_eq!(chance(&p, later), chance(&window_opening_striker(5), later));
+    }
+
+    #[test]
+    fn playing_prospects_m22() {
+        use crate::club::player::mind::{GoalEvidence, GoalKind, GoalOrigin};
+        use crate::club::player::model::ManagerPromiseKind;
+        use crate::{PlayerContractProposal, handlers::AcceptContractHandler};
+        let today = d(2031, 5, 15);
+        let last = d(2032, 5, 14);
+        let mut p = window_opening_striker(20);
+        p.contract = Some(PlayerClubContract::new(50_000, d(2031, 6, 30)));
+        let ctx = p.mind_context(today, Some(7));
+        p.mind.pursue(
+            GoalKind::RetireOnMyTerms,
+            GoalOrigin::SelfDrive,
+            GoalEvidence::default(),
+            0.9,
+            &ctx,
+        );
+        p.happiness
+            .add_event(HappinessEventType::RetirementConsidering, 0.5);
+        let terms = PlayerContractProposal::basic(50_000, 1, 16, 0, 0, None);
+        AcceptContractHandler::process(&mut p, terms, today);
+        let mut playing = p.clone();
+        playing.record_promise(ManagerPromiseKind::StartingRole, d(2032, 5, 1), 90);
+        assert!(chance(&p, last) > 0.5);
+        assert!(chance(&playing, last) < chance(&p, last));
+        assert!(chance(&p, today) < chance(&p, last));
     }
 
     #[test]

@@ -36,10 +36,10 @@
 //! [`OfferView`] and a [`PlayerStance`] and ask [`PlayerOfferAppraisal`].
 //! Nothing else scores a player's willingness.
 
-use crate::PlayerFieldPositionGroup;
 use crate::club::CareerRunway;
 use crate::club::player::contract::agent::PlayerAgent;
 use crate::club::player::language::LanguageProfile;
+use crate::club::player::mind::objective::OfferPriority;
 use crate::club::player::mind::{
     AnchorView, CareerPlanView, EpochDay, GoalKind, MindSituation, PlayerMind,
 };
@@ -49,6 +49,8 @@ use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::pitch::{PitchClaim, PitchResponse, RecruitmentPitch};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::minutes::PlayingTimeExpectation;
+use crate::{PlayerFieldPositionGroup, PlayerPositionType};
+use chrono::NaiveDate;
 use std::f64::consts::TAU;
 
 /// What is being offered — a move, or a season somewhere else.
@@ -88,6 +90,11 @@ pub struct OfferView {
     /// which reads as "he will have to earn it".
     pub promised_status: Option<PromisedSquadStatus>,
     pub projected_shares: Option<(f32, f32)>,
+    /// A known continental tie, and whether a new signing can join its list.
+    pub continental_entry: Option<bool>,
+    pub available_from: Option<NaiveDate>,
+    pub contract_years: Option<u8>,
+    pub projected_role: Option<PlayerPositionType>,
     pub pitch: Option<RecruitmentPitch>,
     pub settling_support: f32,
     pub alternative_share: Option<f32>,
@@ -150,6 +157,10 @@ impl OfferView {
             offered_wage: 0.0,
             promised_status: None,
             projected_shares: None,
+            continental_entry: None,
+            available_from: None,
+            contract_years: None,
+            projected_role: None,
             pitch: None,
             settling_support: 0.0,
             alternative_share: None,
@@ -460,6 +471,9 @@ impl PlayerStance {
             .max(mind.pressure_of(GoalKind::LeaveThisClub))
             .max(mind.pressure_of(GoalKind::PlayFirstTeamFootball))
             .clamp(0.0, 1.0);
+        if self.plan.priority == Some(OfferPriority::ReturnHome) {
+            self.return_home_desire = self.return_home_desire.max(0.85);
+        }
         self.stay_pressure = mind
             .pressure_of(GoalKind::StayAtThisClub)
             .max(mind.pressure_of(GoalKind::BecomeAClubLegend))
@@ -1034,7 +1048,7 @@ impl PlayerOfferAppraisal {
             let appetite = cfg.sport_upside_base
                 + cfg.sport_upside_span * stance.big_stage_inclination.clamp(0.0, 1.0);
             let temporary = if loan { cfg.loan_sport_factor } else { 1.0 };
-            up * appetite * temporary
+            up * appetite * temporary * Self::continental_access(stance, offer)
         };
 
         // ── R · role ────────────────────────────────────────────
@@ -1046,7 +1060,7 @@ impl PlayerOfferAppraisal {
         // positive terms on the same scale rather than a discount here.
         let role = Self::role(stance, offer, cfg);
 
-        let place = Self::place(stance, offer, cfg);
+        let place = Self::place(stance, offer, cfg) + Self::stability(stance, offer);
 
         // ── H · home ────────────────────────────────────────────
         //
@@ -1088,10 +1102,12 @@ impl PlayerOfferAppraisal {
         let push = Self::push(stance, drop, offer.deadline_urgency, cfg);
 
         // ── A · attachment ──────────────────────────────────────
-        let attachment = Self::attachment(stance, cfg);
+        let attachment = Self::attachment(stance, cfg) + Self::campaign_commitment(stance, offer);
 
         // ── F · memory and circumstance ─────────────────────────
-        let memory = cfg.memory_favourite_destination * f32::from(offer.is_favourite_club)
+        let defer_return = Self::defer_return(stance, offer);
+        let memory = cfg.memory_favourite_destination
+            * f32::from(offer.is_favourite_club && !defer_return)
             + cfg.memory_sentiment * stance.buyer_sentiment.clamp(-1.0, 1.0)
             + cfg.memory_release_clause * f32::from(offer.release_clause_triggered)
             - cfg.memory_returning_to_seller * offer.returning_to_seller.clamp(0.0, 1.0)
@@ -1115,7 +1131,7 @@ impl PlayerOfferAppraisal {
         // What the move does for the dream he holds. A cost weighs against
         // the money the way the floor does, and a loan is not a move: it
         // takes him nowhere he is not coming back from.
-        let pull = if loan {
+        let pull = if loan || defer_return {
             0.0
         } else {
             stance.anchors.career_pull(
@@ -1181,6 +1197,56 @@ impl PlayerOfferAppraisal {
         (current * fair).sqrt().max(Self::WAGE_FLOOR)
     }
 
+    fn defer_return(stance: &PlayerStance, offer: &OfferView) -> bool {
+        offer.is_favourite_club
+            && matches!(
+                stance.plan.priority,
+                Some(OfferPriority::FirstMinutes | OfferPriority::StartingRole(_))
+            )
+            && offer.projected_shares.map_or_else(
+                || offer.promised_status == Some(PromisedSquadStatus::HotProspectForTheFuture),
+                |(away, home)| away < 0.25 && away < home,
+            )
+    }
+
+    fn stability(stance: &PlayerStance, offer: &OfferView) -> f32 {
+        if stance.plan.priority == Some(OfferPriority::SettleAt(offer.buyer_club_id))
+            && !offer.kind.is_loan()
+            && offer.contract_years.is_some_and(|years| years >= 2)
+        {
+            return 0.2;
+        }
+        0.0
+    }
+
+    fn campaign_commitment(stance: &PlayerStance, offer: &OfferView) -> f32 {
+        if offer.kind.is_loan() {
+            return 0.0;
+        }
+        match stance.plan.priority {
+            Some(OfferPriority::FinishCampaign(end))
+                if offer.available_from.is_some_and(|date| date < end) =>
+            {
+                0.26
+            }
+            Some(OfferPriority::LeadRecovery) => 0.20,
+            _ => 0.0,
+        }
+    }
+
+    fn continental_access(stance: &PlayerStance, offer: &OfferView) -> f32 {
+        if stance.plan.priority != Some(OfferPriority::ContinentalPlace) {
+            return 1.0;
+        }
+        // Discount the appeal of a bigger stage only. A closed list does
+        // not discredit an unrelated tactical promise or a wage offer.
+        match offer.continental_entry {
+            Some(false) => 0.4,
+            Some(true) if offer.projected_shares.is_some_and(|(share, _)| share < 0.2) => 0.6,
+            _ => 1.0,
+        }
+    }
+
     fn role(stance: &PlayerStance, offer: &OfferView, cfg: &AppraisalConfig) -> f32 {
         let (promised, home) = offer.projected_shares.unwrap_or_else(|| {
             (
@@ -1194,8 +1260,40 @@ impl PlayerOfferAppraisal {
             promised
         };
         let importance = stance.importance.clamp(0.0, 1.0);
-        cfg.role_gain * (promised - home.clamp(0.0, 1.0))
-            - cfg.role_demotion * importance * (importance - promised).max(0.0)
+        let weight = match stance.plan.priority {
+            Some(OfferPriority::StartingRole(position)) if position.is_goalkeeper() => 2.2,
+            Some(OfferPriority::FirstMinutes) if offer.projected_shares.is_some() => 1.6,
+            Some(OfferPriority::BeforeSelection { on, position })
+                if offer
+                    .available_from
+                    .is_some_and(|start| (on - start).num_days() >= 14)
+                    && position.is_none_or(|role| offer.projected_role == Some(role))
+                    && offer.projected_shares.is_some()
+                    && promised >= 0.45
+                    && promised > home =>
+            {
+                1.8
+            }
+            _ => 1.0,
+        };
+        let value = cfg.role_gain * weight * (promised - home.clamp(0.0, 1.0))
+            - cfg.role_demotion * importance * (importance - promised).max(0.0);
+        let meaningful = (offer.projected_shares.is_some() || offer.promised_status.is_some())
+            && promised >= 0.35;
+        if value < 0.0
+            && meaningful
+            && stance.plan.priority == Some(OfferPriority::FirstHonour)
+            && offer.pitch.is_some_and(|p| {
+                p.credibility >= 0.7
+                    && matches!(
+                        p.claim,
+                        PitchClaim::WinTitle { .. } | PitchClaim::Challenge { .. }
+                    )
+            })
+        {
+            return value * 0.35;
+        }
+        value
     }
 
     /// What the named speaker adds once the promised football is priced.
@@ -1817,6 +1915,7 @@ mod tests {
         let no_plan = PlayerStance::neutral();
         let mut planned = PlayerStance::neutral();
         planned.plan = CareerPlanView {
+            priority: None,
             arc: Some(CareerArc::ProveOnLoan),
             stage: Some(PlanStage::Asking),
             band_floor: -0.2,
@@ -1847,6 +1946,7 @@ mod tests {
         };
         let mut planned = PlayerStance::neutral();
         planned.plan = CareerPlanView {
+            priority: None,
             arc: Some(CareerArc::ClaimMyPlace),
             stage: Some(PlanStage::Committed),
             band_floor: 0.6,

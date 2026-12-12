@@ -9,6 +9,9 @@ pub struct AcceptContractHandler;
 
 impl AcceptContractHandler {
     pub fn process(player: &mut Player, proposal: PlayerContractProposal, now: NaiveDate) {
+        if player.future_purchase.is_some() {
+            return;
+        }
         let expiration = now
             .checked_add_signed(Duration::days(365 * proposal.years as i64))
             .unwrap_or(now);
@@ -16,6 +19,13 @@ impl AcceptContractHandler {
         // Preserve existing shirt number; squad status is taken from the
         // proposal promise when supplied (negotiated role), otherwise we
         // inherit the current role.
+        player.review_final_campaign(now, expiration, proposal.years);
+        if let Some(job) = player.happiness.arrival.as_deref_mut()
+            && now > job.registered
+            && player.contract.is_some()
+        {
+            job.treatment.renewed = true;
+        }
         let (shirt_number, current_status) = player
             .contract
             .as_ref()

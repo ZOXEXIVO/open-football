@@ -226,7 +226,7 @@ impl SnapshotPass {
         let mut snapshots: Vec<PlayerSnapshot> = Vec::new();
         for team in &club.teams.teams {
             for player in &team.players.players {
-                if player.is_on_loan() {
+                if player.is_on_loan() && player.parent_club_id().is_none() {
                     continue;
                 }
                 snapshots.push(Self::player_snapshot(
@@ -488,7 +488,7 @@ impl<'a> ClubAdviceScan<'a> {
         Some(TransferMovePlausibility::read(
             &self.suitor,
             summary,
-            terms,
+            terms.when_available(summary),
             self.market_map,
         ))
     }

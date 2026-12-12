@@ -220,6 +220,12 @@
                     {% endif %}
                 </div>
                 {% endif %}
+                {% if !aims.is_empty() %}
+                <h4 class="fm-section-subtitle fm-mh-eyebrow-gap">{{ i18n.t("career_next") }}</h4>
+                {% for note in aims %}
+                <div class="fm-mh-plan-note">{{ note }}</div>
+                {% endfor %}
+                {% endif %}
                 {% if let Some(plan) = career_plan %}
                 <h4 class="fm-section-subtitle{% if career_anchors.is_some() %} fm-mh-eyebrow-gap{% endif %}">{{ i18n.t("career_plan_title") }}</h4>
                 <div class="fm-mh-plan{% if plan.unspoken %} is-unspoken{% endif %}">

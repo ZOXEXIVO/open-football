@@ -14,11 +14,13 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
 .team-away { color: #d6836b; }
 .levels { font-size: 12px; color: #5d7180; margin-top: 6px; letter-spacing: 1px; }
 .stage-wrap { padding: 0 20px 20px; max-width: 1500px; margin: 0 auto; }
-/* The viewer canvas sizes itself to this box, so the box is what pins the
-   aspect ratio. The placeholder sits behind the canvas and is painted over
-   once the first frame lands — no script has to clear it. */
 .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; background: #080c12; }
-.stage-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; color: #7a8c98; text-align: center; padding: 0 24px; }
+.stage-placeholder { position: absolute; inset: 0; z-index: 1; background: #080c12; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; font-size: 14px; color: #c6d3e4; text-align: center; padding: 18px; }
+.stage-placeholder.clear { justify-content: end; pointer-events: none; background: linear-gradient(transparent 65%, #080c12ca); }
+.match-loader-ring { width: 34px; height: 34px; border: 2px solid #ffffff25; border-top-color: #4a9eff; border-radius: 50%; will-change: transform; animation: turn .9s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .match-loader-ring { animation: none; } }
+.failed .match-loader-ring { display: none; }
 #match-canvas { position: relative; display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
 .hint { text-align: center; font-size: 11px; color: #4a5a66; padding-bottom: 18px; letter-spacing: 0.4px; }
 </style>
@@ -36,7 +38,10 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
 </div>
 <div class="stage-wrap">
     <div class="stage">
-        <div class="stage-placeholder" id="placeholder">__PLACEHOLDER__</div>
+        <div class="stage-placeholder match-loader" id="placeholder">
+            <span class="match-loader-ring" aria-hidden="true"></span>
+            <span role="status" id="match-loader-phase">__PLACEHOLDER__</span>
+        </div>
         <canvas id="match-canvas"></canvas>
     </div>
 </div>
@@ -45,8 +50,6 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
 <script type="module">
     // Rendering, playback and the debug overlays all live in the WebAssembly
     // viewer built from src/match; this hands it the canvas and the fixture.
-    import init, { MatchViewer } from "/static/viewer/match_viewer.js";
-
     // The match page's diagnostic overrides, validated the same way, so the
     // measuring recipe in `src/match/src/app/perf.rs` can ask this harness for
     // `?squad=off` or `?grain=spare` exactly as it would ask the game.
@@ -69,12 +72,58 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
         config.stage = megapixels;
     }
 
-    init({ module_or_path: "/static/viewer/match_viewer_bg.wasm" })
-        .then(() => MatchViewer.start(JSON.stringify(config)))
-        .catch((error) => {
-            console.error("match viewer failed to start", error);
-            document.getElementById("placeholder").textContent = "viewer failed to start: " + error;
-        });
+    const loader = document.getElementById("placeholder");
+    const status = document.getElementById("match-loader-phase");
+    const canvas = document.getElementById("match-canvas");
+    const startup = new AbortController();
+    const { signal } = startup;
+    const glueUrl = "/static/viewer/match_viewer.js";
+    const workerUrl = "/static/js/match-render-worker.js";
+    const wasmUrl = "/static/viewer/match_viewer_bg.wasm";
+    const fail = error => {
+        if (signal.aborted) return;
+        startup.abort();
+        loader.classList.add("failed");
+        status.textContent = "Viewer failed to start. " + error;
+    };
+    const starting = () => { status.textContent = "Preparing the match"; };
+    document.addEventListener("match-viewer-progress", ({detail}) => {
+        if (signal.aborted) return;
+        if (detail.phase === "ready") {
+            loader.remove();
+        } else if (detail.phase === "building") {
+            status.textContent = "Building the stadium " + detail.done + " / " + detail.total;
+        } else if (detail.phase === "squad" || detail.phase === "recording") {
+            loader.classList.add("clear");
+            status.textContent = detail.phase === "squad" ? "Preparing the teams" : "Loading replay";
+        }
+    });
+    document.addEventListener("match-viewer-error", event => fail(event.detail));
+    window.addEventListener("pagehide", () => startup.abort(), {once: true});
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && signal.aborted) window.location.reload();
+    });
+
+    async function start() {
+        const [host, response] = await Promise.all([
+            import("/static/js/match-render-host.js").catch(() => null),
+            fetch(wasmUrl, {signal}),
+        ]);
+        if (!response.ok) throw new Error("Cannot load match renderer");
+        const module = WebAssembly.compileStreaming
+            ? await WebAssembly.compileStreaming(response)
+            : await WebAssembly.compile(await response.arrayBuffer());
+        if (signal.aborted) return;
+        starting();
+        if (host && await host.startRenderWorker({
+            canvas, module, config, glueUrl, workerUrl, signal, fail, starting,
+        })) return;
+        if (signal.aborted) return;
+        const glue = await import(glueUrl);
+        await glue.default({module_or_path: module});
+        if (!signal.aborted) glue.MatchViewer.start(JSON.stringify(config));
+    }
+    if (config) start().catch(fail);
 </script>
 </body>
 </html>

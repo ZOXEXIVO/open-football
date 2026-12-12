@@ -78,16 +78,20 @@ fn an_international_is_recorded_on_the_same_flag_as_a_club_match() {
     // the recorder never being reached is precisely the shape of this bug.
     MatchRuntime::set_recordings_mode(true);
     let (recorded, reach_ms) = international_recording(9100);
-    assert!(
-        recorded,
-        "an international played with recordings enabled produced no track at all"
-    );
-    // Measured against `MATCH_TIME_MS`, not a literal: a debug build plays
-    // 5-minute halves and a release build 45.
-    assert!(
-        reach_ms >= MATCH_TIME_MS - 60_000,
-        "the international's recording stops at {reach_ms} ms of a {MATCH_TIME_MS} ms match"
-    );
+    if cfg!(feature = "match-stub") {
+        assert!(!recorded, "a simulated scoreline must not invent a track");
+    } else {
+        assert!(
+            recorded,
+            "an international played with recordings enabled produced no track at all"
+        );
+        // Measured against `MATCH_TIME_MS`, not a literal: a debug build plays
+        // 5-minute halves and a release build 45.
+        assert!(
+            reach_ms >= MATCH_TIME_MS - 60_000,
+            "the international's recording stops at {reach_ms} ms of a {MATCH_TIME_MS} ms match"
+        );
+    }
 
     // ── …and the flag still turns it off.
     //

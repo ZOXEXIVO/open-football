@@ -79,13 +79,15 @@ pub enum Held {
     /// [`ReplayTracks`](crate::recording::replay::ReplayTracks). Replaced, for
     /// the same reason: it is a level, not a total.
     Recording,
+    /// A single depth texture on multisampled desktops.
+    Shadows,
 }
 
 impl Held {
     /// How many there are. Written out rather than derived, because the array
     /// below has to be sized at compile time and a `const` count is the only
     /// thing that can do it without a crate for it.
-    const KINDS: usize = 7;
+    const KINDS: usize = 8;
 
     fn slot(self) -> usize {
         match self {
@@ -96,6 +98,7 @@ impl Held {
             Held::Faces => 4,
             Held::Stage => 5,
             Held::Recording => 6,
+            Held::Shadows => 7,
         }
     }
 
@@ -109,6 +112,7 @@ impl Held {
             Held::Faces => "faces",
             Held::Stage => "stage",
             Held::Recording => "rec",
+            Held::Shadows => "shadows",
         }
     }
 
@@ -121,6 +125,7 @@ impl Held {
         Held::Faces,
         Held::Stage,
         Held::Recording,
+        Held::Shadows,
     ];
 }
 
@@ -169,7 +174,12 @@ impl Drop for Charge {
 pub struct MemoryBill;
 
 impl MemoryBill {
-    /// **Add bytes to a kind**, at the moment they are made.
+    /// Render-only images can already have left the main world at replacement.
+    pub fn release(kind: Held, bytes: usize) {
+        Self::hold(kind, Self::of(kind).saturating_sub(bytes));
+    }
+
+    /// Add bytes to a kind as they are made.
     pub fn note(kind: Held, bytes: usize) {
         LEDGER.with(|ledger| {
             let mut kinds = ledger.get();
@@ -178,11 +188,8 @@ impl MemoryBill {
         });
     }
 
-    /// **Replace** a kind's figure, for the two that are a level rather than a
-    /// running total: the render target, which is freed and remade on every
-    /// resize and every rung of the ladder, and the recording, which is a
-    /// window that both grows and is evicted from. Adding to either would
-    /// print the sum of every size it has ever been.
+    /// Replace the current allocation when resizing a render target or
+    /// shadow map, or when the recording window grows or evicts a chunk.
     pub fn hold(kind: Held, bytes: usize) {
         LEDGER.with(|ledger| {
             let mut kinds = ledger.get();
@@ -425,8 +432,9 @@ mod tests {
         use crate::app::stage::Stage;
         use crate::art::textures::Textures;
         use crate::players::body::{BodyParts, Grain};
-        use crate::scene::crowd::{Crowd, Spectators, Stature, Throng};
-        use crate::scene::pitch::Stands;
+        use crate::scene::crowd::{Crowd, Seating, Spectators, Stature, Throng};
+        use crate::scene::daylight::Daylight;
+        use crate::scene::pitch::{Pitch, Stands};
         use bevy::prelude::{Assets, Color, StandardMaterial, UVec2};
 
         for (label, footprint, tier) in [
@@ -439,6 +447,7 @@ mod tests {
             ("HANDHELD", Footprint::Handheld, Tier::PostProcessed),
         ] {
             MemoryBill::forget();
+            Daylight::account(if tier == Tier::Multisampled { 4096 } else { 1 });
             let mut images = Assets::<Image>::default();
             let mut materials = Assets::<StandardMaterial>::default();
             let mut meshes = Assets::<Mesh>::default();
@@ -451,34 +460,48 @@ mod tests {
 
             // The sheets, in the order the bring-up paints them.
             let _turf = Textures::turf(&mut images, Color::srgb(0.10, 0.35, 0.12));
-            let _seats = Textures::seats(&mut images);
-            let _sky = Textures::sky(&mut images);
+            let _paint = Textures::chalk(1.0);
+            let _seats = Textures::seats(&mut images, Color::srgb(0.1, 0.16, 0.34));
+            let _sky = Textures::sky(&mut images, Pitch::SUN);
+            let _hair = Textures::strands(&mut images);
+            MemoryBill::mesh(Held::Ground, &Pitch::sample_turf(stature, tier));
             let _net = Textures::netting(&mut images);
             let _ball = Textures::football(&mut images);
             let _boards =
                 Textures::hoarding(&mut images, "OF", "OpenFootball", "open-football.org");
-            let spectators = Spectators::dressed(
-                &mut images,
-                &mut materials,
-                (Color::srgb(0.10, 0.16, 0.34), Color::WHITE),
-                (Color::srgb(0.70, 0.25, 0.00), Color::WHITE),
-            );
+            let spectators = throng.map(|_| {
+                Spectators::dressed(
+                    &mut images,
+                    &mut materials,
+                    (Color::srgb(0.10, 0.16, 0.34), Color::WHITE),
+                    (Color::srgb(0.70, 0.25, 0.00), Color::WHITE),
+                )
+            });
 
             // The four banks, off the same plan the scene builds from.
-            for (bank, plan) in Stands::plan(stature).iter().enumerate() {
-                let Some(throng) = throng else { continue };
-                let Some(crowd) = Crowd::fill(
+            for (bank, plan) in Stands::plan(stature).iter().rev().enumerate() {
+                MemoryBill::mesh(Held::Ground, &plan.architecture(throng));
+                let (Some(throng), Some(spectators)) = (throng, &spectators) else {
+                    continue;
+                };
+                let layout = Seating::plan(plan.terrace(), throng);
+                let Some((crowd, reaction)) = Crowd::build(
                     plan.terrace(),
                     stature,
                     plan.stand(),
                     spectators.palette(),
                     bank as u32 + 1,
                     throng,
+                    &layout,
                 ) else {
                     continue;
                 };
                 spectators_vertices += crowd.count_vertices();
                 MemoryBill::mesh(Held::Crowd, &crowd);
+                if let Some(arms) = reaction.mesh() {
+                    spectators_vertices += arms.count_vertices();
+                    MemoryBill::mesh(Held::Crowd, &arms);
+                }
             }
 
             // The shared squad, at every grain this tier cuts.

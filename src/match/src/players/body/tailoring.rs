@@ -31,6 +31,7 @@ pub struct Detail(Grain);
 pub struct Worn {
     actor: Entity,
     part: Part,
+    profile: Profile,
 }
 
 /// One of [`BodyParts`]'s meshes, by name.
@@ -61,14 +62,18 @@ pub enum Part {
 }
 
 impl Worn {
-    pub fn on(actor: Entity, part: Part) -> Worn {
-        Worn { actor, part }
+    pub fn on(actor: Entity, profile: Profile, part: Part) -> Worn {
+        Worn {
+            actor,
+            part,
+            profile,
+        }
     }
 }
 
 impl BodyParts {
     /// The mesh this cut makes of `part`.
-    fn worn(&self, part: Part) -> &Handle<Mesh> {
+    pub(super) fn standard(&self, part: Part) -> &Handle<Mesh> {
         match part {
             Part::Torso => &self.torso,
             Part::TorsoLong => &self.torso_long,
@@ -208,7 +213,11 @@ impl Tailoring {
         }
         for (worn, mut mesh) in &mut worn {
             if let Some(&(_, grain)) = changed.iter().find(|(actor, _)| *actor == worn.actor) {
-                mesh.0 = tailoring.nearest(grain).1.worn(worn.part).clone();
+                mesh.0 = tailoring
+                    .nearest(grain)
+                    .1
+                    .worn(worn.part, worn.profile)
+                    .clone();
             }
         }
     }
@@ -305,6 +314,7 @@ mod tests {
             let mut world = World::new();
             let root = world.spawn(Transform::default()).id();
             let outfit = Outfit {
+                profile: Profile { head: 4, build: 1 },
                 kit: Handle::default(),
                 limb: Handle::default(),
                 strip: 0,
@@ -329,10 +339,19 @@ mod tests {
             for (mesh, tag) in worn.iter(&world) {
                 let tag = tag.expect("a mesh he wears names no part");
                 assert_eq!(tag.actor, root);
-                assert_eq!(&mesh.0, tailoring.finest().worn(tag.part), "{:?}", tag.part);
+                assert_eq!(tag.profile, outfit.profile);
+                assert_eq!(
+                    &mesh.0,
+                    tailoring.finest().worn(tag.part, outfit.profile),
+                    "{:?}",
+                    tag.part
+                );
                 assert_ne!(
-                    tailoring.nearest(Grain::FAR).1.worn(tag.part),
-                    tailoring.finest().worn(tag.part),
+                    tailoring
+                        .nearest(Grain::FAR)
+                        .1
+                        .worn(tag.part, outfit.profile),
+                    tailoring.finest().worn(tag.part, outfit.profile),
                     "{:?} is the same mesh at both grains",
                     tag.part
                 );

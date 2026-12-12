@@ -17,6 +17,7 @@
 //! thinks he is going.
 
 use super::anchors::{AnchorView, DreamKind};
+use super::objective::OfferPriority;
 use super::organs::goals::GoalOrigin;
 use super::organs::memory::EpochDay;
 use super::situation::MindSituation;
@@ -475,6 +476,7 @@ impl CareerPlan {
 /// view that carries no borrow of the mind and no way to change it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CareerPlanView {
+    pub priority: Option<OfferPriority>,
     pub arc: Option<CareerArc>,
     pub stage: Option<PlanStage>,
     pub band_floor: f32,
@@ -493,6 +495,7 @@ impl CareerPlanView {
     /// No plan: every band reads as "no view" rather than as a refusal.
     pub fn none() -> Self {
         CareerPlanView {
+            priority: None,
             arc: None,
             stage: None,
             band_floor: LevelBand::MIN,
@@ -507,6 +510,7 @@ impl CareerPlanView {
 
     pub fn of(plan: &CareerPlan, today: EpochDay) -> Self {
         CareerPlanView {
+            priority: None,
             arc: Some(plan.arc),
             stage: Some(plan.stage),
             band_floor: plan.band_floor,

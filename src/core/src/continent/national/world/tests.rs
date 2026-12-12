@@ -1100,3 +1100,170 @@ fn a_called_up_player_is_away_for_the_whole_window() {
         day += Duration::days(1);
     }
 }
+
+mod objectives {
+    use super::*;
+    use crate::HappinessEventType;
+    use crate::club::player::mind::objective::{Action, Measure};
+    use crate::club::player::mind::{EpisodeKind, MindClock, MindSituation};
+    use crate::transfers::gate::{
+        AppraisalConfig, OfferKind, OfferView, PlayerOfferAppraisal, PlayerStance,
+    };
+    use chrono::Duration;
+
+    struct Selection {
+        world: Vec<Continent>,
+    }
+
+    impl Selection {
+        fn new() -> Self {
+            let p = make_player_aged(101, 1, PlayerPositionType::Striker, 2007, 160);
+            let club = make_club(1, vec![p]);
+            let nation = make_country(1, 1, "Brazil", vec![club], 8000);
+            Self {
+                world: vec![make_continent(1, vec![nation])],
+            }
+        }
+
+        fn player(&mut self) -> &mut Player {
+            let club = &mut self.world[0].countries[0].clubs[0];
+            club.teams.players_mut().next().unwrap()
+        }
+
+        fn select(&mut self, date: NaiveDate, id: u32) {
+            self.world[0].countries[0].national_team.squad = vec![NationalSquadPlayer {
+                player_id: id,
+                club_id: 1,
+                team_id: 10,
+                primary_reason: CallUpReason::KeyPlayer,
+                secondary_reasons: Vec::new(),
+            }];
+            NationalTeam::apply_callup_statuses_across_world(&mut self.world, date);
+        }
+
+        fn cap(&mut self, date: NaiveDate, level: NationalTeamLevel) {
+            let mut raw = synth_match_result(1, 0, Some(101));
+            raw.left_team_players
+                .starter_slots
+                .push((101, PlayerPositionType::DefenderLeft));
+            let appearances = InternationalAppearances::collect(&raw, 1, 99, 1, 0);
+            let context = InternationalMatchContext::new(date, level, "Qualifier");
+            WorldInternationalStats::apply(&mut self.world, 1, 99, &appearances, &context);
+        }
+
+        fn review(&mut self, date: NaiveDate) -> PlayerStance {
+            let p = self.player();
+            let situation = MindSituation {
+                age: 20,
+                ambition: 16.0,
+                starter_ratio: 0.1,
+                in_first_team: true,
+                appearances_tracked: 12,
+                ..MindSituation::neutral()
+            };
+            p.review_objective(&situation, date, 1);
+            PlayerStance::neutral().with_mind(&p.mind, 0.0, MindClock::day(date))
+        }
+
+        fn value(stance: &PlayerStance, on: NaiveDate, role: PlayerPositionType) -> f32 {
+            let offer = OfferView {
+                kind: OfferKind::Loan,
+                available_from: Some(on),
+                projected_role: Some(role),
+                projected_shares: Some((0.75, 0.1)),
+                ..OfferView::neutral()
+            };
+            PlayerOfferAppraisal::appraise(stance, &offer, 0.0, &AppraisalConfig::default()).utility
+        }
+
+        fn first_caps(&mut self) -> usize {
+            let memories = &self.player().mind.memory().episodes;
+            memories
+                .iter()
+                .filter(|e| e.kind == EpisodeKind::FirstCap)
+                .count()
+        }
+    }
+
+    #[test]
+    fn national_opportunity_m08() {
+        let mut world = Selection::new();
+        let today = d(2027, 9, 10);
+        let role = PlayerPositionType::Striker;
+        let selection = d(2027, 10, 4);
+        let without = world.review(today);
+        assert_eq!(
+            Selection::value(&without, today, role),
+            Selection::value(&without, selection, role)
+        );
+        world.cap(today - Duration::days(4), NationalTeamLevel::Under21);
+        let recent = world.review(today);
+        let aim = world.player().mind.career.objective.unwrap();
+        assert_eq!(aim.measure, Measure::CallUp);
+        assert_eq!(aim.review, selection);
+        assert!(
+            Selection::value(&recent, today, role) > Selection::value(&recent, selection, role)
+        );
+        assert_eq!(world.first_caps(), 0);
+    }
+
+    #[test]
+    fn national_opportunity_m09() {
+        let mut world = Selection::new();
+        let today = d(2027, 10, 4);
+        let role = PlayerPositionType::DefenderLeft;
+        world.select(d(2027, 8, 30), 101);
+        world.cap(d(2027, 9, 3), NationalTeamLevel::Senior);
+        NationalTeam::release_callup_statuses_across_world(&mut world.world);
+        let before = world.review(today);
+        world.select(today, 202);
+        let after = world.review(today);
+        let aim = world.player().mind.career.objective.unwrap();
+        assert_eq!(aim.action, Action::PlayForSelection(Some(role)));
+        assert!(Selection::value(&after, today, role) > Selection::value(&before, today, role));
+        assert_eq!(
+            Selection::value(&after, today, PlayerPositionType::Striker),
+            Selection::value(&before, today, role)
+        );
+        assert_eq!(
+            Selection::value(&after, aim.review, role),
+            Selection::value(&before, today, role)
+        );
+        assert!(
+            world
+                .player()
+                .happiness
+                .has_recent_event(&HappinessEventType::NationalTeamDropped, 1)
+        );
+    }
+
+    #[test]
+    fn national_opportunity_m10() {
+        let mut world = Selection::new();
+        let today = d(2027, 10, 4);
+        world.cap(d(2027, 9, 3), NationalTeamLevel::Under21);
+        world.review(today - Duration::days(7));
+        world.select(today, 101);
+        let mut raw = synth_match_result(0, 0, None);
+        raw.left_team_players.substitutes.push(101);
+        let context = InternationalMatchContext::new(today, NationalTeamLevel::Senior, "Qualifier");
+        let appearances = InternationalAppearances::collect(&raw, 1, 99, 0, 0);
+        WorldInternationalStats::apply(&mut world.world, 1, 99, &appearances, &context);
+        world.review(today);
+        let p = world.player();
+        assert!(
+            p.happiness
+                .has_recent_event(&HappinessEventType::NationalTeamCallup, 1)
+        );
+        assert_eq!(p.player_attributes.international_apps, 0);
+        let aim = p.mind.career.objective.unwrap();
+        assert_eq!((aim.measure, aim.progress), (Measure::Caps, 0));
+        assert_eq!(world.first_caps(), 0);
+        let debut = today + Duration::days(4);
+        world.cap(debut, NationalTeamLevel::Senior);
+        world.cap(debut, NationalTeamLevel::Senior);
+        assert_eq!(world.player().player_attributes.international_apps, 1);
+        assert_eq!(world.first_caps(), 1);
+        assert_eq!(world.player().mind.career.objective.unwrap().progress, 1);
+    }
+}

@@ -930,6 +930,7 @@ impl ForeignLoanScan {
         let country_rep = country.reputation;
         let foreign_loans: Vec<&PlayerSummary> = foreign_players
             .iter()
+            .filter(|p| p.loan.is_none())
             .filter(|p| {
                 // Either the parent advertised the loan, or the player is a
                 // credible cold target his club isn't building around — the

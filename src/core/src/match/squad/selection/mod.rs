@@ -347,6 +347,8 @@ impl SquadSelector {
 
         let available = Self::available_pool(team, reserve_players, ctx);
         engine.prepare(&available, team.club_id, team.id, ctx.date);
+        let candidates = FixtureCandidates::read(team, &available, ctx, tactics, &engine);
+        engine.trials = candidates.trials(team, ctx, tactics, &engine);
         Self::log_availability(team, &available, reserve_players, ctx);
 
         // Borrow the richer game model only when the caller actually
@@ -385,7 +387,6 @@ impl SquadSelector {
             keeper_brief: ctx.keeper_brief,
         };
 
-        let candidates = FixtureCandidates::read(team, &available, ctx, tactics, &engine);
         let main_squad = scx.select_starting_eleven(team.id, &candidates.starters(tactics));
         let remaining = candidates.bench(&main_squad, tactics, ctx.bench_size);
 

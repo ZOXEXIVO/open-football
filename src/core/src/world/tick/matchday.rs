@@ -340,6 +340,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
     /// rest of the tick.
     pub fn drain_into(mut self, data: &mut SimulatorData, result: &mut SimulationResult) {
         let date = data.date.date();
+        data.confirm_future_purchases(date);
         let signed = self.collect_domestic_signed_ids();
         let moving_coaches = self.take_promises_for_departing_staff();
         let tails: Vec<TransferTail> = self
@@ -350,6 +351,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
         for promise in moving_coaches {
             promise.deliver(data);
         }
+        data.settle_future_purchases(date);
         TransferTick::conclude(data, signed, tails, date);
     }
 

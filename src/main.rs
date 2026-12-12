@@ -4,10 +4,14 @@
 use simulator_core::utils::cpu::CpuFeatures;
 use std::process::Command;
 use tokio::runtime::Handle;
-#[cfg(all(test, feature = "match-stub"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(feature = "match-stub")]
     mod census;
+    mod journey;
+    #[cfg(feature = "match-stub")]
     mod opening;
+    #[cfg(feature = "match-stub")]
     mod youth_expiry;
 }
 

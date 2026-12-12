@@ -499,7 +499,7 @@ impl GoalkeepingDepartment {
         // A number one having a genuinely poor season is easier to move.
         let struggling = incumbent.development_apps >= Self::POOR_FORM_MIN_GAMES
             && incumbent.form < Self::POOR_FORM_RATING;
-        let margin = if struggling {
+        let margin = if struggling || incumbent.repeated_claim_errors {
             Self::USURP_MARGIN / 2
         } else {
             Self::USURP_MARGIN

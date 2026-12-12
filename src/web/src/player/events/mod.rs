@@ -1159,6 +1159,7 @@ impl EventKey {
 }
 
 pub struct PlayerEventsCounter;
+use super::career::CareerNotes;
 
 impl PlayerEventsCounter {
     /// Tab badge: every source the page actually renders — the happiness
@@ -1169,6 +1170,7 @@ impl PlayerEventsCounter {
     pub fn count(player: &core::Player) -> usize {
         Self::visible_iter(player).count()
             + pledges::PledgeFeed::dated(player).count()
+            + CareerNotes::count(player)
             + player.decision_history.items.len()
             + player.mind.journal().len()
             + player.mind.career.anchors.chapters.len()
@@ -1255,6 +1257,30 @@ impl PlayerEventFeed {
         // Stable sort, so a decision, a happiness event and a note stamped the
         // same day keep the feed's own order: what the player felt, then what
         // the club put on paper, then what he made of it.
+        events.extend(
+            CareerNotes::discussions(player, simulator_data, i18n)
+                .into_iter()
+                .map(|note| PlayerEventDto {
+                    description: note.title,
+                    is_positive: false,
+                    is_negative: false,
+                    is_big: false,
+                    days_ago: DecisionRender::days_ago(note.day, today),
+                    time_ago_label: i18n.format_date(note.day),
+                    partner_name: None,
+                    partner_slug: None,
+                    detail: (!note.details.is_empty()).then_some(note.details),
+                    follow_up: None,
+                    severity_label: None,
+                    severity_tag: None,
+                    comparison: None,
+                    movement: None,
+                    decided_by: note.speaker,
+                    is_decision: true,
+                    is_mind: false,
+                    is_chapter: false,
+                }),
+        );
         events.sort_by_key(|a| a.days_ago);
         events
     }
@@ -6443,6 +6469,9 @@ mod tests {
             "private_talk_reason_transfer_status",
             "private_talk_reason_captaincy_or_status",
             "private_talk_reason_tactical_role",
+            "private_talk_reason_development",
+            "private_talk_reason_settling_in",
+            "private_talk_reason_continental_registration",
             "private_talk_reason_manager_relationship",
             // ClubDirection kinds + evidence
             "club_direction_kind_concern",
@@ -6543,6 +6572,9 @@ mod tests {
             "private_talk_reason_transfer_status",
             "private_talk_reason_captaincy_or_status",
             "private_talk_reason_tactical_role",
+            "private_talk_reason_development",
+            "private_talk_reason_settling_in",
+            "private_talk_reason_continental_registration",
             "private_talk_reason_manager_relationship",
             // ClubDirection kinds + evidence
             "club_direction_kind_concern",

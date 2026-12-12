@@ -204,7 +204,12 @@ impl TeamBehaviour {
             let (expected_by_now, actual) = (read.expected_apps, read.actual_apps);
             let deficit = expected_by_now.saturating_sub(actual);
             // Open the recall window for any meaningful shortfall.
+            // The existing minimum-appearances remedy applies to a missed
+            // contractual minimum. A playing-time worry alone confers no right.
             if let Some(loan) = player.contract_loan.as_mut()
+                && loan
+                    .loan_min_appearances
+                    .is_some_and(|minimum| actual < minimum)
                 && loan.loan_recall_available_after.is_none()
             {
                 loan.loan_recall_available_after = Some(today);

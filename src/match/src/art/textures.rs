@@ -1,12 +1,15 @@
 use crate::app::bill::{Held, MemoryBill};
 use crate::art::typeface::Stencil;
-use crate::players::body::Grain;
+use crate::players::body::{Grain, Head};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use shared::Palette;
 use std::f32::consts::{PI, TAU};
+
+mod grass;
+use grass::RootZone;
 
 /// Where the features of a face land on the head mesh that carries it.
 ///
@@ -15,6 +18,8 @@ use std::f32::consts::{PI, TAU};
 /// because an eye painted at a height the mesh does not have there ends up
 /// somewhere on a cheekbone and nothing downstream can tell.
 pub struct FaceLayout {
+    pub(crate) surface: Head,
+    pub aspect: f32,
     /// Bottom of the head's lathe and how much of it there is, in metres of
     /// the head's own space. The texture's `v` runs over exactly this.
     pub foot: f32,
@@ -94,6 +99,8 @@ pub struct Portrait {
     pub centre: f32,
     pub eyes: f32,
     pub pupils: f32,
+    /// A profile cutout has a shorter ear band than a studio photograph.
+    pub drawn: bool,
 }
 
 impl Portrait {
@@ -112,15 +119,20 @@ impl Portrait {
     /// eye line, chin to chin. Which is what matters, because the head carries
     /// a NOSE as geometry — a picture whose nose lands anywhere but on it is a
     /// face with two noses.
-    fn at(&self, layout: &FaceLayout, height: f32, angle: f32) -> Option<(Vec3, f32)> {
+    fn at(&self, layout: &FaceLayout, height: f32, across: f32) -> Option<(Vec3, f32)> {
         let scale = self.scale();
         // Sideways is the ORTHOGRAPHIC offset and not the angle: a point 60°
         // round the skull is `sin 60°` of the way across the face as a camera
         // saw it, not two thirds of the way. The other version squeezes the
         // eyes toward the nose and drags the mouth round the cheeks.
-        let u = self.centre + (angle.sin() * layout.cheek) * scale / self.width as f32;
-        let v = self.eyes + (layout.eyes - height) * scale / self.height as f32;
-        self.sample(u, v)
+        let u = self.centre + across * scale / self.width as f32;
+        let v = self.eyes + (layout.eyes - height) * layout.aspect * scale / self.height as f32;
+        let (rgb, alpha) = self.sample(u, v)?;
+        let edge = (u.min(1. - u) * self.width as f32).min(v.min(1. - v) * self.height as f32);
+        Some((
+            rgb,
+            alpha * Textures::smooth(edge / (0.32 * self.pupils).max(5.)),
+        ))
     }
 
     /// Pixels of picture per metre of head — ONE number for both axes, which
@@ -153,7 +165,7 @@ impl Portrait {
     /// the face sheet and a nearest-neighbour lift at that ratio drops whole
     /// rows of an eyelid. Outside the picture there is nothing to sample and
     /// the generated face stands.
-    fn sample(&self, u: f32, v: f32) -> Option<(Vec3, f32)> {
+    pub(crate) fn sample(&self, u: f32, v: f32) -> Option<(Vec3, f32)> {
         if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
             return None;
         }
@@ -190,28 +202,50 @@ impl Portrait {
         Some((colour / alpha, alpha))
     }
 
-    /// The mean of the cheeks and the bridge of the nose: the widest patch of
-    /// plain lit skin a head shot has, taken between the eyes and the mouth
-    /// and inside the width of the nose so that hair, beard and background
-    /// stay out of it.
-    ///
-    /// Nothing is done to the picture with this. It is read so the REST of the
-    /// player can be moved onto it — his neck, his arms and his legs wear a
-    /// tone off the shared ramp, and the ramp entry nearest this one is the
-    /// one that makes the man on the pitch the man in the photograph. The
-    /// picture itself is laid down exactly as it arrived.
-    pub fn cheek_tone(&self) -> Option<Vec3> {
-        // In pupils: the cheeks run from half a pupil-width below the eyes to
-        // a pupil-width and a half below, and reach a pupil-width either side
-        // of the mid-line. Everything on a face scales with that distance, so
-        // the band lands on cheek whatever the picture's framing.
-        let (top, bottom) = self.band(0.5, 1.5);
-        let (left, right) = self.column(1.0);
+    /// Estimate each ear independently from the change in silhouette below
+    /// the temple. Distances are in units of pupil spacing. A cut-off edge,
+    /// long hair or a solid background should leave the model's ear alone.
+    fn ear(&self, side: f32) -> Option<(f32, f32)> {
+        let reach = |down: f32| {
+            let y = self.eyes * self.height as f32 + down * self.pupils;
+            if !(0.0..self.height as f32).contains(&y) {
+                return None;
+            }
+            let start = self.centre * self.width as f32;
+            let mut x = start;
+            while (0.0..self.width as f32).contains(&x) {
+                let index = (y as u32 * self.width + x as u32) as usize * 4;
+                if self.pixels[index + 3] < 144 {
+                    return Some((x - start).abs() / self.pupils);
+                }
+                x += side;
+            }
+            None
+        };
+        if self.drawn {
+            let tip = reach(0.22)?;
+            return (1.14..1.64).contains(&tip).then_some((tip - 0.02, 0.21));
+        }
+        let temple = reach(-0.15)?.max(reach(-0.03)?);
+        let mut rim = [0.12, 0.24, 0.36, 0.48, 0.60].map(|row| reach(row).unwrap_or(0.));
+        rim.sort_by(f32::total_cmp);
+        let tip = rim[3];
+        let width = tip - temple;
+        if !(0.98..1.64).contains(&tip) || !(0.045..0.37).contains(&width) {
+            return None;
+        }
+        Some((tip - 0.015, (width + 0.055).clamp(0.13, 0.26)))
+    }
 
+    /// Sample either cheek clear of the beard, nose, ears and mouth so that
+    /// exposed limbs can use the same skin tone as the face.
+    pub fn cheek_tone(&self) -> Option<Vec3> {
+        let (top, bottom) = self.band(0.23, 0.60);
+        let (left, right) = self.column(0.87);
         let mut total = Vec3::ZERO;
         let mut count = 0.0;
         for row in 0..12 {
-            for column in 0..12 {
+            for column in [0, 1, 2, 9, 10, 11] {
                 let v = top + (bottom - top) * (row as f32 + 0.5) / 12.0;
                 let u = left + (right - left) * (column as f32 + 0.5) / 12.0;
                 // Only the opaque ones: a narrow face leaves the outer
@@ -242,22 +276,9 @@ impl Portrait {
         (self.centre - pupil * reach, self.centre + pupil * reach)
     }
 
-    /// …and the same for the top of his head.
-    ///
-    /// Read for the same reason and used the same way: the cap of hair on the
-    /// model is a MESH in a flat colour off the shared ramp, and it sits over
-    /// the top of the picture. Left as it was, a photograph of a blond man
-    /// gets a black cap and the head stops being his.
-    ///
-    /// The band is over the crown rather than at the hairline, and the crown
-    /// is where the cap actually is. A bald man's crown reads as skin, which
-    /// puts the nearest ramp entry on the palest hair there is — the right
-    /// answer for a cap he should not be wearing at all.
+    /// Match the back of the head to the visible crown.
     pub fn hair_tone(&self) -> Option<Vec3> {
-        // Just above the hairline, which on any face sits about a pupil width
-        // and a bit over the eyes. Higher than this and the band walks off
-        // the top of the picture and finds nothing at all.
-        let (top, bottom) = self.band(-1.55, -1.15);
+        let (top, bottom) = self.band(-1.48, -1.02);
         let (left, right) = self.column(0.7);
 
         let mut total = Vec3::ZERO;
@@ -834,6 +855,15 @@ impl CrowdPalette {
 
     /// The centre of a tile in the sheet's bottom row, which is where the flat
     /// colours live.
+    pub fn jacket(&self, center: Vec2, turn: f32, up: f32) -> Vec2 {
+        let across = (turn * PI).sin();
+        center
+            + Vec2::new(
+                0.37 * across / self.tiles(),
+                (0.5 - up.clamp(0., 1.)) * 0.375,
+            )
+    }
+
     fn flat(&self, tile: usize) -> Vec2 {
         Vec2::new((tile as f32 + 0.5) / self.tiles(), 0.75)
     }
@@ -1502,14 +1532,7 @@ impl Textures {
     /// around it — the head narrows by a third between the cheekbone and the
     /// chin, so a feature laid out in `uv` is a different size at every height
     /// it could sit at. See [`FaceLayout`] for the crossing between the two.
-    /// ⚠ **Nobody takes the field wearing one of these.** A face on the pitch
-    /// is a picture of the man or it is nothing — see
-    /// [`crate::players::portrait`] — so the only caller left is the dump that
-    /// puts a drawn head beside a photographed one to compare them. The paint
-    /// itself is very much alive: [`Self::photographed_face`] lays the picture
-    /// over this same sheet, and everything the camera never saw is still what
-    /// this draws.
-    #[cfg(test)]
+    /// Also used while the player's optional picture is pending.
     pub fn face(images: &mut Assets<Image>, layout: &FaceLayout, look: &FaceLook) -> Handle<Image> {
         images.add(Self::face_sheet(layout, look, None, Grain::FULL))
     }
@@ -1531,6 +1554,49 @@ impl Textures {
         Self::face_sheet(layout, look, Some(portrait), grain)
     }
 
+    // The cap wraps once round the head. All angular frequencies are
+    // integral so the locks meet at the seam. One shared greyscale map
+    // takes its tint from each player's existing hair material.
+    pub(crate) fn strands(images: &mut Assets<Image>) -> Handle<Image> {
+        const WIDTH: u32 = 512;
+        const HEIGHT: u32 = 128;
+        let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+        for row in 0..HEIGHT {
+            let v = (row as f32 + 0.5) / HEIGHT as f32;
+            let roots = Self::smooth((v - 0.12) * 2.2);
+            let edge = 1. - Self::smooth((v - 0.91) / 0.09);
+            for column in 0..WIDTH {
+                let angle = TAU * (column as f32 + 0.5) / WIDTH as f32;
+                let flow = angle
+                    + (0.32 * v + 0.043 * (v * 8.).sin()) * angle.sin()
+                    + 0.027 * (angle * 8. + v * 5.).sin();
+                let lock = (flow * 29. + v * 2.).cos();
+                let streak = (flow * 72. + lock * 1.8).cos();
+                let strand = (flow * 163. - 2. * streak + v * 9.).sin();
+                let value =
+                    0.65 + 0.19 * roots + edge * (0.103 * lock + 0.072 * streak + 0.09 * strand);
+                let shade = (255. * value.clamp(0., 1.)) as u8;
+                pixels.extend_from_slice(&[shade, shade, shade, 255]);
+            }
+        }
+        images.add(Self::mipped(WIDTH, HEIGHT, pixels))
+    }
+
+    const LOCAL_FACE: (u32, u32) = (192, 128);
+
+    pub fn local_face_bytes() -> usize {
+        let (mut width, mut height) = Self::LOCAL_FACE;
+        let mut total = 0;
+        loop {
+            total += width * height * 4;
+            if width == 1 && height == 1 {
+                return total as usize;
+            }
+            width = (width / 2).max(1);
+            height = (height / 2).max(1);
+        }
+    }
+
     fn face_sheet(
         layout: &FaceLayout,
         look: &FaceLook,
@@ -1538,61 +1604,26 @@ impl Textures {
         grain: Grain,
     ) -> Image {
         // One of these per man, and a photographed one carries a mip chain —
-        // 341 KiB apiece at `PICTURE`'s full size. Charged apart from the
+        // up to 683 KiB per full-detail headshot. Charged apart from the
         // scenery because the two grow for entirely different reasons: the
         // stadium is built once, and this is built again every time somebody's
         // photograph lands.
         let _charge = MemoryBill::charge(Held::Faces);
-        /// Wide enough that an eye — three centimetres of a fifty-six
-        /// centimetre circumference — lands about nine texels across, which is
-        /// the least an iris and a pupil can be told apart in.
-        const WIDTH: u32 = 128;
-        const HEIGHT: u32 = 96;
-
-        // …and what a PICTURE gets, which is more than five times as many
-        // texels.
-        //
-        // The sheet above is sized to the rule the rest of this file works
-        // to: one texel on about one pixel at the range a face is looked at
-        // from. That rule is right for a painted face, whose features are
-        // drawn to be legible at exactly that size — and wrong for a
-        // photograph, which is not a diagram of a face but a picture of one.
-        // Squeezed onto the painted sheet a man's own head shot comes out as
-        // a tinted smudge: the fifty texels across the front of his face are
-        // enough to say "a face" and nowhere near enough to say WHOSE.
-        //
-        // SQUARE rather than the 4:3 the painted one is, because the two
-        // axes are not the same problem. Across, the sheet has always had
-        // more texels than a head shot has pixels to fill them. Down, at 192,
-        // it had 580 to the metre against the photograph's 700 — so the last
-        // sixth of the detail in every face was being thrown away at the one
-        // step that had it to spare. 256 puts the sheet ahead of the picture
-        // on both axes, which is where the limit belongs.
-        //
-        // The cost of breaking the rule is minification crawl, and the answer
-        // to that is the mip chain below rather than a smaller sheet.
-        //
-        // ⚠ **And it is the grain's to say now, not this constant's.** The
-        // argument above is a picture argument and it is right — on a machine
-        // with the memory to hold it. There is one of these per man, with a
-        // full mip chain, which is 341 KiB each and the largest per-player
-        // allocation a squad has; on a phone that is nine megabytes across a
-        // team sheet, on a device whose tab is killed for what it holds.
-        // [`Grain::SPARE`] halves the side, which quarters the sheet, and at
-        // the range a handheld watches a match from the picture is
-        // indistinguishable — the head is a few dozen pixels across and the
-        // sheet was several times what the screen could show either way.
-        let (width, height) = if portrait.is_some() {
-            (grain.face(), grain.face())
+        let (width, height) = if let Some(picture) = portrait {
+            // Only a quarter of the sheet faces the camera. Keep the source
+            // eye detail at close range without increasing distant faces.
+            let side = grain.face();
+            let width = if !picture.drawn && side >= 256 {
+                side * 2
+            } else {
+                side
+            };
+            (width, side)
         } else {
-            (WIDTH, HEIGHT)
+            Self::LOCAL_FACE
         };
         let pixels = Self::face_pixels(layout, look, width, height, portrait);
-        if portrait.is_some() {
-            Self::mipped(width, height, pixels)
-        } else {
-            Self::image(width, height, pixels)
-        }
+        Self::mipped(width, height, pixels)
     }
 
     /// The face's texels, apart from the image they end up in — so a whole
@@ -1623,11 +1654,17 @@ impl Textures {
             // reported — "eyes on mouth".
             let up = (row as f32 + 0.5) / height as f32;
             let level = layout.foot + up * layout.span;
+            let radius = layout.surface.width(level);
             for column in 0..width {
                 // Radians round from the FRONT of the head, which the lathe
                 // puts a quarter of the way along `u`.
                 let angle = Self::wrap(((column as f32 + 0.5) / width as f32 - 0.25) * TAU);
-                let colour = painter.texel(level, angle * layout.cheek, angle);
+                let across = if angle.abs() <= PI * 0.5 {
+                    radius * angle.sin()
+                } else {
+                    angle * layout.cheek
+                };
+                let colour = painter.texel(level, across, angle);
                 data.extend_from_slice(&[
                     (colour.x.clamp(0.0, 1.0) * 255.0) as u8,
                     (colour.y.clamp(0.0, 1.0) * 255.0) as u8,
@@ -2183,17 +2220,17 @@ impl Textures {
         /// things. Twice the blades, scattered evenly, is the sward that is
         /// simply THERE — a uniform nap with nothing in it for the eye to pick
         /// out.
-        const BLADES: u32 = 90_000;
+        const BLADES: u32 = 128_000;
         /// One mown blade in texels: 31 mm long at the mean, 6.6 mm across at
         /// the root — a shade broader than a leaf really is, because a blade
         /// has to be wide enough to survive one more level of the mip chain
         /// before it is seen from the gantry at all. A pitch is cut to around
         /// 25 mm and it is cut OFTEN, which is why this is short.
-        const LENGTH: f32 = 16.0;
-        const BREADTH: f32 = 2.4;
+        const LENGTH: f32 = 14.5;
+        const BREADTH: f32 = 2.25;
         /// How far off the mow line a blade may lie, in radians. Nothing is a
         /// carpet and a half-turn is a meadow.
-        const SCATTER: f32 = 0.85;
+        const SCATTER: f32 = 1.06;
         /// What fraction of blades lie BACK toward the roller.
         ///
         /// **This is the mow.** A band mown the other way is drawn from this
@@ -2241,6 +2278,7 @@ impl Textures {
         // together and neither is a colour until the very last pass.
         let mut lit = vec![0.0f32; count];
         let mut dry = vec![0.0f32; count];
+        let mut lay = vec![[0_i8; 2]; count];
 
         // The floor, which the mat is dense enough to close over almost
         // everywhere: PALE, so the slivers it shows through read as leaf in
@@ -2304,6 +2342,7 @@ impl Textures {
                 // than the leaf under it and much drier, because it is a
                 // severed end rather than a surface. A blade the cylinder
                 // missed has a live tip and none of this.
+                let slope = along * (0.32 - 0.19 * t) + across * (curl * t);
                 let cut = Self::smooth((t - (1.0 - CUT)) / CUT) * (1.0 - standing);
                 let bright = leaf * (0.84 + 0.26 * t) + 0.22 * cut;
                 let dried = sear + (0.95 - sear) * 0.55 * cut;
@@ -2312,7 +2351,9 @@ impl Textures {
                     // Soft at the edge. A blade two texels wide with hard sides
                     // is a dotted line the moment the mip chain gets hold of it
                     // — [`Self::netting`] learned that one the hard way.
-                    let cover = Self::smooth(half + 0.5 - (offset as f32).abs());
+                    let distance =
+                        offset as f32 + spine.fract().dot(across) - 0.5 * (across.x + across.y);
+                    let cover = Self::smooth(half + 0.5 - distance.abs());
                     if cover <= 0.0 {
                         continue;
                     }
@@ -2324,6 +2365,10 @@ impl Textures {
                     // Keeping only brighter overlaps combs the sward into felt.
                     lit[index] += (bright - lit[index]) * cover;
                     dry[index] += (dried - dry[index]) * cover;
+                    let face = (slope + across * (0.26 * distance)) * 112.;
+                    let last = Vec2::new(lay[index][0] as f32, lay[index][1] as f32);
+                    let tilt = last.lerp(face, cover);
+                    lay[index] = [tilt.x as i8, tilt.y as i8];
                 }
             }
         }
@@ -2333,6 +2378,7 @@ impl Textures {
         // leaf does as it dries: it does not get brighter, it loses its blue.
         // Centred, so the axis runs both ways off `shade` — new growth is the
         // bluer green and there is always some of it.
+        RootZone::group(SIZE, &mut lit, &mut dry);
         let cast = |sear: f32| -> Vec3 {
             let axis = sear - 0.5;
             Vec3::new(1.0 + 0.30 * axis, 1.0 + 0.05 * axis, 1.0 - 0.34 * axis)
@@ -2414,7 +2460,8 @@ impl Textures {
         // once the colour is written, `lit` once the relief is taken off it,
         // and each set of texels as its chain consumes it. Peak ~12 MiB.
         drop(dry);
-        let relief = Self::relief(SIZE, &lit);
+        let relief = Self::relief(SIZE, &lit, &lay);
+        drop(lay);
         drop(lit);
 
         Turf {
@@ -2422,10 +2469,7 @@ impl Textures {
                 Self::mipped_grainy(SIZE, SIZE, data),
                 ALONG_THE_PITCH,
             )),
-            relief: images.add(Self::tiled(
-                Self::mipped_linear(SIZE, SIZE, relief),
-                ACROSS_A_LEAF,
-            )),
+            relief: images.add(Self::tiled(Self::normal_mips(SIZE, relief), ACROSS_A_LEAF)),
         }
     }
 
@@ -2444,7 +2488,7 @@ impl Textures {
     ///
     /// Gradients wrap, exactly as the blades did, so the relief is seamless
     /// wherever the albedo is.
-    fn relief(size: u32, lit: &[f32]) -> Vec<u8> {
+    fn relief(size: u32, lit: &[f32], lay: &[[i8; 2]]) -> Vec<u8> {
         /// How steep to make it. Not a physical figure — `lit` is a
         /// brightness, and the conversion from "this leaf is a fifth brighter
         /// than its neighbour" to "this leaf stands a millimetre proud of it"
@@ -2452,7 +2496,7 @@ impl Textures {
         /// the deck, which is the only place the full-resolution mip is ever
         /// seen: below about one it does not read as grass at all, and past
         /// about four the sward turns to gravel.
-        const RELIEF: f32 = 1.6;
+        const RELIEF: f32 = 1.05;
 
         let at = |x: u32, y: u32| lit[(y * size + x) as usize];
         let wrap = |value: i64| value.rem_euclid(size as i64) as u32;
@@ -2466,7 +2510,13 @@ impl Textures {
                 // Tangent space here is the one [`crate::scene::pitch::Sward`]
                 // writes out: U on +X, V on +Z, and the green channel positive
                 // along V, which is the convention Bevy's own normal maps use.
-                let normal = Vec3::new(-across * RELIEF, -down * RELIEF, 1.0).normalize_or(Vec3::Z);
+                let [side, tip] = lay[(y * size + x) as usize];
+                let normal = Vec3::new(
+                    side as f32 / 112. - across * RELIEF,
+                    tip as f32 / 112. - down * RELIEF,
+                    1.,
+                )
+                .normalize();
                 data.extend_from_slice(&[
                     ((normal.x * 0.5 + 0.5) * 255.0) as u8,
                     ((normal.y * 0.5 + 0.5) * 255.0) as u8,
@@ -2488,7 +2538,7 @@ impl Textures {
     /// what it takes for a picture of a man to still look like him. Neither
     /// can be sampled at one texel per pixel, and undersampling is answered by
     /// pre-filtering or not at all.
-    fn mipped(width: u32, height: u32, base: Vec<u8>) -> Image {
+    pub(crate) fn mipped(width: u32, height: u32, base: Vec<u8>) -> Image {
         Self::mipped_as(width, height, base, TextureFormat::Rgba8UnormSrgb)
     }
 
@@ -2499,11 +2549,11 @@ impl Textures {
         /// Levels that keep the full-resolution spread outright.
         const HOLD: u32 = 0;
         /// …and the level by which the restoration has faded to nothing.
-        const GONE: u32 = 5;
+        const GONE: u32 = 7;
         /// The most a level may be amplified. A level whose spread has
         /// collapsed to nearly nothing is one with nothing left to restore,
         /// and multiplying quantisation noise by a hundred is not grass.
-        const GAIN_CAP: f32 = 1.6;
+        const GAIN_CAP: f32 = 1.32;
 
         let mut image = Self::mipped(width, height, base);
         let levels = image.texture_descriptor.mip_level_count;
@@ -2583,8 +2633,40 @@ impl Textures {
     /// grass seen from far enough away that two blades share a pixel has no
     /// relief left to show, and the chain arriving at flat is the same
     /// resolution to the mean the albedo makes.
-    fn mipped_linear(width: u32, height: u32, base: Vec<u8>) -> Image {
-        Self::mipped_as(width, height, base, TextureFormat::Rgba8Unorm)
+    fn normal_mips(size: u32, base: Vec<u8>) -> Image {
+        let mut image = Self::mipped_as(size, size, base, TextureFormat::Rgba8Unorm);
+        let mut remainder = &mut image.data.as_mut().unwrap()[(size * size * 4) as usize..];
+        for level in 1..image.texture_descriptor.mip_level_count {
+            let (mip, rest) = remainder.split_at_mut(((size >> level).pow(2) * 4) as usize);
+            let gain = 1.0 - Self::smooth((level as f32 - 1.) / 5.);
+            for pixel in mip.as_chunks_mut::<4>().0 {
+                let v = Vec3::new(pixel[0] as f32, pixel[1] as f32, pixel[2] as f32)
+                    - Vec3::splat(127.5);
+                let n = Vec3::new(v.x * gain, v.y * gain, v.z).normalize_or(Vec3::Z);
+                *pixel = [n.x, n.y, n.z, 1.].map(|c| ((c + 1.) * 127.5).round() as u8);
+            }
+            remainder = rest;
+        }
+        image
+    }
+
+    /// The paint stays opaque even where tips poke through the chalk.
+    pub fn chalk(kept: f32) -> Image {
+        const SIDE: u32 = 128;
+        let mut paint = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+        for i in 0..SIDE * SIDE {
+            let stubble =
+                Self::hash01(i) * 0.36 + Self::hash01(i % SIDE + i / (SIDE * 4) * SIDE) * 0.64;
+            let bare = Self::smooth((stubble - 0.64) / 0.29) * (1. - kept * 0.58);
+            let white = 255. - 17. * stubble;
+            paint.extend_from_slice(&[
+                (white - bare * 110.) as u8,
+                (white - bare * 58.) as u8,
+                (white - bare * 126.) as u8,
+                255,
+            ]);
+        }
+        Self::tiled(Self::mipped(SIDE, SIDE, paint), 8)
     }
 
     /// A chain for a sheet of TILES, stopped where one texel is one tile.
@@ -2791,82 +2873,41 @@ impl Textures {
         images.add(Self::mipped(WIDTH, HEIGHT, data))
     }
 
-    /// A run of empty seats, for the face of a row of terracing.
-    ///
-    /// Seats have to be a texture, not geometry: a real bank holds thousands
-    /// of them and they land two or three pixels wide from a camera a hundred
-    /// metres away. What matters at that size is not the shape of a seat but
-    /// the RHYTHM of them — a regular vertical beat, broken up just enough
-    /// that it does not read as a printed grid.
-    ///
-    /// Sized so the texels come out slightly LARGER than the pixels they
-    /// cover. The far bank is ~144 m of stand carrying about 256 seats, drawn
-    /// roughly 2200 px wide, so 1024 texels across is a mild magnification —
-    /// which stays still under a panning camera. Going finer would invert
-    /// that and the whole stand would crawl and sparkle, for the same reason
-    /// the shirt numbers are kept deliberately small (see [`Self::number`]):
-    /// there are no mipmaps here.
-    ///
-    /// One row of seats, reused for every row of every stand. That is not a
-    /// shortcut — seats in a real stand line up in columns.
-    pub fn seats(images: &mut Assets<Image>) -> Handle<Image> {
-        const WIDTH: u32 = 1024;
-        const HEIGHT: u32 = 24;
-        const SEATS: u32 = 256;
-        /// Share of each seat's slot taken by the seat itself; the rest is the
-        /// dark gap between one and the next.
-        const FILL: f32 = 0.74;
-
-        let slot = WIDTH as f32 / SEATS as f32;
-        let mut data = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
-        for y in 0..HEIGHT {
-            // 0 at the top of the row's face, 1 at the bottom. The seat back
-            // occupies the upper part; beneath it is the shadowed gap through
-            // to the step below.
-            let down = y as f32 / (HEIGHT - 1) as f32;
-            let vertical = Self::smooth((1.0 - (down - 0.30).max(0.0) / 0.62).clamp(0.0, 1.0));
-            for x in 0..WIDTH {
-                let index = (x as f32 / slot).floor();
-                let across = x as f32 / slot - index;
-                // 1 in the middle of a seat, falling to 0 across the gap.
-                let horizontal =
-                    Self::smooth((1.0 - (across - 0.5).abs() / (FILL * 0.5)).clamp(0.0, 1.0));
-
-                // Seats are not identical: moulding, wear and the light all
-                // vary a little down a row, and a perfectly even run is the
-                // one thing that gives a generated texture away.
-                let jitter = 0.88 + 0.24 * Self::hash01(index as u32);
-                let lit = (horizontal * vertical * jitter).clamp(0.0, 1.0);
-
-                // Between the seat colour and the shadow behind them.
-                //
-                // Cyan: a real ground's seats are a team colour and a bright
-                // one, and this is the single element that tells you you are
-                // looking at a stadium rather than at a grey embankment. They
-                // were a near-black blue-grey, which is how an unlit stand
-                // photographs and not how one looks with the lights on.
-                let seat = Vec3::new(0.160, 0.600, 0.720);
-                let shade = Vec3::new(0.050, 0.190, 0.230);
-                let colour = shade + (seat - shade) * lit;
-                data.extend_from_slice(&[
-                    (colour.x * 255.0) as u8,
-                    (colour.y * 255.0) as u8,
-                    (colour.z * 255.0) as u8,
-                    255,
-                ]);
+    /// One shared material for a whole bank. Gutters extend the last
+    /// interior texel and the coarsest level keeps eight texels per tile.
+    pub fn seats(images: &mut Assets<Image>, home: Color) -> Handle<Image> {
+        let plastic = Vec3::new(0.20, 0.26, 0.33).lerp(Self::tone(home), 0.44);
+        let mut data = Vec::with_capacity(256 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..256 {
+                let u = ((x % 64) as f32 - 8.).clamp(0., 47.) / 47.;
+                let v = (y as f32 - 8.).clamp(0., 47.) / 47.;
+                let grit = 0.96 + 0.08 * Self::hash01(x + y * 256);
+                let shade = match x / 64 {
+                    0 => {
+                        let rolled = Self::smooth((0.075 - (v - 0.09).abs()) / 0.045);
+                        let side = Self::smooth((u - 0.5).abs() * 2.);
+                        let bolts = f32::from(
+                            ((u - 0.5).abs() - 0.32).abs() < 0.031 && (v - 0.76).abs() < 0.029,
+                        );
+                        plastic * (1.16 - 0.56 * v - 0.31 * side + 0.25 * rolled)
+                            + Vec3::splat(0.15 * bolts)
+                    }
+                    1 => Vec3::new(0.42, 0.43, 0.45) * (0.50 + 0.48 * v.sqrt()),
+                    2 => Vec3::new(0.62, 0.66, 0.71) * (0.55 + 0.45 * (v * PI).sin()),
+                    _ => Vec3::new(0.047, 0.059, 0.078) * (0.4 + v),
+                };
+                data.extend((shade * (255. * grit)).to_array().map(|c| c as u8));
+                data.push(255);
             }
         }
-
-        // Chained. Two hundred and fifty-six seats across a bank two hundred
-        // metres wide is a texture that is at about one texel to the pixel from
-        // the broadcast gantry and nowhere else: the rig flies (`CameraFlight`
-        // lets it to 130 m) and orbits to behind a goal, and from either the
-        // far bank is minified several times over. Unchained, the seats there
-        // do not blur — they SWIM, resampling to a different set of them on
-        // every frame the camera moves, and the banks are the largest thing in
-        // frame after the pitch. Which is the whole of what "the camera does
-        // not move smoothly" is made of, as much as any frame rate.
-        images.add(Self::mipped(WIDTH, HEIGHT, data))
+        images.add(Self::mipped_capped(
+            256,
+            64,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            4,
+        ))
     }
 
     /// Every colour a spectator is painted in, as one strip of flat swatches.
@@ -2946,7 +2987,7 @@ impl Textures {
         let data = Self::paint_crowd(width, height, TILE, &faces, &flat);
 
         CrowdPalette {
-            sheet: images.add(Self::mipped_tiles(width, height, data, TILE)),
+            sheet: images.add(Self::mipped_tiles(width, height, data, TILE / 8)),
             heads,
             coats,
             club,
@@ -3141,6 +3182,27 @@ impl Textures {
         (flat, heads, coats, club, visiting)
     }
 
+    fn jacket(base: Vec3, x: u32, y: u32, tile: u32, pick: usize) -> Vec3 {
+        let scale = |p: u32| ((p as f32 / tile as f32 - 0.125) / 0.75).clamp(0., 1.);
+        let u = (scale(x) - 0.5).abs() * 2.;
+        let v = scale(y);
+        let fold = (u * 16. + (v * 8.).sin() + pick as f32).sin();
+        let zip = Self::smooth((0.055 - u) * 30.);
+        let cloth = base * (1.1 - 0.30 * v - 0.22 * u + 0.08 * fold) + Vec3::splat(zip * 0.07);
+        let collar = Self::smooth((0.16 - (v + u * 0.16)) * 25.);
+        let scarf = if pick.is_multiple_of(3) {
+            Self::smooth((0.12 - (u - 0.33).abs()) * 40.) * Self::smooth((0.61 - v) * 32.)
+        } else {
+            0.
+        };
+        let trim = if ((v * 16.) as u32).is_multiple_of(2) {
+            0.56
+        } else {
+            0.13
+        };
+        cloth.lerp(base * 0.6 + Vec3::splat(trim * 0.48), scarf.max(collar))
+    }
+
     fn paint_crowd(width: u32, height: u32, tile: u32, faces: &[Face], flat: &[Vec3]) -> Vec<u8> {
         let mut data = vec![0u8; (width * height * 4) as usize];
         let mut put = |x: u32, y: u32, colour: Vec3| {
@@ -3164,7 +3226,12 @@ impl Textures {
                         None => *block,
                     };
                     put(left + x, y, painted);
-                    put(left + x, tile + y, *block);
+                    let cloth = if face.is_some() {
+                        *block
+                    } else {
+                        Self::jacket(*block, x, y, tile, column)
+                    };
+                    put(left + x, tile + y, cloth);
                 }
             }
         }
@@ -3172,73 +3239,80 @@ impl Textures {
         data
     }
 
-    /// The gradient the sky dome is skinned with, read top to bottom: zenith at
-    /// v = 0, horizon at v = 0.5, ground at v = 1.
-    ///
-    /// One column would do — nothing varies across it — but a handful keeps the
-    /// texture from being a degenerate strip on the way to the GPU.
-    ///
-    /// The horizon stop is exactly the camera's haze colour, and that is the
-    /// whole trick: distant geometry already tends toward the haze, so a sky
-    /// that meets the ground in the same value gives the far stands nothing to
-    /// stand out against. Above it the value falls away to a deep blue rather
-    /// than the flat black this scene used to end in; below it the gradient
-    /// keeps going down a little, so the far edge of the surround — which is
-    /// well inside the haze by then — does not sit on a seam.
-    pub fn sky(images: &mut Assets<Image>) -> Handle<Image> {
-        const WIDTH: u32 = 4;
-        const HEIGHT: u32 = 512;
-        /// `(v, colour)`, in order. Between two stops the mix is smoothstepped
-        /// rather than linear: a straight ramp puts a visible crease at every
-        /// stop, and on something that fills a third of the frame a crease
-        /// reads as a band of cloud that is not there.
-        /// The stops are not spread evenly over the dome because the shot is
-        /// not: a broadcast lens spends its life within about 25° of the
-        /// horizon, which is `v` 0.36 to 0.50 — an eighth of the sphere doing
-        /// nearly all the work. Spaced evenly, the visible band came out as one
-        /// flat grey and the gradient was only really there overhead, where
-        /// nothing ever looks.
-        ///
-        /// The blues are stronger than they look here. Everything on screen has
-        /// been through the tonemapper by the time it is seen, and it pulls a
-        /// dark saturated colour a long way toward grey — authored at the value
-        /// it should end up, the sky came out as slate.
-        const STOPS: [(f32, Vec3); 8] = [
-            (0.000, Vec3::new(0.020, 0.055, 0.190)),
-            (0.250, Vec3::new(0.035, 0.080, 0.230)),
-            (0.380, Vec3::new(0.060, 0.115, 0.265)),
-            (0.455, Vec3::new(0.110, 0.165, 0.295)),
-            (0.500, Vec3::new(0.200, 0.230, 0.280)),
-            (0.560, Vec3::new(0.150, 0.172, 0.205)),
-            (0.720, Vec3::new(0.098, 0.112, 0.132)),
-            (1.000, Vec3::new(0.072, 0.082, 0.096)),
-        ];
+    /// Value noise on a one-unit lattice: a hashed height at every corner,
+    /// eased between. Comes back in −1..1.
+    pub(crate) fn grain(point: Vec2) -> f32 {
+        let cell = point.floor();
+        let across = point - cell;
+        let ease = across * across * (Vec2::splat(3.0) - 2.0 * across);
+        let corner = |x: f32, y: f32| Self::hash(cell + Vec2::new(x, y));
+        let near = corner(0.0, 0.0) + (corner(1.0, 0.0) - corner(0.0, 0.0)) * ease.x;
+        let far = corner(0.0, 1.0) + (corner(1.0, 1.0) - corner(0.0, 1.0)) * ease.x;
+        (near + (far - near) * ease.y) * 2.0 - 1.0
+    }
 
+    /// One lattice corner's value, nought to one.
+    ///
+    /// Integer coordinates go through a wrapping cast on purpose: a pitch runs
+    /// either side of the origin, and a hash that folded −3 onto 3 would
+    /// mirror the whole field about the halfway line.
+    pub(crate) fn hash(cell: Vec2) -> f32 {
+        let mut state = (cell.x as i32 as u32)
+            .wrapping_mul(374_761_393)
+            .wrapping_add((cell.y as i32 as u32).wrapping_mul(668_265_263));
+        state ^= state >> 13;
+        state = state.wrapping_mul(1_274_126_177);
+        state ^= state >> 16;
+        state as f32 / u32::MAX as f32
+    }
+
+    /// Colour shared by the low sky and the camera's distance haze.
+    pub const HORIZON: Color = Color::srgb(0.66, 0.77, 0.85);
+    pub const ZENITH: Color = Color::srgb(0.16, 0.38, 0.67);
+
+    pub fn sky(images: &mut Assets<Image>, sun: Vec3) -> Handle<Image> {
+        const WIDTH: u32 = 1024;
+        const HEIGHT: u32 = 512;
+        let towards = -sun.normalize();
+        let columns: Vec<_> = (0..WIDTH)
+            .map(|column| {
+                let bearing = TAU * column as f32 / (WIDTH - 1) as f32;
+                let (sine, cosine) = bearing.sin_cos();
+                Vec2::new(cosine, -sine)
+            })
+            .collect();
         let mut data = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
         for row in 0..HEIGHT {
-            let down = row as f32 / (HEIGHT - 1) as f32;
-            let colour = STOPS
-                .windows(2)
-                .find(|pair| down <= pair[1].0)
-                .map(|pair| {
-                    let (from, below) = pair[0];
-                    let (to, above) = pair[1];
-                    let span = (to - from).max(f32::EPSILON);
-                    below.lerp(above, Self::smooth((down - from) / span))
-                })
-                .unwrap_or(STOPS[STOPS.len() - 1].1);
-            let texel = [
-                (colour.x * 255.0) as u8,
-                (colour.y * 255.0) as u8,
-                (colour.z * 255.0) as u8,
-                255,
-            ];
-            for _ in 0..WIDTH {
-                data.extend_from_slice(&texel);
+            let elevation = PI * (0.5 - row as f32 / (HEIGHT - 1) as f32);
+            let (height, radius) = elevation.sin_cos();
+            for &column in &columns {
+                let ray = Vec3::new(column.x * radius, height, column.y * radius);
+                let shade = Self::atmosphere(ray, towards);
+                data.extend(shade.to_array().map(|value| (255. * value) as u8));
+                data.push(255);
             }
         }
-
         images.add(Self::image(WIDTH, HEIGHT, data))
+    }
+
+    fn atmosphere(ray: Vec3, towards: Vec3) -> Vec3 {
+        let horizon = Self::tone(Self::HORIZON);
+        if ray.y <= 0.0 {
+            return horizon.lerp(Vec3::new(0.24, 0.33, 0.36), Self::smooth(-ray.y * 3.));
+        }
+        let clear = horizon.lerp(Self::tone(Self::ZENITH), ray.y.sqrt());
+        let facing = ray.dot(towards).max(0.);
+        let sky = clear.lerp(Vec3::new(1., 0.96, 0.83), 0.36 * facing.powi(9));
+        // Project a cloud layer onto the hemisphere. Sampling directions
+        // instead of longitude closes the seam and the overhead pole.
+        let p = ray.xz() * Vec2::new(2.6, 4.1) / (ray.y + 0.16);
+        let mass = Self::grain(p)
+            + 0.47 * Self::grain(p * 2.3 + Vec2::splat(1.7))
+            + 0.23 * Self::grain(p * 5.1)
+            + 0.105 * Self::grain(p * 11.7);
+        let cloud = Self::smooth((mass - 0.04) * 1.38) * Self::smooth(ray.y * 6.0);
+        let light = Vec3::new(0.90, 0.93, 0.97) + Vec3::splat(0.075 * facing);
+        sky.lerp(light, cloud * 0.82)
     }
 
     /// Cheap deterministic 0..1 from an index — consecutive seats have to land
@@ -3313,6 +3387,7 @@ struct Painter<'a> {
     lip: Vec3,
     /// The real picture of this man's head, once one has arrived.
     portrait: Option<&'a Portrait>,
+    ears: [Option<(f32, f32)>; 2],
 }
 
 impl Painter<'_> {
@@ -3326,7 +3401,7 @@ impl Painter<'_> {
     const APART: f32 = 0.032;
     /// Half-width and half-height of the opening.
     const OPEN_WIDE: f32 = 0.0165;
-    const OPEN_TALL: f32 = 0.0080;
+    const OPEN_TALL: f32 = 0.0065;
     const IRIS: f32 = 0.0064;
     const PUPIL: f32 = 0.0028;
     /// How far along the brow runs, from the bridge of the nose outward, and
@@ -3374,113 +3449,83 @@ impl Painter<'_> {
             // underneath — which is why this is derived rather than picked.
             lip: (skin * 0.74 + Vec3::new(0.15, 0.02, 0.03)).min(Vec3::ONE),
             portrait,
+            ears: [-1., 1.].map(|side| portrait.and_then(|picture| picture.ear(side))),
         }
     }
 
     fn texel(&self, height: f32, across: f32, angle: f32) -> Vec3 {
         let mut colour = self.modelled(height, angle);
-        if angle.abs() < Self::FRONT {
+        if self.portrait.is_none() && angle.abs() < Self::FRONT {
+            colour = self.complexion(colour, height, across, angle);
             colour = self.brows(self.eyes(colour, height, across), height, across);
             colour = self.nose(colour, height, across);
             colour = self.mouth(colour, height, across);
         }
-        colour = self.whiskers(colour, height, across, angle);
-        // Between the whiskers and the scalp on purpose. A real beard on the
-        // picture replaces the painted one under it; the cap of hair, which
-        // is MESH, still has to lay its shadow over whatever ends up on the
-        // forehead, or it reads as a wig resting on a photograph.
-        colour = self.photographed(colour, height, angle);
-        self.scalp(colour, height, angle)
+        if self.portrait.is_none() {
+            colour = self.whiskers(colour, height, across, angle);
+        }
+        colour = self.scalp(colour, height, angle);
+        self.photographed(colour, height, across, angle)
     }
 
-    /// Where a picture starts giving way to the painted head, and where it is
-    /// gone. Past the second of these the surface has turned so far that a
-    /// flat frontal laid on it is being seen edge-on and every pixel is
-    /// smeared along the side of the skull — the same argument that stops the
-    /// painted features at [`Self::FRONT`], arrived at from the other side.
-    ///
-    /// Both were a quarter of a radian tighter, and what that left was a hard
-    /// vertical seam down the temple of every photographed player with the
-    /// man's own cheek on one side of it and flat paint on the other. The
-    /// picture goes nearly to the silhouette now, which is also where his own
-    /// EARS are: they are not on this model any more, so the only ears a head
-    /// has are the ones in the photograph, and cutting the picture off before
-    /// them would leave him without any. It runs out on its own account at
-    /// the silhouette — the studio was keyed off the back of it, so the
-    /// outline of his head is exactly where its alpha stops — which is a
-    /// softer edge than any angle this could name.
-    ///
-    /// It does not go PAST the silhouette, which was tried: the projection is
-    /// `sin(angle)`, so beyond a quarter turn it folds back and starts laying
-    /// the same texels down a second time, and one row of them drags
-    /// backwards across the side of the head as a streak.
-    const PICTURE_FRONT: f32 = 1.26;
-    const PICTURE_EDGE: f32 = 1.56;
+    /// Fade out the frontal projection before it runs across the ear.
+    const PICTURE_FRONT: f32 = 0.89;
+    const PICTURE_EDGE: f32 = 1.36;
 
-    /// The picture of this man's head, laid over the face just painted.
-    ///
-    /// Everything here is about the EDGES of it, because the middle takes care
-    /// of itself: what decides whether this reads as a footballer's face or as
-    /// a photograph stuck to a ball is how it stops. So it stops four ways —
-    /// round the sides as the head turns away, under the jaw, over the crown,
-    /// and wherever the picture itself is transparent, which after the studio
-    /// background has been keyed out is exactly the outline of his head.
-    fn photographed(&self, painted: Vec3, height: f32, angle: f32) -> Vec3 {
+    fn photographed(&self, painted: Vec3, height: f32, across: f32, angle: f32) -> Vec3 {
         let Some(picture) = self.portrait else {
             return painted;
         };
-        let cover = self.pictured(height, angle);
-        if cover <= 0.0 {
+        let turn = angle.abs();
+        if turn >= Self::PICTURE_EDGE {
+            let Some((rim, width)) = self.ears[usize::from(angle > 0.)] else {
+                return painted;
+            };
+            // The raised rim on the mesh sits 9 mm behind the centre of the
+            // skull. Wrap just the narrow strip between the temple and tip
+            // around it, then blend back into the side of the head.
+            let offset = (turn - Self::PICTURE_EDGE) / 0.65;
+            let down = (0.149 - height) / 0.074;
+            let edge = 1. - (2. * offset - 1.).powi(2) - (2. * down - 1.).powi(2);
+            if edge <= 0. {
+                return painted;
+            }
+            let (left, right) = picture.column(rim - width * (1. - offset));
+            let u = if angle > 0. { right } else { left };
+            let row = if picture.drawn {
+                -0.07 + 0.55 * down
+            } else {
+                0.12 + 0.68 * down
+            };
+            let v = picture.eyes + row * picture.pupils / picture.height as f32;
+            if let Some((colour, alpha)) = picture.sample(u, v) {
+                return Textures::over(painted, colour, alpha * Textures::smooth(edge * 2.4));
+            }
             return painted;
         }
-        let Some((colour, alpha)) = picture.at(self.layout, height, angle) else {
-            return painted;
-        };
-
-        // Straight down, exactly as it arrived: the photograph's own colour,
-        // the photograph's own light. Nothing is re-toned to meet the palette
-        // and no modelled shading is laid over the top — the picture already
-        // has a face's worth of light and shadow in it, and both corrections
-        // together turned a recognisable man into a tinted approximation of
-        // one. What moves to meet the picture is the REST of him: his neck, his
-        // arms and the cap of hair on his head are all repainted from what this
-        // picture says he looks like (see `crate::players::portrait`).
-        Textures::over(painted, colour.min(Vec3::ONE), cover * alpha)
+        let mut cover = self.pictured(height, angle);
+        if let Some((rim, width)) = self.ears[usize::from(angle > 0.)] {
+            // Fade before the same pixels can appear a second time on the cheek.
+            let distance = (rim - width) * (2. * Self::APART) - across.abs();
+            cover *= Textures::smooth(distance / 0.009);
+        }
+        if cover > 0.0
+            && let Some((colour, alpha)) = picture.at(self.layout, height, across)
+        {
+            return Textures::over(painted, colour, cover * alpha);
+        }
+        painted
     }
 
-    /// How much of this texel belongs to the picture rather than to the paint,
-    /// before the picture's own transparency is taken into account.
     fn pictured(&self, height: f32, angle: f32) -> f32 {
         let crown = self.layout.foot + self.layout.span;
-        // Round the sides.
         let front = 1.0
             - Textures::smooth(
                 (angle.abs() - Self::PICTURE_FRONT) / (Self::PICTURE_EDGE - Self::PICTURE_FRONT),
             );
-        // Under the jaw, where a head shot has a throat, a collar and the top
-        // of a shirt, and this head has the top of a neck that belongs to the
-        // body's own skin.
-        //
-        // The picture is scaled off the man's pupils rather than stretched to
-        // fit, so his chin lands a little BELOW this model's — which put a
-        // sliver of club shirt across the jaw of every player who had a
-        // photograph. So the picture stops at the jaw itself and is gone a
-        // centimetre under it.
+        // Keep the person's own hairline and beard. Exclude shirt and collar.
         let above_jaw = Textures::smooth((height - (self.layout.chin - 0.004)) / 0.016);
-        // And over the crown, where the surface has turned to face the sky and
-        // a flat frontal laid on it is being seen edge-on — the same argument
-        // as `front`, arrived at from above.
-        //
-        // It used to start three centimetres down and take the top of every
-        // head with it. That was written when the skull stood 125 mm above
-        // the eye line and no photograph reached the top of it anyway, so
-        // there was nothing up there to lose; what it painted instead was a
-        // flat dome in the colour of his hair, standing over the man's own
-        // hairline like a bald patch he does not have. The skull now ends
-        // where a photographed head ends (see `BodyParts::SKULL`), so the
-        // picture is carried to within a centimetre of the crown and it is
-        // his own hair that goes over the top.
-        let below_crown = 1.0 - Textures::smooth((height - (crown - 0.011)) / 0.010);
+        let below_crown = Textures::smooth((crown - height) / 0.044);
         front * above_jaw * below_crown
     }
 
@@ -3490,6 +3535,30 @@ impl Painter<'_> {
     /// so every bit of relief a face has — the temples falling away, the jaw
     /// in its own shade, the brow ridge catching the light — has to be in the
     /// paint. Without it the features sit on a flat disc.
+    // Local colour and soft occlusion stay attached to anatomical
+    // landmarks. A supplied photograph already contains these features.
+    fn complexion(&self, base: Vec3, height: f32, across: f32, angle: f32) -> Vec3 {
+        let x = across.abs();
+        let patch = |centre: f32, level: f32, width: f32, radius: f32| {
+            let dx = (x - centre) / width;
+            let dy = (height - level) / radius;
+            (1. - dx * dx - dy * dy).max(0.).powi(2)
+        };
+        let cheek = patch(0.046, self.layout.eyes - 0.026, 0.042, 0.034);
+        let nose = patch(0., self.layout.nostrils + 0.004, 0.023, 0.024);
+        let eye = patch(Self::APART, self.layout.eyes + 0.002, 0.034, 0.021);
+        let beard = Textures::smooth((self.layout.mouth + 0.021 - height) / 0.05);
+        let front = 1. - Textures::smooth((angle.abs() - 0.76) / 0.54);
+        let noise = Textures::grain(Vec2::new(across, height) * 192.);
+        let warm = Vec3::new(0.99, 0.913, 0.895)
+            + Vec3::new(0.041, -0.079, -0.047) * (cheek + nose)
+            - Vec3::new(0.12, 0.16, 0.13) * eye
+            - Vec3::new(0.077, 0.051, 0.038) * beard
+            + Vec3::splat(0.026 * noise);
+        let mask = front * Textures::smooth((height - self.layout.chin + 0.02) / 0.04);
+        base * Vec3::ONE.lerp(warm, mask)
+    }
+
     fn modelled(&self, height: f32, angle: f32) -> Vec3 {
         self.skin * self.shading(height, angle)
     }
@@ -3511,7 +3580,7 @@ impl Painter<'_> {
         // Under the jaw and down the neck, which is in the head's own shadow
         // for the whole match.
         let under = Textures::smooth(((self.layout.chin + 0.012 - height) / 0.055).clamp(0.0, 1.0));
-        shade *= 1.0 - 0.30 * under;
+        shade *= 1.0 - 0.41 * under;
         // And the brow ridge, which catches it.
         let ridge =
             Textures::smooth((1.0 - (height - self.layout.brow).abs() / 0.020).clamp(0.0, 1.0));
@@ -3582,8 +3651,8 @@ impl Painter<'_> {
         let inside = ((thick - (height - line).abs()) / 0.0024).clamp(0.0, 1.0);
         Textures::over(
             base,
-            self.hair * 0.82,
-            Textures::smooth(inside) * self.look.brow,
+            self.hair * 0.58,
+            Textures::smooth(inside) * (0.45 + 0.55 * self.look.brow),
         )
     }
 
@@ -3615,7 +3684,14 @@ impl Painter<'_> {
             colour,
             0.20 * Textures::smooth(below) * Textures::smooth(width),
         );
-        colour
+        let nostril = Vec2::new(
+            (across.abs() - 0.0105) / 0.006,
+            (height - self.layout.nostrils + 0.003) / 0.0038,
+        );
+        Textures::shade(
+            colour,
+            0.49 * Textures::smooth(1.0 - nostril.length_squared()),
+        )
     }
 
     fn mouth(&self, base: Vec3, height: f32, across: f32) -> Vec3 {
@@ -3624,15 +3700,16 @@ impl Painter<'_> {
             return base;
         }
         let span = span.sqrt();
+        let height = height + 0.0016 * (1. - span) - 0.0009 * (390. * across).cos() * span;
         let mut colour = base;
         // The lower lip catches the light and the upper one is in its own
         // shade, which is the only reason a mouth has a direction to it.
         let lower = ((0.0070 * span - (height - (self.layout.mouth - 0.0055)).abs()) / 0.0050)
             .clamp(0.0, 1.0);
-        colour = Textures::over(colour, self.lip, 0.60 * Textures::smooth(lower));
+        colour = Textures::over(colour, self.lip, 0.82 * Textures::smooth(lower));
         let upper = ((0.0050 * span - (height - (self.layout.mouth + 0.0040)).abs()) / 0.0042)
             .clamp(0.0, 1.0);
-        colour = Textures::over(colour, self.lip * 0.82, 0.55 * Textures::smooth(upper));
+        colour = Textures::over(colour, self.lip * 0.82, 0.78 * Textures::smooth(upper));
         // And the line between them, which is the part that survives when
         // everything else has minified away.
         let seam = ((0.0026 * span - (height - self.layout.mouth).abs()) / 0.0016).clamp(0.0, 1.0);
@@ -3694,7 +3771,12 @@ impl Painter<'_> {
         ) * Textures::smooth(((0.024 - across.abs()) / 0.008).clamp(0.0, 1.0));
         mask *= 1.0 - 0.85 * lips;
 
-        Textures::over(base, self.hair * 0.7, mask * weight)
+        let grain = Textures::grain(Vec2::new(across, height) * 264.);
+        Textures::over(
+            base,
+            self.hair * (0.50 + 0.15 * grain),
+            mask * weight * (1. + 0.19 * grain),
+        )
     }
 
     /// The hairline, which is not a level line: it runs across the forehead
@@ -3726,7 +3808,12 @@ impl Painter<'_> {
             } else {
                 (0.55, 0.55)
             };
-            let mask = Textures::smooth((height - line) / 0.022);
+            let start = if self.portrait.is_some() {
+                line - 0.024
+            } else {
+                line
+            };
+            let mask = Textures::smooth((height - start) / 0.022);
             return Textures::over(base, self.hair * ink, mask * weight);
         }
         // Under a cap of hair the skin goes into shadow as it disappears, so
@@ -3850,6 +3937,32 @@ mod tests {
     /// It is a silent failure in both directions — too few levels and the
     /// faces swim, too many and the colour drains out — and neither shows up
     /// anywhere except on screen at a distance, so it is pinned here.
+    #[test]
+    fn jacket_coordinates_keep_a_bilinear_footprint_inside_every_mip() {
+        let mut images = Assets::default();
+        let palette = Textures::crowd(
+            &mut images,
+            Color::BLACK,
+            Color::WHITE,
+            Color::WHITE,
+            Color::BLACK,
+        );
+        let sheet = images.get(&palette.sheet).unwrap();
+        let tile = palette.tile;
+        for level in 0..sheet.texture_descriptor.mip_level_count {
+            let side = tile / (1 << level) as f32;
+            for step in -10..=10 {
+                for height in [0., 0.3, 0.9, 1.] {
+                    for center in [palette.coat(5), palette.visitors(0), palette.colours(2)] {
+                        let uv = palette.jacket(center, step as f32 / 10., height);
+                        let offset = (center - uv).abs() * Vec2::new(palette.tiles(), 2.);
+                        assert!(offset.max_element() * side + 0.5 <= side * 0.5);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_crowd_sheet_stops_mipping_where_a_texel_is_a_tile() {
         const TILE: u32 = 16;
@@ -4152,6 +4265,36 @@ mod tests {
     /// Deliberately not a face. What is being tested is the crossing between
     /// a flat picture and a round head, and a test that needs a face to see it
     /// is a test that can only be read by eye.
+    #[test]
+    fn photographed_ears_wrap_separately_and_only_once() {
+        let mut picture = banded_picture();
+        let layout = BodyParts::face_layout();
+        let look = look(Beard::Clean, true);
+        assert!(picture.ear(1.).is_none(), "opaque background");
+        for (i, texel) in picture.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = ((i % 96) as f32 + 0.5 - picture.centre * 96.) / picture.pupils;
+            let y = ((i / 96) as f32 + 0.5 - picture.eyes * 96.) / picture.pupils;
+            *texel = if x.abs() < 1.04 {
+                [170, 140, 110, 255]
+            } else if x.abs() < 1.25 && (0.10..0.74).contains(&y) {
+                if x < 0. {
+                    [0, 0, 255, 255]
+                } else {
+                    [0, 255, 0, 255]
+                }
+            } else {
+                [0; 4]
+            };
+        }
+        let painter = Painter::new(&layout, &look, Some(&picture));
+        for (side, expected) in [(-1., Vec3::Z), (1., Vec3::Y)] {
+            let at = |turn: f32| painter.photographed(Vec3::ZERO, 0.112, side * 0.071, side * turn);
+            assert!(at(1.69).distance(expected) < 0.07);
+            assert_eq!(at(1.16), Vec3::ZERO, "ear duplicated on the cheek");
+            assert_eq!(at(2.24), Vec3::ZERO, "ear smeared onto the scalp");
+        }
+    }
+
     fn banded_picture() -> Portrait {
         const SIZE: u32 = 96;
         // A picture measured as: eyes across the middle, pupils a quarter of
@@ -4189,6 +4332,7 @@ mod tests {
             centre,
             eyes,
             pupils,
+            drawn: false,
         }
     }
 

@@ -137,7 +137,7 @@
                             {% endif %}
                         </td>
                         {% endif %}
-                        <td class="pt-scout">{% if scout.scout_id != 0 %}<a href="/{{ lang }}/staff/{{ scout.scout_id }}">{{ scout.scout_name }}</a>{% else %}{{ scout.scout_name }}{% endif %}</td>
+                        <td class="pt-scout">{% if scout.scout_id != 0 %}<a href="/{{ lang }}/staff/{{ scout.scout_id }}">{{ scout.scout_name }}</a>{% else %}{{ scout.scout_name }}{% endif %}{% if let Some(record) = scout.fixture %}<div class="scout-club-league">{{ record }}</div>{% endif %}</td>
                         <td class="pt-mstatus"><span class="fm-pt-badge{% if scout.status_key == "monitoring_status_negotiating" %} fm-pt-badge-agreed{% else if scout.status_key == "monitoring_status_shortlisted" %} fm-pt-badge-listed{% else if scout.status_key == "monitoring_status_report_ready" %} fm-pt-badge-listed{% else if scout.status_key == "monitoring_status_rejected" %} fm-pt-badge-request{% else if scout.status_key == "monitoring_status_signed" %} fm-pt-badge-agreed{% else if scout.status_key == "monitoring_status_lost" %} fm-pt-badge-none{% else %} fm-pt-badge-interest{% endif %}">{{ i18n.t(&scout.status_key) }}</span></td>
                         <td class="pt-conf">{{ scout.confidence_pct }}%</td>
                         <td class="pt-watched">{{ scout.times_watched }}{% if scout.matches_watched > 0 %} / {{ scout.matches_watched }}m{% endif %}</td>
@@ -150,6 +150,18 @@
         </div>
         {% endif %}
     </section>
+
+    {% if !purchases.is_empty() %}
+    <section class="fm-panel fm-pt-section">
+        <div class="fm-panel-head"><h3>{{ i18n.t("career_future") }}</h3></div>
+        {% for deal in purchases %}
+        <article class="fm-development-spell">
+            <header><h4>{{ deal.route }}</h4><span class="fm-pt-badge">{{ deal.stage }}</span></header>
+            <p>{{ deal.dates }}</p>
+        </article>
+        {% endfor %}
+    </section>
+    {% endif %}
 
     <section class="fm-panel fm-pt-section">
         <div class="fm-panel-head">

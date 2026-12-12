@@ -1,3 +1,4 @@
+use super::practice::SharedPractice;
 use crate::club::player::development::SessionWork;
 use crate::club::player::language::Language;
 use crate::club::player::training::observation::{
@@ -185,7 +186,7 @@ impl TeamTraining {
     /// Run one session. The coach is resolved per participant rather than
     /// per session, because a keeper's day belongs to the goalkeeping coach
     /// whatever is on the outfield programme.
-    fn execute_training_session(
+    pub(super) fn execute_training_session(
         team: &Team,
         session: &TrainingSession,
         ordinal: usize,
@@ -208,7 +209,7 @@ impl TeamTraining {
 
         let is_tactical_session = TrainingBondGate::is_tactical(&session.session_type);
 
-        for player in participants {
+        for &player in &participants {
             // Who actually takes him. A keeper works with the goalkeeping
             // coach; everybody else with the squad's training coach, which
             // is the `coach` argument. See
@@ -217,6 +218,15 @@ impl TeamTraining {
                 team.staffs.iter().find(|staff| {
                     staff.id == block.specialist && CoachingBlock::can_coach(staff, block.focus)
                 })
+            });
+            let specialist = specialist.or_else(|| {
+                let plan = player.current_coaching()?;
+                if plan.team != team.id || plan.review < today || plan.block.is_some() {
+                    return None;
+                }
+                team.staffs
+                    .goalkeeper_coach()
+                    .filter(|s| Some(s.id) == plan.specialist)
             });
             let coach = specialist.unwrap_or_else(|| {
                 team.staffs
@@ -263,7 +273,7 @@ impl TeamTraining {
             }
             results.push(r);
         }
-
+        SharedPractice::observe(team, session, today, &participants, &mut results);
         results
     }
 
@@ -309,6 +319,7 @@ impl TeamTraining {
             for player_id in &session.participants {
                 if let Some(player) = team.players.find(*player_id)
                     && Self::can_participate(player, session)
+                    && !participants.iter().any(|p: &&Player| p.id == *player_id)
                 {
                     participants.push(player);
                 }

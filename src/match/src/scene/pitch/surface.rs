@@ -35,36 +35,48 @@ impl Style {
 
 /// Chosen once during bring-up and reused by the surrounding grass.
 #[derive(Resource, Clone, Copy)]
-pub(crate) struct Surface(Option<&'static Style>);
+pub(crate) struct Surface {
+    style: Option<&'static Style>,
+    cell: f32,
+}
 
 impl Surface {
     /// Zero (old recordings) and unknown IDs retain the original surface.
     pub(super) fn from_id(id: u8) -> Self {
-        Self(
-            id.checked_sub(1)
+        Self {
+            cell: Sward::CELL,
+            style: id
+                .checked_sub(1)
                 .and_then(|i| Style::catalogue().get(i as usize))
                 .filter(|style| style.id == id),
-        )
+        }
+    }
+
+    pub(super) fn for_tier(mut self, tier: Tier) -> Self {
+        if tier == Tier::Multisampled {
+            self.cell = 0.22;
+        }
+        self
     }
 
     pub(super) fn mesh(self, upkeep: Upkeep) -> Mesh {
-        self.0.map_or_else(
-            || Sward::mow(upkeep, Pitch::TURF_TILE),
-            |style| style.mesh(upkeep),
+        self.style.map_or_else(
+            || Sward::mow(upkeep, Pitch::TURF_TILE, self.cell),
+            |style| style.mesh(upkeep, self.cell),
         )
     }
 
     pub(super) fn tile(self) -> f32 {
-        Pitch::TURF_TILE * self.0.map_or(1.0, |style| style.grain_scale)
+        Pitch::TURF_TILE * self.style.map_or(1.0, |style| style.grain_scale)
     }
 
     pub(super) fn colour(self) -> Vec3 {
-        self.0.map_or(Vec3::ONE, Style::colour)
+        self.style.map_or(Vec3::ONE, Style::colour)
     }
 }
 
 impl Style {
-    pub(super) fn mesh(&self, upkeep: Upkeep) -> Mesh {
+    pub(super) fn mesh(&self, upkeep: Upkeep, cell: f32) -> Mesh {
         let mut sward = Sward {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -87,7 +99,7 @@ impl Style {
         let turned = Vec3::ONE + (upkeep.mow() - Vec3::ONE) * self.contrast;
         let rolls: Vec<f32> = (0..count)
             .map(|band| {
-                1.0 + 0.18 * (Sward::hash(Vec2::new(band as f32, self.seed as f32)) * 2.0 - 1.0)
+                1.0 + 0.18 * (Textures::hash(Vec2::new(band as f32, self.seed as f32)) * 2.0 - 1.0)
             })
             .collect();
         let tint = |band: usize| {
@@ -105,10 +117,11 @@ impl Style {
             }
             let phase = boundary as f32 * 2.399_963 + self.seed as f32;
             0.12 * ((along / 21.3 + phase).sin() + 0.4 * (along / 8.7 - phase).cos())
+                + Sward::edge(phase, along)
         };
         for band in 0..count {
             self.lay_band(
-                &mut sward, band, span, width, count, lengthwise, offset, upkeep, &tint, &drift,
+                &mut sward, band, span, width, count, lengthwise, offset, cell, &tint, &drift,
             );
         }
         sward.build()
@@ -124,20 +137,20 @@ impl Style {
         count: usize,
         lengthwise: bool,
         offset: Vec2,
-        upkeep: Upkeep,
+        cell: f32,
         tint: &impl Fn(usize) -> Vec3,
         drift: &impl Fn(usize, f32) -> f32,
     ) {
-        let from = -span.x * 0.5 + width * band as f32;
-        let rows = (width / Sward::CELL).ceil() as usize + 2;
-        let columns = (span.y / Sward::CELL).ceil() as usize;
+        let upkeep = sward.upkeep;
+        let rows = (width / cell).ceil() as usize + 2;
+        let columns = (span.y / cell).ceil() as usize;
         let base = sward.positions.len() as u32;
         let pass = Pass {
             tint: tint(band),
             facing: if band % 2 == 1 { -1.0 } else { 1.0 },
             phase: Vec2::new(
-                Sward::hash(Vec2::new(band as f32, self.seed as f32)),
-                Sward::hash(Vec2::new(self.seed as f32, band as f32 + 29.0)),
+                Textures::hash(Vec2::new(band as f32, self.seed as f32)),
+                Textures::hash(Vec2::new(self.seed as f32, band as f32 + 29.0)),
             ),
             lines: [0, Pitch::STRIPES],
         };
@@ -153,8 +166,8 @@ impl Style {
             };
             for column in 0..=columns {
                 let along = -span.y * 0.5 + span.y * column as f32 / columns as f32;
-                let across = from
-                    + width * fraction
+                let across = -span.x * 0.5
+                    + width * (band as f32 + fraction)
                     + drift(band, along) * (1.0 - fraction)
                     + drift(band + 1, along) * fraction;
                 // A rotation, not a reflection, preserves triangle winding.
@@ -219,5 +232,6 @@ impl Style {
             shade.green / original.green,
             shade.blue / original.blue,
         )
+        .lerp(Vec3::ONE, 0.22)
     }
 }
