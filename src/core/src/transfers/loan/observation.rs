@@ -1,0 +1,144 @@
+//! Candidate checks can repeat for the same player, club and day. Count actual
+//! negotiations and registrations separately by their identities in the market.
+use crate::PlayerPositionType;
+use crate::transfers::pipeline::TransferRequest;
+#[cfg(any(feature = "career-census", test))]
+use crate::transfers::pipeline::trace::TransferTrace;
+use chrono::NaiveDate;
+#[cfg(any(feature = "career-census", test))]
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum LoanRoute {
+    Listed,
+    Direct,
+    Foreign,
+    Broadcast,
+    Invitation,
+    Listing,
+    Settlement,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LoanLook {
+    pub date: NaiveDate,
+    pub route: LoanRoute,
+    pub player: u32,
+    pub parent: u32,
+    pub borrower: u32,
+    pub request: Option<(u32, PlayerPositionType, u8)>,
+    pub deal: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum LoanCheck {
+    Listed,
+    SyntheticListing,
+    Evaluated,
+    Preference,
+    ParentHold,
+    ExpiredTerm,
+    FullSquad,
+    ForeignLimit,
+    FeeBudget,
+    WageBudget,
+    NoRole,
+    ProjectedRole,
+    ParentWeakest,
+    BorrowerWeakest,
+    ConsentWeakest,
+    MoneyWeakest,
+    Priced,
+    TermsUnavailable,
+    ArrivalReserved,
+    Offered,
+    Opened,
+    Agreed,
+    DeliveryFailed,
+    Unassessed,
+    BelowBrief,
+    InsufficientMinutes,
+    ParentCommitment,
+    ParentNeedsPlayer,
+    RoleChanged,
+    ReservationFailed,
+    ParentRightsLost,
+}
+
+#[cfg(any(feature = "career-census", test))]
+static OBSERVER: OnceLock<fn(LoanLook, LoanCheck)> = OnceLock::new();
+
+impl LoanLook {
+    #[cfg(any(feature = "career-census", test))]
+    pub fn install(observer: fn(Self, LoanCheck)) -> bool {
+        OBSERVER.set(observer).is_ok()
+    }
+
+    pub(crate) fn new(
+        date: NaiveDate,
+        route: LoanRoute,
+        player: u32,
+        parent: u32,
+        borrower: u32,
+    ) -> Self {
+        Self {
+            date,
+            route,
+            player,
+            parent,
+            borrower,
+            request: None,
+            deal: None,
+        }
+    }
+
+    pub(crate) fn brief(mut self, request: Option<&TransferRequest>) -> Self {
+        self.request = request.map(|r| (r.id, r.position, r.min_ability));
+        self
+    }
+
+    #[inline]
+    pub(crate) fn record(self, check: LoanCheck) {
+        #[cfg(any(feature = "career-census", test))]
+        if TransferTrace::is(self.player) {
+            TransferTrace::line(self.player, "loan", format!("{self:?} {check:?}"));
+        }
+        #[cfg(any(feature = "career-census", test))]
+        if let Some(record) = OBSERVER.get() {
+            record(self, check);
+        }
+        #[cfg(not(any(feature = "career-census", test)))]
+        let _ = (self, check);
+    }
+
+    pub(crate) fn settlement(
+        date: NaiveDate,
+        market: u32,
+        id: u32,
+        player: u32,
+        parent: u32,
+        borrower: u32,
+        check: LoanCheck,
+    ) {
+        Self::new(date, LoanRoute::Settlement, player, parent, borrower)
+            .negotiation(market, id, check);
+    }
+
+    pub(crate) fn negotiation(mut self, market: u32, id: u32, check: LoanCheck) {
+        self.deal = Some((market, id));
+        self.record(check);
+    }
+
+    pub(crate) fn offer(self, terms: bool, reserve: impl FnOnce() -> bool) -> bool {
+        if !terms {
+            self.record(LoanCheck::TermsUnavailable);
+            return false;
+        }
+        if !reserve() {
+            self.record(LoanCheck::ArrivalReserved);
+            return false;
+        }
+        self.record(LoanCheck::Offered);
+        true
+    }
+}

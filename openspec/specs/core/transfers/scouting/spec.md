@@ -289,3 +289,156 @@ Pool scans, match attendance, watchlists, carried files, staff tips, shortlists 
 
 - **WHEN** only a player's raw skills or hidden abilities change and all known football, terms, club decisions, market facts, observer and seed stay fixed
 - **THEN** the same candidates are discoverable, and that player's invitation to watch, report, shortlist and recruitment recommendation are unchanged
+
+### Requirement: Scouts follow the football played at the borrower
+
+Active loans SHALL enter local and covered foreign scouting on the same sporting evidence as comparable owned players. Discovery SHALL include the fielding division, covered competitions, eligible assignments, breakouts, watchlists, staff leads and existing files. A continental appearance or a listing SHALL NOT be a prerequisite. The existing standing, sporting purpose, evidence thresholds, capacity and stage for each action SHALL apply. A loan from a major club alone SHALL confer no assessment of ability.
+
+#### Scenario: S01 A loan within Italy
+
+- **WHEN** a Serie A prospect moves to Serie B, starts regularly and meets the sporting and standing tests for a covered Serie B vacancy
+- **THEN** an eligible rival can begin monitoring him in the next applicable search despite no continental games, prior file or listing
+
+#### Scenario: S02 A breakout in a smaller division
+
+- **WHEN** two otherwise equal, affordable loanees play comparable minutes and one stands out repeatedly in the requested duty
+- **THEN** the stronger case earns earlier attention and can win the single follow-up visit
+
+#### Scenario: S03 A familiar local opponent
+
+- **WHEN** a club with limited scouting reach has an attainable opening and current evidence from a loanee in its own division
+- **THEN** the loan can enter the local follow-up queue even if the club does not normally scout the parent's overseas league
+
+#### Scenario: S04 An ordinary loan at a famous club
+
+- **WHEN** the only distinguishing fact about an untested loanee is the reputation of his parent
+- **THEN** that fact cannot establish a sporting reason to monitor or outscore relevant verified work by another candidate
+
+#### Scenario: S05 An affordable next loan
+
+- **WHEN** a player's permanent wage is beyond the observer but a later supported loan could fit the club's role, division and wage share
+- **THEN** the club can follow that specific route and enquire about future availability without opening a purchase or a simultaneous loan
+
+#### Scenario: S06 A return after a strong season
+
+- **WHEN** a monitored player returns to the parent while an observer still needs his position
+- **THEN** the club rechecks standing and availability and can revive or progress the existing case from borrower evidence without waiting for a parent appearance
+
+#### Scenario: S07 The role goes away
+
+- **WHEN** a club fills the future vacancy that justified following a loanee and has no other case or live talks
+- **THEN** the next review closes that watch, retaining the observations and original dates
+
+### Requirement: An attended game can reveal a player on either side
+
+A scout actually covering a fixture SHALL be able to identify relevant performers on either team, including unexpected opponents. The observed performance SHALL identify the player, fielding side, fixture, opposition, assignment or subsequent question, observer, role, minutes and known actions or assessment. An opponent outside the original assignment SHALL need a supported follow-up for a real duty. One visit SHALL consume one visit's capacity. Only football observed or otherwise available to the club SHALL support its decisions.
+
+The scout SHALL be able to identify a participant who normally belongs to another squad of the fielding club. A player named but unused provides no match evidence.
+
+#### Scenario: A scout sees a first-team guest
+
+- **WHEN** a scout attends a senior fixture and a player from the youth or reserve side takes the field in a relevant role
+- **THEN** the scout can report the actual display for the first team under the player's existing identity, while an unused guest earns no report
+
+#### Scenario: S08 The scout came to see the other team
+
+- **WHEN** a scout covers a Serie B side and an opposing loanee repeatedly beats its full-back in a role the scout needs
+- **THEN** the scout can open a private follow-up for that winger naming this fixture, the opponent he faced and what to check next
+
+#### Scenario: S09 The unexpected keeper
+
+- **WHEN** a scout watching forwards sees the opposing keeper excel under crosses and his club has a separate plausible goalkeeping need
+- **THEN** the scout can refer the performance to the keeper search without grading the player as a forward or creating an unrelated offer
+
+#### Scenario: S10 A defender makes the difference
+
+- **WHEN** a centre-back on loan repeatedly neutralises the watched striker with relevant recorded actions but has no goals or assists
+- **THEN** the defensive brief can favour him for another look without an attacking contribution
+
+#### Scenario: S11 A player changes the game from the bench
+
+- **WHEN** a loanee appears late against the covered side and plays well for a few minutes
+- **THEN** the scout can report the impact and seek confirmation with less confidence than after sustained comparable play
+
+#### Scenario: S12 A bigger test
+
+- **WHEN** two otherwise comparable loanees meet the same duty and only one succeeds repeatedly against credible stronger opponents
+- **THEN** the stronger test raises confidence for an opening at the higher standard
+
+#### Scenario: S13 A second opinion contradicts the first
+
+- **WHEN** a follow-up visit reveals a limitation relevant to the intended role after an outstanding first game
+- **THEN** the club can lower its assessment, redirect the next question or pass while keeping both reports
+
+#### Scenario: S14 The player never enters
+
+- **WHEN** the scout attends but the named loanee stays on the bench or is ineligible against his parent
+- **THEN** the visit can identify other performers, with no fresh playing assessment or negative grade for the unused player
+
+#### Scenario: S15 Only the report reached the office
+
+- **WHEN** a club saw a public performance summary or planned a visit it never made
+- **THEN** it can use the permitted lead with its source and uncertainty but claims no firsthand attendance
+
+#### Scenario: S16 One match appears on both assignments
+
+- **WHEN** a scout covers both clubs and two searches reference the same performance before a weekly refresh
+- **THEN** there is one visit by that scout and one exposure to the performance per observing club, with both relevant duties preserved
+
+#### Scenario: S17 An opponent beyond reach
+
+- **WHEN** the scout sees an exceptional loanee whose standing makes every proposed route implausible
+- **THEN** the assignment can retain the factual sighting but produces no active monitoring, public interest or approach
+
+### Requirement: Interest can progress without becoming universal
+
+A club SHALL be able to compare an active loanee with owned, free and future candidates for the same job. Relevant recent evidence SHALL affect priority under scarcity. An unanswered question, elapsed time or a scout's attendance alone SHALL NOT count as an offer or a player's knowledge of interest.
+
+#### Scenario: S18 A chance for a less heralded player
+
+- **WHEN** a cheaper regular on loan repeatedly performs the needed job while a more prominent prospect has little usable evidence
+- **THEN** the regular can win the shortlist place and progress to an owner enquiry
+
+#### Scenario: S19 A lead grows cold
+
+- **WHEN** an initial standout is followed by a long period without relevant evidence and no comparable role in which to test him
+- **THEN** his priority falls in favour of fresh, attainable leads and no new observation is inferred
+
+#### Scenario: S20 Silence after the visit
+
+- **WHEN** an observer privately follows a loanee but makes no contact
+- **THEN** the player cannot treat the watch as a competing offer, request an exit on the strength of the secret file or report an agreement
+
+### Requirement: Scouts exchange private leads about emerging players
+
+Scouts SHALL be able to share recent, attributable interest in players with sustained excellent performances in weaker leagues or youth football. Another club with a scout covering that market SHALL be able to prioritise its own assessment. Independent sources SHALL increase that priority within a bounded scouting workload. Repetition SHALL NOT manufacture new observations, ability, value, public interest or offers.
+
+#### Scenario: S21 Word spreads from a smaller league
+
+- **WHEN** a scout follows a player after a series of strong appearances in a lower division
+- **THEN** another scout covering that market can hear who recommended him and when, and give him an earlier look for a relevant opening
+
+#### Scenario: S22 A youth player makes a name for himself
+
+- **WHEN** an academy player strings together excellent competitive displays without a senior appearance
+- **THEN** a scout can pass on a lead identifying the youth side, role and original performance, while occasional friendly appearances alone generate no such lead
+
+#### Scenario: S23 Independent interest gathers
+
+- **WHEN** scouts from different clubs independently back the same player after seeing different performances
+- **THEN** the player can rise further in a receiving scout's queue, with a limit on the combined lift and no increase to his assessed ability or confidence
+
+#### Scenario: S24 The same story comes back around
+
+- **WHEN** several people repeat the same account, the original scout hears it back or the weekly process runs twice
+- **THEN** the originating club cannot endorse its own tip and one source or one performance contributes at most once without refreshing the original date
+
+#### Scenario: S25 Talk dies down
+
+- **WHEN** performances fall away, the player moves to another club or the last relevant evidence ages out
+- **THEN** the old lead loses priority and expires without deleting the original reports
+
+#### Scenario: S26 A lead is only a reason to look
+
+- **WHEN** the receiving club has no suitable vacancy or coverage, cannot support the move, or has used its scouting capacity
+- **THEN** the rumour cannot bypass those limits, count as an attended fixture, become a public offer or alter the player's expectations on its own

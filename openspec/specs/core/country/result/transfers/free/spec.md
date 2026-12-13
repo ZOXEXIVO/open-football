@@ -175,3 +175,66 @@ A club SHALL fulfill a development request with a free signing only when its ass
 
 - **WHEN** a free agent outside the preferred ages has credible evidence of improvement, a viable development role and acceptable terms
 - **THEN** the club can pursue him for development and the registration carries the purpose on which the offer was made
+
+### Requirement: An unattached player weighs a lifeline against real choices
+
+A genuine free agent SHALL weigh time without a club, missed windows, recent demand and credible alternatives against the role, security and terms on offer. At high need with no other viable offer he SHALL be willing to take almost any supportable role, including modest cover. A choice SHALL still respect his level floor, employment terms, destination, club fit, affordability and registration. The same evidence SHALL inform ordinary, staged, emergency, clearing and global recruitment.
+
+#### Scenario: F01 A chance after a lost season
+
+- **WHEN** a player unemployed for a season with maximum pressure and no alternatives is offered the only affordable, viable backup contract at a level he accepts
+- **THEN** he accepts the modest role and wage even when a comparable newly released regular would hold out
+
+#### Scenario: F02 A free agent with a queue
+
+- **WHEN** a recently released top-flight starter has two live offers of regular football at his level and receives a much weaker offer as cover
+- **THEN** he can reject cover, and a zero transfer fee gives the bidder no entitlement to his signature
+
+#### Scenario: F03 A rival offer expires
+
+- **WHEN** a long-unemployed player's only competing offer expires before he decides
+- **THEN** his willingness to accept the remaining viable job rises compared with the same decision while both offers were live
+
+#### Scenario: F04 A string of failed approaches
+
+- **WHEN** scouts watch a free agent, a club withdraws and another offers terms he cannot accept
+- **THEN** these events supply no live alternative and repeated failure can shift his next preference towards security
+
+#### Scenario: F05 Short rescue or longer security
+
+- **WHEN** a player with little time left to earn compares equally viable offers, a slightly better paid emergency spell and a lower paid contract lasting the next full season
+- **THEN** strong need for security can favour the longer guarantee, while a player seeking a quick return to a higher level can take the shorter route
+
+#### Scenario: F06 The risk of another release
+
+- **WHEN** the last club to release a player returns with the same temporary role and an unfamiliar club offers a comparable secure route
+- **THEN** the prior release can reduce his faith in the former club's assurances without changing the assessed vacancy
+
+#### Scenario: F07 No job to offer
+
+- **WHEN** a desperate candidate cannot be registered or would fail the club's existing surplus check
+- **THEN** his willingness cannot produce a signing
+
+### Requirement: The circumstances of accepting a free offer survive registration
+
+The chosen offer SHALL carry the player's reasons and strength of relief into his new spell once. The comparison SHALL exclude the chosen bid itself, duplicate contacts and later information. Failed, rejected or superseded deals SHALL create no gratitude. Missing employment history SHALL remain unknown.
+
+#### Scenario: F08 The club that took a chance
+
+- **WHEN** a heavily pressured player accepts his only viable offer through any free-agent route and registration succeeds
+- **THEN** he starts with stronger gratitude towards that club and a stronger desire to justify the chance than a comparable player choosing among good offers
+
+#### Scenario: F09 A rival bids during processing
+
+- **WHEN** two countries submit viable offers before a decision and the same bids are processed in reverse worker order
+- **THEN** the same alternatives inform the eventual winner's arrival and only the actual signing starts a new spell
+
+#### Scenario: F10 A signature agreed while employed
+
+- **WHEN** a regular signs a zero-fee pre-contract before his employment expires or moves on a negotiated zero fee
+- **THEN** he gains no rescue effect from the fee or intervening administrative delay
+
+#### Scenario: F11 An uncertain past
+
+- **WHEN** an imported free agent lacks a reliable release date and has no verified earlier offers
+- **THEN** his eventual signature reflects the observed search period and cannot imply a year of unemployment before observation

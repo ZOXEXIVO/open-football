@@ -193,3 +193,85 @@ The census SHALL compare an observation-only baseline and a corrected build usin
 
 - **WHEN** a correction restores a missed training opportunity for one exact position
 - **THEN** the comparison shows the baseline and corrected exposure, the subsequent skill trajectory, the matched reference and the neighbouring positions' results
+
+### Requirement: The joint career census traces choices from opportunity to consequence
+
+The shipped-world census SHALL follow dated opportunities, actions and outcomes across the same population through the twelfth calendar anniversary. It SHALL preserve the existing run identity, completeness checks, cohorts and comparison measures. It SHALL include imported and simulated cases separately, late entrants and inactive or retired careers. It SHALL relate an actual decision to the evidence available at the time, including unknowns, and report exposed populations, counts, denominators, missing evidence and unresolved cases in readable and machine-readable form.
+
+#### Scenario: A01 A rescued player asks for a raise
+
+- **WHEN** the census follows a free signing through a wage concern
+- **THEN** the biography shows known unemployment and alternatives at acceptance, role, time since signing, current security, decision and reason for waiting or speaking
+
+#### Scenario: A02 Inspiration with zero appearances
+
+- **WHEN** a player trains with an exceptional teammate and moves without playing
+- **THEN** the record links the exposure to later focus and observed work, distinguishes no opportunity from eligible omission and contains no manufactured competitive evidence
+
+#### Scenario: A03 A disagreement between coaches
+
+- **WHEN** a player on loan has incompatible targets, a change of manager and a subsequent placement
+- **THEN** the biography identifies who knew what, the response, the commitments, their reviews, the resulting offer or rejection and actual minutes at the destination
+
+#### Scenario: A04 From an opponent to a purchase
+
+- **WHEN** a scout notices a loanee, the club agrees a deal during the loan and the player joins in a later season
+- **THEN** the report can trace fixture, side, observer, role, stage changes and reasons, agreement, conditions, reservation, loan closure, registration and actual settlement across all parties
+
+#### Scenario: A05 Players outside the initial sample
+
+- **WHEN** a new academy player or a player signed during the run later appears in a flagged case
+- **THEN** the case can be reconstructed by stable identity from first observation even if absent from the opening cohorts
+
+### Requirement: Realism checks compare similar players and flag contradictions
+
+The census SHALL compare players with similar role, age, level, opportunity and market context. It SHALL report distributions by club and competition level, position including keepers, pathway, domestic or foreign route and season. The report SHALL separate deterministic violations from unusual but explainable decisions. Missing, censored and too-small samples SHALL be explicit. A zero denominator SHALL yield no rate.
+
+#### Scenario: A06 Patience and stagnation
+
+- **WHEN** the report compares high-need arrivals with those who had alternatives at similar owed minutes and service
+- **THEN** it gives time to concern, complaint and request separately, plus training effort, observed breach response, recovery, renewal and departure, flagging immediate ordinary demands and prolonged unexplained silence
+
+#### Scenario: A07 A ladder or a loop
+
+- **WHEN** loanees complete spells with different amounts of supported work and football
+- **THEN** the report shows rates of reviews, auditions, actual parent involvement, improved and repeated placements, sales, releases and still-open outcomes with opportunity-adjusted denominators
+
+#### Scenario: A08 The local market misses a performer
+
+- **WHEN** a covered and attainable loanee with sustained relevant performances is never followed
+- **THEN** the report distinguishes search coverage, observer capacity, original or opposing side, sporting pass, access refusal and a missing decision, and compares equivalent owned players
+
+#### Scenario: A09 Deals in flight
+
+- **WHEN** the reporting horizon ends while a future agreement is waiting for registration
+- **THEN** the agreement contributes to the pending balance, with no sale, income or failed registration counted yet
+
+#### Scenario: A10 A broken invariant
+
+- **WHEN** a registration overlaps, a future move alone prevents selection, approval is missing, a settlement repeats or a nonparticipant gains a firsthand rating
+- **THEN** the run identifies the first affected date and parties and cannot pass verification
+
+#### Scenario: A11 A strange but plausible choice
+
+- **WHEN** a starter drops several levels, a productive prospect is loaned repeatedly or a player declines the highest wage
+- **THEN** the review includes dated alternatives, personal goals, sporting case and money, and records an explanation, a defect or insufficient evidence instead of automatically treating rarity as failure
+
+### Requirement: Integrated verification separates balance from performance
+
+Verification SHALL cover focused scenarios, end-to-end autonomous paths and matched long-world observations. A separate full match-engine check, when requested, SHALL include both transfer windows and a season turnover. When skipped, verification SHALL say so and make no full-engine season claims. Run comparisons SHALL identify build, data, seeds, observation period, workers, match mode, sampling and runtime. A stubbed run SHALL be identified separately from a full-engine run. The report SHALL identify the observed interval for control variation, leave full-period variation unknown if the repeat is stopped early, and show changes in selection, progression, fees, wages, loans, squad depth, free agents and unusual behaviours alongside time per simulated day and peak memory.
+
+#### Scenario: A12 The same input without the new decisions
+
+- **WHEN** baseline and changed worlds use matching starting facts and observer settings
+- **THEN** the comparison identifies changes in rates and populations, pre-existing outliers and uncertainty from repeated runs
+
+#### Scenario: A13 No naturally occurring rare case
+
+- **WHEN** a valid conditional purchase never occurs in the sampled world
+- **THEN** the census marks that route unobserved, requires separate controlled coverage and makes no frequency claim
+
+#### Scenario: A14 A fast but incomplete run
+
+- **WHEN** a continent fails, a requested horizon is shortened or an observer loses required data
+- **THEN** the report records the last complete date and coverage gap and cannot claim comprehensive verification

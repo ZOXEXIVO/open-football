@@ -87,3 +87,91 @@ A session SHALL keep deciding its fatigue cost, physical load, injury risk, read
 #### Scenario: A double-length session does not teach double
 - **WHEN** the same session runs for 45 minutes and for 90 minutes
 - **THEN** the longer one reports more repetitions, and fewer than twice as many
+
+### Requirement: A training partner can change a player's ambition
+
+A shared session SHALL be able to leave a dated impression of a specific player, what the participant saw and a standard he wants to reach. Relevance, the observable standard demonstrated, shared work and the learner's response SHALL govern its strength. A comparable example at a smaller club SHALL qualify on the same evidence. Repeated contact SHALL have diminishing additional impact. Impression and motivation SHALL be independent of competitive experience.
+
+#### Scenario: T01 No debut at the parent
+
+- **WHEN** a reserve trains closely with a world-class first-team player on a shared skill, never makes an official appearance and goes on loan
+- **THEN** he can still recall the example at the borrower and approach related work with greater focus than without the session
+
+#### Scenario: T02 An unexpected example at the borrower
+
+- **WHEN** an unused loanee trains with an exceptional veteran at the smaller club, then returns home without an official minute
+- **THEN** the impression survives return, can motivate the next block of work at home and adds no senior minutes, rating, summit or assurance
+
+#### Scenario: T03 A famous name on another pitch
+
+- **WHEN** the same star attends a different squad session or misses training
+- **THEN** the player's proximity to the name creates no shared-practice impression
+
+#### Scenario: T04 Learning a particular craft
+
+- **WHEN** a young full-back works alongside an outstanding crosser and a better-known striker in the same week
+- **THEN** when improving delivery is his aim, the crosser's relevant example has greater influence on that work
+
+#### Scenario: T05 A specialist in a small league
+
+- **WHEN** a goalkeeper watches an exceptional senior keeper lead a shared distribution drill at a modest club
+- **THEN** he can seek more distribution work even if neither the league nor the club has elite standing
+
+#### Scenario: T06 An approachable mentor
+
+- **WHEN** an admired player also gives repeated relevant help during shared work
+- **THEN** the learner becomes more willing to seek that player's guidance than after observation alone, with no automatic friendship
+
+#### Scenario: T07 A peer breaks through
+
+- **WHEN** a former training partner earns a senior place through the same route the player is pursuing
+- **THEN** the observed example strengthens belief in that route and can prompt a request for the same assessment
+
+#### Scenario: T08 The standard becomes familiar
+
+- **WHEN** a player has trained beside the same example every week and approaches the demonstrated standard
+- **THEN** the additional motivational lift diminishes and a newly observed, higher relevant standard can redirect his focus
+
+#### Scenario: T09 A long separation
+
+- **WHEN** a player changes clubs twice after one vivid shared block and receives no further contact
+- **THEN** he can still explain the origin of his aim months later while the effect fades and cannot grow from retelling
+
+### Requirement: Purpose changes the work a player actually does
+
+A player SHALL translate motivation into bounded effort and attention during appropriate attended work. The response SHALL depend on commitment, personality, fatigue, actual support and progress. Comparing like sessions with equal execution and effort SHALL preserve training quality for all ages and ceilings. Existing schedules, physical limits, development rules and selection authority SHALL apply.
+
+#### Scenario: T10 A chance to repay the club
+
+- **WHEN** a grateful signing works on a weakness his coach identified and is fresh enough to engage
+- **THEN** his application is greater than in the same unsaturated session without the desire to justify his chance
+
+#### Scenario: T11 Making the next review count
+
+- **WHEN** a loanee knows his parent will review specific work soon and believes the route is open
+- **THEN** he gives the agreed focus extra attention and the approaching date gives no equivalent lift to unrelated drills
+
+#### Scenario: T12 Competing ambitions
+
+- **WHEN** a player wants to impress a mentor, repay a club and earn a recall through the same session
+- **THEN** the work reflects one bounded response and repeated reasons cannot multiply the repetitions, load or development reward
+
+#### Scenario: T13 A difficult comparison
+
+- **WHEN** a player with low confidence repeatedly falls far short of a model standard with no attainable intermediate step
+- **THEN** his response can turn to discouragement, while a coach setting an achievable intermediate target can restore engagement
+
+#### Scenario: T14 Effort without execution
+
+- **WHEN** a player follows the agreed work diligently but performs the drill poorly
+- **THEN** the coach can recognise application while still recording weak execution and requesting more practice
+
+#### Scenario: T15 Too tired to impress
+
+- **WHEN** a driven player is unavailable or limited to recovery in a congested week
+- **THEN** he undertakes only permitted work and gains no missed exposure, extra session or negative diligence report for enforced absence
+
+#### Scenario: T16 Training carries into a match
+
+- **WHEN** two comparable players have different records of applying themselves to a rehearsed role
+- **THEN** the resulting observed readiness or learned performance can support a different coach decision, while the private aim itself gives no direct match bonus

@@ -383,8 +383,13 @@ The borrower SHALL be able to place a player with any of its eligible squads thr
 
 #### Scenario: A loan ends while the player is with a different squad
 
-- **WHEN** the loan expires or is cancelled through an available action while the player is with a youth or reserve side
+- **WHEN** the loan expires or is cancelled through an available action while the player is with a youth or reserve side and no permanent acquisition is due that day
 - **THEN** the return finds him there, restores him once to his parent club and preserves his record of football played for the borrower
+
+#### Scenario: An acquisition falls due after a squad change
+
+- **WHEN** a player finishes his loan with the borrower's U20s and his owner has agreed a valid permanent sale for that date
+- **THEN** the loan closes from the actual squad with its record intact and the player joins the buyer once without a new spell of football at the parent
 
 ### Requirement: Loan completion and sporting treatment follow the deal terms
 
@@ -435,3 +440,140 @@ Every loan SHALL have one resolved end date: an explicit agreed end as agreed, a
 - **WHEN** the resolved season close is on or before the loan's start date
 - **THEN** the loan is refused rather than registered with an invalid term
 - **AND** neither club's roster, finances or history changes
+
+### Requirement: A loan gives the player a personal test at a stated level
+
+The player SHALL compare the gap between the football on offer and the standard he aspires to with the credible opportunity he has at his owner. The owner's standing, the player's own experience, his dream, ambition, purpose and what his coaches have actually told him SHALL influence the challenge he sets. A step down SHALL preserve the existing long-term dream. Neither the badge nor a personal target SHALL award the borrower any extra starts to distribute.
+
+#### Scenario: L01 A prospect from a major club
+
+- **WHEN** an ambitious prospect with a credible route at a high-level parent joins a weaker side for regular football
+- **THEN** he starts aiming to demonstrate the standard needed back home and puts more effort into relevant training than a comparable player with no such challenge
+
+#### Scenario: L02 A high bar without entitlement
+
+- **WHEN** that prospect has never played a senior game for the parent and accepts a rotation role
+- **THEN** he can expect more from himself without a higher promised share, proven level or a complaint about a regular role he never secured
+
+#### Scenario: L03 An established player restarting
+
+- **WHEN** a former top-flight regular accepts a temporary drop after losing his place
+- **THEN** he targets reliable senior performances at the strongest attainable level and places greater weight on recovering his former role than a comparable player content to stay
+
+#### Scenario: L04 A shop window instead of a return
+
+- **WHEN** the owner explicitly says it intends to sell and gives no route back
+- **THEN** the player can pursue performances for a permanent employer or higher-level opportunity elsewhere instead of treating a recall as assured
+
+#### Scenario: L05 A temporary cover job
+
+- **WHEN** an experienced keeper joins to cover a known absence and performs the agreed task until the incumbent returns
+- **THEN** he can view the spell as successful and seek his next starting role without interpreting the agreed handover as rejection
+
+#### Scenario: L06 A second home
+
+- **WHEN** a player hoping to return is valued by the borrower, thrives in its system and learns that the parent has signed a long-term starter
+- **THEN** he can ask the borrower about staying permanently before the spell ends while retaining his longer-term sporting ambition
+
+### Requirement: Parent and borrower can coach the same player without sharing private knowledge
+
+The owner SHALL be able to set a question for the spell, maintain contact and offer a dated assessment. The borrower SHALL control its training and selection. The parent SHALL learn about delivered work through actual reports, contact or visits, and about matches through accessible evidence. A player SHALL be able to report a problem, respond to a proposed intervention and know which party is responsible. Missing reports SHALL carry no adverse training judgement.
+
+#### Scenario: L07 A development brief goes with the player
+
+- **WHEN** a parent coach wants a midfielder to handle pressure in senior possession and the borrower can teach it
+- **THEN** the player and borrower can agree how to demonstrate it and the owner sets a realistic date to look again
+
+#### Scenario: L08 A report changes the next discussion
+
+- **WHEN** the borrower sends the parent a dated report of progress in that work but has yet to select him
+- **THEN** the parent can recognise application and ask how he will be tested in a match, keeping competitive readiness open
+
+#### Scenario: L09 The parent sees the work firsthand
+
+- **WHEN** a parent coach observes an aspect of performance a broad rating had obscured
+- **THEN** specific feedback about the duty can change the next focus and the owner keeps the underlying match as one appearance
+
+#### Scenario: L10 Different instructions
+
+- **WHEN** the borrower wants the midfielder to screen the defence while the parent wants an attacking role
+- **THEN** the player can raise the conflict, both sides can agree a compatible test or revisit the placement and the owner cannot command the next team sheet
+
+#### Scenario: L11 A player feels forgotten
+
+- **WHEN** a promised parent check-in passes repeatedly without contact despite opportunities and the borrower continues to support him
+- **THEN** confidence in the route back falls independently of trust in the borrower and later substantive feedback can repair it
+
+#### Scenario: L12 A language problem masks effort
+
+- **WHEN** a loanee consistently attends but struggles with instructions and asks for help
+- **THEN** the borrower can arrange a suitable partner, the parent can ask about progress and the original difficulty cannot by itself count as unwillingness
+
+#### Scenario: L13 A recall is discussed
+
+- **WHEN** a player is repeatedly overlooked while eligible and a role review fails to change his opportunities
+- **THEN** the owner can examine a real opening and recall terms with him, while a blocked recall leads to another intervention or a plan for expiry
+
+#### Scenario: L14 The coach back home leaves
+
+- **WHEN** the player's advocate at the parent is replaced while he is away
+- **THEN** the new coach can request updated evidence and reassess the route, while the borrower's promises remain with their actual speakers
+
+### Requirement: A player earns the next level through evidence and opportunity
+
+The player and owner SHALL reassess what a spell demonstrated at the agreed review and when it closes. For the same credible opportunity, sustained application reported to the owner together with reliable, role-relevant senior performance SHALL strengthen the case for a parent audition or a more challenging next loan above either alone. Where training is unknown the owner SHALL still consider match evidence on its merits. The next route SHALL account for actual competition, the position played, open minutes, prior delivery, contract runway, the player's wishes and real offers. A proposed move SHALL require fresh approval through the ordinary market.
+
+#### Scenario: L15 A Serie B season earns an audition
+
+- **WHEN** a prospect has strong practice reports and regularly meets his agreed duty in Serie B and the Serie A parent has room
+- **THEN** the parent can bring him into senior preparation ahead of a comparable outside recruit, and subsequent selection decides whether he breaks through
+
+#### Scenario: L16 Ready for more but blocked at home
+
+- **WHEN** the same player is behind an established first choice and a stronger potential borrower can offer meaningful football
+- **THEN** the parent and player prefer pursuing the stronger supported placement over repeating an equally supported lower-level spell
+
+#### Scenario: L17 A club name hides a worse route
+
+- **WHEN** the only higher-profile borrower offers a crowded bench while the present borrower can stretch the player in a new role against stronger opponents
+- **THEN** the improved current placement can win and a prestige increase alone cannot qualify as progress
+
+#### Scenario: L18 Strong practice with no appearances
+
+- **WHEN** the player puts in excellent reported work but is repeatedly omitted while eligible
+- **THEN** he can earn a fresh trial and retain inspiration, the placement records underuse and the owner cannot claim proven senior match readiness
+
+#### Scenario: L19 Spectacular numbers in the wrong job
+
+- **WHEN** a prospective holding midfielder scores regularly as a second striker at a weak level with little evidence of defensive work
+- **THEN** the parent can seek a more relevant placement or reconsider his role without assuming he passed the original test
+
+#### Scenario: L20 A difficult season in a relegated team
+
+- **WHEN** a defender repeatedly performs his assigned duty well against strong opposition while his team loses
+- **THEN** the owner can progress him ahead of a comparable defender with weak individual evidence on a winning team
+
+#### Scenario: L21 One bright night
+
+- **WHEN** a spectacular cameo follows a long uneven spell
+- **THEN** it can earn another viewing while sustained relevant work carries the stronger case for a demanding permanent role
+
+#### Scenario: L22 No fair test
+
+- **WHEN** injury or ineligibility consumes the spell and there is no fair sample of work or matches
+- **THEN** the player can restart the agreed challenge when available without a failed attempt attributed to poor performance or neglect
+
+#### Scenario: L23 The loan cycle ends
+
+- **WHEN** a player has repeatedly fulfilled assignments but has no credible parent opening and little contract runway
+- **THEN** he can prefer a supported permanent role to another temporary spell and the parent can act on a genuine acceptable bid
+
+#### Scenario: L24 The opening disappears
+
+- **WHEN** an incumbent recovers or a better candidate commits after a promising review but before an audition
+- **THEN** the parent explains the changed route and compares the remaining alternatives without recording a promotion or a failed audition that never happened
+
+#### Scenario: L25 Proving it back home
+
+- **WHEN** a player earns the proposed home trial and then receives sustained eligible first-team involvement in the target role
+- **THEN** his claim can resolve on that involvement, while a return registration or friendly alone cannot fulfil it

@@ -91,38 +91,23 @@ A domestic cup's winner-fan-out SHALL award the trophy happiness event and reput
 
 ### Requirement: Loan returns process on a monthly cadence and route buyout options correctly
 
-Loan returns SHALL be scanned only around month boundaries (the 1st, or days 28+). An expiring loan with a stored
+The monthly scan for surplus returns SHALL remain confined to the 1st and days 28+. Contractual expiry SHALL be processed on the resolved date, including mid-month, or on the first catch-up pass. An existing option or obligation SHALL be resolved before any purchase separately agreed for after the loan. An expiring loan with a stored
 purchase obligation SHALL always execute the buyout.
 
-A borrower SHALL exercise a stored purchase option only when its board approves the purchase. The board SHALL hear the
-option as it hears a negotiated signing:
+A borrower SHALL exercise a stored purchase option only when its board approves the purchase. The board SHALL apply the same considerations it uses for a negotiated signing.
 
-- the purpose it would be buying the player for, read from the squad role the player held on loan;
-- the fee against the board's own valuation of that purpose, measured against the best of the borrower's own players
-  in that position, loanees not counted;
-- the loan season as its evidence: the more appearances, the surer the board is of what it watched;
-- whether the club can afford the fee.
+- The player's squad role on loan indicates the purpose of the purchase.
+- The board values that purpose against the best players the borrower owns in that position and compares its valuation with the fee.
+- The board's confidence in the evidence from the loan season grows with appearances.
+- The club must be able to afford the fee.
 
 A player who has recently asked to make the loan permanent SHALL earn the deal more of the board's stretch.
 
-When the board turns the option down:
+When the board turns the option down, the option SHALL lapse and the player's decision record SHALL attribute the decision to the board. The player SHALL follow any valid conditional agreement that now becomes effective. Otherwise he SHALL return to the parent club.
 
-- the option SHALL lapse;
-- the player SHALL return to the parent club like any other expiring loanee;
-- the decision SHALL be recorded in the player's decision record, attributed to the board.
+An exercised option SHALL then need the player's own signature. He SHALL appraise a permanent deal at the borrower as he would any personal terms. He SHALL treat his loan squad role as the promised role, weigh the borrower's division against his level floor and regard his owner as the club he would leave.
 
-An exercised option SHALL then need the player's own signature. He SHALL appraise a permanent deal at the borrower as
-he would any personal terms:
-
-- his loan squad role is the promised role
-- the borrower's division is weighed against his level floor
-- the club that owns him is the club he would leave
-
-When he refuses:
-
-- the option SHALL lapse
-- he SHALL return to his parent club like any other expiring loanee
-- the refusal and its cause SHALL be recorded as a decision in his own name
+When he refuses, the option SHALL lapse and the decision record SHALL attribute the refusal and its cause to the player. He SHALL follow any valid conditional agreement that now becomes effective. Otherwise he SHALL return to his parent club.
 
 A buyout he signs SHALL count as a move he chose. So SHALL an executed obligation, which he agreed to with the loan. He
 SHALL NOT remember either as being sold against his will.
@@ -132,12 +117,11 @@ SHALL NOT remember either as being sold against his will.
 - **THEN** the buyout always executes regardless of the player's appearance count or rating
 
 #### Scenario: A loan carries an option to buy and the borrower cannot afford the fee
-- **WHEN** the loan expires, an option (not obligation) is stored, and the borrowing club cannot afford the fee
+- **WHEN** the loan expires, only an option is stored and the borrowing club cannot afford the fee
 - **THEN** the option lapses and the player is returned to the parent club instead of being purchased
 
 #### Scenario: A board does not buy a body for its bench
-- **WHEN** a loanee who spent the season as cover ends the loan with an option whose fee is above what the borrower's
-  board values cover at
+- **WHEN** a loanee who spent the season as cover has no competing agreement and the option costs more than the board's valuation of that role
 - **THEN** the option lapses, the player returns to the parent club, and the decision record shows the option turned
   down by the board
 
@@ -153,7 +137,7 @@ SHALL NOT remember either as being sold against his will.
 
 #### Scenario: An international declines the option of a third-tier club
 - **WHEN** a fifty-cap international owned by a top-flight giant ends a season of starts at a third-tier borrower
-  whose board approves its option
+  whose board approves its option and no other agreement exists
 - **THEN** the option lapses, he returns to the giant, and his decision record shows the declined buyout attributed to
   him
 
@@ -169,6 +153,11 @@ SHALL NOT remember either as being sold against his will.
 - **WHEN** a loan's obligation to buy executes at a borrower under his floor
 - **THEN** ownership passes to the borrower, and he carries no memory of having been sold against his will by his
   parent club
+
+#### Scenario: A mid-month loan expires
+
+- **WHEN** a loan ends on 15 May while there is no monthly surplus review
+- **THEN** the spell closes on its due pass and any applicable purchase rights are resolved that day
 
 ### Requirement: Warehoused loan surplus can be returned early, independent of loan expiry
 
@@ -329,7 +318,7 @@ A binding loan purchase SHALL settle at its recorded fee, including a recorded z
 
 #### Scenario: The loan has no purchase clause
 
-- **WHEN** a loan expires with neither a recorded fee nor a binding purchase
+- **WHEN** a loan expires with no recorded fee, binding purchase or separately agreed future acquisition
 - **THEN** the player follows the ordinary return process
 
 ### Requirement: A club cannot settle a purchase of its own player
@@ -374,3 +363,57 @@ The first scheduled return scan at or after expiry SHALL close the borrower regi
 
 - **WHEN** the borrower owes a fee under a genuine obligation to buy from a named external parent and the loan comes due
 - **THEN** one payment to that seller and one permanent registration close the spell, and a later scan cannot settle it again
+
+### Requirement: A future acquisition takes effect only after the actual spell closes
+
+A loan SHALL close once with its history, payments, involvement and review evidence preserved. After existing purchase rights resolve, the first eligible registration day on or after both closure and the agreed earliest date SHALL deliver a valid acquisition. The buyer's registration calendar, owner rights, existing obligations, contract, reservations, quotas and active parties SHALL be checked before transfer. An absent, conflicting or invalid agreement SHALL leave the player with the ordinary lawful employer or free-agent disposition and release all inapplicable commitments. A later pass SHALL be safe to repeat.
+
+#### Scenario: R01 A clean handover to the borrower
+
+- **WHEN** the owner agreed a sale to the borrower without an option and registration is open at expiry
+- **THEN** the player's registered service continues there under one permanent deal and the finished loan remains distinct
+
+#### Scenario: R02 A handover to a third club
+
+- **WHEN** the owner agreed a sale to a third club, all conditions hold and the window is open at expiry
+- **THEN** the player's loan closes and he joins the buyer once on that date with no intervening parent appearance, artificial home promise, second loan or duplicate vacancy
+
+#### Scenario: R03 An option lapses
+
+- **WHEN** the borrower's board or the player declines the option and a valid conditional third-party agreement exists
+- **THEN** the refusal remains attributable and the other agreement can proceed under its signed terms
+
+#### Scenario: R04 Calendars differ
+
+- **WHEN** the borrower closes its season in May and the buyer can first register the player in July
+- **THEN** the player returns to the parent under the surviving contract, the loan wage split ends and the pending deal completes on the first permitted July date if valid
+
+#### Scenario: R05 A permitted early recall
+
+- **WHEN** the parent exercises a valid recall before the contracted end while a future sale exists
+- **THEN** the loan closes early, the agreement keeps its earliest delivery date and the buyer cannot accelerate it unilaterally
+
+#### Scenario: R06 A cancellation changes the facts
+
+- **WHEN** an authorised editor action cancels a loan or changes facts essential to a pending sale
+- **THEN** the loan action follows its ordinary rules and the deal is rechecked, preserving its earliest date if valid or recording its failure and freeing all reservations if incompatible
+
+#### Scenario: R07 A hard registration failure
+
+- **WHEN** a temporary registration obstacle remains when the buyer's agreed final registration day has passed
+- **THEN** the deal closes unfulfilled with a reason, the player remains with the proper employer and no fee, acquisition, new wage or phantom appearance is recorded
+
+#### Scenario: R08 The owner loses employment rights
+
+- **WHEN** the parent contract ends before delivery and the player has no other employer
+- **THEN** the paid acquisition cannot settle, any pending reservation clears and the ordinary free-agent process takes the player once
+
+#### Scenario: R09 One spell crosses borders and squads
+
+- **WHEN** the owner, borrower and buyer are in different countries and the player is in the borrower's youth team when a season boundary and expiry coincide
+- **THEN** the correct side's performances are preserved, the buyer receives the same player and the owner alone receives the agreed seller entitlement
+
+#### Scenario: R10 A settlement is retried
+
+- **WHEN** a delivery pass runs again after success or cancellation
+- **THEN** the final owner, registration, staff promises, transfer record, fees, wage obligations, clauses, club accounts and career history match one successful pass or one cancellation

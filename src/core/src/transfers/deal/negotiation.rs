@@ -337,6 +337,9 @@ impl TransferNegotiation {
             listing_id,
             selling_club_id,
             buying_club_id,
+            has_option_to_buy: initial_offer
+                .loan_future_fee()
+                .is_some_and(|(_, binding)| !binding),
             current_offer: initial_offer,
             counter_offers: Vec::new(),
             status: NegotiationStatus::Pending,
@@ -344,7 +347,6 @@ impl TransferNegotiation {
             expiry_date,
             created_date,
             is_loan: false,
-            has_option_to_buy: false,
             is_unsolicited: false,
             buying_league_reputation: 0,
             selling_league_reputation: 0,
@@ -413,6 +415,9 @@ impl TransferNegotiation {
             self.advance_to_personal_terms(counter.offered_date);
         }
         self.counter_offers.push(self.current_offer.clone());
+        self.has_option_to_buy = counter
+            .loan_future_fee()
+            .is_some_and(|(_, binding)| !binding);
         self.current_offer = counter;
         self.status = NegotiationStatus::Countered;
     }

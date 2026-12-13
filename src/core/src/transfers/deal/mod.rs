@@ -71,6 +71,12 @@ pub enum TransferType {
 }
 
 impl CompletedTransfer {
+    /// Market-local receipt reference. A loan-back can register without its own talks.
+    #[cfg(feature = "career-census")]
+    pub fn negotiation_id(&self) -> Option<u32> {
+        self.negotiation_id
+    }
+
     pub fn new(
         player_id: u32,
         player_name: String,

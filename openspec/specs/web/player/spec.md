@@ -743,29 +743,31 @@ The Events page SHALL show agreed coaching or playing-time commitments and their
 - **WHEN** an interest decision relied on an imported record with two verified appearances and unknown minutes
 - **THEN** its internal evidence retains the two appearances and the minutes remain unknown
 
-### Requirement: Player history preserves continental interest evidence and explains development signings
+### Requirement: Player pages omit the retired Development tab
+
+In every supported language, player pages SHALL omit the Development tab and link. The remaining tabs SHALL retain their order and destinations.
+
+Requests to the former `/{lang}/players/{player_slug}/development` URL in a supported language SHALL follow the standard missing-page flow and receive a temporary redirect to `/`.
+
+#### Scenario: Reading a player profile in any supported language
+
+- **WHEN** a reader opens a player page, including for a player with recorded development signings
+- **THEN** the shared navigation contains no Development tab or link, and Relations follows Transfers
+
+#### Scenario: Opening an old Development bookmark
+
+- **WHEN** a reader requests the former Development URL in a supported language, using a canonical slug, a stale slug or a numeric player ID
+- **THEN** the server returns a temporary redirect to `/`
+
+### Requirement: Player history preserves continental interest evidence
 
 Each dated record of continental interest SHALL retain the recruiting club, stage actually reached, and the known tournament, round and involvement that club saw.
-
-The Development tab at `/{lang}/players/{player_slug}/development` SHALL appear immediately after Transfers on every player page. It SHALL show a localized empty state when the player has no recorded development signings.
-
-The Development page SHALL connect a development signing to its stated purpose, the destination and terms actually agreed, support or role reviews and the return decision. A completed sale, subsequent first-team minutes or another agreed loan SHALL be distinguished from an intention. When a financial outcome is reported it SHALL use settled proceeds and costs and identify an unknown cost basis.
 
 #### Scenario: A scout watched the first leg
 
 - **WHEN** a scout opens a file after a late substitute appearance in a Europa League quarter-final, the Transfers page is viewed, and the player starts the second leg a week later
 - **THEN** the original watch retains the fielding side, tournament, round and substitute involvement the scout saw
 - **AND** a later enquiry or offer is recorded at its own date and stage if the club makes one
-
-#### Scenario: Following a player from purchase to return
-
-- **WHEN** a prospect bought for future first-team service spends a season on loan, receives a review of his eligible minutes and subsequently plays regular senior football for his parent
-- **THEN** his history identifies the original intention, borrower, agreed role, actual involvement at both clubs and the date the parent gave him his opportunity
-
-#### Scenario: Following a sale at a loss
-
-- **WHEN** the parent sells a development signing whose known acquisition costs and retained wages exceed the settled receipts
-- **THEN** the career account can explain the loss, and a comparable spell with missing purchase costs shows an unknown net result
 
 ### Requirement: The player pages explain a change of playing squad
 
@@ -790,3 +792,51 @@ The player overview loan header SHALL show the loan direction and the club on th
 
 - **WHEN** the winger subsequently appears for the first team as cover for a fixture
 - **THEN** the loan header still names his parent club and the call-up creates no permanent promotion entry
+
+### Requirement: Existing player pages explain the current aim and its turning points
+
+The Personal page SHALL present a known next objective, reason, progress and next review alongside the current dream and career plan. Events SHALL explain consequential discussions, responses and turning points once in date order, with the actual speaker, club and role where known. Records SHALL remain understandable after a move. Text and dates SHALL respect the selected language. Missing facts SHALL stay unknown or be omitted.
+
+#### Scenario: W01 An unemployed player finds work
+
+- **WHEN** a reader opens the profile of a player who accepted a modest role after a long verified search
+- **THEN** the page explains his desire to repay the chance and what he is trying to earn, without inventing pay demands or offers
+
+#### Scenario: W02 An impression that lasted
+
+- **WHEN** a player remembers a named training partner at a previous club with no competitive appearances
+- **THEN** the view identifies shared training as the source of the ambition and the match record remains unchanged
+
+#### Scenario: W03 A coach proposes a trial
+
+- **WHEN** the player counters a plan, later agrees to a revised trial and another coach reviews it
+- **THEN** the reader can distinguish the suggestion, agreed target, original speaker, reviewer, evidence and result without an event for every repeated session
+
+#### Scenario: W04 A settled career
+
+- **WHEN** a player has no current objective or no reliable imported evidence
+- **THEN** the page renders without fabricated motives, blank labels or untranslated keys
+
+### Requirement: Transfers distinguish observation, agreement and arrival
+
+Existing scouting groups and Transfers SHALL distinguish the observing club, current borrower, selling owner and eventual buyer where applicable. A separately agreed purchase SHALL show its earliest date, outstanding condition or wait for registration and terminal outcome. Only actual registration SHALL enter completed transfer history. Existing loan direction, career rows and immediate editor rules SHALL remain intact.
+
+#### Scenario: W05 A scout came to watch the opponent
+
+- **WHEN** a loanee earns a private watch during an attended game
+- **THEN** the relevant scout group can explain the fielding side, fixture and role, without adding public interest or restoring the removed appearance panel
+
+#### Scenario: W06 A future signature
+
+- **WHEN** a player signs subject to a borrower's option
+- **THEN** the page shows the true seller, prospective destination and condition, retains the existing loan header and shows no completed sale
+
+#### Scenario: W07 A delayed deal resolves
+
+- **WHEN** the sale waits for the buyer's window and then either completes or lapses
+- **THEN** the pending label clears, the reason and dates remain available and only a completed move has one permanent history entry
+
+#### Scenario: W08 An immediate manual transfer
+
+- **WHEN** the editor attempts an immediate permanent move while the loan remains active
+- **THEN** the existing refusal remains in force and no future agreement is invented

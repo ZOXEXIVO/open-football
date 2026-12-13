@@ -28,6 +28,7 @@ use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::offer::{PersonalTermsOffer, TransferClause};
 use crate::transfers::deal::pitch::PitchClaim;
 use crate::transfers::gate::fit::SquadRegistrationLimits;
+use crate::transfers::loan::observation::{LoanCheck, LoanLook};
 use crate::transfers::loan::{LoanLength, LoanPipeline, LoanTerm};
 use crate::transfers::market::{ClauseTrigger, TransferMarket};
 use crate::transfers::pipeline::LoanOutReason;
@@ -692,6 +693,16 @@ impl TransferExecutor {
 
         // Safety: can't loan a player who is already on loan
         if is_loan {
+            // An earlier delivery in the same drain can have taken this shirt
+            // since medical clearance. The buyer's own hold has been released.
+            if let Some(terms) = &transfer.personal_terms
+                && terms.playing_time.is_some()
+                && let Some(country) = data.country(buying_country_id)
+                && !ArrivalProjection::still_offered(country, buying_club_id, terms, date)
+            {
+                Self::record_loan_obstacle(transfer, date, LoanCheck::RoleChanged);
+                return false;
+            }
             let already_on_loan = data
                 .player(player_id)
                 .map(|p| p.is_on_loan())
@@ -771,6 +782,20 @@ impl TransferExecutor {
             OwnerEnvelopeReservations::settle(country, id);
         }
         moved
+    }
+
+    fn record_loan_obstacle(transfer: &DeferredTransfer, date: NaiveDate, reason: LoanCheck) {
+        if let Some(id) = transfer.negotiation_id {
+            LoanLook::settlement(
+                date,
+                transfer.buying_country_id,
+                id,
+                transfer.player_id,
+                transfer.selling_club_id,
+                transfer.buying_club_id,
+                reason,
+            );
+        }
     }
 
     fn claim_deal(data: &mut SimulatorData, transfer: &DeferredTransfer) -> bool {
@@ -1373,14 +1398,20 @@ impl TransferExecutor {
                 || owner.transfer_plan.loan_out_candidates.iter().any(|c| {
                     c.player_id == player_id && c.reason == LoanOutReason::DevelopmentPathway
                 });
+        // The parent can lose control between the agreement and delivery.
+        // Extending a live contract cannot recreate one the player has left.
+        let contract = owner
+            .teams
+            .iter()
+            .find_map(|team| team.players.find(player_id))
+            .and_then(|p| p.contract.as_ref());
+        if contract.is_none_or(|c| c.expiration <= date) {
+            Self::record_loan_obstacle(transfer, date, LoanCheck::ParentRightsLost);
+            return false;
+        }
         if development
             && !transfer.loan_future_fee.is_some_and(|(_, binding)| binding)
-            && owner
-                .teams
-                .iter()
-                .find_map(|team| team.players.find(player_id))
-                .and_then(|p| p.contract.as_ref())
-                .is_none_or(|c| c.expiration <= term.end + chrono::Duration::days(90))
+            && contract.is_some_and(|c| c.expiration <= term.end + Duration::days(90))
         {
             return false;
         }
@@ -2449,6 +2480,7 @@ mod country_pair_execution_tests {
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("P{id}")))
                 .birth_date(Self::d(2005, 1, 1))
+                .contract(Some(PlayerClubContract::new(100_000, Self::d(2030, 6, 30))))
                 .country_id(country_id)
                 .attributes(PersonAttributes::default())
                 .skills(PlayerSkills::default())
@@ -4547,6 +4579,7 @@ mod history {
             );
 
             let mut player = Self::player(500);
+            player.contract = Some(PlayerClubContract::new(100_000, Self::d(2030, 6, 30)));
             player
                 .statistics_history
                 .seed_initial_team(&main_info, Self::d(2026, 8, 1), false);
@@ -4882,6 +4915,42 @@ mod history {
             country.transfer_market.negotiations[&id].status,
             NegotiationStatus::Rejected
         );
+    }
+
+    #[test]
+    fn parent_contract_lost_before_registration_cancels_the_loan_and_returns_the_fee() {
+        let date = LoanHistoryFixtures::d(2027, 6, 30);
+        for expiry in [None, Some(date), date.pred_opt()] {
+            let (mut data, mut transfer) = LoanHistoryFixtures::world(false);
+            let id = LoanHistoryFixtures::agreed_loan(&mut data, &mut transfer, date);
+            let player = data
+                .club_mut(100)
+                .unwrap()
+                .teams
+                .main_mut()
+                .unwrap()
+                .players
+                .find_mut(500)
+                .unwrap();
+            player.contract = expiry.map(|end| PlayerClubContract::new(100_000, end));
+            let mut ops = DeferredTransferOps::empty(1);
+            ops.deferred_transfers.push(transfer);
+            let tail = TransferTick::apply_deferred_transfer_ops(&mut data, ops, date);
+            TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+            let country = data.country(1).unwrap();
+            let buyer = &country.clubs[1];
+            assert!(!buyer.teams.contains_player(500));
+            assert!(country.clubs[0].teams.contains_player(500));
+            assert_eq!(buyer.transfer_plan.reserved, 0.0);
+            assert_eq!(
+                buyer.finance.transfer_budget.as_ref().unwrap().amount,
+                100.0
+            );
+            assert_eq!(buyer.finance.balance.expense_loan_fees, 0);
+            assert_eq!(country.clubs[0].finance.balance.income_loan_fees, 0);
+            assert!(country.transfer_market.transfer_history.is_empty());
+            assert!(!country.transfer_market.negotiations[&id].reserves_arrival());
+        }
     }
 
     #[test]

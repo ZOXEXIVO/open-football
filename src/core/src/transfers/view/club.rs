@@ -296,15 +296,39 @@ impl ArrivalRoom {
     }
 
     pub(crate) fn admits(&self, passport: u32, fee: f64, wage: u32) -> bool {
-        self.places > 0
-            && (passport == 0 || passport == self.home || self.foreign_places.is_none_or(|n| n > 0))
-            && self.upfront.is_none_or(|room| fee <= room)
-            && self.funds_wage(wage)
+        self.obstacle(passport, fee, wage).is_none()
+    }
+
+    pub(crate) fn obstacle(&self, passport: u32, fee: f64, wage: u32) -> Option<ArrivalObstacle> {
+        if self.places <= 0 {
+            Some(ArrivalObstacle::Squad)
+        } else if passport != 0
+            && passport != self.home
+            && self.foreign_places.is_some_and(|n| n <= 0)
+        {
+            Some(ArrivalObstacle::Foreign)
+        } else if self
+            .upfront
+            .is_some_and(|room| fee.is_nan() || room.is_nan() || fee > room)
+        {
+            Some(ArrivalObstacle::Fee)
+        } else if !self.funds_wage(wage) {
+            Some(ArrivalObstacle::Wage)
+        } else {
+            None
+        }
     }
 
     fn funds_wage(&self, wage: u32) -> bool {
         wage == 0 || self.wage.is_none_or(|room| f64::from(wage) <= room)
     }
+}
+
+pub(crate) enum ArrivalObstacle {
+    Squad,
+    Foreign,
+    Fee,
+    Wage,
 }
 
 /// Read-only questions the market asks about a club.

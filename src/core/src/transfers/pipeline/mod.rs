@@ -32,6 +32,7 @@ use crate::transfers::gate::{
     MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility, TransferMoveStage,
     TransferPlausibilityReason,
 };
+use crate::transfers::loan::LoanRefusal;
 use crate::transfers::loan::interest::LoanApproachMemory;
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::config::ScoutingConfig;
@@ -1953,6 +1954,7 @@ pub struct ClubTransferPlan {
 #[derive(Debug, Clone)]
 pub struct LoanStandoff {
     pub player_id: u32,
+    pub(crate) refusal: Option<LoanRefusal>,
     /// Date the club will consider him again.
     pub until: NaiveDate,
     /// Approaches made so far. Drives the escalation curve.
@@ -2912,12 +2914,20 @@ impl ClubTransferPlan {
     /// lengthens each time it comes back to the same name, so a fruitless
     /// pursuit fades out instead of repeating weekly.
     pub fn record_loan_approach(&mut self, player_id: u32, date: NaiveDate) {
-        match self
-            .loan_approach_standoffs
-            .iter_mut()
-            .find(|s| s.player_id == player_id)
-        {
+        self.record_loan_refusal(player_id, date, None);
+    }
+
+    pub(crate) fn record_loan_refusal(
+        &mut self,
+        player_id: u32,
+        date: NaiveDate,
+        refusal: Option<LoanRefusal>,
+    ) {
+        match self.loan_approach_standoffs.iter_mut().find(|s| {
+            s.player_id == player_id && s.refusal.map(|r| r.parent) == refusal.map(|r| r.parent)
+        }) {
             Some(existing) => {
+                existing.refusal = refusal;
                 existing.approaches = existing.approaches.saturating_add(1);
                 let until =
                     date + Duration::days(LoanApproachMemory::rebuff_days(existing.approaches));
@@ -2925,6 +2935,7 @@ impl ClubTransferPlan {
             }
             None => self.loan_approach_standoffs.push(LoanStandoff {
                 player_id,
+                refusal,
                 until: date + Duration::days(LoanApproachMemory::rebuff_days(1)),
                 approaches: 1,
             }),

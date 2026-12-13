@@ -262,3 +262,52 @@ The system SHALL block a permanent-move negotiation unless the buyer can fund th
 - **WHEN** a player his club has listed, who has been frozen out for months, is read by a club that could hold less for his shirt than he earns now but more than he would now ask
 - **THEN** the wage side does not stop the move
 - **AND** a club that could hold less than he would ask does not open talks for him, listed or not
+
+### Requirement: A purchase for after the loan has an independent route through the move gate
+
+The staged gate SHALL distinguish a purchase for registration after the loan from an immediate purchase and from a subsequent loan enquiry. A live loan alone SHALL cap immediate execution. It SHALL NOT cap a valid future purchase at private scouting. Identical parties, evidence, dates and terms SHALL yield the same stage and reason through every route. The gate SHALL apply the existing standing tests, ownership, willingness, fit, affordability, market calendars, registration and personal terms to the relevant action and date.
+
+#### Scenario: G01 The owner is open to a future sale
+
+- **WHEN** a Serie B club can afford and register the player at the proposed date, the owner can sell and both parties are willing
+- **THEN** the purchase can progress through shortlist, public interest where relevant, negotiation and agreement while the loan runs, with completion waiting for delivery
+
+#### Scenario: G02 Immediate cover cannot wait
+
+- **WHEN** a club needs someone to play before the active loan ends
+- **THEN** this player cannot fill that immediate need, even if a separate funded future search could pursue him
+
+#### Scenario: G03 The parent protects a successor
+
+- **WHEN** the parent intends to keep the player and the borrower has classified him as surplus
+- **THEN** the borrower's opinion gives no sale authority and eligible observers can remain at private scouting
+
+#### Scenario: G04 The borrower wants to keep him
+
+- **WHEN** a borrower with no option has an attainable permanent role and a willing owner
+- **THEN** the club can enter ordinary fee negotiations for delivery after the loan without first releasing the player
+
+#### Scenario: G05 Subsidy masks the wage
+
+- **WHEN** a club could carry the borrower's wage contribution but cannot meet the player's permanent wage ask
+- **THEN** a purchase fails the wage test even if a plausible later loan remains available
+
+#### Scenario: G06 The current division does not decide the next one
+
+- **WHEN** a player accepted a temporary drop but his permanent level floor or role needs rule out settling there
+- **THEN** he can reject a permanent proposal despite thriving on loan, and a stronger admissible destination can still pursue him
+
+#### Scenario: G07 A small budget and a large fee
+
+- **WHEN** a club meets the player's standing but cannot fund the parent's asking terms
+- **THEN** it can retain an otherwise justified file and cannot negotiate beyond its affordable ceiling
+
+#### Scenario: G08 Only one party can sell
+
+- **WHEN** the buyer is the owner, the seller cannot be established or the seller lacks rights through the proposed delivery date
+- **THEN** the approach cannot reach a paid agreement and the recorded reason distinguishes self-purchase, missing authority or expiring rights
+
+#### Scenario: G09 A club asks about next season
+
+- **WHEN** a second potential borrower has a suitable future role during the spell
+- **THEN** it can register a nonbinding enquiry and re-evaluate after return, with no overlapping loan registration, promise of availability or displacement of a permanent commitment

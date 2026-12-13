@@ -44,8 +44,10 @@ use crate::transfers::gate::{
 };
 use crate::transfers::loan::agreement::LoanTerms;
 use crate::transfers::loan::guard::{LoanAssetGuard, LoanBorrowerProfile, LoanGuardVerdict};
-use crate::transfers::loan::{LoanPipeline, LoanTerm};
+use crate::transfers::loan::observation::{LoanCheck, LoanLook};
+use crate::transfers::loan::{LoanPipeline, LoanRefusal, LoanTerm};
 use crate::transfers::pipeline::InterestStage;
+#[cfg(test)]
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::pipeline::approach::ApproachPass;
@@ -311,6 +313,9 @@ impl NegotiationPass {
                         &mut outcomes,
                     );
                 }
+            }
+            if neg_data.is_loan {
+                LoanRefusal::remember(country, neg_id, date);
             }
         }
 
@@ -783,11 +788,13 @@ impl NegotiationPass {
             .iter()
             .find(|c| c.id == neg_data.buying_club_id)?;
         let borrower_league_rep = LoanPipeline::club_league_reputation(country, borrower);
-        let profile =
-            LoanBorrowerProfile::of(borrower, date, borrower_league_rep)?.with_best_in_group(
-                PlayerView::best_observable_in_group(borrower, player.position().position_group()),
-            );
-        let terms = LoanTerms::of(selling_club, player, date);
+        let profile = LoanBorrowerProfile::of(borrower, date, borrower_league_rep)?
+            .with_best_in_group(PlayerView::best_observable_in_group(
+                borrower,
+                player.position().position_group(),
+                date,
+            ));
+        let terms = LoanTerms::of(selling_club, player, date, &country.code);
         Some(guard.assess(&profile, terms.willingness.score, terms.parent_subsidy))
     }
 
@@ -936,21 +943,6 @@ impl NegotiationPass {
         if roll < chance {
             Self::open_talks(country, neg_id, neg_data, date, outcomes);
         } else {
-            // Being told no is what buys the standoff. A LIVE approach is
-            // already held off by the negotiation itself, so stamping
-            // every approach barred the pair for a month on top of that,
-            // and was most of why a borrower and a target only ever met
-            // once a window.
-            if neg_data.is_loan
-                && let Some(buyer) = country
-                    .clubs
-                    .iter_mut()
-                    .find(|c| c.id == neg_data.buying_club_id)
-            {
-                buyer
-                    .transfer_plan
-                    .record_loan_approach(neg_data.player_id, date);
-            }
             Self::refuse_talks(country, neg_id, neg_data, outcomes);
         }
     }
@@ -968,11 +960,12 @@ impl NegotiationPass {
         // and the negotiation jumps straight to personal terms. Buy-back
         // clauses and division-tier variants are not modelled yet (they
         // need richer context than NegotiationData carries today).
-        if neg_data
-            .foreign_seller_cover
-            .is_some_and(|c| c.release_clause)
-            || (neg_data.selling_country_id.is_none()
-                && Self::clause_triggers_sale(country, neg_data))
+        if !neg_data.is_loan
+            && (neg_data
+                .foreign_seller_cover
+                .is_some_and(|c| c.release_clause)
+                || (neg_data.selling_country_id.is_none()
+                    && Self::clause_triggers_sale(country, neg_data)))
         {
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 negotiation.advance_to_personal_terms(date);
@@ -1934,7 +1927,11 @@ impl NegotiationPass {
         // For domestic transfers, check player importance. Important players
         // require a real premium; depth players and listed players can move
         // closer to asking.
-        let importance = if neg_data.selling_country_id.is_none() {
+        let importance = if neg_data.is_loan {
+            // A rental releases wages and returns the registration. The parent
+            // already weighed losing his services when agreeing to lend.
+            0.0
+        } else if neg_data.selling_country_id.is_none() {
             NegotiationPass::calculate_player_importance(
                 country,
                 neg_data.player_id,
@@ -2547,6 +2544,17 @@ impl NegotiationPass {
             (neg_data.is_loan || terms.bridge.is_some() || terms.squad_status_promise.is_some())
                 && !ArrivalProjection::still_offered(country, neg_data.buying_club_id, terms, date)
         });
+        if neg_data.is_loan && role_withdrawn {
+            LoanLook::settlement(
+                date,
+                country.id,
+                neg_id,
+                neg_data.player_id,
+                neg_data.selling_club_id,
+                neg_data.buying_club_id,
+                LoanCheck::RoleChanged,
+            );
+        }
         let project_closed = country
             .transfer_market
             .negotiations
@@ -2633,7 +2641,31 @@ impl NegotiationPass {
             }
         }
 
-        if !Self::reserve_registration(country, neg_id, date) {
+        if neg_data.is_loan {
+            LoanLook::settlement(
+                date,
+                country_id,
+                neg_id,
+                neg_data.player_id,
+                neg_data.selling_club_id,
+                neg_data.buying_club_id,
+                LoanCheck::Agreed,
+            );
+        }
+        if (neg_data.is_loan && Self::resolved_loan_end(country, neg_data, neg_id, date).is_none())
+            || !Self::reserve_registration(country, neg_id, date)
+        {
+            if neg_data.is_loan {
+                LoanLook::settlement(
+                    date,
+                    country_id,
+                    neg_id,
+                    neg_data.player_id,
+                    neg_data.selling_club_id,
+                    neg_data.buying_club_id,
+                    LoanCheck::ReservationFailed,
+                );
+            }
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 negotiation.reject_with_reason(NegotiationRejectionReason::AskingPriceTooHigh);
             }
@@ -3046,6 +3078,15 @@ impl NegotiationPass {
         if !refused {
             return false;
         }
+        LoanLook::settlement(
+            date,
+            country.id,
+            neg_id,
+            neg_data.player_id,
+            neg_data.selling_club_id,
+            neg_data.buying_club_id,
+            LoanCheck::ParentNeedsPlayer,
+        );
         Self::reject_as_player_too_important(country, neg_id, neg_data);
         true
     }
@@ -3063,29 +3104,30 @@ impl NegotiationPass {
         // they bought this player with a plan and won't sell immediately.
         // Check domestic players only (foreign players aren't in this country).
         if neg_data.selling_country_id.is_none() {
-            let window_mgr = TransferWindowManager::for_country(country.id, &country.code, date);
-            let current_window = window_mgr.current_window_dates(country.id, date);
-            // Development-pathway bypass: the owner club itself listed
-            // this same-window signing for a development loan, so loan
-            // approaches are welcome. Permanent bids for the fresh
-            // signing stay blocked — the protection is only relaxed for
-            // the explicit pathway the owner opened.
-            let development_loan_listed = neg_data.is_loan
-                && country
-                    .clubs
-                    .iter()
-                    .find(|c| c.id == neg_data.selling_club_id)
-                    .map(|c| {
-                        c.transfer_plan.loan_out_candidates.iter().any(|cand| {
-                            cand.player_id == neg_data.player_id
-                                && cand.reason == LoanOutReason::DevelopmentPathway
-                        })
-                    })
-                    .unwrap_or(false);
-            if let Some(player) = CountryRoster::find(country, neg_data.player_id)
-                && !development_loan_listed
-                && player.is_transfer_protected(date, current_window)
-            {
+            let protected = if neg_data.is_loan {
+                country.club(neg_data.selling_club_id).is_none_or(|parent| {
+                    PlayerView::find_player_in_club(parent, neg_data.player_id)
+                        .is_none_or(|p| LoanAssetGuard::committed(parent, p, date, &country.code))
+                })
+            } else {
+                let window_mgr =
+                    TransferWindowManager::for_country(country.id, &country.code, date);
+                let current_window = window_mgr.current_window_dates(country.id, date);
+                CountryRoster::find(country, neg_data.player_id)
+                    .is_some_and(|p| p.is_transfer_protected(date, current_window))
+            };
+            if protected {
+                if neg_data.is_loan {
+                    LoanLook::settlement(
+                        date,
+                        country.id,
+                        neg_id,
+                        neg_data.player_id,
+                        neg_data.selling_club_id,
+                        neg_data.buying_club_id,
+                        LoanCheck::ParentCommitment,
+                    );
+                }
                 Self::reject_as_player_too_important(country, neg_id, neg_data);
                 return true;
             }
@@ -6780,6 +6822,271 @@ mod tournament_contacts {
         assert_eq!(cup.0, vec![20]);
         assert!(league.0.is_empty() && blocked.0.is_empty());
         assert_eq!(blocked.2[1], 0);
+    }
+
+    #[test]
+    fn a_pathway_for_an_existing_u18_player_is_not_a_new_purchase() {
+        use crate::club::player::PlayerPlan;
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(193);
+        let (mut country, day) = LoanPipeline::right_back_market(true);
+        let player = country.clubs[0].teams.teams[1]
+            .players
+            .find_mut(200)
+            .unwrap();
+        let mut plan = PlayerPlan::from_graduation(player.position().position_group(), day);
+        plan.owner = Some(1);
+        player.plan = Some(plan);
+        assert!(player.signing_protection_active(day));
+        LoanPipeline::broadcast_listed_loans(&mut country, day);
+        let id = country
+            .transfer_market
+            .negotiations
+            .values()
+            .find(|n| n.player_id == 200)
+            .unwrap()
+            .id;
+        let talk = &country.transfer_market.negotiations[&id];
+        assert!(
+            talk.has_option_to_buy
+                && talk
+                    .current_offer
+                    .loan_future_fee()
+                    .is_some_and(|(_, binding)| !binding)
+        );
+        let reply = talk.phase_expiry;
+        NegotiationPass::resolve_pending_negotiations(
+            &mut country,
+            reply,
+            &MarketMap::default(),
+            &[],
+            &mut TransferActivitySummary::new(),
+        );
+        assert_ne!(
+            country.transfer_market.negotiations[&id].rejection_reason,
+            Some(NegotiationRejectionReason::PlayerTooImportant)
+        );
+    }
+
+    #[test]
+    fn a_paid_loan_keeps_its_shirt_or_refunds_the_reservation_if_an_arrival_takes_it() {
+        use crate::SimulatorData;
+        use crate::competitions::global::GlobalCompetitions;
+        use crate::continent::Continent;
+        use crate::country::result::transfers::{DeferredTransferOps, TransferTick};
+        use crate::shared::{Currency, CurrencyValue};
+        use crate::transfers::squad::arrival::ArrivalProjection;
+        use crate::utils::random::engine::RandomEngine;
+        let _seed = RandomEngine::hold_seed_for_test(18);
+        for filled in [false, true] {
+            let (mut country, day) = LoanPipeline::right_back_market(true);
+            country.clubs[1].finance.transfer_budget =
+                Some(CurrencyValue::new(1_500.0, Currency::Usd));
+            LoanPipeline::scan_loan_market(&mut country, day);
+            let talk = country
+                .transfer_market
+                .negotiations
+                .values_mut()
+                .find(|n| n.player_id == 200)
+                .unwrap();
+            let id = talk.id;
+            let terms = talk.current_offer.personal_terms.clone().unwrap();
+            talk.current_offer.base_fee.amount = 1_500.0;
+            talk.advance_to_medical(day);
+            let date = talk.phase_expiry;
+            assert!(ArrivalProjection::still_offered(&country, 2, &terms, date));
+            let registration = NegotiationPass::resolve_pending_negotiations(
+                &mut country,
+                date,
+                &MarketMap::default(),
+                &[],
+                &mut TransferActivitySummary::new(),
+            )
+            .deferred;
+            assert_eq!(registration.len(), 1);
+            assert_eq!(country.clubs[1].transfer_plan.reserved, 1500.0);
+            if filled {
+                let starter = country.clubs[0].teams.teams[0]
+                    .players
+                    .take_player(&101)
+                    .unwrap();
+                country.clubs[1].teams.teams[0].players.add(starter);
+                assert!(!ArrivalProjection::still_offered(&country, 2, &terms, date));
+            }
+            let mut world = SimulatorData::new(
+                date.and_hms_opt(12, 0, 0).unwrap(),
+                vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+                GlobalCompetitions::new(vec![]),
+            );
+            for _ in 0..2 {
+                let mut ops = DeferredTransferOps::empty(1);
+                ops.deferred_transfers = registration.clone();
+                let tail = TransferTick::apply_deferred_transfer_ops(&mut world, ops, date);
+                TransferTick::conclude(&mut world, Vec::new(), vec![tail], date);
+                let country = world.country(1).unwrap();
+                let buyer = &country.clubs[1];
+                let seller = &country.clubs[0];
+                assert_eq!(buyer.transfer_plan.reserved, 0.0);
+                assert_eq!(buyer.teams.contains_player(200), !filled);
+                assert_eq!(seller.teams.contains_player(200), filled);
+                assert_eq!(
+                    country.transfer_market.transfer_history.len(),
+                    usize::from(!filled)
+                );
+                assert!(!country.transfer_market.negotiations[&id].reserves_arrival());
+                let fee = if filled { 0 } else { 1500 };
+                assert_eq!(buyer.finance.balance.expense_loan_fees, fee);
+                assert_eq!(seller.finance.balance.income_loan_fees, fee);
+                assert_eq!(
+                    buyer.finance.transfer_budget.as_ref().unwrap().amount,
+                    1500.0 - fee as f64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_first_team_need_stops_a_parent_invitation_until_cover_or_expiry() {
+        use crate::utils::random::engine::RandomEngine;
+        use std::mem;
+        let _seed = RandomEngine::hold_seed_for_test(165);
+        let (mut country, day) = LoanPipeline::right_back_market(true);
+        LoanPipeline::broadcast_listed_loans(&mut country, day);
+        let id = country
+            .transfer_market
+            .negotiations
+            .values()
+            .find(|n| n.player_id == 200)
+            .unwrap()
+            .id;
+        // The parent loses its first-team alternatives between the invitation and the reply.
+        let teams = &mut country.clubs[0].teams.teams;
+        let player = teams[1].players.take_player(&200).unwrap();
+        let mut cover = mem::take(&mut teams[0].players.players);
+        teams[0].players.add(player);
+        let reply = country.transfer_market.negotiations[&id].phase_expiry;
+        NegotiationPass::resolve_pending_negotiations(
+            &mut country,
+            reply,
+            &MarketMap::default(),
+            &[],
+            &mut TransferActivitySummary::new(),
+        );
+        assert_eq!(
+            country.transfer_market.negotiations[&id].rejection_reason,
+            Some(NegotiationRejectionReason::PlayerTooImportant)
+        );
+        let next = reply + chrono::Duration::days(1);
+        let barred = |c: &Country, date| LoanRefusal::stands(&c.clubs[1], 200, 1, date, Some(c));
+        assert!(barred(&country, next));
+        let buyer = &country.clubs[1];
+        assert!(!LoanRefusal::stands(buyer, 201, 1, next, Some(&country)));
+        assert!(!LoanRefusal::stands(buyer, 200, 3, next, Some(&country)));
+        assert!(!LoanRefusal::stands(
+            &country.clubs[0],
+            200,
+            1,
+            next,
+            Some(&country)
+        ));
+        assert!(!barred(
+            &country,
+            buyer.transfer_plan.loan_approach_standoffs[0].until
+        ));
+        LoanPipeline::scan_loan_market(&mut country, next);
+        LoanPipeline::broadcast_listed_loans(&mut country, next);
+        assert_eq!(
+            country
+                .transfer_market
+                .negotiations
+                .values()
+                .filter(|n| n.player_id == 200)
+                .count(),
+            1
+        );
+        country.clubs[0].teams.teams[0]
+            .players
+            .add(cover.pop().unwrap());
+        assert!(!barred(&country, next));
+        // A single replacement opens consideration, but the depleted parent still needs him.
+        assert!(
+            !LoanAssetGuard::willingness_for(
+                &country.clubs[0],
+                country.clubs[0].teams.teams[0].players.find(200).unwrap(),
+                next
+            )
+            .entertains()
+        );
+    }
+
+    #[test]
+    fn lower_tier_right_back_can_register_from_the_u18s_or_as_senior_cover() {
+        use crate::SimulatorData;
+        use crate::competitions::global::GlobalCompetitions;
+        use crate::continent::Continent;
+        use crate::country::result::transfers::TransferExecutor;
+        use crate::utils::random::engine::RandomEngine;
+        use crate::{Person, PlayerPositionType, TeamType};
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        for youth in [true, false] {
+            let mut arrived = 0;
+            for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
+                RandomEngine::with_country_stream(stream, || {
+                    let (mut country, day) = LoanPipeline::right_back_market(youth);
+                    // The player's private disposition is keyed to the negotiation.
+                    country.transfer_market.next_negotiation_id = stream as u32;
+                    LoanPipeline::scan_loan_market(&mut country, day);
+                    let talk = country
+                        .transfer_market
+                        .negotiations
+                        .values()
+                        .find(|n| n.player_id == 200)
+                        .unwrap();
+                    let terms = talk.current_offer.personal_terms.clone().unwrap();
+                    assert_eq!(terms.development_loan, youth);
+                    let mut world = SimulatorData::new(
+                        day.and_hms_opt(12, 0, 0).unwrap(),
+                        vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
+                        GlobalCompetitions::new(vec![]),
+                    );
+                    for days in 1..=35 {
+                        let date = day + chrono::Duration::days(days);
+                        let result = NegotiationPass::resolve_pending_negotiations(
+                            world.country_mut(1).unwrap(),
+                            date,
+                            &MarketMap::default(),
+                            &[],
+                            &mut TransferActivitySummary::new(),
+                        );
+                        for registration in
+                            result.deferred.into_iter().filter(|r| r.player_id == 200)
+                        {
+                            assert!(registration.is_loan);
+                            assert!(TransferExecutor::one(&mut world, &registration, date));
+                            let (player, team) = world.player_with_team(200).unwrap();
+                            assert_eq!(
+                                (team.club_id, team.team_type, team.league_id),
+                                (2, TeamType::Main, Some(2))
+                            );
+                            let contract = player.contract_loan.as_ref().unwrap();
+                            assert_eq!(contract.loan_from_club_id, Some(1));
+                            assert_eq!(contract.loan_from_team_id, Some(11));
+                            assert_eq!(Some(contract.salary), terms.borrower_wage);
+                            assert_eq!(Some(contract.expiration), terms.loan_end);
+                            let time = contract.loan_playing_time.as_ref().unwrap();
+                            assert_eq!(time.position, PlayerPositionType::DefenderRight);
+                            assert_eq!(time.share, terms.playing_time.as_ref().unwrap().share);
+                            assert!(time.share >= 0.25);
+                            if youth {
+                                assert!(player.age(date) < 18);
+                            }
+                            arrived += 1;
+                        }
+                    }
+                });
+            }
+            assert!(arrived > 0, "youth={youth}");
+        }
     }
 
     #[test]

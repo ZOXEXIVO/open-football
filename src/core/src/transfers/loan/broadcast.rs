@@ -12,6 +12,8 @@
 //! why they were sequential regions of one function rather than anything
 //! shareable.
 
+use super::LoanRefusal;
+use super::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
@@ -128,7 +130,7 @@ impl<'a> LoanPushBorrower<'a> {
             balance as f64 * 0.20
         };
         let league_rep = LoanPipeline::club_league_reputation(country, club);
-        let roster = BorrowerPositionDepth::snapshot(team);
+        let roster = BorrowerPositionDepth::on(team, date);
         let mut best_by_group = [0u8; PlayerFieldPositionGroup::COUNT];
         for group in PlayerFieldPositionGroup::ALL {
             best_by_group[group.index()] = roster.best_in_group(group);
@@ -264,6 +266,7 @@ impl ListingBroadcast {
         Self::loan_open(
             country,
             date,
+            LoanRoute::Invitation,
             vec![LoanPushAction {
                 evidence: player.experience.sample().cloned(),
                 borrower_id,
@@ -296,7 +299,7 @@ impl ListingBroadcast {
             .filter(|n| n.status.is_active())
             .map(|n| n.player_id)
             .collect();
-        let pending_loans = LoanPipeline::pending_incoming_loans_by_club(country);
+        let pending_loans = LoanPipeline::pending_incoming_loans_by_club(country, date);
 
         let Some((broadcastable, _keep)) = Self::loan_read(country, date, &in_negotiation) else {
             return;
@@ -309,7 +312,7 @@ impl ListingBroadcast {
             &pending_loans,
             &in_negotiation,
         );
-        Self::loan_open(country, date, actions);
+        Self::loan_open(country, date, LoanRoute::Broadcast, actions);
     }
 
     /// Pass 1 (read) — who is broadcastable, and prune the entries whose player
@@ -349,7 +352,7 @@ impl ListingBroadcast {
                 continue;
             };
             let parent_tier = parent_team.reputation.level();
-            let Some(player) = PlayerView::find_player_in_country(country, listing.player_id)
+            let Some(player) = PlayerView::find_player_in_club(parent_club, listing.player_id)
             else {
                 continue;
             };
@@ -361,15 +364,9 @@ impl ListingBroadcast {
                 continue;
             }
             let group = player.position().position_group();
-            let parent_best_in_group = parent_team
-                .players
-                .iter()
-                .filter(|p| p.position().position_group() == group)
-                .map(|p| p.player_attributes.current_ability)
-                .max()
-                .unwrap_or(0);
             let guard = LoanPipeline::loan_guard_for(country, parent_club, player, date);
-            let terms = LoanTerms::of(parent_club, player, date);
+            let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
+            let terms = LoanTerms::of(parent_club, player, date, &country.code);
             let is_development =
                 LoanPipeline::is_development_loan(guard.as_ref(), player.age(date))
                     || parent_club
@@ -400,7 +397,7 @@ impl ListingBroadcast {
                 parent_league_rep: LoanPipeline::club_league_reputation(country, parent_club),
                 parent_best_in_group,
                 group,
-                ability: AbilityEstimator::observable_level(player),
+                ability: AbilityEstimator::level_on(player, date),
                 is_development,
                 stage: player.pathway_stage(),
                 band_target: placement.and_then(|cand| cand.band_target),
@@ -692,10 +689,7 @@ impl ListingBroadcast {
         // other side of the deal — without it the push could re-offer
         // the same name to the same club every Monday, which is the
         // pairing that made one borrower look welded to one target.
-        if club
-            .transfer_plan
-            .is_loan_approach_barred(b.player_id, date)
-        {
+        if LoanRefusal::stands(club, b.player_id, b.parent_club_id, date, Some(country)) {
             return None;
         }
 
@@ -710,7 +704,15 @@ impl ListingBroadcast {
         // that "only shops in January" does not turn down a genuine
         // first-team-level loanee in August, and its refusal was
         // exactly what walked the boy down to the tier below.
-        let agreement = Self::destination_agreement(b, borrower, market)?;
+        let look = LoanLook::new(
+            date,
+            LoanRoute::Broadcast,
+            b.player_id,
+            b.parent_club_id,
+            club.id,
+        );
+        look.record(LoanCheck::Evaluated);
+        let agreement = Self::destination_agreement(b, borrower, market, look)?;
         Some((
             club.id,
             Self::destination_appeal(
@@ -733,9 +735,11 @@ impl ListingBroadcast {
         b: &Broadcastable,
         borrower: &LoanPushBorrower<'_>,
         market: &LoanPushMarket<'_>,
+        look: LoanLook,
     ) -> Option<f32> {
-        if !LoanAgreement::needs_projection(&b.willingness, b.player_id)
+        if !LoanAgreement::needs_projection(&b.willingness, b.player_id, look)
             || !borrower.football.can_fund(
+                look,
                 b.nationality_country_id,
                 FormattingUtils::round_fee(b.asking * 0.8),
                 b.salary,
@@ -757,46 +761,53 @@ impl ListingBroadcast {
             .as_ref()
             .zip(borrower_profile.as_ref())
             .map(|(g, p)| g.assess(p, b.willingness.score, b.parent_subsidy));
-        LoanAgreement::price(&AgreementInputs {
-            minutes: borrower
-                .football
-                .opportunity(b.candidate, b.is_development, b.home_share)?,
-            parent: b.willingness,
-            parent_rep: b.parent_rep,
-            parent_league_rep: b.parent_league_rep,
-            parent_best_in_group: b.parent_best_in_group,
-            parent_subsidy: b.parent_subsidy,
-            borrower_tier: team.reputation.level(),
-            borrower_rep,
-            borrower_league_rep,
-            group: b.group,
-            count: depth.headcount(b.group),
-            best_here: borrower_best_here,
-            clearly_better_ahead: depth.clearly_better_ahead(b.group, b.ability),
-            need: Self::borrower_need(borrower.club, depth, b),
-            slot_room: market.slot_room(borrower.club.id, b.nationality_country_id),
-            mid_season_window: market.mid_season_window,
-            candidate: b.ability,
-            is_development: b.is_development,
-            stage: b.stage,
-            club_band_target: b.band_target,
-            plan: b.plan,
-            below_floor: verdict.map(|v| v.below_floor).unwrap_or(0.0),
-            resignation: b
-                .guard
-                .as_ref()
-                .map(|g| g.listing_resignation())
-                .unwrap_or(0.0),
-            going_home: false,
-            // A push inside one country: the parent knows where it is
-            // sending him, and he already plays here.
-            placement_trust: 1.0,
-            familiarity: 1.0,
-            weight: verdict.map(|v| v.weight).unwrap_or(0.0),
-            carry: verdict.map(|v| v.carry).unwrap_or(0.0),
-            asking: 0.0,
-            max_loan_fee: f64::MAX,
-        })
+        let candidate = borrower.football.assess(b.candidate, None, None, look)?;
+        LoanAgreement::price(
+            &AgreementInputs {
+                minutes: borrower.football.opportunity(
+                    candidate,
+                    b.is_development,
+                    b.home_share,
+                    look,
+                )?,
+                parent: b.willingness,
+                parent_rep: b.parent_rep,
+                parent_league_rep: b.parent_league_rep,
+                parent_best_in_group: b.parent_best_in_group,
+                parent_subsidy: b.parent_subsidy,
+                borrower_tier: team.reputation.level(),
+                borrower_rep,
+                borrower_league_rep,
+                group: b.group,
+                count: depth.headcount(b.group),
+                best_here: borrower_best_here,
+                clearly_better_ahead: depth.clearly_better_ahead(b.group, candidate.level),
+                need: Self::borrower_need(borrower.club, depth, b),
+                slot_room: market.slot_room(borrower.club.id, b.nationality_country_id),
+                mid_season_window: market.mid_season_window,
+                candidate: candidate.level,
+                is_development: b.is_development,
+                stage: b.stage,
+                club_band_target: b.band_target,
+                plan: b.plan,
+                below_floor: verdict.map(|v| v.below_floor).unwrap_or(0.0),
+                resignation: b
+                    .guard
+                    .as_ref()
+                    .map(|g| g.listing_resignation())
+                    .unwrap_or(0.0),
+                going_home: false,
+                // A push inside one country: the parent knows where it is
+                // sending him, and he already plays here.
+                placement_trust: 1.0,
+                familiarity: 1.0,
+                weight: verdict.map(|v| v.weight).unwrap_or(0.0),
+                carry: verdict.map(|v| v.carry).unwrap_or(0.0),
+                asking: 0.0,
+                max_loan_fee: f64::MAX,
+            },
+            look,
+        )
     }
 
     /// How much this destination appeals to the parent beyond the agreement
@@ -861,7 +872,7 @@ impl ListingBroadcast {
                 r.status != TransferRequestStatus::Fulfilled
                     && r.status != TransferRequestStatus::Abandoned
             })
-            .find(|r| r.position.position_group() == b.group);
+            .find(|r| b.candidate.roles.can_play(r.position));
         let ideal = b.group.ideal_squad_depth();
         let held = depth.headcount(b.group);
         BorrowerNeed {
@@ -908,8 +919,45 @@ impl ListingBroadcast {
     /// worth to the parent, relative to one inside it.
     const OFF_CASCADE: f32 = 0.35;
 
+    fn loan_offer(country: &Country, date: NaiveDate, action: &LoanPushAction) -> TransferOffer {
+        let mut clauses = Vec::new();
+        if let Some(option_fee) = LoanPipeline::loan_option_fee(country, action, date) {
+            clauses.push(TransferClause::LoanOptionToBuy(CurrencyValue {
+                amount: option_fee,
+                currency: Currency::Usd,
+            }));
+        }
+
+        let end = LoanPipeline::season_end(country, action.borrower_id, date);
+        TransferOffer {
+            base_fee: CurrencyValue {
+                amount: action.offer_amount,
+                currency: Currency::Usd,
+            },
+            clauses,
+            contract_length_years: None,
+            loan_duration_months: Some(TransferOffer::remaining_loan_months(date, end)),
+            personal_terms: LoanPromise::domestic(
+                country,
+                action.borrower_id,
+                action.selling_club_id,
+                action.player_id,
+                action.is_development,
+                end,
+                date,
+            ),
+            offering_club_id: action.borrower_id,
+            offered_date: date,
+        }
+    }
+
     /// Pass 4 (mut market) — open the loan negotiations.
-    fn loan_open(country: &mut Country, date: NaiveDate, actions: Vec<LoanPushAction>) {
+    fn loan_open(
+        country: &mut Country,
+        date: NaiveDate,
+        route: LoanRoute,
+        actions: Vec<LoanPushAction>,
+    ) {
         // ── Pass 4 (mut market): open the loan negotiations ─────────────
         // The interested club's "response". The player already carries an
         // Available loan listing, so `start_negotiation` has its anchor.
@@ -919,37 +967,16 @@ impl ListingBroadcast {
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
 
-            let mut clauses = Vec::new();
-            if let Some(option_fee) = LoanPipeline::loan_option_fee(country, &action, date) {
-                clauses.push(TransferClause::LoanOptionToBuy(CurrencyValue {
-                    amount: option_fee,
-                    currency: Currency::Usd,
-                }));
-            }
-
-            let end = LoanPipeline::season_end(country, action.borrower_id, date);
-            let offer = TransferOffer {
-                base_fee: CurrencyValue {
-                    amount: action.offer_amount,
-                    currency: Currency::Usd,
-                },
-                clauses,
-                contract_length_years: None,
-                loan_duration_months: Some(TransferOffer::remaining_loan_months(date, end)),
-                personal_terms: LoanPromise::domestic(
-                    country,
-                    action.borrower_id,
-                    action.selling_club_id,
-                    action.player_id,
-                    action.is_development,
-                    end,
-                    date,
-                ),
-                offering_club_id: action.borrower_id,
-                offered_date: date,
-            };
-            if offer.personal_terms.is_none()
-                || !ClubView::can_reserve_arrival_during(
+            let offer = Self::loan_offer(country, date, &action);
+            let look = LoanLook::new(
+                date,
+                route,
+                action.player_id,
+                action.selling_club_id,
+                action.borrower_id,
+            );
+            if !look.offer(offer.personal_terms.is_some(), || {
+                ClubView::can_reserve_arrival_during(
                     country,
                     action.borrower_id,
                     action.player_id,
@@ -957,11 +984,12 @@ impl ListingBroadcast {
                     action.offer_amount,
                     ArrivalTerm::offer(&offer, true, date),
                 )
-            {
+            }) {
                 continue;
             }
 
-            if let Some(neg_id) = country.transfer_market.start_negotiation(
+            if let Some(neg_id) = country.transfer_market.start_for_parent(
+                Some(action.selling_club_id),
                 action.player_id,
                 action.borrower_id,
                 offer,
@@ -989,6 +1017,7 @@ impl ListingBroadcast {
                     action.selling_club_id,
                 );
                 if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+                    look.negotiation(country.id, neg_id, LoanCheck::Opened);
                     negotiation.is_loan = true;
                     negotiation.reason = TransferReason::key("signing_reason_loan_broadcast");
                     negotiation.player_name = p_name;

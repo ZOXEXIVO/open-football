@@ -208,3 +208,106 @@ When a named coach's promise of football is settled, the coach's own record for 
 
 - **WHEN** the successor has made a separate assurance to the player when the predecessor's signed starting-role undertaking falls due
 - **THEN** personal credit or blame belongs to the predecessor and the successor's own assurance is reviewed on its own evidence
+
+### Requirement: A coach and player negotiate an attainable next step
+
+Either party SHALL be able to initiate a private discussion of a personal objective. A coach SHALL respond from known evidence, his communication style, actual authority, staff capacity, competing demands and feasible minutes. The player SHALL be able to accept, challenge, defer or decline. Each actionable agreement SHALL identify its participants, target, opportunity, evidence needed and review point. Advice and invitations to compete SHALL create no guaranteed minutes.
+
+#### Scenario: C01 Asking on arrival
+
+- **WHEN** a new free signing asks how to earn a place and the coach can offer only cover
+- **THEN** the coach can identify one selection concern, offer work on it and schedule a review without promising a start
+
+#### Scenario: C02 A reserved player
+
+- **WHEN** a hesitant newcomer keeps a difficulty private and his coach notices repeated trouble following a drill
+- **THEN** an attentive coach can initiate a check-in while a less attentive one has less basis to intervene before the player speaks
+
+#### Scenario: C03 Two views of the same role
+
+- **WHEN** a winger wants to score goals but the coach wants recovery runs in the position on offer
+- **THEN** the player can counter with a trial combining both demands and the review measures the terms actually agreed
+
+#### Scenario: C04 A player says no
+
+- **WHEN** a coach proposes retraining a settled starter for a vacancy the player has little wish to fill
+- **THEN** the player can decline, retain his previous commitment and face the ordinary competition for his original position
+
+#### Scenario: C05 A route out of a tactical dead end
+
+- **WHEN** a coach offers a trial at full-back to a blocked wide player who accepts
+- **THEN** the coach assigns related work, reviews actual use in the trial role and can continue or abandon the change on evidence
+
+#### Scenario: C06 One specialist and two requests
+
+- **WHEN** two players need the same limited coaching slot and only one can be served before the review date
+- **THEN** the coach prioritises the supported claim and offers a later date or different work to the other without promising both the slot
+
+#### Scenario: C07 A private wish stays private
+
+- **WHEN** a player hopes for a national call-up and has given no indication of it
+- **THEN** the coach cannot use the private wish, but once told can discuss an attainable club role without promising international selection
+
+#### Scenario: C08 A trusted former coach
+
+- **WHEN** a coach who delivered a similar development plan in an earlier spell proposes a demanding new block
+- **THEN** the player is more receptive than to an otherwise equivalent proposal from someone who repeatedly abandoned his plans
+
+### Requirement: Feedback distinguishes application, performance and opportunity
+
+Feedback SHALL be grounded in what this coach observed, how it relates to the agreed objective and what the player could control. Its reception SHALL depend on trust, temperament and past feedback. Reviews SHALL distinguish delivered coaching, completed work, match evidence, opportunity and responsibility. Repetition of the same evidence SHALL NOT create new verdicts or bypass conversation cooldowns.
+
+#### Scenario: C09 The player does his part
+
+- **WHEN** a reserve consistently meets the training target while the starter continues to excel
+- **THEN** the coach acknowledges completion and can offer a realistic audition or explain the blockage, leaving unplayed matches ungraded
+
+#### Scenario: C10 A gifted player coasts
+
+- **WHEN** a regular performs well in matches but repeatedly falls short of a feasible effort commitment in observed sessions
+- **THEN** the coach can challenge his preparation and review it separately while preserving the positive match assessment
+
+#### Scenario: C11 Praise after a setback
+
+- **WHEN** a prospect applies an agreed correction in several sessions after a difficult debut
+- **THEN** specific recognition from a trusted coach strengthens willingness to try the role again more than repeating generic reassurance
+
+#### Scenario: C12 One costly mistake
+
+- **WHEN** a nervous goalkeeper makes one high-profile error after a reliable run
+- **THEN** a supportive coach can protect confidence with a focused review and keep the existing order while still recording the error
+
+#### Scenario: C13 A recurring problem
+
+- **WHEN** the same keeper repeatedly mishandles the same type of cross under comparable pressure
+- **THEN** the coach can request specialist work and reconsider the order on fresh evidence, explaining what would earn another chance
+
+#### Scenario: C14 Different reactions to challenge
+
+- **WHEN** two players with different responses to criticism receive the same blunt but supported feedback
+- **THEN** one can increase application and the other can seek a private explanation or lose confidence without any change to the underlying performance
+
+#### Scenario: C15 Coming back gradually
+
+- **WHEN** a previously injured player is cleared only for limited work when an agreed trial falls due
+- **THEN** the coach can agree a graduated return and postpone the unobservable part, preserving earlier evidence and giving no blame for restricted opportunities
+
+#### Scenario: C16 Team success hides a personal problem
+
+- **WHEN** a regular contributor is repeatedly omitted for decisive matches despite a strong general share
+- **THEN** he can ask about trust in those fixtures and receive an explanation specific to the duty without a false general minutes breach
+
+#### Scenario: C17 The pathway is genuinely blocked
+
+- **WHEN** a player meets his objectives over successive reviews but there is still no supportable place
+- **THEN** the coach can recommend a different placement or a permanent route, and the player can prefer to stay and compete
+
+#### Scenario: C18 The coach changes his mind
+
+- **WHEN** a replacement manager inherits a plan whose footballing rationale has disappeared
+- **THEN** he can use the completed work in a new proposal and the player's refusal leaves signed terms and original authorship intact
+
+#### Scenario: C19 Following up counts
+
+- **WHEN** a coach schedules a review, has a genuine chance to hold it and repeatedly fails to do so
+- **THEN** the player loses confidence in the process and can reopen the issue once eligible, with no invented verdict on a football promise

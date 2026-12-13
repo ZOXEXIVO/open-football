@@ -129,6 +129,21 @@ pub struct SquadLadder {
 }
 
 impl SquadLadder {
+    pub(crate) fn for_vacancy(
+        &self,
+        level: u8,
+        age: u8,
+        group: PlayerFieldPositionGroup,
+    ) -> PlayerSquadStatus {
+        PlayerSquadStatus::cap_at_level(
+            PlayerSquadStatus::FirstTeamRegular,
+            level,
+            age,
+            group,
+            Some(self.level),
+        )
+    }
+
     pub fn of(team: &Team) -> Self {
         let date = team
             .players

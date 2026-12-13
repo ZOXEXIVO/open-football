@@ -9,13 +9,17 @@ Determines the matchday squad for a fixture — eligibility, the starting XI, th
 For a given fixture, the system SHALL determine each player's eligibility to be selected from hard eligibility blocks
 that exclude him and soft eligibility limits (e.g. returning from injury) that penalize rather than exclude him.
 
-The hard blocks SHALL be:
-- injury;
-- international duty;
-- a suspension that applies in this fixture's competition;
-- a cup tie: he has already appeared for another club in this season's edition of the competition;
-- his loan: a borrowed player SHALL NOT be selected against the club that owns him;
-- an agreed move: a player whose club has accepted a bid for him, or whose transfer is agreed, SHALL NOT be selected.
+The following conditions SHALL block selection.
+
+- Injury
+- International duty
+- A suspension that applies in this fixture's competition
+- A prior appearance for another club in this season's edition of the same cup competition
+- Absence from the active continental squad for this club and competition edition, unless a permitted youth or emergency registration applies
+- A fixture against the club that owns the borrowed player
+- An accepted bid or transfer agreement for an immediate move
+
+An accepted bid or agreement explicitly for delivery after a loan SHALL leave the player eligible for the current registered side until the transfer takes effect, including a return to his parent while registration is pending. Other eligibility rules SHALL apply throughout. An agreement alone SHALL confer no playing rights on the future employer.
 
 The agreed-move block SHALL give way only when the side could not otherwise name eleven players with a goalkeeper
 among them. Every block SHALL be read from the party that owns the fact, and SHALL apply alike in league, domestic cup
@@ -44,7 +48,7 @@ A player's transfer-market status short of an agreed move (listed, requested, un
 - **THEN** he is eligible for the league match and is blocked from his club's next continental tie
 
 #### Scenario: An agreed move in a must-win match
-- **WHEN** a club has accepted a bid for a starter and its next fixture is a must-win league match with a full squad available
+- **WHEN** a club has accepted an immediate bid for a starter and its next fixture is a must-win league match with a full squad available
 - **THEN** he is not named in the eleven or on the bench
 
 #### Scenario: An agreed move at a club that cannot name eleven
@@ -54,6 +58,21 @@ A player's transfer-market status short of an agreed move (listed, requested, un
 #### Scenario: A listed player stays selectable
 - **WHEN** a player is transfer-listed and no bid for him has been accepted
 - **THEN** he is eligible exactly as an unlisted player is
+
+#### Scenario: An accepted future bid during a live loan
+
+- **WHEN** a loanee has an accepted bid for summer delivery and later agrees personal terms while playing for his borrower
+- **THEN** he is as selectable as an otherwise identical loanee at both stages and his eligible matches still count towards the borrower's commitments
+
+#### Scenario: A future buyer and a current owner are different opponents
+
+- **WHEN** the borrower faces the future buyer and later the parent before the loan ends
+- **THEN** the pending sale adds no block against the buyer and the ordinary parent restriction still applies
+
+#### Scenario: Registration must wait
+
+- **WHEN** the player is back with his parent awaiting the buyer's window
+- **THEN** only the current registration can support selection, subject to all ordinary competition restrictions
 
 ### Requirement: Matchday squad selection — fixture context and starting XI
 The system SHALL choose the starting XI as one assignment of players to the shirts of the formation. The assignment
@@ -357,3 +376,104 @@ When a club's first team has a competitive fixture, a player at that club with F
 
 - **WHEN** reviews of the same club are compared with the setting on and off and all football evidence is equal
 - **THEN** his regular squad and his club's employment and market decisions are identical, and only the first team's matchday selection changes
+
+### Requirement: Continental competition squads have their own registration
+
+Each club in the Champions League, Europa League, Conference League or Copa Libertadores SHALL submit a competition squad before its first tie and review it on entering the knockout phase. The list SHALL remain fixed between reviews and be renewed for each edition. It SHALL be independent of domestic registration and the matchday XI. Up to 25 senior places SHALL be allocated from observable evidence, taking account of goalkeeper and positional cover. Club-trained players aged 21 or younger with at least two years at the club MAY be registered separately.
+
+Registration SHALL follow the player's current spell at the club across internal squad moves and SHALL confer no rights after departure. The same list SHALL apply to the XI, substitutes, call-ups and eligibility-based opportunity tracking. When required to field eleven with a keeper, temporary replacements SHALL be limited to the uncovered places for the day. Neither a forced start nor temporary registration SHALL override other hard eligibility rules. Each ordinary review SHALL record one decision per considered player. An unplayed fixture or a matchday omission SHALL NOT amount to a registration rejection.
+
+#### Scenario: Separate continental lists
+
+- **WHEN** a club submits a squad for one continental competition
+- **THEN** that list is specific to the club, competition and edition and leaves the domestic team and every other competition unchanged
+
+#### Scenario: A large first team and an academy
+
+- **WHEN** a manager must choose among more than 25 senior candidates and a club-trained under-21 player is available
+- **THEN** the list has at most 25 senior places with keeper and outfield cover, the qualifying youngster can play without taking a senior place and hidden ability cannot change the list
+
+#### Scenario: A transfer between reviews
+
+- **WHEN** a registered player leaves and returns on a different contract spell or a new senior signing arrives during the group phase
+- **THEN** the stale registration cannot admit him and the manager can consider him at the next review, while an internal squad change keeps existing rights
+
+#### Scenario: A player missing from the list
+
+- **WHEN** a fit senior outside the active list is pinned for the continental fixture
+- **THEN** he is ineligible for both the XI and the bench, and the fixture is not an eligible loan opportunity or a tactical omission for him
+
+#### Scenario: A continental goalkeeper emergency
+
+- **WHEN** there is no registered goalkeeper who can play or the registered pool cannot field eleven
+- **THEN** the club may register only the eligible emergency cover needed to field eleven with a goalkeeper for that fixture and all other hard blocks remain in force
+
+#### Scenario: The squad list and the team sheet differ
+
+- **WHEN** a player is on the competition list but left out of several matchday squads
+- **THEN** he has no registration grievance from those team sheets and a repeated list submission cannot add a second exclusion
+
+### Requirement: Youth and reserve performances can earn a senior start
+
+For a competitive first-team fixture the manager SHALL consider sustained, exceptional recent performances for the club's youth and reserve sides when deciding a close contest for an outfield shirt. The decision SHALL reflect minutes, the role played, the standard of the available alternatives, match readiness and the coach's trust in developing players. It SHALL use observable football evidence only. The opportunity SHALL scale continuously with the existing room for rotation and disappear at a must-win. Ordinary assessment of the player's merits SHALL continue at every level of importance.
+
+The coach's willingness to risk a start and ability to work with young players SHALL influence the decision independently. A manager MAY use the chance to accelerate development, build transfer value and give other clubs a chance to see a prospect. The club's development policy and the player's limited senior exposure SHALL influence this motive. The comparison SHALL recognise scheduled youth league fixtures stored with friendlies and exclude ordinary friendlies. Only played football can provide development or market evidence.
+
+The manager SHALL be able to take account of an active board recommendation for youth minutes or the exposure of a named player the board seeks to sell. Advice SHALL lapse with the underlying request. It SHALL remain subject to the coach's judgement, the same evidence, fitness and fixture constraints and the normal limit on the opportunity. Naming a player SHALL NOT settle a board commitment.
+
+The opportunity SHALL operate within the existing whole-XI assignment. It SHALL preserve hard eligibility, one side per day, manager pins, the goalkeeper order, emergency cover and the player's regular squad. A call-up alone SHALL guarantee neither a place nor minutes.
+
+#### Scenario: A youth full-back earns a first-team start
+
+- **WHEN** an eligible youth full-back has put together several outstanding recent competitive displays in that role, the regular has only a small advantage and a more important match is close
+- **THEN** a manager who trusts his academy can start the full-back in a lower-stakes fixture even with the regular available
+
+#### Scenario: A reserve player wins a close contest
+
+- **WHEN** a reserve outfielder has consistently impressed in the required role and is ready to compete at the senior standard
+- **THEN** the manager can choose him for the first XI ahead of a fit regular and his usual squad stays unchanged
+
+#### Scenario: The same shirt in a decider
+
+- **WHEN** the same alternatives are compared in a must-win match
+- **THEN** the extra opportunity disappears and the stronger regular starts, with both players still judged on their ordinary merits
+
+#### Scenario: A misleading run of form
+
+- **WHEN** the only case for a start is one great game, brief cameos, stale form, friendly appearances or success in a different role
+- **THEN** there is no extra case for that shirt and hidden ability cannot change the decision
+
+#### Scenario: A clear gap in readiness
+
+- **WHEN** an outstanding performer for a lower side is well behind the regular for the job today or lacks a credible senior comparison
+- **THEN** a routine first-team opportunity cannot erase the gap or supply the missing evidence
+
+#### Scenario: A protected place or a conflicting fixture
+
+- **WHEN** the regular is pinned, the candidate is ineligible or committed to another side, or the place belongs to the declared goalkeeper
+- **THEN** the opportunity cannot override the restriction and the player cannot represent two sides on one day
+
+#### Scenario: Two managers face the same choice
+
+- **WHEN** a young player has earned a chance, both managers have the same evidence and a lower-stakes game offers room for a trial
+- **THEN** a manager willing to take risks and skilled at working with youngsters can start him while a conservative manager keeps the regular
+
+#### Scenario: A chance to develop and attract interest
+
+- **WHEN** a coach at a club that develops and sells players compares credible prospects for a close contest
+- **THEN** the coach can prefer a player who has had little senior exposure and would benefit from a first-team test, with that incentive diminishing as his senior record grows
+
+#### Scenario: A senior appearance away from the usual squad
+
+- **WHEN** a youth player is named for the first team and then plays competitive league minutes without changing his regular squad
+- **THEN** the played minutes reach his development record and his senior display counts once toward the market assessment, while selection alone changes neither
+
+#### Scenario: The board recommends youth minutes
+
+- **WHEN** an active board commitment asks for youth minutes and a suitable prospect is close to the regular for a low-stakes fixture
+- **THEN** the recommendation can influence a receptive manager's choice and a conservative manager can still start the regular
+
+#### Scenario: The board requests a sale
+
+- **WHEN** the board has asked for a specific player to be sold and the manager is weighing opportunities to showcase players
+- **THEN** only that player can benefit from the request and a closed, expired or future request has no influence

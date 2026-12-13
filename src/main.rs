@@ -10,6 +10,8 @@ mod tests {
     mod census;
     mod journey;
     #[cfg(feature = "match-stub")]
+    mod loans;
+    #[cfg(feature = "match-stub")]
     mod opening;
     #[cfg(feature = "match-stub")]
     mod youth_expiry;

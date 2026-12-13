@@ -171,7 +171,11 @@ impl BorrowerTaste {
         // roughly twice as interesting as parity, and a candidate below the
         // average still counts for something — he may be a prospect, and the
         // minutes gate has already said he would play.
-        let gain = (believed - self.squad_average as f32) / 15.0;
+        let gain = if self.squad_average == 0 {
+            0.0
+        } else {
+            (believed - self.squad_average as f32) / 15.0
+        };
         let quality = (1.0 + gain).clamp(0.25, 2.5);
 
         let interest = quality

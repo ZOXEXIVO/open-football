@@ -672,8 +672,7 @@ impl TransfersView {
 mod tests {
     mod career;
     use super::*;
-    use crate::player::PlayerRoutes;
-    use crate::teams::transfers::routes::TeamTransfersRoutes;
+    use crate::routes::ServerRoutes;
     use axum::body::{Body, to_bytes};
     use axum::http::header::LOCATION;
     use axum::http::{Request, StatusCode};
@@ -1369,64 +1368,6 @@ mod tests {
             });
     }
 
-    fn add_development_accounts(world: &mut SimulatorData) {
-        use core::club::board::mandate::{
-            MandateAuthor, MandatePurpose, ProspectAppraisal, SigningMandate,
-        };
-        use core::club::finance::{DevelopmentHolding, DevelopmentReturnReview};
-        use core::{PathwayStage, PlayerFieldPositionGroup};
-        let acquired = observation_date(1);
-        let mut original = SigningMandate::new(
-            MandatePurpose::Prospect,
-            PlayerFieldPositionGroup::Forward,
-            18,
-            acquired,
-            MandateAuthor::Board,
-        );
-        original.prospect_appraisal = Some(ProspectAppraisal {
-            youth_team: None,
-            incumbent: None,
-            home_share: 0.15,
-            expected_cost: 140_000.0,
-            expected_receipts: 260_000.0,
-            confidence: 0.65,
-            destinations: [None; 3],
-            review_on: observation_date(15),
-        });
-        let owner = world.club_mut(11).unwrap();
-        for (id, acquisition, sold, released) in [
-            (3, Some(100_000), None, None),
-            (1, None, Some(observation_date(17)), None),
-        ] {
-            owner.finance.development.players.insert(
-                id,
-                vec![DevelopmentHolding {
-                    acquired,
-                    original,
-                    acquisition,
-                    sold,
-                    released,
-                    wages: 10_000,
-                    agent: 300,
-                    signing_bonus: 700,
-                    loan_fees: 4000,
-                    sale_receipts: if sold.is_some() { 200_000 } else { 0 },
-                    sell_on_paid: 0,
-                    sell_on_received: 0,
-                    returns: vec![DevelopmentReturnReview {
-                        day: observation_date(14),
-                        borrower: 12,
-                        stage: PathwayStage::Rotation,
-                        home_share: 0.5,
-                        outside_target: None,
-                        covered_request: Some(5),
-                        bid: None,
-                    }],
-                }],
-            );
-        }
-    }
-
     #[test]
     fn transfer_routes_render_localized_club_flags_and_monitoring() {
         let runtime = Builder::new_current_thread().enable_time().build().unwrap();
@@ -1434,7 +1375,6 @@ mod tests {
         let i18n = Arc::new(crate::I18nManager::new());
         let mut world = monitoring_world();
         add_appearance_history(&mut world);
-        add_development_accounts(&mut world);
         let counterparts = [
             (11, "Amkar", 1, TransferType::Permanent),
             (99, "Recorded Club", 1, TransferType::Permanent),
@@ -1470,9 +1410,7 @@ mod tests {
             ai: crate::AiConfig::new(),
         };
         let world = state.world.clone();
-        let app = PlayerRoutes::create()
-            .merge(TeamTransfersRoutes::router())
-            .with_state(state);
+        let app = ServerRoutes::create().with_state(state);
         let country_labels = [
             ("en", "Russia"),
             ("es", "Rusia"),
@@ -1540,56 +1478,15 @@ mod tests {
                 );
                 assert!(!html.contains("appearance-decisions-"), "{lang}");
                 assert_eq!(html.matches(&monitoring_title).count(), 1, "{lang}");
-                assert!(!html.contains("fm-development-spell"));
                 let player_path = format!("/{lang}/players/{player}-seb-nava");
+                assert!(!html.contains(&format!("href=\"{player_path}/development\"")));
                 let (_, after_transfers) = html
                     .split_once(&format!("href=\"{player_path}/transfers\""))
                     .unwrap();
                 let next_tab = after_transfers.split_once("</a>").unwrap().1.trim_start();
                 assert!(next_tab.starts_with(&format!(
-                    "<a class=\"fm-tab\" href=\"{player_path}/development\">{}</a>",
-                    localization.t("development")
+                    "<a class=\"fm-tab\" href=\"{player_path}/relations\">"
                 )));
-                let html = runtime.block_on(transfer_page_html(
-                    &app,
-                    format!("{player_path}/development"),
-                ));
-                assert!(html.contains(&format!(
-                    "class=\"fm-tab active\" href=\"{player_path}/development\" aria-current=\"page\""
-                )));
-                assert!(!html.contains(&monitoring_title));
-                assert!(html.contains(localization.t("development_future_first_team")));
-                for (key, rows) in [("development_paid", 5), ("development_received", 3)] {
-                    let heading = format!("<h5>{}</h5>", localization.t(key));
-                    let (_, account) = html.split_once(&heading).unwrap();
-                    let (account, _) = account.split_once("</dl>").unwrap();
-                    assert_eq!(account.matches("<dd>").count(), rows, "{lang} {key}");
-                }
-                assert!(
-                    html.contains(
-                        &localization
-                            .t("development_return_decision")
-                            .replace("{date}", &observation_date(14).to_string())
-                            .replace("{share}", "50")
-                            .replace("{stage}", localization.t("pathway_stage_rotation"))
-                    )
-                );
-                assert!(
-                    html.contains("$ 140000")
-                        && html.contains("$ 260000")
-                        && html.contains("$ 10000")
-                );
-                if player == 1 {
-                    assert!(html.contains("$ 200000"));
-                    assert!(
-                        html.contains(
-                            &localization
-                                .t("development_sold_net")
-                                .replace("{date}", &observation_date(17).to_string())
-                                .replace("{net}", localization.t("unknown"))
-                        )
-                    );
-                }
             }
             let [panel, empty_panel] = transfer_pages.map(|page| {
                 let (_, after_title) = page.split_once(&monitoring_title).unwrap();
@@ -1690,26 +1587,16 @@ mod tests {
         assert!(!html.contains("scout-monitoring-table"));
         assert!(!html.contains("fm-pt-clubs"));
 
-        let empty = runtime.block_on(transfer_page_html(
-            &app,
-            "/en/players/2-seb-nava/development".into(),
-        ));
-        assert!(empty.contains(i18n.for_lang("en").t("no_development_history")));
-        assert!(!empty.contains("fm-development-spell"));
-        let redirect = runtime
-            .block_on(
-                app.oneshot(
-                    Request::get("/en/players/2/development")
-                        .body(Body::empty())
-                        .unwrap(),
-                ),
-            )
-            .unwrap();
-        assert_eq!(redirect.status(), StatusCode::PERMANENT_REDIRECT);
-        assert_eq!(
-            redirect.headers()[LOCATION],
-            "/en/players/2-seb-nava/development"
-        );
+        for path in [
+            "/en/players/2000515716-luciano-sokolic/development",
+            "/en/players/2-seb-nava/development",
+            "/fr/players/2/development",
+        ] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let response = runtime.block_on(app.clone().oneshot(request)).unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
+            assert_eq!(response.headers()[LOCATION], "/", "{path}");
+        }
 
         let snapshot = world.snapshot().unwrap();
         let plan = &snapshot.club(11).unwrap().transfer_plan;

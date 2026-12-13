@@ -11,6 +11,7 @@ pub mod region;
 pub mod route;
 pub mod window;
 
+use crate::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::transfers::squad::development::DevelopmentMarket;
 use crate::transfers::view::club::LoanRegistration;
 use crate::transfers::view::player::LoanMarket;
@@ -630,6 +631,20 @@ impl TransferMarket {
                 && l.listing_type == listing.listing_type
                 && l.status.is_open()
         }) {
+            if listing.listing_type == TransferListingType::Loan {
+                LoanLook::new(
+                    listing.listed_date,
+                    LoanRoute::Listing,
+                    listing.player_id,
+                    listing.club_id,
+                    0,
+                )
+                .record(if listing.is_seller_advertised() {
+                    LoanCheck::Listed
+                } else {
+                    LoanCheck::SyntheticListing
+                });
+            }
             self.listings.push(listing);
         }
     }
@@ -677,6 +692,32 @@ impl TransferMarket {
         player_age: u8,
         player_ambition: f32,
     ) -> Option<u32> {
+        self.start_for_parent(
+            None,
+            player_id,
+            buying_club_id,
+            offer,
+            current_date,
+            selling_reputation,
+            buying_reputation,
+            player_age,
+            player_ambition,
+        )
+    }
+
+    /// The named owner must have a live loan listing for this proposal.
+    pub(crate) fn start_for_parent(
+        &mut self,
+        loan_parent: Option<u32>,
+        player_id: u32,
+        buying_club_id: u32,
+        offer: TransferOffer,
+        current_date: NaiveDate,
+        selling_reputation: f32,
+        buying_reputation: f32,
+        player_age: u8,
+        player_ambition: f32,
+    ) -> Option<u32> {
         if self.has_active_negotiation_for(player_id, buying_club_id) {
             return None;
         }
@@ -690,8 +731,14 @@ impl TransferMarket {
         // the full permanent valuation. Falls back to any open listing when
         // no type-matched one exists (unsolicited approaches back their bid
         // with a synthetic listing of the right type anyway).
-        let wants_loan_listing = offer.loan_duration_months.is_some();
-        let open_listing = |l: &TransferListing| l.player_id == player_id && l.status.is_open();
+        let wants_loan_listing = loan_parent.is_some() || offer.loan_duration_months.is_some();
+        let open_listing = |l: &TransferListing| {
+            l.player_id == player_id
+                && l.status.is_open()
+                && loan_parent.is_none_or(|parent| {
+                    l.club_id == parent && l.listing_type == TransferListingType::Loan
+                })
+        };
         let type_matched = self.listings.iter().position(|l| {
             open_listing(l)
                 && if wants_loan_listing {

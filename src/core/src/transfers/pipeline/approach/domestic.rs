@@ -630,11 +630,12 @@ impl DomesticApproachPass {
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
 
-            let has_listing = country
-                .transfer_market
-                .get_listing_by_player(action.player_id)
-                .is_some();
-
+            let has_listing = country.transfer_market.listings.iter().any(|l| {
+                l.player_id == action.player_id
+                    && l.club_id == action.selling_club_id
+                    && l.status.is_open()
+                    && (l.listing_type == TransferListingType::Loan) == action.is_loan
+            });
             if !has_listing {
                 let listing_type = if action.is_loan {
                     TransferListingType::Loan
@@ -646,7 +647,11 @@ impl DomesticApproachPass {
                     .clubs
                     .iter()
                     .find(|c| c.id == action.selling_club_id)
-                    .and_then(|c| c.first_team())
+                    .and_then(|c| {
+                        c.teams
+                            .iter()
+                            .find(|t| t.players.contains(action.player_id))
+                    })
                     .map(|t| t.id)
                     .unwrap_or(0);
 
@@ -673,7 +678,8 @@ impl DomesticApproachPass {
                 country.transfer_market.add_listing(listing);
             }
 
-            if let Some(neg_id) = country.transfer_market.start_negotiation(
+            if let Some(neg_id) = country.transfer_market.start_for_parent(
+                action.is_loan.then_some(action.selling_club_id),
                 action.player_id,
                 action.club_id,
                 action.offer,

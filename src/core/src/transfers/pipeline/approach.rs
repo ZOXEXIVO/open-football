@@ -5,6 +5,7 @@ use crate::club::team::squad_life::SquadLadder;
 use crate::club::transfers::PersonalTermsPackager;
 use crate::transfers::deal::reason::TransferReasonBuilder;
 use crate::transfers::deal::retention::LoanBack;
+use crate::transfers::loan::{LoanAssetGuard, LoanPipeline, LoanRefusal};
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::transfers::pipeline::advice::report::{AdviceReport, AdviceSupport};
@@ -224,6 +225,27 @@ pub(crate) struct ApproachDrift {
 pub(crate) struct ApproachBuilder;
 
 impl ApproachBuilder {
+    fn assess_arrival(
+        buyer: &ApproachBuyer<'_>,
+        target: &ApproachTarget<'_>,
+        request: Option<&TransferRequest>,
+        ctx: &ApproachContext<'_>,
+    ) -> Option<ArrivalCandidate> {
+        let player = target.player;
+        let arrival = ArrivalCandidate::observed(player, ctx.date);
+        if !ctx.is_loan {
+            return Some(arrival);
+        }
+        arrival
+            .for_loan(
+                buyer.club,
+                ctx.date,
+                request,
+                AbilityEstimator::roles(player, ctx.date).as_ref(),
+            )
+            .ok()
+    }
+
     pub(crate) fn build(
         buyer: &ApproachBuyer<'_>,
         target: &ApproachTarget<'_>,
@@ -231,6 +253,28 @@ impl ApproachBuilder {
         ctx: &ApproachContext<'_>,
         drift: &ApproachDrift,
     ) -> ApproachOutcome {
+        if ctx.is_loan
+            && LoanRefusal::stands(
+                buyer.club,
+                target.player.id,
+                target.selling_club_id,
+                ctx.date,
+                Some(ctx.sell_country),
+            )
+        {
+            return ApproachOutcome::Refused;
+        }
+        if ctx.is_loan
+            && !LoanAssetGuard::for_approach(
+                target.selling_club,
+                target.player,
+                ctx.date,
+                &ctx.sell_country.code,
+            )
+            .entertains()
+        {
+            return ApproachOutcome::Refused;
+        }
         let (asking_price, actual_asking, mut offer) =
             Self::open_offer(buyer, target, request, ctx, drift);
 
@@ -281,13 +325,17 @@ impl ApproachBuilder {
         ctx: &ApproachContext<'_>,
     ) -> (CurrencyValue, CurrencyValue) {
         let player = target.player;
-        let asking_price = AskingPrice::calculate_asking_price(
-            player,
-            ctx.sell_country,
-            target.selling_club,
-            ctx.date,
-            ctx.price_level,
-        );
+        let asking_price = if ctx.is_loan {
+            LoanPipeline::listing_value(ctx.sell_country, target.selling_club, player, ctx.date)
+        } else {
+            AskingPrice::calculate_asking_price(
+                player,
+                ctx.sell_country,
+                target.selling_club,
+                ctx.date,
+                ctx.price_level,
+            )
+        };
 
         let actual_asking = if ctx.is_loan {
             let salary_proxy = player
@@ -766,6 +814,9 @@ impl ApproachBuilder {
             return ApproachOutcome::Refused;
         }
 
+        let Some(arrival) = Self::assess_arrival(buyer, target, request, ctx) else {
+            return ApproachOutcome::Refused;
+        };
         let experience = RecruitmentExperience::read(player, ctx.date);
         let evidence = buyer
             .suitor
@@ -776,7 +827,7 @@ impl ApproachBuilder {
         let offer_fee = offer.base_fee.amount;
         ApproachOutcome::Approach(Box::new(NegotiationAction {
             evidence,
-            arrival: ArrivalCandidate::observed(player, ctx.date),
+            arrival,
             club_id: club.id,
             player_id,
             selling_club_id: target.selling_club_id,

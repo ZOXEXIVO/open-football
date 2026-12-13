@@ -18,6 +18,7 @@
 //! it, he is not away with his country, and no negotiation is live for
 //! the pair.
 
+use super::observation::{LoanCheck, LoanLook};
 use chrono::NaiveDate;
 
 use crate::club::Club;
@@ -100,9 +101,9 @@ pub struct LoanTerms {
 }
 
 impl LoanTerms {
-    pub fn of(parent: &Club, player: &Player, date: NaiveDate) -> Self {
+    pub fn of(parent: &Club, player: &Player, date: NaiveDate, country_code: &str) -> Self {
         LoanTerms {
-            willingness: LoanAssetGuard::willingness_for(parent, player, date),
+            willingness: LoanAssetGuard::for_approach(parent, player, date, country_code),
             plan: player.mind.career.plan_view(MindClock::day(date)),
             parent_subsidy: player.loan_subsidy(),
         }
@@ -200,6 +201,13 @@ impl ParentWillingness {
             minutes: 1.0,
             depth_room: 1.0,
             placement_trust: 1.0,
+        }
+    }
+
+    pub(super) fn committed() -> Self {
+        Self {
+            score: 0.0,
+            ..Self::open()
         }
     }
 
@@ -504,24 +512,32 @@ impl BorrowerAppetite {
     const LEAGUE_FLOOR_SPAN: f32 = 0.30;
 
     pub fn of(reading: &BorrowerReading) -> Self {
+        Self::for_job(reading, None)
+    }
+
+    fn for_job(reading: &BorrowerReading, projected: Option<PlacementMinutes>) -> Self {
         let shortage = 1.0
             + Self::SHORTAGE_LIFT
                 * ((reading.ideal_depth as f32 - reading.count as f32)
                     / reading.ideal_depth.max(1) as f32)
                     .clamp(0.0, 1.0);
 
-        // A full line is not shut; it is open in proportion to how much
-        // of an upgrade he is.
-        let room = if reading.count >= reading.ideal_depth {
+        // Once the coach has priced a specific shirt against the available
+        // players and promises, a group count adds no second veto.
+        let room = if projected.is_none() && reading.count >= reading.ideal_depth {
             ((reading.candidate as f32 - reading.best_here as f32) / Self::UPGRADE_SPAN)
                 .clamp(0.0, 1.0)
         } else {
             1.0
         };
 
-        let minutes_here = (1.0
-            - reading.clearly_better_ahead as f32 / reading.allowed_ahead.max(1) as f32)
-            .clamp(0.0, 1.0);
+        let minutes_here = projected.map_or_else(
+            || {
+                (1.0 - reading.clearly_better_ahead as f32 / reading.allowed_ahead.max(1) as f32)
+                    .clamp(0.0, 1.0)
+            },
+            |minutes| (minutes.away / 0.60).clamp(0.0, 1.0),
+        );
 
         let fit_band = 1.0
             - Self::FIT_COST
@@ -956,12 +972,20 @@ impl AgreementInputs {
 impl LoanAgreement {
     /// A closed parent rules out every destination before the borrower estimates minutes.
     /// The diagnostic and legacy paths still receive their full inputs.
-    pub(super) fn needs_projection(parent: &ParentWillingness, player_id: u32) -> bool {
-        parent.entertains() || TransferTrace::is(player_id) || Self::disarmed()
+    pub(super) fn needs_projection(
+        parent: &ParentWillingness,
+        player_id: u32,
+        look: LoanLook,
+    ) -> bool {
+        let project = parent.entertains() || TransferTrace::is(player_id) || Self::disarmed();
+        if !project {
+            look.record(LoanCheck::ParentHold);
+        }
+        project
     }
 
     /// Combine parent willingness, borrower appetite, player consent and affordability.
-    pub fn price(inputs: &AgreementInputs) -> Option<f32> {
+    pub(super) fn price(inputs: &AgreementInputs, look: LoanLook) -> Option<f32> {
         if Self::disarmed() {
             return Some(1.0);
         }
@@ -970,6 +994,20 @@ impl LoanAgreement {
         }
         let (parent, appetite, consent, money) = Self::terms(inputs);
         let score = Self::score(&parent, &appetite, &consent, &money);
+        if score >= Self::FLOOR {
+            look.record(LoanCheck::Priced);
+        } else {
+            // This is the weakest factor in a joint score, not a unilateral refusal.
+            let factors = [
+                (parent.score, LoanCheck::ParentWeakest),
+                (appetite.score, LoanCheck::BorrowerWeakest),
+                (consent.score, LoanCheck::ConsentWeakest),
+                (money.affordability, LoanCheck::MoneyWeakest),
+            ];
+            if let Some((_, factor)) = factors.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+                look.record(*factor);
+            }
+        }
         Some(score).filter(|s| *s >= Self::FLOOR)
     }
 
@@ -994,28 +1032,31 @@ impl LoanAgreement {
         }
         let band_here = inputs.band_here();
         let readiness = LevelBand::readiness_of(inputs.candidate, inputs.parent_best_in_group);
-        let appetite = BorrowerAppetite::of(&BorrowerReading {
-            base_by_tier: BorrowerAppetite::base_for_tier(inputs.borrower_tier),
-            season_phase: if inputs.mid_season_window {
-                AgreementInputs::MID_SEASON_PHASE
-            } else {
-                AgreementInputs::SUMMER_PHASE
+        let appetite = BorrowerAppetite::for_job(
+            &BorrowerReading {
+                base_by_tier: BorrowerAppetite::base_for_tier(inputs.borrower_tier),
+                season_phase: if inputs.mid_season_window {
+                    AgreementInputs::MID_SEASON_PHASE
+                } else {
+                    AgreementInputs::SUMMER_PHASE
+                },
+                group: inputs.group,
+                count: inputs.count,
+                ideal_depth: inputs.group.ideal_squad_depth(),
+                best_here: inputs.best_here,
+                candidate: inputs.candidate,
+                clearly_better_ahead: inputs.clearly_better_ahead,
+                allowed_ahead: BorrowerAppetite::allowed_ahead(inputs.group, inputs.is_development),
+                band_here,
+                band_target: inputs.band_target(),
+                readiness,
+                standing_ratio: Self::ratio(inputs.borrower_rep, inputs.parent_rep),
+                league_ratio: Self::ratio(inputs.borrower_league_rep, inputs.parent_league_rep),
+                need: inputs.need,
+                slot_room: inputs.slot_room,
             },
-            group: inputs.group,
-            count: inputs.count,
-            ideal_depth: inputs.group.ideal_squad_depth(),
-            best_here: inputs.best_here,
-            candidate: inputs.candidate,
-            clearly_better_ahead: inputs.clearly_better_ahead,
-            allowed_ahead: BorrowerAppetite::allowed_ahead(inputs.group, inputs.is_development),
-            band_here,
-            band_target: inputs.band_target(),
-            readiness,
-            standing_ratio: Self::ratio(inputs.borrower_rep, inputs.parent_rep),
-            league_ratio: Self::ratio(inputs.borrower_league_rep, inputs.parent_league_rep),
-            need: inputs.need,
-            slot_room: inputs.slot_room,
-        });
+            Some(inputs.minutes),
+        );
         let consent = PlayerConsent::of(&ConsentReading {
             minutes: Some(inputs.minutes),
             plan: inputs.plan,

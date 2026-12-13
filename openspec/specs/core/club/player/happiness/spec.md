@@ -241,3 +241,81 @@ The player's response and the later credibility of a comparable assurance SHALL 
 
 - **WHEN** a prior assurance with sufficient sporting evidence falls due without an identifiable speaker
 - **THEN** the player can judge delivery and the outcome carries unknown authorship, with no personal credit or blame assigned to a named coach
+
+### Requirement: Gratitude changes the response to a shortfall
+
+Gratitude SHALL belong to the club that provided an opportunity. It SHALL raise the threshold for escalating routine dissatisfaction over minutes, pay or status for a sustained period and increase purposeful effort. The ordinary opportunity gate, owed matches, raw frustration, agreed terms, eligibility and trust verdicts SHALL remain measurable independently. The same incident SHALL receive patience once across complaints, mood escalation and requests. Serious breaches SHALL remain actionable.
+
+#### Scenario: H01 Quietly waiting his turn
+
+- **WHEN** an otherwise content, highly grateful cover signing and a comparable ordinary signing have the same judgeable minutes deficit that just triggers an ordinary complaint
+- **THEN** the grateful player feels the same raw playing-time shortfall but holds back the complaint and escalation
+
+#### Scenario: H02 Months of patience
+
+- **WHEN** that moderate shortfall remains at the ordinary complaint threshold across the first six months with no serious breach and the role stays credible
+- **THEN** a maximum-gratitude arrival continues to tolerate it after the usual arrival grace has ended and remains more engaged in appropriate practice
+
+#### Scenario: H03 A modest first wage
+
+- **WHEN** a rescued signing is still earning the modest wage he accepted and comparable colleagues earn somewhat more
+- **THEN** he postpones a routine pay demand longer than a comparable arrival, while retaining his right to negotiate at renewal
+
+#### Scenario: H04 Happy to start in the reserves
+
+- **WHEN** a player who knowingly accepted a modest route spends the first planned block at that level and receives the agreed reviews
+- **THEN** he can treat it as a chance to prove himself and tolerate his initial status without waiving future progression
+
+#### Scenario: H05 The break finally comes
+
+- **WHEN** a grateful reserve wins a sustained senior role on merit
+- **THEN** his first aim changes from justifying the chance to keeping the role, and he can later seek recognition for the added responsibility
+
+#### Scenario: H06 Season on the sidelines
+
+- **WHEN** a fit player who was promised regular involvement is left out through a sufficient run of eligible fixtures
+- **THEN** the broken pledge receives its ordinary verdict on schedule and he can challenge it despite gratitude
+
+#### Scenario: H07 Patience runs out
+
+- **WHEN** a rescued player has no explicit guarantee but suffers persistent severe eligible underuse with no viable route
+- **THEN** the tolerance erodes enough to allow a complaint and, subject to normal persistence, a request to leave
+
+#### Scenario: H08 Leaving on good terms
+
+- **WHEN** the player outgrows the club that rescued him and gets a credible higher offer
+- **THEN** gratitude can make him discuss timing or a renewal first but cannot veto an independently justified ambition
+
+#### Scenario: H09 A new employer
+
+- **WHEN** he moves on and encounters the same moderate shortfall elsewhere
+- **THEN** the previous club's extra tolerance no longer applies and his past attachment can still inform a later reunion
+
+### Requirement: Treatment can reinforce or exhaust goodwill
+
+A player's response SHALL distinguish the club, the coach and the person who delivered help. Sustained treatment SHALL change his willingness to trust a plan, volunteer a concern or accept a later offer. The initial relief SHALL decline with security and time, and SHALL NOT refresh on an internal move, routine renewal or replay of an old event.
+
+#### Scenario: H10 A coach stands by an injured recruit
+
+- **WHEN** a club keeps its agreed support in place through a long absence and offers a realistic return when cleared
+- **THEN** the player gives more weight to a renewal there and to the responsible coach's later guidance
+
+#### Scenario: H11 A different man takes over
+
+- **WHEN** the manager who helped the player leaves but the club continues the agreed work
+- **THEN** the club retains its goodwill, the departing coach keeps personal credit and the successor has to earn his own
+
+#### Scenario: H12 A public setback after private reassurance
+
+- **WHEN** a manager privately backs a player and then repeatedly leaves him out without delivering or revising the stated plan
+- **THEN** the discrepancy increases the player's need for an explanation and weakens the next comparable reassurance from that coach
+
+#### Scenario: H13 A second chance honoured
+
+- **WHEN** the coach acknowledges a missed opportunity, agrees a replacement and delivers it
+- **THEN** the player regains some confidence in that coach without deleting the original missed undertaking
+
+#### Scenario: H14 A player finally secure
+
+- **WHEN** a grateful signing becomes established and renews on normal terms, then moves between squads
+- **THEN** the initial tolerance declines towards ordinary levels without a second rescue effect and the player can assert his current expectations

@@ -682,7 +682,11 @@ impl ForeignApproachPass {
             buying_rep: buyer.rep,
             player_age: seller.player_age,
             player_ambition: seller.player_ambition,
-            asking_price: seller.asking_price,
+            asking_price: if buyer.is_loan {
+                action.seller_asking
+            } else {
+                seller.asking_price
+            },
             player_name: seller.player_name,
             selling_club_name: seller.club_name,
             player_sold_from: seller.player.sold_from,
@@ -918,7 +922,8 @@ impl ForeignApproachPass {
             );
             country.transfer_market.add_listing(listing);
 
-            if let Some(neg_id) = country.transfer_market.start_negotiation(
+            if let Some(neg_id) = country.transfer_market.start_for_parent(
+                action.is_loan.then_some(action.selling_club_id),
                 action.player_id,
                 action.buying_club_id,
                 action.offer,
@@ -953,7 +958,8 @@ impl ForeignApproachPass {
                     negotiation.selling_league_reputation = action.selling_league_reputation;
                     negotiation.player_stage_inclination = action.player_stage_inclination;
                     negotiation.foreign_seller_importance = Some(action.foreign_seller_importance);
-                    negotiation.foreign_seller_cover = Some(action.foreign_seller_cover);
+                    negotiation.foreign_seller_cover =
+                        (!action.is_loan).then_some(action.foreign_seller_cover);
                     negotiation.foreign_seller_floor = Some(action.foreign_seller_floor);
                     negotiation.foreign_seller_finances = Some(action.foreign_seller_finances);
                     negotiation.staged_stance = Some(action.staged_stance);

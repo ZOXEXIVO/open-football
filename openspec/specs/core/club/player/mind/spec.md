@@ -101,3 +101,130 @@ A player who is winding down SHALL form none of these wants.
 #### Scenario: A veteran
 - **WHEN** a 34-year-old's level is falling
 - **THEN** he forms no want about his development
+
+### Requirement: A player chooses a next step he can act on
+
+A player SHALL translate his existing dream, current plan and competing wants into at most one leading personal objective with a reason, a measure of progress, a review point and an alternative when one is credible. He SHALL be able to pursue it privately, ask for help or decline a proposed route. A private target creates no obligation for a coach. Decisions SHALL use only information the player has experienced or been told. A player with insufficient evidence can have no target.
+
+#### Scenario: M01 A first foothold
+
+- **WHEN** a released academy graduate with no senior minutes has a credible offer to train and compete for first-team cup involvement
+- **THEN** he values that first route into senior football above an equivalent offer confined to youth matches and asks when he will be assessed
+
+#### Scenario: M02 From debut to repeat involvement
+
+- **WHEN** a prospect seeking a debut plays his first official minutes and remains behind the starter
+- **THEN** his next target is repeated inclusion or meaningful minutes and the debut alone clears no regular-role target
+
+#### Scenario: M03 A starter loses his position
+
+- **WHEN** a regular loses his place after a tactical change but the manager offers a viable alternative duty
+- **THEN** he can choose a trial in that duty and defer asking to leave until the agreed review
+
+#### Scenario: M04 A reserve keeper needs starts
+
+- **WHEN** a goalkeeper aiming to become first choice compares a run as the declared starter with a better-known club offering occasional bench places
+- **THEN** he favours the supported starting route and judges progress by starts in goal
+
+#### Scenario: M05 A failed audition
+
+- **WHEN** a prospect gets a promised run and repeatedly struggles with an observed demand of the role
+- **THEN** he can shift his immediate aim to that skill and request targeted coaching before a new audition
+
+#### Scenario: M06 The target outlives a bad week
+
+- **WHEN** one poor game briefly makes an alternative look marginally better while the original opportunity remains viable
+- **THEN** he keeps his current target and review date
+
+#### Scenario: M07 A route closes
+
+- **WHEN** the club fills the only prospective vacancy with a long-term signing and tells the player he is out of contention
+- **THEN** he brings his review forward and compares a specific alternative with waiting
+
+### Requirement: Opportunities outside the club can change what matters this season
+
+An opportunity or setback SHALL change the priority of relevant existing wants and the action, role or offer the player favours. International selection, honours and competitive standing SHALL require their own recorded evidence. A move, a conversation or a target SHALL leave the annual dream review and the highest level attained as a regular intact.
+
+#### Scenario: M08 A call-up within reach
+
+- **WHEN** a recent youth international is seeking a first senior call and a known squad selection approaches
+- **THEN** a realistic run of senior football before selection becomes more valuable than a comparable role starting afterwards
+
+#### Scenario: M09 Playing back into contention
+
+- **WHEN** a previously capped player loses his national place while rarely playing for his club
+- **THEN** he seeks a run in the role he played for his country and gives a suitable immediate loan more weight than before the omission
+
+#### Scenario: M10 Called up but unused
+
+- **WHEN** a player seeking his first cap is called up and stays on the bench
+- **THEN** he values the recognition, retains the appearance target and gains no playing evidence from the call alone
+
+#### Scenario: M11 A club qualifies without him
+
+- **WHEN** a player targeting continental football is left off the continental competition list at two distinct registration reviews despite being eligible for inclusion
+- **THEN** he asks about registration and discounts another promise of continental football without a feasible place
+
+#### Scenario: M12 Finishing a promotion race
+
+- **WHEN** a regular chasing promotion with his club has a credible chance to finish the campaign before a permanent move
+- **THEN** he prefers a delayed start over an otherwise equivalent immediate exit while the race is live
+
+#### Scenario: M13 Relegation with a route back
+
+- **WHEN** two players with similar ambitions are relegated and only one is offered a credible leading role in a recovery plan
+- **THEN** that player is more willing to stay through the next review and reconsiders if the plan fails
+
+#### Scenario: M14 A first medal late in a career
+
+- **WHEN** a veteran still seeking a first honour can contribute in rotation for a credible contender
+- **THEN** he can trade starts for that opportunity and lowers this particular priority after earning the honour
+
+#### Scenario: M15 A boyhood return too early
+
+- **WHEN** a player's favourite club offers only a reserve place and he is close to an important senior breakthrough elsewhere
+- **THEN** he can defer the return, retaining the attachment and giving a later credible approach fresh consideration
+
+### Requirement: Personal ties and a finite career influence the next decision
+
+The player SHALL be able to weigh continuity, responsibility, family settlement and future work against moving up. Reasons SHALL change with known relationships, actual duties, contract security and remaining opportunities. An unanswered aim SHALL influence his next feasible action without creating a fictitious vacancy, invitation or transfer request.
+
+#### Scenario: M16 A captain in waiting
+
+- **WHEN** a long-serving deputy seeking responsibility leads the side successfully during the captain's absence
+- **THEN** he asks for a leadership role at renewal and values remaining more if the manager offers one he can deliver
+
+#### Scenario: M17 Losing the armband
+
+- **WHEN** a serving captain is replaced while still a regular and receives no explanation
+- **THEN** he seeks a conversation about responsibility even with his playing-time target met
+
+#### Scenario: M18 A stable home after repeated loans
+
+- **WHEN** a player with a strong need to settle has moved repeatedly and adjusted well at the current borrower
+- **THEN** a multi-year offer there gains weight against another equally good short loan, even with no wage advantage
+
+#### Scenario: M19 Starting again abroad
+
+- **WHEN** a player who has struggled to settle loses his only regular contact in the dressing room
+- **THEN** his next request prioritises practical support or language work before a move, with a home route rising if isolation persists
+
+#### Scenario: M20 An unfinished homecoming
+
+- **WHEN** a veteran abroad has a viable route to his home country next summer but only a longer inflexible renewal now
+- **THEN** he presses for a shorter term or an exit provision and can decline an otherwise adequate renewal
+
+#### Scenario: M21 A last season passing on experience
+
+- **WHEN** an experienced player considering coaching has already helped a younger teammate and can stay as reduced cover with mentoring duties
+- **THEN** he values that concrete responsibility in his decision to keep playing and reassesses if the mentoring never happens
+
+#### Scenario: M22 Leaving on his own terms
+
+- **WHEN** a declining regular who values a planned farewell completes his agreed final campaign and has no credible role left
+- **THEN** he favours retirement over another unsupported short contract, while a genuine playing role can keep a comparable player active
+
+#### Scenario: M23 A late breakthrough changes the horizon
+
+- **WHEN** a previously modest player sustains a higher standard as a regular and receives a credible invitation to progress
+- **THEN** he can pursue the next challenge now and the evidence reaches his next scheduled dream review with its date, without an immediate change to the dream

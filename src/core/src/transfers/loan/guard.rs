@@ -27,10 +27,12 @@
 //!   seller's `refusal_delta` and a one-line diagnostic for
 //!   `OF_TRACE_PLAYER`.
 
+use super::LoanPipeline;
 use crate::transfers::view::player::{ClubGroupRanks, PlayerView};
 use chrono::NaiveDate;
 
 use crate::club::CareerRunway;
+use crate::club::player::PlanReason;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::mind::{MindClock, MindSituation};
 use crate::club::player::statistics::MatchExperienceBackground;
@@ -39,6 +41,8 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::agreement::{
     LoanMoney, MoneyReading, ParentReading, ParentWillingness, PreviousPlacement,
 };
+use crate::transfers::market::TransferCalendar;
+use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::transfers::squad::SquadReviewPass;
 use crate::{Club, ClubLevelAnchor, Person, Player, PlayerFieldPositionGroup, PlayerStatusType};
@@ -212,8 +216,13 @@ impl LoanAssetGuard {
         seller_league_rep: u16,
         seller_club_rep: u16,
     ) -> Option<Self> {
-        let value = player.value(date, seller_league_rep, seller_club_rep);
+        let value =
+            LoanPipeline::assessment_value(player, date, 1.0, seller_league_rep, seller_club_rep);
         Self::from_parts(club, player, date, seller_league_rep, value, None)
+    }
+
+    pub(super) fn parent_standard(&self) -> u8 {
+        self.parent_best_in_group
     }
 
     /// The shared field build. `value` is passed in because the two
@@ -235,12 +244,12 @@ impl LoanAssetGuard {
         let (parent_rank, parent_best_in_group) = match ranks {
             Some(ranks) => (ranks.ability_rank(player.id), ranks.best(group)),
             None => (
-                PlayerView::position_group_rank(club, player.id, group),
-                PlayerView::best_observable_in_group(club, group),
+                PlayerView::position_group_rank(club, player.id, group, date),
+                PlayerView::best_observable_in_group(club, group, date),
             ),
         };
         Some(LoanAssetGuard {
-            level: AbilityEstimator::observable_level(player),
+            level: AbilityEstimator::level_on(player, date),
             age: player.age(date),
             group,
             parent_anchor: ClubLevelAnchor::for_reputation(team.reputation.overall_score()),
@@ -257,6 +266,60 @@ impl LoanAssetGuard {
             listing_resignation: player.market_resignation(date),
             floor: player.level_floor(date, parent_league_rep),
         })
+    }
+
+    /// Only a real acquisition carries a fresh signing commitment.
+    /// The club can also explicitly send its new prospect out for experience.
+    pub(crate) fn committed(
+        club: &Club,
+        player: &Player,
+        date: NaiveDate,
+        country_code: &str,
+    ) -> bool {
+        if player.future_purchase.is_some()
+            || player.is_on_loan()
+            || player
+                .plan
+                .as_ref()
+                .and_then(|p| p.owner)
+                .is_some_and(|id| id != club.id)
+        {
+            return true;
+        }
+        // The last squad change can also be the end of our own loan.
+        let returned = player
+            .statistics_history
+            .completed_loans
+            .last()
+            .is_some_and(|spell| {
+                spell.parent_club_id == club.id && Some(spell.ended) == player.last_transfer_date()
+            });
+        let window = TransferCalendar::for_country(country_code, date).open_on(date);
+        let acquired = (!returned && player.signed_in_window(window))
+            || (player.signing_protection_active(date)
+                && player.plan.as_ref().is_some_and(|p| {
+                    p.acquisition_known && p.intention.reason != PlanReason::Graduation
+                }));
+        acquired
+            && !club
+                .transfer_plan
+                .loan_out_candidates
+                .iter()
+                .any(|c| c.player_id == player.id && c.reason == LoanOutReason::DevelopmentPathway)
+    }
+
+    /// The owner may be deciding to open the pathway itself. Check an existing
+    /// acquisition commitment only when another club is ready to act on it.
+    pub(crate) fn for_approach(
+        club: &Club,
+        player: &Player,
+        date: NaiveDate,
+        country_code: &str,
+    ) -> ParentWillingness {
+        if Self::committed(club, player, date, country_code) {
+            return ParentWillingness::committed();
+        }
+        Self::willingness_for(club, player, date)
     }
 
     /// The parent's own position on lending him out, 0..1 — the
@@ -290,10 +353,14 @@ impl LoanAssetGuard {
         player: &Player,
         date: NaiveDate,
         ranks: &ClubGroupRanks,
+        country_code: &str,
     ) -> ParentLoanView {
         let guard = Self::from_parts(club, player, date, 0, 0.0, Some(ranks));
         ParentLoanView {
             willingness: match guard {
+                _ if Self::committed(club, player, date, country_code) => {
+                    ParentWillingness::committed()
+                }
                 Some(guard) if !MarketSwitches::loan_guard_off() => {
                     ParentWillingness::of(&guard.parent_reading(club, player, date))
                 }
@@ -336,7 +403,10 @@ impl LoanAssetGuard {
         // then on "no view", which the minutes term reads as a full
         // reason to lend rather than as none: a man nobody has watched is
         // exactly the man a loan is for.
-        let starter_share = if player.happiness.appearances_tracked >= MindSituation::TRACKED_APPS {
+        let starter_share = if first_team.is_none() {
+            // Reserve or U18 starts are not first-team opportunities at home.
+            0.0
+        } else if player.happiness.appearances_tracked >= MindSituation::TRACKED_APPS {
             player.happiness.starter_ratio
         } else {
             let record = MatchExperienceBackground::from_player(player).recent_start_share;
@@ -510,8 +580,11 @@ impl LoanAssetGuard {
     /// his club is not on a development pathway, and the floors that
     /// pathway lifts must not lift for him.
     pub fn is_development(&self) -> bool {
+        let blocked = self.parent_rank != u8::MAX
+            && usize::from(self.parent_rank) >= self.starting_slots
+            && self.level.saturating_add(Self::IN_ROTATION_GAP as u8) < self.parent_best_in_group;
         self.age <= Self::DEVELOPMENT_AGE
-            && (self.level as i16) < self.parent_anchor.regular_floor(self.group)
+            && ((self.level as i16) < self.parent_anchor.regular_floor(self.group) || blocked)
     }
 
     /// How ready he already is for his parent's own first team, 0..1 —

@@ -88,6 +88,7 @@ impl BorrowerPlayingTime {
             climate,
             0..term_days,
             &bookings,
+            false,
         )
     }
 
@@ -99,6 +100,7 @@ impl BorrowerPlayingTime {
         climate: &ShareClimate,
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
+        temporary: bool,
     ) -> Option<Self> {
         let squad: Vec<_> = team
             .players
@@ -119,7 +121,7 @@ impl BorrowerPlayingTime {
             },
         );
         BorrowerShirts::read(team, &chart, climate, date, Some(&candidate.roles))
-            .project(candidate, brief, days, reserved)
+            .project(candidate, brief, days, reserved, temporary)
     }
 }
 
@@ -157,7 +159,7 @@ impl<'a> BorrowerShirts<'a> {
         Self {
             shirts,
             keepers: team.staffs.keeper_plan(),
-            ladder: team.squad_ladder(),
+            ladder: SquadLadder::on(team, date),
             climate: *climate,
         }
     }
@@ -168,6 +170,7 @@ impl<'a> BorrowerShirts<'a> {
         brief: PlayerSquadStatus,
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
+        temporary: bool,
     ) -> Option<BorrowerPlayingTime> {
         let (position, position_slot, share) = self
             .shirts
@@ -202,6 +205,19 @@ impl<'a> BorrowerShirts<'a> {
             PlayerSquadStatus::FirstTeamSquadRotation
         } else {
             PlayerSquadStatus::MainBackupPlayer
+        };
+        // The depth chart has already ranked this specialist against the men
+        // who can actually play here. Keep the club's standard for the job,
+        // without demoting a starting full-back for the number of centre-backs.
+        let arrival = if temporary
+            && share >= 0.60
+            && candidate.position == position
+            && position != PlayerPositionType::Goalkeeper
+        {
+            self.ladder
+                .for_vacancy(candidate.level, candidate.age, position.position_group())
+        } else {
+            arrival
         };
         let status = brief.capped_at(&job).capped_at(&arrival);
         let maximum: f32 = match status {

@@ -280,53 +280,72 @@ fn broadcast_places_development_keeper_into_full_but_weak_line() {
 /// first cycle — no waiting for that club to happen to scan.
 #[test]
 fn broadcast_places_listed_youth_at_a_same_tier_taker() {
-    let date = Fx::monday();
+    Fx::broadcast(None);
+}
 
-    // National parent (world 5500): a blocked young keeper in the
-    // reserves, loan-listed.
-    let parent_main = Fx::team(
-        10,
-        1,
-        TeamType::Main,
-        5500,
-        vec![
-            Fx::keeper(101, 120, 120, 28, false),
-            Fx::keeper(102, 118, 118, 26, false),
-            Fx::keeper(103, 115, 115, 30, false),
-        ],
-    );
-    let parent_reserve = Fx::team(
-        11,
-        1,
-        TeamType::Reserve,
-        4000,
-        vec![Fx::keeper(200, 70, 150, 18, true)],
-    );
-    let parent = Fx::club(1, vec![parent_main, parent_reserve], 50_000_000);
+impl Fx {
+    fn broadcast(hidden: Option<u8>) -> String {
+        let date = Fx::monday();
 
-    // National taker at the same tier (world 5500) with a keeper vacancy.
-    let borrower_main = Fx::team(
-        20,
-        2,
-        TeamType::Main,
-        5500,
-        vec![
-            Fx::keeper(301, 55, 55, 27, false),
-            Fx::keeper(302, 50, 50, 29, false),
-        ],
-    );
-    let borrower = Fx::club(2, vec![borrower_main], 5_000_000);
+        // National parent (world 5500): a blocked young keeper in the
+        // reserves, loan-listed.
+        let parent_main = Fx::team(
+            10,
+            1,
+            TeamType::Main,
+            5500,
+            vec![
+                Fx::keeper(101, 120, 120, 28, false),
+                Fx::keeper(102, 118, 118, 26, false),
+                Fx::keeper(103, 115, 115, 30, false),
+            ],
+        );
+        let parent_reserve = Fx::team(
+            11,
+            1,
+            TeamType::Reserve,
+            4000,
+            vec![Fx::keeper(200, 70, 150, 18, true)],
+        );
+        let parent = Fx::club(1, vec![parent_main, parent_reserve], 50_000_000);
 
-    let mut country = Fx::country(vec![parent, borrower]);
-    Fx::loan_list(&mut country, 200, 1, 11);
+        // National taker at the same tier (world 5500) with a keeper vacancy.
+        let borrower_main = Fx::team(
+            20,
+            2,
+            TeamType::Main,
+            5500,
+            vec![
+                Fx::keeper(301, 55, 55, 27, false),
+                Fx::keeper(302, 50, 50, 29, false),
+            ],
+        );
+        let borrower = Fx::club(2, vec![borrower_main], 5_000_000);
 
-    LoanPipeline::broadcast_listed_loans(&mut country, date);
+        let mut country = Fx::country(vec![parent, borrower]);
+        for club in &mut country.clubs {
+            Self::change_hidden(club, hidden);
+        }
+        Fx::loan_list(&mut country, 200, 1, 11);
 
-    assert!(
-        country.transfer_market.has_active_negotiation_for(200, 2),
-        "a National+ club should broadcast its loan-listed youngster and a same-tier club \
+        LoanPipeline::broadcast_listed_loans(&mut country, date);
+
+        assert!(
+            country.transfer_market.has_active_negotiation_for(200, 2),
+            "a National+ club should broadcast its loan-listed youngster and a same-tier club \
          with a vacancy responds"
-    );
+        );
+        format!(
+            "{:?}",
+            country
+                .transfer_market
+                .negotiations
+                .values()
+                .next()
+                .unwrap()
+                .current_offer
+        )
+    }
 }
 
 /// Non-development (surplus) loan: an Elite parent, the only realistic taker
@@ -400,14 +419,31 @@ fn development_and_senior_cover_are_distinct_in_both_loan_searches() {
     for foreign in [false, true] {
         for first in [false, true] {
             for (age, growth) in [(36, false), (19, false), (22, true)] {
-                Fx::request_loan(foreign, age, growth, first);
+                Fx::request_loan(foreign, age, growth, first, None);
             }
         }
     }
 }
 
 impl Fx {
-    fn request_loan(foreign: bool, age: u8, growth: bool, development_first: bool) {
+    fn change_hidden(club: &mut Club, hidden: Option<u8>) {
+        if let Some(level) = hidden {
+            for team in &mut club.teams.teams {
+                for p in &mut team.players.players {
+                    p.player_attributes.current_ability = level;
+                    p.player_attributes.potential_ability = level.saturating_add(5);
+                }
+            }
+        }
+    }
+
+    fn request_loan(
+        foreign: bool,
+        age: u8,
+        growth: bool,
+        development_first: bool,
+        hidden: Option<u8>,
+    ) -> String {
         use crate::club::player::CompletedLoanSpell;
         use crate::club::staff::perception::PotentialEstimator;
         use crate::transfers::market::knowledge::PlacementReachIndex;
@@ -505,6 +541,7 @@ impl Fx {
             .league_reputation(4100)
             .clubs(vec![parent])
             .build();
+        Self::change_hidden(&mut source.clubs[0], hidden);
         let world = ScoutingPass::collect_player_pool(&source, date, true);
         let offered = world.iter().find(|p| p.player_id == 200).unwrap();
         assert_eq!(offered.age, age);
@@ -550,6 +587,7 @@ impl Fx {
             .transfer_plan
             .transfer_requests
             .insert(usize::from(!development_first), development);
+        Self::change_hidden(&mut buyer, hidden);
         let mut destination = TestCountry::new(2)
             .code("be")
             .league_reputation(4500)
@@ -605,6 +643,13 @@ impl Fx {
         assert!(terms.playing_time.as_ref().unwrap().share > 0.0);
         assert!(terms.borrower_wage.is_some_and(|w| w > 0));
         assert!(terms.loan_end.is_some_and(|end| end > date));
+        let pending = LoanPipeline::pending_incoming_loans_by_club(&destination, date);
+        let facts = format!(
+            "{:?} {:?} {:?}",
+            talk.current_offer,
+            talk.loan_target_profile,
+            pending.get(&20)
+        );
         ApproachPass::on_negotiation_resolved(&mut destination, 20, 200, true);
         for r in &destination.clubs[0].transfer_plan.transfer_requests {
             assert_eq!(
@@ -612,6 +657,24 @@ impl Fx {
                 r.id == expected
             );
         }
+        facts
+    }
+}
+
+#[test]
+fn loan_evidence_survives_hidden_changes() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let run = |level| RandomEngine::with_country_stream(171, || Fx::broadcast(Some(level)));
+    assert_eq!(run(20), run(190));
+    for foreign in [false, true] {
+        let run = |level| {
+            RandomEngine::with_country_stream(171, || {
+                Fx::request_loan(foreign, 36, false, false, Some(level))
+            })
+        };
+        let lower = run(20);
+        let higher = run(190);
+        assert_eq!(lower, higher, "foreign={foreign}");
     }
 }
 
@@ -1182,4 +1245,223 @@ impl LoanPipeline {
         LoanPipeline::scan_loan_market(&mut source, day);
         (talks, destination, source, player_id, day)
     }
+}
+
+#[test]
+fn observing_repeated_loan_scans_preserves_the_offer_registration_and_next_draws() {
+    use crate::transfers::loan::observation::LoanLook;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static EVENTS: AtomicUsize = AtomicUsize::new(0);
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let run = || {
+        RandomEngine::with_country_stream(42, || {
+            let (away, _, mut country, player, date) =
+                LoanPipeline::matched_borrower_markets(true, true);
+            for offset in 0..3 {
+                LoanPipeline::scan_loan_market(&mut country, date + Duration::days(offset));
+            }
+            let market = &mut country.transfer_market;
+            assert_eq!(market.negotiations.len(), 1);
+            let talk = market.negotiations.values_mut().next().unwrap();
+            assert_eq!(talk.player_id, player);
+            let offer = format!("{:?}", talk.current_offer);
+            talk.accept();
+            let id = talk.id;
+            let receipt = market
+                .complete_transfer(
+                    id,
+                    date + Duration::days(3),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    Some(date + Duration::days(150)),
+                )
+                .unwrap();
+            assert_eq!(market.transfer_history.len(), 1);
+            (
+                away,
+                offer,
+                format!("{receipt:?}"),
+                [RandomEngine::gen_f64(), RandomEngine::gen_f64()],
+            )
+        })
+    };
+    let off = run();
+    assert!(LoanLook::install(|_, _| {
+        EVENTS.fetch_add(1, Ordering::Relaxed);
+    }));
+    assert_eq!(off, run());
+    assert!(EVENTS.load(Ordering::Relaxed) > 0);
+}
+
+impl LoanPipeline {
+    pub(crate) fn right_back_market(youth: bool) -> (Country, NaiveDate) {
+        use crate::transfers::{TransferNeedPriority, TransferNeedReason, TransferRequest};
+        use crate::{MatchTacticType, PlayerStatusType, Tactics};
+        let date = Fx::monday();
+        let right = PlayerPositionType::DefenderRight;
+        let build = |id, position, level, age| {
+            let builder = TestPlayer::new(id)
+                .on(date)
+                .position(position)
+                .position_level(20)
+                .age(age)
+                .ability(level)
+                .skills_match_ability()
+                .fit()
+                .country_id(1);
+            let until = date + Duration::days(900);
+            let mut player = if age < 18 {
+                builder.youth_contract_until(10_000, until).build()
+            } else {
+                builder.contract_until(20_000, until).build()
+            };
+            TestDisplay::at_level(&mut player, date, level);
+            player
+        };
+        let mut player = build(200, right, 100, if youth { 17 } else { 28 });
+        player.statuses.add(date, PlayerStatusType::Loa);
+        player.happiness.starter_ratio = 1.0;
+        player.happiness.appearances_tracked = 20;
+        let side = if youth {
+            TeamType::U18
+        } else {
+            TeamType::Reserve
+        };
+        let mut main = Fx::team(
+            10,
+            1,
+            TeamType::Main,
+            5300,
+            (101..110).map(|id| build(id, right, 130, 26)).collect(),
+        );
+        main.tactics = Some(Tactics::new(MatchTacticType::T442));
+        let parent = Fx::club(
+            1,
+            vec![main, Fx::team(11, 1, side, 3500, vec![player])],
+            20_000_000,
+        );
+        let mut team = Fx::team(
+            20,
+            2,
+            TeamType::Main,
+            4200,
+            (301..311)
+                .map(|id| build(id, PlayerPositionType::DefenderCenter, 115, 27))
+                .collect(),
+        );
+        team.tactics = Some(Tactics::new(MatchTacticType::T442));
+        team.league_id = Some(2);
+        let mut borrower = Fx::club(2, vec![team], 8_000_000);
+        borrower.transfer_plan.initialized = true;
+        borrower.transfer_plan.max_concurrent_negotiations = 2;
+        borrower
+            .transfer_plan
+            .transfer_requests
+            .push(TransferRequest::new(
+                1,
+                right,
+                TransferNeedPriority::Critical,
+                TransferNeedReason::DepthCover,
+                76,
+                108,
+                500_000.0,
+            ));
+        let mut country = TestCountry::new(1)
+            .code("gb")
+            .league_reputation(5700)
+            .clubs(vec![parent, borrower])
+            .build();
+        let mut lower = country.leagues.leagues[0].clone();
+        lower.id = 2;
+        lower.settings.tier = 2;
+        lower.reputation = 4400;
+        country.leagues.leagues.push(lower);
+        Fx::loan_list(&mut country, 200, 1, 11);
+        (country, date)
+    }
+}
+
+#[test]
+fn a_full_defensive_group_can_borrow_an_u18_right_back_for_the_lower_division() {
+    use crate::club::board::SeasonTargets;
+    let _seed = RandomEngine::hold_seed_for_test(102);
+    let (mut country, date) = LoanPipeline::right_back_market(true);
+    let buyer = &country.clubs[1];
+    let group = PlayerFieldPositionGroup::Defender;
+    let depth = BorrowerPositionDepth::on(buyer.teams.main().unwrap(), date);
+    assert!(!depth.has_room_for(group, 76, false));
+    assert_eq!(country.club_league(2).unwrap().settings.tier, 2);
+    country.clubs[1].board.season_targets = Some(SeasonTargets {
+        max_squad_size: 10,
+        wage_budget: 2_000_000,
+        ..Default::default()
+    });
+    LoanPipeline::scan_loan_market(&mut country, date);
+    assert!(!country.transfer_market.has_active_negotiation_for(200, 2));
+    country.clubs[1]
+        .board
+        .season_targets
+        .as_mut()
+        .unwrap()
+        .max_squad_size = 15;
+    LoanPipeline::scan_loan_market(&mut country, date);
+    let talk = country
+        .transfer_market
+        .negotiations
+        .values_mut()
+        .find(|n| n.player_id == 200)
+        .expect("a 17-year-old can move down to fill the missing shirt");
+    assert_eq!(talk.shortlist_request_id, Some(1));
+    let terms = talk.current_offer.personal_terms.as_mut().unwrap();
+    let role = terms.playing_time.as_mut().unwrap();
+    assert_eq!(role.position, PlayerPositionType::DefenderRight);
+    assert_eq!(terms.home_share, Some(0.0));
+    assert!(terms.development_loan && role.share >= 0.25);
+    // Another recruit takes the vacancy before this approach can be repeated.
+    talk.player_id = 201;
+    role.share = 0.90;
+    LoanPipeline::scan_loan_market(&mut country, date);
+    assert!(!country.transfer_market.has_active_negotiation_for(200, 2));
+}
+
+#[test]
+fn same_window_signing_is_protected_before_the_owner_or_borrower_calls() {
+    let _seed = RandomEngine::hold_seed_for_test(102);
+    for broadcast in [true, false] {
+        let (mut country, day) = LoanPipeline::right_back_market(true);
+        let player = country.clubs[0].teams.teams[1]
+            .players
+            .find_mut(200)
+            .unwrap();
+        player.last_transfer_date = Some(day);
+        if broadcast {
+            LoanPipeline::broadcast_listed_loans(&mut country, day);
+        } else {
+            LoanPipeline::scan_loan_market(&mut country, day);
+        }
+        assert!(!country.transfer_market.has_active_negotiation_for(200, 2));
+    }
+}
+
+#[test]
+fn returning_to_the_parent_does_not_make_an_u18_a_new_purchase() {
+    use crate::league::result::appearances::Madrid;
+    let _seed = RandomEngine::hold_seed_for_test(102);
+    let (mut country, day) = LoanPipeline::right_back_market(true);
+    let mut spell = *Madrid::returned_recruit(None)
+        .statistics_history
+        .completed_loans
+        .last()
+        .unwrap();
+    spell.parent_club_id = 1;
+    spell.ended = day;
+    let player = country.clubs[0].teams.teams[1]
+        .players
+        .find_mut(200)
+        .unwrap();
+    player.last_transfer_date = Some(day);
+    player.statistics_history.completed_loans.push(spell);
+    LoanPipeline::scan_loan_market(&mut country, day);
+    assert!(country.transfer_market.has_active_negotiation_for(200, 2));
 }

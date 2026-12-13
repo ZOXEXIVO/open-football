@@ -88,7 +88,7 @@ impl SummaryClubContext {
             seller_in_debt: club.finance.balance.balance < 0,
             seller_club_matches: SquadEvidenceContext::current_season_sample(date, club)
                 .club_matches_proxy(),
-            group_ranks: ClubGroupRanks::build(club),
+            group_ranks: ClubGroupRanks::build(club, date),
             // Loan-out candidates the parent has already decided WHERE it
             // would send. That decision is itself a posting, so a candidate
             // identified this tick reaches the world in the same pass.
@@ -374,8 +374,9 @@ impl<'a> SummaryInputs<'a> {
             adaptability: player.attributes.adaptability as u8,
             leave_pressure: self.leave_pressure,
             stay_pressure: self.stay_pressure,
-            parent_loan: (ctx.stage_parent_loan && !player.is_on_loan())
-                .then(|| LoanAssetGuard::parent_view(club, player, date, &ctx.group_ranks)),
+            parent_loan: (ctx.stage_parent_loan && !player.is_on_loan()).then(|| {
+                LoanAssetGuard::parent_view(club, player, date, &ctx.group_ranks, &country.code)
+            }),
             career_plan: player.mind.career.plan_view(MindClock::day(date)),
             anchors: player.anchor_view(date),
             asks_for_a_bigger_stage: player.asks_only_for_a_bigger_stage(),
@@ -391,11 +392,14 @@ impl<'a> SummaryInputs<'a> {
             is_listed: player.statuses.has(PlayerStatusType::Lst),
             is_loan_listed: player.statuses.has(PlayerStatusType::Loa),
             skill_ability: level,
-            planned_share: club
-                .teams
-                .main()
-                .and_then(|team| team.staffs.head_coach().squad_plan.entry(player.id))
-                .map(|entry| entry.share),
+            planned_share: club.teams.main().and_then(|team| {
+                team.staffs
+                    .head_coach()
+                    .squad_plan
+                    .entry(player.id)
+                    .map(|entry| entry.share)
+                    .or_else(|| (!team.players.contains(player.id)).then_some(0.0))
+            }),
             observed_ceiling: PotentialEstimator::estimate(primary).estimated_potential,
             recent_growth: primary.trend.map_or(0.0, |r| r.level * r.confidence),
             observable_level: level,
@@ -503,7 +507,7 @@ impl PlayerView {
 
     /// 0-indexed position-group rank of a player within their club's
     /// first-team depth chart (main squad plus development squads),
-    /// ordered by current ability (descending). Used by the
+    /// ordered by dated evidence (descending). Used by the
     /// plausibility layer — first-choice GKs are protected by rank in
     /// a way average + status alone don't capture.
     /// Returns `u8::MAX` when the player is not on any of those squads —
@@ -513,6 +517,7 @@ impl PlayerView {
         club: &Club,
         player_id: u32,
         group: PlayerFieldPositionGroup,
+        date: NaiveDate,
     ) -> u8 {
         let peers = || {
             club.teams
@@ -523,14 +528,14 @@ impl PlayerView {
         };
         let Some(own) = peers()
             .find(|p| p.id == player_id)
-            .map(AbilityEstimator::observable_level)
+            .map(|p| AbilityEstimator::level_on(p, date))
             .filter(|level| *level > 0)
         else {
             return u8::MAX;
         };
         peers()
             .filter(|p| {
-                let level = AbilityEstimator::observable_level(p);
+                let level = AbilityEstimator::level_on(p, date);
                 level > own || (level == own && p.id < player_id)
             })
             .count()
@@ -540,13 +545,17 @@ impl PlayerView {
     /// The same, on the scale a loan is actually priced on. Hidden
     /// ability decides development; what a club compares a loanee
     /// against is the player it can see.
-    pub(crate) fn best_observable_in_group(club: &Club, group: PlayerFieldPositionGroup) -> u8 {
+    pub(crate) fn best_observable_in_group(
+        club: &Club,
+        group: PlayerFieldPositionGroup,
+        date: NaiveDate,
+    ) -> u8 {
         club.teams
             .iter()
             .filter(|t| PlayerView::ranks_with_first_team(t.team_type))
             .flat_map(|t| t.players.players.iter())
             .filter(|p| p.position().position_group() == group)
-            .map(AbilityEstimator::observable_level)
+            .map(|p| AbilityEstimator::level_on(p, date))
             .max()
             .unwrap_or(0)
     }
@@ -723,7 +732,7 @@ pub(crate) struct ClubGroupRanks {
 }
 
 impl ClubGroupRanks {
-    pub(crate) fn build(club: &Club) -> Self {
+    pub(crate) fn build(club: &Club, date: NaiveDate) -> Self {
         let mut rank_by_player = FxHashMap::default();
         let mut best_by_group = [0u8; PlayerFieldPositionGroup::COUNT];
         let mut size_by_group = [0u8; PlayerFieldPositionGroup::COUNT];
@@ -744,7 +753,7 @@ impl ClubGroupRanks {
                 Default::default();
             for p in squads.iter().flat_map(|t| t.players.iter()) {
                 peers_by_group[p.position().position_group().index()]
-                    .push((p.id, AbilityEstimator::observable_level(p)));
+                    .push((p.id, AbilityEstimator::level_on(p, date)));
             }
             for (group, peers) in peers_by_group.iter_mut().enumerate() {
                 size_by_group[group] = peers.len().min(usize::from(u8::MAX)) as u8;
@@ -887,11 +896,11 @@ mod rank_table_tests {
 
         let mut tied = 0;
         for club in &clubs {
-            let ranks = ClubGroupRanks::build(club);
+            let ranks = ClubGroupRanks::build(club, date);
             for group in PlayerFieldPositionGroup::ALL {
                 assert_eq!(
                     ranks.best(group),
-                    PlayerView::best_observable_in_group(club, group)
+                    PlayerView::best_observable_in_group(club, group, date)
                 );
             }
             let ranked: Vec<&Player> = club
@@ -906,7 +915,8 @@ mod rank_table_tests {
                     PlayerView::position_group_rank(
                         club,
                         player.id,
-                        player.position().position_group()
+                        player.position().position_group(),
+                        date
                     ),
                     "player {}",
                     player.id
@@ -926,7 +936,10 @@ mod rank_table_tests {
             }
         }
         assert!(tied > 0, "the fixture must rank tied abilities");
-        assert_eq!(ClubGroupRanks::build(&clubs[0]).ability_rank(201), u8::MAX);
+        assert_eq!(
+            ClubGroupRanks::build(&clubs[0], date).ability_rank(201),
+            u8::MAX
+        );
     }
 }
 

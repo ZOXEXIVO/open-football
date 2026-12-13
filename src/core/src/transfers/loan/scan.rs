@@ -14,7 +14,10 @@
 //! player his club never loan-listed at all. The order is load-bearing: the
 //! cap and the per-group dedupe carry across all four.
 
+use super::LoanRefusal;
+use super::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::window::MarketCadence;
@@ -56,10 +59,12 @@ use crate::transfers::loan::legacy::{LegacyDomesticGate, LoanDestinationLevel};
 /// bigger club never listed but would let go.
 // Collect available loan listings (Pass 1 read)
 struct LoanListing {
+    direct: bool,
     recognition: f32,
     ceiling: u8,
     growth: f32,
     candidate: ArrivalCandidate,
+    roles: Option<PublicRoles>,
     home_share: f32,
     player_id: u32,
     club_id: u32,
@@ -180,27 +185,19 @@ impl LoanBoard {
             if !listing.is_seller_advertised() {
                 continue;
             }
-            if let Some(player) = PlayerView::find_player_in_country(country, listing.player_id) {
+            let Some(parent_club) = country.club(listing.club_id) else {
+                continue;
+            };
+            if let Some(player) = PlayerView::find_player_in_club(parent_club, listing.player_id) {
                 // Skip players already on loan — can't re-loan
                 if player.is_on_loan() {
                     continue;
                 }
                 let group = player.position().position_group();
-                let parent_club = country.club(listing.club_id);
-                let parent_team = parent_club.and_then(|club| club.first_team());
+                let parent_team = parent_club.first_team();
                 let parent_rep = parent_team.map(|t| t.reputation.world).unwrap_or(0);
-                let parent_best_in_group = parent_team
-                    .map(|t| {
-                        t.players
-                            .iter()
-                            .filter(|p| p.position().position_group() == group)
-                            .map(|p| p.player_attributes.current_ability)
-                            .max()
-                            .unwrap_or(0)
-                    })
-                    .unwrap_or(0);
-                let guard = parent_club
-                    .and_then(|c| LoanPipeline::loan_guard_for(country, c, player, date));
+                let guard = LoanPipeline::loan_guard_for(country, parent_club, player, date);
+                let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
                 // Treat as a "development" move (stricter minutes gate so he
                 // actually plays, relaxed reputation/level floors so he can
                 // drop a level or two to do so) either when the loan is
@@ -213,36 +210,39 @@ impl LoanBoard {
                 let is_development =
                     LoanPipeline::is_development_loan(guard.as_ref(), player.age(date))
                         || parent_club
-                            .map(|c| {
-                                c.transfer_plan.loan_out_candidates.iter().any(|cand| {
-                                    cand.player_id == listing.player_id
-                                        && cand.reason.expects_guaranteed_minutes()
-                                })
-                            })
-                            .unwrap_or(false);
+                            .transfer_plan
+                            .loan_out_candidates
+                            .iter()
+                            .any(|cand| {
+                                cand.player_id == listing.player_id
+                                    && cand.reason.expects_guaranteed_minutes()
+                            });
                 loan_listings.push(LoanListing {
+                    direct: false,
                     recognition: RecruitmentExperience::read(player, date).recognition(),
                     ceiling: PotentialEstimator::observable_ceiling(player, date),
                     growth: PotentialEstimator::recent_growth(player, date),
                     candidate: ArrivalCandidate::observed(player, date),
+                    roles: AbilityEstimator::roles(player, date),
                     home_share: LoanFootballBoard::home(parent_team, player),
                     player_id: listing.player_id,
                     club_id: listing.club_id,
                     nationality_country_id: player.country_id,
                     asking_price: listing.asking_price.amount,
-                    ability: AbilityEstimator::observable_level(player),
+                    ability: AbilityEstimator::level_on(player, date),
                     age: player.age(date),
                     position_group: group,
                     parent_rep,
                     parent_best_in_group,
                     is_development,
-                    parent_league_rep: parent_club
-                        .map(|c| LoanPipeline::club_league_reputation(country, c))
-                        .unwrap_or(0),
+                    parent_league_rep: LoanPipeline::club_league_reputation(country, parent_club),
                     guard,
-                    willingness: parent_club
-                        .map(|c| LoanAssetGuard::willingness_for(c, player, date))
-                        .unwrap_or_else(ParentWillingness::open),
+                    willingness: LoanAssetGuard::for_approach(
+                        parent_club,
+                        player,
+                        date,
+                        &country.code,
+                    ),
                     plan: player.mind.career.plan_view(MindClock::day(date)),
                     parent_subsidy: player.loan_subsidy(),
                     salary: player
@@ -251,12 +251,10 @@ impl LoanBoard {
                         .map_or(0, |contract| contract.salary),
                     stage: player.pathway_stage(),
                     club_band_target: parent_club
-                        .and_then(|c| {
-                            c.transfer_plan
-                                .loan_out_candidates
-                                .iter()
-                                .find(|cand| cand.player_id == player.id)
-                        })
+                        .transfer_plan
+                        .loan_out_candidates
+                        .iter()
+                        .find(|cand| cand.player_id == player.id)
                         .and_then(|cand| cand.band_target),
                 });
             }
@@ -316,8 +314,8 @@ impl LoanBoard {
                     player,
                     date,
                     &asset_ctx,
-                    seller_league_rep,
-                    seller_club_rep,
+                    &country.code,
+                    (seller_league_rep, seller_club_rep),
                 ) {
                     unsolicited_targets.push(listing);
                 }
@@ -335,8 +333,8 @@ impl LoanBoard {
         player: &Player,
         date: NaiveDate,
         asset_ctx: &SquadAssetContext,
-        seller_league_rep: u16,
-        seller_club_rep: u16,
+        country_code: &str,
+        (seller_league_rep, seller_club_rep): (u16, u16),
     ) -> Option<LoanListing> {
         let age = player.age(date);
         let group = player.position().position_group();
@@ -345,7 +343,7 @@ impl LoanBoard {
         // not entertain a cold call about the man who starts for it.
         let guard =
             LoanAssetGuard::for_player(club, player, date, seller_league_rep, seller_club_rep);
-        let willingness = LoanAssetGuard::willingness_for(club, player, date);
+        let willingness = LoanAssetGuard::for_approach(club, player, date, country_code);
         let parent_holds = willingness.score < ParentWillingness::ENTERTAINS;
         if TransferTrace::is(player.id) {
             TransferTrace::line(
@@ -363,7 +361,7 @@ impl LoanBoard {
                         .map(|c| c.squad_status.clone())
                         .unwrap_or(PlayerSquadStatus::NotYetSet),
                     asset_class.label(),
-                    PlayerView::position_group_rank(club, player.id, group),
+                    PlayerView::position_group_rank(club, player.id, group, date),
                     guard.map(|g| g.standing()).unwrap_or(0.0),
                     guard.map(|g| g.first_choice()).unwrap_or(false),
                     guard.map(|g| g.is_development()).unwrap_or(false),
@@ -403,13 +401,7 @@ impl LoanBoard {
                 return None;
             }
         }
-        let parent_best_in_group = parent_team
-            .players
-            .iter()
-            .filter(|p| p.position().position_group() == group)
-            .map(|p| p.player_attributes.current_ability)
-            .max()
-            .unwrap_or(0);
+        let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
         // Development loans go out FREE: the parent wants the
         // player developed, and a 10%-of-value fee would price
         // a valuable prospect out of exactly the smaller,
@@ -420,7 +412,7 @@ impl LoanBoard {
         let asking_price = if is_development {
             0.0
         } else {
-            let value = player.value(date, seller_league_rep, seller_club_rep);
+            let value = guard.as_ref().map_or(0.0, LoanAssetGuard::market_value);
             FormattingUtils::round_fee(value * 0.10)
         };
 
@@ -456,16 +448,18 @@ impl LoanBoard {
         willingness: ParentWillingness,
     ) -> LoanListing {
         LoanListing {
+            direct: true,
             recognition: RecruitmentExperience::read(player, date).recognition(),
             ceiling: PotentialEstimator::observable_ceiling(player, date),
             growth: PotentialEstimator::recent_growth(player, date),
             candidate: ArrivalCandidate::observed(player, date),
+            roles: AbilityEstimator::roles(player, date),
             home_share: LoanFootballBoard::home(club.teams.main(), player),
             player_id: player.id,
             club_id: club.id,
             nationality_country_id: player.country_id,
             asking_price,
-            ability: AbilityEstimator::observable_level(player),
+            ability: AbilityEstimator::level_on(player, date),
             age,
             position_group: group,
             parent_rep,
@@ -514,6 +508,7 @@ struct RequestSlate<'a> {
 /// One borrowing club, resolved once: its appetite, its depth, its taste, and
 /// what its year and payroll can carry.
 struct BorrowerScan<'a> {
+    country: &'a Country,
     football: LoanFootballBoard<'a>,
     club: &'a Club,
     date: NaiveDate,
@@ -590,15 +585,12 @@ impl<'a> BorrowerScan<'a> {
             _ => 2,
         };
 
-        let avg_ability = {
-            let avg = team.players.current_ability_avg();
-            if avg == 0 { 50 } else { avg }
-        };
+        let avg_ability = AbilityEstimator::squad_level(&team.players, date);
 
         // Borrower-side depth snapshot — shared with the foreign
         // scan. A club with 3 mediocre GKs should still loan a
         // world-class GK, but not a 4th mediocre one.
-        let borrower_depth = BorrowerPositionDepth::snapshot(team).with_pending_loans(
+        let borrower_depth = BorrowerPositionDepth::on(team, date).with_pending_loans(
             load.pending_loans
                 .get(&club.id)
                 .map_or(&[], |v| v.as_slice()),
@@ -646,6 +638,7 @@ impl<'a> BorrowerScan<'a> {
         let pending_foreign = load.pending_foreign.get(&club.id).copied().unwrap_or(0);
 
         Some(BorrowerScan {
+            country,
             football: LoanFootballBoard::new(
                 country,
                 club,
@@ -673,6 +666,30 @@ impl<'a> BorrowerScan<'a> {
         })
     }
 
+    fn legacy_allows(&self, l: &LoanListing) -> bool {
+        let level = LoanDestinationLevel {
+            ability: l.ability,
+            parent_best_in_group: l.parent_best_in_group,
+            parent_rep: l.parent_rep,
+            borrower_rep: self.borrower_world_rep,
+            parent_league_rep: l.parent_league_rep,
+            borrower_league_rep: self.borrower_league_rep,
+            is_development: l.is_development,
+        };
+        LegacyLoanGuard::domestic_allows(&LegacyDomesticGate {
+            player_id: l.player_id,
+            borrower_name: &self.club.name,
+            group: l.position_group,
+            ability: l.ability,
+            is_development: l.is_development,
+            parent_best_in_group: l.parent_best_in_group,
+            level: &level,
+            depth: &self.borrower_depth,
+            guard: l.guard.as_ref(),
+            borrower: self.borrower_for(l.position_group),
+        })
+    }
+
     /// The agreement these two clubs and this player would reach, 0..1.
     ///
     /// One number in place of the five-gate cluster every sweep used to
@@ -685,9 +702,27 @@ impl<'a> BorrowerScan<'a> {
     /// On the `OF_LOAN_AGREEMENT_OFF` arm this is the HEAD gate stack
     /// instead, unweighted, so a census can price one model against the
     /// other in the same tree.
-    fn agreement_for(&self, l: &LoanListing, request: Option<&TransferRequest>) -> Option<f32> {
-        if !LoanAgreement::needs_projection(&l.willingness, l.player_id)
+    fn agreement_for(
+        &self,
+        l: &LoanListing,
+        request: Option<&TransferRequest>,
+    ) -> Option<(f32, u8)> {
+        let look = LoanLook::new(
+            self.date,
+            if l.direct {
+                LoanRoute::Direct
+            } else {
+                LoanRoute::Listed
+            },
+            l.player_id,
+            l.club_id,
+            self.club.id,
+        )
+        .brief(request);
+        look.record(LoanCheck::Evaluated);
+        if !LoanAgreement::needs_projection(&l.willingness, l.player_id, look)
             || !self.football.can_fund(
+                look,
                 l.nationality_country_id,
                 FormattingUtils::round_fee(l.asking_price * 0.8),
                 l.salary,
@@ -696,37 +731,20 @@ impl<'a> BorrowerScan<'a> {
         {
             return None;
         }
+        let candidate = self
+            .football
+            .assess(l.candidate, request, l.roles.as_ref(), look)?;
+        let level = candidate.level;
         let development = l.is_development
             || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning);
         let minutes = self
             .football
-            .opportunity(l.candidate, development, l.home_share)?;
-        let preference = self.request_preference(l, request, minutes.away)?;
+            .opportunity(candidate, development, l.home_share, look)?;
+        let preference = self.request_preference(l, level, request, minutes.away)?;
         if LoanAgreement::disarmed() {
-            let level = LoanDestinationLevel {
-                ability: l.ability,
-                parent_best_in_group: l.parent_best_in_group,
-                parent_rep: l.parent_rep,
-                borrower_rep: self.borrower_world_rep,
-                parent_league_rep: l.parent_league_rep,
-                borrower_league_rep: self.borrower_league_rep,
-                is_development: l.is_development,
-            };
-            return LegacyLoanGuard::domestic_allows(&LegacyDomesticGate {
-                player_id: l.player_id,
-                borrower_name: &self.club.name,
-                group: l.position_group,
-                ability: l.ability,
-                is_development: l.is_development,
-                parent_best_in_group: l.parent_best_in_group,
-                level: &level,
-                depth: &self.borrower_depth,
-                guard: l.guard.as_ref(),
-                borrower: self.borrower_for(l.position_group),
-            })
-            .then_some(preference);
+            return self.legacy_allows(l).then_some((preference, level));
         }
-        let group = l.position_group;
+        let group = request.map_or(l.position_group, |r| r.position.position_group());
         let borrower = self.borrower_for(group);
         let verdict = l
             .guard
@@ -746,14 +764,14 @@ impl<'a> BorrowerScan<'a> {
             group,
             count: self.borrower_depth.headcount(group),
             best_here: self.borrower_depth.best_in_group(group),
-            clearly_better_ahead: self.borrower_depth.clearly_better_ahead(group, l.ability),
-            need: self.need_for(l, request),
+            clearly_better_ahead: self.borrower_depth.clearly_better_ahead(group, level),
+            need: self.need_for(l, group, level, request),
             slot_room: self
                 .foreign_slots
                 .room_after(l.nationality_country_id, self.pending_foreign),
             mid_season_window: self.mid_season_window,
-            candidate: l.ability,
-            is_development: l.is_development,
+            candidate: level,
+            is_development: development,
             stage: l.stage,
             club_band_target: l.club_band_target,
             plan: l.plan,
@@ -785,7 +803,7 @@ impl<'a> BorrowerScan<'a> {
                 ),
             );
         }
-        LoanAgreement::price(&inputs).map(|score| score * preference)
+        LoanAgreement::price(&inputs, look).map(|score| (score * preference, level))
     }
 
     /// How badly this club wants a body in that shirt, for one
@@ -794,13 +812,14 @@ impl<'a> BorrowerScan<'a> {
     fn request_preference(
         &self,
         l: &LoanListing,
+        level: u8,
         request: Option<&TransferRequest>,
         share: f32,
     ) -> Option<f32> {
         let Some(request) = request else {
             return Some(1.0);
         };
-        if !request.supports_development(l.age, l.ability, l.ceiling, l.growth, share > 0.25) {
+        if !request.supports_development(l.age, level, l.ceiling, l.growth, share > 0.25) {
             return None;
         }
         if request.reason == TransferNeedReason::DevelopmentSigning {
@@ -808,20 +827,25 @@ impl<'a> BorrowerScan<'a> {
                 "development_case day={} buyer={} player={} request={} route=domestic_loan \
                  age={} min={} max={} level={} ceiling={} growth={} minutes={share}",
                 self.date, self.club.id, l.player_id, request.id, l.age, request.preferred_age_min,
-                request.preferred_age_max, l.ability, l.ceiling, l.growth,
+                request.preferred_age_max, level, l.ceiling, l.growth,
             );
         }
         Some(request.age_preference(l.age))
     }
 
-    fn need_for(&self, l: &LoanListing, request: Option<&TransferRequest>) -> f32 {
-        let group = l.position_group;
+    fn need_for(
+        &self,
+        l: &LoanListing,
+        group: PlayerFieldPositionGroup,
+        level: u8,
+        request: Option<&TransferRequest>,
+    ) -> f32 {
         let ideal = group.ideal_squad_depth();
         let held = self.borrower_depth.headcount(group);
         BorrowerNeed {
             requested: request.is_some(),
             level_shortfall: request
-                .map(|r| r.min_ability as i16 - l.ability as i16)
+                .map(|r| r.min_ability as i16 - level as i16)
                 .unwrap_or(0),
             age_excess: request
                 .map(|r| l.age as i16 - r.preferred_age_max as i16)
@@ -840,31 +864,17 @@ impl<'a> BorrowerScan<'a> {
             .map(|p| p.with_best_in_group(self.borrower_depth.best_in_group(group)))
     }
 
-    /// True when the squad has no room for another body in that group at that
-    /// level — three mediocre keepers should still take a world-class one, but
-    /// never a fourth mediocre one.
-    fn should_skip_loan(
-        &self,
-        group: PlayerFieldPositionGroup,
-        loan_ability: u8,
-        development: bool,
-    ) -> bool {
-        !self
-            .borrower_depth
-            .has_room_for(group, loan_ability, development)
-    }
-
     /// Scarcity pressure per group, so a club a man short at the back wants a
     /// defender more than it wants the best name on the list.
     fn thinness_of(&self, group: PlayerFieldPositionGroup) -> f32 {
         GroupPressure::thinness(self.borrower_depth.headcount(group), group)
     }
 
-    fn profile_of(&self, l: &LoanListing, fee: f64) -> LoanCandidateProfile {
+    fn profile_of(&self, l: &LoanListing, level: u8, fee: f64) -> LoanCandidateProfile {
         LoanCandidateProfile {
             recognition: l.recognition,
             player_id: l.player_id,
-            true_ability: l.ability,
+            true_ability: level,
             age: l.age,
             is_development: l.is_development,
             fee,
@@ -957,22 +967,17 @@ impl<'a> BorrowerScan<'a> {
                     && r.status != TransferRequestStatus::Abandoned
                     && !r.is_emergency_free_agent_depth()
             })
-            // Skip if position is full AND loan wouldn't be an upgrade.
-            // Request-driven cover uses the strict bar — a club with a
-            // full line asked for depth elsewhere, not a keeper prospect.
-            .filter(|r| !self.should_skip_loan(r.position.position_group(), r.min_ability, false))
             .map(|request| {
                 let pos_group = request.position.position_group();
-                // Allow the same modest playing-level slack for every brief.
-                let relaxed_min = request.min_ability.saturating_sub(5);
                 RequestSlate {
                     group: pos_group,
                     id: request.id,
                     reason: request.reason.as_signing_reason_key(),
-                    candidates: self.slate(listings, |_, l| self.scored(l, Some(request)), |l| {
-                        l.position_group == pos_group
-                            && l.ability >= relaxed_min
-                    }),
+                    candidates: self.slate(
+                        listings,
+                        |_, l| self.scored(l, Some(request)),
+                        |l| l.candidate.roles.can_play(request.position),
+                    ),
                 }
             })
             .collect()
@@ -990,7 +995,6 @@ impl<'a> BorrowerScan<'a> {
         sweep: impl Fn(&LoanListing) -> bool,
     ) -> ScoredSlate<'b> {
         let club = self.club;
-        let plan = &club.transfer_plan;
         listings
             .iter()
             .enumerate()
@@ -999,7 +1003,7 @@ impl<'a> BorrowerScan<'a> {
                 && !club.is_rival(l.club_id) // no loans from rivals
                 && l.asking_price * 0.8 <= self.max_loan_fee
                 && sweep(l)
-                && !plan.is_loan_approach_barred(l.player_id, self.date)
+                && !LoanRefusal::stands(club,l.player_id,l.club_id,self.date,Some(self.country))
                 && !self.active_pairs.contains(&(l.player_id, club.id))
             })
             .filter_map(|(i, l)| score(i, l).map(|s| (l, s)))
@@ -1010,9 +1014,9 @@ impl<'a> BorrowerScan<'a> {
     /// pair: the score IS the filter, and running the agreement twice emitted
     /// the trace line twice for every candidate a club looked at.
     fn scored(&self, l: &LoanListing, request: Option<&TransferRequest>) -> Option<f32> {
-        let agreement = self.agreement_for(l, request)?;
+        let (agreement, level) = self.agreement_for(l, request)?;
         self.taste
-            .interest_in(&self.profile_of(l, l.asking_price * 0.8))
+            .interest_in(&self.profile_of(l, level, l.asking_price * 0.8))
             .map(|score| score * agreement)
     }
 }
@@ -1199,8 +1203,19 @@ impl LoanScanCommit {
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
             let offer = Self::offer(country, &action, date);
-            if offer.personal_terms.is_none()
-                || !ClubView::can_reserve_arrival_during(
+            let look = LoanLook::new(
+                date,
+                if action.is_unsolicited {
+                    LoanRoute::Direct
+                } else {
+                    LoanRoute::Listed
+                },
+                action.player_id,
+                action.selling_club_id,
+                action.club_id,
+            );
+            if !look.offer(offer.personal_terms.is_some(), || {
+                ClubView::can_reserve_arrival_during(
                     country,
                     action.club_id,
                     action.player_id,
@@ -1208,12 +1223,13 @@ impl LoanScanCommit {
                     action.offer_amount,
                     ArrivalTerm::offer(&offer, true, date),
                 )
-            {
+            }) {
                 continue;
             }
             Self::ensure_listing(country, &action, date);
 
-            if let Some(neg_id) = country.transfer_market.start_negotiation(
+            if let Some(neg_id) = country.transfer_market.start_for_parent(
+                Some(action.selling_club_id),
                 action.player_id,
                 action.club_id,
                 offer,
@@ -1223,6 +1239,7 @@ impl LoanScanCommit {
                 p_age,
                 p_ambition,
             ) {
+                look.negotiation(country.id, neg_id, LoanCheck::Opened);
                 let evidence = PlayerView::find_player_in_country(country, action.player_id)
                     .and_then(|p| RecruitmentExperience::read(p, date).sample().cloned());
                 if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
@@ -1264,17 +1281,16 @@ impl LoanScanCommit {
     /// bonus), priced at the seller's asking. `start_negotiation` requires a
     /// listing, so this must come first.
     fn ensure_listing(country: &mut Country, action: &LoanScanAction, date: NaiveDate) {
-        if action.is_unsolicited
-            && country
-                .transfer_market
-                .get_listing_by_player(action.player_id)
-                .is_none()
-        {
+        if action.is_unsolicited {
             let selling_team_id = country
                 .clubs
                 .iter()
                 .find(|c| c.id == action.selling_club_id)
-                .and_then(|c| c.first_team())
+                .and_then(|c| {
+                    c.teams
+                        .iter()
+                        .find(|t| t.players.contains(action.player_id))
+                })
                 .map(|t| t.id)
                 .unwrap_or(0);
             country
@@ -1350,7 +1366,7 @@ impl LoanScanCommit {
             clauses,
             contract_length_years: None,
             loan_duration_months: Some(TransferOffer::remaining_loan_months(date, end)),
-            personal_terms: LoanPromise::domestic(
+            personal_terms: LoanPromise::domestic_for(
                 country,
                 action.club_id,
                 action.selling_club_id,
@@ -1358,6 +1374,7 @@ impl LoanScanCommit {
                 action.is_development,
                 end,
                 date,
+                action.request_id,
             ),
             offering_club_id: action.club_id,
             offered_date: date,
@@ -1400,7 +1417,7 @@ impl LoanMarketScan {
         }
 
         let load = LoanScanLoad {
-            pending_loans: LoanPipeline::pending_incoming_loans_by_club(country),
+            pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
             pending_foreign: LoanPipeline::pending_foreign_registrations_by_club(country),
             active_counts: country.transfer_market.active_negotiation_counts(),
             active_pairs: country.transfer_market.active_negotiation_pairs(),

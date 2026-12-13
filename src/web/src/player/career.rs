@@ -13,9 +13,6 @@ pub(super) struct CareerNotes {
     pub speaker: Option<String>,
 }
 impl CareerNotes {
-    pub fn date(&self, tr: &I18n) -> String {
-        tr.format_date(self.day)
-    }
     fn skill(s: SkillKey) -> &'static str {
         match s {
             SkillKey::Corners => "corners",

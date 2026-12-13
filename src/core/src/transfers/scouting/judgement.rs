@@ -6,7 +6,7 @@
 //! risk. They decide nothing on their own — the gates read them.
 
 use crate::transfers::pipeline::processor::PlayerSummary;
-use crate::transfers::pipeline::{ClubTransferPlan, ReportRiskFlag};
+use crate::transfers::pipeline::{ClubTransferPlan, ReportRiskFlag, TransferRequest};
 use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::config::ScoutingConfig;
 use chrono::NaiveDate;
@@ -21,10 +21,23 @@ pub(crate) struct ScoutView {
 
 impl ScoutView {
     pub(crate) fn for_player(plan: &ClubTransferPlan, id: u32, day: NaiveDate) -> Self {
+        Self::for_brief(plan, id, day, None)
+    }
+
+    pub(crate) fn for_brief(
+        plan: &ClubTransferPlan,
+        id: u32,
+        day: NaiveDate,
+        brief: Option<&TransferRequest>,
+    ) -> Self {
         let recent = |seen: NaiveDate| (0..=180).contains(&(day - seen).num_days());
         let memory = plan
             .known_player(id)
-            .filter(|m| m.evidence.is_some() && recent(m.last_seen))
+            .filter(|m| {
+                m.evidence.is_some()
+                    && recent(m.last_seen)
+                    && brief.is_none_or(|r| r.fits_shirt(m.position))
+            })
             .map(|m| {
                 (
                     m.assessed_ability,
@@ -38,9 +51,15 @@ impl ScoutView {
             .iter()
             .filter(|r| {
                 r.player_id == id
-                    && r.basis
-                        .as_ref()
-                        .is_some_and(|b| b.evidence.is_some() && recent(b.date))
+                    && r.basis.as_ref().is_some_and(|b| {
+                        recent(b.date)
+                            && b.evidence.as_ref().is_some_and(|e| {
+                                brief.is_none_or(|r| {
+                                    r.duty == b.duty
+                                        && e.example.position.is_some_and(|p| r.fits_shirt(p))
+                                })
+                            })
+                    })
             })
             .map(|r| {
                 (
@@ -56,6 +75,15 @@ impl ScoutView {
             .filter(|m| {
                 m.player_id == id
                     && recent(m.last_observed)
+                    && brief.is_none_or(|r| {
+                        m.basis.as_ref().is_some_and(|b| {
+                            b.duty == r.duty
+                                && b.evidence
+                                    .as_ref()
+                                    .and_then(|e| e.example.position)
+                                    .is_some_and(|p| r.fits_shirt(p))
+                        })
+                    })
                     && (m.basis.as_ref().is_some_and(|b| b.evidence.is_some())
                         || m.appearance_at_discovery.is_some())
             })
