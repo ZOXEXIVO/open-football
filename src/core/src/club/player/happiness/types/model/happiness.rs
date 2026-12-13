@@ -1,4 +1,4 @@
-use super::super::HappinessEventContext;
+use super::super::{HappinessEventContext, TransferInterestContext};
 use super::HappinessEventType;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::happiness::LoanPerformance;
@@ -186,6 +186,13 @@ pub struct HappinessEvent {
     /// `None` for legacy events whose emit-site has not been upgraded yet
     /// (renderer falls back to the i18n string for those).
     pub context: Option<HappinessEventContext>,
+}
+
+impl HappinessEvent {
+    pub fn transfer_interest(&self) -> Option<&TransferInterestContext> {
+        let context = self.context.as_ref()?;
+        context.transfer_interest_context.as_deref()
+    }
 }
 
 impl Default for PlayerHappiness {

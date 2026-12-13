@@ -111,12 +111,9 @@ impl Player {
             .recent_events
             .iter()
             .filter(|event| {
-                event.context.as_ref().is_some_and(|context| {
-                    context
-                        .transfer_interest_context
-                        .as_ref()
-                        .is_some_and(|interest| interest.interested_club_id.is_some())
-                })
+                event
+                    .transfer_interest()
+                    .is_some_and(|interest| interest.interested_club_id.is_some())
             })
             .count()
             .min(usize::from(u8::MAX)) as u8

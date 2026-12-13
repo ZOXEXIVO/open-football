@@ -129,7 +129,7 @@ impl Player {
             .iter()
             .filter(|e| e.days_ago <= 28)
             .filter_map(|event| {
-                let contact = event.context.as_ref()?.transfer_interest_context.as_ref()?;
+                let contact = event.transfer_interest()?;
                 let buyer = contact.interested_club_id?;
                 if buyer == 0
                     || buyer == club

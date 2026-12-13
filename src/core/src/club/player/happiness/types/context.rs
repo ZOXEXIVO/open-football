@@ -489,6 +489,9 @@ impl HappinessEventFollowUp {
 ///
 /// `None` evidence fields mean "the emit site didn't know" — the UI
 /// hides the corresponding sentence rather than fabricating one.
+/// A live event has at most one specialised detail. Store the larger
+/// details out of line so a year of events does not reserve space for
+/// every possible loan, trophy, selection and contract on every row.
 #[derive(Debug, Clone)]
 pub struct HappinessEventContext {
     pub cause: HappinessEventCause,
@@ -524,31 +527,31 @@ pub struct HappinessEventContext {
     /// describe who was preferred and why instead of falling back to a
     /// generic "Dropped from match squad" line. `None` for non-selection
     /// events.
-    pub selection_context: Option<MatchSelectionContext>,
+    pub selection_context: Option<Box<MatchSelectionContext>>,
     /// Support / talk / supporter explanation payload. Populated by the
     /// emit sites for `ManagerEncouragement`, `DressingRoomSpeech`,
     /// `FanPraise`, and `FansChantPlayerName` so the renderer can
     /// describe who reacted, where, why, and what may follow. `None` for
     /// other event types.
-    pub support_context: Option<SupportEventContext>,
+    pub support_context: Option<Box<SupportEventContext>>,
     /// Transfer-interest explanation payload. Populated for events
     /// covering scout attendance, rumours, agent leaks, concrete
     /// interest, rejected bids, talks expected, and interest cooling.
     /// Lets the renderer produce contextual headlines + reasons +
     /// reactions tied to the interested club, stage, and player
     /// personality. `None` for non-interest events.
-    pub transfer_interest_context: Option<TransferInterestContext>,
+    pub transfer_interest_context: Option<Box<TransferInterestContext>>,
     /// Training-session explanation payload. Populated for
     /// `GoodTraining` / `PoorTraining` so the renderer can describe
     /// why the session swung — fatigue, response to criticism, return
     /// from injury, setting standards — instead of "Performed well /
     /// poorly in training".
-    pub training_context: Option<TrainingEventContext>,
+    pub training_context: Option<Box<TrainingEventContext>>,
     /// Manager-interaction explanation payload. Drives
     /// `ManagerPraise` / `ManagerDiscipline` / `ManagerCriticism` /
     /// `ManagerTacticalInstruction` / `PromiseKept` / `PromiseBroken`
     /// rendering with topic + tone + trust state.
-    pub manager_interaction_context: Option<ManagerInteractionEventContext>,
+    pub manager_interaction_context: Option<Box<ManagerInteractionEventContext>>,
     /// Teammate-conflict explanation payload. Drives
     /// `ConflictWithTeammate` rendering with a concrete reason +
     /// location so the headline reads as a specific football moment.
@@ -557,23 +560,23 @@ pub struct HappinessEventContext {
     /// status, agent pressure, loyalty discount. Drives
     /// `ContractOffer` / `ContractRenewal` / `ContractTerminated` /
     /// `SalaryShock` / `SalaryBoost` rendering.
-    pub contract_context: Option<ContractEventContext>,
+    pub contract_context: Option<Box<ContractEventContext>>,
     /// Injury-recovery explanation payload — recovery length,
     /// sharpness vs match readiness, setback flag, recurrence concern.
     /// Drives `InjuryReturn` rendering.
-    pub injury_context: Option<InjuryRecoveryEventContext>,
+    pub injury_context: Option<Box<InjuryRecoveryEventContext>>,
     /// Match-performance explanation payload — opponent context,
     /// rating, goals/assists, derby/cup, drought-ending.
-    pub match_performance_context: Option<MatchPerformanceEventContext>,
+    pub match_performance_context: Option<Box<MatchPerformanceEventContext>>,
     /// Role / squad-status explanation payload — depth chart,
     /// formation slot, rotation reason, role-clarity drift.
-    pub role_status_context: Option<RoleStatusEventContext>,
+    pub role_status_context: Option<Box<RoleStatusEventContext>>,
     /// National-team explanation payload — first-cap vs recall,
     /// emergency call-up, dropped reason, tournament squad.
-    pub national_team_context: Option<NationalTeamEventContext>,
+    pub national_team_context: Option<Box<NationalTeamEventContext>>,
     /// Leadership / dressing-room explanation payload — captaincy,
     /// emergence, mentorship, mediation.
-    pub leadership_context: Option<LeadershipEventContext>,
+    pub leadership_context: Option<Box<LeadershipEventContext>>,
     /// Media / fan / public-life explanation payload — narrative
     /// direction, audience, source.
     pub media_fan_context: Option<MediaFanEventContext>,
@@ -587,51 +590,51 @@ pub struct HappinessEventContext {
     /// `HomeReturnOpportunity` / `ContinentalAmbitionSatisfied` /
     /// `WantsStrongerSquad` / `WantsTitleChallenge` /
     /// `WantsStrongerLeague`.
-    pub career_desire_context: Option<CareerDesireEventContext>,
+    pub career_desire_context: Option<Box<CareerDesireEventContext>>,
     /// Career-stage payload — late-career arc: retirement considering /
     /// announced and coaching-career interest. Drives the renderer for
     /// `RetirementConsidering` / `RetirementAnnounced` /
     /// `CoachingCareerInterest`.
-    pub career_stage_context: Option<CareerStageEventContext>,
+    pub career_stage_context: Option<Box<CareerStageEventContext>>,
     /// Loan-specific payload — parent-club view, minutes concern,
     /// recall discussion.
-    pub loan_context: Option<LoanEventContext>,
+    pub loan_context: Option<Box<LoanEventContext>>,
     /// Recognition / award explanation payload — POM, POS, top
     /// scorer, world player of year, national-team debut. Lets the
     /// renderer explain margin, season totals, and runner-up instead
     /// of the bare award name.
-    pub recognition_context: Option<RecognitionEventContext>,
+    pub recognition_context: Option<Box<RecognitionEventContext>>,
     /// Season-outcome explanation payload for relegation /
     /// relegation-fear events. Carries final position, points gap to
     /// safety, and matches remaining at the moment the event fired.
-    pub season_outcome_context: Option<SeasonOutcomeContext>,
+    pub season_outcome_context: Option<Box<SeasonOutcomeContext>>,
     /// Regulation / squad-registration payload — slot type, slot
     /// counts, replacement player. Lets the renderer explain "left
     /// out to free a non-EU slot for the new signing" rather than a
     /// generic "Squad registration omitted".
-    pub regulation_context: Option<RegulationEventContext>,
+    pub regulation_context: Option<Box<RegulationEventContext>>,
     /// Life-simulation desire payload — family events, leave requests,
     /// role / pressure preferences, NT visibility, loyalty refusals.
     /// Renderer keys off `kind` to pick the right narrative.
-    pub life_simulation_desire_context: Option<LifeSimulationDesireContext>,
+    pub life_simulation_desire_context: Option<Box<LifeSimulationDesireContext>>,
     /// Trophy-win explanation payload — competition slug + cup edition
     /// stats (apps / starts / sub apps / goals / assists / clean sheets
     /// / avg rating / final appearance). Populated by the trophy emit
     /// sites (`TrophyWon`, `DomesticCupWon`) so the renderer can name
     /// the silverware and the player's role in winning it.
-    pub trophy_context: Option<TrophyEventContext>,
+    pub trophy_context: Option<Box<TrophyEventContext>>,
     /// Private-talk request payload — drives the `AskedForPrivateTalk`
     /// rendering. Carries the dominant concern (role / minutes / contract
     /// / transfer / tactical / manager relationship) plus current
     /// manager trust.
-    pub private_talk_context: Option<PrivateTalkRequestContext>,
+    pub private_talk_context: Option<Box<PrivateTalkRequestContext>>,
     /// Club-direction payload — drives `ConcernedByClubDirection` and
     /// `EncouragedBySquadInvestment`. Both events share the payload; the
     /// `kind` field flips polarity.
-    pub club_direction_context: Option<ClubDirectionContext>,
+    pub club_direction_context: Option<Box<ClubDirectionContext>>,
     /// Big-match selection payload — drives `TrustedInBigMatch` and
     /// `BenchedForBigMatch`. The `decision` field flips polarity.
-    pub big_match_selection_context: Option<BigMatchSelectionContext>,
+    pub big_match_selection_context: Option<Box<BigMatchSelectionContext>>,
     /// Substitution-frustration payload — drives
     /// `SubstitutionFrustration` rendering with the dominant flavour
     /// (early-hook / hooked-while-playing-well / pulled-early-in-big-
@@ -640,7 +643,7 @@ pub struct HappinessEventContext {
     /// New-signing competition payload — drives
     /// `ThreatenedByNewSigning` with the rival's identity and the
     /// dominant threat reason.
-    pub new_signing_threat_context: Option<NewSigningThreatContext>,
+    pub new_signing_threat_context: Option<Box<NewSigningThreatContext>>,
 }
 
 impl HappinessEventContext {
@@ -745,27 +748,27 @@ impl HappinessEventContext {
     }
 
     pub fn with_selection_context(mut self, ctx: MatchSelectionContext) -> Self {
-        self.selection_context = Some(ctx);
+        self.selection_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_support_context(mut self, ctx: SupportEventContext) -> Self {
-        self.support_context = Some(ctx);
+        self.support_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_transfer_interest_context(mut self, ctx: TransferInterestContext) -> Self {
-        self.transfer_interest_context = Some(ctx);
+        self.transfer_interest_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_training_context(mut self, ctx: TrainingEventContext) -> Self {
-        self.training_context = Some(ctx);
+        self.training_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_manager_interaction_context(mut self, ctx: ManagerInteractionEventContext) -> Self {
-        self.manager_interaction_context = Some(ctx);
+        self.manager_interaction_context = Some(Box::new(ctx));
         self
     }
 
@@ -775,32 +778,32 @@ impl HappinessEventContext {
     }
 
     pub fn with_contract_context(mut self, ctx: ContractEventContext) -> Self {
-        self.contract_context = Some(ctx);
+        self.contract_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_injury_context(mut self, ctx: InjuryRecoveryEventContext) -> Self {
-        self.injury_context = Some(ctx);
+        self.injury_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_match_performance_context(mut self, ctx: MatchPerformanceEventContext) -> Self {
-        self.match_performance_context = Some(ctx);
+        self.match_performance_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_role_status_context(mut self, ctx: RoleStatusEventContext) -> Self {
-        self.role_status_context = Some(ctx);
+        self.role_status_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_national_team_context(mut self, ctx: NationalTeamEventContext) -> Self {
-        self.national_team_context = Some(ctx);
+        self.national_team_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_leadership_context(mut self, ctx: LeadershipEventContext) -> Self {
-        self.leadership_context = Some(ctx);
+        self.leadership_context = Some(Box::new(ctx));
         self
     }
 
@@ -815,57 +818,57 @@ impl HappinessEventContext {
     }
 
     pub fn with_career_desire_context(mut self, ctx: CareerDesireEventContext) -> Self {
-        self.career_desire_context = Some(ctx);
+        self.career_desire_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_career_stage_context(mut self, ctx: CareerStageEventContext) -> Self {
-        self.career_stage_context = Some(ctx);
+        self.career_stage_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_loan_context(mut self, ctx: LoanEventContext) -> Self {
-        self.loan_context = Some(ctx);
+        self.loan_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_recognition_context(mut self, ctx: RecognitionEventContext) -> Self {
-        self.recognition_context = Some(ctx);
+        self.recognition_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_season_outcome_context(mut self, ctx: SeasonOutcomeContext) -> Self {
-        self.season_outcome_context = Some(ctx);
+        self.season_outcome_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_regulation_context(mut self, ctx: RegulationEventContext) -> Self {
-        self.regulation_context = Some(ctx);
+        self.regulation_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_life_simulation_desire_context(mut self, ctx: LifeSimulationDesireContext) -> Self {
-        self.life_simulation_desire_context = Some(ctx);
+        self.life_simulation_desire_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_trophy_context(mut self, ctx: TrophyEventContext) -> Self {
-        self.trophy_context = Some(ctx);
+        self.trophy_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_private_talk_context(mut self, ctx: PrivateTalkRequestContext) -> Self {
-        self.private_talk_context = Some(ctx);
+        self.private_talk_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_club_direction_context(mut self, ctx: ClubDirectionContext) -> Self {
-        self.club_direction_context = Some(ctx);
+        self.club_direction_context = Some(Box::new(ctx));
         self
     }
 
     pub fn with_big_match_selection_context(mut self, ctx: BigMatchSelectionContext) -> Self {
-        self.big_match_selection_context = Some(ctx);
+        self.big_match_selection_context = Some(Box::new(ctx));
         self
     }
 
@@ -878,7 +881,7 @@ impl HappinessEventContext {
     }
 
     pub fn with_new_signing_threat_context(mut self, ctx: NewSigningThreatContext) -> Self {
-        self.new_signing_threat_context = Some(ctx);
+        self.new_signing_threat_context = Some(Box::new(ctx));
         self
     }
 

@@ -27,6 +27,18 @@ mod tests {
     use std::panic::AssertUnwindSafe;
     use std::panic::catch_unwind;
 
+    #[test]
+    fn event_history_reserves_less_than_48_kib_for_128_events() {
+        use std::mem::size_of;
+
+        // A 100-event rolling file ordinarily grows to 128 inline slots.
+        let bytes = 128 * size_of::<HappinessEvent>();
+        assert!(
+            bytes < 48 * 1024,
+            "inline event storage grew to {bytes} bytes"
+        );
+    }
+
     /// Total number of specialized payload `Option<…>` fields on
     /// [`HappinessEventContext`]. Kept in lockstep with the struct
     /// definition. If you add or remove a `*_context` field, update

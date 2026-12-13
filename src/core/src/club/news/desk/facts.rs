@@ -4,7 +4,7 @@ use crate::transfers::{CompletedTransfer, TransferType};
 use crate::{
     HappinessEvent, HappinessEventType, LifeSimulationDesireKind, LoanSpellRecord, Player,
     PlayerSquadStatus, RegulationSlotKind, RetirementReason, SelectionOmissionReason,
-    TeammateConflictReason,
+    TeammateConflictReason, TransferInterestContext,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1003,14 +1003,12 @@ impl<'a> RecentEvents<'a> {
         self.lookup(&kind)
     }
 
-    pub fn transfer_interest(
-        &self,
-    ) -> impl Iterator<Item = (u16, &crate::TransferInterestContext)> + '_ {
+    pub fn transfer_interest(&self) -> impl Iterator<Item = (u16, &TransferInterestContext)> + '_ {
         self.events.iter().filter_map(|event| {
             if event.days_ago > self.window_days {
                 return None;
             }
-            let interest = event.context.as_ref()?.transfer_interest_context.as_ref()?;
+            let interest = event.transfer_interest()?;
             Some((event.days_ago, interest))
         })
     }
@@ -1105,8 +1103,7 @@ impl<'a> RecentEvents<'a> {
     /// which is fine for copy that never names the suitor.
     pub fn interested_club(&self, kind: HappinessEventType) -> u32 {
         self.find(kind)
-            .and_then(|event| event.context.as_ref())
-            .and_then(|context| context.transfer_interest_context.as_ref())
+            .and_then(HappinessEvent::transfer_interest)
             .and_then(|interest| interest.interested_club_id)
             .unwrap_or(0)
     }
