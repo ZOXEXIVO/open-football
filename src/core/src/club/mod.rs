@@ -164,6 +164,8 @@ pub use player::{
     PlayerHappiness,
     PlayerHistoryRow,
     PlayerHistoryRowBreakdown,
+    PlayerHistorySeason,
+    PlayerHistoryTable,
     PlayerIdSequence,
     PlayerLanguage,
     PlayerLiveStatsInput,

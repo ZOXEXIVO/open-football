@@ -219,6 +219,8 @@ pub use club::{
     PlayerHappiness,
     PlayerHistoryRow,
     PlayerHistoryRowBreakdown,
+    PlayerHistorySeason,
+    PlayerHistoryTable,
     PlayerIdSequence,
 
     PlayerLanguage,

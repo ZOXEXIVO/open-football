@@ -1,6 +1,7 @@
 use super::ledger::{
     LoanReturn, LoanReturnCause, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
 };
+use super::registrations::Registrations;
 use super::types::{CompetitiveTally, PlayerStatistics, SecondaryTeamStatistics, TeamInfo};
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::happiness::LoanSpellVerdict;
@@ -48,6 +49,7 @@ pub struct PlayerStatisticsHistory {
     /// id. Histories written before this field existed carry no entry and
     /// fall back to the date-based projection rule.
     pub loan_returns: Vec<LoanReturn>,
+    pub(super) registrations: Registrations,
     next_seq: u32,
 }
 
@@ -77,6 +79,38 @@ pub struct PlayerStatisticsHistoryItem {
 }
 
 impl PlayerStatisticsHistoryItem {
+    pub(super) fn ledger_entry(&self) -> PlayerStatLedgerEntry {
+        PlayerStatLedgerEntry {
+            seq_id: self.seq_id,
+            season_start_year: self.season.start_year,
+            team_slug: self.team_slug.clone(),
+            team_name: self.team_name.clone(),
+            team_reputation: self.team_reputation,
+            league_slug: self.league_slug.clone(),
+            league_name: self.league_name.clone(),
+            competition_kind: self
+                .statistics
+                .appearance_evidence()
+                .first()
+                .and_then(|a| a.context.competition)
+                .map_or(PlayerStatCompetitionKind::League, Into::into),
+            competition_slug: self
+                .statistics
+                .appearance_evidence()
+                .first()
+                .filter(|a| a.context.competition.is_some())
+                .map_or_else(
+                    || self.league_slug.clone(),
+                    |a| a.context.competition_slug.clone(),
+                ),
+            is_loan: self.is_loan,
+            transfer_fee: self.transfer_fee,
+            coverage_days: None,
+            spell_end: None,
+            statistics: self.statistics.clone(),
+        }
+    }
+
     /// Fold another row for the same (season, club, loan) spell into this
     /// one: statistics add up, while the identity metadata is filled from
     /// the other row only when this one is missing it.
@@ -137,15 +171,16 @@ impl CarriedSeasonSpells {
     /// carries when it began in the last 30% of the season or later; a
     /// permanent move carries only a join after the matches ended.
     fn new(
-        current: &[CurrentSeasonEntry],
+        history: &PlayerStatisticsHistory,
         team: &TeamInfo,
         current_stats: &PlayerStatistics,
         season: &Season,
         is_loan: bool,
     ) -> Self {
-        let season_matches_end = season.end_date();
-        let season_span_days = (season_matches_end - season.start_date()).num_days().max(1);
-        let spells = current
+        let (open, season_matches_end) = history.registrations.window(&team.league_slug, season);
+        let season_span_days = (season_matches_end - open).num_days().max(1);
+        let spells = history
+            .current
             .iter()
             .filter(|e| {
                 if e.departed_date.is_some() || e.transfer_fee.is_none() {
@@ -155,7 +190,7 @@ impl CarriedSeasonSpells {
                 if e.team_slug == team.slug && e.is_loan == is_loan {
                     games += current_stats.total_games();
                 }
-                if games > 0 {
+                if games > 0 || history.registrations.official_cups.contains(&e.seq_id) {
                     return false;
                 }
                 if !e.is_loan {
@@ -163,7 +198,7 @@ impl CarriedSeasonSpells {
                 }
                 // Loan: joined in the last 30% of the season (or after it).
                 let days_in_season = (season_matches_end - e.joined_date).num_days().max(0);
-                (days_in_season as f64 / season_span_days as f64) * 100.0 < 30.0
+                days_in_season * 10 < season_span_days * 3
             })
             .map(|e| CarriedSpell {
                 seq_id: e.seq_id,
@@ -248,6 +283,7 @@ impl PlayerStatisticsHistory {
             current_secondary: Vec::new(),
             completed_loans: Vec::new(),
             loan_returns: Vec::new(),
+            registrations: Registrations::default(),
             next_seq: 0,
         }
     }
@@ -266,35 +302,7 @@ impl PlayerStatisticsHistory {
         let next_seq = items.iter().map(|i| i.seq_id + 1).max().unwrap_or(0);
         let season_ledger: AppendLog<PlayerStatLedgerEntry> = items
             .iter()
-            .map(|i| PlayerStatLedgerEntry {
-                seq_id: i.seq_id,
-                season_start_year: i.season.start_year,
-                team_slug: i.team_slug.clone(),
-                team_name: i.team_name.clone(),
-                team_reputation: i.team_reputation,
-                league_slug: i.league_slug.clone(),
-                league_name: i.league_name.clone(),
-                competition_kind: i
-                    .statistics
-                    .appearance_evidence()
-                    .first()
-                    .and_then(|a| a.context.competition)
-                    .map_or(PlayerStatCompetitionKind::League, Into::into),
-                competition_slug: i
-                    .statistics
-                    .appearance_evidence()
-                    .first()
-                    .filter(|a| a.context.competition.is_some())
-                    .map_or_else(
-                        || i.league_slug.clone(),
-                        |a| a.context.competition_slug.clone(),
-                    ),
-                is_loan: i.is_loan,
-                transfer_fee: i.transfer_fee,
-                coverage_days: None,
-                spell_end: None,
-                statistics: i.statistics.clone(),
-            })
+            .map(PlayerStatisticsHistoryItem::ledger_entry)
             .collect();
         PlayerStatisticsHistory {
             items: AppendLog::from(items),
@@ -304,6 +312,7 @@ impl PlayerStatisticsHistory {
             current_secondary: Vec::new(),
             completed_loans: Vec::new(),
             loan_returns: Vec::new(),
+            registrations: Registrations::default(),
             next_seq,
         }
     }
@@ -371,12 +380,27 @@ impl PlayerStatisticsHistory {
         if statistics.total_games() == 0 {
             return;
         }
+        let active = self
+            .current
+            .iter()
+            .rev()
+            .find(|e| e.team_slug == team.slug && e.departed_date.is_none());
+        let is_loan = statistics
+            .appearance_evidence()
+            .first()
+            .map_or_else(|| active.is_some_and(|e| e.is_loan), |a| a.is_loan);
+        if competition_kind.counts_toward_career_history()
+            && let Some(spell) = active
+            && !self.registrations.official_cups.contains(&spell.seq_id)
+        {
+            self.registrations.official_cups.push(spell.seq_id);
+        }
         self.push_or_merge_ledger(
             season_start_year,
             team,
             competition_kind,
             competition_slug,
-            statistics.is_loan_spell(),
+            is_loan,
             None,
             None,
             None,
@@ -395,11 +419,12 @@ impl PlayerStatisticsHistory {
         coverage_days: Option<u16>,
         spell_end: Option<NaiveDate>,
         statistics: PlayerStatistics,
-    ) {
+    ) -> u32 {
         if let Some(existing) = self.season_ledger.find_mut(|e| {
             e.season_start_year == season_start_year
                 && e.team_slug == team.slug
                 && e.competition_kind == competition_kind
+                && e.league_slug == team.league_slug
                 && e.competition_slug == competition_slug
                 && e.is_loan == is_loan
         }) {
@@ -432,7 +457,7 @@ impl PlayerStatisticsHistory {
                 existing.league_name = team.league_name.clone();
                 existing.league_slug = team.league_slug.clone();
             }
-            return;
+            return existing.seq_id;
         }
         let seq = self.next_seq();
         self.season_ledger.push(PlayerStatLedgerEntry {
@@ -451,6 +476,7 @@ impl PlayerStatisticsHistory {
             spell_end,
             statistics,
         });
+        seq
     }
 
     /// Real time-at-club for one spell within one season, in days —
@@ -591,7 +617,14 @@ impl PlayerStatisticsHistory {
                 slice.season_start_year,
                 &team,
                 PlayerStatCompetitionKind::League,
-                slice.statistics.is_loan_spell(),
+                slice.statistics.appearance_evidence().first().map_or_else(
+                    || {
+                        self.current
+                            .iter()
+                            .any(|e| e.is_loan && e.departed_date.is_none())
+                    },
+                    |a| a.is_loan,
+                ),
                 None,
                 None,
                 None,
@@ -702,7 +735,7 @@ impl PlayerStatisticsHistory {
     /// page — the `RowKey` projection groups by `(season, team_slug,
     /// league_slug)`, so a blank slug here lands in a different bucket
     /// than the seeded entry that already has the league resolved.
-    fn push_new_entry(
+    pub(super) fn push_new_entry(
         &mut self,
         team: &TeamInfo,
         stats: PlayerStatistics,
@@ -792,7 +825,9 @@ impl PlayerStatisticsHistory {
     fn take_stale_candidates(&mut self, current_season: &Season) -> Vec<CurrentSeasonEntry> {
         let mut candidates: Vec<CurrentSeasonEntry> = Vec::new();
         self.current.retain(|e| {
-            if Season::from_date(e.joined_date).start_year < current_season.start_year {
+            if self.registrations.year_of(e) < current_season.start_year
+                && self.registrations.calendar(&e.league_slug).is_none()
+            {
                 candidates.push(e.clone());
                 false
             } else {
@@ -885,32 +920,7 @@ impl PlayerStatisticsHistory {
         let entry_season = Season::new(entry_year);
         let season_end = entry_season.end_date();
 
-        // Canonical-ledger mirror under the entry's own season —
-        // a manual move's pre-freeze flush must not strand the
-        // prior season in legacy `items` where the projection can't
-        // see it. Unconditional; the projection's coverage rule
-        // collapses noise rows.
-        let entry_team = TeamInfo {
-            name: entry.team_name.clone(),
-            slug: entry.team_slug.clone(),
-            reputation: entry.team_reputation,
-            league_name: entry.league_name.clone(),
-            league_slug: entry.league_slug.clone(),
-        };
-        let covered =
-            Self::spell_coverage_days(&entry_season, entry.joined_date, entry.departed_date);
-        let ended = Self::spell_last_day(&entry_season, entry.joined_date, entry.departed_date);
-        self.append_to_ledger(
-            entry_year,
-            &entry_team,
-            PlayerStatCompetitionKind::League,
-            entry.is_loan,
-            entry.transfer_fee,
-            Some(covered),
-            Some(ended),
-            entry.statistics.clone(),
-        );
-
+        self.file_spell(&entry, &entry_season, entry.statistics.clone());
         let games = entry.statistics.total_games();
         let has_fee = entry.transfer_fee.is_some();
         let is_initial_record = is_first_season && first_seq == Some(entry.seq_id);
@@ -1050,7 +1060,8 @@ impl PlayerStatisticsHistory {
         self.flush_stale_entries(date);
         self.upsert_current(from, old_stats, false, None, date);
         self.mark_departed(&from.slug, false, date);
-        self.push_new_entry(to, PlayerStatistics::default(), true, Some(loan_fee), date);
+        let seq = self.push_new_entry(to, PlayerStatistics::default(), true, Some(loan_fee), date);
+        self.note_loan(from, from, to, seq, date);
     }
 
     /// Record a loan buyout: the borrower exercised its option/obligation
@@ -1081,13 +1092,17 @@ impl PlayerStatisticsHistory {
     ) {
         self.upsert_current(borrowing, loan_stats, true, None, date);
         self.mark_departed(&borrowing.slug, true, date);
-        let buyout_season = Season::from_date(date).start_year;
+        let buyout_season = self.registrations.year(&borrowing.league_slug, date);
         self.current.retain(|e| {
             !(e.is_loan
                 && e.statistics.total_games() == 0
-                && Season::from_date(e.joined_date).start_year > buyout_season)
+                && self.registrations.year_of(e) > buyout_season)
         });
-        self.push_new_entry(buyer, PlayerStatistics::default(), false, Some(fee), date);
+        let seq = self.push_new_entry(buyer, PlayerStatistics::default(), false, Some(fee), date);
+        let loan = self.registrations.finish_loan(date);
+        if buyer.slug == borrowing.slug || loan.is_some_and(|l| buyer.slug == l.borrower.slug) {
+            self.registrations.purchases.push(seq);
+        }
     }
 
     pub fn record_loan_return(
@@ -1098,6 +1113,14 @@ impl PlayerStatisticsHistory {
         date: NaiveDate,
         cause: LoanReturnCause,
     ) {
+        if self
+            .registrations
+            .loans
+            .last()
+            .is_some_and(|l| l.end == Some(date) && l.restored.is_some_and(|r| r.cause == cause))
+        {
+            return;
+        }
         self.upsert_current(borrowing, remaining_stats, true, None, date);
 
         // Mark loan entry as departed — the player has returned.
@@ -1117,17 +1140,24 @@ impl PlayerStatisticsHistory {
         // still removed. Without this, year 2+ of a multi-season loan whose
         // contract expired just before the season-end snapshot was purged and
         // fell back to a parent-club row (the reported Bari case).
-        let return_season = Season::from_date(date).start_year;
+        let return_season = self.registrations.year(&borrowing.league_slug, date);
         self.current.retain(|e| {
             !(e.is_loan
                 && e.statistics.total_games() == 0
-                && Season::from_date(e.joined_date).start_year > return_season)
+                && self.registrations.year_of(e) > return_season)
         });
 
         // Restore the player's parent-club spell now that he is back, and
         // record the return against it.
         let parent_seq = self.restore_parent_spell_on_return(parent, date);
         self.record_return_event(parent_seq, date, cause);
+        if let Some(loan) = self.registrations.finish_loan(date) {
+            loan.restored = Some(LoanReturn {
+                parent_seq,
+                date,
+                cause,
+            });
+        }
     }
 
     /// One return event per restored parent spell: a later return to the
@@ -1150,58 +1180,42 @@ impl PlayerStatisticsHistory {
         }
     }
 
-    /// Bring the parent-club spell back to life when a loan ends (natural
-    /// return or cancel). The parent spell the loan interrupted is the most
-    /// recent departed non-loan entry.
-    ///
-    /// Crucially, when that spell already booked real appearances this
-    /// season — a mid-season loan-out, or a return→re-loan→return bounce
-    /// where an earlier River stint played games — it must NOT be
-    /// reactivated. The projection replaces an ACTIVE spell's stored
-    /// snapshot with the live counter (which restarts at 0 on return), so
-    /// reactivating a played spell silently discards those appearances —
-    /// the reported "returned to River Plate but the season's apps are
-    /// stuck / lost after loaning out and back" bug. Keep the played stint
-    /// DEPARTED as a frozen slice and open a FRESH 0-app active spell; the
-    /// `(season, team, league)` grouping folds both into one row that reads
-    /// pre-loan apps + post-return apps. This mirrors
-    /// [`Self::record_intra_club_move`]'s "open a fresh spell, never
-    /// reactivate a played one" rule, which was introduced for the same
-    /// snapshot-vs-live conflict.
-    ///
-    /// A pure 0-app registration (departed the day the loan began) carries
-    /// nothing to lose, so it is reactivated as before — adopting the live
-    /// counter is exact — with its `joined_date` reset to the return so
-    /// post-loan time-at-club is measured from today. When no parent entry
-    /// exists at all (the season-end snapshot drained `current` before the
-    /// return ran) a fresh one is created.
+    /// Reuse an empty slot only for the returning squad. A played or cup-only
+    /// stint must remain closed so the new live counter cannot overwrite it.
     fn restore_parent_spell_on_return(&mut self, parent: &TeamInfo, date: NaiveDate) -> u32 {
-        if let Some(pos) = self
+        if let Some(entry) = self
             .current
             .iter()
-            .rposition(|e| !e.is_loan && e.departed_date.is_some())
+            .rev()
+            .find(|e| !e.is_loan && e.team_slug == parent.slug && e.departed_date.is_none())
         {
-            if self.current[pos].statistics.total_games() > 0 {
-                self.push_new_entry(parent, PlayerStatistics::default(), false, None, date)
-            } else {
-                let entry = &mut self.current[pos];
-                entry.departed_date = None;
-                // Reset joined_date to the return date for post-loan time
-                // calculation (a fee-carrying signing keeps its own join).
-                if entry.transfer_fee.is_none() {
-                    entry.joined_date = date;
-                }
-                entry.seq_id
-            }
-        } else if let Some(active) = self.current.iter().rev().find(|e| !e.is_loan) {
-            // A parent spell is already active — the return belongs to it.
-            active.seq_id
-        } else {
-            // No parent entry exists — happens when the season-end snapshot
-            // drained `current` before the loan return ran. Create one so the
-            // parent club has a current-season entry the projection can show.
-            self.push_new_entry(parent, PlayerStatistics::default(), false, None, date)
+            return entry.seq_id;
         }
+        let source = self.registrations.loans.last();
+        let same_squad = |e: &CurrentSeasonEntry| {
+            !e.is_loan
+                && e.team_slug == parent.slug
+                && e.departed_date.is_some()
+                && source.is_none_or(|loan| loan.source_seq == e.seq_id)
+                && (parent.league_slug.is_empty() || parent.league_slug == e.league_slug)
+        };
+        if let Some(entry) = self.current.iter_mut().rev().find(|e| same_squad(e))
+            && entry.statistics.total_games() == 0
+            && !self.season_ledger.iter().any(|e| {
+                e.team_slug == parent.slug
+                    && !e.is_loan
+                    && e.competition_kind.counts_toward_career_history()
+                    && e.season_start_year == self.registrations.year_of(entry)
+                    && e.statistics.total_games() > 0
+            })
+        {
+            entry.departed_date = None;
+            if entry.transfer_fee.is_none() {
+                entry.joined_date = date;
+            }
+            return entry.seq_id;
+        }
+        self.push_new_entry(parent, PlayerStatistics::default(), false, None, date)
     }
 
     pub fn record_cancel_loan(
@@ -1212,25 +1226,13 @@ impl PlayerStatisticsHistory {
         _is_loan: bool,
         date: NaiveDate,
     ) {
-        self.upsert_current(borrowing, old_stats, true, None, date);
-
-        // Mark loan entry as departed
-        self.mark_departed(&borrowing.slug, true, date);
-
-        // Purge future-season phantom loan seeds exactly like
-        // `record_loan_return`: a cancelled multi-season loan can leave a
-        // 0-game re-seed stamped for a season the spell never reached.
-        let cancel_season = Season::from_date(date).start_year;
-        self.current.retain(|e| {
-            !(e.is_loan
-                && e.statistics.total_games() == 0
-                && Season::from_date(e.joined_date).start_year > cancel_season)
-        });
-
-        // Restore the parent-club spell — identical rules to a natural
-        // loan return (never reactivate a played stint; see the helper).
-        let parent_seq = self.restore_parent_spell_on_return(parent, date);
-        self.record_return_event(parent_seq, date, LoanReturnCause::Cancellation);
+        self.record_loan_return(
+            old_stats,
+            borrowing,
+            parent,
+            date,
+            LoanReturnCause::Cancellation,
+        );
     }
 
     /// Record a release to the free-agent pool. Snapshots in-flight stats
@@ -1246,6 +1248,7 @@ impl PlayerStatisticsHistory {
         from: &TeamInfo,
         date: NaiveDate,
     ) {
+        self.registrations.releases.push(date);
         self.upsert_current(from, last_stats, false, None, date);
         self.mark_departed(&from.slug, false, date);
     }
@@ -1261,6 +1264,9 @@ impl PlayerStatisticsHistory {
         is_loan: bool,
         date: NaiveDate,
     ) {
+        if is_loan {
+            self.registrations.finish_loan(date);
+        }
         self.upsert_current(from, last_stats, is_loan, None, date);
         self.mark_departed(&from.slug, is_loan, date);
     }
@@ -1302,12 +1308,15 @@ impl PlayerStatisticsHistory {
         &mut self,
         old_stats: PlayerStatistics,
         from: &TeamInfo,
-        _parent: &TeamInfo,
+        parent: &TeamInfo,
         to: &TeamInfo,
         _is_loan: bool,
         date: NaiveDate,
     ) {
         self.record_loan(old_stats, from, to, 0.0, date);
+        if let Some(loan) = self.registrations.loans.last_mut() {
+            loan.owner.clone_from(&parent.slug);
+        }
     }
 
     /// Drain any `current` entry whose `joined_date` season is earlier
@@ -1364,7 +1373,7 @@ impl PlayerStatisticsHistory {
         let mut last_thread_year = self.last_thread_year(fallback_team);
 
         for entry in stale {
-            let entry_year = Season::from_date(entry.joined_date).start_year;
+            let entry_year = self.registrations.year_of(&entry);
             if self.flush_stale_seed_entry(entry, &context) {
                 last_thread_year = Some(
                     last_thread_year
@@ -1402,8 +1411,9 @@ impl PlayerStatisticsHistory {
     fn take_stale_seed_entries(&mut self, target_season_start: u16) -> Vec<CurrentSeasonEntry> {
         let mut stale: Vec<CurrentSeasonEntry> = Vec::new();
         self.current.retain(|e| {
-            let entry_season = Season::from_date(e.joined_date);
-            let covered = Self::spell_coverage_days(&entry_season, e.joined_date, e.departed_date);
+            let entry_season = Season::new(self.registrations.year_of(e));
+            let (open, close) = self.registrations.window(&e.league_slug, &entry_season);
+            let covered = (close - e.joined_date.max(open)).num_days();
             let is_stale_seed =
                 e.statistics.total_games() == 0 && e.departed_date.is_none() && covered > 0;
             if entry_season.start_year < target_season_start && is_stale_seed {
@@ -1431,10 +1441,10 @@ impl PlayerStatisticsHistory {
         entry: CurrentSeasonEntry,
         context: &StaleSeedContext,
     ) -> bool {
-        let entry_season = Season::from_date(entry.joined_date);
+        let entry_season = Season::new(self.registrations.year_of(&entry));
         let entry_year = entry_season.start_year;
 
-        self.mirror_seed_ledger(&entry, &entry_season, entry_year);
+        self.file_spell(&entry, &entry_season, entry.statistics.clone());
 
         // Already-frozen for this season? Merge stats/fee instead of
         // re-pushing — same-season duplicates are collapsed by
@@ -1493,26 +1503,23 @@ impl PlayerStatisticsHistory {
     /// and the gap-filler invents a parent-club row for it. Written
     /// unconditionally — the projection's coverage rule collapses any
     /// noise this adds.
-    fn mirror_seed_ledger(&mut self, entry: &CurrentSeasonEntry, season: &Season, year: u16) {
-        let entry_team = TeamInfo {
-            name: entry.team_name.clone(),
-            slug: entry.team_slug.clone(),
-            reputation: entry.team_reputation,
-            league_name: entry.league_name.clone(),
-            league_slug: entry.league_slug.clone(),
-        };
-        let covered = Self::spell_coverage_days(season, entry.joined_date, entry.departed_date);
-        let ended = Self::spell_last_day(season, entry.joined_date, entry.departed_date);
-        self.append_to_ledger(
-            year,
-            &entry_team,
+    fn file_spell(&mut self, entry: &CurrentSeasonEntry, season: &Season, stats: PlayerStatistics) {
+        let (open, close) = self.registrations.window(&entry.league_slug, season);
+        let until = entry.departed_date.unwrap_or(close).min(close);
+        let coverage = (until - entry.joined_date.max(open)).num_days().max(0) as u16;
+        let played = stats.total_games() > 0;
+        let ledger = self.push_or_merge_ledger(
+            season.start_year,
+            &entry.team_info(),
             PlayerStatCompetitionKind::League,
+            entry.league_slug.clone(),
             entry.is_loan,
             entry.transfer_fee,
-            Some(covered),
-            Some(ended),
-            entry.statistics.clone(),
+            Some(coverage),
+            Some(until.max(open.min(entry.joined_date))),
+            stats,
         );
+        self.registrations.file(ledger, entry, played);
     }
 
     fn merge_seed_into_frozen(&mut self, entry: &CurrentSeasonEntry, entry_year: u16, games: u16) {
@@ -1558,6 +1565,21 @@ impl PlayerStatisticsHistory {
         let Some(start) = last_thread_year else {
             return;
         };
+        // An uninterrupted home registration is the only basis for a
+        // quiet home year. Loan intervals are reconstructed at the borrower.
+        if fallback_is_loan
+            || self.registrations.releases.iter().any(|date| {
+                let year = self.registrations.year(&fallback_team.league_slug, *date);
+                (start..target_season_start).contains(&year)
+            })
+            || self.season_ledger.iter().any(|e| {
+                (start..target_season_start).contains(&e.season_start_year)
+                    && e.competition_kind == PlayerStatCompetitionKind::League
+                    && (e.is_loan || e.team_slug != fallback_team.slug)
+            })
+        {
+            return;
+        }
         for year in start.saturating_add(1)..target_season_start {
             let already_present = self
                 .items
@@ -1610,8 +1632,7 @@ impl PlayerStatisticsHistory {
         let is_loan = self.season_end_loan_flag(team, is_loan);
         self.flush_prior_season_seeds(season.start_year, team, is_loan);
 
-        let carried =
-            CarriedSeasonSpells::new(&self.current, team, &current_stats, &season, is_loan);
+        let carried = CarriedSeasonSpells::new(self, team, &current_stats, &season, is_loan);
         self.append_season_ledger_rows(
             &season,
             &current_stats,
@@ -1677,95 +1698,48 @@ impl PlayerStatisticsHistory {
         // calls below don't conflict with the iteration borrow. Each
         // entry carries its real time-at-club (join→departure clamped
         // to the closing season's window).
-        type ClosingEntry = (
-            u32,
-            TeamInfo,
-            bool,
-            Option<f64>,
-            PlayerStatistics,
-            u16,
-            NaiveDate,
-        );
-        let entries_snapshot: Vec<ClosingEntry> = self
-            .current
-            .iter()
-            .map(|entry| {
-                (
-                    entry.seq_id,
-                    TeamInfo {
-                        name: entry.team_name.clone(),
-                        slug: entry.team_slug.clone(),
-                        reputation: entry.team_reputation,
-                        league_name: entry.league_name.clone(),
-                        league_slug: entry.league_slug.clone(),
-                    },
-                    entry.is_loan,
-                    entry.transfer_fee,
-                    entry.statistics.clone(),
-                    Self::spell_coverage_days(season, entry.joined_date, entry.departed_date),
-                    Self::spell_last_day(season, entry.joined_date, entry.departed_date),
-                )
-            })
-            .collect();
-        let mut closing_team_recorded = false;
-        let closing_seq = self
-            .current
-            .iter()
-            .rev()
-            .find(|e| e.team_slug == team.slug && e.is_loan == is_loan && e.departed_date.is_none())
-            .map(|e| e.seq_id);
-        for (
-            entry_seq,
-            entry_team,
-            entry_loan,
-            entry_fee,
-            entry_stats,
-            entry_coverage,
-            entry_end,
-        ) in entries_snapshot
-        {
-            if carried.is_entry(entry_seq) {
+        let mut recorded = false;
+        for entry in self.current.clone() {
+            if carried.is_entry(entry.seq_id) {
                 continue;
             }
-            let mut stats = entry_stats;
-            if Some(entry_seq) == closing_seq {
+            let mut stats = entry.statistics.clone();
+            if entry.team_slug == team.slug
+                && entry.is_loan == is_loan
+                && entry.departed_date.is_none()
+                && !recorded
+            {
                 stats.merge_from(current_stats);
-                closing_team_recorded = true;
+                recorded = true;
             }
-            self.append_to_ledger(
-                season.start_year,
-                &entry_team,
-                PlayerStatCompetitionKind::League,
-                entry_loan,
-                entry_fee,
-                Some(entry_coverage),
-                Some(entry_end),
-                stats,
-            );
+            // A departed foreign spell can still be in the local player's
+            // pending list when a different country's season closes.
+            let filed = if entry.departed_date.is_some()
+                && self.registrations.calendar(&entry.league_slug).is_some()
+            {
+                Season::new(self.registrations.year_of(&entry))
+            } else {
+                season.clone()
+            };
+            self.file_spell(&entry, &filed, stats);
         }
-        if !closing_team_recorded && !carried.is_pair(&team.slug, is_loan) {
-            // No matching current entry (e.g. mid-season loan return at
-            // a club we never created a current row for) — record the
-            // closing team's contribution directly so the row exists.
-            // Time at the club is estimated from the last transfer date,
-            // matching the join_date fallback the items drain uses.
-            let joined = last_transfer_date.unwrap_or_else(|| season.start_date());
+        if !recorded && !carried.is_pair(&team.slug, is_loan) {
+            let (open, close) = self.registrations.window(&team.league_slug, season);
+            let joined = last_transfer_date.unwrap_or(open).max(open);
             self.append_to_ledger(
                 season.start_year,
                 team,
                 PlayerStatCompetitionKind::League,
                 is_loan,
                 None,
-                Some(Self::spell_coverage_days(season, joined, None)),
-                Some(Self::spell_last_day(season, joined, None)),
+                Some((close - joined).num_days().max(0) as u16),
+                Some(close),
                 current_stats.clone(),
             );
         }
     }
 
-    /// This season already has a frozen row: merge the remaining stats,
-    /// freeze any meaningful current entries the frozen set doesn't cover,
-    /// then re-seed the next season.
+    /// Merge additional visits into a season already present in the legacy summary.
     fn finish_into_frozen_season(
         &mut self,
         season: Season,
@@ -1817,13 +1791,11 @@ impl PlayerStatisticsHistory {
 
         // Re-seed for next season — carry a summer-window move's fee
         // forward so the destination row shows it where it's played.
-        let new_season_start = Season::new(season.start_year + 1).start_date();
-        self.upsert_current(
+        self.reseed(
             team,
-            PlayerStatistics::default(),
             is_loan,
             carried.reseed_fee(&team.slug, is_loan),
-            new_season_start,
+            season.start_year + 1,
         );
     }
 
@@ -1924,13 +1896,11 @@ impl PlayerStatisticsHistory {
         // Seed the new season with an empty entry for the current club —
         // carrying a summer-window move's fee forward so the destination
         // row shows it in the season its games are played.
-        let new_season_start = Season::new(season.start_year + 1).start_date();
-        self.upsert_current(
+        self.reseed(
             team,
-            PlayerStatistics::default(),
             is_loan,
             carried.reseed_fee(&team.slug, is_loan),
-            new_season_start,
+            season.start_year + 1,
         );
     }
 
@@ -4530,6 +4500,80 @@ mod loan_return_tests {
             reputation: 5_000,
             league_name: String::new(),
             league_slug: String::new(),
+        }
+    }
+
+    #[test]
+    fn unrelated_departure_does_not_capture_a_return_or_an_onward_loan() {
+        for cause in [
+            LoanReturnCause::EndOfSpell,
+            LoanReturnCause::Recall,
+            LoanReturnCause::Cancellation,
+        ] {
+            let mut h = PlayerStatisticsHistory::new();
+            let start = d(2026, 8, 2);
+            let date = d(2027, 1, 1);
+            h.record_departure_loan(
+                Default::default(),
+                &team("reserve"),
+                &team("owner"),
+                &team("one"),
+                false,
+                start,
+            );
+            h.push_new_entry(&team("other"), Default::default(), false, None, start);
+            h.mark_departed("other", false, date);
+            for _ in 0..2 {
+                h.record_loan_return(
+                    Default::default(),
+                    &team("one"),
+                    &team("owner"),
+                    date,
+                    cause,
+                );
+            }
+            assert_eq!(h.loan_returns.len(), 1);
+            let event = h.loan_returns[0];
+            assert_eq!(event.cause, cause);
+            assert_eq!(h.active_team_slug(), Some("owner"));
+            assert_eq!(h.registrations.loans[0].owner, "owner");
+            h.record_loan(Default::default(), &team("owner"), &team("two"), 0.0, date);
+            h.record_loan_return(
+                Default::default(),
+                &team("two"),
+                &team("owner"),
+                d(2027, 3, 1),
+                LoanReturnCause::Recall,
+            );
+            h.record_season_end(
+                Season::new(2026),
+                PlayerStatistics {
+                    played: 1,
+                    ..Default::default()
+                },
+                &team("owner"),
+                false,
+                None,
+            );
+            let owner = h
+                .season_ledger
+                .iter()
+                .find(|e| e.team_slug == "owner")
+                .unwrap();
+            assert_ne!(owner.seq_id, event.parent_seq);
+            assert!(
+                h.registrations
+                    .filed
+                    .iter()
+                    .any(|s| s.ledger == owner.seq_id && s.source == event.parent_seq)
+            );
+            assert_eq!(h.registrations.loans[0].restored, Some(event));
+            assert_eq!(
+                h.registrations.loans[1].restored.unwrap().cause,
+                LoanReturnCause::Recall
+            );
+            assert_eq!(h.registrations.loans[1].start, date);
+            assert_eq!(h.registrations.loans[0].end, Some(date));
         }
     }
 

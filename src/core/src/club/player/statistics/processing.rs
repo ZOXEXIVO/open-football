@@ -118,29 +118,27 @@ impl Player {
             .record_friendly(season_year, team, source_slug, friendly);
     }
 
-    /// Season anchor for an inter-spell drain: the campaign of the spell
-    /// being closed — its active `current` entry's join-date season,
-    /// clamped up to one past the last frozen League season (the same
-    /// formula the History projection uses to label the spell's League
-    /// row). Falls back to the event date's season when no entry exists.
-    ///
-    /// Stamping the drained cup / friendly slices with this anchor
-    /// instead of the raw event date keeps every bucket of one spell in
-    /// one (season, team) History row. With the event date, a
-    /// calendar-year-league spell joined Jan–Jul forks as soon as the
-    /// closing event lands on or after Aug 1: the reported Sokolić case,
-    /// where a Quilmes loan joined 14 Feb and cancelled 22 Aug rendered
-    /// its league apps under 2026/27 and its Copa Argentina apps under a
-    /// second 2027/28 Quilmes row — one Argentine campaign, two rows.
+    /// Drain all competitions into the campaign of the closing spell.
+    /// A calendar-year competition can cross August without changing
+    /// campaigns. Old records without a calendar use the legacy floor.
     fn spell_season_anchor(&self, team_slug: &str, date: NaiveDate) -> u16 {
-        self.statistics_history
+        let history = &self.statistics_history;
+        if let Some(entry) = history
             .current
             .iter()
             .rev()
             .find(|e| e.team_slug == team_slug && e.departed_date.is_none())
-            .map(|e| Season::from_date(e.joined_date).start_year)
-            .unwrap_or_else(|| Season::from_date(date).start_year)
-            .max(self.statistics_history.frozen_league_season_floor())
+        {
+            if history.registrations.calendar(&entry.league_slug).is_some() {
+                return history.registrations.year_of(entry);
+            }
+            return Season::from_date(entry.joined_date)
+                .start_year
+                .max(history.frozen_league_season_floor());
+        }
+        Season::from_date(date)
+            .start_year
+            .max(history.frozen_league_season_floor())
     }
 
     pub fn cup_tied_in(&self, competition: &str, team: &str, date: NaiveDate) -> bool {
@@ -755,6 +753,75 @@ mod tests {
             played,
             goals,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn calendar_loan_keeps_league_cup_and_friendly_across_august() {
+        use crate::league::{DayMonthPeriod, SeasonCalendar};
+        use crate::{CompetitionStatistics, PlayerLiveStatsInput, PlayerStatisticsProjection};
+        let mut p = make_player();
+        let parent = team_with_league("Parent", "parent", "Home", "home");
+        let borrower = team_with_league("River", "river", "Argentina", "arg");
+        p.statistics_history.remember_calendar(
+            "arg",
+            SeasonCalendar::new(
+                &DayMonthPeriod::new(1, 2, 31, 12),
+                &DayMonthPeriod::new(1, 1, 15, 12),
+            ),
+        );
+        p.on_loan(&parent, &borrower, 0.0, make_date(2027, 2, 14));
+        p.statistics = make_stats(1, 0);
+        p.friendly_statistics = make_stats(2, 1);
+        p.cup_statistics_by_competition.push(CompetitionStatistics {
+            competition_slug: "copa".into(),
+            statistics: make_stats(1, 1),
+        });
+        p.on_cancel_loan(&borrower, &parent, make_date(2027, 9, 10));
+        for frozen in [false, true] {
+            if frozen {
+                p.on_season_end(Season::new(2027), &parent, make_date(2028, 8, 10));
+            }
+            let live = PlayerLiveStatsInput {
+                league: &p.statistics,
+                friendly: &p.friendly_statistics,
+                cups: &[],
+                friendly_source_slug: "",
+            };
+            let report = PlayerStatisticsProjection::player_history_table(
+                &p.statistics_history,
+                &live,
+                make_date(2028, 9, 10),
+            );
+            let rows: Vec<_> = report
+                .rows
+                .iter()
+                .filter(|s| s.row.team_slug == "river")
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (
+                    rows[0].row.season.start_year,
+                    rows[0].row.is_loan,
+                    report.totals.total_games()
+                ),
+                (2027, true, 2)
+            );
+            assert_eq!(
+                rows[0]
+                    .competitions
+                    .iter()
+                    .map(|c| c.statistics.total_games())
+                    .collect::<Vec<_>>(),
+                [1, 1, 2]
+            );
+            assert!(
+                p.statistics_history
+                    .season_ledger
+                    .iter()
+                    .filter(|e| e.team_slug == "river")
+                    .all(|e| e.is_loan && e.season_start_year == 2027)
+            );
         }
     }
 
@@ -1597,8 +1664,9 @@ mod tests {
                 );
             }
             assert!(
-                !rows.iter().any(|r| r.1 == "juventus"),
-                "{label}: no parent registration in a loan season: {rows:?}"
+                rows.iter().filter(|r| r.1 == "juventus").count() == 1
+                    && rows.last() == Some(&(2026, "juventus".to_string(), false, 0)),
+                "{label}: only the first registration survives below the loan: {rows:?}"
             );
         };
         expect(
@@ -1747,8 +1815,8 @@ mod tests {
             "a six-week 0-app loan is still a real spell and must show: {early:?}"
         );
         assert!(
-            !early.iter().any(|r| r.0 == 2026 && r.1 == "juventus"),
-            "the empty parent registration must stay hidden: {early:?}"
+            early.last() == Some(&(2026, "juventus".into(), false, 0)),
+            "the first registration stays below the loan: {early:?}"
         );
 
         let late = drive(make_date(2027, 2, 20));
@@ -2007,18 +2075,16 @@ mod tests {
         );
         // Within 2026/27 the loan row sits above the 0-app parent
         // registration row — the loan is the season's real story.
-        let naxxar_pos = rows
-            .iter()
-            .position(|r| r.0 == 2026 && r.1 == "naxxar-lions")
-            .unwrap();
-        let floriana_pos = rows
-            .iter()
-            .position(|r| r.0 == 2026 && r.1 == "floriana")
-            .expect("parent registration row must exist");
+        assert!(!rows.iter().any(|r| r.0 == 2026 && r.1 == "floriana"));
         assert!(
-            naxxar_pos < floriana_pos,
-            "loan row must render above the parent registration row: {rows:?}"
+            p.statistics_history
+                .season_ledger
+                .iter()
+                .any(|r| r.season_start_year == 2026
+                    && r.team_slug == "floriana"
+                    && r.transfer_fee == Some(50_000.0))
         );
+        assert_eq!(rows.iter().filter(|r| r.1 == "naxxar-lions").count(), 2);
     }
 
     // ---------------------------------------------------------------
@@ -4818,9 +4884,10 @@ mod tests {
                 ("inter".to_string(), 2028, true),
                 ("inter".to_string(), 2027, true),
                 ("inter".to_string(), 2026, true),
+                ("river-plate".to_string(), 2026, false),
             ],
             "clean career thread: Palermo loan on top, three consecutive Inter \
-             loan years; the River registration is hidden"
+             loan years followed by the River origin"
         );
     }
 
@@ -4919,8 +4986,7 @@ mod tests {
             "the Danubio 2028/29 loan row must be present; got {order:?}"
         );
 
-        // Full expected top-to-bottom thread. The River origin registration
-        // belongs to a loan season and is hidden too.
+        // The River origin survives below the three loan years.
         assert_eq!(
             order,
             vec![
@@ -4928,6 +4994,7 @@ mod tests {
                 ("danubio".to_string(), 2028, true),
                 ("danubio".to_string(), 2027, true),
                 ("danubio".to_string(), 2026, true),
+                ("river-plate".to_string(), 2026, false),
             ],
             "River traceable down the page: 2029/30 → the Danubio loans"
         );
@@ -5208,10 +5275,8 @@ mod drain_invariants_tests {
     }
 
     #[test]
-    fn loan_with_main_team_as_source_hides_loan_club() {
-        // Characterizes the bug: passing the club Main team (the old web
-        // behaviour) instead of the squad the player occupies leaves the
-        // "rodina-2" spell active, so the borrowing club is hidden.
+    fn loan_with_stale_second_team_source_keeps_the_registered_borrower() {
+        // A legacy manual move could leave a second active slot behind.
         let (mut p, main, _second) = player_on_second_team();
         let barca = team("Barcelona", "barcelona", "la-liga");
 
@@ -5219,10 +5284,10 @@ mod drain_invariants_tests {
 
         let rows = history_rows(&p, d(2027, 11, 20));
         assert!(
-            !rows.iter().any(|s| s == "barcelona"),
-            "with the wrong (Main) source the loan club is hidden — this is the \
-             bug the web fix prevents (rows: {rows:?})"
+            rows.iter().any(|s| s == "barcelona"),
+            "the completed loan must remain visible with a stale source: {rows:?}"
         );
+        assert_eq!(p.statistics_history.active_current_count(), 2);
     }
 
     #[test]

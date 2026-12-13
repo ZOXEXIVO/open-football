@@ -81,6 +81,7 @@ impl LeagueSeason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeasonCalendar {
     opening: (u32, u32),
+    closing: (u32, u32),
     crosses_new_year: bool,
     turnover_lead: i64,
 }
@@ -112,6 +113,7 @@ impl SeasonCalendar {
                 starting_half.from_month as u32,
                 starting_half.from_day as u32,
             ),
+            closing: (ending_half.to_month as u32, ending_half.to_day as u32),
             crosses_new_year,
             turnover_lead: off_season.max(0) / 2,
         }
@@ -125,6 +127,23 @@ impl SeasonCalendar {
             shifted.year() - 1
         };
         self.season_opening_in(year)
+    }
+
+    /// The scheduled playing dates, distinct from the off-season turnover.
+    pub fn playing_window(&self, opening_year: u16) -> (NaiveDate, NaiveDate) {
+        let season = self.season_opening_in(i32::from(opening_year));
+        let date = |year, (month, day)| {
+            NaiveDate::from_ymd_opt(year, month, day)
+                .or_else(|| NaiveDate::from_ymd_opt(year, month, 28))
+                .expect("validated league month")
+        };
+        (
+            date(season.opening_year, self.opening),
+            date(
+                season.opening_year + i32::from(season.crosses_new_year),
+                self.closing,
+            ),
+        )
     }
 
     pub fn season_opening_in(&self, year: i32) -> LeagueSeason {

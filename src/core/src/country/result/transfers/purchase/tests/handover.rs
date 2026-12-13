@@ -1,6 +1,10 @@
 use super::*;
 use crate::PlayerPositionType;
+use crate::club::player::statistics::{
+    PlayerHistoryTable, PlayerLiveStatsInput, PlayerStatisticsHistory, PlayerStatisticsProjection,
+};
 use crate::country::result::CountryResult;
+use crate::league::DayMonthPeriod;
 use crate::transfers::deal::TransferClause;
 use crate::transfers::deal::pitch::{PitchClaim, PitchGround, RecruitmentPitch};
 
@@ -415,4 +419,114 @@ fn future_bid_is_selectable() {
         against(&data, 3, January::end()),
         EligibilityDecision::SoftLimited { .. }
     ));
+}
+
+impl Delivery {
+    fn history(data: &SimulatorData) -> PlayerHistoryTable {
+        let (p, team) = data.player_with_team(44).unwrap();
+        let live = PlayerLiveStatsInput {
+            league: &p.statistics,
+            friendly: &p.friendly_statistics,
+            cups: &[],
+            friendly_source_slug: "",
+        };
+        PlayerStatisticsProjection::history_for_player(p, Some(team), data, &live)
+    }
+
+    fn with_appearances(buyer: u32) -> SimulatorData {
+        let mut data = Self::arranged(buyer, Self::july(), None);
+        // Keep the July handover in the same campaign as the spring games.
+        let settings = &mut data.country_mut(1).unwrap().leagues.leagues[0].settings;
+        settings.season_starting_half = DayMonthPeriod::new(1, 2, 31, 12);
+        settings.season_ending_half = DayMonthPeriod::new(1, 1, 15, 12);
+        let calendar = settings.season_calendar();
+        let side = |id| {
+            let mut info = data.team(id).unwrap().history_info();
+            info.league_slug = "italy".into();
+            info.league_name = "League".into();
+            info
+        };
+        let (owner, borrower) = (side(10), side(20));
+        let p = data.player_mut(44).unwrap();
+        p.statistics_history = PlayerStatisticsHistory::new();
+        p.statistics_history.remember_calendar("italy", calendar);
+        p.statistics_history.record_loan(
+            Default::default(),
+            &owner,
+            &borrower,
+            0.0,
+            TestDate::on(2026, 7, 1),
+        );
+        p.statistics.played = 4;
+        data.country_mut(1)
+            .unwrap()
+            .snapshot_season_statistics(TestDate::on(2027, 2, 1));
+        data.player_mut(44).unwrap().statistics.played = 8;
+        data.date = Self::july().and_hms_opt(12, 0, 0).unwrap();
+        data
+    }
+
+    fn check_appearances(data: &SimulatorData, buyer: u32, games: u16) {
+        let history = Self::history(data);
+        let campaign: Vec<_> = history
+            .rows
+            .iter()
+            .filter(|s| s.row.season.start_year == 2027)
+            .map(|s| {
+                (
+                    s.row.team_slug.as_str(),
+                    s.row.is_loan,
+                    s.row.statistics.total_games(),
+                    s.row.transfer_fee,
+                    s.buyout_fee,
+                )
+            })
+            .collect();
+        let loan = ("club-2", true, 8, Some(0.0), None);
+        let fee = Some(900_000.0);
+        if buyer == 2 && games == 0 {
+            assert_eq!(campaign, [("club-2", true, 8, Some(0.0), fee)]);
+        } else {
+            assert_eq!(
+                campaign,
+                [
+                    (
+                        if buyer == 2 { "club-2" } else { "club-3" },
+                        false,
+                        games,
+                        fee,
+                        None
+                    ),
+                    loan
+                ]
+            );
+        }
+        assert_eq!(history.totals.total_games(), 12 + games);
+        assert!(history.rows.iter().any(|s| s.row.season.start_year == 2026
+            && s.row.is_loan
+            && s.row.statistics.total_games() == 4
+            && s.buyout_fee.is_none()));
+    }
+}
+
+#[test]
+fn settlement_history_keeps_the_loan_separate_from_either_buyers_games() {
+    for buyer in [2, 3] {
+        let mut data = Delivery::with_appearances(buyer);
+        let before = Delivery::history(&data);
+        assert_eq!(before.totals.total_games(), 12);
+        assert!(before.rows.iter().all(|s| s.buyout_fee.is_none()));
+        Delivery::settle(&mut data, Delivery::july());
+        Delivery::check(&data, buyer, Delivery::july());
+        Delivery::check_appearances(&data, buyer, 0);
+        data.player_mut(44).unwrap().statistics.played = 5;
+        Delivery::check_appearances(&data, buyer, 5);
+        let rollover = TestDate::on(2028, 2, 1);
+        data.date = rollover.and_hms_opt(12, 0, 0).unwrap();
+        data.country_mut(1)
+            .unwrap()
+            .snapshot_season_statistics(rollover);
+        Delivery::check_appearances(&data, buyer, 5);
+        Delivery::check(&data, buyer, Delivery::july());
+    }
 }

@@ -142,10 +142,10 @@ fn editor_loan_registers_once_at_home_and_abroad() {
 /// A cross-calendar pair: one club stays in the May-closing country and
 /// the other moves to a December-closing Argentina. `owner_in_argentina`
 /// selects the reported Sokolić/Bari direction or the reverse one.
-struct CrossCalendarFixture;
+pub(super) struct CrossCalendarFixture;
 
 impl CrossCalendarFixture {
-    fn world(owner_in_argentina: bool) -> (SimulatorData, DeferredTransfer) {
+    pub(super) fn world(owner_in_argentina: bool) -> (SimulatorData, DeferredTransfer) {
         let (mut data, transfer) = Fx::world(false);
         let moved_club_id = if owner_in_argentina { 100 } else { 200 };
         let clubs = &mut data.continents[0].countries[0].clubs;
@@ -153,7 +153,11 @@ impl CrossCalendarFixture {
             .iter()
             .position(|club| club.id == moved_club_id)
             .unwrap();
-        let moved = clubs.remove(position);
+        let mut moved = clubs.remove(position);
+        // League ids are global in the world indexes.
+        for team in &mut moved.teams.teams {
+            team.league_id = team.league_id.map(|id| id + 100);
+        }
         let calendar_league = |id: u32, name: &str, slug: &str| {
             League::new(
                 id,
@@ -181,8 +185,8 @@ impl CrossCalendarFixture {
             .continent_id(1)
             .reputation(5_500)
             .leagues(LeagueCollection::new(vec![
-                calendar_league(10, "Primera Division", "primera-division"),
-                calendar_league(11, "Primera B", "primera-b"),
+                calendar_league(110, "Primera Division", "primera-division"),
+                calendar_league(111, "Primera B", "primera-b"),
             ]))
             .clubs(vec![moved])
             .build()

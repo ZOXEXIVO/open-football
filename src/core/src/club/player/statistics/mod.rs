@@ -6,6 +6,7 @@ mod performance;
 mod processing;
 mod projection;
 mod recruitment;
+mod registrations;
 mod stuck_career;
 pub(crate) mod types;
 

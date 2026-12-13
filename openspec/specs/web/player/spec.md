@@ -179,13 +179,12 @@ their order, or how each card is rendered.
 
 ### Requirement: Player career history page
 The system SHALL provide, for a player, a season-by-season career table (club, loan flag, transfer fee, division,
-per-competition breakdown, and season totals) plus career-aggregate totals.
+per-competition breakdown, and season totals) plus career-aggregate totals. The page SHALL show the historical division and use `YYYY/YY` for every season. The opening year comes from the relevant league's campaign or the documented campaign for an older record. A league playing entirely in 2027 appears as `2027/28` in History.
 
 #### Scenario: Requesting the history page
 - **WHEN** a user requests the history page for a player
-- **THEN** the system SHALL return one row per season played, each attributing the correct division for that
-  historical season (not the club's current division), a competition breakdown (league/cups/friendly) per row,
-  and aggregate career totals across every season
+- **THEN** the system SHALL return one row per visible team, campaign, division and loan or permanent status, with the division played in that season, a competition breakdown for that row and aggregate totals across every season
+- **AND** league and official club cup figures count once, with friendly figures confined to the breakdown
 
 #### Scenario: Season in progress after a division change
 - **WHEN** a player's club was promoted or relegated at the last season end and the user requests the history page
@@ -199,9 +198,59 @@ per-competition breakdown, and season totals) plus career-aggregate totals.
 - **THEN** the system SHALL still return the full season history and career totals, with team-scoped page chrome
   omitted
 
+#### Scenario: An Italian first club and two Swedish loan campaigns
+
+- **WHEN** a player's first record is Juventus U18 in 2026/27, he joins Östersund on loan on 1 August 2026 and his history is viewed on 15 August 2027
+- **THEN** the complete order is Östersund 2027/28 (Loan), Östersund 2026/27 (Loan), Juventus 2026/27
+- **AND** Juventus appears once under the first team, with zero appearances, no loan label and no invented fee
+- **AND** the agreed 2028 season does not appear yet
+
+#### Scenario: The competition rows belong to the displayed season
+
+- **WHEN** the Swedish borrower has 20 league and one cup appearance in 2027, 13 league and one cup appearance in 2026 and the parent has none
+- **THEN** the two loan rows show 21 and 14 appearances, their expansions give the corresponding league and cup numbers, and the career total is 35
+- **AND** the zero-appearance parent row has its own zero league line and leaves the career rating unchanged
+
+#### Scenario: A loan becomes a permanent move
+
+- **WHEN** Bari buys its loanee for €2M after eight official appearances and he plays five permanent games in the same division and season
+- **THEN** the table shows Bari with its fee and five games, then Bari with the loan label and eight games
+- **AND** expanding each row shows only its own competitions and the two rows contribute thirteen appearances in total
+
+#### Scenario: The buyout would add a second row with no games
+
+- **WHEN** Bari buys its loanee for €2M in 2026/27 after eight games and he has no permanent appearance there that season
+- **THEN** the table shows one Bari row with eight games and the localized equivalent of `Loan + 2M` in the fee column
+- **AND** this holds on the day of purchase and after the season closes
+- **AND** a 2027/28 permanent debut leaves the amount in 2026/27 and the later fee cell empty
+
+#### Scenario: A loan becomes a free permanent signing
+
+- **WHEN** Bari signs its loanee permanently for free after eight games and he makes no permanent appearance there in that campaign
+- **THEN** the table shows one Bari row with eight games and the localized equivalent of `Loan + Free`
+- **AND** if the player subsequently appears permanently in that campaign, the new permanent row carries the free-transfer label and the original row reads as a loan only
+
+#### Scenario: A loan charge is distinct from a purchase
+
+- **WHEN** a paid or free loan has no completed permanent purchase at that club
+- **THEN** the loan row shows the localized loan label alone, including when a future purchase price was agreed
+
 ### Requirement: Career history shows every loan spell and only meaningful parent spells
 
-The career history page SHALL show a loan row for every loan spell, even with zero appearances. A parent-club row SHALL appear when the player made at least one official senior appearance there or carries a fee proving a real spell. A zero-appearance, no-fee parent row SHALL appear only when no visible loan row represents the season and it is the season's sole record or covers at least 40% of the season's days. A recorded loan return or debut/origin status SHALL NOT by itself make it visible.
+The career history page SHALL represent every real loan spell, including the current borrower before the first game, a registered same-day cancellation and complete loan seasons with no appearances. A recorded loan with unknown dates SHALL remain visible. In a longer loan, omit an empty initial overlap when less than 30% remained on arrival and the loan continued. Omit an empty final overlap when it covered less than 40% before the loan ended. It SHALL retain the first recorded club even for an immediate loan from its youth squad. Only the earliest real career record has this protection. Non-owning squads such as youth and reserve teams SHALL NOT have separate rows.
+
+The page SHALL show the current club, every official senior appearance and at least one entry per season with a real registration. A loan SHALL suppress the matching parent's empty registration unless it is the first record or the player is now back there. A fee, a free signing or the duration of a closed return SHALL NOT protect a redundant parent beside the loan. A club that buys its own loanee can already be represented by the loan row as specified above. A completed season without games or a loan keeps its last club and the protected career origin if distinct. When another club has appearances, a paid or free signing outside the loan keeps its own row. An earlier unplayed stay without a new signing adds no row solely for its duration.
+
+#### Scenario: A new parent lends the player immediately
+
+- **WHEN** Juventus buys an established Torino player for €2M or signs him for free, then lends him to Bari with no Juventus games
+- **THEN** the table shows the Bari loan and prior Torino season without a Juventus row
+- **AND** the Bari loan does not carry the Juventus fee or a free-transfer label
+
+#### Scenario: Every permanent registration is empty
+
+- **WHEN** an established player spends 70% of a finished season at Torino and the last 30% at Milan after a free signing, with no games at either club
+- **THEN** the table shows Milan with the localized free-transfer label and zero appearances as the sole row for that season
 
 #### Scenario: A loan row with no appearances still appears
 
@@ -209,17 +258,29 @@ The career history page SHALL show a loan row for every loan spell, even with ze
 - **THEN** the career history still shows the loan row with the borrower and the loan flag
 - **AND** the row is not dropped as an empty season
 
+#### Scenario: A same-day cancellation differs from a rollover
+
+- **WHEN** a registered loan to Bari ends on its first day and the player returns to Juventus that day
+- **THEN** the table shows Juventus and the zero-game Bari loan in that order while the player is at Juventus
+- **AND** a duplicate report of the cancellation adds no further row
+
+#### Scenario: An empty overlap at the edge of a loan
+
+- **WHEN** a borrower has the player for a full campaign and there is only an unplayed ten-day continuation into the next campaign before his return
+- **THEN** the completed loan appears without a second zero-game borrower row
+- **AND** the following parent season is still represented even if the player has no games
+
 #### Scenario: A bare parent registration is hidden during a loan
 
-- **WHEN** a player is on loan for the season and has a zero-appearance parent registration covering no meaningful part of it
-- **THEN** the parent row is hidden
-- **AND** the loan row alone represents that season
+- **WHEN** a player with an earlier Juventus 2025/26 record spends the following season on loan and has no appearances at Juventus in 2026/27
+- **THEN** the empty Juventus 2026/27 row is hidden
+- **AND** the loan remains visible and the earlier Juventus 2025/26 row stays below it
 
 #### Scenario: A zero-appearance return to the parent is hidden
 
-- **WHEN** a player returns from a loan, makes no appearance for the parent, pays no fee, and the loan row is visible
-- **THEN** the parent row is hidden even when its registration covers at least 40% of the season
-- **AND** the loan row alone represents that season
+- **WHEN** a player returns from a loan and that parent campaign closes without a senior appearance while the loan represents the same period
+- **THEN** the empty return is hidden even when it covers at least 40% of the season
+- **AND** the loan and any preserved first registration remain visible
 
 #### Scenario: A single official appearance keeps the parent row
 
@@ -229,24 +290,55 @@ The career history page SHALL show a loan row for every loan spell, even with ze
 
 #### Scenario: A parent row with meaningful coverage is kept
 
-- **WHEN** a season has no visible loan row and a zero-appearance parent row covers at least 40% of that season's days
-- **THEN** the parent row is shown
+- **WHEN** in a season without a loan an established player spends 60% or just 10% of the season at Juventus without playing after a €2M purchase, then joins Milan for €3M and plays ten games
+- **THEN** the table shows ten games for Milan and zero for Juventus, with the respective fees
+- **AND** if the initial purchase was an explicit free signing, the Juventus row carries the localized free-transfer label
 
 #### Scenario: The debut record is kept
 
-- **WHEN** a player's first senior season is a zero-appearance parent registration and no visible loan row represents the season
-- **THEN** that debut row is shown
-- **AND** a debut registration in a season represented by a loan is hidden
+- **WHEN** a player's first career record is a zero-appearance parent registration
+- **THEN** the page shows that first club once with or without a loan in its debut season
+- **AND** a missing loan-source link does not erase the first club recorded in the career
 - **AND** later empty parent registrations do not inherit that protection
+
+#### Scenario: An active borrower with no games follows another club
+
+- **WHEN** a player moves from a club where he has already appeared to an affiliate on loan in the same campaign and has yet to play for the borrower
+- **THEN** the borrower appears first with its own club name, loan label and zero appearances
+- **AND** this holds on the day of the move and after a season rollover while the loan continues
+
+#### Scenario: A long stay without a signing is redundant beside a played club
+
+- **WHEN** an established Torino player spends 60% of the season there without playing or signing a new deal, then joins Milan and plays ten times
+- **THEN** the current campaign shows Milan alone and the preceding Torino season is unchanged
+
+#### Scenario: A recorded loan is missing dates
+
+- **WHEN** an older record has eighteen Juventus games and a Bari loan with no appearances or known dates
+- **THEN** both rows remain with the loan label on Bari and zero extra matches
+
+#### Scenario: A quiet year and a documented release
+
+- **WHEN** an older career has Juventus in 2025/26 and 2027/28 and no indication that the player left
+- **THEN** a Juventus row with zero games covers the missing season
+- **AND** a confirmed release followed by an entire season without a club leaves that year out of the table
+
+#### Scenario: A player is currently back at the parent
+
+- **WHEN** a recall has restored the current parent registration in the same campaign and the player has not yet played there
+- **THEN** the current club heads the table above the finished loan
+- **AND** closing the return campaign with no games removes only the redundant return beside the loan
 
 ### Requirement: Career history keeps consecutive loan seasons contiguous
 
-When a loan is followed by a return to the parent and the parent row is visible, the parent row SHALL appear above the loan it returned from. A visible parent registration that did not follow a loan SHALL stay below the loan. A hidden zero-appearance parent registration SHALL NOT split consecutive loan seasons, which SHALL remain adjacent.
+The page SHALL always show seasons in descending order, even when the current club has a lower opening year. Within this order, place consecutive seasons of an uninterrupted loan together whenever possible. A parent or unrelated affiliate SHALL NOT split the loan if the visible rows can be ordered without such a split. The borrower's own senior B or Second team results belong inside its corresponding campaign, after the first team if both played. A real inter-club move ends a loan and starts a distinct spell.
+
+For rows tied on season and unaffected by continuing loans, the most recent qualifying visit comes first. This places a visible return above a loan in the same latest season and a pre-loan registration below it. Repeat visits of the same type to the same team in one campaign and division share one row in the position of the latest qualifying visit. Separate divisions retain separate rows with their own figures.
 
 #### Scenario: Two consecutive loan seasons with a zero-appearance return
 
-- **WHEN** a player spends two seasons on loan at the same borrower and returns to a parent where he makes no appearance and pays no fee
-- **THEN** the parent registration is not shown
+- **WHEN** a player spends two seasons on loan at the same borrower and the overlapping return campaign closes without an appearance at the parent
+- **THEN** the closed return adds no row beside the loan
 - **AND** the two loan seasons remain adjacent
 
 #### Scenario: An early return from the final loan with meaningful coverage
@@ -257,13 +349,13 @@ When a loan is followed by a return to the parent and the parent row is visible,
 
 #### Scenario: An early return from the final loan without appearances
 
-- **WHEN** the final loan of a multi-season spell ends early in the season and the player makes no parent appearance in the rest of it
-- **THEN** the parent row is not shown
+- **WHEN** a multi-season loan ends early and the player ends that campaign with no parent appearances
+- **THEN** the closed return is hidden and any first club below the loan is preserved
 - **AND** the loan seasons remain adjacent
 
 #### Scenario: A pre-loan parent stop stays below
 
-- **WHEN** a player has a visible parent spell before the loan in the same season
+- **WHEN** a player has a visible parent spell before the loan in the same season and no visible return that season
 - **THEN** that parent row stays below the loan
 - **AND** it does not split the loan seasons
 
@@ -272,6 +364,46 @@ When a loan is followed by a return to the parent and the parent row is visible,
 - **WHEN** a loan runs to the season's last day and the parent registration that follows has no in-season time, no fee and no continuation
 - **THEN** the parent row is not shown between the loan seasons
 - **AND** the loan seasons remain adjacent
+
+#### Scenario: The third loan season begins abroad
+
+- **WHEN** the same Östersund loan continues into 2028 and an empty parent registration has also been recorded during the loan
+- **THEN** the page shows Östersund 2028/29, 2027/28 and 2026/27 in adjacent rows, each marked as a loan, followed by Juventus 2026/27
+- **AND** the order holds even when the current 2028/29 row has no games
+
+#### Scenario: A second team has its own senior results
+
+- **WHEN** Östersund B fields the player for two official games during the middle campaign of a three-season Östersund loan
+- **THEN** the order is Östersund 2028/29 with four, Östersund 2027/28 with 21, Östersund B 2027/28 with two, Östersund 2026/27 with fourteen, then Juventus 2026/27 with zero
+- **AND** the four borrower rows carry the loan label and the two B-team matches count only for that team
+
+#### Scenario: Only the second team plays senior games
+
+- **WHEN** the player appears twice for Östersund B and he has no other senior games for the borrower that season
+- **THEN** Östersund B on loan with two games is the only borrower row for that campaign
+- **AND** the surrounding seasons retain the main team's loan rows
+
+#### Scenario: A loan season with youth games only
+
+- **WHEN** the only matches during the middle campaign are for Östersund U20
+- **THEN** the table shows Östersund on loan with zero senior games between its first and last loan seasons
+- **AND** the youth side has no separate season row and the youth games do not increase the senior total
+
+#### Scenario: A genuine move separates two loans
+
+- **WHEN** a player finishes a loan at A, plays for a different club B, then returns on a new loan to A in a later campaign
+- **THEN** the table shows the later loan at A, the spell at B and the earlier loan at A in that order
+
+#### Scenario: The later match has the smaller season number
+
+- **WHEN** the player has eighteen Östersund appearances in 2026, makes five more in spring 2027, then plays eight times for Bari on loan before the Italian season closes
+- **THEN** the table shows Östersund 2027/28 with five, Bari 2026/27 on loan with eight, then Östersund 2026/27 with eighteen from the previous Swedish season
+
+#### Scenario: A later return has a smaller season number
+
+- **WHEN** the player returns to Juventus in March 2027 after two calendar-year loan campaigns at Östersund and plays three games for Juventus
+- **THEN** the order is Östersund 2027/28 on loan with two, Östersund 2026/27 on loan with fourteen, Juventus 2026/27 with three and Juventus 2025/26 with fifteen
+- **AND** this order holds both while he is at Juventus and after he leaves in May
 
 ### Requirement: Player match log page
 The system SHALL provide, for a player and an optional season filter, a chronological list of every match they

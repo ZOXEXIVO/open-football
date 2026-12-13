@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod route_tests;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
@@ -11,8 +13,8 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use core::utils::FormattingUtils;
 use core::{
-    LiveCupSlice, PlayerLiveStatsInput, PlayerStatCompetitionKind, PlayerStatistics,
-    PlayerStatisticsProjection, SimulatorData,
+    LiveCupSlice, Player, PlayerHistorySeason, PlayerLiveStatsInput, PlayerStatCompetitionKind,
+    PlayerStatistics, PlayerStatisticsProjection, SimulatorData, Team,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -69,6 +71,7 @@ pub struct PlayerHistorySeasonItem {
     pub team_slug: String,
     pub is_loan: bool,
     pub transfer_fee: String,
+    pub buyout_fee: String,
     pub stats: PlayerHistoryStats,
     pub country_code: String,
     pub country_name: String,
@@ -97,99 +100,22 @@ pub struct PlayerHistoryCompetitionStats {
     pub stats: PlayerHistoryStats,
 }
 
+#[derive(Default)]
 struct TeamLocationInfo {
-    pub country_code: String,
-    pub country_name: String,
-    pub country_slug: String,
-    pub league_name: String,
-    pub league_slug: String,
-    /// The side's division season by season, oldest first, resolved to
-    /// display labels. Read through [`TeamLocationInfo::league_for_season`]
-    /// so a row for a season the club spent in another division is never
-    /// labelled with the one it sits in today.
-    pub league_by_season: Vec<(u16, String, String)>,
-    /// Most recent season the record above closed; past it it is silent.
-    pub last_recorded_season: Option<u16>,
+    country_code: String,
+    country_name: String,
+    country_slug: String,
 }
 
 impl TeamLocationInfo {
-    /// The division to print against a season. The recorded spell wins for
-    /// any season the record covers; `league_name` / `league_slug` (the
-    /// side's CURRENT division) answers outside it — correct for the
-    /// campaign in progress, and the best available answer for a season
-    /// older than the record.
-    fn league_for_season(&self, season_start_year: u16) -> (String, String) {
-        if self
-            .last_recorded_season
-            .is_some_and(|last| last >= season_start_year)
-            && let Some((_, name, slug)) = self
-                .league_by_season
-                .iter()
-                .rev()
-                .find(|(year, _, _)| *year <= season_start_year)
-        {
-            return (name.clone(), slug.clone());
-        }
-        (self.league_name.clone(), self.league_slug.clone())
-    }
-
-    fn find(data: &SimulatorData, team_slug: &str) -> Option<TeamLocationInfo> {
-        for continent in &data.continents {
-            for country in &continent.countries {
-                for club in &country.clubs {
-                    for t in &club.teams.teams {
-                        if t.slug == team_slug {
-                            let league = t
-                                .league_id
-                                .and_then(|lid| {
-                                    country.leagues.leagues.iter().find(|l| l.id == lid)
-                                })
-                                .or_else(|| {
-                                    country.leagues.leagues.iter().find(|l| {
-                                        l.table.rows.iter().any(|row| row.team_id == t.id)
-                                    })
-                                })
-                                .or_else(|| country.leagues.leagues.first());
-
-                            let (league_name, league_slug) = league
-                                .map(|l| (l.name.clone(), l.slug.clone()))
-                                .unwrap_or_default();
-
-                            let league_by_season = t
-                                .league_history
-                                .spells()
-                                .iter()
-                                .filter_map(|spell| {
-                                    country
-                                        .leagues
-                                        .leagues
-                                        .iter()
-                                        .find(|l| l.id == spell.league_id)
-                                        .map(|l| {
-                                            (
-                                                spell.season_start_year,
-                                                l.name.clone(),
-                                                l.slug.clone(),
-                                            )
-                                        })
-                                })
-                                .collect();
-
-                            return Some(TeamLocationInfo {
-                                country_code: country.code.clone(),
-                                country_name: country.name.clone(),
-                                country_slug: country.slug.clone(),
-                                league_name,
-                                league_slug,
-                                league_by_season,
-                                last_recorded_season: t.league_history.last_recorded_season(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        None
+    fn find(data: &SimulatorData, slug: &str) -> Option<Self> {
+        let id = data.indexes.as_ref()?.slug_indexes.get_team_by_slug(slug)?;
+        let country = data.country_by_club(data.team(id)?.club_id)?;
+        Some(Self {
+            country_code: country.code.clone(),
+            country_name: country.name.clone(),
+            country_slug: country.slug.clone(),
+        })
     }
 }
 
@@ -276,8 +202,6 @@ impl PlayerHistoryPage {
     }
 }
 
-type BreakdownKey = (u16, String, String);
-
 struct HistoryView {
     items: Vec<PlayerHistorySeasonItem>,
     club_name_sizers: Vec<String>,
@@ -287,8 +211,8 @@ struct HistoryView {
 
 impl HistoryView {
     fn build(
-        player: &core::Player,
-        team_opt: Option<&core::Team>,
+        player: &Player,
+        team_opt: Option<&Team>,
         data: &SimulatorData,
         i18n: &I18n,
         lang: &str,
@@ -328,80 +252,22 @@ impl HistoryView {
             cups: &live_cups,
             friendly_source_slug: &friendly_source_slug,
         };
-        let view = PlayerStatisticsProjection::player_history_rows(
-            &player.statistics_history,
-            &live_input,
-            data.date.date(),
-        );
-        let career_totals = PlayerStatisticsProjection::player_history_totals(&view);
-        let breakdowns = PlayerStatisticsProjection::player_history_breakdowns(
-            &player.statistics_history,
-            &live_input,
-            data.date.date(),
-        );
-        let breakdown_index = Self::breakdown_index(breakdowns, data, i18n);
-        let items = Self::items(view, &breakdown_index, data, i18n, lang);
+        let report =
+            PlayerStatisticsProjection::history_for_player(player, team_opt, data, &live_input);
+        let mut locations = HashMap::new();
+        let items: Vec<_> = report
+            .rows
+            .into_iter()
+            .map(|season| Self::season_item(season, &mut locations, data, i18n, lang))
+            .collect();
         let club_name_sizers = Self::club_name_sizers(&items);
 
         Self {
             items,
             club_name_sizers,
-            totals: PlayerHistoryStats::from(&career_totals),
+            totals: PlayerHistoryStats::from(&report.totals),
             is_goalkeeper: player.position().is_goalkeeper(),
         }
-    }
-
-    /// Index the per-row breakdowns by the same key `player_history_rows`
-    /// groups on so each main row can find its own per-competition lines.
-    /// Labels are pre-built here so the template only renders strings.
-    fn breakdown_index(
-        breakdowns: Vec<core::PlayerHistoryRowBreakdown>,
-        data: &SimulatorData,
-        i18n: &I18n,
-    ) -> HashMap<BreakdownKey, Vec<PlayerHistoryCompetitionStats>> {
-        breakdowns
-            .into_iter()
-            .map(|b| {
-                let key: BreakdownKey = (b.season_start_year, b.team_slug, b.league_slug.clone());
-                let row_league_slug = b.league_slug;
-                let comps = b
-                    .competitions
-                    .into_iter()
-                    .map(|c| {
-                        // Slug-matches-row defaults to the generic kind
-                        // label for non-League kinds. Three patterns
-                        // land here and all want "Cup" / "Continental
-                        // Cup" / "Friendly" rather than the senior
-                        // league name:
-                        //   1. Legacy aggregated cup entries (written
-                        //      before per-cup recording) — slug was set
-                        //      to the team's league_slug.
-                        //   2. Senior pre-season Friendly — no
-                        //      specific source league; the recorder
-                        //      defaults to the team's league_slug.
-                        //   3. New cup entries that wound up with the
-                        //      team's league slug for any reason.
-                        // For a youth-aliased Friendly the slug is the
-                        // YOUTH team's league_slug, which differs from
-                        // the row's main league_slug; that path
-                        // resolves to the youth league name.
-                        let use_generic_label =
-                            !matches!(c.competition_kind, PlayerStatCompetitionKind::League)
-                                && c.competition_slug == row_league_slug;
-                        let label = if use_generic_label {
-                            Self::resolve_label(data, i18n, "", c.competition_kind)
-                        } else {
-                            Self::resolve_label(data, i18n, &c.competition_slug, c.competition_kind)
-                        };
-                        PlayerHistoryCompetitionStats {
-                            label,
-                            stats: PlayerHistoryStats::from(&c.statistics),
-                        }
-                    })
-                    .collect();
-                (key, comps)
-            })
-            .collect()
     }
 
     /// Resolve a breakdown row's slug into the league / cup display name.
@@ -444,114 +310,76 @@ impl HistoryView {
         i18n.t(kind_key).to_string()
     }
 
-    fn items(
-        view: Vec<core::PlayerHistoryRow>,
-        breakdown_index: &HashMap<BreakdownKey, Vec<PlayerHistoryCompetitionStats>>,
-        data: &SimulatorData,
-        i18n: &I18n,
-        lang: &str,
-    ) -> Vec<PlayerHistorySeasonItem> {
-        let mut location_cache: HashMap<String, TeamLocationInfo> = HashMap::new();
-        view.into_iter()
-            .map(|item| {
-                Self::season_item(item, breakdown_index, &mut location_cache, data, i18n, lang)
-            })
-            .collect()
+    fn season_label(year: u16) -> String {
+        format!("{year}/{:02}", (year + 1) % 100)
+    }
+
+    fn fee(fee: Option<f64>, i18n: &I18n) -> String {
+        match fee {
+            Some(f) if f > 0.0 => FormattingUtils::format_money(f)
+                .replace(".0M", "M")
+                .replace(".0K", "K"),
+            Some(_) => i18n.t("fee_free").to_string(),
+            None => String::new(),
+        }
     }
 
     fn season_item(
-        item: core::PlayerHistoryRow,
-        breakdown_index: &HashMap<BreakdownKey, Vec<PlayerHistoryCompetitionStats>>,
-        location_cache: &mut HashMap<String, TeamLocationInfo>,
+        season: PlayerHistorySeason,
+        locations: &mut HashMap<String, TeamLocationInfo>,
         data: &SimulatorData,
         i18n: &I18n,
         lang: &str,
     ) -> PlayerHistorySeasonItem {
-        let location = if !item.team_slug.is_empty() {
-            if !location_cache.contains_key(&item.team_slug)
-                && let Some(info) = TeamLocationInfo::find(data, &item.team_slug)
-            {
-                location_cache.insert(item.team_slug.clone(), info);
-            }
-            location_cache.get(&item.team_slug)
-        } else {
-            None
-        };
-
-        // Look up the breakdown using the row's ORIGINAL league_slug
-        // — the breakdown index is keyed on the slug the projection
-        // grouped with, before any web-side fallback below.
-        let breakdown_key: BreakdownKey = (
-            item.season.start_year,
-            item.team_slug.clone(),
-            item.league_slug.clone(),
-        );
-        // The row's own stamp wins: it was written from the spell,
-        // which recorded the division when the spell opened — during
-        // the season, so it is that season's division even for a
-        // borrower on a loan row. Only when the row carries no stamp
-        // does the club's own record answer, and it answers PER SEASON.
-        //
-        // The old fallback was the club's league *today*, which is
-        // right exactly until the club is promoted or relegated — after
-        // that every earlier season on every one of its players' pages
-        // silently re-labels itself to the new division. A club moves
-        // between divisions; its history must not move with it.
-        let (league_name, league_slug) = if !item.league_name.is_empty() {
-            (item.league_name, item.league_slug)
-        } else {
-            location
-                .map(|l| l.league_for_season(item.season.start_year))
-                .unwrap_or_default()
-        };
-
-        // Every season row gets a breakdown so the dropdown icon and
-        // accordion render consistently. When the projection doesn't
-        // have one (synthetic gap-fill rows from fill_career_gaps, or a
-        // key mismatch we haven't seen before), synthesise a single
-        // League line from the row's own stats so the expansion still
-        // shows the row's numbers under a labelled competition — under
-        // the season's OWN division, resolved just above.
-        let breakdown = breakdown_index
-            .get(&breakdown_key)
-            .cloned()
-            .unwrap_or_else(|| {
-                vec![PlayerHistoryCompetitionStats {
-                    label: Self::resolve_label(
-                        data,
-                        i18n,
-                        &league_slug,
-                        PlayerStatCompetitionKind::League,
-                    ),
-                    stats: PlayerHistoryStats::from(&item.statistics),
-                }]
-            });
+        let item = season.row;
+        let location = locations
+            .entry(item.team_slug.clone())
+            .or_insert_with(|| TeamLocationInfo::find(data, &item.team_slug).unwrap_or_default());
+        let breakdown = season
+            .competitions
+            .into_iter()
+            .map(|line| {
+                let kind = line.competition_kind;
+                // An aggregate with the league slug has no named competition.
+                let slug = if kind != PlayerStatCompetitionKind::League
+                    && line.competition_slug == item.league_slug
+                {
+                    ""
+                } else {
+                    &line.competition_slug
+                };
+                let label =
+                    if kind == PlayerStatCompetitionKind::League && !item.league_name.is_empty() {
+                        item.league_name.clone()
+                    } else {
+                        Self::resolve_label(data, i18n, slug, kind)
+                    };
+                PlayerHistoryCompetitionStats {
+                    label,
+                    stats: PlayerHistoryStats::from(&line.statistics),
+                }
+            })
+            .collect();
 
         PlayerHistorySeasonItem {
-            season: item.season.display,
+            season: Self::season_label(item.season.start_year),
             team_name: item.team_name,
             team_slug: item.team_slug,
             is_loan: item.is_loan,
-            transfer_fee: match item.transfer_fee {
-                Some(f) if f > 0.0 => FormattingUtils::format_money(f),
-                Some(_) => i18n.t("fee_free").to_string(),
-                None => String::new(),
-            },
+            transfer_fee: Self::fee(item.transfer_fee, i18n),
+            buyout_fee: Self::fee(season.buyout_fee, i18n),
             stats: PlayerHistoryStats::from(&item.statistics),
-            country_code: location.map(|l| l.country_code.clone()).unwrap_or_default(),
-            country_name: location.map(|l| l.country_name.clone()).unwrap_or_default(),
-            country_slug: location.map(|l| l.country_slug.clone()).unwrap_or_default(),
-            league_name,
-            league_url: LeagueAddress::by_slug(data, &league_slug)
+            country_code: location.country_code.clone(),
+            country_name: location.country_name.clone(),
+            country_slug: location.country_slug.clone(),
+            league_name: item.league_name,
+            league_url: LeagueAddress::by_slug(data, &item.league_slug)
                 .map(|address| address.url(lang))
                 .unwrap_or_default(),
             breakdown,
         }
     }
 
-    /// One entry per distinct club, in the order the rows introduce them. A
-    /// career visits a handful of clubs, so a linear `contains` is cheaper
-    /// than reaching for a set.
     fn club_name_sizers(items: &[PlayerHistorySeasonItem]) -> Vec<String> {
         let mut club_name_sizers: Vec<String> = Vec::new();
         for item in items {
@@ -581,13 +409,14 @@ impl PlayerHistoryStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDate;
     use core::PlayerHistoryRow;
     use core::competitions::global::GlobalCompetitions;
     use core::league::Season;
 
     #[test]
     fn loan_only_season_maps_to_a_loan_row_unchanged() {
-        let date = chrono::NaiveDate::from_ymd_opt(2027, 10, 1)
+        let date = NaiveDate::from_ymd_opt(2027, 10, 1)
             .unwrap()
             .and_hms_opt(12, 0, 0)
             .unwrap();
@@ -613,8 +442,11 @@ mod tests {
         };
 
         let item = HistoryView::season_item(
-            row,
-            &HashMap::new(),
+            PlayerHistorySeason {
+                row,
+                competitions: Vec::new(),
+                buyout_fee: None,
+            },
             &mut location_cache,
             &data,
             &i18n,
@@ -627,5 +459,9 @@ mod tests {
         assert_eq!(item.stats.played, 0);
         assert_eq!(item.stats.played_subs, 0);
         assert_eq!(item.transfer_fee, "Free");
+        assert!(item.buyout_fee.is_empty());
+        assert!(item.country_name.is_empty());
+        assert!(item.league_url.is_empty());
+        assert_eq!(HistoryView::season_label(2099), "2099/00");
     }
 }

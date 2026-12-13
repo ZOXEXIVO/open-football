@@ -1432,12 +1432,30 @@ impl TransferExecutor {
             ExecutionLookup::selling_league_reputation(country, main.league_id);
         let history_source_info =
             TransferExecution::resolve_history_source_info(country, owner.id, transfer.player_id);
+        let source_calendar = history_source_info.as_ref().and_then(|side| {
+            country
+                .leagues
+                .leagues
+                .iter()
+                .find(|l| l.slug == side.league_slug)
+                .map(|league| league.settings.season_calendar())
+        });
         let loan_fee = transfer.fee;
-        let Some((player, from_info, _, parent_team_id)) =
+        let Some((mut player, from_info, _, parent_team_id)) =
             Self::take_from_seller(data, registration, loan_fee, date)
         else {
             return false;
         };
+        if let (Some(source), Some(calendar)) = (&history_source_info, source_calendar) {
+            player
+                .statistics_history
+                .remember_calendar(&source.league_slug, calendar);
+        }
+        if let Some(league) = Self::borrower_league(data, transfer) {
+            player
+                .statistics_history
+                .remember_calendar(&league.slug, league.settings.season_calendar());
+        }
         let loan = CrossCountryLoan {
             player,
             from_info,
@@ -4637,6 +4655,15 @@ mod history {
             transfer: &mut DeferredTransfer,
             date: NaiveDate,
         ) -> u32 {
+            Self::agreed_until(data, transfer, date, None)
+        }
+
+        fn agreed_until(
+            data: &mut SimulatorData,
+            transfer: &mut DeferredTransfer,
+            date: NaiveDate,
+            end: Option<NaiveDate>,
+        ) -> u32 {
             data.club_mut(transfer.selling_club_id)
                 .unwrap()
                 .teams
@@ -4655,7 +4682,13 @@ mod history {
             country.clubs[buyer].finance.transfer_budget =
                 Some(CurrencyValue::new(100.0, Currency::Usd));
             let fee = CurrencyValue::new(70.0, Currency::Usd);
-            let offer = TransferOffer::new(fee.clone(), 200, date);
+            let mut offer = TransferOffer::new(fee.clone(), 200, date);
+            if let Some(end) = end {
+                offer
+                    .personal_terms
+                    .get_or_insert_with(PersonalTermsOffer::default)
+                    .loan_end = Some(end);
+            }
             let loan_end =
                 LoanTerm::from_offer(&offer, country.club_league(transfer.buying_club_id), date)
                     .expect("fixture league must resolve a loan term")

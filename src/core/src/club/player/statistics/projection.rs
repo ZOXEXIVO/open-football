@@ -1,69 +1,22 @@
-//! Pure projection layer for player career and competition statistics.
-//!
-//! Legacy storage in [`PlayerStatisticsHistory`] (`items`, `current`,
-//! `continental`) and the live per-spell caches on [`Player`]
-//! (`statistics`, `friendly_statistics`, `cup_statistics_by_competition`)
-//! drive event ordering and save compatibility, but the Overview and
-//! History pages are now built from a single read-only projection on top
-//! of all of them. The same projection feeds both pages so they cannot
-//! disagree, and a single grouping policy decides cup-folding rules.
-//!
-//! Domain boundary: source records below
-//! ([`PlayerStatLedgerEntry`]) are adapted from the existing storage at
-//! read time; the projection layer never mutates `Player`, history, or
-//! any team/country state — calling it twice with the same input
-//! returns identical output.
+//! Read-only competition projections. Overview keeps its current-season
+//! adapter. History resolves club registrations before folding competitions.
+
+mod context;
+mod report;
+mod sources;
+mod visibility;
+
+pub use report::{PlayerHistorySeason, PlayerHistoryTable};
 
 use super::history::{ContinentalSeasonStats, CurrentSeasonEntry, PlayerStatisticsHistory};
 use super::ledger::{
-    DomesticCupOverride, LoanReturn, PlayerCompetitionStatsRow, PlayerHistoryRow,
-    PlayerHistoryRowBreakdown, PlayerLiveStatsInput, PlayerStatCompetitionKind,
-    PlayerStatLedgerEntry,
+    DomesticCupOverride, PlayerCompetitionStatsRow, PlayerHistoryRow, PlayerHistoryRowBreakdown,
+    PlayerLiveStatsInput, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
 };
 use super::types::PlayerStatistics;
 use crate::league::Season;
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
-
-// Type definitions live in `super::ledger` so storage and projection
-// can both depend on them without a module cycle. The projection only
-// reads them — it never mutates `Player`, history, or any team/country
-// state. Calling it twice with the same input returns identical output.
-
-/// A 0-appearance spell must have covered at least this share of the
-/// season (real time-at-club from the ledger's `coverage_days`) to earn
-/// a History row; below it the stint is display noise and collapses.
-const MIN_COVERAGE_PCT_FOR_QUIET_ROW: f64 = 40.0;
-
-/// Single source of truth for how a ledger entry maps to a History row /
-/// breakdown grouping key. `player_history_rows` and
-/// `player_history_breakdowns` both build their map keys via
-/// [`Self::from_entry`] so changing the grouping policy here updates
-/// both consumers in lock-step.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct RowKey {
-    season_year: u16,
-    team_slug: String,
-    league_slug: String,
-}
-
-impl RowKey {
-    fn from_entry(entry: &PlayerStatLedgerEntry) -> Self {
-        Self {
-            season_year: entry.season_start_year,
-            team_slug: entry.team_slug.clone(),
-            league_slug: entry.league_slug.clone(),
-        }
-    }
-
-    fn from_row(row: &PlayerHistoryRow) -> Self {
-        Self {
-            season_year: row.season.start_year,
-            team_slug: row.team_slug.clone(),
-            league_slug: row.league_slug.clone(),
-        }
-    }
-}
 
 /// Tracks which competition the ledger entries merged into an
 /// aggregated Overview row (League, Friendly) came from, so the row can
@@ -253,245 +206,6 @@ impl OverviewAccumulator {
 /// free: handing the same `PlayerStatisticsHistory` + live inputs in
 /// twice yields identical results.
 pub struct PlayerStatisticsProjection;
-
-/// Row protection and drop rules for the History projection.
-struct HistoryNoiseFilter {
-    snapshot: Vec<PlayerHistoryRow>,
-    active_seq: Option<u32>,
-    debut_year: Option<u16>,
-    origin_seq: Option<u32>,
-    row_coverage: FxHashMap<RowKey, Option<u16>>,
-}
-
-impl HistoryNoiseFilter {
-    fn new(
-        rows: &FxHashMap<RowKey, PlayerHistoryRow>,
-        active_seq: Option<u32>,
-        row_coverage: FxHashMap<RowKey, Option<u16>>,
-    ) -> Self {
-        let snapshot: Vec<PlayerHistoryRow> = rows.values().cloned().collect();
-        // The player's first/debut season — its owning-club record is kept
-        // even when they were loaned out immediately ("where the career
-        // began"). Later full-loan seasons don't get that protection.
-        let debut_year: Option<u16> = snapshot.iter().map(|r| r.season.start_year).min();
-        // The career-origin row: the earliest spell of the debut season.
-        // The season-end drain keeps it forever; the projection must agree.
-        let origin_seq: Option<u32> = snapshot
-            .iter()
-            .filter(|r| Some(r.season.start_year) == debut_year)
-            .map(|r| r.seq_id)
-            .min();
-        HistoryNoiseFilter {
-            snapshot,
-            active_seq,
-            debut_year,
-            origin_seq,
-            row_coverage,
-        }
-    }
-
-    fn keeps(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
-        if Some(row.seq_id) == self.active_seq {
-            return true;
-        }
-        if row.statistics.total_games() > 0 {
-            return true;
-        }
-        // A real signing fee marks a real event — keep even at 0 apps.
-        // A paid fee on any row, and the `Some(0.0)` "free" sentinel on a
-        // PERMANENT row, both qualify. A free LOAN's sentinel is left to
-        // the loan branch, which owns phantom-loan detection.
-        let paid_fee = matches!(row.transfer_fee, Some(f) if f > 0.0);
-        if paid_fee || (row.transfer_fee.is_some() && !row.is_loan) {
-            return true;
-        }
-        if row.is_loan {
-            return self.keeps_loan(key, row);
-        }
-        self.keeps_non_loan(key, row)
-    }
-
-    /// Whether a loan row the filter keeps represents this season. A
-    /// visible loan is the season's story, so a bare parent registration
-    /// cannot claim the same season. Asking through `keeps` reuses the
-    /// exact survival rule; loan rows never enter `keeps_non_loan`, so
-    /// there is no recursion.
-    fn loan_represents_season(&self, season: u16) -> bool {
-        self.snapshot.iter().any(|row| {
-            row.is_loan
-                && row.season.start_year == season
-                && self.keeps(&RowKey::from_row(row), row)
-        })
-    }
-
-    /// Every loan spell is a real part of the career — even at 0 apps and
-    /// even short. The only loan rows dropped are the tail of an older
-    /// multi-season loan (a sliver under a season the player never really
-    /// spent there), and a zero-day window.
-    fn keeps_loan(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
-        if let Some(days) = self.row_coverage.get(key).copied().flatten() {
-            if days == 0 {
-                return false;
-            }
-            let continues_prior_season_loan = self.snapshot.iter().any(|other| {
-                other.is_loan
-                    && other.team_slug == row.team_slug
-                    && other.season.start_year + 1 == row.season.start_year
-            });
-            if !continues_prior_season_loan {
-                return true;
-            }
-            let season_span = (row.season.end_date() - row.season.start_date())
-                .num_days()
-                .max(1) as f64;
-            return (days as f64 / season_span) * 100.0 >= MIN_COVERAGE_PCT_FOR_QUIET_ROW;
-        }
-        let player_actually_played_elsewhere = self.snapshot.iter().any(|other| {
-            other.season.start_year == row.season.start_year
-                && !(other.team_slug == row.team_slug && other.league_slug == row.league_slug)
-                && other.statistics.total_games() > 0
-        });
-        !player_actually_played_elsewhere
-    }
-
-    /// Time-based collapse for non-loan rows: a 0-app spell covering less
-    /// than 40% of the season is display noise. Without coverage data, a
-    /// 0-app row is dropped only when a sibling non-loan team in the same
-    /// season has real content — the intra-club bounce pattern. When a
-    /// visible loan represents the season, no parent registration is kept,
-    /// not even the debut/origin row: the player was at the borrower, not
-    /// here.
-    fn keeps_non_loan(&self, key: &RowKey, row: &PlayerHistoryRow) -> bool {
-        if self.loan_represents_season(row.season.start_year) {
-            return false;
-        }
-        if Some(row.season.start_year) == self.debut_year && Some(row.seq_id) == self.origin_seq {
-            return true;
-        }
-        if let Some(days) = self.row_coverage.get(key).copied().flatten() {
-            let season_span = (row.season.end_date() - row.season.start_date())
-                .num_days()
-                .max(1) as f64;
-            return (days as f64 / season_span) * 100.0 >= MIN_COVERAGE_PCT_FOR_QUIET_ROW;
-        }
-        let phantom_alongside_other_senior = self.snapshot.iter().any(|other| {
-            other.season.start_year == row.season.start_year
-                && !other.is_loan
-                && (other.team_slug != row.team_slug || other.league_slug != row.league_slug)
-                && (other.statistics.total_games() > 0 || other.transfer_fee.is_some())
-        });
-        if phantom_alongside_other_senior {
-            return false;
-        }
-        // A 0-app non-loan row with no contesting non-loan sibling is the
-        // sole record of the season (the U18/U21 "career home" row) and
-        // is kept. Loans do not contest it here: a visible loan would have
-        // returned above, and a dropped loan will not render.
-        let is_sole_record_of_season = !self.snapshot.iter().any(|other| {
-            !other.is_loan
-                && other.season.start_year == row.season.start_year
-                && (other.team_slug != row.team_slug || other.league_slug != row.league_slug)
-        });
-        is_sole_record_of_season || row.transfer_fee.is_some()
-    }
-}
-
-/// The grouped rows, their first-seen order, and the latest League spell's
-/// sequence id per row.
-type HistoryRows = (
-    FxHashMap<RowKey, PlayerHistoryRow>,
-    Vec<RowKey>,
-    FxHashMap<RowKey, Option<u16>>,
-);
-
-/// Precomputed bands for within-season row ordering.
-struct HistoryRowOrder {
-    active_row_key: Option<(u16, String, String)>,
-    seasons_ended_on_loan: FxHashSet<u16>,
-    continuing_homes: FxHashSet<(u16, String, String)>,
-    /// The last day a loan spell in each season ended, when known. A bare
-    /// home registration that ends AFTER this day is the player coming back
-    /// from the loan, not a pre-loan or alongside-loan stop, so it is
-    /// ordered by the normal chronology instead of sinking below the loan.
-    last_loan_end_by_season: FxHashMap<u16, NaiveDate>,
-}
-
-impl HistoryRowOrder {
-    /// Higher rank renders first (on top) within a season.
-    ///
-    ///   3 — the active spell: where the player is RIGHT NOW is the most
-    ///       recent thing in his career whatever the stored days say.
-    ///   2 — a continuing home (returned and STAYED).
-    ///   1 — every ordinary row, loan or home. A parent row with a
-    ///       recorded return is an ordinary row: the return places it
-    ///       above the loan it followed through the normal chronology.
-    ///   0 — a BARE REGISTRATION: a home row the player never appeared
-    ///       in, did not continue at, did not arrive at after a loan and
-    ///       carries no fee that proves a real spell.
-    fn rank(&self, row: &PlayerHistoryRow) -> u8 {
-        if self.active(row) {
-            3
-        } else if self.continuing_home(row) {
-            2
-        } else if self.bare_registration(row) {
-            0
-        } else {
-            1
-        }
-    }
-
-    fn active(&self, row: &PlayerHistoryRow) -> bool {
-        self.active_row_key
-            .as_ref()
-            .is_some_and(|(year, team, league)| {
-                row.season.start_year == *year
-                    && &row.team_slug == team
-                    && &row.league_slug == league
-            })
-    }
-
-    fn continuing_home(&self, row: &PlayerHistoryRow) -> bool {
-        !row.is_loan
-            && self.continuing_homes.contains(&(
-                row.season.start_year,
-                row.team_slug.clone(),
-                row.league_slug.clone(),
-            ))
-    }
-
-    /// A fee proves a real spell unless the season ended with the player
-    /// still out on loan; a parent registration left behind is not a spell.
-    fn fee_backed_spell(&self, row: &PlayerHistoryRow) -> bool {
-        row.transfer_fee.is_some() && !self.seasons_ended_on_loan.contains(&row.season.start_year)
-    }
-
-    /// A recorded return, or the chronological fallback for records
-    /// written before returns were stored.
-    fn returned(&self, row: &PlayerHistoryRow) -> bool {
-        row.returned.is_some() || self.legacy_return(row)
-    }
-
-    /// The date-only return rule for a history with no return event: a
-    /// 0-app parent row whose spell ended after the season's last loan
-    /// (and in a season that did not end on loan) is the return.
-    fn legacy_return(&self, row: &PlayerHistoryRow) -> bool {
-        !row.is_loan
-            && row.statistics.total_games() == 0
-            && !self.seasons_ended_on_loan.contains(&row.season.start_year)
-            && row.spell_end.is_some_and(|end| {
-                self.last_loan_end_by_season
-                    .get(&row.season.start_year)
-                    .is_some_and(|loan_end| end > *loan_end)
-            })
-    }
-
-    fn bare_registration(&self, row: &PlayerHistoryRow) -> bool {
-        !row.is_loan
-            && row.statistics.total_games() == 0
-            && !self.fee_backed_spell(row)
-            && !self.returned(row)
-    }
-}
 
 impl PlayerStatisticsProjection {
     /// Build the canonical ledger from existing storage and the live
@@ -1137,513 +851,12 @@ impl PlayerStatisticsProjection {
             .into_rows(history, current_date)
     }
 
-    /// Project the ledger into History rows, grouped by
-    /// `(season_start_year, team_slug, league_slug)`. League and
-    /// ContinentalCup and DomesticCup entries fold into the same row;
-    /// Friendly entries are excluded by [`counts_toward_career_history`].
-    ///
-    /// Grouping deliberately ignores the spell's loan flag — a match
-    /// is a match regardless of contract type. The row's `is_loan`
-    /// label is derived from the League entries in the group (latest
-    /// seq_id wins, so a loan-then-permanent rare case shows the most
-    /// recent contract). This is what makes the data flow robust: the
-    /// only thing the freeze pipeline has to get right is *which team
-    /// the matches belong to*, never the loan flag — that's metadata
-    /// the row picks up from its own League slice.
-    ///
-    /// Output is sorted by season-year descending, then by the
-    /// [`HistoryRowOrder`] position and the spell's last day, so the
-    /// active spell surfaces first and a return sits above the loan it
-    /// followed.
-    pub fn player_history_rows(
-        history: &PlayerStatisticsHistory,
-        live: &PlayerLiveStatsInput<'_>,
-        current_date: NaiveDate,
-    ) -> Vec<PlayerHistoryRow> {
-        // History never sources from the records-based domestic cup
-        // override. The in-house ledger is the only allowed source for
-        // career rows so domestic cups are counted from exactly one
-        // source.
-        let ledger = Self::build_ledger(history, live, None, current_date);
-        let (mut rows, order, row_coverage) =
-            Self::collect_history_rows(ledger, &history.loan_returns);
-
-        let active_seq = Self::active_history_seq(history, current_date);
-        let filter = HistoryNoiseFilter::new(&rows, active_seq, row_coverage);
-        // Drop noise rows: 0-game / no-fee entries that are neither the
-        // active spell nor the season's representative.
-        rows.retain(|key, row| filter.keeps(key, row));
-
-        let mut result: Vec<PlayerHistoryRow> = order
-            .into_iter()
-            .filter_map(|key| rows.remove(&key))
-            .collect();
-
-        // Continuity gap-fill: every season the player demonstrably
-        // existed at a club must surface at least one row, even if the
-        // storage layer dropped the seed.
-        Self::fill_career_gaps(&mut result);
-        Self::order_history_rows(&mut result, history, current_date);
-        Self::fold_history_subs(&mut result);
-        result
-    }
-
-    /// Group the ledger into one row per `(season, team, league)`, in
-    /// first-seen order, while accumulating League coverage and the
-    /// latest League spell metadata per row.
-    fn collect_history_rows(
-        ledger: Vec<PlayerStatLedgerEntry>,
-        loan_returns: &[LoanReturn],
-    ) -> HistoryRows {
-        let mut rows: FxHashMap<RowKey, PlayerHistoryRow> = FxHashMap::default();
-        let mut order: Vec<RowKey> = Vec::new();
-        // Highest seq_id of a LEAGUE entry seen per row. League entries
-        // own the spell metadata (is_loan, transfer_fee). Cup / friendly
-        // slices carry no loan flag of their own, so they must not
-        // overwrite the row's loan label with their hardcoded `false`.
-        let mut latest_league_seq: FxHashMap<RowKey, u32> = FxHashMap::default();
-        // Summed time-at-club (days within the season window) across the
-        // row's League entries.
-        let mut row_coverage: FxHashMap<RowKey, Option<u16>> = FxHashMap::default();
-
-        for entry in ledger {
-            if !entry.competition_kind.counts_toward_career_history() {
-                continue;
-            }
-            let key = RowKey::from_entry(&entry);
-            let row = rows.entry(key.clone()).or_insert_with(|| {
-                order.push(key.clone());
-                PlayerHistoryRow {
-                    seq_id: entry.seq_id,
-                    season: Season::new(entry.season_start_year),
-                    team_slug: entry.team_slug.clone(),
-                    team_name: entry.team_name.clone(),
-                    team_reputation: entry.team_reputation,
-                    league_slug: entry.league_slug.clone(),
-                    league_name: entry.league_name.clone(),
-                    is_loan: false,
-                    transfer_fee: None,
-                    spell_end: None,
-                    returned: None,
-                    statistics: PlayerStatistics::default(),
-                }
-            });
-            if let Some(event) = loan_returns
-                .iter()
-                .find(|event| event.parent_seq == entry.seq_id)
-                && row
-                    .returned
-                    .is_none_or(|existing| event.date >= existing.date)
-            {
-                row.returned = Some(*event);
-            }
-            row.statistics.merge_from(&entry.statistics);
-            row.seq_id = row.seq_id.max(entry.seq_id);
-            // The row ends when its LAST spell ended — a club left and
-            // rejoined inside one season reads by the later leg.
-            row.spell_end = match (row.spell_end, entry.spell_end) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            // Only League entries are authoritative for is_loan / fee —
-            // latest seq_id wins so loan→permanent in the same season
-            // shows the player's final contract type.
-            if entry.competition_kind == PlayerStatCompetitionKind::League {
-                let acc = row_coverage.entry(key.clone()).or_insert(None);
-                *acc = match (*acc, entry.coverage_days) {
-                    (Some(a), Some(b)) => Some(a.saturating_add(b)),
-                    (a, b) => a.or(b),
-                };
-                let is_new_latest = latest_league_seq
-                    .get(&key)
-                    .is_none_or(|&prev| entry.seq_id >= prev);
-                if is_new_latest {
-                    latest_league_seq.insert(key.clone(), entry.seq_id);
-                    row.is_loan = entry.is_loan;
-                    if entry.transfer_fee.is_some() {
-                        row.transfer_fee = entry.transfer_fee;
-                    }
-                } else if row.transfer_fee.is_none() {
-                    row.transfer_fee = entry.transfer_fee;
-                }
-            }
-            if row.team_reputation == 0 && entry.team_reputation > 0 {
-                row.team_reputation = entry.team_reputation;
-            }
-            if row.team_name.is_empty() && !entry.team_name.is_empty() {
-                row.team_name = entry.team_name;
-            }
-            if row.league_name.is_empty() && !entry.league_name.is_empty() {
-                row.league_name = entry.league_name;
-                row.league_slug = entry.league_slug;
-            }
-        }
-        (rows, order, row_coverage)
-    }
-
-    /// The anchor current-season spell is always shown — even at 0 games —
-    /// so the renderer can say "this is where the player is right now".
-    /// With no active entry (non-senior roster) the latest spell plays that
-    /// role. A debut/origin row gets no separate protection here: it is
-    /// kept by `keeps_non_loan` only when no visible loan represents its
-    /// season.
-    fn active_history_seq(
-        history: &PlayerStatisticsHistory,
-        current_date: NaiveDate,
-    ) -> Option<u32> {
-        Self::live_anchor_index(history, current_date).map(|idx| history.current[idx].seq_id)
-    }
-
-    /// Order rows for one season: the active spell on top, then a
-    /// continuing home, then ordinary spells, with bare registrations
-    /// below. Within a band the spell that ended last comes first.
-    fn order_history_rows(
-        result: &mut [PlayerHistoryRow],
-        history: &PlayerStatisticsHistory,
-        current_date: NaiveDate,
-    ) {
-        let current_year = Self::current_season_year(history, current_date);
-        let anchor_entry =
-            Self::live_anchor_index(history, current_date).map(|idx| &history.current[idx]);
-        let active_row_key: Option<(u16, String, String)> =
-            anchor_entry.map(|e| (current_year, e.team_slug.clone(), e.league_slug.clone()));
-        // The club the player is registered at RIGHT NOW under a PERMANENT
-        // spell (a loan anchor is not a home continuation). Feeds the
-        // continuing-home test below.
-        let active_home_slug: Option<&str> = anchor_entry
-            .filter(|e| !e.is_loan)
-            .map(|e| e.team_slug.as_str());
-
-        let seasons_ended_on_loan = Self::seasons_ended_on_loan(result);
-        let continuing_homes = Self::continuing_homes(
-            result,
-            current_year,
-            active_home_slug,
-            &seasons_ended_on_loan,
-        );
-        let order = HistoryRowOrder {
-            active_row_key,
-            seasons_ended_on_loan,
-            continuing_homes,
-            last_loan_end_by_season: Self::last_loan_ends_by_season(result),
-        };
-        result.sort_by(|a, b| {
-            b.season
-                .start_year
-                .cmp(&a.season.start_year)
-                .then_with(|| order.rank(b).cmp(&order.rank(a)))
-                .then_with(|| b.spell_end.cmp(&a.spell_end))
-                .then(b.seq_id.cmp(&a.seq_id))
-        });
-    }
-
-    /// Seasons the player was still OUT ON LOAN when they closed —
-    /// proven either by a loan spell that ran to the season's last day,
-    /// or by a loan at the same club carrying into the next season. NO
-    /// home row of such a season can be the returned-and-stayed spell.
-    fn seasons_ended_on_loan(result: &[PlayerHistoryRow]) -> FxHashSet<u16> {
-        let loan_seasons: FxHashSet<(u16, &str)> = result
-            .iter()
-            .filter(|r| r.is_loan)
-            .map(|r| (r.season.start_year, r.team_slug.as_str()))
-            .collect();
-        result
-            .iter()
-            .filter(|r| r.is_loan)
-            .filter(|r| {
-                r.spell_end.is_some_and(|day| day >= r.season.end_date())
-                    || loan_seasons.contains(&(r.season.start_year + 1, r.team_slug.as_str()))
-            })
-            .map(|r| r.season.start_year)
-            .collect()
-    }
-
-    /// The latest known end day of a loan spell per season. Used to tell a
-    /// bare parent row the player returned to AFTER the loan from a bare
-    /// parent registration that sat before or alongside it.
-    fn last_loan_ends_by_season(result: &[PlayerHistoryRow]) -> FxHashMap<u16, NaiveDate> {
-        let mut ends: FxHashMap<u16, NaiveDate> = FxHashMap::default();
-        for row in result.iter().filter(|row| row.is_loan) {
-            if let Some(end) = row.spell_end {
-                ends.entry(row.season.start_year)
-                    .and_modify(|known| *known = (*known).max(end))
-                    .or_insert(end);
-            }
-        }
-        ends
-    }
-
-    /// Home rows that continue into the next season with real content (or
-    /// into the club the player is at today) — a return that stuck.
-    fn continuing_homes(
-        result: &[PlayerHistoryRow],
-        current_year: u16,
-        active_home_slug: Option<&str>,
-        seasons_ended_on_loan: &FxHashSet<u16>,
-    ) -> FxHashSet<(u16, String, String)> {
-        let non_loan_seasons: FxHashSet<(u16, &str)> = result
-            .iter()
-            .filter(|r| !r.is_loan)
-            .map(|r| (r.season.start_year, r.team_slug.as_str()))
-            .collect();
-        let non_loan_content_seasons: FxHashSet<(u16, &str)> = result
-            .iter()
-            .filter(|r| !r.is_loan && (r.statistics.total_games() > 0 || r.transfer_fee.is_some()))
-            .map(|r| (r.season.start_year, r.team_slug.as_str()))
-            .collect();
-        result
-            .iter()
-            .filter(|r| {
-                if r.is_loan || seasons_ended_on_loan.contains(&r.season.start_year) {
-                    return false;
-                }
-                let next = (r.season.start_year + 1, r.team_slug.as_str());
-                let this_content = r.statistics.total_games() > 0 || r.transfer_fee.is_some();
-                // "He is there now" is content in its own right. The
-                // season this row continues into is the CURRENT one, and
-                // its 0 apps only mean the campaign has barely started.
-                let next_is_current_club = current_year == r.season.start_year + 1
-                    && active_home_slug.is_some_and(|slug| slug == r.team_slug);
-                non_loan_seasons.contains(&next)
-                    && (this_content
-                        || non_loan_content_seasons.contains(&next)
-                        || next_is_current_club)
-            })
-            .map(|r| {
-                (
-                    r.season.start_year,
-                    r.team_slug.clone(),
-                    r.league_slug.clone(),
-                )
-            })
-            .collect()
-    }
-
-    fn fold_history_subs(result: &mut [PlayerHistoryRow]) {
-        // Played-subs roll into played for all but the latest row, so
-        // historical lines render as a single "appearances" column. The
-        // most recent row keeps subs as a separate column per the UI.
-        if let Some(max_seq) = result.iter().map(|r| r.seq_id).max() {
-            for row in result.iter_mut() {
-                if row.seq_id != max_seq && row.statistics.played_subs > 0 {
-                    row.statistics.played += row.statistics.played_subs;
-                    row.statistics.played_subs = 0;
-                }
-            }
-        }
-    }
-
-    /// Insert 0-app placeholder rows for any year a player demonstrably
-    /// spent at the same non-loan team — bracketed by two existing
-    /// non-loan rows for that team — but for which no row of any kind
-    /// survived storage. Defensive: the storage pipeline already does
-    /// gap-fill at season-end, but a missed-snapshot / trivial-stint
-    /// drop can still erase a quiet year; the projection patches it so
-    /// the rule "every season the player existed at a club shows at
-    /// least one row" holds at render time.
-    fn fill_career_gaps(rows: &mut Vec<PlayerHistoryRow>) {
-        if rows.is_empty() {
-            return;
-        }
-        // Years that already carry SOME row (loan or otherwise) — those
-        // are not gaps; the player accounted for that season elsewhere
-        // (e.g. a loan-out spell or a different-team row).
-        let occupied_years: rustc_hash::FxHashSet<u16> =
-            rows.iter().map(|r| r.season.start_year).collect();
-
-        // The career span is bounded by the player's actual rows: we
-        // only fill *internal* gaps, never before the first season or
-        // after the last. A gap year inside the span means the storage
-        // pipeline dropped the season's seed (missed snapshot, trivial-
-        // stint filter) even though the player demonstrably existed at a
-        // club on both sides of it.
-        let min_year = rows.iter().map(|r| r.season.start_year).min().unwrap();
-        let max_year = rows.iter().map(|r| r.season.start_year).max().unwrap();
-
-        // Non-loan rows are the "career home" anchors a placeholder is
-        // attributed to: a synthetic gap row continues the most recent
-        // home club (carry-forward), falling back to the earliest home
-        // after the gap when the gap precedes the player's first non-loan
-        // season. A loan row is never used as an anchor — synthesising a
-        // phantom loan would misrepresent the spell — so a career made up
-        // entirely of loans gets no fill (there's no home to attribute).
-        let mut homes: Vec<&PlayerHistoryRow> = rows.iter().filter(|r| !r.is_loan).collect();
-        if homes.is_empty() {
-            return;
-        }
-        homes.sort_by_key(|r| r.season.start_year);
-
-        let mut additions: Vec<PlayerHistoryRow> = Vec::new();
-        for year in (min_year.saturating_add(1))..max_year {
-            if occupied_years.contains(&year) {
-                continue;
-            }
-            let anchor = homes
-                .iter()
-                .rev()
-                .find(|h| h.season.start_year < year)
-                .or_else(|| homes.iter().find(|h| h.season.start_year > year));
-            let anchor = match anchor {
-                Some(a) => *a,
-                None => continue,
-            };
-            additions.push(PlayerHistoryRow {
-                // Synthetic rows take seq_id 0 so the played-subs rollup
-                // below never treats them as the latest row — that role
-                // belongs to a real seq.
-                seq_id: 0,
-                spell_end: None,
-                season: Season::new(year),
-                team_slug: anchor.team_slug.clone(),
-                team_name: anchor.team_name.clone(),
-                team_reputation: anchor.team_reputation,
-                league_slug: anchor.league_slug.clone(),
-                league_name: anchor.league_name.clone(),
-                is_loan: false,
-                transfer_fee: None,
-                returned: None,
-                statistics: PlayerStatistics::default(),
-            });
-        }
-        rows.extend(additions);
-    }
-
-    /// Career totals across the rendered History rows. Uses the same
-    /// minutes-weighted ledger as [`PlayerStatistics::merge_from`] so
-    /// the average rating cell is the weighted blend, not a flat mean.
     pub fn player_history_totals(rows: &[PlayerHistoryRow]) -> PlayerStatistics {
         let mut total = PlayerStatistics::default();
         for row in rows {
             total.merge_from(&row.statistics);
         }
         total
-    }
-
-    /// Project the ledger into per-row competition breakdowns for the
-    /// History page accordion. The output is keyed identically to
-    /// [`Self::player_history_rows`] — `(season_start_year, team_slug,
-    /// league_slug)` — so the renderer can pair each main row with its
-    /// breakdown.
-    ///
-    /// Each breakdown aggregates ledger entries by
-    /// `(competition_kind, competition_slug)`, so per-cup tournaments
-    /// (Champions League vs Europa League, FA Cup vs League Cup)
-    /// surface as separate lines. The `competition_slug` is preserved
-    /// on the output so the renderer can resolve a human-readable
-    /// name from SimulatorData.
-    ///
-    /// Loan flag is NOT part of the key: cup / friendly entries don't
-    /// carry the loan flag (a match is a match), so all match records
-    /// for a given `(year, team, league)` fold into one breakdown
-    /// regardless of which contract they were played under. The
-    /// breakdown's `is_loan` mirrors the row's `is_loan`, derived from
-    /// the latest League entry in the group.
-    ///
-    /// Lines with zero appearances are dropped except for the League
-    /// row, which is synthesised at 0 apps when missing so every row
-    /// surfaces SOMETHING in the accordion. Kinds are sorted League →
-    /// ContinentalCup → DomesticCup → Friendly; within a kind, lines
-    /// keep their first-seen insertion order.
-    pub fn player_history_breakdowns(
-        history: &PlayerStatisticsHistory,
-        live: &PlayerLiveStatsInput<'_>,
-        current_date: NaiveDate,
-    ) -> Vec<PlayerHistoryRowBreakdown> {
-        let ledger = Self::build_ledger(history, live, None, current_date);
-        let (mut breakdowns, order) = Self::collect_breakdowns(ledger);
-        Self::normalize_breakdowns(&mut breakdowns);
-        order
-            .into_iter()
-            .filter_map(|key| breakdowns.remove(&key))
-            .collect()
-    }
-
-    /// Aggregate ledger entries into one breakdown per row, keeping the
-    /// first-seen order and the latest League entry's loan label.
-    fn collect_breakdowns(
-        ledger: Vec<PlayerStatLedgerEntry>,
-    ) -> (FxHashMap<RowKey, PlayerHistoryRowBreakdown>, Vec<RowKey>) {
-        let mut breakdowns: FxHashMap<RowKey, PlayerHistoryRowBreakdown> = FxHashMap::default();
-        let mut order: Vec<RowKey> = Vec::new();
-        // Mirror the row's "latest League entry wins" rule for the
-        // breakdown's is_loan flag, so the row and its breakdown stay
-        // in lock-step on the loan label.
-        let mut latest_league_seq: FxHashMap<RowKey, u32> = FxHashMap::default();
-
-        for entry in ledger {
-            let key = RowKey::from_entry(&entry);
-            let breakdown = breakdowns.entry(key.clone()).or_insert_with(|| {
-                order.push(key.clone());
-                PlayerHistoryRowBreakdown {
-                    season_start_year: entry.season_start_year,
-                    team_slug: entry.team_slug.clone(),
-                    league_slug: entry.league_slug.clone(),
-                    is_loan: false,
-                    competitions: Vec::new(),
-                }
-            });
-            if entry.competition_kind == PlayerStatCompetitionKind::League {
-                let is_new_latest = latest_league_seq
-                    .get(&key)
-                    .is_none_or(|&prev| entry.seq_id >= prev);
-                if is_new_latest {
-                    latest_league_seq.insert(key.clone(), entry.seq_id);
-                    breakdown.is_loan = entry.is_loan;
-                }
-            }
-            if let Some(row) = breakdown.competitions.iter_mut().find(|r| {
-                r.competition_kind == entry.competition_kind
-                    && r.competition_slug == entry.competition_slug
-            }) {
-                row.statistics.merge_from(&entry.statistics);
-            } else {
-                breakdown.competitions.push(PlayerCompetitionStatsRow {
-                    competition_kind: entry.competition_kind,
-                    competition_slug: entry.competition_slug.clone(),
-                    competition_name: String::new(),
-                    statistics: entry.statistics,
-                });
-            }
-        }
-        (breakdowns, order)
-    }
-
-    /// Drop zero-appearance non-League lines, synthesise the League line
-    /// when missing, and sort by the page's kind order.
-    fn normalize_breakdowns(breakdowns: &mut FxHashMap<RowKey, PlayerHistoryRowBreakdown>) {
-        for breakdown in breakdowns.values_mut() {
-            breakdown.competitions.retain(|c| {
-                c.competition_kind == PlayerStatCompetitionKind::League
-                    || c.statistics.total_games() > 0
-            });
-            if !breakdown
-                .competitions
-                .iter()
-                .any(|c| c.competition_kind == PlayerStatCompetitionKind::League)
-            {
-                breakdown.competitions.push(PlayerCompetitionStatsRow {
-                    competition_kind: PlayerStatCompetitionKind::League,
-                    competition_slug: breakdown.league_slug.clone(),
-                    competition_name: String::new(),
-                    statistics: PlayerStatistics::default(),
-                });
-            }
-            // Stable kind order, preserve insertion order within a kind
-            // so two continental cups appear in the order they were
-            // first written to the ledger.
-            breakdown
-                .competitions
-                .sort_by_key(|c| Self::competition_kind_order(c.competition_kind));
-        }
-    }
-
-    fn competition_kind_order(kind: PlayerStatCompetitionKind) -> u8 {
-        match kind {
-            PlayerStatCompetitionKind::League => 0,
-            PlayerStatCompetitionKind::ContinentalCup => 1,
-            PlayerStatCompetitionKind::DomesticCup | PlayerStatCompetitionKind::UnspecifiedCup => 2,
-            PlayerStatCompetitionKind::Friendly => 3,
-        }
     }
 
     /// Display name for an Overview cup row, given its slug. The
@@ -1722,11 +935,12 @@ impl PlayerStatisticsHistory {
 
 #[cfg(test)]
 mod tests {
+    mod tables;
     use super::*;
     use crate::club::player::statistics::history::{
         ContinentalSeasonStats, CurrentSeasonEntry, PlayerStatisticsHistoryItem,
     };
-    use crate::club::player::statistics::ledger::{LiveCupSlice, LoanReturnCause};
+    use crate::club::player::statistics::ledger::{LiveCupSlice, LoanReturn, LoanReturnCause};
     use crate::club::player::statistics::types::TeamInfo;
     use crate::continent::competitions::CHAMPIONS_LEAGUE_SLUG;
 
@@ -2349,7 +1563,8 @@ mod tests {
                     .iter()
                     .any(|other| other.is_loan && other.season.start_year == row.season.start_year);
                 assert!(
-                    !visible_loan,
+                    !visible_loan
+                        || self.parent_is_origin && row.season.start_year == self.first_year,
                     "{}: empty parent row {} {} shown beside a visible loan; rows: {:?}",
                     self.label,
                     row.team_slug,
@@ -2513,11 +1728,11 @@ mod tests {
                 parent_fee: Some(1_000_000.0),
                 parent_coverage: Some(10),
                 returned_event: true,
-                parent_visible: true,
                 ..Default::default()
             },
             HistoryShape {
-                label: "one loan, debut origin registration is hidden",
+                label: "one loan, debut origin registration survives",
+                parent_visible: true,
                 parent_is_origin: true,
                 prior_played_season: false,
                 parent_coverage: None,
@@ -2575,6 +1790,7 @@ mod tests {
                 loan_seasons: 0,
                 parent_coverage: Some(20),
                 parent_end: d(2027, 5, 31),
+                parent_visible: true,
                 ..Default::default()
             },
         ]
@@ -2814,11 +2030,9 @@ mod tests {
 
     #[test]
     fn perpetual_loanee_zero_app_registration_is_hidden_beside_the_loan() {
-        // Sebastiano Nava repro: a Juventus player repeatedly loaned to
-        // Palermo, who never actually appears for Juventus. In 2026/27 he is
-        // on loan at Palermo; the Juventus registration is not a spell and
-        // is hidden. 2027/28 is a quiet Juventus season with NO loan (0 apps,
-        // the sole record of that year); 2028/29 is the active Palermo loan.
+        // Nava never plays for Juventus. His first registration survives
+        // below the first Palermo loan. The quiet year at home between
+        // loans remains a season of its own.
         let mut hist = PlayerStatisticsHistory::new();
         hist.season_ledger
             .push(ledger_league(1, 2026, "juventus", "serie-a", false, 0));
@@ -2845,9 +2059,9 @@ mod tests {
                 ("palermo", 2028, true),
                 ("juventus", 2027, false),
                 ("palermo", 2026, true),
+                ("juventus", 2026, false),
             ]),
-            "the loan season is represented by the loan; the empty parent \
-             registration is not shown"
+            "the first registration stays below the loan"
         );
     }
 
@@ -2897,10 +2111,9 @@ mod tests {
                 ("palermo", 2028, true),
                 ("palermo", 2027, true),
                 ("palermo", 2026, true),
+                ("river-plate", 2026, false),
             ]),
-            "a 0-app free signing that carries the next season must sort above \
-             the same-season loan it followed; the loan season shows no parent \
-             registration"
+            "the first registration stays below the loan"
         );
     }
 
@@ -2915,8 +2128,8 @@ mod tests {
         // loan-outranks-home rule is for PAST seasons and must not float
         // the just-ended loan above the club he now plays for.
         let mut hist = PlayerStatisticsHistory::new();
-        // The first two loan seasons are frozen; the 2026/27 Juventus
-        // registration belongs to a loan season and is hidden.
+        // The frozen loan seasons sit together above the debut Juventus
+        // registration, which still has its original sequence of zero.
         hist.season_ledger
             .push(ledger_league(0, 2026, "juventus", "serie-a", false, 0));
         hist.season_ledger
@@ -2969,9 +2182,9 @@ mod tests {
                 ("palermo", 2028, true),
                 ("palermo", 2027, true),
                 ("palermo", 2026, true),
+                ("juventus", 2026, false),
             ]),
-            "the active parent-return row must top the current season, above the \
-             loan the player just finished; the old loan-season registration is hidden"
+            "the first registration stays below the loan"
         );
     }
 
@@ -4892,14 +4105,9 @@ mod tests {
     }
 
     #[test]
-    fn history_drops_zero_app_phantom_loan_alongside_played_parent_row() {
-        // User-reported repro: a player plays 36 league games at
-        // Spartak Moscow in 2025/26 then goes on loan to Pari in late
-        // May 2026. `Season::from_date` puts that May date in the
-        // 2025/26 window, so the loan ledger row gets stamped under
-        // 2025/26 even though the player effectively spent the
-        // season at Spartak. The projection must drop the phantom
-        // loan row because a sibling for the same year has games.
+    fn history_keeps_undated_loan_alongside_played_parent_row() {
+        // An imported zero-game loan has no dates to establish that it was
+        // a rollover seed. The played parent and the loan both survive.
         let spartak = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak".to_string(),
@@ -4949,10 +4157,7 @@ mod tests {
             .iter()
             .filter(|r| r.season.start_year == 2025 && r.team_slug == "pari")
             .count();
-        assert_eq!(
-            pari_2025_count, 0,
-            "phantom 0-app loan row alongside a played parent must be dropped"
-        );
+        assert_eq!(pari_2025_count, 1, "an undated loan is a recorded spell");
         let spartak_2025 = rows
             .iter()
             .find(|r| r.season.start_year == 2025 && r.team_slug == "spartak")
@@ -4966,11 +4171,8 @@ mod tests {
         // never featured in, sandwiched inside a season he otherwise
         // spent at his parent club. The move is listed on /transfers, so
         // /history must show it too — a real spell with real time at the
-        // club is never collapsed, however short it was. This is the
-        // mirror of `history_drops_zero_app_phantom_loan_alongside_
-        // played_parent_row`: same shape, but that one has NO coverage
-        // data (so the sibling heuristic calls it a mis-stamped phantom)
-        // while this one carries a genuine multi-week window.
+        // club is never collapsed, however short it was. The rollover
+        // regression covers an automatic seed with zero days of coverage.
         let parent = TeamInfo {
             name: "River Plate".to_string(),
             slug: "river-plate".to_string(),
@@ -5122,9 +4324,8 @@ mod tests {
 
     #[test]
     fn history_keeps_empty_loan_row_without_owning_club_registration() {
-        // Every loan spell must show, even at 0 apps. The player is at the
-        // borrower for the season, so the owning-club registration is not
-        // a second spell and must not coexist with it.
+        // The zero-appearance borrower and the first registration are
+        // independent facts, even when both clubs have zero games.
         let parent = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak-moscow".to_string(),
@@ -5173,19 +4374,17 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(
-            !rows.iter().any(|r| r.season.start_year == 2026
+            rows.iter().any(|r| r.season.start_year == 2026
                 && r.team_slug == "spartak-moscow"
                 && !r.is_loan),
-            "the owning-club registration must not coexist with the loan"
+            "the first club survives the empty loan"
         );
     }
 
     #[test]
     fn history_drops_owning_club_rows_for_full_loan_seasons() {
-        // User report: a player owned by Spartak spends 2026/27 (debut),
-        // 2027/28 and 2028/29 on loan. The player was at the borrower in
-        // every one of those seasons, so no empty Spartak registration is
-        // shown; the loan rows represent each season.
+        // Spartak appears only for the debut registration. Each loan,
+        // including the empty one, represents the time with its borrower.
         let spartak = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak".to_string(),
@@ -5246,8 +4445,8 @@ mod tests {
         // Every season was spent at a borrower: no owning-club row, even
         // in the debut season.
         assert!(
-            !has(2026, "spartak", false),
-            "debut owning-club registration must not stand in for the loan season"
+            has(2026, "spartak", false),
+            "the first club survives once below the loan"
         );
         assert!(
             !has(2027, "spartak", false),
@@ -5265,10 +4464,8 @@ mod tests {
 
     #[test]
     fn history_hides_parent_registration_during_loan_out_season_after_freeze() {
-        // A player owned by Spartak is loaned to Zenit for their debut
-        // season. The player was at Zenit, so the loan row is the season's
-        // representative. The empty Spartak registration does not survive
-        // the freeze beside it.
+        // The first registration at Spartak survives the season freeze
+        // immediately below the Zenit loan.
         let spartak = TeamInfo {
             name: "Spartak Moscow".to_string(),
             slug: "spartak-moscow".to_string(),
@@ -5316,10 +4513,10 @@ mod tests {
         let live = empty_live(&empty_stats);
         let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2027, 9, 1));
         assert!(
-            !rows.iter().any(|r| r.season.start_year == 2026
+            rows.iter().any(|r| r.season.start_year == 2026
                 && r.team_slug == "spartak-moscow"
                 && !r.is_loan),
-            "the parent registration must not survive beside the loan; got {:?}",
+            "the first club must survive beside the loan; got {:?}",
             rows.iter()
                 .map(|r| format!(
                     "{}:{}{}",
@@ -5530,7 +4727,7 @@ mod projection_invariants_tests {
             Some(0.0),
             None,
             None,
-            stats(5, 0),
+            stats(8, 0),
         );
         hist.append_to_ledger(
             2026,
@@ -5540,7 +4737,7 @@ mod projection_invariants_tests {
             Some(5_000_000.0),
             None,
             None,
-            stats(8, 1),
+            stats(5, 1),
         );
         // Non-League entries written AFTER League (newer seq) must not
         // hijack the row's metadata.
@@ -5550,12 +4747,22 @@ mod projection_invariants_tests {
         let empty = PlayerStatistics::default();
         let live = empty_live(&empty);
         let rows = PlayerStatisticsProjection::player_history_rows(&hist, &live, d(2028, 9, 1));
-        let juve = rows
-            .iter()
-            .find(|r| r.season.start_year == 2026 && r.team_slug == "juventus")
-            .expect("row missing");
-        assert!(!juve.is_loan, "latest League entry is permanent");
-        assert_eq!(juve.transfer_fee, Some(5_000_000.0));
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].is_loan);
+        assert_eq!(rows[0].transfer_fee, Some(5_000_000.0));
+        assert!(rows[1].is_loan);
+        let report = PlayerStatisticsProjection::player_history_table(&hist, &live, d(2028, 9, 1));
+        assert_eq!(report.totals.total_games(), 20);
+        for (i, expected) in [(0, vec![5, 7, 3]), (1, vec![8])] {
+            assert_eq!(
+                report.rows[i]
+                    .competitions
+                    .iter()
+                    .map(|line| line.statistics.total_games())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

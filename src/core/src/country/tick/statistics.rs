@@ -1,7 +1,7 @@
 use crate::Country;
-use crate::TeamInfo;
 use crate::league::Season;
 use crate::world::SimulatorData;
+use crate::{Team, TeamInfo};
 use chrono::{Datelike, NaiveDate};
 use log::info;
 use rayon::prelude::*;
@@ -133,8 +133,23 @@ impl Country {
         // side's current division instead, because it seeds the season
         // that is starting, while the closing season keeps the league its
         // spell was stamped with.
-        let ended_league_of =
-            |team: &crate::Team| -> Option<u32> { team.previous_league_id.or(team.league_id) };
+        let calendars: FxHashMap<_, _> = self
+            .leagues
+            .leagues
+            .iter()
+            .map(|l| (l.slug.as_str(), l.settings.season_calendar()))
+            .collect();
+        let team_info = |team: &Team, league: Option<u32>| {
+            let (league_name, league_slug) = league
+                .and_then(|id| league_lookup.get(&id))
+                .cloned()
+                .unwrap_or_default();
+            TeamInfo {
+                league_name,
+                league_slug,
+                ..team.history_info()
+            }
+        };
 
         self.clubs.par_iter_mut().for_each(|club| {
             // Resolve the main-team identity once per club so non-senior
@@ -143,27 +158,14 @@ impl Country {
             // played for a youth squad — the user's rule is that
             // non-owning teams never appear under their own slug, but
             // the player still belongs to the parent club's main team.
-            let main_team_info: Option<TeamInfo> = club.teams.main().map(|t| {
-                let (league_name, league_slug) = t
-                    .league_id
-                    .and_then(|lid| league_lookup.get(&lid))
-                    .cloned()
-                    .unwrap_or_default();
-                TeamInfo {
-                    name: t.name.clone(),
-                    slug: t.slug.clone(),
-                    reputation: t.reputation.world,
-                    league_name,
-                    league_slug,
-                }
-            });
+            let main_team_info = club.teams.main().map(|t| team_info(t, t.league_id));
 
             for team in &mut club.teams.teams {
                 // Record the closing season's division on the side itself
                 // before anything reads it, so every surface that needs
                 // "which league in season N" has a recorded answer instead
                 // of re-deriving one from where the club sits today.
-                let ended_league_id = ended_league_of(team);
+                let ended_league_id = team.previous_league_id.or(team.league_id);
                 if let Some(league_id) = ended_league_id {
                     team.league_history
                         .record(ended_season.start_year, league_id);
@@ -191,18 +193,13 @@ impl Country {
                         Some(info) => info.clone(),
                         None => continue,
                     };
-                    let (youth_league_name, youth_league_slug) = ended_league_id
-                        .and_then(|lid| league_lookup.get(&lid))
-                        .cloned()
-                        .unwrap_or_default();
-                    let youth_team_info = TeamInfo {
-                        name: team.name.clone(),
-                        slug: team.slug.clone(),
-                        reputation: team.reputation.world,
-                        league_name: youth_league_name,
-                        league_slug: youth_league_slug,
-                    };
+                    let youth_team_info = team_info(team, ended_league_id);
                     for player in &mut team.players.players {
+                        if let Some(calendar) = calendars.get(alias.league_slug.as_str()) {
+                            player
+                                .statistics_history
+                                .remember_calendar(&alias.league_slug, *calendar);
+                        }
                         if drain_live_stats {
                             player.on_non_senior_season_end(
                                 ended_season.clone(),
@@ -218,21 +215,13 @@ impl Country {
                     continue;
                 }
 
-                let (league_name, league_slug) = team
-                    .league_id
-                    .and_then(|lid| league_lookup.get(&lid))
-                    .cloned()
-                    .unwrap_or_default();
-
-                let team_info = TeamInfo {
-                    name: team.name.clone(),
-                    slug: team.slug.clone(),
-                    reputation: team.reputation.world,
-                    league_name,
-                    league_slug,
-                };
-
+                let team_info = team_info(team, team.league_id);
                 for player in &mut team.players.players {
+                    if let Some(calendar) = calendars.get(team_info.league_slug.as_str()) {
+                        player
+                            .statistics_history
+                            .remember_calendar(&team_info.league_slug, *calendar);
+                    }
                     if drain_live_stats {
                         player.on_season_end(ended_season.clone(), &team_info, date);
                     } else {
@@ -248,8 +237,10 @@ impl Country {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlayerClubContract;
     use crate::academy::ClubAcademy;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::statistics::{PlayerLiveStatsInput, PlayerStatisticsProjection};
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
     use crate::league::{DayMonthPeriod, League, LeagueCollection, LeagueSettings};
@@ -1305,6 +1296,172 @@ mod tests {
     /// season-start regen. A snapshot that read `league_id` would file the
     /// whole just-played campaign under the division the club is moving
     /// INTO — the reported "history shows the current club league" case.
+    type SeasonLine<'a> = (u16, &'a str, &'a str, bool, u16);
+
+    fn assert_history(data: &SimulatorData, expected: &[SeasonLine<'_>]) {
+        let (p, team) = data.player_with_team(1).unwrap();
+        let live = PlayerLiveStatsInput {
+            league: &p.statistics,
+            friendly: &p.friendly_statistics,
+            cups: &[],
+            friendly_source_slug: "",
+        };
+        let report = PlayerStatisticsProjection::history_for_player(p, Some(team), data, &live);
+        let rows: Vec<_> = report
+            .rows
+            .iter()
+            .map(|s| {
+                let r = &s.row;
+                (
+                    r.season.start_year,
+                    r.team_slug.as_str(),
+                    r.league_slug.as_str(),
+                    r.is_loan,
+                    r.statistics.total_games(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, expected, "on {}", data.date);
+        assert_eq!(
+            report.totals.total_games(),
+            expected.iter().map(|r| r.4).sum::<u16>()
+        );
+    }
+
+    fn assert_across_snapshot(
+        data: &mut SimulatorData,
+        date: NaiveDate,
+        expected: &[SeasonLine<'_>],
+    ) {
+        data.date = date.and_hms_opt(12, 0, 0).unwrap();
+        assert_history(data, expected);
+        for _ in 0..2 {
+            data.country_mut(1)
+                .unwrap()
+                .snapshot_season_statistics(date);
+            assert_history(data, expected);
+        }
+    }
+
+    #[test]
+    fn history_keeps_both_closing_divisions_through_promotion_and_relegation() {
+        let mut p = make_player(1, 30, 5);
+        let mut team = make_team(
+            10,
+            100,
+            "Palermo",
+            "palermo",
+            TeamType::Main,
+            Some(2),
+            Vec::new(),
+        );
+        let mut info = team.history_info();
+        info.league_slug = "serie-b".into();
+        info.league_name = "Serie B".into();
+        p.statistics_history
+            .seed_initial_team(&info, make_date(2028, 8, 1), false);
+        team.players.add(p);
+        let country = make_country(
+            vec![make_club(100, "Palermo", vec![team])],
+            vec![
+                make_league(1, "Serie A", "serie-a", false),
+                make_league(2, "Serie B", "serie-b", false),
+            ],
+        );
+        let mut data = make_simulator_data(make_date(2029, 5, 31), country);
+        let first = (2028, "palermo", "serie-b", false, 30);
+        assert_history(&data, &[first]);
+        data.team_mut(10).unwrap().move_to_league(1);
+        assert_across_snapshot(
+            &mut data,
+            make_date(2029, 8, 15),
+            &[(2029, "palermo", "serie-a", false, 0), first],
+        );
+        data.player_mut(1).unwrap().statistics.played = 17;
+        data.team_mut(10).unwrap().move_to_league(2);
+        assert_across_snapshot(
+            &mut data,
+            make_date(2030, 9, 15),
+            &[
+                (2030, "palermo", "serie-b", false, 0),
+                (2029, "palermo", "serie-a", false, 17),
+                first,
+            ],
+        );
+    }
+
+    #[test]
+    fn history_keeps_the_loan_together_on_delayed_and_catch_up_snapshots() {
+        for calendar_year in [true, false] {
+            let mut league = make_league(1, "Division", "division", false);
+            if calendar_year {
+                league.settings.season_starting_half = DayMonthPeriod::new(1, 4, 31, 12);
+                league.settings.season_ending_half = DayMonthPeriod::new(1, 1, 10, 11);
+            }
+            let start = make_date(2026, 8, 1);
+            let mut p = make_player(1, 0, 0);
+            let owner = make_team(
+                10,
+                100,
+                "Parent",
+                "parent",
+                TeamType::Main,
+                Some(2),
+                Vec::new(),
+            );
+            let mut team = make_team(
+                20,
+                200,
+                "Borrower",
+                "borrower",
+                TeamType::Main,
+                Some(1),
+                Vec::new(),
+            );
+            let mut parent = owner.history_info();
+            parent.league_slug = "home".into();
+            let mut borrower = team.history_info();
+            borrower.league_slug = "division".into();
+            p.statistics_history
+                .remember_calendar(&borrower.league_slug, league.settings.season_calendar());
+            p.contract_loan = Some(
+                PlayerClubContract::new_loan(1000, make_date(2030, 5, 31), 100, 10, 200)
+                    .starting_on(start),
+            );
+            p.on_loan(&parent, &borrower, 0.0, start);
+            p.statistics.played = 14;
+            team.players.add(p);
+            let country = make_country(
+                vec![
+                    make_club(100, "Parent", vec![owner]),
+                    make_club(200, "Borrower", vec![team]),
+                ],
+                vec![league, make_league(2, "Home", "home", false)],
+            );
+            let mut data = make_simulator_data(start, country);
+            let origin = (2026, "parent", "home", false, 0);
+            let loan = |year, apps| (year, "borrower", "division", true, apps);
+            let late = |year| make_date(year, if calendar_year { 4 } else { 9 }, 15);
+            assert_across_snapshot(
+                &mut data,
+                late(2027),
+                &[loan(2027, 0), loan(2026, 14), origin],
+            );
+            data.player_mut(1).unwrap().statistics.played = 33;
+            assert_across_snapshot(
+                &mut data,
+                late(2029),
+                &[
+                    loan(2029, 0),
+                    loan(2028, 33),
+                    loan(2027, 0),
+                    loan(2026, 14),
+                    origin,
+                ],
+            );
+        }
+    }
+
     #[test]
     fn a_promoted_clubs_closing_season_is_filed_under_the_division_it_played_in() {
         let mut player = make_player(1, 30, 5);
