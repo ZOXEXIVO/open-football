@@ -142,7 +142,7 @@ impl LoanChallenge {
             }
             return Reassess;
         }
-        if first {
+        if first && !message.underuse {
             if self.aim == LoanAim::Establish
                 && message.share >= 0.18
                 && self.home > self.away
@@ -156,16 +156,23 @@ impl LoanChallenge {
             if self
                 .parent
                 .usage_review
-                .is_some_and(|n| self.opportunities.eligible >= n + 3)
+                .is_some_and(|n| self.opportunities.eligible >= n.saturating_add(3))
             {
-                if message.willing && message.can_recall && message.share >= 0.25 {
+                let delivered = self.opportunities.minutes as f32
+                    / (90.0 * f32::from(self.opportunities.eligible.max(1)));
+                if message.willing
+                    && message.can_recall
+                    && message.share >= 0.25
+                    && message.share > delivered
+                {
                     return Recall;
                 }
                 return AtExpiry;
             }
-            self.parent
-                .usage_review
-                .get_or_insert(self.opportunities.eligible);
+            if self.parent.usage_review.is_some() {
+                return Reassess;
+            }
+            self.parent.usage_review = Some(self.opportunities.eligible);
             return AskForMinutes;
         }
         self.parent.usage_review = None;

@@ -2,8 +2,9 @@ use super::{LoanAim, LoanChallenge, PlayerUsage};
 use crate::Person;
 use crate::club::player::development::SessionWork;
 use crate::club::player::events::{MatchOutcome, MatchParticipation};
+use crate::club::player::happiness::PlayingTimeFrustrationConfig;
 use crate::club::player::mind::{CareerArc, CareerPlan, GoalOrigin, MindClock, PlanStage};
-use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
+use crate::club::player::model::LoanDelivery;
 use crate::club::player::training::SessionReport;
 use crate::transfers::squad::LevelBand;
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType, TeamType};
@@ -134,6 +135,7 @@ pub struct LoanAssessment {
     pub practice: Option<PracticeReport>,
     pub usage: PlayerUsage,
     pub games: DutyRecord,
+    pub delivery: Option<LoanDelivery>,
     pub underused: bool,
     pub route: LoanRoute,
     pub prefers: LoanRoute,
@@ -176,6 +178,22 @@ impl LoanAssessment {
 }
 
 impl LoanChallenge {
+    pub(crate) fn underused(&self, day: NaiveDate) -> bool {
+        let usage = self.opportunities;
+        if usage.eligible < 6 {
+            return false;
+        }
+        let Some(share) = self.promised_share else {
+            // A low-use welfare review on an unsigned role asserts no breach.
+            return usage.minutes < u32::from(usage.eligible) * 18;
+        };
+        let grace = PlayingTimeFrustrationConfig::default().hard_grace_days_after_transfer;
+        self.id
+            .started
+            .is_some_and(|s| (day - s).num_days() >= grace)
+            && usage.delivery(Some(share)).is_some_and(|d| d.missed > 0)
+    }
+
     pub(crate) fn assess(&self, day: NaiveDate, short_contract: bool) -> LoanAssessment {
         use LoanRoute::*;
         let practice = self.parent.report;
@@ -192,8 +210,8 @@ impl LoanChallenge {
             practice,
             usage: self.opportunities,
             games: self.games,
-            underused: self.opportunities.eligible >= 6
-                && self.opportunities.minutes < u32::from(self.opportunities.eligible) * 18,
+            delivery: self.opportunities.delivery(self.promised_share),
+            underused: self.underused(day),
             route: SeekEvidence,
             prefers: SeekEvidence,
             score,
@@ -253,39 +271,6 @@ impl Player {
         log.executed += u16::from(drill.execution >= 10.0);
         log.last_day = Some(r.date);
         log.coach = Some(r.coach);
-    }
-
-    pub(crate) fn record_placement_fixture(
-        &mut self,
-        context: &AppearanceContext,
-        eligible: bool,
-        appearance: Option<(bool, u16)>,
-    ) {
-        let Some(date) = context.date else {
-            return;
-        };
-        let Some(loan) = self.placement_mut() else {
-            return;
-        };
-        if !eligible && appearance.is_none()
-            || context.club_id != Some(loan.id.borrower)
-            || context.team_type != Some(TeamType::Main)
-            || context.competition == Some(AppearanceCompetition::Friendly)
-            || loan.last_fixture.is_some_and(|d| d >= date)
-            || date > loan.id.expires
-            || loan.id.started.is_some_and(|d| d > date)
-        {
-            return;
-        }
-        loan.last_fixture = Some(date);
-        let usage = &mut loan.opportunities;
-        usage.tracked = true;
-        usage.eligible += 1;
-        if let Some((started, minutes)) = appearance {
-            usage.appearances += 1;
-            usage.starts += u16::from(started);
-            usage.minutes += u32::from(minutes);
-        }
     }
 
     pub(crate) fn record_placement_game(&mut self, game: &MatchOutcome<'_>) {

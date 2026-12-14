@@ -40,6 +40,7 @@ mod depth;
 mod goalkeeping;
 pub(crate) use goalkeeping::SeniorKeeperRoles;
 mod loans;
+pub(crate) mod opportunity;
 mod ownership;
 mod parked;
 mod pathway;

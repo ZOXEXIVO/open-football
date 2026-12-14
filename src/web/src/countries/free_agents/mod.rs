@@ -51,6 +51,7 @@ pub struct FreeAgentPlayerDto {
     pub position: String,
     pub age: u8,
     pub current_ability: StarRating,
+    ability_sort: Option<f32>,
     pub potential_ability: StarRating,
     /// Primary position used to bucket players in the squad-style sort
     /// (GK → DF → MF → FW). Not rendered — purely a sort key.
@@ -70,14 +71,16 @@ impl FreeAgentPlayerDto {
             .map(|e| e.message)
             .unwrap_or_default();
 
+        let stars = PotentialStarsView::public(player, now);
         Self {
+            ability_sort: stars.current_level,
             slug: player.slug(),
             first_name: player.full_name.display_first_name().to_string(),
             last_name: player.full_name.display_last_name().to_string(),
             position: player.positions.display_positions_compact(),
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::public(player, now).current,
-            potential_ability: PotentialStarsView::public(player, now).potential,
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             position_sort: player.position(),
             status_message,
         }
@@ -129,7 +132,7 @@ impl CountryFreeAgentsPage {
             a.position_sort
                 .partial_cmp(&b.position_sort)
                 .unwrap_or(Ordering::Equal)
-                .then_with(|| b.current_ability.cmp(&a.current_ability))
+                .then_with(|| PotentialStarsView::descending(a.ability_sort, b.ability_sort))
         });
 
         let current_path = format!(

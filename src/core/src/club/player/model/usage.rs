@@ -1,5 +1,6 @@
 //! One official-match ledger for promises and the manager's minutes plan.
 use super::player::{ManagerPromise, ManagerPromiseKind, Player};
+use chrono::NaiveDate;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayerUsage {
@@ -11,7 +12,33 @@ pub struct PlayerUsage {
     pub tracked: bool,
 }
 
+/// Eligible first-team football under one signed loan role, in minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoanDelivery {
+    pub due: u32,
+    pub missed: u32,
+}
+
 impl PlayerUsage {
+    pub fn delivery(self, share: Option<f32>) -> Option<LoanDelivery> {
+        let share = share.filter(|s| *s > 0.0 && *s <= 1.0 && self.eligible > 0)?;
+        let due = (90.0 * f32::from(self.eligible) * share).round() as u32;
+        Some(LoanDelivery {
+            due,
+            missed: due.saturating_sub(self.minutes),
+        })
+    }
+
+    pub(crate) fn observe_fixture(&mut self, appearance: Option<(bool, u16)>) {
+        self.tracked = true;
+        self.eligible = self.eligible.saturating_add(1);
+        if let Some((started, minutes)) = appearance {
+            self.appearances = self.appearances.saturating_add(1);
+            self.starts = self.starts.saturating_add(u16::from(started));
+            self.minutes = self.minutes.saturating_add(u32::from(minutes));
+        }
+    }
+
     pub(crate) fn at_club(player: &Player) -> Self {
         let h = &player.happiness;
         Self {
@@ -120,5 +147,33 @@ impl ManagerPromise {
             }
             _ => None,
         }
+    }
+}
+
+/// Recent eligible development matches, including unused invitations. This never
+/// contributes to senior promises. Only a settled match can add an opportunity.
+#[derive(Clone, Debug)]
+pub(crate) struct DevelopmentGame {
+    pub date: NaiveDate,
+    pub club: u32,
+    pub team: u32,
+    pub guest: bool,
+    pub started: bool,
+    pub minutes: u16,
+}
+
+impl Player {
+    pub(crate) fn record_development_match(&mut self, game: DevelopmentGame) {
+        let games = self.development_games.get_or_insert_with(Default::default);
+        if games
+            .iter()
+            .any(|g| g.date == game.date && g.team == game.team)
+        {
+            return;
+        }
+        if games.len() == 8 {
+            games.remove(0);
+        }
+        games.push(game);
     }
 }

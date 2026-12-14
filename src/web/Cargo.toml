@@ -5,6 +5,7 @@ authors.workspace = true
 edition.workspace = true
 
 [features]
+rating-census = []
 # Pass-throughs for the match engine features defined in `core`.
 # Lets the parent binary forward `--features match-stub` etc. without
 # spelling out `core/match-stub` on the command line.

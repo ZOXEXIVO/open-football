@@ -101,6 +101,7 @@ pub struct LoanChallenge {
     pub games: DutyRecord,
     pub last_fixture: Option<NaiveDate>,
     pub opportunities: PlayerUsage,
+    pub promised_share: Option<f32>,
 }
 
 impl LoanChallenge {
@@ -144,7 +145,8 @@ impl LoanChallenge {
             practice: PracticeReport::default(),
             games: DutyRecord::default(),
             last_fixture: None,
-            opportunities: PlayerUsage::default(),
+            promised_share: role.map(|r| r.share),
+            opportunities: role.map_or_else(PlayerUsage::default, |_| p.loan_usage()),
         }
     }
 

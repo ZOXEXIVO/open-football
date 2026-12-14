@@ -99,7 +99,7 @@ impl AdviceWindow {
 #[test]
 fn opening_window_role_outcomes() {
     let _seed = RandomEngine::hold_seed_for_test(17);
-    for stream in [1707, 7, 17, 29, 43] {
+    for stream in [1707, 7, 17, 29, 43, 1] {
         println!("stream={stream}");
         for (stocked, foreign) in [(true, false), (false, false), (false, true)] {
             let result = RandomEngine::with_country_stream(stream, || {
@@ -107,7 +107,7 @@ fn opening_window_role_outcomes() {
             });
             let expected = if stocked {
                 (0, vec![])
-            } else if foreign && stream != 43 {
+            } else if foreign && stream != 1 {
                 (1, vec![])
             } else {
                 (1, vec![81])

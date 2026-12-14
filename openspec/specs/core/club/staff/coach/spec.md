@@ -311,3 +311,23 @@ Feedback SHALL be grounded in what this coach observed, how it relates to the ag
 
 - **WHEN** a coach schedules a review, has a genuine chance to hold it and repeatedly fails to do so
 - **THEN** the player loses confidence in the process and can reopen the issue once eligible, with no invented verdict on a football promise
+
+### Requirement: The manager revises depth and development plans from his own assessments
+
+At each existing plan review the manager SHALL compare players in the duty required by each shirt using his own current assessment, evidence quality and trust. A credible change in his projected senior level for a player SHALL be able to alter succession plans and development opportunities separately from the player's readiness to start. Differences within a displayed half-star band SHALL remain available. A provisional first impression alone SHALL confer no earned role. The manager SHALL respect existing playing commitments, declared goalkeeper roles and the available minutes for each shirt.
+
+#### Scenario: A change of tactics alters the depth chart
+
+- **WHEN** a manager switches from a defensive to an overlapping full-back and two equally familiar candidates have sustained advantages in opposite duties
+- **THEN** the stronger overlapping player can move ahead in the revised plan even if the two players display the same Ability stars
+
+#### Scenario: A prospect earns and later loses a succession case
+
+- **WHEN** repeated work against stronger opponents raises a prospect's supported projection above the expected standard for the incumbent's shirt and subsequent sustained evidence later lowers it
+- **THEN** the manager can first increase and later reduce his development share at the respective reviews, subject to commitments
+- **AND** neither projection alone displaces a clearly stronger first choice today
+
+#### Scenario: The new manager has a different view
+
+- **WHEN** the replacement manager gives different weight to the same mixed record and has no access to the outgoing coach's private impressions
+- **THEN** his first plan reflects his own assessment while the former manager's record and the club's existing commitments retain their attribution

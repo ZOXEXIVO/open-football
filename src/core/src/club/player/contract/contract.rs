@@ -51,6 +51,11 @@ impl ClubLevelAnchor {
         }
     }
 
+    /// Remove the starter curve's positional offset for worldwide reporting.
+    pub fn reporting_level(level: f32, group: PlayerFieldPositionGroup) -> f32 {
+        (level - f32::from(TierBands::group_baseline_offset(group))).clamp(1.0, 200.0)
+    }
+
     /// Expected starter ability in this group at this club.
     pub fn starter_level(&self, group: PlayerFieldPositionGroup) -> u8 {
         TierBands::tier_starter_ca_score(self.score, group)

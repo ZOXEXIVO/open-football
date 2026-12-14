@@ -29,6 +29,7 @@
 
 use rustc_hash::FxHashMap;
 
+use crate::club::player::statistics::YouthCampaign;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::{Country, Player, PlayerFieldPositionGroup};
 
@@ -93,6 +94,52 @@ pub(crate) struct BreakoutPerformanceSignal {
 }
 
 impl BreakoutPerformanceSignal {
+    pub(crate) fn youth(campaign: &YouthCampaign, age: u8) -> Self {
+        let group = campaign
+            .sample()
+            .and_then(|o| o.example.position)
+            .map(|p| p.position_group());
+        let Some(position_group) = group else {
+            return Self { score: 0.0 };
+        };
+        Self::compute_undiscounted(&BreakoutInputs {
+            position_group,
+            age,
+            goals: campaign.goals,
+            assists: campaign.assists,
+            appearances: campaign.total.appearances.min(u32::from(u16::MAX)) as u16,
+            average_rating: campaign.average_rating.unwrap_or_default(),
+            league_reputation: 0,
+            is_league_top_scorer: false,
+            scoring_rank: None,
+            recent_award_points: 0.0,
+        })
+    }
+
+    /// Repeated work in the role can merit a visit independently of a breakout.
+    pub(crate) fn duty(campaign: &YouthCampaign) -> f32 {
+        if campaign.total.appearances < Self::MIN_SAMPLE as u32 {
+            return 0.0;
+        }
+        campaign
+            .duties
+            .iter()
+            .filter_map(|role| role.duty)
+            .filter(|d| d.confidence >= 0.25 && d.level >= 70.0)
+            .map(|d| (d.level * (0.5 + d.confidence * 0.5)).min(90.0))
+            .fold(0.0, f32::max)
+    }
+
+    pub(crate) fn discovery(summary: &PlayerSummary) -> Self {
+        let senior = Self::compute(&BreakoutInputs::from_summary(summary));
+        let youth = summary.youth.as_ref().map_or(0.0, |y| {
+            Self::youth(y, summary.age).score.max(Self::duty(y))
+        });
+        Self {
+            score: senior.score.max(youth),
+        }
+    }
+
     /// Minimum appearances before an output *rate* is trusted at all — a
     /// two-in-two hot start is not a season's output.
     const MIN_SAMPLE: f32 = 6.0;
@@ -372,34 +419,6 @@ impl LeaguePerformanceLookup {
             league_reputation,
         );
         BreakoutPerformanceSignal::compute(&inputs)
-    }
-
-    /// Breakout signal for a YOUTH-squad player. Reads his age-group output from
-    /// the FRIENDLY bucket — youth football is friendly-classified, so his
-    /// `statistics` (official) are empty and only `friendly_statistics` carry his
-    /// goals/assists/rating — and uses the undiscounted score so the near-zero
-    /// youth-league reputation doesn't bury him. Scoring-chart standing and
-    /// awards stay at the youth-empty defaults (a youngster never enters a senior
-    /// chart), so the signal rides on output and rating: exactly the visible
-    /// evidence a scout takes away from watching the U18s.
-    pub(crate) fn breakout_for_youth(
-        &self,
-        player: &Player,
-        appearances: u16,
-        average_rating: f32,
-        age: u8,
-    ) -> BreakoutPerformanceSignal {
-        let inputs = self.breakout_inputs(
-            player.id,
-            player.position().position_group(),
-            player.friendly_statistics.goals,
-            player.friendly_statistics.assists,
-            appearances,
-            average_rating,
-            age,
-            0, // league_reputation unused — the youth path skips the discount
-        );
-        BreakoutPerformanceSignal::compute_undiscounted(&inputs)
     }
 }
 

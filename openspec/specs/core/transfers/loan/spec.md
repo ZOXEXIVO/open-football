@@ -577,3 +577,120 @@ The player and owner SHALL reassess what a spell demonstrated at the agreed revi
 
 - **WHEN** a player earns the proposed home trial and then receives sustained eligible first-team involvement in the target role
 - **THEN** his claim can resolve on that involvement, while a return registration or friendly alone cannot fulfil it
+
+### Requirement: A loan search compares the football staff can assess
+
+A club SHALL define its minimum standard for a position from the role and evidence available to its staff on the decision date. The player's observed fit, the incumbent standard, the parent's alternatives, the squad average and the contribution of pending signings SHALL use comparable football evidence. No loan search, ranking or decision SHALL obtain an advantage by reading hidden current or potential ability. Staff MAY disagree when their knowledge differs.
+
+#### Scenario: An unseen attribute changes
+
+- **WHEN** two otherwise identical players have equal observable evidence and only their hidden ability or potential differs
+- **THEN** with the same observers and random inputs their loan eligibility, ranking and terms remain the same for domestic, cross-border and parent-initiated approaches
+
+#### Scenario: A prospect has an incomplete report
+
+- **WHEN** a young player lacks enough evidence for the requested role
+- **THEN** the club distinguishes uncertainty from a known shortfall and can seek evidence or defer without assuming an exact rating or guaranteeing an offer
+
+#### Scenario: Evidence arrives in time
+
+- **WHEN** a scout observes the prospect performing in the relevant role before the window closes
+- **THEN** the borrower can reconsider the role with the new assessment and the information available at that time
+
+### Requirement: A borrower assesses an actual opportunity
+
+A borrowing club SHALL consider a candidate against the duties, available minutes and term of the job on offer. A broad position count or the request's minimum standard alone SHALL NOT stand in for the actual candidate in that assessment. The loan SHALL remain subject to registration capacity, credible opportunity, finance, prior commitments and consent. The benefit of a development loan SHALL include the player's likely football at home and at the borrower. A player under 18 or assigned to the parent's U18 squad SHALL be eligible for a lower-division loan when those conditions are met.
+
+#### Scenario: A full defensive group lacks a right back
+
+- **WHEN** the team has several centre backs, needs a right back and has a legal registration place and wage room
+- **THEN** a suitable right back can reach an offer even if the club has reached its usual headcount for defenders and the minimum on the brief is below the best centre back's rating
+
+#### Scenario: A lower division offers a meaningful role
+
+- **WHEN** a prospect has limited opportunities at the parent, the level and support at a smaller club suit his development and the parties can agree on the terms
+- **THEN** a request, parent recommendation or direct approach can produce a registered loan with a credible opportunity to play
+
+#### Scenario: A lower-division club recruits from the U18s
+
+- **WHEN** a 17-year-old in the parent's U18 squad has no first-team opening at home and a lower-division club can offer him regular senior football in his position
+- **THEN** with consent, an affordable agreement and a legal place, the borrower can register him in its first team and the parent retains his contract
+
+#### Scenario: The remaining programme cannot support the promised role
+
+- **WHEN** the published schedule leaves the borrower without a match during the proposed spell
+- **THEN** the borrower cannot promise a first-team appearance for that term and checks the remaining fixtures again before registration if the schedule changed during talks
+
+#### Scenario: Promised minutes are already spoken for
+
+- **WHEN** an incumbent or an overlapping commitment leaves insufficient football, or a borrower lacks a legal place or affordable terms
+- **THEN** the deal may be refused even if the club has made no other loan signings, and a later unrelated opportunity remains available
+
+### Requirement: Both clubs can initiate a placement for a blocked prospect
+
+When staff identify an owned player who needs first-team football elsewhere and the owner is willing to lend him, the club SHALL carry the coach's intended role and required playing time into a targeted search. Staff SHALL use their market knowledge to recommend the player to reachable borrowers with credible opportunities, including for academy graduates and players already listed in an earlier window. A borrower SHALL also be able to initiate the approach independently. Both routes SHALL compare the player with available alternatives and check the same football, timing, financial, registration and consent constraints. The parent's recommendation alone SHALL convey no interest on the borrower's part.
+
+#### Scenario: An existing academy keeper needs a club
+
+- **WHEN** an owned U20 keeper remains blocked at home, a covered lower-division club needs a first choice, staff evidence supports him at that level and there is room for contact during the borrower's open window
+- **THEN** the parent proposes him for that first-team job at the next applicable search, even without an acquisition mandate or previous loan
+- **AND** if the borrower prefers him, can support the terms and clears the ordinary gates, it opens a loan negotiation with the owner
+
+#### Scenario: A borrower goes looking first
+
+- **WHEN** a smaller club needs a first-team full-back, has evidence that an unapproached prospect at a larger club fits the vacancy, and a loan is the best affordable admissible option
+- **THEN** the borrower can initiate talks without waiting for an invitation and register the player once the clubs and player agree
+
+#### Scenario: An unanswered listing reaches a new vacancy
+
+- **WHEN** a listed player has no suitable destination on the first search and another reachable club later loses its starter
+- **THEN** the next applicable review considers the new opening, preserves the original listing age and avoids repeating unchanged refused proposals
+- **AND** a broadcast, an invitation and the borrower's own search for the same player and parties produce at most one live negotiation and one reservation
+
+#### Scenario: A club needs more evidence
+
+- **WHEN** a borrower has a plausible opening but insufficient evidence to promise the role
+- **THEN** it can seek a relevant scouting observation within its capacity or defer, and a new report can change its answer
+- **AND** an unsuitable role, a refusal, an unaffordable agreement or a closed registration route creates no completed placement
+
+### Requirement: A development loan for first-team minutes carries a feasible target
+
+For a placement sought to resolve blocked development the parent SHALL specify the first-team opportunity it requires. The borrower SHALL propose a measurable share of eligible competitive first-team minutes for an identified position and term. The parties SHALL agree the share, term and role against the player's realistic opportunities at home, remaining fixtures, incumbent order and overlapping commitments. A goalkeeper seeking regular starts SHALL require a credible first-choice role. The club SHALL recheck the agreed opportunity before registration, budget it once in the coach's plan and preserve it through squad changes. The coach SHALL retain authority over individual selections.
+
+#### Scenario: Two borrowers make different offers
+
+- **WHEN** a parent wants regular starts for its keeper, a prestigious club offers only a deputy role and a suitable lower-division club can make him first choice
+- **THEN** only the second offer meets the requirement, subject to the player's agreement and all other transfer conditions
+- **AND** that club cannot pledge the same starts to a second arrival
+
+#### Scenario: A vacancy disappears during talks
+
+- **WHEN** another signing takes the promised minutes or the remaining schedule can no longer support the agreement
+- **THEN** the parties must agree feasible revised terms or let the deal fall through, releasing any unused reservation without a duplicate charge or registration
+
+#### Scenario: A loan has no promise
+
+- **WHEN** a player is already on an editor or negotiated loan with no playing-time commitment
+- **THEN** the review preserves that absence, ordinary selection and any independent welfare review without retroactively assigning a target or claiming a breach
+
+### Requirement: The owner acts on delivery against the signed share
+
+For a loan with an agreed first-team minutes share the owner SHALL compare competitive first-team minutes delivered with that share of eligible first-team opportunities over the spell. Reviews SHALL distinguish agreement delivery from performance quality and from any separate appearance minimum. After sufficient eligible evidence, a shortfall SHALL trigger a discussion of playing time and a further review. Continued shortfall SHALL trigger a decision on intervention or recall, subject to the contract, applicable dates, the player's wishes and a credible alternative. The owner SHALL retain the result for its next placement decision.
+
+#### Scenario: Minutes fall short despite regular substitute appearances
+
+- **WHEN** the parties agreed 60 percent of first-team minutes, the settled player has played 300 minutes across ten eligible 90-minute fixtures and has met a separate minimum appearance count
+- **THEN** the review records 540 minutes due and a 240-minute shortfall and the parent raises it with the borrower
+- **AND** a later review at which the agreed share has been met clears the shortfall without a recall on that ground
+
+#### Scenario: The borrower uses its youth team instead
+
+- **WHEN** an eligible player appears only in the borrower's youth matches while the first team plays competitive fixtures
+- **THEN** the youth minutes inform development and scouting but contribute zero toward the first-team target, even across a season change
+- **AND** injury, suspension, genuine ineligibility and dates without a first-team fixture add no opportunity
+
+#### Scenario: The problem persists after a discussion
+
+- **WHEN** the borrower still falls short after further eligible opportunities, the parent can offer a better role, the player wants to return and the recall is permitted
+- **THEN** the parent can recall him once through the normal return process, preserving his football record and reassessing the home role
+- **AND** if a recall is unavailable, the clubs retain the spell and a dated follow-up or plan for expiry without promising a conflicting placement

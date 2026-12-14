@@ -173,6 +173,9 @@ fn profile_w05() {
     display.example.position = Some(PlayerPositionType::Goalkeeper);
     Arc::make_mut(&mut display.example.context).opponent_team_id = Some(120);
     plan.scout_monitoring[0].basis = Some(ReportBasis {
+        current: None,
+        projection: None,
+        fixture: None,
         advice: None,
         confidence: 0.5,
         observer: Some(101),

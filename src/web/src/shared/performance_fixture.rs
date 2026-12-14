@@ -33,6 +33,17 @@ impl PerformanceFixture {
     }
 
     pub(crate) fn played(player: &mut Player, date: NaiveDate, fixture: &str, rating: f32) {
+        Self::display(player, date, fixture, rating, None, TeamType::Main);
+    }
+
+    pub(crate) fn display(
+        player: &mut Player,
+        date: NaiveDate,
+        fixture: &str,
+        rating: f32,
+        standing: Option<u16>,
+        team: TeamType,
+    ) {
         let position = player.position();
         let line = PlayerMatchEndStats::neutral(position.position_group(), 90, rating);
         let context = AppearanceContext {
@@ -41,7 +52,7 @@ impl PerformanceFixture {
             season: date.year() as u16,
             club_id: Some(10),
             team_id: Some(100),
-            team_type: Some(TeamType::Main),
+            team_type: Some(team),
             cup_edition: None,
             national_side: None,
             competition: Some(AppearanceCompetition::League),
@@ -55,8 +66,8 @@ impl PerformanceFixture {
             },
             round: None,
             opponent_team_id: Some(201),
-            opponent_reputation: Some(5000),
-            league_reputation: None,
+            opponent_reputation: standing.or(Some(5000)),
+            league_reputation: standing,
             standard: None,
         };
         player

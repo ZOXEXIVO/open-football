@@ -624,6 +624,12 @@ impl TransferMarket {
     }
 
     pub fn add_listing(&mut self, listing: TransferListing) {
+        if listing.listing_type == TransferListingType::Loan
+            && !listing.is_seller_advertised()
+            && self.loan_awaits_registration(listing.player_id)
+        {
+            return;
+        }
         // Check for duplicates
         if !self.listings.iter().any(|l| {
             l.player_id == listing.player_id
@@ -705,6 +711,17 @@ impl TransferMarket {
         )
     }
 
+    /// The winning bid can close its rivals before the world applies the
+    /// registration. A stale snapshot must not reopen those talks in between.
+    fn loan_awaits_registration(&self, player: u32) -> bool {
+        self.negotiations.values().any(|n| {
+            n.player_id == player
+                && n.is_loan
+                && n.status == NegotiationStatus::Accepted
+                && n.registration_fee.is_some()
+        })
+    }
+
     /// The named owner must have a live loan listing for this proposal.
     pub(crate) fn start_for_parent(
         &mut self,
@@ -732,6 +749,9 @@ impl TransferMarket {
         // no type-matched one exists (unsolicited approaches back their bid
         // with a synthetic listing of the right type anyway).
         let wants_loan_listing = loan_parent.is_some() || offer.loan_duration_months.is_some();
+        if wants_loan_listing && self.loan_awaits_registration(player_id) {
+            return None;
+        }
         let open_listing = |l: &TransferListing| {
             l.player_id == player_id
                 && l.status.is_open()
@@ -1391,6 +1411,30 @@ mod tests {
         negotiation.is_loan = true;
         negotiation.accept();
         (market, id)
+    }
+
+    #[test]
+    fn a_reserved_loan_blocks_a_rival_even_on_a_stale_market_snapshot() {
+        let (mut market, id) = accepted_loan();
+        market.negotiations.get_mut(&id).unwrap().registration_fee = Some(0.0);
+        let bid = |market: &mut TransferMarket| {
+            market.start_for_parent(
+                Some(1),
+                10,
+                3,
+                offer(3, 850_000.0),
+                d(2026, 7, 1),
+                0.5,
+                0.6,
+                24,
+                0.5,
+            )
+        };
+        assert!(bid(&mut market).is_none());
+        assert_eq!(market.negotiations.len(), 1);
+        market.negotiations.get_mut(&id).unwrap().reject();
+        assert!(bid(&mut market).is_some());
+        assert!(bid(&mut market).is_none());
     }
 
     #[test]

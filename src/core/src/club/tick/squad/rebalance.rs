@@ -66,6 +66,8 @@ impl Club {
         let moves = self.progression_moves(date, main_idx, &mut moved);
         moved.extend(moves.iter().map(|m| m.player_id));
         self.execute_moves(date, main_idx, moves);
+        let opportunities = self.development_moves(date, &mut moved);
+        self.execute_moves(date, main_idx, opportunities);
         let mut assignments = Vec::new();
         self.collect_age_group_moves(date, main_idx, &mut moved, &mut assignments);
         self.execute_moves(date, main_idx, assignments);
@@ -569,6 +571,10 @@ impl Club {
             let plays = donor.has_playing_programme(date);
             for player in donor.players.iter() {
                 if player.move_is_agreed()
+                    || (player.positions.is_goalkeeper()
+                        && !plays
+                        && (!home.fixture_window.development.upcoming.is_empty()
+                            || !home.fixture_window.domestic.upcoming.is_empty()))
                     || moving.contains(&player.id)
                     || !home
                         .team_type
@@ -653,7 +659,9 @@ impl Club {
         let Some(mut player) = self.teams.teams[m.from].players.take_player(&m.player_id) else {
             return false;
         };
-        if m.withdraws_loan && !player.is_on_loan() {
+        if m.reason == MoveReason::DevelopmentMinutes && m.to != main_idx {
+            self.restore_home_role(&mut player, date);
+        } else if m.withdraws_loan && !player.is_on_loan() && !self.placement_committed(&player) {
             self.withdraw_loan_for_promotion(&mut player, club_id, date);
         }
         if TransferTrace::is(m.player_id) {
@@ -1830,6 +1838,7 @@ mod promotion_guard_tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 1,
                 reason: LoanOutReason::DevelopmentPathway,
                 status: LoanOutStatus::Listed,

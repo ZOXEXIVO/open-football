@@ -85,6 +85,14 @@ pub struct CoachProfile {
 }
 
 impl CoachProfile {
+    /// Familiarity reduces interpretation error without adding a match to the record.
+    pub(crate) fn with_exposure(mut self, count: u8) -> Self {
+        let familiarity = f32::from(count) / (f32::from(count) + 8.0);
+        self.judging_accuracy += (1.0 - self.judging_accuracy) * 0.35 * familiarity;
+        self.potential_accuracy += (1.0 - self.potential_accuracy) * 0.35 * familiarity;
+        self
+    }
+
     /// A lens that distorts nothing, for a state not yet bound to a
     /// coach. Never used to judge anybody — [`CoachDecisionState::bind`]
     /// replaces it with the real man's lens before the first read.

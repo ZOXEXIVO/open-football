@@ -86,3 +86,77 @@ Judging ability, judging potential, work with youngsters, familiarity and indivi
 
 - **WHEN** a teenager repeatedly wins physical contests against younger opponents, with no evidence of improvement or exposure at the intended senior standard
 - **THEN** staff can credit the contests he won and keep their projection to senior football uncertain
+
+### Requirement: Ability measures demonstrated performance on one worldwide senior scale
+
+Ability SHALL estimate the senior level a player can sustain in the assessed role today. The same football SHALL have the same meaning across clubs, squad labels and seasons for the same observer. Sustained exceptional performances against strong senior opposition SHALL be able to establish world-class Ability. A club name, squad rank, reputation, minutes alone or isolated outstanding event SHALL be insufficient. Evidence from youth football, friendlies and training SHALL reflect how well it transfers to senior competition.
+
+The assessment SHALL distinguish duties using observable actions and opportunities, minutes, competition and opposition. A goalkeeper with no shots to face or a defender with no duels SHALL receive no evidence about those particular skills from those events. Missing details SHALL limit confidence. Hidden ability, hidden potential, raw skills and aggregates of those skills SHALL have no influence with observable football held fixed.
+
+#### Scenario: An ordinary player and a standout play in the same league
+
+- **WHEN** a striker repeatedly gets shots on target and scores against strong senior opponents while a teammate has comparable minutes and passing but consistently offers little threat despite similar chances
+- **THEN** the former earns a higher attacking assessment and can reach the world-class range while the latter remains below it
+
+#### Scenario: A player changes squads without playing
+
+- **WHEN** only a player's squad label, current employer or the strength of his teammates changes and the observer, role, time and available evidence stay fixed
+- **THEN** his current and projected senior levels stay the same
+
+#### Scenario: Similar grades in different competitions
+
+- **WHEN** comparable role performances with similar grades are sustained against elite senior opponents and against age-group opponents
+- **THEN** the senior record supports a higher current senior level, and the youth record still distinguishes the stronger and weaker performers in that competition
+
+#### Scenario: Role evidence amid missing detail
+
+- **WHEN** two keepers face comparable shots over several matches and one consistently saves more, while a third faces no shots
+- **THEN** the better stopper rates higher for shot stopping and the third remains untested for it
+- **AND** changing only hidden player ratings or the engine’s aggregate squad skills leaves the assessments unchanged
+
+### Requirement: Potential forecasts an attainable senior peak independently of current readiness
+
+Potential SHALL estimate the highest senior level the observer reasonably expects the player to sustain from now on. A supported projection SHALL use progress across distinct periods, role performance, difficulty of the football and evidence of adapting to greater demands. Development stage and the observer's judgement of youth SHALL temper the forecast. Age, membership of a youth team and a single performance SHALL NOT establish growth. A known projection SHALL be at least that observer's current level with its own confidence. An unsupported forecast SHALL remain missing from evidence-based decisions. A coach's provisional first impression SHALL remain distinguishable from a supported forecast.
+
+#### Scenario: Two prospects with similar readiness
+
+- **WHEN** two young players finish at similar current levels but one shows sustained rapid improvement and repeats it in progressively harder fixtures while the other has been steady against the same opposition
+- **THEN** the improver receives the higher projection and can have exceptional senior Potential while still well below that level today
+
+#### Scenario: A false sign of progress
+
+- **WHEN** a player's grades rise only after moving to much easier fixtures, or after a single exceptional cameo
+- **THEN** the change alone earns no established upgrade to his projected senior peak
+
+#### Scenario: A veteran and a late improver
+
+- **WHEN** a veteran sustains a well documented plateau while another player of the same age shows sustained progress at comparable or higher difficulty
+- **THEN** the veteran can have Potential equal to Ability and the later improver can earn a higher projection despite his age
+
+### Requirement: Each observer reassesses the player as evidence changes
+
+An assessment SHALL be reproducible for a given observer, player, role, date and evidence. Observers SHALL be able to differ because of how they value conflicting role evidence, recent form and likely development. Judging ability and potential, experience with young players, familiarity and independent coverage SHALL affect reliability. A coach's private knowledge SHALL stay with that coach except for reports available to the relevant staff. The public assessment SHALL use the accessible playing record alone.
+
+New or corrected evidence SHALL affect the next assessment for which it is available. Sustained improvement and decline SHALL be able to revise either estimate up or down. A short reversal SHALL affect form more than an established level. Inactivity SHALL reduce certainty without adding poor performances. Repeated reads, duplicate evidence and future observations SHALL add no weight. Previously filed decisions SHALL retain their evidence and time.
+
+#### Scenario: Different opinions with the same evidence
+
+- **WHEN** two equally informed coaches differ in how they value ball progression versus defensive reliability and assess a player with conflicting evidence in that role
+- **THEN** their assessments can differ even with the same judging accuracy
+- **AND** each coach reproduces his own assessment on repeated reads
+
+#### Scenario: Private work and a change of coach
+
+- **WHEN** a player improves in training and a new manager later takes charge
+- **THEN** the responsible staff can revise their assessment, the new manager uses only his own knowledge and accessible reports, and an external scout and the public see no change from those sessions
+
+#### Scenario: The improved player loses ground
+
+- **WHEN** a sustained improvement against comparable opponents is followed by one poor game and later a prolonged decline
+- **THEN** Ability and Potential can rise on the improvement, the one poor game affects form more than established Ability, and both ratings can fall after sustained decline
+- **AND** the later projection stays at or above the revised Ability, even when both fall below the prior projection
+
+#### Scenario: Evidence is corrected and later goes stale
+
+- **WHEN** an appearance is corrected on the same simulated day, duplicated at season rollover and followed by a long absence
+- **THEN** the next assessment uses the corrected appearance exactly once, confidence can fade during the absence, and later results do not alter an earlier filed opinion

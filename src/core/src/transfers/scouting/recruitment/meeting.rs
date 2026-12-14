@@ -23,6 +23,7 @@
 //! then a mutable pass writes the decision back into each club's
 //! `ClubTransferPlan`.
 
+use crate::transfers::pipeline::RecruitmentHorizon;
 use chrono::{Datelike, NaiveDate};
 use log::debug;
 use std::collections::BTreeSet;
@@ -1260,13 +1261,24 @@ impl MeetingOutcome {
             return (ScoutVoteChoice::Reject, ScoutVoteReason::PoorRoleFit);
         }
 
+        let immediate = m
+            .basis
+            .as_ref()
+            .and_then(|b| b.reason.as_ref())
+            .is_some_and(|r| RecruitmentHorizon::for_reason(r) == RecruitmentHorizon::Immediate);
+        let growth = if immediate {
+            0.0
+        } else {
+            m.role_at_observation.map_or(0.0, |r| r.supported_growth())
+        };
+
         // Strong-approval gates: high effective fit, healthy assessed
         // ability, no significant risks. Strict scouts (high discipline)
         // still vote Approve rather than StrongApprove unless the gap
         // between need and player is generous.
         if effective_fit >= 1.05 && m.confidence >= 0.7 && m.risk_flags.is_empty() {
             // High-assessed / high-potential player → StrongApprove.
-            if m.current_assessed_potential > m.current_assessed_ability + 8 {
+            if growth > 8.0 {
                 return (
                     ScoutVoteChoice::StrongApprove,
                     ScoutVoteReason::HighPotential,
@@ -1288,7 +1300,7 @@ impl MeetingOutcome {
         }
 
         // Moderate signals — keep monitoring.
-        if m.current_assessed_potential > m.current_assessed_ability + 12 && m.confidence >= 0.5 {
+        if growth > 12.0 && m.confidence >= 0.5 {
             return (ScoutVoteChoice::Monitor, ScoutVoteReason::HighPotential);
         }
         let _ = scout.judging_ability;
@@ -1522,6 +1534,9 @@ mod chair_reading_tests {
         let mut chief = club.transfer_plan.scout_monitoring[0].clone();
         let duty = club.transfer_plan.transfer_requests[0].duty;
         chief.basis = Some(ReportBasis {
+            current: None,
+            projection: None,
+            fixture: None,
             advice: None,
             observer: Some(1),
             date,

@@ -1,3 +1,4 @@
+use super::opportunity::Opportunity;
 use crate::club::player::model::usage::PlayerUsage;
 use crate::club::player::squad::intention::IntentionEvidence;
 use crate::club::player::squad::intention::OwnershipContext;
@@ -140,6 +141,7 @@ impl FootballReview {
             let assessment = RoleAssessment::read(player, shirt, duty, observer, date);
             let senior = SeniorRole::from_assessment(player, shirt, main, date, assessment);
             let usage = PlayerUsage::at_club(player);
+            let development = Opportunity::read(team, player, date);
             let training_owed = player.decision_history.recruitment_pledges.iter().any(|p| {
                 p.pitch.club_id == club.id
                     && p.signed_on <= date
@@ -153,7 +155,7 @@ impl FootballReview {
                 player.id,
                 Self {
                     context,
-                    eligible: usage.eligible,
+                    eligible: usage.eligible.max(development.eligible),
                     developing: SeniorRole::developmental(player, date),
                     assessed_projection: assessment
                         .projection()
@@ -162,7 +164,8 @@ impl FootballReview {
                         || senior.involvement >= 4.0
                         || player.appearances_for_side(team.id, shirt, date) >= 4,
                     minutes: usage.minutes,
-                    shortfall: entry.map_or(0.0, |e| e.shortfall(player)),
+                    shortfall: entry
+                        .map_or_else(|| development.shortfall(), |e| e.shortfall(player)),
                     training_owed,
                     ready: senior.level(main, shirt).is_some_and(|l| {
                         l.saturating_add(5)

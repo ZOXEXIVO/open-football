@@ -346,7 +346,7 @@ impl SquadSelector {
         let coach_profile = CoachProfile::from_staff(staff);
 
         let available = Self::available_pool(team, reserve_players, ctx);
-        engine.prepare(&available, team.club_id, team.id, ctx.date);
+        engine.prepare(&available, staff, team.club_id, team.id, ctx.date);
         let candidates = FixtureCandidates::read(team, &available, ctx, tactics, &engine);
         engine.trials = candidates.trials(team, ctx, tactics, &engine);
         Self::log_availability(team, &available, reserve_players, ctx);
@@ -688,7 +688,8 @@ impl SquadSelector {
             let side = team.team_type.development_weight();
             let mut plan = CoachSquadPlan::new();
             plan.revise(&PlanReading {
-                observer: crate::club::staff::perception::FootballObserver::Staff {
+                observer: crate::club::staff::perception::FootballObserver::Coach {
+                    staff,
                     profile: &CoachProfile::from_staff(staff),
                     club: Some(team.club_id),
                     team: Some(team.id),
@@ -877,7 +878,7 @@ impl SquadSelector {
         available: &[&Player],
     ) -> DevelopmentSelection<'a> {
         let mut engine = ScoringEngine::for_fixture(staff, team, ctx);
-        engine.prepare(available, team.club_id, team.id, ctx.date);
+        engine.prepare(available, staff, team.club_id, team.id, ctx.date);
         DevelopmentSelection {
             team_id: team.id,
             tactics,

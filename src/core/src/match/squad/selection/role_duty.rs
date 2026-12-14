@@ -40,6 +40,17 @@ impl TacticalDuty {
         }
     }
 
+    pub(crate) fn fits_shirt(
+        self,
+        wanted: PlayerPositionType,
+        position: PlayerPositionType,
+    ) -> bool {
+        wanted == position
+            || (wanted.position_group() == position.position_group()
+                && Self::for_shirt(position, None) == self
+                && RoleFamiliarity::conversion(wanted, position) >= 0.8)
+    }
+
     pub fn as_i18n_key(self) -> &'static str {
         match self {
             Self::Defend => "sc_duty_defend",

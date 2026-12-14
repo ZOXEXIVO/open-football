@@ -128,7 +128,13 @@ impl Contest {
         team.tactics = Some(tactics);
         Self {
             team,
-            prospect: displays(tier, ROLE, 90, &[8.2; 5]),
+            // The reserves face stronger opposition than the youth side.
+            prospect: displays(
+                tier,
+                ROLE,
+                90,
+                &[if tier == TeamType::Reserve { 7.6 } else { 8.05 }; 5],
+            ),
             coach: TestCoach::good_youth(),
         }
     }

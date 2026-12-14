@@ -24,6 +24,8 @@ mod routes;
 mod search;
 pub mod settings;
 mod shared;
+#[cfg(feature = "rating-census")]
+pub use shared::potential_stars::{PotentialStarsView, StarRating};
 mod staff;
 mod teams;
 mod views;

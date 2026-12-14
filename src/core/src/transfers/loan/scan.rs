@@ -20,6 +20,7 @@ use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::loan::LoanPipeline;
+use crate::transfers::loan::PlacementRequest;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::InterestStage;
 use crate::transfers::view::club::ClubView;
@@ -66,6 +67,7 @@ struct LoanListing {
     candidate: ArrivalCandidate,
     roles: Option<PublicRoles>,
     home_share: f32,
+    placement: Option<PlacementRequest>,
     player_id: u32,
     club_id: u32,
     /// His passport — what the borrower's registration quota counts.
@@ -224,6 +226,7 @@ impl LoanBoard {
                     growth: PotentialEstimator::recent_growth(player, date),
                     candidate: ArrivalCandidate::observed(player, date),
                     roles: AbilityEstimator::roles(player, date),
+                    placement: PlacementRequest::of(parent_club, player.id),
                     home_share: LoanFootballBoard::home(parent_team, player),
                     player_id: listing.player_id,
                     club_id: listing.club_id,
@@ -454,6 +457,7 @@ impl LoanBoard {
             growth: PotentialEstimator::recent_growth(player, date),
             candidate: ArrivalCandidate::observed(player, date),
             roles: AbilityEstimator::roles(player, date),
+            placement: PlacementRequest::of(club, player.id),
             home_share: LoanFootballBoard::home(club.teams.main(), player),
             player_id: player.id,
             club_id: club.id,
@@ -737,9 +741,9 @@ impl<'a> BorrowerScan<'a> {
         let level = candidate.level;
         let development = l.is_development
             || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning);
-        let minutes = self
-            .football
-            .opportunity(candidate, development, l.home_share, look)?;
+        let minutes =
+            self.football
+                .opportunity(candidate, development, l.home_share, l.placement, look)?;
         let preference = self.request_preference(l, level, request, minutes.away)?;
         if LoanAgreement::disarmed() {
             return self.legacy_allows(l).then_some((preference, level));

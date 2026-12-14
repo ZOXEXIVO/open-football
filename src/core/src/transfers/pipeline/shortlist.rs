@@ -9,7 +9,7 @@ use crate::transfers::view::player::PlayerView;
 use chrono::NaiveDate;
 use log::debug;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::club::BoardTransferProposal;
 use crate::club::board::mandate::{FeeEnvelope, MandatePurpose, SigningMandate, TargetBelief};
@@ -354,7 +354,11 @@ impl ShortlistPass {
                 let reading = TransferMovePlausibility::read(
                     &buyer.suitor,
                     summary,
-                    MoveTerms::purchase(unsolicited).when_available(summary),
+                    buyer
+                        .suitor
+                        .club
+                        .transfer_plan
+                        .scouting_terms(summary, unsolicited),
                     buyer.market_map,
                 );
                 Some((c.player_id, FileReading::of(&reading, date)))
@@ -586,10 +590,12 @@ impl ShortlistPass {
                 continue;
             }
 
+            let mut active = FxHashSet::default();
             let reports: Vec<&DetailedScoutingReport> = plan
                 .scouting_reports
                 .iter()
-                .filter(|r| r.assignment_id == assignment.id)
+                .rev()
+                .filter(|r| r.assignment_id == assignment.id && active.insert(r.player_id))
                 .collect();
 
             if reports.is_empty() {
@@ -1328,16 +1334,17 @@ impl MarketScreen<'_> {
         let est_potential = assessment.projection().map_or(0, |r| r.level.round() as u8);
         let assessed_level = candidate.level.round() as u8;
         let horizon = self.request.horizon();
-        let level = horizon.expected_level(assessed_level, est_potential, candidate.confidence);
+        let level = horizon.assess(assessment);
+        let forecast_confidence = assessment.projection().map_or(0.0, |p| p.confidence);
         if self
             .fit
-            .surplus_for(horizon, assessed_level, est_potential, candidate.confidence)
+            .surplus_for(horizon, assessed_level, est_potential, forecast_confidence)
             && !self.buyer.can_place(
                 horizon,
                 p,
                 assessed_level,
                 est_potential,
-                candidate.confidence,
+                forecast_confidence,
                 p.estimated_value,
                 self.request.budget_allocation,
             )
@@ -1438,17 +1445,22 @@ impl ReportScreen<'_> {
         // say this player would classify as surplus the day
         // he arrived (below the squad-average gap, or ranked
         // outside the rebalance depth cap in a full group).
+        let forecast_confidence = report
+            .basis
+            .as_ref()
+            .and_then(|b| b.projection)
+            .map_or(0.0, |p| p.confidence);
         if self.fit.surplus_for(
             self.assignment.horizon,
             report.assessed_ability,
             report.assessed_potential,
-            report.confidence,
+            forecast_confidence,
         ) && !self.buyer.can_place(
             self.assignment.horizon,
             summary,
             report.assessed_ability,
             report.assessed_potential,
-            report.confidence,
+            forecast_confidence,
             report.estimated_value,
             self.budget_alloc,
         ) {
@@ -1509,11 +1521,15 @@ impl ReportScreen<'_> {
 
     /// The weighted score for one report that passed the screen.
     fn score(&self, report: &DetailedScoutingReport, plausibility_mult: f32) -> ShortlistCandidate {
-        let level_score = self.assignment.horizon.expected_level(
-            report.assessed_ability,
-            report.assessed_potential,
-            report.confidence,
-        ) / 200.0;
+        let level_score = report
+            .basis
+            .as_ref()
+            .filter(|b| b.current.is_some())
+            .map_or_else(
+                || f32::from(report.assessed_ability),
+                |b| self.assignment.horizon.score(b.current, b.projection),
+            )
+            / 200.0;
         let value_fit = if self.budget_alloc > 0.0 {
             1.0 - (report.estimated_value / self.budget_alloc).min(1.0) as f32
         } else {
@@ -2124,6 +2140,9 @@ mod readable_report_tests {
                 .build();
             DetailedScoutingReport {
                 basis: Some(ReportBasis {
+                    current: None,
+                    projection: None,
+                    fixture: None,
                     advice: None,
                     observer: Some(74),
                     date,

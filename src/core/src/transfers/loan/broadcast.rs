@@ -19,6 +19,7 @@ use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::LoanPipeline;
+use crate::transfers::loan::PlacementRequest;
 use crate::transfers::loan::agreement::LoanTerms;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::InterestStage;
@@ -164,6 +165,7 @@ struct Broadcastable {
     experience: RecruitmentExperience,
     candidate: ArrivalCandidate,
     home_share: f32,
+    placement: Option<PlacementRequest>,
     player_id: u32,
     parent_club_id: u32,
     parent_tier: ReputationLevel,
@@ -389,6 +391,7 @@ impl ListingBroadcast {
                     .map_or([None; 3], |a| a.destinations),
                 experience: RecruitmentExperience::read(player, date),
                 candidate: ArrivalCandidate::observed(player, date),
+                placement: placement.and_then(|c| c.placement),
                 home_share: LoanFootballBoard::home(Some(parent_team), player),
                 player_id: listing.player_id,
                 parent_club_id: listing.club_id,
@@ -768,6 +771,7 @@ impl ListingBroadcast {
                     candidate,
                     b.is_development,
                     b.home_share,
+                    b.placement,
                     look,
                 )?,
                 parent: b.willingness,

@@ -213,10 +213,10 @@ impl StaffCollection {
             _ => self.responsibility.training.training_youth_team,
         };
 
-        match responsibility_coach {
-            Some(_) => self.get_by_id(responsibility_coach.unwrap()),
-            None => self.get_by_position(StaffPosition::Coach),
-        }
+        // The assigned coach may have left since responsibilities were last reviewed.
+        responsibility_coach
+            .and_then(|id| self.find(id))
+            .unwrap_or_else(|| self.get_by_position(StaffPosition::Coach))
     }
 
     /// The coach a player of `group` actually works with day to day.

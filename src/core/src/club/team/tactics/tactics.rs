@@ -1057,12 +1057,10 @@ mod tests {
             })
             .build()
             .expect("Failed to build test player");
-        let grade = (6.5 + (f32::from(ability) - 93.0) / 23.0).clamp(1.0, 10.0);
-        TestDisplay::record(
+        TestDisplay::at_level(
             &mut player,
-            NaiveDate::from_ymd_opt(2026, 8, 2).unwrap(),
-            position,
-            grade,
+            NaiveDate::from_ymd_opt(2026, 8, 3).unwrap(),
+            ability,
         );
         player
     }

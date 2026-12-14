@@ -11,15 +11,14 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::contract::ContractBonusType;
 use crate::club::player::events::discipline::{CompetitionFamily, YELLOW_CARD_BAN_THRESHOLD};
 use crate::club::player::events::{MatchOutcome, MatchParticipation, MatchTeamRef};
+use crate::club::player::model::usage::DevelopmentGame;
 use crate::club::player::personality::adaptation::AdaptationSquadContext;
 use crate::club::player::player::Player;
 use crate::club::player::statistics::{
     AppearanceCompetition, AppearanceContext, AppearanceEvidence, RecruitmentObservation,
 };
 use crate::club::staff::coach::standing::{EvidenceLens, LadderContext, StandingTuning};
-use crate::club::staff::perception::{
-    AbilityEstimator, FootballObserver, PotentialEstimator, RoleAssessment,
-};
+use crate::club::staff::perception::{AbilityEstimator, FootballObserver, RoleAssessment};
 use crate::club::team::reputation::{
     CompetitionType as RepCompetition, MatchOutcome as RepOutcome,
 };
@@ -879,8 +878,10 @@ impl LeagueResult {
         );
         let read = role.for_shirt()?;
         let assessed_ability = read.level.round() as u8;
-        let assessed_potential =
-            PotentialEstimator::observable_ceiling(player, date).max(assessed_ability);
+        let projection =
+            RoleAssessment::read(player, position, duty, FootballObserver::Public, date)
+                .projection();
+        let assessed_potential = projection.map_or(0, |r| r.level.round() as u8);
         let fees = ScoutingFees::of(country, data.club(owner)?);
         let estimated_value = fees.fee(player, date, AbilityEstimator::on(player, date));
 
@@ -888,6 +889,7 @@ impl LeagueResult {
             country_id: context.current_country_id,
             current_club_id: context.current_club_id,
             memory: KnownPlayerMemory {
+                projection,
                 evidence: Some(evidence),
                 player_id,
                 last_known_club_id: context.current_club_id,
@@ -2759,7 +2761,24 @@ impl MatchOutcomeDispatcher {
             team_slug: context.side.slug.clone(),
             team_id: side.team_id,
         };
-        for player in club.teams.players_mut().filter(|p| p.is_on_loan()) {
+        let development = context.youth_league(&context.competition_slug)
+            || !ctx.is_friendly
+                && context
+                    .team_type
+                    .is_some_and(|t| t.is_youth() || t.is_senior_reserve());
+        for (registered, player) in club.teams.teams.iter_mut().flat_map(|team| {
+            let id = team.id;
+            team.players.players.iter_mut().map(move |p| (id, p))
+        }) {
+            let invited = player.assigned_side_on(state.today_date);
+            let considered = development
+                && (invited == Some(side.team_id)
+                    || (registered == side.team_id && invited.is_none())
+                    || side.main.contains(&player.id)
+                    || side.substitutes_used.contains(&player.id));
+            if !considered && !player.is_on_loan() {
+                continue;
+            }
             let started = side.main.contains(&player.id);
             let played = started || side.substitutes_used.contains(&player.id);
             let appearance = played.then(|| {
@@ -2781,7 +2800,27 @@ impl MatchOutcomeDispatcher {
                 state.today_date,
                 ctx.is_friendly,
             );
-            player.observe_loan_role_fixture(context, eligible, appearance);
+            if considered
+                && (appearance.is_some()
+                    || EligibilityEvaluator::loan_opportunity(
+                        player,
+                        &fixture,
+                        state.today_date,
+                        false,
+                    ))
+            {
+                player.record_development_match(DevelopmentGame {
+                    date: state.today_date,
+                    club: state.player_club_id,
+                    team: side.team_id,
+                    guest: registered != side.team_id,
+                    started,
+                    minutes: appearance.map_or(0, |(_, m)| m),
+                });
+            }
+            if player.is_on_loan() {
+                player.observe_loan_role_fixture(context, eligible, appearance);
+            }
         }
     }
 
@@ -2886,7 +2925,11 @@ impl MatchOutcomeDispatcher {
                     ctx.is_continental,
                     team_won,
                     played_slot,
-                    ctx.details.standard_of_football,
+                    state
+                        .appearance
+                        .as_ref()
+                        .and_then(|c| c.observable_standard())
+                        .unwrap_or_default(),
                     state.today_date,
                 ));
             }
@@ -2974,7 +3017,8 @@ impl MatchOutcomeDispatcher {
             return;
         };
         let profile = CoachProfile::from_staff(coach);
-        let observer = FootballObserver::Staff {
+        let observer = FootballObserver::Coach {
+            staff: coach,
             profile: &profile,
             club: Some(team.club_id),
             team: Some(team.id),
@@ -2984,12 +3028,21 @@ impl MatchOutcomeDispatcher {
             .filter_map(|obs| {
                 let slot = side.played_slot(obs.player_id)?;
                 let player = data.player(obs.player_id)?;
-                let read =
-                    RoleAssessment::read(player, slot, TacticalDuty::Support, observer, obs.date);
+                let duty = TacticalDuty::for_shirt(slot, team.tactics.as_ref());
+                let read = RoleAssessment::read(player, slot, duty, observer, obs.date);
                 Some((player.id, (slot, read)))
             })
             .collect();
-        if let Some(team) = data.team_mut(side.team_id) {
+        if let Some(team) = data.team_mut(side.team_id)
+            && let Some(coach) = team.staffs.head_coach_mut()
+            && coach.coach_memory.file_match(
+                side.team_id,
+                ctx.competition_slug,
+                ctx.fixture_id,
+                coach_observations[0].date,
+                &readings,
+            )
+        {
             CoachObservationBuilder::apply(team, coach_observations, &readings);
         }
     }

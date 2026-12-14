@@ -3,6 +3,10 @@ use std::fmt;
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(
+    feature = "career-census",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum TeamType {
     #[default]
     Main = 0,

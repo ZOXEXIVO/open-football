@@ -477,3 +477,23 @@ The opportunity SHALL operate within the existing whole-XI assignment. It SHALL 
 
 - **WHEN** the board has asked for a specific player to be sold and the manager is weighing opportunities to showcase players
 - **THEN** only that player can benefit from the request and a closed, expired or future request has no influence
+
+### Requirement: Matchday comparisons preserve the selecting coach’s assessment for the duty
+
+At selection time the coach SHALL use the latest assessment supported by his evidence for the requested shirt and duty, including distinctions within a displayed star band. Readiness today, recent form and the confidence in each SHALL remain distinct from projected development. Potential alone SHALL NOT make a player ready for a difficult assignment. The existing whole-team assignment, eligibility, pins, goalkeeper order, opposition, fitness and planned minutes SHALL still apply.
+
+#### Scenario: Same stars and different cases for the role
+
+- **WHEN** two eligible, equally fit strikers show the same Ability stars and one has a consistent advantage in the attacking work required today with all other selection factors equal
+- **THEN** the coach can prefer that striker for the role even if the other has more upside or a higher pass completion rate
+
+#### Scenario: New evidence arrives after the plan review
+
+- **WHEN** a challenger repeatedly outperforms the incumbent at a comparable senior standard after the last plan review and clearly leads for today's duty in a must-win game
+- **THEN** the next selection can reflect that advantage before the next monthly plan review
+- **AND** an injury block or a valid manager pin still takes precedence
+
+#### Scenario: Selection is independent of page views
+
+- **WHEN** the same fixture is selected with identical evidence and decision seed before and after viewing player ratings or changing only hidden abilities and raw skills
+- **THEN** the XI, bench and reasons stay the same

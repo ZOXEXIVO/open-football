@@ -4237,6 +4237,8 @@ mod development_pathway_tests {
                     "the parent broadcast must open a loan negotiation for the listed prospect",
                 );
             assert!(negotiation.is_loan, "the approach must be a loan");
+            let terms = negotiation.current_offer.personal_terms.as_ref().unwrap();
+            assert!(terms.playing_time.as_ref().unwrap().position.is_forward());
             assert_eq!(
                 negotiation.buying_club_id, BORROWER_ID,
                 "the realistic small club is the borrower"

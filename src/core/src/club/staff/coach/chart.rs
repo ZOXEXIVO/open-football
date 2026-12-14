@@ -30,6 +30,17 @@ pub struct ChartPlace {
 pub struct ShirtDepth {
     pub slot: PlayerPositionType,
     pub men: Vec<(u32, f32)>,
+    pub(crate) assessments: FxHashMap<u32, RoleAssessment>,
+}
+
+impl ShirtDepth {
+    pub(crate) fn reading(&self, player: u32) -> RoleAssessment {
+        self.assessments.get(&player).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn belief(&self, player: u32) -> f32 {
+        (self.reading(player).supported_growth() / 25.0).clamp(0.0, 1.0)
+    }
 }
 
 /// Built from what the coach can observe, never from hidden ability. Every
@@ -41,6 +52,7 @@ pub struct SquadDepthChart {
 }
 
 struct ChartEvidence<'a> {
+    tactics: &'a Tactics,
     roles: FxHashMap<u32, ([[RoleAssessment; 3]; 4], u32)>,
     memory: Option<&'a CoachMemoryStore>,
     development: f32,
@@ -50,23 +62,24 @@ impl ChartEvidence<'_> {
     /// What the coach makes of a man in one shirt.
     fn standing(&self, player: &Player, slot: PlayerPositionType) -> f32 {
         let (roles, shirts) = &self.roles[&player.id];
-        let read = roles[slot.position_group().index()][TacticalDuty::Support as usize];
+        let duty = TacticalDuty::for_shirt(slot, Some(self.tactics));
+        let read = roles[slot.position_group().index()][duty.index()];
         let transfer = if player.position() == slot || shirts & (1 << slot as u32) != 0 {
             1.0
         } else {
             0.6
         };
-        let primary =
-            roles[player.position().position_group().index()][TacticalDuty::Support as usize];
+        let primary = roles[player.position().position_group().index()]
+            [TacticalDuty::for_shirt(player.position(), Some(self.tactics)).index()];
         let level = read
             .for_shirt()
             .or_else(|| primary.for_shirt())
-            .map_or(90.0, |r| r.level * (0.6 + 0.4 * transfer));
+            .map_or(90.0, |r| {
+                r.level * (0.6 + 0.4 * transfer) - 4.0 * (1.0 - r.confidence)
+            });
         let familiarity =
             RoleFamiliarity::credit_at(RoleFamiliarity::level_for_slot(&player.positions, slot));
-        let belief = read.trend.map_or(0.0, |r| {
-            self.development * r.confidence * r.level.clamp(0.0, SquadDepthChart::BELIEF_REACH)
-        });
+        let belief = self.development * read.supported_growth().min(SquadDepthChart::BELIEF_REACH);
         (level + belief) * familiarity
             + StandingRead::chart_margin(self.memory.and_then(|m| m.standing_of(player.id)))
     }
@@ -127,6 +140,7 @@ impl SquadDepthChart {
             })
             .collect();
         let evidence = ChartEvidence {
+            tactics,
             roles,
             memory,
             development,
@@ -137,12 +151,22 @@ impl SquadDepthChart {
             .map(|&slot| ShirtDepth {
                 slot,
                 men: Vec::new(),
+                assessments: FxHashMap::default(),
             })
             .collect();
 
         Self::fill_keeper_shirt(&mut shirts, players, slots, keepers, &evidence);
         Self::fill_outfield_shirts(&mut shirts, players, slots, &evidence);
 
+        for depth in &mut shirts {
+            let group = depth.slot.position_group().index();
+            let duty = TacticalDuty::for_shirt(depth.slot, Some(tactics)).index();
+            depth.assessments = depth
+                .men
+                .iter()
+                .map(|&(id, _)| (id, evidence.roles[&id].0[group][duty]))
+                .collect();
+        }
         let places = Self::places_of(&shirts);
         SquadDepthChart { shirts, places }
     }

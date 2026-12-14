@@ -37,7 +37,6 @@ use crate::club::staff::coach::shares::{
 use crate::club::staff::coach::standing::{StandingRead, StandingRung};
 use crate::club::staff::goalkeeping::{KeeperRoomPlan, KeeperTier};
 use crate::club::staff::perception::FootballObserver;
-use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::{
     MatchTacticType, Player, PlayerCollection, PlayerFieldPositionGroup, PlayerPositionType,
     Tactics,
@@ -554,7 +553,7 @@ impl CoachSquadPlan {
             .map(|&i| ShirtCandidate {
                 standing: depth.men[i].1,
                 belief: {
-                    let observed = PotentialEstimator::believed_growth(men[i], today);
+                    let observed = depth.belief(men[i].id);
                     if !keeper
                         && !men[i].is_on_loan()
                         && men[i].plan.as_ref().is_some_and(|p| {
@@ -717,8 +716,9 @@ impl CoachSquadPlan {
         };
         let is_goalkeeper = place.slot == PlayerPositionType::Goalkeeper;
         let age = player.age(today);
-        let level = AbilityEstimator::observable_level(player);
-        let ceiling = PotentialEstimator::observable_ceiling(player, today);
+        let depth = &chart.shirts()[place.shirt];
+        let read = depth.reading(player.id);
+        let growth = read.supported_growth();
 
         if place.place > 0 {
             // ── The heir ──
@@ -736,13 +736,17 @@ impl CoachSquadPlan {
                 && permanent_future
                 && age <= Self::HEIR_MAX_AGE
                 && incumbent.age(today) >= Self::INCUMBENT_AGEING_FROM
-                && ceiling >= AbilityEstimator::observable_level(incumbent)
+                && growth > 0.0
+                && let Some(current) = depth.reading(incumbent.id).for_shirt()
+                && read
+                    .projection()
+                    .is_some_and(|p| p.level >= current.level && p.confidence >= 0.20)
             {
                 return (PlannedRole::SuccessionHeir, Some(incumbent.id));
             }
 
             // ── The prospect ──
-            if ceiling > level.saturating_add(Self::DEVELOPMENT_GROWTH) {
+            if growth > f32::from(Self::DEVELOPMENT_GROWTH) {
                 return (PlannedRole::DevelopmentPathway, None);
             }
         }
@@ -756,7 +760,7 @@ impl CoachSquadPlan {
         let stalled = !player.is_on_loan()
             && age > 23
             && StuckCareerScan::of(player, today).is_some_and(|scan| scan.stuck_years >= 2);
-        if stalled && place.place > 0 {
+        if stalled && place.place > 0 && read.for_shirt().is_some() {
             // A keeper is a special case: only one man can play, so a
             // settled senior deputy has a real role rather than a
             // stalled career — the cup is his.
@@ -1801,5 +1805,34 @@ mod tests {
         plan.clear();
         assert!(plan.is_empty());
         assert!(plan.is_stale(&squad, &Tactics::new(MatchTacticType::T442), Fx::date()));
+    }
+    #[test]
+    fn supported_progress_earns_and_loses_the_succession_share() {
+        let day = Fx::date();
+        let mut players = Fx::eleven(MatchTacticType::T442, 135);
+        players[1] = Fx::player(2, DefenderLeft, 132, 33);
+        let mut heir = Fx::player(20, DefenderLeft, 91, 19);
+        let mut plan = CoachSquadPlan::new();
+        let mut shares = Vec::new();
+        for (week, level) in [(0, 91), (8, 128), (16, 72)] {
+            let at = day + Duration::weeks(week);
+            if week > 0 {
+                TestDisplay::at_level(&mut heir, at, level);
+            }
+            let mut rows = players.clone();
+            rows.push(heir.clone());
+            let squad = PlayerCollection::new(rows);
+            plan.revise(&PlanReading::of(
+                &squad,
+                &Tactics::new(MatchTacticType::T442),
+                at,
+            ));
+            assert_eq!(plan.entry(2).unwrap().place, 0);
+            let e = plan.entry(20).unwrap();
+            assert_eq!(e.succeeds, (week == 8).then_some(2), "{e:?}");
+            shares.push(e.share);
+            assert!((plan.total_share() - 11.0).abs() < 0.001);
+        }
+        assert!(shares[1] > shares[0] && shares[1] > shares[2], "{shares:?}");
     }
 }

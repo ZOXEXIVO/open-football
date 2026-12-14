@@ -532,3 +532,161 @@ fn placement_l25() {
     assert_eq!(review(&p).resolved, Some(Spell::day(73)));
     assert!(p.mind.career.plan.is_none());
 }
+
+impl Spell {
+    fn signed() -> Player {
+        let mut p = Self::loan(DefenderRight, 365);
+        let contract = p.contract_loan.as_mut().unwrap();
+        contract.loan_min_appearances = Some(10);
+        contract.loan_expected_fixtures = Some(10);
+        contract.loan_playing_time.as_mut().unwrap().share = 0.6;
+        p.open_placement(LoanBrief::read(&p, 0.9, 0.48), 7, Self::day(0));
+        p.receive_loan_contact(Self::call(&p, 1, 0.5));
+        p
+    }
+
+    fn fixture(p: &mut Player, day: i64, side: TeamType, eligible: bool, minutes: u16) {
+        use crate::club::player::statistics::AppearanceCompetition;
+        let mut sheet = Self::loan(DefenderRight, 365);
+        let stats = PlayerMatchEndStats::neutral(DefenderRight.position_group(), 90, 6.8);
+        TestDisplay::record_for_team(&mut sheet, Self::day(day), DefenderRight, &stats, side);
+        let mut row = sheet
+            .statistics
+            .appearance_evidence()
+            .last()
+            .unwrap()
+            .clone();
+        let ctx = Arc::make_mut(&mut row.context);
+        ctx.club_id = Some(7);
+        ctx.competition = Some(AppearanceCompetition::League);
+        for _ in 0..2 {
+            p.observe_loan_role_fixture(
+                ctx,
+                eligible,
+                (minutes > 0).then_some((minutes == 90, minutes)),
+            );
+        }
+    }
+
+    fn check_usage(p: &mut Player, day: i64, recall: bool, share: f32) {
+        let mut call = Self::call(p, day, share);
+        call.underuse = p.placement().unwrap().underused(call.date);
+        call.can_recall = recall;
+        p.receive_loan_contact(call);
+    }
+}
+
+#[test]
+fn the_owner_follows_signed_minutes_independently_of_an_appearance_clause() {
+    let mut p = Spell::signed();
+    for n in 1..=10 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 30);
+    }
+    let day = Spell::day(71);
+    let assessment = p.assess_placement(day).unwrap();
+    let involvement = p.loan_involvement(day).unwrap();
+    assert_eq!(
+        (involvement.expected_apps, involvement.actual_apps),
+        (10, 10)
+    );
+    assert_eq!(involvement.delivery, assessment.delivery);
+    let delivery = assessment.delivery.unwrap();
+    assert_eq!((delivery.due, delivery.missed), (540, 240));
+    assert!(assessment.underused);
+    Spell::check_usage(&mut p, 71, true, 0.5);
+    assert_eq!(Spell::step(&p), Intervention::AskForMinutes);
+    for n in [11, 12] {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 90);
+    }
+    Spell::check_usage(&mut p, 85, true, 0.5);
+    assert!(!p.recall_after_review());
+    let mut continued = p.clone();
+    Spell::fixture(&mut continued, 91, TeamType::Main, true, 0);
+    for (rights, opening, expected) in [(true, 0.6, true), (false, 0.6, false), (true, 0.3, false)]
+    {
+        let mut trial = continued.clone();
+        Spell::check_usage(&mut trial, 92, rights, opening);
+        assert_eq!(trial.recall_after_review(), expected);
+        if !expected {
+            assert_eq!(Spell::step(&trial), Intervention::AtExpiry);
+        }
+        for _ in 0..2 {
+            trial.close_loan_evidence(7, Spell::day(93));
+        }
+        let history = &trial.statistics_history.completed_loans;
+        assert_eq!(history.len(), 1);
+        assert!(history[0].assessment.unwrap().underused);
+    }
+    for n in 13..=17 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 90);
+    }
+    Spell::check_usage(&mut p, 120, true, 0.6);
+    assert!(p.placement().unwrap().parent.usage_review.is_none());
+    assert_eq!(
+        p.assess_placement(Spell::day(120))
+            .unwrap()
+            .delivery
+            .unwrap()
+            .missed,
+        0
+    );
+    assert!(!p.recall_after_review());
+}
+
+#[test]
+fn a_senior_obligation_survives_youth_and_reserve_games_and_a_season_reset() {
+    let mut p = Spell::signed();
+    for n in 1..=2 {
+        Spell::fixture(&mut p, n, TeamType::Main, false, 0);
+    }
+    Spell::fixture(&mut p, 5, TeamType::U19, true, 90);
+    assert!(p.loan_usage().delivery(Some(0.6)).is_none());
+    for n in 1..=6 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 0);
+        Spell::fixture(&mut p, 7 * n + 1, TeamType::Reserve, true, 90);
+        if n == 3 {
+            p.statistics = Default::default();
+        }
+    }
+    let usage = p.loan_usage();
+    assert_eq!((usage.minutes, usage.eligible), (0, 6));
+    let assessment = p.assess_placement(Spell::day(45)).unwrap();
+    assert_eq!(assessment.delivery.unwrap().missed, 324);
+    let mut legacy = Spell::loan(DefenderRight, 365);
+    legacy.contract_loan.as_mut().unwrap().loan_playing_time = None;
+    legacy.open_placement(LoanBrief::read(&legacy, 0.9, 0.48), 7, Spell::day(1));
+    Spell::fixture(&mut legacy, 7, TeamType::Main, true, 0);
+    assert!(
+        legacy
+            .assess_placement(Spell::day(45))
+            .unwrap()
+            .delivery
+            .is_none()
+    );
+}
+
+#[test]
+fn the_next_search_remembers_the_borrower_who_did_not_deliver() {
+    use crate::transfers::squad::development::DevelopmentCapacity;
+    use crate::transfers::tests::kit::{TestClub, TestCountry};
+    let date = Spell::day(43);
+    let country = TestCountry::new(1)
+        .clubs(vec![
+            TestClub::new(1).build(),
+            TestClub::new(7).build(),
+            TestClub::new(8).build(),
+        ])
+        .build();
+    let mut p = Spell::signed();
+    let choices = |player: &Player| {
+        DevelopmentCapacity::in_country(&country.clubs[0], &country, Some(player.id), date)
+            .for_placement(player, date)
+            .likely_destinations(player.position().position_group(), 100, 1, 10000, 0.0, &[])
+    };
+    assert_eq!(choices(&p)[0].unwrap().club, 7);
+    for n in 1..=6 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 20);
+    }
+    Spell::finish(&mut p, 0.2);
+    assert_eq!(choices(&p)[0].unwrap().club, 8);
+}

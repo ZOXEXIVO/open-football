@@ -147,3 +147,50 @@ At its ordinary weekly squad review the club SHALL consider its owned players an
 
 - **WHEN** a player normally based with a development side is called up for one senior fixture to cover a vacancy
 - **THEN** the club can select him for that fixture, he can represent only one side that day, and the assignment alone leaves his regular squad in place
+
+### Requirement: The club allocates development opportunities across its squads
+
+At the weekly squad review the club SHALL compare each developing player's planned and delivered football with the realistic opportunities in the sides it operates. It SHALL consider upcoming fixtures, duty, observed readiness, eligible starts and minutes, competing players, existing commitments and required cover. Each fixture supplies one starting place in goal and finite places in each outfield role. The club SHALL account for opportunities already allocated to others. It SHALL respect eligibility for a regular squad move separately from permission to play as a guest. The same football assessment SHALL apply to owned and borrowed players.
+
+#### Scenario: Four keepers in a U20 side with no programme
+
+- **WHEN** four keepers share a U20 squad without a playing programme, senior duties are filled, and the playing U18s have a genuine opening for one eligible keeper
+- **THEN** the review gives that place to the best supported eligible candidate and evaluates the remaining three against the remaining opportunities
+- **AND** an ordinary repeat review on the same facts produces no duplicate moves and does not displace the new incumbent
+
+#### Scenario: A full U18 squad can use a guest
+
+- **WHEN** the U18s have a full roster, their fit keepers are ahead of their planned starts, and an idle U20 keeper eligible only as a guest has the strongest claim under the receiving coach's rotation plan
+- **THEN** the guest starts that fixture without changing his regular registration and the start counts once for the U18s
+- **AND** the next review credits those minutes to him alone and considers the other eligible keepers who still need games
+
+#### Scenario: A guest would take football owed to another player
+
+- **WHEN** a resident keeper is due his run, a guest breaches the competition quota, or the guest is needed for protected cover or another match that day
+- **THEN** the club preserves those obligations, credits the guest no minutes and keeps his need for football open
+
+#### Scenario: An outfielder can play elsewhere in the club
+
+- **WHEN** a development winger has little chance to play for the U21s, the second team needs his role and the coach has evidence he can play at that level
+- **THEN** the club uses the credible second-team role before seeking a loan for the same football and reviews the player's actual involvement there
+
+### Requirement: Unused opportunities trigger a new decision
+
+At the next pathway or utilisation review the club SHALL revisit a developing player who remains blocked, including a player already listed for loan. Repeated eligible omissions and a side with no viable programme SHALL each trigger a search for a better route. An unused nomination, bench place, squad move or listing SHALL confer no playing credit. The review SHALL distinguish temporary absence or an unpublished schedule from a known lack of games. It SHALL record the chosen action, reason and next review in the existing plan. A lack of opportunity alone SHALL NOT establish poor performance or justify disposal.
+
+#### Scenario: Guest invitations produce no starts
+
+- **WHEN** a keeper has been offered to the U18s for several eligible fixtures but has not played, senior roles remain filled and no other internal placement offers regular football
+- **THEN** the club seeks a suitable development loan for a releasable owned keeper and keeps him available for eligible matches while it searches
+- **AND** for an incoming loanee the borrower revisits his placement with the owner and cannot offer him to a third club
+
+#### Scenario: A break in the season
+
+- **WHEN** the playing side is between seasons awaiting its next schedule or the player missed fixtures while injured
+- **THEN** those dates create no eligible omissions, the club sets a reassessment and it preserves the player's existing role unless other evidence supports a change
+
+#### Scenario: The club has no suitable destination
+
+- **WHEN** a club has no other eligible team and cannot find a credible borrower, or the player declines the move
+- **THEN** the player keeps a lawful interim placement with a dated review and the club reconsiders him when an opening appears
+- **AND** the same decision applies at a smaller club without a specialist goalkeeping coach

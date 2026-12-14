@@ -186,7 +186,7 @@ impl TierBands {
     /// style attributes feed the rating); forwards a touch higher. Kept
     /// here as the single source of truth — neither evaluation nor
     /// recommendations carries its own per-group adjustment.
-    fn group_baseline_offset(group: PlayerFieldPositionGroup) -> i16 {
+    pub(crate) fn group_baseline_offset(group: PlayerFieldPositionGroup) -> i16 {
         match group {
             PlayerFieldPositionGroup::Goalkeeper => -8,
             PlayerFieldPositionGroup::Defender => -3,

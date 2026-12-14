@@ -442,3 +442,72 @@ Scouts SHALL be able to share recent, attributable interest in players with sust
 
 - **WHEN** the receiving club has no suitable vacancy or coverage, cannot support the move, or has used its scouting capacity
 - **THEN** the rumour cannot bypass those limits, count as an attended fixture, become a public offer or alter the player's expectations on its own
+
+### Requirement: Youth performances can earn the first scouting file
+
+The weekly scouting review SHALL consider recent sustained competitive youth form for attainable roles in covered markets throughout the year. It SHALL apply the existing youth breakout threshold and position weighting without a senior league reputation discount. For roles poorly described by goals and assists, repeated observed work relevant to the duty SHALL also qualify for consideration through a role assessment. Scouting SHALL support a first look without a prior file, staff tip, senior appearance or listing. An observer SHALL need coverage, capacity, an evidenced sporting purpose and a route permitted for private monitoring.
+
+#### Scenario: A productive winger earns a first look
+
+- **WHEN** a U19 winger with 18 goals and two assists in 19 starts and two substitute appearances is the only qualifying candidate for a covered development opening, the observing club has capacity and the move permits private scouting
+- **THEN** the next weekly review opens a monitoring record for that player with the youth evidence and the duty to check
+- **AND** a club in the same circumstances abroad can make the same discovery during a closed transfer window
+
+#### Scenario: A goalkeeper attracts interest through his work
+
+- **WHEN** a scout with one available visit compares two otherwise equal attainable youth keepers for a role demanding shot stopping and one repeatedly saves a greater share of comparable shots faced
+- **THEN** the scout gives the stronger observed case priority without requiring a goal, assist or senior appearance
+
+#### Scenario: A club passes or lacks capacity
+
+- **WHEN** the run consists only of ordinary friendlies, the role is already covered with no development opportunity, the player is outside reach or the scouting department has no free capacity
+- **THEN** the review opens no new monitoring record on that basis and creates no public interest or approach
+
+### Requirement: A youth scouting case follows the attainable move
+
+A club SHALL weigh an attainable development purchase and a supported loan independently. For a player already on loan it SHALL evaluate the date he can join and direct enquiries to his owner. It SHALL retain the evidence dates and distinguish private monitoring, declared interest, negotiations and completed registrations. Repeated reads of the same evidence SHALL neither refresh its age nor count as attended matches.
+
+#### Scenario: Only a subsequent loan is affordable
+
+- **WHEN** a covered U19 standout is on loan, the observer cannot afford a purchase, and a later loan fits the observer's vacancy, wage share and standing
+- **THEN** the observer can open a private file and enquire about availability after the spell without opening a second active loan or claiming a current signing
+- **AND** the current borrower and parent do not appear as outside scouts
+
+#### Scenario: A scout follows up
+
+- **WHEN** a new covered performance confirms the role, the owner can agree a future sale, the club approves the affordable candidate and the move reaches the relevant stages
+- **THEN** the file can progress to a shortlist, genuine interest and talks with the owner for the permitted date, using the existing transfer records
+
+#### Scenario: Last season's evidence grows old
+
+- **WHEN** a club rereads a recent youth run across the season break and no new performances arrive
+- **THEN** the original fixtures remain available with diminishing priority, a desk review adds no visit, and the file closes under ordinary freshness and relevance rules if no other case or live talks remain
+
+### Requirement: Scouting decisions follow the latest supported level and development forecast
+
+The recruiting club SHALL assess the requested duty on the same worldwide senior scale as coaches, using its own accessible evidence and the assigned scout's judgement. A match report SHALL distinguish the performance seen that day from the scout's assessment across the available record. The current opinion SHALL be able to rise or fall at the next review with relevant evidence. A review SHALL preserve the source, date and judgement of earlier reports and count each performance once, even when two scouts watched it.
+
+A search for immediate help SHALL use current ability in the role and confidence in that ability. A development search SHALL weigh credible improvement with confidence in the projection separately. An unknown forecast SHALL supply no claimed growth. The distinction SHALL persist through monitoring, recommendation and shortlist decisions even where two candidates would show the same stars. Existing access, capacity, financial constraints and permitted stages of pursuit SHALL remain in effect.
+
+#### Scenario: An optimistic report is revised down
+
+- **WHEN** a scout originally projects a youth player to reach an elite level and later observes repeated struggles on moving up to comparable senior duties
+- **THEN** the current file can lower its projection and prefer another credible development candidate at the next review
+- **AND** the original dated assessment remains attributable to its author
+
+#### Scenario: Readiness and development support different choices
+
+- **WHEN** two attainable players in the same displayed Ability band have similar costs, one is more reliable for today's job and the other has a stronger, independently supported prospect of improvement with a place to develop
+- **THEN** the immediate search can prefer the first and the development search can prefer the second
+- **AND** replacing the second player's development evidence with a high-confidence assessment of current ability alone removes the advantage from projected improvement
+
+#### Scenario: A second opinion on a debut
+
+- **WHEN** two scouts disagree on one outstanding debut and a meeting reviews both reports twice
+- **THEN** the file retains both views of one set of minutes, gains no further confidence from the repeat review and has no supported development trend from that game alone
+- **AND** further distinct performances can resolve the disagreement without access to the selling club's private training
+
+#### Scenario: A strong recommendation still needs a feasible move
+
+- **WHEN** the revised assessment places a prospect first but the club can only monitor him privately
+- **THEN** the club can keep following him within its coverage and capacity and cannot advance him to a shortlist or negotiation

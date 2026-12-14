@@ -18,8 +18,11 @@
 //! where 1% resolution is plenty, and the mind's own [`EpochDay`] clock
 //! instead of a `NaiveDate`.
 
+use crate::PlayerPositionType;
 use crate::club::mind::organs::memory::{ActorRef, EpochDay, MindClock};
 use crate::club::staff::perception::RoleAssessment;
+use crate::r#match::squad::selection::TacticalDuty;
+use std::num::NonZeroU8;
 
 /// Whether a judgement was borne out.
 ///
@@ -56,8 +59,9 @@ impl JudgementOutcome {
 /// What a coach thinks of a player.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayerJudgement {
-    pub recorded_role: Option<crate::PlayerPositionType>,
-    pub trend_points: Option<i8>,
+    pub recorded_duty: Option<TacticalDuty>,
+    pub recorded_role: Option<PlayerPositionType>,
+    trend_points: Option<NonZeroU8>,
     /// Who this is about. Always [`ActorRef::player`].
     pub player: ActorRef,
 
@@ -130,6 +134,7 @@ impl PlayerJudgement {
         let level_pct = Self::to_pct(level);
         PlayerJudgement {
             recorded_role: None,
+            recorded_duty: None,
             trend_points: None,
             player,
             level_pct,
@@ -155,16 +160,29 @@ impl PlayerJudgement {
         (value.clamp(0.0, 1.0) * 100.0).round() as u8
     }
 
-    pub fn file_role(&mut self, slot: crate::PlayerPositionType, assessment: RoleAssessment) {
+    // Store ?100..100 in one byte, reserving zero for an unknown trend.
+    pub fn trend_points(&self) -> Option<i8> {
+        self.trend_points.map(|n| (i16::from(n.get()) - 101) as i8)
+    }
+
+    pub(crate) fn set_trend(&mut self, trend: Option<i8>) {
+        self.trend_points =
+            trend.and_then(|t| NonZeroU8::new((i16::from(t.clamp(-100, 100)) + 101) as u8));
+    }
+
+    pub fn file_role(&mut self, slot: PlayerPositionType, assessment: RoleAssessment) {
         let Some(level) = assessment.for_shirt() else {
             return;
         };
         self.recorded_role = Some(slot);
+        self.recorded_duty = assessment.played_duty;
         self.level_pct = Self::to_pct(level.level / 200.0);
         self.confidence_pct = Self::to_pct(level.confidence);
-        self.trend_points = assessment
-            .trend
-            .map(|r| r.level.round().clamp(-100.0, 100.0) as i8);
+        self.set_trend(
+            assessment
+                .trend
+                .map(|r| r.level.round().clamp(-100.0, 100.0) as i8),
+        );
         self.ceiling_pct = assessment.projection().map_or(self.level_pct, |r| {
             Self::to_pct(r.level / 200.0).max(self.level_pct)
         });

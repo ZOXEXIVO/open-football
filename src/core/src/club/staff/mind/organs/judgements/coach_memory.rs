@@ -15,13 +15,17 @@
 //! callers all have a "no memory" fall-back that defers to the existing
 //! score, so old saves and freshly-built staff load without surprise.
 
+use crate::PlayerPositionType;
 use crate::club::player::model::assurance::AssuranceObservation;
 use crate::club::staff::CoachProfile;
 use crate::club::staff::coach::standing::{
     CoachStanding, EvidenceLens, LadderContext, StandingEvidence, StandingLadder, StandingTuning,
 };
+use crate::club::staff::perception::{RoleAssessment, RoleReading};
+use crate::r#match::squad::selection::TacticalDuty;
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 /// EMA coefficient for `recent_rating_ema` — half-life ~3 matches.
 /// Higher = faster reaction to the latest performance, used by
@@ -301,6 +305,19 @@ impl Default for CoachMemory {
 #[derive(Debug, Clone, Default)]
 pub struct CoachMemoryStore {
     records: FxHashMap<u32, CoachMemory>,
+    /// Immutable, attributed at settlement. A subsequent reading updates
+    /// the live judgement without rewriting the original team sheet.
+    filed: FxHashMap<(u32, String, String), Arc<[FiledReading]>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FiledReading {
+    pub date: NaiveDate,
+    pub player: u32,
+    pub slot: PlayerPositionType,
+    pub duty: TacticalDuty,
+    pub level: RoleReading,
+    pub projection: Option<RoleReading>,
 }
 
 /// The parts of a player's history the manager uses for a live change.
@@ -344,6 +361,50 @@ impl MatchdayTrust {
 }
 
 impl CoachMemoryStore {
+    pub fn filed_for(
+        &self,
+        team: u32,
+        competition: &str,
+        fixture: &str,
+    ) -> Option<&[FiledReading]> {
+        self.filed
+            .get(&(team, competition.to_owned(), fixture.to_owned()))
+            .map(AsRef::as_ref)
+    }
+
+    pub(crate) fn file_match(
+        &mut self,
+        team: u32,
+        competition: &str,
+        fixture: &str,
+        date: NaiveDate,
+        readings: &FxHashMap<u32, (PlayerPositionType, RoleAssessment)>,
+    ) -> bool {
+        use std::collections::hash_map::Entry;
+        let Entry::Vacant(entry) =
+            self.filed
+                .entry((team, competition.to_owned(), fixture.to_owned()))
+        else {
+            return false;
+        };
+        let mut rows: Vec<_> = readings
+            .iter()
+            .filter_map(|(&player, &(slot, read))| {
+                Some(FiledReading {
+                    date,
+                    player,
+                    slot,
+                    duty: read.played_duty?,
+                    level: read.for_shirt()?,
+                    projection: read.projection(),
+                })
+            })
+            .collect();
+        rows.sort_unstable_by_key(|r| r.player);
+        entry.insert(rows.into());
+        true
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -24,7 +24,7 @@ use crate::club::player::contract::PlayerSquadStatus;
 #[cfg(test)]
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
-use crate::club::staff::perception::{FootballObserver, RoleAssessment};
+use crate::club::staff::perception::{FootballObserver, RoleAssessment, RoleReading};
 use crate::club::tick::DepartedPlayer;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::gate::build::Suitor;
@@ -32,14 +32,15 @@ use crate::transfers::gate::{
     MoveTerms, PursuitAction, TransferMoveAssessment, TransferMovePlausibility, TransferMoveStage,
     TransferPlausibilityReason,
 };
-use crate::transfers::loan::LoanRefusal;
 use crate::transfers::loan::interest::LoanApproachMemory;
+use crate::transfers::loan::{LoanRefusal, PlacementRequest};
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::scouting::recruitment::{
     RecruitmentMeeting, ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring,
 };
 use crate::transfers::scouting::rumours::ScoutTip;
+use crate::transfers::scouting::watch::youth::YouthLead;
 use crate::transfers::squad::ledger::SellListEntry;
 use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
 use crate::transfers::squad::promotion::PromotionReview;
@@ -47,7 +48,6 @@ use crate::transfers::view::world::WorldPool;
 use crate::transfers::{MarketMap, ScoutingRegion};
 use crate::{
     Player, PlayerFieldPositionGroup, PlayerPositionType, PlayerPreferredFoot, ReputationLevel,
-    RoleFamiliarity,
 };
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -69,11 +69,12 @@ pub(super) mod processor {
     use crate::club::player::happiness::CompletedLoanSpell;
     use crate::club::player::language::LanguageProfile;
     use crate::club::player::mind::{AnchorView, CareerPlanView};
-    use crate::club::player::statistics::RecruitmentExperience;
+    use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
     use crate::club::player::transfer::LevelFloor;
     use crate::club::staff::perception::ability::PublicRoles;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
+    use crate::transfers::loan::PlacementRequest;
     use crate::transfers::loan::guard::ParentLoanView;
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::transfers::view::player::LoanMarket;
@@ -209,6 +210,8 @@ pub(super) mod processor {
         pub placement_contacts: Option<Arc<[Option<ProspectDestination>; 3]>>,
         pub loan: Option<Arc<LoanMarket>>,
         pub experience: RecruitmentExperience,
+        pub youth: Option<Arc<YouthCampaign>>,
+        pub(crate) placement: Option<PlacementRequest>,
         pub completed_loans: Vec<CompletedLoanSpell>,
         pub player_id: u32,
         pub club_id: u32,
@@ -789,6 +792,29 @@ impl RecruitmentHorizon {
         1.0 / (1.0 + cost * f32::from(distance))
     }
 
+    pub(crate) fn assess(self, role: RoleAssessment) -> f32 {
+        self.score(role.for_shirt(), role.projection())
+    }
+
+    pub(crate) fn score(
+        self,
+        current: Option<RoleReading>,
+        projection: Option<RoleReading>,
+    ) -> f32 {
+        let Some(now) = current else {
+            return 0.0;
+        };
+        let readiness = now.level - 5.0 * (1.0 - now.confidence);
+        match self {
+            Self::Immediate => readiness,
+            Self::Development => {
+                readiness
+                    + projection
+                        .map_or(0.0, |p| 0.6 * p.confidence * (p.level - now.level).max(0.0))
+            }
+        }
+    }
+
     /// Part of the observed headroom the staff expect to use during this brief.
     pub fn expected_level(self, ability: u8, ceiling: u8, confidence: f32) -> f32 {
         let growth = match self {
@@ -934,10 +960,7 @@ impl TransferRequest {
 
     /// The formation can spell a central shirt as its left or right seat.
     pub(crate) fn fits_shirt(&self, position: PlayerPositionType) -> bool {
-        self.position == position
-            || (self.position.position_group() == position.position_group()
-                && TacticalDuty::for_shirt(position, None) == self.duty
-                && RoleFamiliarity::conversion(self.position, position) >= 0.8)
+        self.duty.fits_shirt(self.position, position)
     }
 
     /// Name the man whose shirt the club is shopping for.
@@ -1066,6 +1089,8 @@ impl TransferRequest {
 
 #[derive(Debug, Clone)]
 pub struct PlayerObservation {
+    pub current: Option<RoleReading>,
+    pub projection: Option<RoleReading>,
     pub(crate) last_screen: Option<(ScoutingJob, Option<NaiveDate>)>,
     pub(crate) passed: bool,
     pub fixtures: Vec<ScoutedFixture>,
@@ -1081,7 +1106,15 @@ pub struct PlayerObservation {
 #[derive(Debug, Clone)]
 pub struct ScoutedFixture {
     pub evidence: RecruitmentObservation,
-    pub scouts: Vec<(u32, u8, u8)>,
+    pub scouts: Vec<(u32, ScoutOpinion)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScoutOpinion {
+    pub date: NaiveDate,
+    pub current: Option<RoleReading>,
+    pub projection: Option<RoleReading>,
+    pub fixture: Option<RoleReading>,
 }
 
 impl PlayerObservation {
@@ -1096,46 +1129,73 @@ impl PlayerObservation {
         &mut self,
         evidence: RecruitmentObservation,
         scout: u32,
-        ability: u8,
-        potential: u8,
+        role: RoleAssessment,
+        fixture: Option<RoleReading>,
         date: NaiveDate,
     ) {
-        let id = &evidence.example.context.fixture_id;
+        let opinion = ScoutOpinion {
+            date,
+            current: role.for_shirt(),
+            projection: role.projection(),
+            fixture,
+        };
         if let Some(game) = self
             .fixtures
             .iter_mut()
-            .find(|f| &f.evidence.example.context.fixture_id == id)
+            .find(|f| f.evidence.same_fixture(&evidence))
         {
-            if let Some(opinion) = game.scouts.iter_mut().find(|r| r.0 == scout) {
-                *opinion = (scout, ability, potential);
-            } else {
-                game.scouts.push((scout, ability, potential));
-                game.scouts.sort_unstable_by_key(|r| r.0);
+            if game.scouts.iter().any(|r| r.0 == scout) {
+                return;
             }
-            game.evidence = evidence;
+            game.scouts.push((scout, opinion));
+            game.scouts.sort_unstable_by_key(|r| r.0);
         } else {
             self.observation_count += 1;
             self.fixtures.push(ScoutedFixture {
                 evidence,
-                scouts: vec![(scout, ability, potential)],
+                scouts: vec![(scout, opinion)],
             });
         }
-        let mut totals = [0.0_f32; 3];
-        for game in &self.fixtures {
-            let weight = Self::weight(&game.evidence);
-            let votes = game.scouts.len() as f32;
-            for (_, now, later) in &game.scouts {
-                totals[0] += weight * f32::from(*now) / votes;
-                totals[1] += weight * f32::from(*later) / votes;
-            }
-            totals[2] += weight;
+        let samples = self
+            .fixtures
+            .iter()
+            .map(|g| Self::weight(&g.evidence))
+            .sum::<f32>();
+        self.confidence = samples / (samples + 2.0);
+        self.last_observed = self.last_observed.max(date);
+        // Every verdict already covers the dated body of work. Pool the latest
+        // opinions, never count a career again for each successive visit.
+        let latest = self
+            .fixtures
+            .iter()
+            .flat_map(|f| &f.scouts)
+            .filter(|(_, r)| r.date == self.last_observed);
+        self.current = Self::average(latest.clone().filter_map(|(_, r)| r.current));
+        self.projection = Self::average(latest.filter_map(|(_, r)| r.projection));
+        self.refresh();
+    }
+
+    fn average(readings: impl Iterator<Item = RoleReading>) -> Option<RoleReading> {
+        let mut sum = 0.0;
+        let mut weight = 0.0;
+        let mut count = 0.0;
+        for r in readings {
+            sum += r.level * r.confidence;
+            weight += r.confidence;
+            count += 1.0;
         }
-        if totals[2] > 0.0 {
-            self.assessed_ability = (totals[0] / totals[2]).round() as u8;
-            self.assessed_potential = (totals[1] / totals[2]).round() as u8;
+        (weight > 0.0).then(|| RoleReading {
+            level: sum / weight,
+            confidence: weight / count,
+        })
+    }
+
+    fn refresh(&mut self) {
+        self.assessed_ability = self.current.map_or(0, |r| r.level.round() as u8);
+        if let (Some(now), Some(peak)) = (self.current, self.projection.as_mut()) {
+            peak.level = peak.level.max(now.level);
         }
-        self.confidence = totals[2] / (totals[2] + 2.0);
-        self.last_observed = date;
+        self.assessed_potential = self.projection.map_or(0, |r| r.level.round() as u8);
     }
 
     pub fn new(
@@ -1145,6 +1205,8 @@ impl PlayerObservation {
         date: NaiveDate,
     ) -> Self {
         PlayerObservation {
+            current: None,
+            projection: None,
             last_screen: None,
             passed: false,
             fixtures: Vec::new(),
@@ -1157,24 +1219,21 @@ impl PlayerObservation {
         }
     }
 
-    pub fn add_observation(
-        &mut self,
-        assessed_ability: u8,
-        assessed_potential: u8,
-        date: NaiveDate,
-    ) {
-        if self.last_observed == date {
+    pub(crate) fn review(&mut self, role: RoleAssessment, date: NaiveDate) {
+        if date < self.last_observed {
             return;
         }
-        self.observation_count += 1;
-        let weight = 1.0 / self.observation_count as f32;
-        let old_weight = 1.0 - weight;
-        self.assessed_ability =
-            (old_weight * self.assessed_ability as f32 + weight * assessed_ability as f32) as u8;
-        self.assessed_potential = (old_weight * self.assessed_potential as f32
-            + weight * assessed_potential as f32) as u8;
-        self.confidence = 1.0 - (1.0 / (self.observation_count as f32 + 1.0));
+        if self
+            .last_screen
+            .is_some_and(|(_, last)| last != role.latest_match)
+        {
+            self.observation_count += 1;
+        }
+        self.current = role.for_shirt();
+        self.projection = role.projection();
+        self.confidence = self.current.map_or(0.0, |r| r.confidence);
         self.last_observed = date;
+        self.refresh();
     }
 }
 
@@ -1206,6 +1265,10 @@ pub struct ScoutingAssignment {
 /// Which job and which source support a scout's opinion.
 #[derive(Clone, Debug)]
 pub struct ReportBasis {
+    pub current: Option<RoleReading>,
+    pub projection: Option<RoleReading>,
+    /// What was seen on the visit, independent of the career assessment.
+    pub fixture: Option<RoleReading>,
     /// The staff report that put this candidate in front of the club, when
     /// the opinion came from a recommendation rather than ordinary scouting.
     pub advice: Option<AdviceReport>,
@@ -1223,6 +1286,9 @@ impl ReportBasis {
     #[cfg(test)]
     pub(crate) fn recorded(player: &Player, date: NaiveDate) -> Self {
         Self {
+            current: None,
+            projection: None,
+            fixture: None,
             advice: None,
             confidence: 0.8,
             observer: Some(74),
@@ -1255,6 +1321,9 @@ impl ReportBasis {
             None
         };
         Self {
+            current: role.for_shirt(),
+            projection: role.projection(),
+            fixture: None,
             advice: None,
             confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
             observer,
@@ -1617,6 +1686,7 @@ pub enum LoanOutStatus {
 
 #[derive(Debug, Clone)]
 pub struct LoanOutCandidate {
+    pub(crate) placement: Option<PlacementRequest>,
     pub player_id: u32,
     pub reason: LoanOutReason,
     pub status: LoanOutStatus,
@@ -1731,6 +1801,7 @@ pub struct StaffRecommendation {
 /// remember a foreign player who spent a few months in its league.
 #[derive(Debug, Clone)]
 pub struct KnownPlayerMemory {
+    pub projection: Option<RoleReading>,
     pub evidence: Option<RecruitmentObservation>,
     pub player_id: u32,
     pub last_known_club_id: u32,
@@ -2119,7 +2190,12 @@ impl ClubTransferPlan {
         let scout = seen.scout_staff_id;
         let fixture = evidence
             .as_ref()
-            .and_then(|e| e.example.context.fixture_id.clone())
+            .and_then(|e| {
+                let c = &e.example.context;
+                c.fixture_id
+                    .as_ref()
+                    .map(|id| format!("{}:{:?}:{id}", c.competition_slug, c.team_id).into())
+            })
             .filter(|_| seen.is_match);
         let request = seen.transfer_request_id;
         let existing = self
@@ -2132,8 +2208,17 @@ impl ClubTransferPlan {
                 .is_some_and(|id| row.attended_fixtures.contains(id))
                 || (basis.is_some()
                     && !seen.is_match
-                    && row.last_observed == date
-                    && row.basis.is_some()))
+                    && row
+                        .basis
+                        .as_ref()
+                        .zip(basis.as_ref())
+                        .is_some_and(|(old, (new, role))| {
+                            old.duty == new.duty
+                                && old.reason == new.reason
+                                && row
+                                    .role_at_observation
+                                    .is_some_and(|r| r.latest_match == role.latest_match)
+                        })))
         {
             return false;
         }
@@ -2190,6 +2275,7 @@ pub struct FileObservation {
 /// on.
 #[derive(Debug, Clone, Default)]
 pub struct FileReview {
+    youth: Vec<(u32, YouthLead)>,
     closed_monitoring: FxHashSet<u32>,
     readings: Vec<(u32, FileReading)>,
     /// Players a live negotiation keeps on file whatever they read.
@@ -2604,7 +2690,28 @@ impl ClubTransferPlan {
                     read_on: date,
                 },
             };
-            let reading = read(terms);
+            let reading = if let Some(lead) = self.youth_lead(player_id)
+                && !in_talks
+                && player.is_none_or(|s| s.experience.appearances() == 0)
+            {
+                if let Some((mut updated, reading)) =
+                    player.and_then(|s| YouthLead::read(suitor, s, market_map, date))
+                    && updated.owner == lead.owner
+                    && (date - lead.observed).num_days() <= 180
+                {
+                    updated.observed = lead.observed;
+                    review.youth.push((player_id, updated));
+                    reading
+                } else {
+                    FileReading {
+                        stage: TransferMoveStage::Blocked,
+                        stopped_by: None,
+                        read_on: date,
+                    }
+                }
+            } else {
+                read(terms)
+            };
             if !in_talks && let Some(rows) = assignments.get(&player_id) {
                 let purchase = if on_loan {
                     read(MoveTerms::purchase(true))
@@ -2717,6 +2824,39 @@ impl ClubTransferPlan {
     /// club held nothing on this week is forgotten, so a closed file keeps
     /// its reason for one week.
     pub fn apply_review(&mut self, review: FileReview) {
+        for (player, lead) in review.youth {
+            for m in self
+                .scout_monitoring
+                .iter_mut()
+                .filter(|m| m.player_id == player && m.youth_lead.is_some())
+            {
+                m.youth_lead = Some(lead);
+            }
+            if lead.loan
+                && let Some(evidence) = self
+                    .scout_monitoring
+                    .iter()
+                    .find(|m| m.player_id == player && m.youth_lead.is_some())
+                    .and_then(|m| m.basis.as_ref()?.evidence.clone())
+                && !self
+                    .appearance_interest
+                    .get(&player)
+                    .is_some_and(|history| {
+                        history.iter().any(|i| {
+                            i.stage == InterestStage::Enquiry && i.evidence.same_reading(&evidence)
+                        })
+                    })
+                && let Some((_, reading)) = review.readings.iter().find(|(id, _)| *id == player)
+                && reading.allows(PursuitAction::Shortlist)
+            {
+                self.record_appearance_interest(
+                    player,
+                    reading.read_on,
+                    InterestStage::Enquiry,
+                    Some(&evidence),
+                );
+            }
+        }
         self.scout_monitoring
             .retain(|row| !review.closed_monitoring.contains(&row.id));
         let reviewed: FxHashSet<u32> = review.readings.iter().map(|(id, _)| *id).collect();
@@ -2762,6 +2902,10 @@ impl ClubTransferPlan {
                 }
             }
             if !reading.allows(PursuitAction::KeepFile) {
+                if let Some(lead) = self.youth_lead(player_id) {
+                    self.known_players
+                        .retain(|p| p.player_id != player_id || p.last_seen > lead.observed);
+                }
                 self.scout_monitoring.retain(|m| {
                     m.player_id != player_id || !m.is_active_interest() || m.is_assignment_watch()
                 });
@@ -3116,7 +3260,9 @@ impl ClubTransferPlan {
     /// Keep a scout assigned while a file is current or still attached to a live pursuit.
     pub(crate) fn archive_dormant_monitoring(&mut self, date: NaiveDate, max_age_days: i64) {
         self.scout_monitoring.retain(|row| {
-            row.transfer_request_id.is_some()
+            // Review the dated route together with its advice and any live talks.
+            row.youth_lead.is_some()
+                || row.transfer_request_id.is_some()
                 || row.origin_assignment_id.is_some()
                 || matches!(
                     row.status,
@@ -3399,55 +3545,33 @@ impl ClubTransferPlan {
             .iter_mut()
             .find(|m| m.player_id == memory.player_id)
         {
-            if memory.evidence.is_some()
-                && (existing.evidence.is_none()
-                    || existing
-                        .evidence
-                        .as_ref()
-                        .zip(memory.evidence.as_ref())
-                        .is_some_and(|(a, b)| {
-                            a.example.context.fixture_id.is_some()
-                                && a.example.context.fixture_id == b.example.context.fixture_id
-                        }))
-            {
-                if memory.last_seen >= existing.last_seen || existing.evidence.is_none() {
-                    *existing = memory;
-                }
-                return;
-            }
             if existing.evidence.is_some() && memory.evidence.is_none() {
                 return;
             }
-            if memory.last_seen >= existing.last_seen {
-                existing.evidence = memory.evidence;
+            if memory.last_seen < existing.last_seen {
+                return;
             }
-            let old_weight = existing.confidence.max(0.1);
-            let new_weight = memory.confidence.max(0.1);
-            let total = old_weight + new_weight;
-
-            existing.assessed_ability = ((existing.assessed_ability as f32 * old_weight
-                + memory.assessed_ability as f32 * new_weight)
-                / total)
-                .round()
-                .clamp(1.0, 200.0) as u8;
-            existing.assessed_potential =
-                existing.assessed_potential.max(memory.assessed_potential);
-            existing.confidence = (existing.confidence + memory.confidence * 0.35).min(0.95);
-            existing.estimated_fee = memory.estimated_fee;
-            existing.last_known_club_id = memory.last_known_club_id;
-            existing.last_known_country_id = memory.last_known_country_id;
-            existing.position = memory.position;
-            existing.position_group = memory.position_group;
-            if memory.last_seen >= existing.last_seen {
-                existing.age = memory.age;
+            let same = existing
+                .evidence
+                .as_ref()
+                .zip(memory.evidence.as_ref())
+                .is_some_and(|(a, b)| a.same_fixture(b));
+            if same
+                || (existing.evidence.is_none()
+                    && memory.evidence.is_none()
+                    && memory.last_seen == existing.last_seen)
+            {
+                return;
             }
-            existing.last_seen = existing.last_seen.max(memory.last_seen);
-            existing.official_appearances_seen = existing
-                .official_appearances_seen
-                .saturating_add(memory.official_appearances_seen);
-            existing.friendly_appearances_seen = existing
-                .friendly_appearances_seen
-                .saturating_add(memory.friendly_appearances_seen);
+            let official = existing.official_appearances_seen;
+            let friendly = existing.friendly_appearances_seen;
+            // Each new forecast already integrates the whole accessible record.
+            // Replace the previous one, including its uncertainty and any lost upside.
+            *existing = memory;
+            existing.official_appearances_seen =
+                official.saturating_add(existing.official_appearances_seen);
+            existing.friendly_appearances_seen =
+                friendly.saturating_add(existing.friendly_appearances_seen);
         } else {
             self.known_players.push(memory);
         }
@@ -3607,6 +3731,7 @@ mod known_player_memory_tests {
             .proven()
             .build();
         KnownPlayerMemory {
+            projection: None,
             evidence: RecruitmentExperience::read(&source, date).sample().cloned(),
             player_id,
             last_known_club_id: 10,
@@ -3664,6 +3789,66 @@ mod known_player_memory_tests {
             ArrivalProjection::assessed_candidate(&borrower, candidate, expired).level,
             candidate.level
         );
+    }
+
+    #[test]
+    fn a_later_scout_opinion_replaces_the_peak_and_replays_add_no_minutes() {
+        use crate::club::staff::perception::AbilityEstimator;
+        use crate::transfers::tests::kit::TestPlayer;
+        let mut plan = ClubTransferPlan::new();
+        let start = d(2026, 1, 1);
+        let end = d(2026, 7, 1);
+        let first = memory(7, 155, 0.6, start);
+        let last = memory(7, 87, 0.8, end);
+        let mut file = PlayerObservation::new(7, 0, 0, start);
+        file.observation_count = 0;
+        for m in [&first, &last, &last, &first] {
+            let player = TestPlayer::new(7)
+                .on(m.last_seen)
+                .ability(m.assessed_ability)
+                .proven()
+                .build();
+            let role = AbilityEstimator::on(&player, m.last_seen);
+            file.file_view(
+                m.evidence.clone().unwrap(),
+                22,
+                role,
+                role.for_shirt(),
+                m.last_seen,
+            );
+            plan.remember_known_player(m.clone());
+        }
+        let current = plan.known_player(7).unwrap();
+        assert_eq!(
+            (
+                current.assessed_potential,
+                current.official_appearances_seen
+            ),
+            (97, 2)
+        );
+        assert_eq!(
+            (file.observation_count, file.first_hand_minutes()),
+            (2, 180)
+        );
+        assert!(file.projection.unwrap().level < 100.0);
+        let (author, original) = file.fixtures[0].scouts[0];
+        assert_eq!((author, original.date), (22, start));
+        assert!(original.projection.unwrap().level > 150.0);
+    }
+
+    #[test]
+    fn immediate_and_development_briefs_have_different_winners_inside_one_band() {
+        let reading = |level, confidence| Some(RoleReading { level, confidence });
+        let reliable = reading(111.2, 0.9);
+        let prospect = reading(109.8, 0.79);
+        let peak = reading(148.0, 0.63);
+        let now = RecruitmentHorizon::Immediate;
+        let later = RecruitmentHorizon::Development;
+        assert!(now.score(reliable, None) > now.score(prospect, peak));
+        assert!(later.score(reliable, None) < later.score(prospect, peak));
+        for forecast in [None, reading(109.8, 0.95), reading(148.0, 0.01)] {
+            assert!(later.score(reliable, None) > later.score(prospect, forecast));
+        }
     }
 
     #[test]

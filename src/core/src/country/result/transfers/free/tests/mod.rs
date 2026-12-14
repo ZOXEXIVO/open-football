@@ -19,6 +19,7 @@ impl FreeArrivalFixture {
     ) -> ArrivalCandidate {
         let position = EmergencyGroupSlot::representative_position(group);
         ArrivalCandidate {
+            evidence: None,
             id,
             position,
             roles: RoleLevels::natural(position),

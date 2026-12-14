@@ -76,7 +76,7 @@ impl MatchScoutingStaged {
 
 impl PlayerObservation {
     pub(crate) fn weight(evidence: &RecruitmentObservation) -> f32 {
-        let minutes = evidence.example.minutes.map_or(9.0, |m| m as f32);
+        let minutes = evidence.example.minutes.map_or(9.0, |m| m.min(90) as f32);
         if !CareerComparison::enabled() {
             return minutes / 90.0;
         }
@@ -88,16 +88,14 @@ impl PlayerObservation {
             .map_or(0.0, |(opponent, league)| {
                 (f32::from(opponent) - f32::from(league)) / 12000.0
             });
-        minutes / 90.0 * (1.0 + standard.clamp(-0.2, 0.2))
+        (minutes / 90.0 * (1.0 + standard.clamp(-0.2, 0.2))).min(1.0)
     }
 
     pub(super) fn after(prior: Option<&Self>, current: &RecruitmentObservation) -> f32 {
         let samples = prior.map_or(0.0, |o| {
             o.fixtures
                 .iter()
-                .filter(|f| {
-                    f.evidence.example.context.fixture_id != current.example.context.fixture_id
-                })
+                .filter(|f| !f.evidence.same_fixture(current))
                 .map(|f| Self::weight(&f.evidence))
                 .sum::<f32>()
         }) + Self::weight(current);

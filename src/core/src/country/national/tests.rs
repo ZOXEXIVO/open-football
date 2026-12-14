@@ -1104,13 +1104,7 @@ fn make_match_player(
         .statistics_history(PlayerStatisticsHistory::from_items(vec![]))
         .build()
         .expect("build test player");
-    let grade = (6.5 + (f32::from(ability) - 93.0) / 23.0).clamp(1.0, 10.0);
-    TestDisplay::record(
-        &mut player,
-        comp_date().pred_opt().unwrap(),
-        position,
-        grade,
-    );
+    TestDisplay::at_level(&mut player, comp_date(), ability);
     player
 }
 
@@ -1190,13 +1184,15 @@ fn knockout_gives_uncapped_youth_no_lift() {
     let vet = NationalTeam::matchday_overall_score(&veteran, NationalMatchImportance::Peak, date);
     let kid = NationalTeam::matchday_overall_score(&youngster, NationalMatchImportance::Peak, date);
     // Identical fitness inputs → identical freshness term, so any gap is
-    // pure merit. With no experimentation at Peak the difference must equal
-    // the raw ability gap (158 − 145 = 13); an experimentation lift would
-    // shrink it. Guards against blooding fringe youth in a knockout.
+    // pure merit. Compare the unrounded performance readings to catch
+    // even a small experimentation lift at Peak.
+    use crate::club::staff::perception::AbilityEstimator;
+    let merit = |p| AbilityEstimator::on(p, date).for_shirt().unwrap().level;
+    let gap = merit(&veteran) - merit(&youngster);
     assert!(vet > kid);
     assert!(
-        (vet - kid - 13.0).abs() < 0.001,
-        "Peak score gap ({}) must equal the raw ability gap (13) — no youth lift",
+        (vet - kid - gap).abs() < 0.001,
+        "Peak score gap ({}) must equal the observed gap ({gap}) — no youth lift",
         vet - kid
     );
 }

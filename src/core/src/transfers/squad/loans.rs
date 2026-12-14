@@ -118,6 +118,7 @@ impl LoanOutScan {
                 depth,
             ) {
                 loan_outs.push(LoanOutCandidate {
+                    placement: None,
                     player_id: player_info.player_id,
                     reason,
                     status: LoanOutStatus::Identified,
@@ -336,6 +337,7 @@ impl LoanOutScan {
                 && scan.is_candidate()
             {
                 loan_outs.push(LoanOutCandidate {
+                    placement: None,
                     player_id: player_info.player_id,
                     reason: LoanOutReason::UnsettledAbroad,
                     status: LoanOutStatus::Identified,

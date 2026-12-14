@@ -438,6 +438,7 @@ impl ForeignBorrower<'_> {
                 ForeignUnsolicitedLoanTarget::development_for(p)
                     || request.is_some_and(|r| r.reason == TransferNeedReason::DevelopmentSigning),
                 p.planned_share.unwrap_or(p.starter_share),
+                p.placement,
                 look,
             )
             .map(|minutes| (minutes, candidate.level))
@@ -767,12 +768,13 @@ impl LoanPipeline {
         };
         let ordinary_fee = ForeignBorrower::asking(&summary) * LoanMoney::OFFER_SHARE;
         let fee = quoted_fee.map_or(ordinary_fee, |quoted| ordinary_fee.min(f64::from(quoted)));
+        let minimum = summary.placement.map_or(0.50, |r| r.minimum);
         let home_share = summary.planned_share.unwrap_or(summary.starter_share);
         if suitor.prefers_alternative(&summary, fee)
             || fee > suitor.max_loan_fee
             || suitor
                 .minutes(&summary, None)
-                .is_none_or(|(m, _)| m.away < 0.50 || m.away <= home_share)
+                .is_none_or(|(m, _)| m.away < minimum || m.away <= home_share)
             || ForeignLoanScan::scored(&suitor, &board, &summary, None).is_none()
         {
             return false;

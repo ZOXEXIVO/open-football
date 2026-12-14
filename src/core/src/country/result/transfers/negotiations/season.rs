@@ -271,6 +271,9 @@ impl SeasonCase {
             }
         }
         let seller = world.club_mut(1).unwrap();
+        // This bid tests the seller's discretion over cover. The intervening
+        // season may have produced a binding board order, tested separately.
+        seller.board.sale_mandate = None;
         seller.philosophy = if injured {
             ClubPhilosophy::SignToCompete
         } else {

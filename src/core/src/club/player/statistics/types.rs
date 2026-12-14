@@ -190,6 +190,10 @@ impl CompetitiveTally {
 }
 
 impl PlayerStatistics {
+    pub(crate) fn neutral_rating(group: PlayerFieldPositionGroup) -> f32 {
+        RatingLedger::neutral(group)
+    }
+
     /// Total appearances (started + substitute)
     #[inline]
     pub fn total_games(&self) -> u16 {

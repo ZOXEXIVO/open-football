@@ -119,7 +119,13 @@ impl Appointments {
             None
         };
         let share = ArrivalProjection::home_share(country, owner, p, day);
-        let underuse = p.loan_involvement(day).is_some_and(|r| r.severity >= 0.18);
+        let underuse = p.loan_involvement(day).is_some_and(|r| {
+            if r.delivery.is_some() {
+                loan.underused(day)
+            } else {
+                r.severity >= 0.18
+            }
+        });
         let willing = !p.player_attributes.is_injured
             && if underuse {
                 p.happiness
@@ -211,6 +217,60 @@ mod tests {
             let club_data = TestClub::new(club).teams(vec![team]).build();
             TestCountry::new(club).clubs(vec![club_data]).build()
         }
+    }
+
+    #[test]
+    fn a_settled_loan_gets_a_minutes_discussion_without_a_player_complaint() {
+        use crate::PlayerSquadStatus;
+        use crate::club::player::PlayerUsage;
+        use crate::club::player::model::placement::Intervention;
+        use crate::club::staff::coach::projection::BorrowerPlayingTime;
+        let start = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+        let mut p = TestPlayer::new(45).age(19).fit().build();
+        let mut contract =
+            PlayerClubContract::new_loan(10_000, start + Duration::days(200), 1, 10, 2)
+                .starting_on(start);
+        contract.loan_playing_time = Some(BorrowerPlayingTime {
+            position: p.position(),
+            position_slot: 0,
+            share: 0.6,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        contract.loan_min_appearances = Some(10);
+        contract.loan_expected_fixtures = Some(10);
+        p.contract_loan = Some(contract);
+        p.happiness
+            .loan_performance
+            .get_or_insert_with(Default::default)
+            .senior_usage = Some(PlayerUsage {
+            eligible: 10,
+            appearances: 10,
+            minutes: 539,
+            tracked: true,
+            ..Default::default()
+        });
+        let countries = vec![Abroad::side(1, None), Abroad::side(2, Some(p))];
+        let continent = Continent::new(1, "Europe".into(), countries, Vec::new());
+        let today = start + Duration::days(70);
+        let mut data = SimulatorData::new(
+            today.and_hms_opt(12, 0, 0).unwrap(),
+            vec![continent],
+            GlobalCompetitions::new(vec![]),
+        );
+        assert!(
+            data.player(45)
+                .unwrap()
+                .loan_involvement(today)
+                .unwrap()
+                .severity
+                < 0.18
+        );
+        for _ in 0..2 {
+            data.review_placements(today);
+        }
+        let parent = data.player(45).unwrap().placement().unwrap().parent;
+        assert_eq!(parent.intervention, Some(Intervention::AskForMinutes));
+        assert_eq!(parent.usage_review, Some(10));
     }
 
     #[test]

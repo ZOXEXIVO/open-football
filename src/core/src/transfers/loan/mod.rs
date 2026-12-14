@@ -13,6 +13,8 @@ pub mod home;
 pub mod interest;
 pub mod legacy;
 pub mod observation;
+mod placement;
+pub use placement::PlacementRequest;
 mod refusal;
 pub(crate) use refusal::LoanRefusal;
 mod scan;
@@ -541,7 +543,7 @@ impl LoanPipeline {
             return false;
         }
 
-        let listing = {
+        let (listing, request) = {
             let Some(club) = country.clubs.iter().find(|c| c.id == club_id) else {
                 return false;
             };
@@ -590,13 +592,20 @@ impl LoanPipeline {
                 }
             };
 
-            TransferListing::new(
-                player_id,
-                club.id,
-                team_id,
-                asking_price,
-                date,
-                TransferListingType::Loan,
+            let request = candidate.placement.or_else(|| {
+                let team = club.teams.find_team_with_player(player_id)?;
+                PlacementRequest::recommend(team, player, candidate.reason, date)
+            });
+            (
+                TransferListing::new(
+                    player_id,
+                    club.id,
+                    team_id,
+                    asking_price,
+                    date,
+                    TransferListingType::Loan,
+                ),
+                request,
             )
         };
 
@@ -610,6 +619,7 @@ impl LoanPipeline {
                 .find(|c| c.player_id == player_id)
             {
                 candidate.status = LoanOutStatus::Listed;
+                candidate.placement = request;
             }
 
             for team in &mut club.teams.teams {

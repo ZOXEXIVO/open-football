@@ -26,6 +26,7 @@ use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::ReportBasis;
+use crate::transfers::scouting::watch::youth::YouthLead;
 use chrono::NaiveDate;
 
 use crate::transfers::ScoutingRegion;
@@ -97,6 +98,7 @@ pub enum ScoutMonitoringSource {
 /// they saw — successor scouts can pick the file back up.
 #[derive(Debug, Clone)]
 pub struct ScoutPlayerMonitoring {
+    pub(crate) youth_lead: Option<YouthLead>,
     pub(crate) role_at_observation: Option<RoleAssessment>,
     pub(crate) scout_passed: bool,
     pub basis: Option<ReportBasis>,
@@ -150,6 +152,7 @@ impl ScoutPlayerMonitoring {
         date: NaiveDate,
     ) -> Self {
         ScoutPlayerMonitoring {
+            youth_lead: None,
             role_at_observation: None,
             scout_passed: false,
             basis: None,
@@ -251,7 +254,7 @@ impl ScoutPlayerMonitoring {
         }
         self.current_assessed_ability = assessed_ability;
         self.current_assessed_potential = assessed_potential;
-        self.confidence = self.confidence.max(confidence);
+        self.confidence = confidence;
         self.role_fit = role_fit;
         self.estimated_value = estimated_value;
         self.risk_flags = risk_flags;

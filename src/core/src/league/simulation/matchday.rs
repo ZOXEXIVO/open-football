@@ -493,8 +493,18 @@ impl League {
         };
         home_ctx.development_guest_ids = guests(&home_overage, home_side.club, home_team.id);
         away_ctx.development_guest_ids = guests(&away_overage, away_side.club, away_team.id);
-        home_supplements.extend(home_overage);
-        away_supplements.extend(away_overage);
+        Self::respect_guest_quota(
+            home_team,
+            &mut home_supplements,
+            &home_ctx.development_guest_ids,
+            ctx.simulation.date.date(),
+        );
+        Self::respect_guest_quota(
+            away_team,
+            &mut away_supplements,
+            &away_ctx.development_guest_ids,
+            ctx.simulation.date.date(),
+        );
 
         (
             MatchdayPool::select_with_callups(
@@ -621,6 +631,15 @@ impl League {
             .collect()
     }
 
+    fn respect_guest_quota(team: &Team, pool: &mut Vec<&Player>, invited: &[u32], date: NaiveDate) {
+        if matches!(team.team_type, TeamType::U18 | TeamType::U19) {
+            pool.retain(|p| {
+                invited.contains(&p.id)
+                    || team.team_type.accepts_development_age(p.birth_date, date)
+            });
+        }
+    }
+
     /// Collect overage players from higher youth teams who need match practice.
     /// Only applies to U18/U19 teams — allows older youth players (from U20/U21/U23)
     /// who aren't getting matches to gain development time, like real overage rules.
@@ -640,56 +659,24 @@ impl League {
         date: NaiveDate,
         commitments: &MatchdayCommitments,
     ) -> Vec<&'a Player> {
-        const MAX_OVERAGE_OUTFIELD_SLOTS: usize = 3;
-        const MAX_OVERAGE_KEEPER_SLOTS: usize = 1;
-        const MIN_IDLE_DAYS: u16 = 21;
-
         if !matches!(team_type, TeamType::U18 | TeamType::U19) {
             return Vec::new();
         }
-
         let Some(club) = clubs.iter().find(|c| c.id == club_id) else {
             return Vec::new();
         };
-        let spoken_for = commitments.spoken_for(club, team_id);
-
-        let tiers = [TeamType::U20, TeamType::U21, TeamType::U23];
-        let mut candidates: Vec<&Player> = club
-            .teams
-            .players_in_other_tiers(team_id, tiers)
-            .filter(|p| !spoken_for.contains(&p.id))
-            .filter(|p| {
-                Self::is_player_available(p, true)
-                    && p.player_attributes.days_since_last_match >= MIN_IDLE_DAYS
-                    && team_type.can_register_guest(p.birth_date, date)
-            })
-            .collect();
-
-        candidates.sort_by(|a, b| {
-            b.player_attributes
-                .days_since_last_match
-                .cmp(&a.player_attributes.days_since_last_match)
-        });
-
-        let mut picked: Vec<&Player> =
-            Vec::with_capacity(MAX_OVERAGE_OUTFIELD_SLOTS + MAX_OVERAGE_KEEPER_SLOTS);
-        let mut outfield = 0usize;
-        let mut keepers = 0usize;
-        for p in candidates {
-            if p.positions.is_goalkeeper() {
-                if keepers < MAX_OVERAGE_KEEPER_SLOTS {
-                    picked.push(p);
-                    keepers += 1;
-                }
-            } else if outfield < MAX_OVERAGE_OUTFIELD_SLOTS {
-                picked.push(p);
-                outfield += 1;
-            }
-            if outfield == MAX_OVERAGE_OUTFIELD_SLOTS && keepers == MAX_OVERAGE_KEEPER_SLOTS {
-                break;
-            }
-        }
-        picked
+        let Some(side) = club.teams.find(team_id) else {
+            return Vec::new();
+        };
+        let mut excluded = commitments.spoken_for(club, team_id);
+        excluded.extend(club.protected_for_matchday(date));
+        excluded.extend(commitments.assigned_to(club, team_id).map(|p| p.id));
+        club.development_guests(
+            side,
+            date,
+            &excluded,
+            commitments.assigned_to(club, team_id),
+        )
     }
 
     fn is_player_available(player: &Player, is_friendly: bool) -> bool {

@@ -39,6 +39,7 @@ pub struct NationalAppearanceSide {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "career-census", derive(serde::Serialize))]
 pub enum AppearanceCompetition {
     Friendly,
     League,
@@ -72,6 +73,36 @@ pub struct AppearanceEvidence {
 }
 
 impl AppearanceContext {
+    /// Historical competition and opponent standing. The engine's match
+    /// standard includes hidden attributes and is not public evidence.
+    pub(crate) fn observable_standard(&self) -> Option<f32> {
+        use AppearanceCompetition::{ContinentalCup, DomesticCup, UnspecifiedCup};
+        let score = |r: u16| (f32::from(r) / 10_000.0).min(1.0);
+        let league = self.league_reputation.map(score);
+        let opposition = self.opponent_reputation.map(score);
+        let cup = matches!(
+            self.competition,
+            Some(ContinentalCup | DomesticCup | UnspecifiedCup)
+        );
+        let level = match (league, opposition) {
+            (Some(l), Some(o)) if cup => (l + 2.0 * o) / 3.0,
+            (Some(l), Some(o)) => (2.0 * l + o) / 3.0,
+            _ => league.or(opposition)?,
+        };
+        // Generated youth leagues already have reduced standing. A parent
+        // club's reputation in an age-group record cannot make it a senior tie.
+        Some(if self.age_group() {
+            level.min(0.24)
+        } else {
+            level
+        })
+    }
+
+    pub(crate) fn age_group(&self) -> bool {
+        self.team_type.is_some_and(|t| t.is_youth())
+            || self.national_side.is_some_and(|s| s.level.is_under21())
+    }
+
     /// Scheduled age-group leagues use the friendly statistics bucket.
     pub(crate) fn youth_league(&self, competition: &str) -> bool {
         self.team_type.is_some_and(|t| t.is_youth())
@@ -110,6 +141,8 @@ impl PlayerStatistics {
             && let Some(previous) = rows.iter_mut().rev().find(|r| {
                 r.context.fixture_id.as_ref() == Some(key)
                     && r.context.competition_slug == evidence.context.competition_slug
+                    && r.context.team_id == evidence.context.team_id
+                    && r.context.national_side == evidence.context.national_side
             })
         {
             *previous = evidence;

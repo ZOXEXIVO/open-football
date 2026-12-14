@@ -1,6 +1,7 @@
 use crate::TeamType;
 use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
+use crate::club::player::model::LoanDelivery;
 use crate::club::player::model::placement::{LoanAssessment, LoanChallenge};
 use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
 use crate::{HappinessEventType, Player, PlayerStatistics};
@@ -282,6 +283,7 @@ pub struct LoanPerformance {
     pub usage_on_signing: PlayerUsage,
     /// Eligible first-team fixtures under a signed senior role, including omissions.
     pub senior_usage: Option<PlayerUsage>,
+    pub last_senior_fixture: Option<NaiveDate>,
     /// Scheduled development football booked outside the official club-spell counters.
     pub development_usage: PlayerUsage,
 }
@@ -304,6 +306,7 @@ pub struct CompletedLoanSpell {
 /// Shortfall relative to the two independently signed football commitments.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LoanInvolvement {
+    pub delivery: Option<LoanDelivery>,
     pub expected_apps: u16,
     pub actual_apps: u16,
     pub minutes_share: f32,
@@ -372,40 +375,61 @@ impl Player {
         appearance: Option<(bool, u16)>,
     ) {
         let Some(date) = context.date else { return };
-        if self
-            .placement()
-            .is_some_and(|p| p.last_fixture == Some(date))
-        {
-            return;
-        }
-        self.record_placement_fixture(context, eligible, appearance);
         let Some(loan) = &self.contract_loan else {
             return;
         };
-        if loan.loan_playing_time.is_none()
-            || loan.loan_to_club_id != context.club_id
+        let signed = loan.loan_playing_time.is_some();
+        if loan.loan_to_club_id != context.club_id
+            || context.club_id.is_none()
             || loan.started.is_some_and(|start| date < start)
+            || date > loan.expiration
         {
             return;
         }
-        let baseline = self.loan_usage();
+        let current = self
+            .placement()
+            .is_some_and(|p| Some(p.id.borrower) == context.club_id);
+        if !signed && !current {
+            return;
+        }
+        // Freeze the baseline before official B-team or youth statistics are posted.
+        let baseline = signed.then(|| self.loan_usage());
         let performance = self
             .happiness
             .loan_performance
             .get_or_insert_with(Default::default);
-        let usage = performance.senior_usage.get_or_insert(baseline);
+        if let Some(previous) = baseline {
+            performance.senior_usage.get_or_insert(previous);
+        }
         if context.team_type != Some(TeamType::Main)
-            || context.competition == Some(AppearanceCompetition::Friendly)
+            || context
+                .competition
+                .is_none_or(|c| c == AppearanceCompetition::Friendly)
             || (!eligible && appearance.is_none())
+            || performance
+                .last_senior_fixture
+                .is_some_and(|last| last >= date)
         {
             return;
         }
-        usage.tracked = true;
-        usage.eligible = usage.eligible.saturating_add(1);
-        if let Some((started, minutes)) = appearance {
-            usage.appearances = usage.appearances.saturating_add(1);
-            usage.starts = usage.starts.saturating_add(u16::from(started));
-            usage.minutes = usage.minutes.saturating_add(u32::from(minutes));
+        performance.last_senior_fixture = Some(date);
+        if let Some(usage) = &mut performance.senior_usage {
+            usage.observe_fixture(appearance);
+        }
+        if current && let Some(challenge) = &mut performance.challenge {
+            challenge.last_fixture = Some(date);
+            if let Some(usage) = performance.senior_usage {
+                challenge.opportunities = usage;
+            } else {
+                challenge.opportunities.observe_fixture(appearance);
+            }
+            if challenge
+                .parent
+                .usage_review
+                .is_some_and(|at| challenge.opportunities.eligible >= at.saturating_add(3))
+            {
+                challenge.review_on = challenge.review_on.min(date);
+            }
         }
     }
 
@@ -488,8 +512,9 @@ impl Player {
                     && Some(p.signed_on) == loan.started
             })
             .and_then(|p| p.shared_start_debt());
-        let expected_football = role.map_or(0.0, |r| eligible * r.share);
-        let mut role_debt = expected_football - delivered;
+        let delivery = usage.delivery(role.map(|r| r.share));
+        let expected_football = delivery.map_or(0.0, |d| d.due as f32 / 90.0);
+        let mut role_debt = delivery.map_or(0.0, |d| d.missed as f32 / 90.0);
         if let Some(start_debt) = shared_debt {
             role_debt = role_debt.max(start_debt);
         }
@@ -498,11 +523,16 @@ impl Player {
         let severity = cfg.owed_severity(owed) * grace * career_stake;
         let role_trust = role.map(|r| {
             let assurance = cfg.owed_severity(eligible * r.share) * grace;
-            let role_football = expected_football - role_debt;
+            let role_football = if role_debt > 0.0 {
+                expected_football - role_debt
+            } else {
+                delivered
+            };
             assurance
                 * ((role_football / eligible / r.share.max(0.01) - 0.9) / 0.3).clamp(-1.0, 1.0)
         });
         Some(LoanInvolvement {
+            delivery,
             expected_apps,
             actual_apps,
             minutes_share: share,

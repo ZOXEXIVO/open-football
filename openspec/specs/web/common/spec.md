@@ -67,9 +67,11 @@ The system SHALL build a `{id}-{name}` link for a player referenced from histori
 
 ### Requirement: Ability and potential are shown as absolute half-star ratings
 
-The player overview, team squad, academy, national-team squad, country free-agent list, and watchlist SHALL each show five star positions for Ability and five for Potential wherever they show a player's rating fields. Each field SHALL show the observer's estimate on the absolute 0–5 scale in half-star steps. The filled portions of provisional full and half stars SHALL use gray (`#858585`). A field SHALL turn yellow when its own evidence reaches the coaching model's firm-assessment confidence. Unfilled positions SHALL stay muted. An estimate SHALL identify the observer and assessment status. Where no estimate exists, the row SHALL show five muted positions and a localized accessible description of the missing assessment. All states SHALL use the same star positions.
+The player overview, team squad, academy, national-team squad, country free-agent list, and watchlist SHALL each show five star positions for Ability and five for Potential wherever they show a player's rating fields. Each known field SHALL show the observer's estimate on one absolute senior scale from 1 to 5 in half-star steps. One star means well short of established senior professional standard, three means a dependable senior professional and five means world-class. Ability SHALL describe current senior level. Potential SHALL describe the projected sustainable senior peak. Youth and senior sides SHALL share these meanings. Every half-star step SHALL be attainable in both fields without a prescribed team distribution. The filled portions of provisional full and half stars SHALL use gray (`#858585`). A field SHALL turn yellow when its own evidence reaches the coaching model's firm-assessment confidence. Unfilled positions SHALL stay muted. An estimate SHALL identify the observer and assessment status. Where no estimate exists, the row SHALL show five muted positions and a localized accessible description of the missing assessment. All states SHALL use the same star positions.
 
-In a club scouting report the observer SHALL be the recruiting club. Public, club-independent views SHALL use the accessible playing record. Both ratings and any ordering by them SHALL be independent of hidden current ability, hidden potential and raw skill composites.
+The squad, player overview and watchlist SHALL agree for the same player, observer, role, date and evidence. Both fields for a rostered player SHALL use the team’s head coach when present. A youth side without a head coach SHALL use the real coach responsible for its youth training when available. An academy view SHALL use the responsible coach for its team and academy group. A parent club viewing a player out on loan SHALL keep its own perspective and exclude the borrower's private training. With no responsible coach, the view SHALL use the public record and identify that source.
+
+In a club scouting report the observer SHALL be the recruiting club. Public, club-independent views SHALL use the accessible playing record. Both ratings and any ordering by them SHALL use the same observer's estimates and be independent of hidden current ability, hidden potential and raw skill composites. For a rating sort, a missing estimate SHALL rank after all known values. A subsequent view SHALL reflect new evidence as of the simulated date without itself adding observations.
 
 #### Scenario: Potential floor never sits below current ability
 
@@ -100,8 +102,38 @@ In a club scouting report the observer SHALL be the recruiting club. Public, clu
 
 #### Scenario: Zero is a supported estimate
 
-- **WHEN** an available assessment maps to zero stars on the display scale
-- **THEN** its row shows five muted unfilled positions and a numeric zero rating with the observer and assessment status
+- **WHEN** an available assessment would have rounded to zero stars under the previous scale
+- **THEN** the estimate remains known and displays 1/5 with its observer and assessment status on the new scale
+- **AND** a legacy zero that represents a missing assessment remains unknown
+
+#### Scenario: The lowest estimate is distinct from missing evidence
+
+- **WHEN** a public view has a current estimate at the bottom of the scale and no supported forecast
+- **THEN** Ability shows one filled star, four muted positions and the accessible score 1/5 with its source and status
+- **AND** Potential shows five muted positions with a localized unknown description and no numeric score
+
+#### Scenario: One scale spans youth and senior football
+
+- **WHEN** a group of known assessments spans every half-star step from the lowest senior readiness to sustained world-class performance and includes a young player with much stronger projected than current ability
+- **THEN** both columns can display all nine steps, the standout senior receives five Ability stars and the young player can display low Ability and high Potential
+- **AND** removing the strongest player from the roster leaves the other ratings unchanged
+
+#### Scenario: A youth team has a vacant manager seat
+
+- **WHEN** a youth team has no head coach and an assigned youth coach has observed its players in training
+- **THEN** the youth squad, player overview and watchlist show that coach’s assessments
+- **AND** if the squad has no responsible coach, all three show the public assessment with any unsupported field marked unknown
+
+#### Scenario: The player goes on loan
+
+- **WHEN** a loan player's borrower observes new private training and the parent has received no new report or match evidence
+- **THEN** his borrower squad and player overview can reflect that training while the parent’s loan row and the public national squad cannot
+
+#### Scenario: Refresh and ordering
+
+- **WHEN** newly available performances change the coach's current estimate and projection enough to cross half-star boundaries
+- **THEN** the next squad, player and on-team watchlist views for that observer show the revised pair and repeated requests leave both values and confidence unchanged
+- **AND** the academy potential tie-break and country free-agent ability sort each use their own displayed observer's estimate with missing values last within the existing sort group
 
 ### Requirement: Season-based fixture navigation only reaches seasons with matches
 The system SHALL compute a season stepper for any fixture list whose matches have each been filed under a season (identified by the year the season opened). The stepper SHALL land on the requested season if it has matches, else the season under way when the caller supplies one and it has matches, else the most recent season that has matches. It SHALL only offer previous/next links to adjacent seasons that actually contain matches. Each stop SHALL be displayed by its season label: `YYYY/YY` when any match filed under that season belongs to a competition whose seasons cross the new year, otherwise the single year. Links SHALL address a season by a `season` query parameter carrying the season's opening year.

@@ -31,6 +31,7 @@ use crate::club::team::squad::SquadManager;
 use crate::club::tick::tick::ClubTickResult;
 use crate::club::tick::tick::{ClubSystem, ClubTickContext};
 use crate::system::{Cadence, SystemId, SystemMeta, SystemOutcome};
+use crate::transfers::loan::PlacementRequest;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -658,6 +659,7 @@ impl Club {
         for (player_id, purpose) in staged_loans {
             self.on_pathway_loan_staged(player_id, purpose, date);
         }
+        self.review_development(date);
     }
 }
 
@@ -1134,6 +1136,11 @@ impl Club {
             }
         }
 
+        let team = &self.teams.teams[team_idx];
+        let request = team
+            .players
+            .find(player_id)
+            .and_then(|p| PlacementRequest::recommend(team, p, purpose, date));
         if let Some(existing) = self
             .transfer_plan
             .loan_out_candidates
@@ -1143,6 +1150,7 @@ impl Club {
             if existing.status == LoanOutStatus::Completed {
                 existing.status = LoanOutStatus::Identified;
             }
+            existing.placement = existing.placement.or(request);
             existing.reason = purpose;
             existing.band_target = band_target;
             return;
@@ -1155,6 +1163,7 @@ impl Club {
         self.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: request,
                 player_id,
                 reason: purpose,
                 status: LoanOutStatus::Identified,
@@ -2092,6 +2101,7 @@ mod tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 2,
                 reason: LoanOutReason::Surplus,
                 status: LoanOutStatus::Identified,

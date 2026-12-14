@@ -201,7 +201,6 @@ impl<'a> WatchlistRows<'a> {
     fn on_team(&self, player: &Player, team: &Team) -> WatchlistPlayerDto {
         let league = team.league_id.and_then(|id| self.data.league(id));
         WatchlistPlayerDto {
-            potential_ability: PotentialStarsView::public(player, self.now).potential,
             team_name: team.name.clone(),
             team_slug: team.slug.clone(),
             league_name: league.map(|l| l.name.clone()).unwrap_or_default(),
@@ -215,7 +214,12 @@ impl<'a> WatchlistRows<'a> {
             )),
             unhappy: !player.happiness.is_happy(),
             transfer_listed: player.statuses.get().contains(&PlayerStatusType::Lst),
-            ..WatchlistPlayerDto::from_player(player, self.data, self.now)
+            ..WatchlistPlayerDto::from_player(
+                player,
+                self.data,
+                self.now,
+                PotentialStarsView::for_team(player, team, self.now),
+            )
         }
     }
 
@@ -224,14 +228,24 @@ impl<'a> WatchlistRows<'a> {
             conditions: 0,
             team_name: self.i18n.t("retired").to_string(),
             retired: true,
-            ..WatchlistPlayerDto::from_player(player, self.data, self.now)
+            ..WatchlistPlayerDto::from_player(
+                player,
+                self.data,
+                self.now,
+                PotentialStarsView::public(player, self.now),
+            )
         }
     }
 
     fn teamless(&self, player: &Player) -> WatchlistPlayerDto {
         WatchlistPlayerDto {
             team_name: self.i18n.t("free_agent").to_string(),
-            ..WatchlistPlayerDto::from_player(player, self.data, self.now)
+            ..WatchlistPlayerDto::from_player(
+                player,
+                self.data,
+                self.now,
+                PotentialStarsView::public(player, self.now),
+            )
         }
     }
 }
@@ -239,7 +253,12 @@ impl<'a> WatchlistRows<'a> {
 impl WatchlistPlayerDto {
     /// DTO filled from fields that don't depend on the player's current team.
     /// Caller overrides team/league/value/potential/etc via struct-update syntax.
-    fn from_player(player: &Player, simulator_data: &SimulatorData, now: NaiveDate) -> Self {
+    fn from_player(
+        player: &Player,
+        simulator_data: &SimulatorData,
+        now: NaiveDate,
+        stars: PotentialStarsView,
+    ) -> Self {
         let (country_code, country_name, country_slug) = simulator_data
             .country(player.country_id)
             .map(|c| (c.code.clone(), c.name.clone(), c.slug.clone()))
@@ -262,8 +281,8 @@ impl WatchlistPlayerDto {
             country_name,
             country_slug,
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::public(player, now).current,
-            potential_ability: PotentialStarsView::public(player, now).potential,
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             conditions: Self::conditions(player),
             team_name: String::new(),
             team_slug: String::new(),

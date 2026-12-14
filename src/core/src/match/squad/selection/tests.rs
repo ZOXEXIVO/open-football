@@ -32,7 +32,13 @@ fn starting_pool<'a>(
     tactics: &Tactics,
 ) -> Vec<&'a Player> {
     let mut engine = ScoringEngine::for_fixture(team.staffs.head_coach(), team, ctx);
-    engine.prepare(available, team.club_id, team.id, ctx.date);
+    engine.prepare(
+        available,
+        team.staffs.head_coach(),
+        team.club_id,
+        team.id,
+        ctx.date,
+    );
     FixtureCandidates::read(team, available, ctx, tactics, &engine).starters(tactics)
 }
 
@@ -3732,7 +3738,8 @@ mod game_model_tests {
             wins: 13,
             attempts: 13,
         });
-        for i in 1..=4 {
+        // Sustained dominance with known opportunities.
+        for i in 1..=24 {
             TestDisplay::record_line(&mut p, date() - chrono::Duration::days(i), slot, &line);
         }
         let cover = BenchScenarioScorer::coverage(
@@ -5595,7 +5602,7 @@ mod bench_order {
         let prospect = make_test_player(
             PROSPECT,
             &[(PlayerPositionType::MidfielderCenter, 18)],
-            145,
+            125,
             date,
         );
         team.players.players.push(prospect);

@@ -63,12 +63,13 @@ impl PotentialEstimator {
     pub fn estimate_from_profile(
         player: &Player,
         profile: &CoachProfile,
-        _context: &EstimationContext,
+        context: &EstimationContext,
         date: NaiveDate,
     ) -> PotentialEstimate {
+        let profile = profile.clone().with_exposure(context.observation_count);
         Self::estimate(
             AbilityEstimator::on(player, date)
-                .observed_by(FootballObserver::External(profile), player.id),
+                .observed_by(FootballObserver::External(&profile), player.id),
         )
     }
 
@@ -90,7 +91,7 @@ impl PotentialEstimator {
     }
 
     pub fn believed_growth(player: &Player, date: NaiveDate) -> f32 {
-        (Self::recent_growth(player, date) / 25.0).clamp(0.0, 1.0)
+        (AbilityEstimator::on(player, date).supported_growth() / 25.0).clamp(0.0, 1.0)
     }
 
     pub(crate) fn recent_growth(player: &Player, date: NaiveDate) -> f32 {
@@ -100,7 +101,7 @@ impl PotentialEstimator {
     }
 
     pub fn estimate(read: RoleAssessment) -> PotentialEstimate {
-        let current = read.established.map_or(0, |r| r.level.round() as u8);
+        let current = read.for_shirt().map_or(0, |r| r.level.round() as u8);
         let prediction = read.projection();
         let confidence = prediction.map_or(0.0, |r| r.confidence);
         let uncertainty = (5.0 + 45.0 * (1.0 - confidence)).round() as u8;

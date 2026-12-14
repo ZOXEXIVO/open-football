@@ -156,7 +156,7 @@ impl SpellCloser {
         let long_form = memory.long_form.max(0.0);
         if let Some(view) = judgement {
             record.recorded_role = view.recorded_role;
-            record.trend_points = view.trend_points;
+            record.trend_points = view.trend_points();
             record.assessment_confidence = (view.commitment() * 100.0).round() as u8;
         }
         let (level, ceiling) = judgement

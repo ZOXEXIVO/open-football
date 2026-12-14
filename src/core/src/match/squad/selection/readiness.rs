@@ -94,7 +94,9 @@ impl<'a> FixtureCandidates<'a> {
             }
             let duty = TacticalDuty::for_shirt(shirt, Some(tactics));
             let assessment = engine.reading_for(player, shirt, duty);
-            if assessment.development_share <= 0.0 {
+            // Reserve football can earn a trial even in a senior league.
+            // Eligibility comes from the actual run for this club below.
+            if team.players.contains(player.id) && assessment.development_share <= 0.0 {
                 continue;
             }
             let priority = policy.priority(player, team, ctx.date);

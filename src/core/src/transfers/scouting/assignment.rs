@@ -611,6 +611,7 @@ impl<'a> ClubScan<'a> {
             assessed_ability: assessed.assessed_ability,
             assessed_potential: assessed.assessed_potential,
             is_new,
+            role: assessed.role,
             latest_match: assessed.role.latest_match,
             passed: decision == FollowUp::Pass,
         });
@@ -649,11 +650,7 @@ impl<'a> ClubScan<'a> {
     ) -> PoolVerdict {
         let config = self.config;
         let confidence = assessed.role.for_shirt().map_or(0.0, |r| r.confidence);
-        let expected = assignment.horizon.expected_level(
-            assessed.assessed_ability,
-            assessed.assessed_potential,
-            confidence,
-        );
+        let expected = assignment.horizon.assess(assessed.role);
         let stats_bonus = config.stats_bonus(target.appearances, target.average_rating);
         let effective_ability = expected.round() as i16 + stats_bonus;
         let recommendation = config.for_brief(

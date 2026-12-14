@@ -33,22 +33,19 @@
 //! bar; a top club still won't monitor a player who is no upgrade, no resale
 //! prospect, and fills no need.
 //!
-//! Youth squads are covered too. Their matches are friendly-classified, so a
-//! youngster's output lives in his `friendly_statistics` and his age-group
-//! "league" carries no senior reputation. For a youth team the watch reads the
-//! friendly bucket and scores it undiscounted
-//! ([`crate::transfers::scouting::breakout::LeaguePerformanceLookup::breakout_for_youth`]),
-//! so an academy standout — an U18 banging in goals — surfaces to plausible
-//! clubs as scout monitoring instead of staying invisible behind a
-//! zero-reputation age-group league.
+//! For competitive youth football, use dated evidence from the side that
+//! fielded him, including guests and players since promoted or loaned.
 //!
 //! Per project convention this hangs off [`ScoutingPass`] rather than a
 //! loose function; every type is reached through a `use` at the file header.
 
+pub(crate) mod youth;
 use super::watchlist::MarketKnowledge;
-use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
+use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::pipeline::ReportBasis;
 use crate::transfers::pipeline::StaffRecommendations;
 use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::scouting::ScoutingPass;
@@ -56,6 +53,7 @@ use crate::transfers::view::player::PlayerView;
 use crate::transfers::view::world::ForeignPool;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
+use youth::YouthLead;
 
 use chrono::{Datelike, NaiveDate, Weekday};
 
@@ -74,9 +72,7 @@ use crate::transfers::pipeline::{
     FileObservation, FileReading, KnownPlayerMemory, RecommendationSource, RecommendationType,
     StaffRecommendation,
 };
-use crate::transfers::scouting::breakout::{
-    BreakoutInputs, BreakoutPerformanceSignal, LeaguePerformanceLookup,
-};
+use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::recruitment::{ScoutMonitoringSource, ScoutMonitoringStatus};
 use crate::transfers::squad::standing::{CareerRecordSnapshot, StandingInputs, StandingSignal};
 use crate::transfers::view::player::{ClubGroupRanks, PlayerSummaryBuilder, SummaryClubContext};
@@ -107,6 +103,29 @@ struct BreakoutCandidate {
     admitted_on_standing: bool,
 }
 
+impl WatchAction {
+    fn basis(&self) -> Option<(ReportBasis, RoleAssessment)> {
+        let lead = self.lead?;
+        Some((
+            ReportBasis {
+                current: self.role.for_shirt(),
+                projection: self.role.projection(),
+                fixture: None,
+                advice: None,
+                confidence: self.confidence,
+                observer: Some(self.recommender_staff_id),
+                date: lead.observed,
+                duty: lead.duty,
+                reason: None,
+                evidence: self.observed.clone(),
+                attended: false,
+                question: Some("sc_watch_duty"),
+            },
+            self.role,
+        ))
+    }
+}
+
 impl BreakoutCandidate {
     /// Two recent first-team entries warrant opening a file. Sustained starts
     /// can go further, while the department still weighs fit, price and role.
@@ -115,6 +134,64 @@ impl BreakoutCandidate {
             return 0.0;
         }
         (38.0 + 39.0 * experience.recognition()).min(74.0)
+    }
+
+    fn evaluate(
+        &self,
+        suitor: &Suitor<'_>,
+        map: &MarketMap,
+        date: NaiveDate,
+    ) -> Option<(Option<YouthLead>, FileReading)> {
+        let s = &self.summary;
+        if YouthLead::qualifies(s)
+            && Self::selection_score(&s.experience) < BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
+        {
+            return YouthLead::read(suitor, s, map, date)
+                .map(|(lead, reading)| (Some(lead), reading));
+        }
+        let reading = FileReading::of(
+            &TransferMovePlausibility::read(
+                suitor,
+                s,
+                MoveTerms::purchase(true).when_available(s),
+                map,
+            ),
+            date,
+        );
+        reading
+            .allows(PursuitAction::KeepFile)
+            .then_some((None, reading))
+    }
+
+    fn listed_view(&self) -> ListedTargetView {
+        let s = &self.summary;
+        ListedTargetView {
+            ability: s.skill_ability,
+            nationality_country_id: s.nationality_country_id,
+            estimated_potential: self.estimated_potential,
+            age: s.age,
+            estimated_value: s.estimated_value,
+            position_group: s.position_group,
+            is_listed: s.is_listed,
+            is_transfer_requested: s.seller_ctx.is_transfer_requested,
+            is_unhappy: s.seller_ctx.is_unhappy,
+            is_loan_listed: s.is_loan_listed,
+            // The listed-target model ranks on "how strongly does
+            // his form say take a look" — a standing read answers
+            // the same question from the other side, so the
+            // stronger of the two is the honest discovery signal
+            // to rank him with.
+            breakout_score: self.discovery(),
+            world_reputation: s.world_reputation,
+            ambition: self.ambition,
+            parent_club_score: s.seller_ctx.club_reputation_score,
+            parent_club_in_debt: s.seller_ctx.in_debt,
+            days_available: self.days_available,
+            contract_months_remaining: s.contract_months_remaining,
+            low_usage: s.appearances < 8,
+            recent_interest_count: self.recent_interest_count,
+            failed_scans: self.failed_scans,
+        }
     }
 
     fn discovery(&self) -> f32 {
@@ -126,6 +203,8 @@ impl BreakoutCandidate {
 
 /// One accepted find the apply pass will file on a buyer's books.
 struct WatchAction {
+    lead: Option<YouthLead>,
+    role: RoleAssessment,
     club_id: u32,
     recommender_staff_id: u32,
     player_id: u32,
@@ -240,6 +319,13 @@ impl InvestmentRelevance {
 /// What one buying club brings to a breakout read: how far its network sees,
 /// what its board will fund, and the realism context every candidate is
 /// measured against.
+struct ScoredFind<'a> {
+    candidate: &'a BreakoutCandidate,
+    score: f32,
+    lead: Option<YouthLead>,
+    reading: FileReading,
+}
+
 struct BuyerRead<'a> {
     scan: &'a BuyerScan,
     relevance: &'a InvestmentRelevance,
@@ -278,13 +364,20 @@ impl DomesticBrowse<'_> {
         let group = player.position().position_group();
         let age = player.age(self.date);
         let is_youth_squad = team.team_type.is_youth();
-        // Youth squads play friendly-classified age-group football, so
-        // a youngster's goals and rating live in the FRIENDLY bucket
-        // and his form is judged on the undiscounted signal — a scout
-        // watching the U18s rates the talent on what he sees, not on
-        // the (near-zero) standing of a youth league. Senior squads
-        // keep the official-stats, league-rep-discounted path.
-        let breakout = self.breakout(player, group, age, is_youth_squad);
+        let youth = YouthCampaign::read(player, self.date);
+        let mut breakout = self.performance_lookup.breakout_for_player(
+            player,
+            player.statistics.total_games(),
+            player.statistics.average_rating_realistic(group),
+            age,
+            self.parent_league_reputation,
+        );
+        if let Some(y) = &youth {
+            breakout.score = breakout
+                .score
+                .max(BreakoutPerformanceSignal::youth(y, age).score)
+                .max(BreakoutPerformanceSignal::duty(y));
+        }
         let skill_ability = PlayerView::position_evaluation_ability(player);
 
         // Standing: what a scout in the stands takes away
@@ -323,7 +416,7 @@ impl DomesticBrowse<'_> {
             team,
             player,
             self.date,
-            experience,
+            (experience, youth),
         );
 
         let estimated_potential = summary.observed_ceiling;
@@ -366,31 +459,6 @@ impl DomesticBrowse<'_> {
             standing_score: standing,
             admitted_on_standing,
         })
-    }
-
-    fn breakout(
-        &self,
-        player: &Player,
-        group: PlayerFieldPositionGroup,
-        age: u8,
-        is_youth_squad: bool,
-    ) -> BreakoutPerformanceSignal {
-        if is_youth_squad {
-            let appearances = player.friendly_statistics.total_games();
-            let average_rating = player.friendly_statistics.average_rating_realistic(group);
-            self.performance_lookup
-                .breakout_for_youth(player, appearances, average_rating, age)
-        } else {
-            let appearances = player.statistics.total_games();
-            let average_rating = player.statistics.average_rating_realistic(group);
-            self.performance_lookup.breakout_for_player(
-                player,
-                appearances,
-                average_rating,
-                age,
-                self.parent_league_reputation,
-            )
-        }
     }
 
     fn standing(
@@ -629,7 +697,7 @@ impl FormWatch {
         // Whether a club may follow him is the gate's question, asked per
         // buyer — not the reputation of the country he plays in.
         for s in foreign_players.iter() {
-            let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s));
+            let breakout = BreakoutPerformanceSignal::discovery(s);
             // What a scout in the stands takes away that no scoreline
             // carries: how far above his own league's starter level he
             // plays, where he sits in his club's depth chart, how often his
@@ -749,8 +817,12 @@ impl FormWatch {
                             .zip(action.observed.as_ref())
                             .is_some_and(|((_, old), new)| old.same_reading(new))
                     });
+                if already_read && action.lead.is_some() {
+                    continue;
+                }
+                let observed = action.lead.map_or(date, |l| l.observed);
                 if !already_read
-                    && !plan.file_observation(
+                    && !plan.file_scout_observation(
                         action.reading,
                         FileObservation {
                             scout_staff_id: action.recommender_staff_id,
@@ -769,9 +841,17 @@ impl FormWatch {
                         },
                         action.observed.clone(),
                         date,
+                        action.basis(),
                     )
                 {
                     continue;
+                }
+                if let Some(lead) = action.lead
+                    && let Some(row) =
+                        plan.find_monitoring_mut(action.recommender_staff_id, action.player_id)
+                {
+                    row.youth_lead = Some(lead);
+                    row.last_observed = observed;
                 }
 
                 // What the club now knows about him. For a foreigner this
@@ -780,6 +860,7 @@ impl FormWatch {
                 // walk — and for a domestic find it is simply the same
                 // institutional memory every scouting pass keeps.
                 plan.remember_known_player(KnownPlayerMemory {
+                    projection: action.role.projection(),
                     evidence: action.observed,
                     player_id: action.player_id,
                     last_known_club_id: action.player_club_id,
@@ -791,7 +872,7 @@ impl FormWatch {
                     assessed_potential: action.assessed_potential,
                     confidence: action.confidence,
                     estimated_fee: action.estimated_value,
-                    last_seen: date,
+                    last_seen: observed,
                     official_appearances_seen: action.appearances,
                     friendly_appearances_seen: 0,
                 });
@@ -923,7 +1004,7 @@ impl FormWatch {
         if log::log_enabled!(target: "recruitment_census", log::Level::Debug) {
             let home = scored
                 .iter()
-                .filter(|(c, _)| c.summary.country_id == country.id)
+                .filter(|f| f.candidate.summary.country_id == country.id)
                 .count();
             log::debug!(target: "recruitment_census",
                 "supply day={date} buyer={} association={} channel=watch_slate home={home} foreign={}",
@@ -932,11 +1013,12 @@ impl FormWatch {
         let slate: Vec<(u32, f32)> = scored
             .iter()
             .enumerate()
-            .map(|(i, (_, score))| (i as u32, *score))
+            .map(|(i, find)| (i as u32, find.score))
             .collect();
         let drawn = Self::drawn_names(&slate, club_overall_score);
         let mut room = open;
-        for (cand, _score) in drawn.into_iter().map(|i| &scored[i as usize]) {
+        for find in drawn.into_iter().map(|i| &scored[i as usize]) {
+            let cand = find.candidate;
             if plan
                 .find_monitoring(recommender_id, cand.summary.player_id)
                 .is_none()
@@ -946,14 +1028,7 @@ impl FormWatch {
                 }
                 room -= 1;
             }
-            actions.push(Self::watch_action(
-                club,
-                &suitor,
-                market_map,
-                date,
-                cand,
-                recommender_id,
-            ));
+            actions.push(Self::watch_action(club, &suitor, find, recommender_id));
         }
     }
 
@@ -970,11 +1045,10 @@ impl FormWatch {
     fn watch_action(
         club: &Club,
         suitor: &Suitor<'_>,
-        market_map: &MarketMap,
-        date: NaiveDate,
-        cand: &BreakoutCandidate,
+        find: &ScoredFind<'_>,
         recommender_id: u32,
     ) -> WatchAction {
+        let cand = find.candidate;
         let s = &cand.summary;
         let discovery = cand.discovery();
         if TransferTrace::is(s.player_id) {
@@ -993,9 +1067,12 @@ impl FormWatch {
             suitor.country_id,
             s,
             s.position,
-            TacticalDuty::for_shirt(s.position, None),
+            find.lead
+                .map_or_else(|| TacticalDuty::for_shirt(s.position, None), |l| l.duty),
         );
         WatchAction {
+            role,
+            lead: find.lead,
             club_id: club.id,
             recommender_staff_id: recommender_id,
             player_id: s.player_id,
@@ -1005,24 +1082,20 @@ impl FormWatch {
             position_group: s.position_group,
             age: s.age,
             appearances: s.appearances,
-            observed: suitor
-                .tournaments
-                .observed(&s.experience)
-                .or_else(|| s.experience.sample())
-                .cloned(),
+            observed: if find.lead.is_some() {
+                s.youth.as_ref().and_then(|y| y.sample()).cloned()
+            } else {
+                suitor
+                    .tournaments
+                    .observed(&s.experience)
+                    .or_else(|| s.experience.sample())
+                    .cloned()
+            },
             assessed_ability: role.for_shirt().map_or(0, |r| r.level.round() as u8),
             assessed_potential: role.projection().map_or(0, |r| r.level.round() as u8),
             confidence: role.for_shirt().map_or(0.0, |r| r.confidence),
             estimated_value: s.estimated_value,
-            reading: FileReading::of(
-                &TransferMovePlausibility::read(
-                    suitor,
-                    s,
-                    MoveTerms::purchase(true).when_available(s),
-                    market_map,
-                ),
-                date,
-            ),
+            reading: find.reading,
         }
     }
 
@@ -1034,14 +1107,14 @@ impl FormWatch {
         date: NaiveDate,
         candidates: impl Iterator<Item = &'a BreakoutCandidate>,
         read: &BuyerRead<'_>,
-    ) -> Vec<(&'a BreakoutCandidate, f32)> {
+    ) -> Vec<ScoredFind<'a>> {
         let plan = &club.transfer_plan;
         let scan = read.scan;
         let relevance = read.relevance;
         let reach = read.reach;
         let suitor = read.suitor;
         let market_map = read.market_map;
-        let mut scored: Vec<(&BreakoutCandidate, f32)> = candidates
+        let mut scored: Vec<ScoredFind> = candidates
             .filter_map(|c| {
                 let s = &c.summary;
                 // Identity gates — own player, rival, or one this club is
@@ -1101,54 +1174,28 @@ impl FormWatch {
                     }
                     return None;
                 }
-                if !TransferMovePlausibility::read(
-                    suitor,
-                    s,
-                    MoveTerms::purchase(true).when_available(s),
-                    market_map,
-                )
-                .reaches(PursuitAction::KeepFile.needs())
-                {
-                    if TransferTrace::is(s.player_id) {
-                        TransferTrace::line(
-                            s.player_id,
-                            "buyer",
-                            format!(
-                                "club={} ({}) REJECT staged plausibility hard-reject",
-                                club.name, club.id,
-                            ),
-                        );
+                let (lead, reading) = c.evaluate(suitor, market_map, date)?;
+                if let Some(lead) = lead {
+                    if plan.youth_lead(s.player_id).is_some_and(|old| {
+                        old.observed >= lead.observed
+                            && old.owner == lead.owner
+                            && old.loan == lead.loan
+                            && old.duty == lead.duty
+                    }) {
+                        return None;
                     }
-                    return None;
+                    // A specific opening and an admissible route support a first look even
+                    // when the public record cannot yet grade him as a senior signing.
+                    let y = s.youth.as_ref()?;
+                    return Some(ScoredFind {
+                        candidate: c,
+                        score: c.discovery() * y.freshness,
+                        lead: Some(lead),
+                        reading,
+                    });
                 }
 
-                let view = ListedTargetView {
-                    ability: s.skill_ability,
-                    nationality_country_id: s.nationality_country_id,
-                    estimated_potential: c.estimated_potential,
-                    age: s.age,
-                    estimated_value: s.estimated_value,
-                    position_group: s.position_group,
-                    is_listed: s.is_listed,
-                    is_transfer_requested: s.seller_ctx.is_transfer_requested,
-                    is_unhappy: s.seller_ctx.is_unhappy,
-                    is_loan_listed: s.is_loan_listed,
-                    // The listed-target model ranks on "how strongly does
-                    // his form say take a look" — a standing read answers
-                    // the same question from the other side, so the
-                    // stronger of the two is the honest discovery signal
-                    // to rank him with.
-                    breakout_score: c.discovery(),
-                    world_reputation: s.world_reputation,
-                    ambition: c.ambition,
-                    parent_club_score: s.seller_ctx.club_reputation_score,
-                    parent_club_in_debt: s.seller_ctx.in_debt,
-                    days_available: c.days_available,
-                    contract_months_remaining: s.contract_months_remaining,
-                    low_usage: s.appearances < 8,
-                    recent_interest_count: c.recent_interest_count,
-                    failed_scans: c.failed_scans,
-                };
+                let view = c.listed_view();
                 // Form-discovery mode: a not-yet-listed breakout is
                 // admitted, but the affordability / tier / reputation /
                 // squad-need gates are unchanged.
@@ -1156,13 +1203,18 @@ impl FormWatch {
                 match ListedTargetScreen::evaluate(&view, &ctx) {
                     ListedTargetVerdict::Accept(score) => {
                         let interest = plan.tip_priority(s, date);
-                        Some((c, score * (1.0 + interest / 100.0)))
+                        Some(ScoredFind {
+                            candidate: c,
+                            score: score * (1.0 + interest / 100.0),
+                            lead,
+                            reading,
+                        })
                     }
                     ListedTargetVerdict::Reject(_) => None,
                 }
             })
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+        scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
 
         // Draw the names to file rather than taking the top rows. The
         // acceptance score is built from the same public form data every
@@ -1208,6 +1260,53 @@ mod breakout_watch_tests {
     /// Fixtures for the cross-border breakout watch. The buying country
     /// holds one well-run club; the candidates are hand-built foreign
     /// market summaries — exactly what the shared world snapshot carries.
+    #[test]
+    fn only_a_sustained_competitive_run_travels_to_both_boards() {
+        use crate::club::player::statistics::youth::tests::YouthRun;
+        use crate::transfers::tests::kit::{TestClub, TestCountry};
+        use std::sync::Arc;
+        let date = Fx::monday();
+        for (limit, exhibition, qualifies) in
+            [(21, false, true), (2, false, false), (21, true, false)]
+        {
+            let mut player = YouthRun::player(date);
+            let rows = Arc::make_mut(player.friendly_statistics.appearances.as_mut().unwrap());
+            rows.truncate(limit);
+            if exhibition {
+                for r in rows {
+                    Arc::make_mut(&mut r.context).competition_slug = "friendly".into();
+                }
+            }
+            let host = TestCountry::new(2)
+                .clubs(vec![
+                    TestClub::new(1).build(),
+                    TestClub::new(2).players(vec![player]).build(),
+                ])
+                .build();
+            let domestic =
+                FormWatch::domestic_candidates(&host, date, &LeaguePerformanceLookup::build(&host));
+            let pool = ScoutingPass::collect_player_pool(&host, date, false);
+            let index = WorldPoolIndex::build(&pool);
+            let buyer = Fx::country(8200);
+            let mut foreign = Vec::new();
+            FormWatch::add_foreign_candidates(
+                &buyer,
+                WorldPool::new(&pool, &index).foreign(buyer.id),
+                8000,
+                &mut foreign,
+            );
+            let clears = |c: &BreakoutCandidate| {
+                c.breakout_score >= BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
+            };
+            assert_eq!(domestic.iter().any(clears), qualifies);
+            assert_eq!(foreign.iter().any(clears), qualifies);
+            assert_eq!(
+                BreakoutPerformanceSignal::discovery(&pool[0]).is_breakout(),
+                qualifies
+            );
+        }
+    }
+
     struct Fx;
 
     impl Fx {
@@ -1344,6 +1443,8 @@ mod breakout_watch_tests {
                 listed_loan_fee: None,
                 placement_contacts: None,
                 experience: Default::default(),
+                youth: None,
+                placement: None,
                 completed_loans: Vec::new(),
                 player_id: 9001,
                 club_id: 300,
@@ -1603,6 +1704,9 @@ mod breakout_watch_tests {
                 NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
                 level,
             );
+            // The scout can also see a competitive campaign before the
+            // April visit. A stale preseason alone cannot settle the job.
+            TestDisplay::at_level(&mut player, date - chrono::Duration::weeks(14), level);
             player.player_attributes = athlete.player_attributes;
             player.country_id = 2;
             player.contract = Some(PlayerClubContract::new(

@@ -690,10 +690,11 @@ impl SimulatorData {
                         })
                     });
 
-                    let has_strong_staff_rec = plan.staff_recommendations.iter().any(|r| {
-                        r.player_id == player_id
-                            && r.confidence >= STAFF_RECOMMENDATION_MIN_CONFIDENCE
-                    });
+                    let has_strong_staff_rec = plan.youth_lead(player_id).is_none()
+                        && plan.staff_recommendations.iter().any(|r| {
+                            r.player_id == player_id
+                                && r.confidence >= STAFF_RECOMMENDATION_MIN_CONFIDENCE
+                        });
 
                     let is_interested = if negotiating {
                         true

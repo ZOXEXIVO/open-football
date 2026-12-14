@@ -43,12 +43,19 @@ struct Sheet {
     main: bool,
     loans: Vec<u32>,
     young: Vec<u32>,
+    youth_league: Option<u32>,
+    residents: Vec<u32>,
+    guests: Vec<(u32, bool)>,
 }
 #[derive(Default)]
 pub(super) struct Sheets(Mutex<Vec<Sheet>>);
 impl SelectionObserver for Sheets {
     fn selected(&self, pool: SelectionPool<'_>) -> u64 {
-        if pool.context.is_friendly {
+        let youth_league = pool
+            .team
+            .league_id
+            .filter(|_| pool.team.team_type.is_youth());
+        if pool.context.is_friendly && youth_league.is_none() {
             return 0;
         }
         let club = pool.team.club_id;
@@ -56,6 +63,18 @@ impl SelectionObserver for Sheets {
         sheets.push(Sheet {
             club,
             main: pool.team.team_type == TeamType::Main,
+            youth_league,
+            residents: if youth_league.is_some() {
+                pool.team.players.iter().map(|p| p.id).collect()
+            } else {
+                Vec::new()
+            },
+            guests: pool
+                .available
+                .iter()
+                .filter(|p| pool.context.development_guest_ids.contains(&p.id))
+                .map(|p| (p.id, p.position().is_goalkeeper()))
+                .collect(),
             loans: pool
                 .available
                 .iter()
@@ -73,6 +92,57 @@ impl SelectionObserver for Sheets {
     }
 }
 impl Sheets {
+    /// League match records also cover the youth games outside the loan census.
+    fn guest_starts(day: NaiveDate, games: &[MatchResult], sheets: &[Sheet]) {
+        let mut sides = HashMap::<u32, usize>::new();
+        for raw in games.iter().filter_map(|g| g.details.as_ref()) {
+            for side in [&raw.left_team_players, &raw.right_team_players] {
+                for &id in side.main.iter().chain(&side.substitutes_used) {
+                    *sides.entry(id).or_default() += 1;
+                }
+            }
+        }
+        for game in games {
+            let Some(raw) = &game.details else { continue };
+            for side in [&raw.left_team_players, &raw.right_team_players] {
+                let Some(idx) = side.selection.observation.checked_sub(1) else {
+                    continue;
+                };
+                let sheet = &sheets[idx as usize];
+                if sheet.youth_league != Some(game.league_id) {
+                    continue;
+                }
+                let resident = side
+                    .main
+                    .iter()
+                    .filter(|id| sheet.residents.contains(id))
+                    .count();
+                let mut starts = 0;
+                let mut keeper = 0;
+                let mut minutes = 0;
+                let mut repeated = 0;
+                for &(id, gloves) in &sheet.guests {
+                    if side.main.contains(&id) {
+                        starts += 1;
+                        keeper += usize::from(gloves);
+                        repeated += usize::from(sides.get(&id) != Some(&1));
+                        minutes += raw
+                            .player_stats
+                            .get(&id)
+                            .map_or(0, |s| u32::from(s.minutes_played));
+                    }
+                }
+                println!(
+                    "development {day} {} {} {} {} {resident} {starts} {keeper} {minutes} {repeated}",
+                    sheet.club,
+                    side.team_id,
+                    side.main.len(),
+                    sheet.guests.len()
+                );
+            }
+        }
+    }
+
     pub fn games(
         &self,
         day: NaiveDate,
@@ -80,6 +150,7 @@ impl Sheets {
         active: &mut HashMap<(u32, u32), Spell>,
     ) {
         let sheets = take(&mut *self.0.lock().unwrap());
+        Self::guest_starts(day, games, &sheets);
         for game in games.iter().filter(|g| !g.friendly) {
             let Some(raw) = &game.details else {
                 println!("missing {day} {} {}", game.home_team_id, game.away_team_id);

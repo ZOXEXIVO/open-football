@@ -275,6 +275,7 @@ impl Club {
             &decisions.loan,
             &decisions.transfer,
         );
+        self.review_development(date);
     }
 
     fn collect_fixture_light_squads(
@@ -1361,7 +1362,7 @@ mod tests {
         let u19 = vec![
             Fx::gk(401, 90, 18),
             Fx::gk(402, 85, 18),
-            Fx::gk(403, 80, 18),
+            Fx::gk(403, 62, 18),
         ];
         let mut club = Club::new(
             100,

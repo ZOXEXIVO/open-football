@@ -435,7 +435,11 @@ impl<'a> SlotBoard<'a> {
             }
             entries.push((
                 WatchlistEntry {
-                    evidence: s.experience.sample().cloned(),
+                    evidence: s
+                        .experience
+                        .sample()
+                        .or_else(|| s.youth.as_ref()?.sample())
+                        .cloned(),
                     player_id: s.player_id,
                     club_id: s.club_id,
                     country_id: s.country_id,
@@ -466,10 +470,11 @@ impl<'a> SlotBoard<'a> {
         board: &mut TopBoard<'a>,
     ) {
         let envelope_ceiling = MarketKnowledge::envelope_ceiling(slot);
-        if candidate
-            .summary
-            .seller_id()
-            .is_none_or(|id| id == self.club.id || self.club.is_rival(id))
+        if candidate.summary.club_id == self.club.id
+            || candidate
+                .summary
+                .seller_id()
+                .is_none_or(|id| id == self.club.id || self.club.is_rival(id))
         {
             return;
         }
@@ -742,6 +747,7 @@ impl MarketKnowledge {
             // where he is — he sits on no roster the recommendation
             // processor can walk.
             plan.remember_known_player(KnownPlayerMemory {
+                projection: None,
                 evidence: entry.evidence.clone(),
                 player_id: entry.player_id,
                 last_known_club_id: entry.club_id,
@@ -896,7 +902,13 @@ impl MarketKnowledge {
     /// a centre-back who never scores has no breakout score and a very high
     /// standing one.
     fn discovery_score(s: &PlayerSummary) -> f32 {
-        let breakout = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s)).score;
+        let senior = BreakoutPerformanceSignal::compute(&BreakoutInputs::from_summary(s)).score;
+        let breakout = s.youth.as_ref().map_or(senior, |y| {
+            let youth = BreakoutPerformanceSignal::youth(y, s.age)
+                .score
+                .max(BreakoutPerformanceSignal::duty(y));
+            senior.max(youth * y.freshness)
+        });
         let standing = StandingSignal::compute(&StandingInputs::from_summary(s)).score;
         breakout.max(standing)
     }

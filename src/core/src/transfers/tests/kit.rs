@@ -745,6 +745,8 @@ impl TestSummary {
             listed_loan_fee: None,
             placement_contacts: None,
             experience: Default::default(),
+            youth: None,
+            placement: None,
             completed_loans: Vec::new(),
             player_id: self.player_id,
             club_id: self.club_id,

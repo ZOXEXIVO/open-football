@@ -1,9 +1,18 @@
+mod actions;
+mod progress;
 use super::{CoachProfile, PerceptionNoise};
+use crate::PlayerStatistics;
+use crate::Staff;
+use crate::club::mind::organs::memory::{ActorRef, MindClock};
+use crate::club::player::statistics::AppearanceCompetition;
 use crate::club::player::statistics::{AppearanceEvidence, MatchPerformance};
 use crate::club::player::training::SessionReport;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::{ClubLevelAnchor, Player, PlayerFieldPositionGroup, PlayerPositionType, TrainingType};
+use actions::Actions;
 use chrono::NaiveDate;
+use progress::Display;
+use rustc_hash::FxHashSet;
 use std::array::from_fn;
 use std::sync::LazyLock;
 
@@ -21,6 +30,12 @@ pub struct RoleReading {
 pub struct RoleAssessment {
     pub(crate) latest_match: Option<NaiveDate>,
     pub(crate) development_share: f32,
+    pub(crate) played_duty: Option<TacticalDuty>,
+    pub(crate) group: Option<PlayerFieldPositionGroup>,
+    pub(crate) contrast: f32,
+    pub(crate) form_weight: f32,
+    pub(crate) horizon: f32,
+    pub(crate) elite: bool,
     pub established: Option<RoleReading>,
     pub form: Option<RoleReading>,
     pub duty: Option<RoleReading>,
@@ -37,6 +52,12 @@ pub struct RoleAssessment {
 pub enum FootballObserver<'a> {
     Public,
     External(&'a CoachProfile),
+    Coach {
+        staff: &'a Staff,
+        profile: &'a CoachProfile,
+        club: Option<u32>,
+        team: Option<u32>,
+    },
     Staff {
         profile: &'a CoachProfile,
         club: Option<u32>,
@@ -44,19 +65,38 @@ pub enum FootballObserver<'a> {
     },
 }
 
-impl FootballObserver<'_> {
+impl<'a> FootballObserver<'a> {
     fn training(self, report: &SessionReport) -> bool {
         match self {
             Self::Public | Self::External(_) => false,
+            Self::Coach { staff, .. } if staff.id == 0 => false,
             Self::Staff {
                 profile,
                 club,
                 team,
+            }
+            | Self::Coach {
+                profile,
+                club,
+                team,
+                ..
             } => {
-                (profile.coach_seed != 0 && profile.coach_seed == report.coach)
-                    || (club.is_some()
-                        && club == report.place.club
-                        && team.is_none_or(|id| report.place.team == Some(id)))
+                let own = profile.coach_seed != 0 && profile.coach_seed == report.coach;
+                match club {
+                    Some(id) => report.place.club == Some(id) && report.place.team == team,
+                    None => own && matches!(self, Self::Staff { .. }),
+                }
+            }
+        }
+    }
+
+    fn profile(self) -> Option<&'a CoachProfile> {
+        match self {
+            Self::Public => None,
+            Self::Coach { staff, .. } if staff.id == 0 => None,
+            Self::Staff { profile, .. } if profile.coach_seed == 0 => None,
+            Self::External(p) | Self::Staff { profile: p, .. } | Self::Coach { profile: p, .. } => {
+                Some(p)
             }
         }
     }
@@ -67,10 +107,10 @@ impl FootballObserver<'_> {
         player: u32,
         salt: u32,
         developmental_share: f32,
+        role: u32,
     ) -> RoleReading {
-        let profile = match self {
-            Self::Public => return reading,
-            Self::External(profile) | Self::Staff { profile, .. } => profile,
+        let Some(profile) = self.profile() else {
+            return reading;
         };
         let accuracy = if salt == 3 {
             profile.potential_accuracy
@@ -80,10 +120,10 @@ impl FootballObserver<'_> {
         let youth = 0.5 + (profile.youth_preference - 0.5) * developmental_share;
         let confidence =
             (reading.confidence * (0.65 + 0.28 * accuracy + 0.07 * youth)).clamp(0.0, 0.98);
-        let noise = PerceptionNoise::raw(profile.coach_seed, player, salt)
+        let noise = PerceptionNoise::raw(profile.coach_seed, player, salt + role * 7)
             * (1.0 - accuracy)
             * (1.0 - confidence)
-            * 28.0;
+            * if salt == 3 { 28.0 } else { 18.0 };
         // Players proving a role in training or at a lower standard have a wider
         // range of plausible first-team performances. A coach can trust a
         // promising display or discount how well it will translate.
@@ -92,7 +132,7 @@ impl FootballObserver<'_> {
             developmental_share
                 * (trust - 0.5)
                 * (1.0 - confidence)
-                * 1.3
+                * 0.66
                 * (reading.level - 85.0).clamp(0.0, 40.0)
         } else {
             0.0
@@ -133,12 +173,36 @@ struct RoleSamples {
     duty: Samples,
     aerial: Samples,
     penalties: Samples,
-    earlier: Samples,
-    later: Samples,
+    displays: Vec<Display>,
+    sessions: Vec<Display>,
+    pub(crate) contrast: Samples,
+    elite_minutes: f32,
+    role: Option<(PlayerFieldPositionGroup, TacticalDuty)>,
     development_weight: f32,
+    training_weight: f32,
+    match_weight: Option<f32>,
 }
 
 impl RoleAssessment {
+    // Live statistics precede historical copies at rollover. Distinct sides
+    // and tournaments may reuse the same local fixture number.
+    fn distinct<'a>(
+        rows: impl Iterator<Item = &'a AppearanceEvidence>,
+    ) -> impl Iterator<Item = &'a AppearanceEvidence> {
+        let mut seen = FxHashSet::default();
+        rows.filter(move |row| {
+            let c = &row.context;
+            c.fixture_id.as_deref().is_none_or(|id| {
+                seen.insert((
+                    id,
+                    c.competition_slug.as_str(),
+                    c.team_id,
+                    c.national_side.map(|s| s.country),
+                ))
+            })
+        })
+    }
+
     pub(crate) fn for_squad(
         player: &Player,
         observer: FootballObserver<'_>,
@@ -150,7 +214,7 @@ impl RoleAssessment {
             TacticalDuty::Support,
             TacticalDuty::Attack,
         ];
-        for appearance in player.public_appearances(date) {
+        for appearance in Self::distinct(player.public_appearances(date)) {
             let Some(line) = appearance.performance else {
                 continue;
             };
@@ -165,10 +229,14 @@ impl RoleAssessment {
                 samples.played(appearance, slot, duty, date);
             }
         }
-        if matches!(observer, FootballObserver::Staff { .. }) {
+        if matches!(
+            observer,
+            FootballObserver::Staff { .. } | FootballObserver::Coach { .. }
+        ) {
             for report in player
                 .training_history
                 .session_reports()
+                .rev()
                 .filter(|s| s.date <= date && observer.training(s))
             {
                 let readings = &mut groups[report.position.position_group().index()];
@@ -177,7 +245,29 @@ impl RoleAssessment {
                 }
             }
         }
-        groups.map(|duties| duties.map(|s| Self::interpret(s, observer, player.id)))
+        groups.map(|duties| {
+            duties.map(|s| Self::interpret(s, observer, player.id, Some(player.birth_date), date))
+        })
+    }
+
+    pub(crate) fn campaign(
+        player: &Player,
+        rows: &[&AppearanceEvidence],
+        shirt: PlayerPositionType,
+        duty: TacticalDuty,
+        date: NaiveDate,
+    ) -> Self {
+        let mut samples = RoleSamples::default();
+        for row in Self::distinct(rows.iter().copied()) {
+            samples.played(row, shirt, duty, date);
+        }
+        Self::interpret(
+            samples,
+            FootballObserver::Public,
+            player.id,
+            Some(player.birth_date),
+            date,
+        )
     }
 
     pub fn fixture(
@@ -192,16 +282,25 @@ impl RoleAssessment {
         if row.context.date.is_some_and(|played| played <= date) {
             samples.played(row, shirt, duty, date);
         }
-        Self::interpret(samples, observer, player_id)
+        Self::interpret(samples, observer, player_id, None, date)
     }
 
     pub fn projection(self) -> Option<RoleReading> {
-        let level = self.established?;
+        let current = self.for_shirt()?;
         let trend = self.trend?;
+        let gain = (trend.level.max(0.0) * self.horizon * trend.confidence).min(115.0);
         Some(RoleReading {
-            level: (level.level + trend.level * trend.confidence).clamp(1.0, 200.0),
-            confidence: level.confidence.min(trend.confidence),
+            level: (current.level + gain).min(200.0),
+            confidence: trend.confidence,
         })
+    }
+
+    pub fn supported_growth(self) -> f32 {
+        self.projection()
+            .zip(self.for_shirt())
+            .map_or(0.0, |(peak, now)| {
+                (peak.level - now.level).max(0.0) * peak.confidence
+            })
     }
 
     pub fn read(
@@ -212,23 +311,49 @@ impl RoleAssessment {
         date: NaiveDate,
     ) -> Self {
         let mut samples = RoleSamples::default();
-        for appearance in player.public_appearances(date) {
+        for appearance in Self::distinct(player.public_appearances(date)) {
             samples.played(appearance, slot, duty, date);
         }
-        if matches!(observer, FootballObserver::Staff { .. }) {
+        if matches!(
+            observer,
+            FootballObserver::Staff { .. } | FootballObserver::Coach { .. }
+        ) {
             for session in player
                 .training_history
                 .session_reports()
+                .rev()
                 .filter(|s| s.date <= date && observer.training(s))
             {
                 samples.trained(session, slot, duty, date);
             }
         }
-        Self::interpret(samples, observer, player.id)
+        Self::interpret(samples, observer, player.id, Some(player.birth_date), date)
     }
 
-    fn interpret(samples: RoleSamples, observer: FootballObserver<'_>, player: u32) -> Self {
-        Self {
+    fn interpret(
+        mut samples: RoleSamples,
+        observer: FootballObserver<'_>,
+        player: u32,
+        birth: Option<NaiveDate>,
+        date: NaiveDate,
+    ) -> Self {
+        let Some((group, duty)) = samples.role else {
+            return Self::default();
+        };
+        let trend = Display::change(&mut samples.displays, false)
+            .or_else(|| Display::change(&mut samples.sessions, true));
+        let read = Self {
+            group: Some(group),
+            played_duty: Some(duty),
+            contrast: samples.contrast.reading().map_or(0.0, |r| r.level),
+            form_weight: 0.15,
+            horizon: if trend.is_some() {
+                birth.map_or(1.0, |b| Display::horizon(b, date, group))
+            } else {
+                0.0
+            },
+            elite: samples.elite_minutes >= 3.0,
+
             latest_match: samples.latest_match,
             aerial_standard: samples.aerial_standard.reading().map(|r| r.level),
             development_share: (samples.development_weight / samples.established.weight.max(0.1))
@@ -238,19 +363,58 @@ impl RoleAssessment {
             duty: samples.duty.reading(),
             aerial: samples.aerial.reading(),
             penalties: samples.penalties.reading(),
-            trend: samples.trend(),
+            trend,
         }
-        .observed_by(observer, player)
+        .observed_by(observer, player);
+        read.remember(observer, player, date)
+    }
+
+    fn remember(mut self, observer: FootballObserver<'_>, player: u32, date: NaiveDate) -> Self {
+        let FootballObserver::Coach { staff, .. } = observer else {
+            return self;
+        };
+        let today = MindClock::day(date);
+        let Some(prior) = staff
+            .mind
+            .judgement_of(ActorRef::player(player))
+            .filter(|p| {
+                p.last_seen < today
+                    && p.recorded_role.map(|r| r.position_group()) == self.group
+                    && p.recorded_duty == self.played_duty
+            })
+        else {
+            return self;
+        };
+        if let Some(level) = self.established.as_mut() {
+            let weight = 0.24 * prior.confidence(today) * (1.0 - level.confidence);
+            level.level += (prior.level() * 200.0 - level.level) * weight;
+        }
+        self
     }
 
     pub(crate) fn observed_by(mut self, observer: FootballObserver<'_>, player: u32) -> Self {
+        let Some(profile) = observer.profile() else {
+            return self;
+        };
+        let Some(duty) = self.played_duty else {
+            return self;
+        };
+        let role = self.group.map_or(0, |g| g.index() as u32 * 3) + duty.index() as u32;
+        let lens = &profile.perception_lens;
+        let priority = 0.55 * lens.creativity_focus + 0.45 * lens.attacking_focus - 0.5;
+        let contrast = self.contrast.clamp(-45.0, 45.0);
         let view = |r: RoleReading, salt| {
-            let mut r = observer.interpret(r, player, salt, self.development_share);
+            let mut r = observer.interpret(r, player, salt, self.development_share, role);
+            if salt <= 1 {
+                r.level += priority * contrast * 0.6 * (1.0 - 0.75 * r.confidence);
+            }
             if salt != 3 {
                 r.level = r.level.clamp(1.0, 200.0);
             }
             r
         };
+        self.form_weight = 0.1 + 0.1 * profile.recency_bias.clamp(0.0, 1.0);
+        self.horizon *= 0.8 + 0.25 * profile.youth_preference + 0.15 * profile.risk_tolerance;
         self.established = self.established.map(|r| view(r, 0));
         self.form = self.form.map(|r| view(r, 1));
         self.duty = self.duty.map(|r| view(r, 2));
@@ -264,11 +428,14 @@ impl RoleAssessment {
         let Some(mut level) = self.established else {
             return self.duty;
         };
-        if let Some(role) = self.duty {
-            level.level += (role.level - level.level) * (0.35 + 0.4 * role.confidence);
-        }
         if let Some(form) = self.form {
-            level.level += (form.level - level.level) * 0.2 * form.confidence;
+            level.level += (form.level - level.level) * self.form_weight * form.confidence;
+        }
+        if !self.elite
+            && let Some(group) = self.group
+        {
+            let offset = 100.0 - ClubLevelAnchor::reporting_level(100.0, group);
+            level.level = level.level.min(174.0 + offset);
         }
         Some(level)
     }
@@ -290,112 +457,107 @@ impl RoleSamples {
         };
         let days = (as_of - date).num_days() as f32;
         let group = slot.position_group();
-        if appearance
-            .position
-            .map_or(line.group, |p| p.position_group())
-            != group
+        if days < 0.0
+            || appearance
+                .position
+                .map_or(line.group, |p| p.position_group())
+                != group
         {
             return;
         }
         let context = &appearance.context;
-        let youth = context
-            .team_type
-            .map_or(0.0, |t| t.development_weight())
-            .max(
-                if context.national_side.is_some_and(|s| s.level.is_under21()) {
-                    0.8
-                } else {
-                    0.0
-                },
-            );
-        let standard = context
-            .standard
-            .or_else(|| context.league_reputation.map(|r| f32::from(r) / 10_000.0))
-            .or_else(|| context.opponent_reputation.map(|r| f32::from(r) / 10000.0))
-            .unwrap_or(0.5)
-            .clamp(0.0, 1.0);
-        let position_weight = appearance
-            .position
-            .map_or(0.35, |pos| if pos == slot { 1.0 } else { 0.6 });
-        let weight = position_weight
-            * appearance
-                .minutes
-                .map_or(0.12, |m| (m as f32 / 90.0).min(1.35))
-            * (1.0 - 0.55 * youth)
-            * (1.0 / (1.0 + days / 480.0));
-        let translate = |grade: f32| {
-            (93.0 + (grade - 6.5) * 23.0 + (standard - 0.5) * 30.0 - youth * 18.0).clamp(1.0, 200.0)
+        let youth = context.age_group();
+        let friendly = context.competition == Some(AppearanceCompetition::Friendly)
+            && !appearance.competitive_youth();
+        let standard = context.observable_standard();
+        let anchor = ClubLevelAnchor::for_reputation(standard.unwrap_or(0.35));
+        let base = f32::from(anchor.starter_level(group));
+        // A position group and a duty are the resolution of the squad grid.
+        // Familiarity with a particular slot is applied by the selecting coach.
+        let minutes = appearance
+            .minutes
+            .map_or(0.12, |m| (m as f32 / 90.0).min(1.0));
+        let context_weight = match (context.league_reputation, context.opponent_reputation) {
+            (Some(_), Some(_)) => 1.0,
+            (None, None) => 0.55,
+            _ => 0.85,
         };
-        self.latest_match = self.latest_match.max(Some(date));
-        self.development_weight += weight * youth;
-        if let Some(duels) = line.aerial_duels.filter(|s| s.attempts > 0) {
-            let attempts = f32::from(duels.attempts);
-            let win_rate = (f32::from(duels.wins) + 1.0) / (attempts + 2.0);
-            self.aerial.add(200.0 * win_rate, weight * attempts);
-            if let Some(opponent) = context.opponent_reputation {
-                let anchor = ClubLevelAnchor::for_reputation(f32::from(opponent) / 10_000.0);
-                self.aerial_standard
-                    .add(f32::from(anchor.starter_level(group)), weight * attempts);
+        let weight = minutes
+            * context_weight
+            * if appearance.position.is_some() {
+                1.0
+            } else {
+                0.6
             }
+            * if youth { 0.65 } else { 1.0 }
+            * if friendly { 0.25 } else { 1.0 }
+            * Self::decay(days).0;
+        if weight <= 0.0 {
+            return;
         }
-        if line.penalties[1] > 0 {
-            let attempts = f32::from(line.penalties[1]);
-            self.penalties.add(
-                200.0 * f32::from(line.penalties[0]) / attempts,
-                weight * attempts,
-            );
+        self.role = Some((group, duty));
+        self.specialties(&line, base, weight);
+        let actions = Actions::evaluate(&line, duty, minutes);
+        let grade = line
+            .rating
+            .map(|g| ((g - PlayerStatistics::neutral_rating(group)) * 30.0).clamp(-57.0, 62.0));
+        let (delta, detail) = match (grade, actions) {
+            (Some(g), Some((a, coverage))) => {
+                (g + (a - g) * 0.44 * coverage, 0.72 + 0.28 * coverage)
+            }
+            (Some(g), None) => (g, 0.72),
+            (None, Some((a, coverage))) => (a, 0.6 * coverage),
+            _ => return,
+        };
+        let leverage = minutes.sqrt();
+        let level = (base + delta * leverage).clamp(1.0, 200.0);
+        let weight = weight * detail;
+        self.latest_match = self.latest_match.max(Some(date));
+        if youth || friendly {
+            self.development_weight += weight;
         }
-        if let Some(grade) = line.rating {
-            self.sample(translate(grade), weight, days);
+        if let Some((a, coverage)) = actions {
+            self.duty
+                .add((base + a * leverage).clamp(1.0, 200.0), weight * coverage);
         }
-        if let Some((grade, exposure)) = Self::actions(&line, group, duty) {
-            let weight = weight * exposure;
-            self.duty.add(translate(grade), weight);
-            self.sample(translate(grade), weight * 0.5, days);
+        if !youth && !friendly && base >= 110.0 && delta >= 15.0 {
+            self.elite_minutes += weight;
+        }
+        let reliability = Actions::evaluate(&line, TacticalDuty::Defend, minutes);
+        let creation = Actions::evaluate(&line, TacticalDuty::Support, minutes)
+            .or_else(|| Actions::evaluate(&line, TacticalDuty::Attack, minutes));
+        if group != PlayerFieldPositionGroup::Goalkeeper
+            && let (Some((a, _)), Some((b, _))) = (creation, reliability)
+        {
+            self.contrast.add(a - b, weight);
+        }
+        self.established.add(level, weight);
+        self.recent.add(level, weight * Self::decay(days).1);
+        if minutes >= 0.25 && !friendly {
+            self.displays.push(Display {
+                date,
+                level,
+                standard: base,
+                minutes,
+                reliability: weight / minutes,
+            });
         }
     }
 
-    fn actions(
-        s: &MatchPerformance,
-        group: PlayerFieldPositionGroup,
-        duty: TacticalDuty,
-    ) -> Option<(f32, f32)> {
-        let ratio = |pair: [u16; 2], average, weight: f32| {
-            let attempts = f32::from(pair[1]);
-            let delta = (f32::from(pair[0]) - attempts * average) / (attempts + 3.0);
-            (6.5 + 6.0 * delta, (attempts / (attempts + 3.0)) * weight)
-        };
-        let (grade, exposure) = match (group, duty) {
-            (PlayerFieldPositionGroup::Goalkeeper, _) => ratio(s.saves, 0.7, 1.0),
-            (PlayerFieldPositionGroup::Forward, TacticalDuty::Attack) => {
-                let (grade, exposure) = ratio(s.shots, 0.37, 1.0);
-                (
-                    grade + f32::from(s.goals.min(3)) * 0.7,
-                    exposure.max(if s.goals > 0 { 0.4 } else { 0.0 }),
-                )
-            }
-            (_, TacticalDuty::Attack) => {
-                let (grade, exposure) = ratio(s.crosses, 0.26, 0.8);
-                let actions = f32::from(s.progression)
-                    + f32::from(s.chances_created) * 2.0
-                    + f32::from(s.assists) * 3.0;
-                (
-                    grade + (actions / 6.0).min(2.5),
-                    exposure.max(actions / (actions + 5.0)),
-                )
-            }
-            (_, TacticalDuty::Defend) => {
-                let (grade, exposure) = ratio(s.pressures, 0.35, 1.0);
-                let stops = f32::from(s.recoveries) + f32::from(s.blocks);
-                let chances = stops + f32::from(s.errors);
-                (
-                    grade + (stops / 5.0).min(1.5) - f32::from(s.errors.min(3)),
-                    exposure.max(chances / (chances + 4.0)),
-                )
-            }
-            (_, TacticalDuty::Support) => ratio(s.passes, 0.78, 1.0),
-        };
-        (exposure > 0.0).then_some((grade, exposure))
+    fn specialties(&mut self, line: &MatchPerformance, base: f32, weight: f32) {
+        if let Some(duels) = line.aerial_duels.filter(|s| s.attempts > 0) {
+            let attempts = f32::from(duels.attempts);
+            let win_rate = (f32::from(duels.wins) + 1.0) / (attempts + 2.0);
+            let exposure = weight * attempts / (attempts + 1.0);
+            self.aerial.add(200.0 * win_rate, exposure);
+            self.aerial_standard.add(base, exposure);
+        }
+        if line.penalties[1] > 0 {
+            self.penalties.add(
+                200.0 * f32::from(line.penalties[0]) / f32::from(line.penalties[1]),
+                weight,
+            );
+        }
     }
 
     fn trained(
@@ -409,11 +571,21 @@ impl RoleSamples {
             return;
         }
         let days = (as_of - session.date).num_days() as f32;
-        let weight = 0.10 / (1.0 + days / 20.0);
+        let matches = *self.match_weight.get_or_insert(self.established.weight);
+        let cap = if matches > 0.0 {
+            (matches * 0.20).min(1.5)
+        } else {
+            2.5
+        };
+        let weight = (0.10 / (1.0 + days / 20.0)).min((cap - self.training_weight).max(0.0));
+        if weight <= 0.0 {
+            return;
+        }
+        self.role = Some((slot.position_group(), duty));
+        self.training_weight += weight;
         let level = (96.0 + (session.grade - 10.0) * 5.5).clamp(1.0, 200.0);
         self.development_weight += weight;
-        self.established.add(level, weight);
-        self.recent.add(level, weight / (1.0 + days / 10.0));
+
         let relevant = match duty {
             TacticalDuty::Defend => matches!(
                 session.session,
@@ -430,35 +602,34 @@ impl RoleSamples {
                 TrainingType::Crossing | TrainingType::Shooting | TrainingType::TransitionPlay
             ),
         };
+        let weight = if relevant { weight } else { weight * 0.65 };
+        self.established.add(level, weight);
+        self.recent.add(level, weight / (1.0 + days / 10.0));
         if relevant {
+            if self.displays.len() < 4 {
+                self.sessions.push(Display {
+                    date: session.date,
+                    level,
+                    standard: 96.0,
+                    minutes: 1.0,
+                    reliability: weight,
+                });
+            }
             self.duty.add(level, weight);
         }
     }
 
-    fn sample(&mut self, level: f32, weight: f32, days: f32) {
-        self.established.add(level, weight);
-        // Fixture age is a whole day. Most reads come from the same few hundred
-        // ages across every player and duty in a simulation tick.
-        static RECENCY: LazyLock<[f32; 731]> =
-            LazyLock::new(|| from_fn(|day| (-(day as f32) / 28.0).exp()));
-        let recency = RECENCY
+    fn decay(days: f32) -> (f32, f32) {
+        // Form's factor is relative to the already decayed long-term weight.
+        static RECENCY: LazyLock<[(f32, f32); 731]> =
+            LazyLock::new(|| from_fn(|day| RoleSamples::factors(day as f32)));
+        RECENCY
             .get(days as usize)
             .copied()
-            .unwrap_or_else(|| (-days / 28.0).exp());
-        self.recent.add(level, weight * recency);
-        if days <= 90.0 {
-            self.later.add(level, weight)
-        } else if days <= 720.0 {
-            self.earlier.add(level, weight)
-        }
+            .unwrap_or_else(|| Self::factors(days))
     }
 
-    fn trend(&self) -> Option<RoleReading> {
-        let before = self.earlier.reading()?;
-        let now = self.later.reading()?;
-        (self.earlier.weight >= 1.0 && self.later.weight >= 1.0).then_some(RoleReading {
-            level: now.level - before.level,
-            confidence: now.confidence.min(before.confidence),
-        })
+    fn factors(age: f32) -> (f32, f32) {
+        ((-age / 180.0).exp2(), (age / 180.0 - age / 28.0).exp2())
     }
 }

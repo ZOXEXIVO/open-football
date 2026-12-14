@@ -548,7 +548,9 @@ impl TestCountry {
         let player = country.player_mut(Division::TARGET).unwrap();
         player.contract.as_mut().unwrap().is_transfer_listed = true;
         player.skills = PlayerSkills::flat_for_ability(115);
-        Division::games(player, first - Duration::weeks(6), 8.1);
+        // A good, affordable spell, short of the level that prices both
+        // buyers out of the market.
+        Division::games(player, first - Duration::weeks(6), 7.3);
         {
             player.happiness.eligible_official_matches_since_join = 10;
             player.happiness.starts_since_join = 8;
@@ -559,7 +561,7 @@ impl TestCountry {
         host.finance.wage_budget = Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
         {
             for i in (1..=4).rev() {
-                Division::visit(&mut country, first - Duration::weeks(i), 90, 8.5, 5400);
+                Division::visit(&mut country, first - Duration::weeks(i), 90, 7.4, 5400);
             }
             assert!(Division::observed(&country).fixtures.len() >= 2);
         }
@@ -574,5 +576,218 @@ impl TestCountry {
             GlobalCompetitions::new(vec![]),
         );
         (data, Division::TARGET)
+    }
+}
+
+#[test]
+fn one_visit_goes_to_repeated_shot_stopping() {
+    use crate::club::player::statistics::youth::tests::YouthRun;
+    let date = Division::day();
+    let mut c = Division::country(Shirt::Goalkeeper);
+    let squad = &mut c.club_mut(2).unwrap().teams.main_mut().unwrap().players;
+    squad.add(Division::player(82, Shirt::Goalkeeper, true));
+    for p in &mut squad.players {
+        for n in 0..21 {
+            let mut row = YouthRun::game(date, n);
+            row.position = Some(Shirt::Goalkeeper);
+            let line = row.performance.as_mut().unwrap();
+            line.group = Shirt::Goalkeeper.position_group();
+            line.saves = [if p.id == 82 { 9 } else { 5 }, 10];
+            line.goals = 0;
+            line.assists = 0;
+            p.friendly_statistics.add_appearance_evidence(row);
+        }
+    }
+    assert_eq!(Division::preferred(&c, date), Some(82));
+    for p in &mut c
+        .club_mut(2)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .players
+    {
+        p.player_attributes.current_ability = if p.id == 82 { 1 } else { 199 };
+        p.player_attributes.potential_ability = p.player_attributes.current_ability;
+    }
+    assert_eq!(Division::preferred(&c, date), Some(82));
+}
+
+struct AcademyWatch;
+impl AcademyWatch {
+    fn market(funded: bool) -> Country {
+        use crate::club::player::statistics::youth::tests::YouthRun;
+        let mut c = Division::country(Shirt::AttackingMidfielderCenter);
+        c.club_mut(2)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .players = vec![YouthRun::player(Division::day())];
+        let buyer = c.club_mut(4).unwrap();
+        buyer.transfer_plan.initialized = true;
+        if funded {
+            use crate::club::board::SeasonTargets;
+            buyer.board.season_targets = Some(SeasonTargets {
+                wage_budget: 30_000_000,
+                transfer_budget: 60_000_000,
+                max_squad_size: 30,
+                ..Default::default()
+            });
+            buyer.teams.main_mut().unwrap().players.add(
+                TestPlayer::new(555)
+                    .position(Shirt::DefenderLeft)
+                    .contract_until(1_000_000, TestDate::on(2029, 6, 30))
+                    .build(),
+            );
+            buyer.finance.wage_budget.as_mut().unwrap().amount = 30_000_000.0;
+            buyer.finance.transfer_budget.as_mut().unwrap().amount = 60_000_000.0;
+        } else {
+            buyer.finance.transfer_budget.as_mut().unwrap().amount = 0.0;
+        }
+        c
+    }
+
+    fn review(c: &mut Country, date: NaiveDate) {
+        use crate::transfers::scouting::watch::FormWatch;
+        let pool = ScoutingPass::collect_player_pool(c, date, false);
+        let index = WorldPoolIndex::build(&pool);
+        FormWatch::scan_breakout_form(
+            c,
+            WorldPool::new(&pool, &index).foreign(c.id),
+            &MarketMap::default(),
+            date,
+        );
+        KeeperSearch::review(c, date);
+    }
+}
+
+#[test]
+fn the_weekly_review_keeps_the_supported_route_only_while_the_job_exists() {
+    use crate::utils::random::engine::RandomEngine;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    use crate::transfers::pipeline::InterestStage;
+    let date = Division::day();
+    for funded in [false, true] {
+        let mut c = AcademyWatch::market(funded);
+        for _ in 0..2 {
+            AcademyWatch::review(&mut c, date);
+        }
+        let plan = &c.club(4).unwrap().transfer_plan;
+        let lead = plan
+            .youth_lead(71)
+            .expect("one covered lead in a closed window");
+        assert_eq!((lead.owner, lead.loan), (1, !funded));
+        assert_eq!(plan.monitorings_for_player(71).len(), 1);
+        assert_eq!(
+            plan.appearance_interest[&71]
+                .iter()
+                .filter(|e| e.stage == InterestStage::Enquiry)
+                .count(),
+            usize::from(!funded)
+        );
+        assert!(c.transfer_market.negotiations.is_empty());
+        c.club_mut(4)
+            .unwrap()
+            .transfer_plan
+            .transfer_requests
+            .clear();
+        AcademyWatch::review(&mut c, date + Duration::weeks(1));
+        assert!(
+            c.club(4)
+                .unwrap()
+                .transfer_plan
+                .monitorings_for_player(71)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_private_youth_file_does_not_invent_visits_or_public_interest() {
+    let date = Division::day();
+    let mut c = AcademyWatch::market(true);
+    for days in [0, 0, 7] {
+        AcademyWatch::review(&mut c, date + Duration::days(days));
+    }
+    let plan = &c.club(4).unwrap().transfer_plan;
+    let row = plan.monitorings_for_player(71)[0];
+    assert_eq!((row.matches_watched, row.training_or_data_checks), (0, 1));
+    let basis = row.basis.as_ref().unwrap();
+    assert_eq!(basis.date, date - Duration::days(10));
+    assert_eq!(
+        basis.evidence.as_ref().unwrap().example.context.team_id,
+        Some(29)
+    );
+    assert!(!basis.attended && basis.question.is_some());
+    let mut data = SimulatorData::new(
+        date.and_hms_opt(9, 0, 0).unwrap(),
+        vec![Continent::new(1, "Europe".into(), vec![c], vec![])],
+        GlobalCompetitions::new(vec![]),
+    );
+    assert_eq!(data.player_monitoring_details(71).len(), 1);
+    assert!(data.clubs_interested_in_player(71).is_empty());
+    data.country_mut(1)
+        .unwrap()
+        .transfer_market
+        .negotiations
+        .insert(77, KeeperSearch::negotiation(71, 4, date));
+    assert_eq!(data.clubs_interested_in_player(71).len(), 1);
+    let c = data.country_mut(1).unwrap();
+    c.transfer_market.negotiations.clear();
+    AcademyWatch::review(c, date + Duration::weeks(27));
+    assert!(data.player_monitoring_details(71).is_empty());
+}
+
+#[test]
+fn the_foreign_watch_requires_both_reach_and_room() {
+    use crate::transfers::ScoutingRegion;
+    use crate::transfers::scouting::watch::FormWatch;
+    let date = Division::day();
+    for (covered, full) in [(true, false), (false, false), (true, true)] {
+        let mut source = AcademyWatch::market(false);
+        let mut buyer = source.clubs.pop().unwrap();
+        let rep = buyer.teams.main().unwrap().reputation.overall_score();
+        if full {
+            for i in 0..FormWatch::breakout_watch_monitor_cap(rep) as u32 {
+                buyer
+                    .transfer_plan
+                    .scout_monitoring
+                    .push(ScoutPlayerMonitoring::new(
+                        i,
+                        304,
+                        1000 + i,
+                        ScoutMonitoringSource::StaffRecommendation,
+                        date,
+                    ));
+            }
+        }
+        let mut country = TestCountry::new(3)
+            .code("it")
+            .league_reputation(4800)
+            .clubs(vec![buyer])
+            .build();
+        let mut pool = ScoutingPass::collect_player_pool(&source, date, false);
+        if !covered {
+            pool[0].region = ScoutingRegion::from_country(5, "nz");
+        }
+        let index = WorldPoolIndex::build(&pool);
+        FormWatch::scan_breakout_form(
+            &mut country,
+            WorldPool::new(&pool, &index).foreign(3),
+            &MarketMap::default(),
+            date,
+        );
+        assert_eq!(
+            country
+                .club(4)
+                .unwrap()
+                .transfer_plan
+                .youth_lead(71)
+                .is_some(),
+            covered && !full
+        );
     }
 }

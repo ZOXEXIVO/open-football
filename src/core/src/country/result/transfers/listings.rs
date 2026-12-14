@@ -2686,6 +2686,7 @@ mod tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 109,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Listed,
@@ -2739,6 +2740,7 @@ mod tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 113,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Identified,
@@ -3061,6 +3063,7 @@ mod tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 202,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Listed,
@@ -3348,6 +3351,7 @@ mod tests {
         club.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
+                placement: None,
                 player_id: 101,
                 reason: LoanOutReason::Surplus,
                 status: LoanOutStatus::Identified,

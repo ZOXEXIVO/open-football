@@ -30,12 +30,12 @@
 //! standout in a rep-3500 league is a standout *there*, and the discount is
 //! what stops the model treating him as one everywhere.
 
-use crate::Player;
 use crate::PlayerFieldPositionGroup;
 use crate::PlayerStatCompetitionKind;
 use crate::club::player::statistics::PlayerStatLedgerEntry;
 use crate::club::player::transfer::{BigStagePull, BigStagePullConfig};
 use crate::transfers::pipeline::PlayerSummary;
+use crate::{Player, PlayerStatistics};
 use std::cmp::Reverse;
 
 /// Observable career facts a standing read needs beyond the current
@@ -321,12 +321,7 @@ impl StandingSignal {
     /// Positional neutral rating — the level at which a season says nothing
     /// either way. Same anchors the breakout signal uses.
     pub(crate) fn neutral_rating(group: PlayerFieldPositionGroup) -> f32 {
-        match group {
-            PlayerFieldPositionGroup::Goalkeeper => 6.65,
-            PlayerFieldPositionGroup::Defender => 6.55,
-            PlayerFieldPositionGroup::Midfielder => 6.60,
-            PlayerFieldPositionGroup::Forward => 6.55,
-        }
+        PlayerStatistics::neutral_rating(group)
     }
 
     pub(crate) fn compute(inp: &StandingInputs) -> StandingSignal {

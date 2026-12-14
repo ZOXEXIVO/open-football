@@ -223,7 +223,7 @@ impl ReunionSeeder {
         );
         if let Some(view) = Judgements::of_mut(&mut staff.mind.organs.judgements, player) {
             view.recorded_role = record.recorded_role;
-            view.trend_points = record.trend_points;
+            view.set_trend(record.trend_points);
             view.rehydrate(prior.min(f32::from(record.assessment_confidence) / 100.0));
         }
     }

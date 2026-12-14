@@ -138,8 +138,11 @@ impl LoanMarket {
     }
 
     pub fn current(&self, p: &Player, team: &Team, date: NaiveDate) -> bool {
+        self.team == team.id && self.same_registration(p, team, date)
+    }
+
+    fn same_registration(&self, p: &Player, team: &Team, date: NaiveDate) -> bool {
         self.date == date
-            && self.team == team.id
             && p.loan_spell_id(team.club_id) == Some(self.spell)
             && p.contract.as_ref().map(|c| c.expiration) == self.employer_until
             && p.contract.as_ref().map(|c| c.salary) == self.full_wage
@@ -162,9 +165,17 @@ impl LoanMarket {
     ) -> Option<Arc<Self>> {
         p.contract_loan.as_ref()?;
         if let Some(known) = country.transfer_market.loan_market.get(&p.id)
-            && known.current(p, team, date)
+            && known.same_registration(p, team, date)
         {
-            return Some(Arc::clone(known));
+            if known.team == team.id {
+                return Some(Arc::clone(known));
+            }
+            // An internal move changes the fielding team, not the foreign employer.
+            return Some(Arc::new(Self {
+                team: team.id,
+                league: team.league_id,
+                ..(**known).clone()
+            }));
         }
         Self::read(country, team, p, date, Some(country)).map(Arc::new)
     }

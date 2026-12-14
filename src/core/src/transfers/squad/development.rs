@@ -24,7 +24,8 @@ use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
 use crate::{PathwayStage, WageCalculator};
 use chrono::NaiveDate;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug)]
 struct Placement {
@@ -142,6 +143,7 @@ impl Borrower {
 pub(crate) struct DevelopmentMarket {
     placements: FxHashMap<u32, Vec<Placement>>,
     borrowers: FxHashMap<u32, Vec<Borrower>>,
+    demand: FxHashMap<u32, [u64; Group::COUNT]>,
 }
 
 impl DevelopmentMarket {
@@ -159,6 +161,10 @@ impl DevelopmentMarket {
             .into_iter()
             .flatten()
             .map(|p| p.registration)
+    }
+
+    pub(crate) fn demand(&self, country: u32, group: Group) -> u64 {
+        self.demand.get(&country).map_or(0, |d| d[group.index()])
     }
 
     pub(crate) fn world(data: &SimulatorData) -> Self {
@@ -234,7 +240,7 @@ impl DevelopmentMarket {
             else {
                 continue;
             };
-            let borrowers = country
+            let borrowers: Vec<_> = country
                 .clubs
                 .iter()
                 .filter_map(|club| {
@@ -248,6 +254,15 @@ impl DevelopmentMarket {
                     )
                 })
                 .collect();
+            // The loss of a starter can change the floor even when a deputy remains.
+            let demand = from_fn(|i| {
+                let mut signal = FxHasher::default();
+                for b in &borrowers {
+                    (b.id, b.floor[i] / 5, b.looking[i], b.term.start <= date).hash(&mut signal);
+                }
+                signal.finish()
+            });
+            market.demand.insert(country.id, demand);
             market.borrowers.insert(country.id, borrowers);
         }
         market
@@ -593,6 +608,22 @@ impl<'a> DevelopmentCapacity<'a> {
         self.destinations(group, level, passport, salary, value)
             .next()
             .is_some()
+    }
+
+    /// An existing player needs supervision at the destination. The parent's
+    /// queue of prospective signings cannot take his place on the list.
+    pub(crate) fn for_placement(mut self, player: &Player, date: NaiveDate) -> Self {
+        let group = player.position().position_group().index();
+        self.groups[group].waiting = 0;
+        self.workload = 0.0;
+        for spell in player.statistics_history.completed_loans.iter().rev() {
+            if (0..=365).contains(&(date - spell.ended).num_days())
+                && spell.assessment.is_some_and(|a| a.underused)
+            {
+                self.groups[group].occupied.insert(spell.borrower_club_id);
+            }
+        }
+        self
     }
 
     pub(crate) fn likely_destinations(

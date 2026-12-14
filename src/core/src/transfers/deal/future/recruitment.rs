@@ -58,7 +58,10 @@ impl Club {
                 continue;
             }
             for report in &job.observations {
-                if report.passed
+                if plan
+                    .youth_lead(report.player_id)
+                    .is_some_and(|lead| lead.loan)
+                    || report.passed
                     || report.fixtures.len() < 2
                     || report.assessed_potential < request.min_ability
                     || request

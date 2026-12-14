@@ -349,3 +349,58 @@ fn control_pool_keeps_the_original_search_population_across_workers() {
     assert!(pool(true).is_empty());
     assert_eq!(pool(false).len(), 1);
 }
+
+#[test]
+fn the_same_u19_run_travels_with_the_borrower_across_squads_and_borders() {
+    use crate::club::player::statistics::youth::tests::YouthRun;
+    let date = TestDate::today();
+    let host = TestClub::new(2)
+        .teams(vec![
+            TestTeam::new(20).club_id(2).build(),
+            TestTeam::new(29)
+                .club_id(2)
+                .team_type(TeamType::U19)
+                .players(vec![YouthRun::player(date)])
+                .build(),
+        ])
+        .build();
+    let countries = vec![
+        TestCountry::new(1).clubs(vec![LoanFile::home()]).build(),
+        TestCountry::new(2).code("it").clubs(vec![host]).build(),
+    ];
+    let mut data = SimulatorData::new(
+        date.and_hms_opt(9, 0, 0).unwrap(),
+        vec![Continent::new(1, "Europe".into(), countries, vec![])],
+        GlobalCompetitions::new(vec![]),
+    );
+    data.snapshot_loan_market(date);
+    let country = data.country_mut(2).unwrap();
+    for team in [29, 20] {
+        let summaries = ScoutingPass::collect_player_pool(country, date, false);
+        let index = WorldPoolIndex::build(&summaries);
+        let world = WorldPool::new(&summaries, &index);
+        let lookup = CountryPlayerLookup::build(country);
+        assert_eq!(world.foreign(3).iter().count(), 1);
+        for s in [
+            &LoanFile::read(country),
+            lookup.find_summary(country, 71, date).unwrap(),
+            world.find(71).unwrap(),
+        ] {
+            assert_eq!((s.player_id, s.club_id, s.seller_id()), (71, 2, Some(1)));
+            assert_eq!(s.loan.as_ref().unwrap().team, team);
+            assert_eq!((s.appearances, s.goals, s.assists), (0, 0, 0));
+            let y = s.youth.as_ref().unwrap();
+            assert_eq!(
+                (y.total.appearances, y.total.starts, y.total.minutes),
+                (21, Some(19), Some(1750))
+            );
+            assert_eq!((y.goals, y.assists), (18, 2));
+            assert_eq!(y.sample().unwrap().example.context.team_id, Some(29));
+        }
+        if team == 29 {
+            let teams = &mut country.club_mut(2).unwrap().teams.teams;
+            let player = teams[1].players.take_player(&71).unwrap();
+            teams[0].players.players.push(player);
+        }
+    }
+}

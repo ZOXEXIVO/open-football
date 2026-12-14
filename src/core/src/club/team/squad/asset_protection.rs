@@ -330,7 +330,7 @@ impl SquadAssetContext {
             _ => RoleAssessment::read(
                 player,
                 player.position(),
-                TacticalDuty::Support,
+                TacticalDuty::for_shirt(player.position(), None),
                 observer,
                 date,
             ),
@@ -1878,7 +1878,8 @@ mod tests {
                 1000,
                 PlayerSquadStatus::NotYetSet,
             );
-            for day in 1..=16 {
+            p.statistics = Default::default();
+            for day in 1..=24 {
                 use crate::club::player::training::{
                     SessionReport, observation::TrainingPlace, result::PlayerTrainingResult,
                 };

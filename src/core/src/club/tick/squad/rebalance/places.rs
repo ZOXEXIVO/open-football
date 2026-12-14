@@ -3,6 +3,7 @@ use crate::club::staff::coach::{PlannedRole, SquadDepthChart};
 use crate::r#match::squad::selection::PitchLine;
 use crate::{Player, PlayerPositionType, RoleFamiliarity, Team};
 use chrono::NaiveDate;
+use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
 
 struct Place {
@@ -46,6 +47,23 @@ impl FirstTeamPlaces {
                     level: incumbent.and_then(|p| standard.known(p.id)),
                     locked: incumbent.is_some_and(|p| Self::protected(main, p, date)),
                 });
+            }
+        }
+        // The matchday chart can use emergency cover elsewhere in the
+        // formation. Account for those unallocated natural deputies before
+        // offering the same vacancy again at the next review.
+        let mut assigned: FxHashSet<_> = places.iter().filter_map(|p| p.incumbent).collect();
+        for place in places.iter_mut().filter(|p| p.incumbent.is_none()) {
+            if let Some(p) = players
+                .iter()
+                .copied()
+                .filter(|p| !assigned.contains(&p.id) && p.position() == place.shirt)
+                .max_by_key(|p| (standard.known(p.id), Reverse(p.id)))
+            {
+                assigned.insert(p.id);
+                place.incumbent = Some(p.id);
+                place.level = standard.known(p.id);
+                place.locked = Self::protected(main, p, date);
             }
         }
         Self { places }

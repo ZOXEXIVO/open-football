@@ -813,6 +813,7 @@ fn a_home_first_hold_releases_although_the_tier_widened_on_the_same_day() {
         .transfer_plan
         .loan_out_candidates
         .push(LoanOutCandidate {
+            placement: None,
             player_id: 200,
             reason: LoanOutReason::UnsettledAbroad,
             status: LoanOutStatus::Identified,
@@ -1016,6 +1017,56 @@ fn an_invited_borrower_can_counter_for_an_option_or_give_the_shirt_to_its_own_ke
             GlobalCompetitions::new(vec![]),
         )
     };
+    use crate::transfers::squad::development::DevelopmentMarket;
+    let mut graduate = setup(false);
+    let country = graduate.country_mut(1).unwrap();
+    country
+        .club_mut(1)
+        .unwrap()
+        .transfer_plan
+        .loan_out_candidates
+        .push(LoanOutCandidate {
+            player_id: 200,
+            status: LoanOutStatus::Listed,
+            reason: LoanOutReason::NeedsGameTime,
+            preferred_destination: LoanDestinationPreference::Any,
+            loan_fee: 0.0,
+            from_pathway: true,
+            placement: None,
+            band_target: None,
+        });
+    let shirt = &mut country.club_mut(2).unwrap().teams.teams[0];
+    shirt.league_id = Some(1);
+    shirt.players.add(Fx::keeper(232, 122, 122, 27, false));
+    let review = |data: &mut SimulatorData, date| {
+        let market = DevelopmentMarket::world(data);
+        LoanPipeline::review_placements(data, &market, date);
+    };
+    review(&mut graduate, day);
+    let country = graduate.country_mut(1).unwrap();
+    let request = PlacementRequest::of(country.club(1).unwrap(), 200).unwrap();
+    assert_eq!(request.position, PlayerPositionType::Goalkeeper);
+    assert_eq!(request.minimum, 0.5);
+    assert!(country.transfer_market.negotiations.is_empty());
+    country.club_mut(2).unwrap().teams.teams[0]
+        .players
+        .take_player(&232);
+    for _ in 0..2 {
+        review(&mut graduate, day + Duration::days(1));
+    }
+    let country = graduate.country(1).unwrap();
+    assert!(country.transfer_market.has_active_negotiation_for(200, 2));
+    assert_eq!(country.transfer_market.negotiations.len(), 1);
+    assert_eq!(
+        country
+            .transfer_market
+            .get_listing_by_player(200)
+            .unwrap()
+            .listed_date,
+        day
+    );
+    assert_eq!(country.transfer_market.listings.len(), 2);
+
     let mut promotes = setup(true);
     assert!(!LoanPipeline::contact_borrower(
         &mut promotes,

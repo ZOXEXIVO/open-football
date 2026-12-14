@@ -24,6 +24,7 @@ use crate::club::player::mind::{
     ActorRef, EncodingInputs, EpisodeKind, MindSituation, MindTickContext, NationalStanding,
     PlayerMind,
 };
+use crate::club::player::model::usage::DevelopmentGame;
 use crate::club::player::plan::PlayerPlan;
 use crate::club::player::rapport::PlayerRapport;
 use crate::club::player::squad::plan::ClosedPlayerPlan;
@@ -340,6 +341,7 @@ pub struct Player {
 
     /// The side of his club he is with on one day, decided the day before.
     pub matchday_assignment: Option<MatchdayAssignment>,
+    pub(crate) development_games: Option<Vec<DevelopmentGame>>,
 
     /// Rolling competitive workload and form rating. Drives rotation
     /// decisions, injury risk, and form-based morale events.
@@ -527,6 +529,7 @@ impl Player {
             interactions: ManagerInteractionLog::new(),
             pending_signing: None,
             matchday_assignment: None,
+            development_games: None,
             generated: false,
             retired: false,
             international_retired: false,

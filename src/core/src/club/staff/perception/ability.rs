@@ -120,7 +120,7 @@ impl PublicAssessmentCache {
         let read = RoleAssessment::read(
             player,
             position,
-            TacticalDuty::Support,
+            TacticalDuty::for_shirt(position, None),
             FootballObserver::Public,
             at,
         );

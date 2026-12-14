@@ -185,7 +185,7 @@ impl TeamGetPage {
         club_rep: u16,
         head_coach: &core::Staff,
     ) -> Vec<TeamPlayer> {
-        let mut players = Self::squad_players(data, team, now, league_rep, club_rep, head_coach);
+        let mut players = Self::squad_players(data, team, now, league_rep, club_rep);
         players.extend(Self::loaned_out_players(
             data, team, now, league_rep, club_rep, head_coach,
         ));
@@ -205,7 +205,6 @@ impl TeamGetPage {
         now: chrono::NaiveDate,
         league_rep: u16,
         club_rep: u16,
-        head_coach: &core::Staff,
     ) -> Vec<TeamPlayer> {
         let captain_id = team.captain_id;
         let vice_captain_id = team.vice_captain_id;
@@ -227,13 +226,7 @@ impl TeamGetPage {
                 let season = SquadStatistics::read(data, team, p, now);
                 let season_stats = season.totals;
 
-                let stars = PotentialStarsView::for_club(
-                    p,
-                    head_coach,
-                    Some(team.club_id),
-                    Some(team.id),
-                    now,
-                );
+                let stars = PotentialStarsView::for_team(p, team, now);
                 TeamPlayer {
                     id: p.id,
                     slug: p.slug(),

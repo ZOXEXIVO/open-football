@@ -232,3 +232,31 @@ A binding purchase obligation SHALL preclude a competing agreement. An unexercis
 
 - **WHEN** a buyer changes coach before the player arrives
 - **THEN** agreed club terms survive and personal authorship stays with the original coach, with no extra chance to renegotiate a signed deal unilaterally
+
+### Requirement: A loan refusal survives a change in approach route
+
+A substantive refusal SHALL be remembered for the player, parent and borrower across the recruitment routes that could reopen the same proposal. An unchanged bid SHALL respect the existing reconsideration period. A material change relevant to the refusal MAY justify a new approach. A club's refusal SHALL NOT block another borrower or another player.
+
+#### Scenario: A refused approach is offered back by the parent
+
+- **WHEN** a parent declines to lend an important player and the same parties would reopen unchanged talks through a different route on the next day
+- **THEN** the parties retain the refusal and the club remains free to consider other viable candidates
+
+#### Scenario: The reason for refusal goes away
+
+- **WHEN** the parent recruits cover, a real vacancy opens or a revised wage contribution resolves the stated objection
+- **THEN** the parties may reconsider the relevant refusal, subject to all remaining conditions
+
+### Requirement: Agreed football and terms survive consistent checks
+
+Each decision SHALL assess the proposed loan as a temporary move with its term, proposed role, wage share and actual rights. The parties SHALL be able to revisit an offer when circumstances change. A club SHALL NOT reject a loan because it counted the same offer or the same reserved place twice. Failure SHALL leave no new registration or duplicate charge.
+
+#### Scenario: The borrower still has the same opening
+
+- **WHEN** the player and clubs agree, the medical succeeds, the original role is still available and the loan fits the budget and registration rules
+- **THEN** the borrower can register the player exactly once with the agreed terms and the parent retains ownership
+
+#### Scenario: Another signing fills the opening first
+
+- **WHEN** an independent arrival leaves insufficient football or capacity before the loan is completed
+- **THEN** the club can withdraw, the change in circumstances is distinguishable from the original assessment and the failed loan releases its reservations

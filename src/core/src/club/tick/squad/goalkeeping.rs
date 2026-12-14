@@ -195,11 +195,11 @@ impl KeeperRoom {
         if let Some(lead) = lead {
             room.perceive(
                 lead,
-                main.playing_standard,
+                main.reputation.overall_score(),
                 |team_id, player_id| {
                     let team = teams.iter().find(|t| t.id == team_id);
                     (
-                        team.map_or(MatchStandard::CALIBRATION, |t| t.playing_standard),
+                        team.map_or(MatchStandard::CALIBRATION, |t| t.reputation.overall_score()),
                         team.and_then(|t| t.staffs.head_coach().coach_memory.get(player_id)),
                     )
                 },

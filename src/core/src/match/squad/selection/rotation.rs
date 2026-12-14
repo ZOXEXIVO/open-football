@@ -391,7 +391,7 @@ impl DevelopmentSelection<'_> {
         let football = self
             .engine
             .reading_for(player, slot_position, duty)
-            .duty
+            .for_shirt()
             .map_or(0.0, |r| (r.level - 95.0) * r.confidence / 32.0);
         fit * Self::FIT_WEIGHT
             + football
@@ -617,8 +617,17 @@ impl DevelopmentPlan {
         let levels: Vec<f32> = own
             .iter()
             .map(|p| {
+                let slot = sel
+                    .plan
+                    .entry(p.id)
+                    .and_then(|e| e.shirt)
+                    .unwrap_or_else(|| p.position());
                 sel.engine
-                    .reading(p, super::TacticalDuty::Support)
+                    .reading_for(
+                        p,
+                        slot,
+                        super::TacticalDuty::for_shirt(slot, Some(sel.tactics)),
+                    )
                     .for_shirt()
                     .map_or(90.0, |r| r.level)
             })

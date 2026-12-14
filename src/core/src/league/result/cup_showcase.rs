@@ -987,6 +987,7 @@ impl LeagueResult {
             None => memory_actions.push(MemoryAction {
                 club_id: cf.club_id,
                 memory: KnownPlayerMemory {
+                    projection: None,
                     evidence: Some(candidate.evidence.clone()),
                     player_id: candidate.player_id,
                     last_known_club_id: setup.weaker_club_id,

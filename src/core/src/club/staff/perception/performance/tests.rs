@@ -1,4 +1,7 @@
 use super::*;
+mod forecast;
+mod records;
+mod standard;
 use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
 use crate::r#match::PlayerMatchEndStats;
 use crate::transfers::tests::kit::{TestDate, TestPlayer};
@@ -124,11 +127,14 @@ fn legacy_numeric_consumers_report_only_a_sourced_level_or_projection() {
     };
     assert_eq!(AbilityEstimator::observable_level(&player), 0);
     assert_eq!(read(&player).confidence, 0.0);
-    for day in 1..10 {
-        Fixtures::add(&mut player, TestDate::on(2026, 9, day), 6.4, 1);
-    }
+    Fixtures::add(&mut player, TestDate::on(2026, 9, 1), 6.4, 1);
     let earlier = AbilityEstimator::observable_level(&player);
     assert!(earlier > 0 && read(&player).estimated_potential == 0);
+    for day in 2..10 {
+        Fixtures::add(&mut player, TestDate::on(2026, 9, day), 6.4, 1);
+    }
+    let flat = AbilityEstimator::on(&player, date);
+    assert!(flat.projection().is_some() && flat.supported_growth() < 0.01);
     for day in 1..10 {
         Fixtures::add(&mut player, Fixtures::at(day), 8.5, 6);
     }

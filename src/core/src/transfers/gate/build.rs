@@ -45,7 +45,7 @@ use std::cell::RefCell;
 /// reads the club through it, so no two of them can disagree about it.
 pub(crate) struct Suitor<'a> {
     pub(crate) tournaments: TournamentCoverage,
-    club: &'a Club,
+    pub(crate) club: &'a Club,
     country: &'a Country,
     date: NaiveDate,
     pub country_id: u32,

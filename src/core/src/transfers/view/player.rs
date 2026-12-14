@@ -11,10 +11,11 @@
 
 mod loan;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
-use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::ScoutingRegion;
+use crate::transfers::loan::PlacementRequest;
 use crate::transfers::market::TransferListingType;
 use crate::{TransferInterestSource, TransferInterestStage};
 use chrono::NaiveDate;
@@ -134,7 +135,15 @@ impl PlayerSummaryBuilder {
         date: NaiveDate,
     ) -> PlayerSummary {
         let experience = RecruitmentExperience::read(player, date);
-        Self::with_experience(country, club, ctx, team, player, date, experience)
+        Self::with_experience(
+            country,
+            club,
+            ctx,
+            team,
+            player,
+            date,
+            (experience, YouthCampaign::read(player, date)),
+        )
     }
 
     pub(crate) fn with_experience(
@@ -144,10 +153,10 @@ impl PlayerSummaryBuilder {
         team: &Team,
         player: &Player,
         date: NaiveDate,
-        experience: RecruitmentExperience,
+        (experience, youth): (RecruitmentExperience, Option<Arc<YouthCampaign>>),
     ) -> PlayerSummary {
         let mut summary =
-            SummaryInputs::of(country, club, ctx, team, player, date).summary(experience);
+            SummaryInputs::of(country, club, ctx, team, player, date).summary(experience, youth);
         if let Some(loan) = LoanMarket::for_player(country, team, player, date) {
             loan.apply_to(&mut summary);
             summary.loan = Some(loan);
@@ -323,7 +332,11 @@ impl<'a> SummaryInputs<'a> {
             .map(|l| l.asking_price.amount)
     }
 
-    fn summary(&self, experience: RecruitmentExperience) -> PlayerSummary {
+    fn summary(
+        &self,
+        experience: RecruitmentExperience,
+        youth: Option<Arc<YouthCampaign>>,
+    ) -> PlayerSummary {
         let country = self.country;
         let club = self.club;
         let ctx = self.ctx;
@@ -343,6 +356,8 @@ impl<'a> SummaryInputs<'a> {
                 .map(|a| Arc::new(a.destinations)),
             loan: None,
             experience,
+            youth,
+            placement: PlacementRequest::of(club, player.id),
             completed_loans: player.statistics_history.completed_loans.clone(),
             player_id: player.id,
             club_id: club.id,

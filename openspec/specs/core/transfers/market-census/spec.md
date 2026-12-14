@@ -33,3 +33,41 @@ For every profiled top division the census SHALL report its top-division main-sq
 
 - **WHEN** a club enters the top division with its existing players
 - **THEN** the checkpoint accounts for its players through division membership and closes to the observed foreign and total headcounts
+
+### Requirement: Distinguish repeated evaluations from real loan negotiations
+
+An opt-in report SHALL distinguish listings, candidate evaluations, distinct player and club combinations, approaches, negotiations, withdrawals, refusals, pending outcomes and completed registrations. It SHALL preserve the date and reason at the relevant decision, distinguish a binding restriction from the weakest factor in a combined judgement, and distinguish an unrecorded reason from a sporting refusal. Observation SHALL NOT alter decisions or the random sequence.
+
+#### Scenario: A candidate is evaluated daily and declined once
+
+- **WHEN** multiple staff evaluate the same possibility across several days before one negotiation is rejected
+- **THEN** the report shows the repeated evaluations, one negotiation, its terminal stage and reason and zero registrations
+
+#### Scenario: The window ends with a pending offer
+
+- **WHEN** one offer is still pending and another agreement fails before delivery
+- **THEN** neither counts as a registration and the pending offer is distinguishable from the failed delivery
+
+#### Scenario: The observer is disabled
+
+- **WHEN** a seeded fixture is run with and without observation
+- **THEN** the choices, agreed terms, registrations and random sequence agree
+
+### Requirement: Benchmark new loans against real seasons in the same divisions
+
+The report SHALL identify the real source, season, scope, simulated dates, build, seed, match mode and participating clubs. It SHALL assign each arrival once by actual registration date and receiving division for that season. It SHALL show loan starts, active spells, players, zero-loan clubs, outbound loans, fee transfers and free signings separately. It SHALL compare matching league and tier windows, with explicit denominators, incomplete observations and differences in simulated coverage.
+
+#### Scenario: The arrivals ledger mixes internal and external moves
+
+- **WHEN** a club takes a fee-bearing loan, returns a player, promotes an academy player and signs a free agent
+- **THEN** it records one new loan and one free signing, and a separate subsequent permanent registration can count only on its effective date
+
+#### Scenario: A club is promoted and signs nobody on loan
+
+- **WHEN** the club moves up a division between seasons and borrows no players in the new season
+- **THEN** it contributes to the correct denominator and the zero-loan count, with neither inherited loans nor returns inflating new business
+
+#### Scenario: A registration does not lead to a match
+
+- **WHEN** a completed spell ends with no appearance and a second spell has yet to finish
+- **THEN** the report counts both new registrations and separates closed usage, zero eligible opportunities, missing observations and open spells when reporting starts, appearances and minutes

@@ -3627,6 +3627,7 @@ mod dev_pathway_cleanup_tests {
 
         fn dev_candidate(player_id: u32) -> LoanOutCandidate {
             LoanOutCandidate {
+                placement: None,
                 player_id,
                 reason: LoanOutReason::DevelopmentPathway,
                 status: LoanOutStatus::Identified,

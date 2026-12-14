@@ -271,6 +271,7 @@ impl SquadRows {
         // UI is honest about which slots are stand-ins.
         let (apps, goals) = Self::caps_goals(player, is_u21);
 
+        let stars = PotentialStarsView::public(player, now);
         NationalSquadPlayerDto {
             slug: player.slug(),
             first_name: player.full_name.display_first_name().to_string(),
@@ -280,8 +281,8 @@ impl SquadRows {
             club_name: String::new(),
             club_slug: String::new(),
             age: DateUtils::age(player.birth_date, now),
-            current_ability: PotentialStarsView::public(player, now).current,
-            potential_ability: PotentialStarsView::public(player, now).potential,
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             conditions: NationalSquadPlayerDto::condition_percent(player),
             international_apps: apps,
             international_goals: goals,

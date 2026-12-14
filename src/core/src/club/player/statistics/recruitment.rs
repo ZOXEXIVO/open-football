@@ -42,7 +42,7 @@ impl AppearanceTotal {
         }
     }
 
-    fn add(&mut self, row: &AppearanceEvidence) {
+    pub(super) fn add(&mut self, row: &AppearanceEvidence) {
         self.appearances += u32::from(row.appearances);
         self.starts = self
             .starts
@@ -53,6 +53,16 @@ impl AppearanceTotal {
 }
 
 impl RecruitmentObservation {
+    pub(crate) fn same_fixture(&self, other: &Self) -> bool {
+        let a = &self.example.context;
+        let b = &other.example.context;
+        a.fixture_id == b.fixture_id
+            && (a.fixture_id.is_some() || a.date == b.date)
+            && a.competition_slug == b.competition_slug
+            && a.team_id == b.team_id
+            && a.national_side == b.national_side
+    }
+
     /// Identify the performance the scout could witness and total only that
     /// fielding side's documented appearances to the day of the visit.
     pub fn from_fixture(
@@ -171,13 +181,7 @@ impl RecruitmentExperience {
             Some(_) => 0.6,
             None => 0.35,
         };
-        let level = context
-            .standard
-            .or_else(|| context.league_reputation.map(|r| f32::from(r) / 10_000.0))
-            .unwrap_or(0.35);
-        let opposition = context
-            .opponent_reputation
-            .map_or(0.0, |r| f32::from(r) / 10_000.0);
+        let level = context.observable_standard().unwrap_or(0.35);
         let stage = match context.round {
             Some(CompetitionStage::Final | CompetitionStage::SemiFinals) => 1.4,
             Some(CompetitionStage::QuarterFinals) => 1.3,
@@ -191,7 +195,7 @@ impl RecruitmentExperience {
         };
         first_team
             * (0.50 + 0.75 * minutes + 0.15 * f32::from(appearance.starts.is_some_and(|s| s > 0)))
-            * (0.65 + 0.65 * level + 0.2 * opposition)
+            * (0.65 + 0.85 * level)
             * stage
             * cup
     }

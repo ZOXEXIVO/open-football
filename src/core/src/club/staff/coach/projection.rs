@@ -3,10 +3,10 @@ use super::{
     SquadDepthChart,
 };
 use crate::club::staff::goalkeeping::KeeperRoomPlan;
-use crate::club::staff::perception::{
-    AbilityEstimator, CoachProfile, FootballObserver, PotentialEstimator,
-};
+use crate::club::staff::perception::RoleAssessment;
+use crate::club::staff::perception::{AbilityEstimator, CoachProfile, FootballObserver};
 use crate::club::team::squad_life::SquadLadder;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::{
     Person, Player, PlayerPositionType, PlayerSquadStatus, RoleFamiliarity, RoleLevels, Team,
 };
@@ -17,6 +17,7 @@ use std::ops::Range;
 #[derive(Debug, Clone, Copy)]
 pub struct ArrivalCandidate {
     pub id: u32,
+    pub(crate) evidence: Option<[RoleAssessment; 3]>,
     pub position: PlayerPositionType,
     pub roles: RoleLevels,
     pub level: u8,
@@ -28,6 +29,11 @@ impl ArrivalCandidate {
     pub fn observed(player: &Player, date: NaiveDate) -> Self {
         Self {
             id: player.id,
+            evidence: AbilityEstimator::roles(player, date).and_then(|r| {
+                r.iter()
+                    .find(|(g, _)| *g == player.position().position_group())
+                    .map(|(_, a)| *a)
+            }),
             position: player.position(),
             roles: RoleLevels::of(&player.positions),
             level: AbilityEstimator::level_on(player, date),
@@ -114,7 +120,8 @@ impl BorrowerPlayingTime {
             Some(&team.staffs.head_coach().coach_memory),
             climate.side,
             date,
-            FootballObserver::Staff {
+            FootballObserver::Coach {
+                staff: team.staffs.head_coach(),
                 profile: &CoachProfile::from_staff(team.staffs.head_coach()),
                 club: Some(team.club_id),
                 team: Some(team.id),
@@ -130,6 +137,7 @@ impl BorrowerPlayingTime {
 /// can vary between projections.
 pub(crate) struct BorrowerShirts<'a> {
     shirts: Vec<ProjectedShirt>,
+    profile: CoachProfile,
     keepers: Option<&'a KeeperRoomPlan>,
     ladder: SquadLadder,
     climate: ShareClimate,
@@ -158,6 +166,7 @@ impl<'a> BorrowerShirts<'a> {
             .collect();
         Self {
             shirts,
+            profile: CoachProfile::from_staff(team.staffs.head_coach()),
             keepers: team.staffs.keeper_plan(),
             ladder: SquadLadder::on(team, date),
             climate: *climate,
@@ -177,8 +186,14 @@ impl<'a> BorrowerShirts<'a> {
             .iter()
             .filter(|shirt| candidate.roles.can_play(shirt.position))
             .filter_map(|shirt| {
-                let share =
-                    shirt.available(candidate, &self.climate, &days, reserved, self.keepers);
+                let share = shirt.available(
+                    candidate,
+                    &self.profile,
+                    &self.climate,
+                    &days,
+                    reserved,
+                    self.keepers,
+                );
                 (share > 0.0).then_some((shirt.position, shirt.slot, share))
             })
             .max_by(|a, b| {
@@ -247,6 +262,7 @@ struct RecoveredLineup {
 }
 
 struct ProjectedShirt {
+    duty: TacticalDuty,
     position: PlayerPositionType,
     slot: usize,
     lineups: Vec<RecoveredLineup>,
@@ -297,7 +313,7 @@ impl ProjectedShirt {
             }
             let man = ShirtCandidate {
                 standing,
-                belief: PotentialEstimator::believed_growth(player, date),
+                belief: depth.belief(id),
             };
             let offset =
                 |end: NaiveDate| (end - date).num_days().clamp(0, i64::from(u16::MAX)) as u16;
@@ -365,6 +381,7 @@ impl ProjectedShirt {
             .collect();
         Self {
             position: depth.slot,
+            duty: TacticalDuty::for_shirt(depth.slot, team.tactics.as_ref()),
             slot,
             lineups,
         }
@@ -373,11 +390,28 @@ impl ProjectedShirt {
     fn available(
         &self,
         candidate: ArrivalCandidate,
+        profile: &CoachProfile,
         climate: &ShareClimate,
         days: &Range<u16>,
         reserved: &[ShirtReservation<'_>],
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
+        let assessment = candidate
+            .evidence
+            .filter(|_| candidate.position.position_group() == self.position.position_group())
+            .map(|r| {
+                r[self.duty.index()].observed_by(FootballObserver::External(profile), candidate.id)
+            })
+            .unwrap_or_default();
+        let challenger = ShirtCandidate {
+            standing: assessment
+                .for_shirt()
+                .map_or(f32::from(candidate.level), |r| {
+                    r.level - 4.0 * (1.0 - r.confidence)
+                })
+                * RoleFamiliarity::credit_at(candidate.roles.level(self.position)),
+            belief: (assessment.supported_growth() / 25.0).clamp(0.0, 1.0),
+        };
         let mut from = days.start;
         let mut share = 0.0;
         while from < days.end {
@@ -394,7 +428,7 @@ impl ProjectedShirt {
                     until = until.min(booking.days.start);
                 }
             }
-            let available = self.share(candidate, climate, from..until, held, keepers);
+            let available = self.share(candidate, challenger, climate, from..until, held, keepers);
             share += available * f32::from(until - from) / f32::from(days.end - days.start);
             from = until;
         }
@@ -404,14 +438,13 @@ impl ProjectedShirt {
     fn share(
         &self,
         candidate: ArrivalCandidate,
+        challenger: ShirtCandidate,
         climate: &ShareClimate,
         days: Range<u16>,
         held: f32,
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
         let keeper = self.position == PlayerPositionType::Goalkeeper;
-        let standing = f32::from(candidate.level)
-            * RoleFamiliarity::credit_at(candidate.roles.level(self.position));
         self.lineups
             .iter()
             .enumerate()
@@ -425,7 +458,7 @@ impl ProjectedShirt {
                 if end <= start {
                     return 0.0;
                 }
-                let mut share = lineup.available_share(standing, climate, keeper, held);
+                let mut share = lineup.available_share(challenger, climate, keeper, held);
                 if keeper
                     && let Some(declared) =
                         keepers.and_then(|room| room.arrival_share(candidate.id, lineup.declared))
@@ -441,7 +474,7 @@ impl ProjectedShirt {
 impl RecoveredLineup {
     fn available_share(
         &self,
-        standing: f32,
+        challenger: ShirtCandidate,
         climate: &ShareClimate,
         keeper: bool,
         held: f32,
@@ -453,14 +486,11 @@ impl RecoveredLineup {
         let place = self
             .men
             .iter()
-            .position(|m| m.standing < standing)
+            .position(|m| m.standing < challenger.standing)
             .unwrap_or(self.men.len());
         let mut men = Vec::with_capacity(self.men.len() + 1);
         men.extend_from_slice(&self.men[..place]);
-        men.push(ShirtCandidate {
-            standing,
-            belief: 0.0,
-        });
+        men.push(challenger);
         men.extend_from_slice(&self.men[place..]);
         let mut shares = ShirtShares::divide(climate, &men, keeper);
         if !self.floors.is_empty() {
@@ -593,6 +623,7 @@ mod tests {
         }
         let team = TestTeam::new(1).players(incumbents).build();
         let depth = ShirtDepth {
+            assessments: Default::default(),
             slot: position,
             men: vec![(1, 145.0), (2, 141.0), (3, 130.0)],
         };
@@ -600,6 +631,7 @@ mod tests {
         let sheet = ProjectedShirt::read(&team, &depth, 0, &climate, date);
         let recruit = ArrivalCandidate {
             id: 99,
+            evidence: None,
             roles: RoleLevels::natural(position),
             level: 143,
             age: 26,
@@ -626,7 +658,7 @@ mod tests {
                         }
                         men.push(ShirtCandidate {
                             standing,
-                            belief: PotentialEstimator::believed_growth(player, date),
+                            belief: depth.belief(id),
                         });
                         floors.push(
                             PlanFloor::of(player, team.staffs.head_coach().id, &climate, date)
@@ -656,7 +688,18 @@ mod tests {
                 }
                 assert_eq!(
                     sheet
-                        .share(recruit, &climate, 0..days, held, None)
+                        .share(
+                            recruit,
+                            ShirtCandidate {
+                                standing: f32::from(recruit.level)
+                                    * RoleFamiliarity::credit_at(recruit.roles.level(position)),
+                                belief: 0.0
+                            },
+                            &climate,
+                            0..days,
+                            held,
+                            None
+                        )
                         .to_bits(),
                     expected.to_bits()
                 );

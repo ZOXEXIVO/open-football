@@ -40,6 +40,7 @@ struct Decisions {
     fullbacks_by_duty: [u32; 2],
     scout_readings: Vec<ScoutReading>,
     next_starters: Vec<u32>,
+    duty_splits: usize,
     result_score: (u8, u8),
     minutes: Vec<(u32, u16)>,
 }
@@ -59,6 +60,11 @@ impl TouchlineCase {
             .filter(|(_, pos)| **pos != PlayerPositionType::DefenderLeft)
             .map(|(i, pos)| Self::player(100 + i as u32, *pos, 26, 132, date))
             .collect();
+        // The rest of the XI are established in their own shirts. The two
+        // full-backs compete for one place, without a second vacancy at centre-back.
+        for starter in &mut players {
+            TestDisplay::at_level(starter, date, 124);
+        }
         let mut senior = Self::player(
             Self::SENIOR,
             PlayerPositionType::DefenderLeft,
@@ -78,7 +84,7 @@ impl TouchlineCase {
         prospect.skills.technical.crossing = 18.0;
         prospect.skills.physical.acceleration = 18.0;
         Self::fullback_evidence(&mut senior, date, false, 7.35);
-        Self::fullback_evidence(&mut prospect, date, true, 7.75);
+        Self::fullback_evidence(&mut prospect, date, true, 7.85);
         players.extend([senior, prospect]);
         let mut team = TestTeam::new(20).club_id(2).players(players).build();
         team.tactics = Some(tactics.clone());
@@ -128,6 +134,12 @@ impl TouchlineCase {
             TestCoach::build(5, 8, 15, 5, 8, 10, 18, 18),
             TestCoach::good_youth(),
         ];
+        use crate::club::staff::CoachingStyle;
+        coaches[0].coaching_style = CoachingStyle::Authoritarian;
+        coaches[1].coaching_style = CoachingStyle::Transformational;
+        coaches[1].staff_attributes.coaching.attacking = 19;
+        coaches[1].staff_attributes.coaching.technical = 19;
+        coaches[1].staff_attributes.coaching.defending = 5;
         for (i, coach) in coaches.iter_mut().enumerate() {
             coach.id = 77 + i as u32;
             coach.contract = Some(StaffClubContract::new(
@@ -185,7 +197,7 @@ impl TouchlineCase {
             let mut line = PlayerMatchEndStats::neutral(position.position_group(), 90, grade);
             line.crosses_attempted = if reserve { 6 } else { 1 };
             line.crosses_completed = if reserve && grade > 7.0 { 5 } else { 0 };
-            line.tackles = if reserve { 1 } else { 5 };
+            line.tackles = if reserve { 3 } else { 5 };
             line.interceptions = if reserve { 0 } else { 4 };
             let team = if reserve {
                 TeamType::Reserve
@@ -318,7 +330,8 @@ impl TouchlineCase {
             .map(|(&id, line)| (id, line.minutes_played))
             .collect();
         minutes.sort_unstable();
-        let (scout_readings, next_starters) = self.settle(country.clone(), result.clone());
+        let (scout_readings, next_starters, duty_splits) =
+            self.settle(country.clone(), result.clone());
         if seed == Self::DATE_SEED {
             for change in 0..3 {
                 let mut changed = country.clone();
@@ -343,8 +356,8 @@ impl TouchlineCase {
                 }
                 let repeat = self.settle(changed, result.clone());
                 assert_eq!(
-                    (&repeat.0, &repeat.1),
-                    (&scout_readings, &next_starters),
+                    (&repeat.0, &repeat.1, repeat.2),
+                    (&scout_readings, &next_starters, duty_splits),
                     "seed {seed}, hidden input {change}"
                 );
             }
@@ -356,12 +369,52 @@ impl TouchlineCase {
             fullbacks_by_duty,
             scout_readings,
             next_starters,
+            duty_splits,
             result_score,
             minutes,
         }
     }
 
-    fn settle(&self, country: Country, mut result: MatchResult) -> (Vec<ScoutReading>, Vec<u32>) {
+    /// Compare duties on the same settled line, with the grade, minutes,
+    /// opponent and observer held fixed. Only the actions differ in relevance.
+    fn duty_splits(&self, country: &Country, fixture: &str) -> usize {
+        use super::super::role_duty::TacticalDuty;
+        country.clubs[1].teams.teams[0]
+            .players
+            .iter()
+            .filter(|player| {
+                let Some(row) = player
+                    .public_appearances(self.date)
+                    .find(|row| row.context.fixture_id.as_deref() == Some(fixture))
+                else {
+                    return false;
+                };
+                let Some(slot) = row.position else {
+                    return false;
+                };
+                let read = |duty| {
+                    RoleAssessment::fixture(
+                        player.id,
+                        row,
+                        slot,
+                        duty,
+                        FootballObserver::Public,
+                        self.date,
+                    )
+                    .for_shirt()
+                };
+                read(TacticalDuty::Defend)
+                    .zip(read(TacticalDuty::Support))
+                    .is_some_and(|(a, b)| (a.level - b.level).abs() > 0.1)
+            })
+            .count()
+    }
+
+    fn settle(
+        &self,
+        country: Country,
+        mut result: MatchResult,
+    ) -> (Vec<ScoutReading>, Vec<u32>, usize) {
         let mut world = SimulatorData::new(
             self.date.and_hms_opt(15, 0, 0).unwrap(),
             vec![Continent::new(1, "Europe".into(), vec![country], vec![])],
@@ -453,7 +506,11 @@ impl TouchlineCase {
             })
             .collect();
         scout_readings.sort_unstable_by_key(|r| r.0);
-        (scout_readings, next_starters)
+        (
+            scout_readings,
+            next_starters,
+            self.duty_splits(country, &result.id),
+        )
     }
 
     fn cup_left_backs(&self) -> [u32; 2] {
@@ -517,6 +574,14 @@ fn controlled_selection_replay() {
         assert!(!a.scout_readings.is_empty(), "seed={}", a.seed);
     }
     if case.is_none() {
+        let splits = serial.iter().map(|d| d.duty_splits).sum::<usize>();
+        println!("role-sensitive appearances={splits}");
+        if !cfg!(feature = "match-stub") {
+            assert!(
+                splits > 0,
+                "full-engine actions never affected the assessed duty"
+            );
+        }
         assert!(serial.iter().any(|d| d.scout_readings.iter().any(|obs| {
             !d.starts[1].contains(&obs.0)
                 && d.minutes
@@ -565,4 +630,144 @@ fn the_census_control_preserves_the_final_team_sheet_and_rng() {
     let baseline = replay(true);
     assert_eq!(baseline.0, [TouchlineCase::SENIOR, TouchlineCase::PROSPECT]);
     assert_eq!(replay(false), baseline);
+}
+
+#[test]
+fn web_readings_and_hidden_skills_do_not_change_the_sheet_or_omissions() {
+    use crate::club::staff::perception::CoachEye;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let case = RandomEngine::with_country_stream(1, TouchlineCase::new);
+    let mut team = case.country.clubs[1].teams.teams[0].clone();
+    team.staffs = StaffCollection::new(vec![case.coaches[1].clone()]);
+    let sheet = |t: &Team| {
+        RandomEngine::with_country_stream(910, || {
+            let squad = t.get_enhanced_match_squad(&[], &case.context());
+            let ids = |players: &[MatchPlayer]| players.iter().map(|p| p.id).collect::<Vec<_>>();
+            assert_eq!(squad.main_squad.len(), 11);
+            (
+                ids(&squad.main_squad),
+                ids(&squad.substitutes),
+                format!("{:?}", squad.selection_omissions),
+            )
+        })
+    };
+    let original = sheet(&team);
+    for p in &mut team.players.players {
+        let _ = CoachEye::ratings(
+            p,
+            team.staffs.head_coach(),
+            Some(team.club_id),
+            Some(team.id),
+            case.date,
+        );
+        p.player_attributes.current_ability = 2;
+        p.player_attributes.potential_ability = 195;
+        p.skills = PlayerSkills::flat_for_ability(197);
+    }
+    assert_eq!(sheet(&team), original);
+    let prospect = team.players.find_mut(TouchlineCase::PROSPECT).unwrap();
+    for day in 1..=15 {
+        TestDisplay::record(
+            prospect,
+            case.date - Duration::days(day * 2),
+            PlayerPositionType::DefenderLeft,
+            5.1,
+        );
+    }
+    let revised = sheet(&team);
+    assert_ne!(original.0, revised.0);
+    assert!(revised.0.contains(&TouchlineCase::SENIOR));
+}
+
+#[test]
+fn changing_the_fullback_job_reorders_the_chart_and_filed_evidence_stays_put() {
+    use crate::club::staff::coach::SquadDepthChart;
+    use crate::club::staff::perception::CoachProfile;
+    use rustc_hash::FxHashMap;
+    let case = TouchlineCase::new();
+    let team = &case.country.clubs[1].teams.teams[0];
+    let players = team.players.iter().collect::<Vec<_>>();
+    let slot = PlayerPositionType::DefenderLeft;
+    let first = |shape| {
+        let chart =
+            SquadDepthChart::build(&players, &Tactics::new(shape), None, None, 0.0, case.date);
+        chart.shirts().iter().find(|s| s.slot == slot).unwrap().men[0].0
+    };
+    assert_eq!(first(MatchTacticType::T442), TouchlineCase::SENIOR);
+    assert_eq!(first(MatchTacticType::T433), TouchlineCase::PROSPECT);
+    let mut coach = case.coaches[0].clone();
+    let profile = CoachProfile::from_staff(&coach);
+    let p = team.players.find(TouchlineCase::PROSPECT).unwrap();
+    let duty = TacticalDuty::for_shirt(slot, Some(&Tactics::new(MatchTacticType::T433)));
+    let assessment = RoleAssessment::read(
+        p,
+        slot,
+        duty,
+        FootballObserver::External(&profile),
+        case.date,
+    );
+    let mut reads = FxHashMap::default();
+    reads.insert(p.id, (slot, assessment));
+    let memory = &mut coach.coach_memory;
+    assert!(memory.file_match(team.id, "cup", "final", case.date, &reads));
+    assert!(!memory.file_match(team.id, "cup", "final", case.date, &reads));
+    reads.clear();
+    assert!(memory.file_match(
+        team.id,
+        "cup",
+        "next",
+        case.date.succ_opt().unwrap(),
+        &reads
+    ));
+    let filed = memory.filed_for(team.id, "cup", "final").unwrap();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(
+        (filed[0].date, filed[0].duty),
+        (case.date, TacticalDuty::Attack)
+    );
+    assert_eq!(Some(filed[0].level), assessment.for_shirt());
+}
+
+#[test]
+fn the_coach_can_split_a_close_pair_before_a_plan_review() {
+    use crate::club::staff::perception::AbilityEstimator;
+    let seed = RandomEngine::hold_seed_for_test(17);
+    let case = RandomEngine::with_country_stream(1, TouchlineCase::new);
+    let mut team = case.country.clubs[1].teams.teams[0].clone();
+    let mut coach = case.coaches[0].clone();
+    coach.staff_attributes.knowledge.judging_player_ability = 20;
+    team.staffs = StaffCollection::new(vec![coach]);
+    let pick = |team: &Team| {
+        RandomEngine::with_country_stream(53, || {
+            team.get_enhanced_match_squad(&[], &case.context())
+                .main_squad
+                .iter()
+                .find(|p| p.tactical_position.current_position == PlayerPositionType::DefenderLeft)
+                .unwrap()
+                .id
+        })
+    };
+    let identical = team.players.find(TouchlineCase::SENIOR).unwrap().clone();
+    let twin = team.players.find_mut(TouchlineCase::PROSPECT).unwrap();
+    *twin = identical;
+    twin.id = TouchlineCase::PROSPECT;
+    for (a, b) in [(121, 131), (131, 121)] {
+        for (id, level) in [(TouchlineCase::SENIOR, a), (TouchlineCase::PROSPECT, b)] {
+            let p = team.players.find_mut(id).unwrap();
+            p.statistics = Default::default();
+            p.training_history = Default::default();
+            TestDisplay::at_level(p, case.date, level);
+            let reading = AbilityEstimator::on(p, case.date).for_shirt().unwrap();
+            assert!((115.0..132.0).contains(&reading.level));
+        }
+        assert_eq!(
+            pick(&team),
+            if a > b {
+                TouchlineCase::SENIOR
+            } else {
+                TouchlineCase::PROSPECT
+            }
+        );
+    }
+    drop(seed);
 }

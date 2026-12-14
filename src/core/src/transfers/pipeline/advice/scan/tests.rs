@@ -217,6 +217,7 @@ fn a_remembered_foreign_player_is_read_before_he_is_recommended() {
     let mut club = Fx::scannable_club(1);
     for player_id in [61, 62, 63] {
         club.transfer_plan.remember_known_player(KnownPlayerMemory {
+            projection: None,
             evidence: None,
             player_id,
             last_known_club_id: 70,

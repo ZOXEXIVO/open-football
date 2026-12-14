@@ -3,6 +3,7 @@ use crate::PlayerPositionType;
 use crate::club::staff::perception::{CoachProfile, FootballObserver};
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::shared::{Currency, CurrencyValue};
+use crate::transfers::gate::MoveTerms;
 use crate::transfers::market::{TransferListing, TransferListingType};
 use crate::transfers::pipeline::TransferNeedPriority;
 use crate::transfers::pipeline::approach::ApproachPass;
@@ -693,6 +694,7 @@ fn old_interest_and_an_approval_cannot_replace_a_missing_market_reading() {
         .unwrap();
     let plan = &mut fx.home.clubs[0].transfer_plan;
     plan.remember_known_player(KnownPlayerMemory {
+        projection: None,
         evidence: row.experience.sample().cloned(),
         player_id: 81,
         last_known_club_id: row.club_id,

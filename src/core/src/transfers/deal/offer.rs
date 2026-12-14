@@ -4,6 +4,7 @@ use crate::club::board::mandate::ProspectDestination;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
+use crate::transfers::loan::PlacementRequest;
 use crate::{PlayerClubContract, PlayerSquadStatus};
 use chrono::{Months, NaiveDate};
 
@@ -118,6 +119,8 @@ pub struct PersonalTermsOffer {
     pub arrival_assessment: Option<ArrivalCandidate>,
     /// The alternative football the parent coach plans for him.
     pub home_share: Option<f32>,
+    /// Minimum acceptable role. The signed commitment lives in playing_time.
+    pub placement_request: Option<PlacementRequest>,
     /// Borrower's annual contribution to the existing loan player's wage.
     pub borrower_wage: Option<u32>,
     /// Agreed per-start fee. Zero waives the fee, absence uses the ordinary loan calculation.

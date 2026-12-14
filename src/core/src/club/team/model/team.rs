@@ -318,7 +318,8 @@ impl Team {
         let mut plan = take(&mut coach.squad_plan);
         let memory = take(&mut coach.coach_memory);
         let changes = plan.revise(&PlanReading {
-            observer: FootballObserver::Staff {
+            observer: FootballObserver::Coach {
+                staff: coach,
                 profile: &CoachProfile::from_staff(coach),
                 club: Some(self.club_id),
                 team: Some(self.id),

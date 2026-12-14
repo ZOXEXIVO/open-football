@@ -4416,6 +4416,7 @@ mod development_pathway_protection_tests {
                     club.transfer_plan
                         .loan_out_candidates
                         .push(LoanOutCandidate {
+                            placement: None,
                             player_id: Self::PLAYER_ID,
                             reason: LoanOutReason::DevelopmentPathway,
                             status: LoanOutStatus::Listed,
@@ -5348,7 +5349,7 @@ mod seller_fee_floor_tests {
                     &mut target,
                     Self::date() - chrono::Duration::days(days_ago),
                     shirt,
-                    8.1,
+                    7.5,
                 );
             }
             let mut better_a = Ff::player(

@@ -83,7 +83,7 @@ pub struct AcademyPlayer {
     pub potential_ability: StarRating,
     /// Assessed-ceiling sort key on the full 1..200 scale (finer than
     /// the 0..5 star band above). Staff belief, never the hidden PA.
-    pub potential_sort: u8,
+    pub potential_sort: Option<f32>,
     pub conditions: u8,
     /// i18n key for the phase — translated by the template.
     pub phase_key: &'static str,
@@ -208,7 +208,6 @@ impl TeamAcademyPage {
         now: chrono::NaiveDate,
         scorer: &AcademyReadinessScorer,
     ) -> Vec<AcademyPlayer> {
-        let head_coach = team.staffs.head_coach();
         let mut players: Vec<AcademyPlayer> = club
             .academy
             .players
@@ -221,7 +220,7 @@ impl TeamAcademyPage {
                 let phase = AcademyPlayerPhase::from_age(age);
                 let readiness = scorer.score(p, now);
 
-                let view = PotentialStarsView::for_club(p, head_coach, Some(club.id), None, now);
+                let view = PotentialStarsView::for_academy(p, team, now);
                 Some(AcademyPlayer {
                     _id: p.id,
                     first_name: p.full_name.display_first_name().to_string(),
@@ -246,12 +245,12 @@ impl TeamAcademyPage {
             })
             .collect();
 
-        // Default sort: phase ASC, readiness DESC, raw PA DESC.
+        // Default sort: phase ASC, readiness DESC, coach projection DESC.
         players.sort_by(|a, b| {
             a.phase_sort
                 .cmp(&b.phase_sort)
                 .then_with(|| b.readiness.cmp(&a.readiness))
-                .then_with(|| b.potential_sort.cmp(&a.potential_sort))
+                .then_with(|| PotentialStarsView::descending(a.potential_sort, b.potential_sort))
         });
 
         players

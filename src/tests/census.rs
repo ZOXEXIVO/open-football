@@ -3,6 +3,7 @@ use std::cmp::Reverse;
 use std::env::var;
 use std::thread::available_parallelism;
 mod bands;
+mod ratings;
 mod spartak;
 use spartak::SpartakKeepers;
 
@@ -583,6 +584,8 @@ async fn shipped_world_selection_census() {
     let mut draws = 0;
     let mut goalless = 0;
     let mut readout = SeasonReadout::default();
+    let mut ratings = ratings::RatingCensus::default();
+    ratings.sample(&world, 0, days);
     for day in 1..=days {
         let date = world.date;
         let result = FootballSimulator::simulate(&mut world).await;
@@ -607,6 +610,9 @@ async fn shipped_world_selection_census() {
             spartak.report(&world, day);
         }
         census.pending.lock().unwrap().clear();
+        if day == days / 2 || day == days {
+            ratings.sample(&world, day, days);
+        }
         if day % 7 == 0 || day == days {
             println!(
                 "seed=17 workers={workers} day={day} matches={matches} elapsed_s={:.3}",

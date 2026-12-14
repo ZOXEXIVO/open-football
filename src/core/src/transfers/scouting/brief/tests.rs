@@ -61,6 +61,10 @@ impl KeeperSearch {
     fn appearance(p: &mut Player, day: NaiveDate, squad: TeamType, crosses: bool) {
         let mut line = PlayerMatchEndStats::neutral(Self::GK.position_group(), 90, 6.4);
         if crosses {
+            // His claims stand out even on two difficult days as a shot stopper.
+            line.shots_faced = 7;
+            line.saves = 1;
+            line.match_rating = 5.1;
             line.aerial_duels = Some(AerialDuels {
                 attempts: 8,
                 wins: 8,
@@ -130,7 +134,7 @@ impl KeeperSearch {
             .clubs(vec![
                 Self::buyer(1, 140, TransferNeedReason::QualityUpgrade),
                 Self::buyer(2, 130, TransferNeedReason::QualityUpgrade),
-                Self::buyer(3, 60, TransferNeedReason::DepthCover),
+                Self::buyer(3, 54, TransferNeedReason::DepthCover),
                 Self::buyer(4, 140, TransferNeedReason::DevelopmentSigning),
                 TestClub::new(9)
                     .reputation(6500)
@@ -475,6 +479,10 @@ fn a_new_brief_or_new_football_can_reverse_a_pass_and_produce_a_report() {
         Arc::make_mut(&mut evidence.context).opponent_reputation = Some(9500);
         keeper.statistics.add_appearance_evidence(evidence);
     }
+    country.clubs[1].finance.transfer_budget =
+        Some(CurrencyValue::new(95_000_000.0, Currency::Usd));
+    country.clubs[1].transfer_plan.scouting_assignments[0].max_budget = 85_000_000.0;
+    country.clubs[1].transfer_plan.transfer_requests[0].budget_allocation = 85_000_000.0;
     let job = ScoutingJob::assigned(&country.clubs[1].transfer_plan.scouting_assignments[0]);
     let summary = ScoutingPass::collect_player_pool(&country, later, false);
     let player = summary.iter().find(|p| p.player_id == id).unwrap();

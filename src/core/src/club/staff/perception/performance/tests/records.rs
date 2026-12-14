@@ -1,0 +1,143 @@
+use super::*;
+use crate::club::player::statistics::TestDisplay;
+use crate::club::player::training::observation::TrainingPlace;
+use chrono::Duration;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+impl Fixtures {
+    pub(super) fn game(
+        position: PlayerPositionType,
+        date: NaiveDate,
+        grade: f32,
+        rep: u16,
+    ) -> AppearanceEvidence {
+        let mut player = Self::player();
+        let mut line = PlayerMatchEndStats::neutral(position.position_group(), 90, grade);
+        line.passes_attempted = 34;
+        line.passes_completed = 27;
+        match position.position_group() {
+            PlayerFieldPositionGroup::Goalkeeper => {
+                line.shots_faced = 5;
+                line.saves = 4;
+            }
+            PlayerFieldPositionGroup::Defender => {
+                line.pressures = 10;
+                line.successful_pressures = 4;
+                line.tackles = 2;
+                line.interceptions = 2;
+            }
+            PlayerFieldPositionGroup::Midfielder => {
+                line.progressive_passes = 4;
+                line.key_passes = 1;
+            }
+            PlayerFieldPositionGroup::Forward => {
+                line.shots_total = 4;
+                line.shots_on_target = 2;
+            }
+        }
+        TestDisplay::record_line(&mut player, date, position, &line);
+        let mut row = player.statistics.appearance_evidence()[0].clone();
+        let context = Arc::make_mut(&mut row.context);
+        context.league_reputation = Some(rep);
+        context.opponent_reputation = Some(rep);
+        row
+    }
+
+    pub(super) fn session(
+        position: PlayerPositionType,
+        date: NaiveDate,
+        grade: f32,
+    ) -> SessionReport {
+        SessionReport {
+            drill: None,
+            registration: 4,
+            date,
+            place: TrainingPlace {
+                club: Some(12),
+                team: Some(21),
+            },
+            session: match position.position_group() {
+                PlayerFieldPositionGroup::Goalkeeper => TrainingType::GoalkeeperTraining,
+                PlayerFieldPositionGroup::Defender => TrainingType::Defending,
+                PlayerFieldPositionGroup::Midfielder => TrainingType::Passing,
+                PlayerFieldPositionGroup::Forward => TrainingType::Shooting,
+            },
+            ordinal: 0,
+            coach: 12,
+            position,
+            grade,
+        }
+    }
+
+    pub(super) fn youth(row: &mut AppearanceEvidence) {
+        let c = Arc::make_mut(&mut row.context);
+        c.team_type = Some(TeamType::U18);
+        c.competition = Some(AppearanceCompetition::Friendly);
+        c.side.league_slug.clone_from(&c.competition_slug);
+        c.team_id = Some(22);
+        c.league_reputation = Some(750);
+        c.opponent_reputation = Some(700);
+    }
+}
+
+#[test]
+fn controlled_records_cover_each_role_and_distinct_spells() {
+    use PlayerPositionType::{DefenderLeft, Goalkeeper, MidfielderCenter, Striker};
+    for slot in [Goalkeeper, DefenderLeft, MidfielderCenter, Striker] {
+        let mut p = TestPlayer::new(401)
+            .position(slot)
+            .age(17)
+            .on(Fixtures::at(28))
+            .build();
+        for week in 0..8 {
+            let date = Fixtures::at(28) - Duration::weeks(7 - week);
+            let mut row = Fixtures::game(slot, date, 6.2 + week as f32 * 0.2, 7500);
+            let bucket = match week {
+                0..=3 => {
+                    Fixtures::youth(&mut row);
+                    &mut p.friendly_statistics
+                }
+                4 => {
+                    Arc::make_mut(&mut row.context).competition =
+                        Some(AppearanceCompetition::Friendly);
+                    row.performance = None;
+                    &mut p.friendly_statistics
+                }
+                5 => {
+                    row.minutes = Some(22);
+                    row.starts = Some(0);
+                    &mut p.statistics
+                }
+                _ => {
+                    row.is_loan = true;
+                    Arc::make_mut(&mut row.context).team_id = Some(42);
+                    &mut p.statistics
+                }
+            };
+            assert!(bucket.add_appearance_evidence(row));
+            let report = Fixtures::session(slot, date, 9.0 + week as f32);
+            p.training_history.record_session(&report);
+            p.training_history.record_session(&report);
+        }
+        let rows: Vec<_> = p.public_appearances(Fixtures::at(28)).collect();
+        assert_eq!(rows.iter().filter(|r| r.competitive_youth()).count(), 4);
+        assert_eq!(rows.iter().filter(|r| r.is_loan).count(), 2);
+        assert_eq!(
+            rows.iter()
+                .map(|r| r.context.fixture_id.as_ref().unwrap())
+                .collect::<HashSet<_>>()
+                .len(),
+            8
+        );
+        assert_eq!(p.training_history.session_reports().count(), 8);
+        assert!(rows.iter().all(|r| matches!(r.minutes, Some(22 | 90))));
+        assert_eq!(
+            rows.iter()
+                .filter_map(|r| r.performance?.rating)
+                .filter(|g| (6.0..8.0).contains(g))
+                .count(),
+            7
+        );
+    }
+}

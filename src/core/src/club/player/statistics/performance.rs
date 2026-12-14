@@ -15,6 +15,10 @@ use std::sync::Arc;
 /// Individual facts retained from a settled stat line. An absent line or
 /// rating is distinct from a recorded match in which the player had no shots.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "career-census",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct MatchPerformance {
     pub group: PlayerFieldPositionGroup,
     pub rating: Option<f32>,
@@ -137,10 +141,47 @@ impl TestDisplay {
     }
 
     pub(crate) fn at_level(player: &mut crate::Player, date: chrono::NaiveDate, level: u8) {
-        let rating = (6.5 + (f32::from(level) - 93.0) / 23.0).clamp(1.0, 10.0);
+        use crate::ClubLevelAnchor;
+        use chrono::Duration;
+        // Interpolate between representative campaigns, from struggling
+        // in a local division to excelling against elite opponents.
+        let cases = [
+            (0., 0., -1.67),
+            (50., 0., 0.0),
+            (70., 2250., 0.0),
+            (88., 4000., 0.0),
+            (110., 5750., 0.0),
+            (130., 7250., 0.0),
+            (145., 9000., 0.0),
+            (162., 9000., 0.567),
+            (180., 9500., 0.87),
+            (200., 10000., 1.27),
+        ];
         let role = player.position();
+        let target = ClubLevelAnchor::reporting_level(f32::from(level), role.position_group());
+        let pair = cases.windows(2).find(|p| p[1].0 >= target).unwrap();
+        let (lo, league, grade) = pair[0];
+        let (hi, stronger, better) = pair[1];
+        let t = (target - lo) / (hi - lo);
+        let rep = (league + (stronger - league) * t) as u16;
         for week in 1..=8 {
-            Self::record(player, date - chrono::Duration::weeks(week), role, rating);
+            let variation = if week % 2 == 0 { -0.12 } else { 0.12 };
+            let neutral = super::PlayerStatistics::neutral_rating(role.position_group());
+            let day = date - Duration::weeks(week);
+            Self::record(
+                player,
+                day,
+                role,
+                neutral + grade + (better - grade) * t + variation,
+            );
+            let records = Arc::make_mut(player.statistics.appearances.as_mut().unwrap());
+            let row = records
+                .iter_mut()
+                .find(|r| r.context.date == Some(day))
+                .unwrap();
+            let c = Arc::make_mut(&mut row.context);
+            c.league_reputation = Some(rep);
+            c.opponent_reputation = Some(rep);
         }
     }
 

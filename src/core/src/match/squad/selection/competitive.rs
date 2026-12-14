@@ -967,9 +967,9 @@ impl SelectionScoringContext<'_> {
             return 0.0;
         };
         OpponentMatchupScorer::from_reads(
-            self.engine.reading(player, TacticalDuty::Attack),
-            self.engine.reading(player, TacticalDuty::Defend),
-            self.engine.reading(player, TacticalDuty::Support),
+            self.engine.reading_for(player, slot, TacticalDuty::Attack),
+            self.engine.reading_for(player, slot, TacticalDuty::Defend),
+            self.engine.reading_for(player, slot, TacticalDuty::Support),
             slot,
             &model.opponent_profile,
         )

@@ -1049,14 +1049,7 @@ impl PlayerViewModel {
         now: chrono::NaiveDate,
     ) -> PlayerViewModel {
         let (country_slug, country_code, country_name) = Self::country(data, player);
-        let head_coach = team.staffs.head_coach();
-        let stars = PotentialStarsView::for_club(
-            player,
-            head_coach,
-            Some(team.club_id),
-            Some(team.id),
-            now,
-        );
+        let stars = PotentialStarsView::for_team(player, team, now);
         let league_reputation = team
             .league_id
             .and_then(|lid| data.league(lid))
@@ -1105,6 +1098,7 @@ impl PlayerViewModel {
         player: &Player,
         now: chrono::NaiveDate,
     ) -> PlayerViewModel {
+        let stars = PotentialStarsView::public(player, now);
         let (country_slug, country_code, country_name) = Self::country(data, player);
 
         PlayerViewModel {
@@ -1118,8 +1112,8 @@ impl PlayerViewModel {
             country_name,
             skills: PlayerSkillsDto::build(player),
             conditions: PlayerConditions::of(player),
-            current_ability: PotentialStarsView::public(player, now).current,
-            potential_ability: PotentialStarsView::public(player, now).potential,
+            current_ability: stars.current,
+            potential_ability: stars.potential,
             value: String::from("-"),
             preferred_foot: i18n.t(player.preferred_foot.as_i18n_key()).to_string(),
             player_attributes: PlayerAttributesDto::build(player),

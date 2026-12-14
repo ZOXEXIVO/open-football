@@ -57,3 +57,25 @@ Every market route SHALL be able to find a loanee once by player identity. The l
 
 - **WHEN** a loan ends or ownership changes between an observation and an approach
 - **THEN** the next action uses the current authority and status, retains historical attribution and cannot proceed on a stale seller
+
+### Requirement: Market records distinguish competitive youth form from senior experience
+
+The market SHALL preserve a player's recent competitive youth performances separately from official senior football. Domestic searches, covered foreign searches and direct lookups on the same date SHALL agree on the available facts. The record SHALL identify the fielding side, competition, dates and role where known, including for a guest or loanee. It SHALL preserve known starts, substitute appearances, minutes, goals, assists and performance evidence. Missing details SHALL remain unknown. The registration holder, seller and fielding side SHALL retain their distinct meanings.
+
+#### Scenario: An attacking midfielder plays only for the borrower's U19 side
+
+- **WHEN** a player on loan from another country records 19 starts, two substitute appearances, 18 goals and two assists in the borrower's scheduled U19 league and has no senior appearances
+- **THEN** a local lookup and a covered foreign search each find one player with 21 U19 appearances, 18 goals, two assists and zero senior appearances
+- **AND** the U19 side receives credit for the performances and the contracting owner retains authority over a future move
+
+#### Scenario: League fixtures and exhibitions share a statistics category
+
+- **WHEN** a player scores twice in a scheduled youth league match and three times in a preseason friendly, then stays on the bench in the next league fixture
+- **THEN** his competitive youth record includes one appearance and two goals, even when both played fixtures share the same statistics category
+- **AND** a missing individual rating supplies no performance grade
+
+#### Scenario: A guest changes squad across a season boundary
+
+- **WHEN** a U20 player starts a U18 league fixture as an eligible guest, later changes his regular squad and the season rolls over
+- **THEN** the market still attributes that recent performance once to the U18 side on its original date, including during the transfer window
+- **AND** a later senior appearance contributes only to the appropriate senior record and future fixtures contribute nothing on the earlier date

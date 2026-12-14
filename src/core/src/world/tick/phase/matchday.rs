@@ -4,6 +4,7 @@ use crate::continent::ContinentBuildOutput;
 use crate::country::result::transfers::NegotiationPass;
 use crate::country::result::transfers::{GlobalFreeAgentPool, GlobalFreeAgentSummary};
 use crate::league::result::WorldSnapshot;
+use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::knowledge::PlacementReachIndex;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::scouting::ScoutingPass;
@@ -96,6 +97,11 @@ impl MatchdayPhase {
         data.share_scout_tips(today);
         let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
         let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
+        if window_open_somewhere
+            && let Some(market) = WorldPool::new(&world_pool, &world_index).development
+        {
+            LoanPipeline::review_placements(data, market, today);
+        }
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);
         let placement_reach = if window_open_somewhere {
             data.collect_placement_reach()

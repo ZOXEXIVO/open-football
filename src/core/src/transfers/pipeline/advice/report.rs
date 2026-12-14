@@ -263,7 +263,8 @@ impl AdviceReport {
         let seen = suitor
             .tournaments
             .observed(&row.experience)
-            .or_else(|| row.experience.sample());
+            .or_else(|| row.experience.sample())
+            .or_else(|| row.youth.as_ref()?.sample());
         let (role, observer, observed, attended, evidence) = if let Some((b, role)) = file
             && public.latest_match <= role.latest_match
         {
@@ -285,7 +286,7 @@ impl AdviceReport {
         let mut decision = job.follow_up(role);
         if request.horizon() == RecruitmentHorizon::Development
             && row.age > request.preferred_age_max
-            && role.projection().is_none_or(|p| p.level <= current.level)
+            && role.supported_growth() < 1.0
         {
             decision = FollowUp::Pass;
         }
@@ -313,6 +314,9 @@ impl AdviceReport {
         Some((
             decision,
             ReportBasis {
+                current: role.for_shirt(),
+                projection: role.projection(),
+                fixture: file.and_then(|(b, _)| b.fixture).filter(|_| attended),
                 advice: Some(Self {
                     origin,
                     role,

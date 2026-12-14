@@ -45,6 +45,11 @@ impl Default for PlayerTrainingHistory {
 }
 
 impl PlayerTrainingHistory {
+    #[cfg(test)]
+    pub(crate) fn record_session(&mut self, report: &SessionReport) {
+        self.file_session(report);
+    }
+
     pub fn new() -> Self {
         PlayerTrainingHistory {
             records: Vec::new(),

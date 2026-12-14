@@ -267,6 +267,9 @@ impl PerformancePages {
         let slug = player.slug();
         let mut report = DetailedScoutingReport {
             basis: Some(ReportBasis {
+                current: None,
+                projection: None,
+                fixture: None,
                 advice: None,
                 confidence: 0.75,
                 date: today,
@@ -366,7 +369,7 @@ impl RatingGroups {
         let label = format!("role=\"img\" aria-label=\"{score}/5\"");
         assert!(group.starts_with(&label), "{group}");
         let title = format!(
-            "title=\"{} · {} · {} 20%\"",
+            "title=\"{} · {} · {} 13%\"",
             i18n.t("assessment_public"),
             i18n.t("assessment_provisional"),
             i18n.t("assessment_confidence")
@@ -391,7 +394,7 @@ impl RatingGroups {
 }
 
 #[test]
-fn watchlist_distinguishes_unavailable_and_zero_star_ratings() {
+fn watchlist_distinguishes_unavailable_and_one_star_ratings() {
     let mut world = WatchlistFixture::world();
     let today = WatchlistFixture::today();
     for (id, grade) in [(FREE_AGENT, 2.7), (ON_TEAM, 6.5)] {
@@ -427,7 +430,12 @@ fn watchlist_distinguishes_unavailable_and_zero_star_ratings() {
     ] {
         RatingGroups::assert_missing(group, &template.i18n);
     }
-    RatingGroups::assert_known(free_agent_ability, "0", &template.i18n, ["star"; 5]);
+    RatingGroups::assert_known(
+        free_agent_ability,
+        "1",
+        &template.i18n,
+        ["star provisional", "star", "star", "star", "star"],
+    );
     RatingGroups::assert_known(
         striker_ability,
         "2.5",
@@ -477,13 +485,13 @@ fn rendered_search_debug_tactics_and_localised_reports_follow_the_same_performan
                 };
                 RatingGroups::assert_known(
                     ability,
-                    "3",
+                    "4",
                     &english,
                     [
                         "star provisional",
                         "star provisional",
                         "star provisional",
-                        "star",
+                        "star provisional",
                         "star",
                     ],
                 );
@@ -522,5 +530,186 @@ fn rendered_search_debug_tactics_and_localised_reports_follow_the_same_performan
                 }
             }
             assert_eq!(pictures[0], pictures[1]);
+        });
+}
+
+#[test]
+fn responsible_youth_coach_and_parent_have_their_own_readings() {
+    use core::club::mind::organs::memory::ActorRef;
+    use core::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+    let date = WatchlistFixture::today();
+    let mut team = WatchlistFixture::team(Vec::new());
+    team.team_type = TeamType::U18;
+    let mut player = PerformanceFixture::player(71, "Junior", PlayerPositionType::Striker);
+    player.birth_date = NaiveDate::from_ymd_opt(2013, 1, 1).unwrap();
+    let public = PotentialStarsView::public(&player, date);
+    assert_eq!(PotentialStarsView::for_team(&player, &team, date), public);
+    let mut coach = StaffStub::build();
+    coach.id = 19;
+    coach.contract = Some(StaffClubContract::new(
+        20000,
+        NaiveDate::from_ymd_opt(2031, 6, 30).unwrap(),
+        StaffPosition::Coach,
+        StaffStatus::Active,
+    ));
+    team.staffs.staffs.push(coach);
+    team.staffs.responsibility.training.training_youth_team = Some(19);
+    let team_read = PotentialStarsView::for_team(&player, &team, date);
+    assert_eq!(team_read.current.source, "staff_coach");
+    assert!(team_read.current.provisional && team_read.potential.provisional);
+    assert_eq!(
+        team_read,
+        PotentialStarsView::for_academy(&player, &team, date)
+    );
+    let mut parent = StaffStub::build();
+    parent.id = 77;
+    let context = parent.mind_context(date, 31);
+    parent
+        .mind
+        .form_judgement(ActorRef::player(player.id), 0.60, 0.78, &context);
+    assert_ne!(
+        team_read,
+        PotentialStarsView::for_club(&player, &parent, None, None, date)
+    );
+    team.players.players.push(PerformanceFixture::player(
+        2,
+        "Newcomer",
+        PlayerPositionType::Striker,
+    ));
+    assert_eq!(
+        team_read,
+        PotentialStarsView::for_team(&player, &team, date)
+    );
+    team.staffs.staffs.clear();
+    assert_eq!(PotentialStarsView::for_team(&player, &team, date), public);
+    assert_eq!(
+        PotentialStarsView::for_academy(&player, &team, date),
+        public
+    );
+}
+
+impl PerformancePages {
+    fn rated_world(day: i64) -> SimulatorData {
+        use chrono::Duration;
+        use core::{CallUpReason, NationalSquadPlayer};
+        let mut world = WatchlistFixture::world();
+        let today = WatchlistFixture::today();
+        world.date += Duration::days(day);
+        let country = &mut world.continents[0].countries[0];
+        country.national_team.squad.push(NationalSquadPlayer {
+            player_id: ON_TEAM,
+            club_id: 10,
+            team_id: 100,
+            primary_reason: CallUpReason::CurrentForm,
+            secondary_reasons: Vec::new(),
+        });
+        let mut junior = PerformanceFixture::player(70, "Scholar", PlayerPositionType::Striker);
+        junior.birth_date = NaiveDate::from_ymd_opt(2013, 1, 1).unwrap();
+        let club = &mut country.clubs[0];
+        let first = &mut club.teams.teams[0].players.players[0];
+        for i in 1..=day / 5 {
+            let at = today + Duration::days(i * 5);
+            let name = format!("game-{i}");
+            let grade = if i <= 8 {
+                5.4
+            } else if i <= 16 {
+                8.6
+            } else {
+                4.7
+            };
+            PerformanceFixture::display(first, at, &name, grade, Some(6800), TeamType::Main);
+            PerformanceFixture::display(&mut junior, at, &name, grade, Some(720), TeamType::U18);
+            PerformanceFixture::display(
+                &mut world.free_agents[0],
+                at,
+                &name,
+                grade,
+                Some(6800),
+                TeamType::Main,
+            );
+        }
+        club.academy.players.players.push(junior);
+        world.reconcile_indexes();
+        world
+    }
+
+    async fn ratings(day: i64) -> Vec<Vec<String>> {
+        use crate::countries::free_agents::routes::CountryFreeAgentsRoutes;
+        use crate::countries::squad::routes::CountrySquadRoutes;
+        use crate::teams::academy::routes::TeamAcademyRoutes;
+        use crate::teams::get::routes::TeamGetRoutes;
+        let world = Self::rated_world(day);
+        let key = WatchlistFixture::key(&world, ON_TEAM);
+        let slug = world.player(ON_TEAM).unwrap().slug();
+        let lang = I18nManager::new().for_lang("en");
+        let watch = WatchlistRowsTemplate {
+            players: WatchlistRows::resolve(&world, &[key], &lang, "en"),
+            lang: "en".into(),
+            i18n: lang,
+        }
+        .render()
+        .unwrap();
+        let app = TeamGetRoutes::router()
+            .merge(TeamAcademyRoutes::router())
+            .merge(PlayerGetRoutes::create())
+            .merge(CountrySquadRoutes::router())
+            .merge(CountryFreeAgentsRoutes::router())
+            .with_state(WatchlistFixture::state(world));
+        let extract = |html: &str| {
+            let ratings = html
+                .split("role=\"img\" aria-label=\"")
+                .skip(1)
+                .filter_map(|s| s.split_once('"').map(|(score, _)| score))
+                .filter(|s| s.ends_with("/5") || *s == "Unknown")
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(ratings.len(), 2, "{ratings:?}");
+            ratings
+        };
+        let mut scores = vec![extract(&watch)];
+        for url in [
+            "/en/teams/paris",
+            &format!("/en/players/{slug}"),
+            "/en/countries/france",
+            "/en/countries/france/free-agents",
+            "/en/teams/paris/academy",
+        ] {
+            let pair = extract(&Self::get(&app, url).await);
+            assert_eq!(pair, extract(&Self::get(&app, url).await), "{url}");
+            scores.push(pair);
+        }
+        scores
+    }
+}
+
+#[test]
+fn all_six_views_follow_upgrades_and_downgrades() {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let early = PerformancePages::ratings(40).await;
+            let peak = PerformancePages::ratings(80).await;
+            let late = PerformancePages::ratings(240).await;
+            for i in 0..6 {
+                for field in 0..2 {
+                    let score = |view: &[Vec<String>]| {
+                        view[i][field]
+                            .trim_end_matches("/5")
+                            .parse::<f32>()
+                            .unwrap()
+                    };
+                    assert!(
+                        score(&early) < score(&peak) && score(&late) < score(&peak),
+                        "{i} {early:?} {peak:?} {late:?}"
+                    );
+                }
+                if i < 4 {
+                    assert_eq!(peak[i], peak[0]);
+                }
+            }
+            assert_eq!(peak[5][1], "5/5");
+            assert!(matches!(peak[5][0].as_str(), "1/5" | "1.5/5" | "2/5"));
         });
 }

@@ -17,7 +17,8 @@ pub(crate) struct SeniorRole {
 impl SeniorRole {
     pub fn read(player: &Player, shirt: PlayerPositionType, main: &Team, date: NaiveDate) -> Self {
         let profile = CoachProfile::from_staff(main.staffs.head_coach());
-        let observer = FootballObserver::Staff {
+        let observer = FootballObserver::Coach {
+            staff: main.staffs.head_coach(),
             profile: &profile,
             club: Some(main.club_id),
             team: Some(main.id),
@@ -69,9 +70,7 @@ impl SeniorRole {
                 },
                 |minutes| (minutes as f32 / 90.0).min(games * 1.35),
             );
-            let standard = context
-                .standard
-                .or_else(|| context.league_reputation.map(|r| f32::from(r) / 10000.0));
+            let standard = context.observable_standard();
             let comparable = standard.map_or(
                 if context.club_id == Some(main.club_id) {
                     1.0

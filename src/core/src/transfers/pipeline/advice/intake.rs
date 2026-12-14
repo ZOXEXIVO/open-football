@@ -4,7 +4,7 @@ use super::jobs::AdviceJobs;
 use super::report::AdviceReport;
 use crate::transfers::MarketMap;
 use crate::transfers::gate::build::Suitor;
-use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
+use crate::transfers::gate::{PursuitAction, TransferMovePlausibility};
 use crate::transfers::pipeline::{
     ClubTransferPlan, FileObservation, FileReading, PlayerSummary, RecommendationSource,
     RecommendationType, RecruitmentHorizon, ReportBasis, ScoutMatchAssignment, ShortlistCandidate,
@@ -141,7 +141,7 @@ impl IntakeScan<'_> {
         let assessment = TransferMovePlausibility::read(
             &self.suitor,
             row,
-            MoveTerms::purchase(true).when_available(row),
+            self.club.transfer_plan.scouting_terms(row, true),
             self.market_map,
         );
         let reading = FileReading::of(&assessment, self.date);
@@ -244,7 +244,8 @@ impl IntakeScan<'_> {
         {
             return None;
         }
-        let score = f32::from(report.candidate.level) / 200.0 + basis.confidence * 0.1;
+        let score = request.horizon().score(basis.current, basis.projection) / 200.0
+            + basis.confidence * 0.1;
         let visit = watching
             .then(|| {
                 let team = self
