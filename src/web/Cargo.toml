@@ -45,7 +45,7 @@ serde-wincode = "0.1.2"
 windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
 
 
-# Compiles `src/match` (the Bevy replay viewer) to WebAssembly and stages it
+# Compiles `src/match` (the WebGL2 replay viewer) to WebAssembly and stages it
 # into `assets/`. The same helper backs `.dev/match`, so the harness and the
 # server always serve the same viewer.
 [build-dependencies]

@@ -1,10 +1,8 @@
 //! All strips share one linear weave and roughness field. Averaging the
 //! linear light multiplier before tinting avoids gamma shifts in distant kits.
-use super::{MemoryBill, Swatch};
-use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
-use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use super::Swatch;
+use crate::render::color::Color;
+use crate::render::texture::{Encoding, Texture};
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 
@@ -69,11 +67,11 @@ impl Fabric {
         })
     }
 
-    pub(super) fn sheet(colors: Option<[Color; Swatch::SPAN]>) -> Image {
+    pub(super) fn sheet(colors: Option<[Color; Swatch::SPAN]>) -> Texture {
         let format = if colors.is_some() {
-            TextureFormat::Rgba8UnormSrgb
+            Encoding::Srgb
         } else {
-            TextureFormat::Rgba8Unorm
+            Encoding::Linear
         };
         let palette = colors.map(|colors| {
             colors.map(|c| {
@@ -81,9 +79,7 @@ impl Fabric {
                 (0..=96)
                     .map(|index| {
                         let k = 0.625 + index as f32 / 128.;
-                        Color::linear_rgb(base.red * k, base.green * k, base.blue * k)
-                            .to_srgba()
-                            .to_u8_array()
+                        Color::linear_rgb(base.red * k, base.green * k, base.blue * k).to_u8_array()
                     })
                     .collect::<Vec<_>>()
             })
@@ -101,24 +97,16 @@ impl Fabric {
                 pixels.extend_from_slice(&color);
             }
         }
-        let mut image = Image::new_uninit(
-            Extent3d {
-                width: (Swatch::SPAN * Self::TILE) as u32,
-                height: Self::TILE as u32,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
+        Texture::new(
+            (Swatch::SPAN * Self::TILE) as u32,
+            Self::TILE as u32,
             format,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.texture_descriptor.mip_level_count = Self::LEVELS;
-        image.data = Some(pixels);
-        image.sampler = ImageSampler::linear();
-        MemoryBill::sheet(&image);
-        image
+            pixels,
+        )
+        .expect("complete fabric tiles at every detail level")
     }
 
-    pub(super) fn boot() -> Image {
+    pub(super) fn boot() -> Texture {
         let mut pixels = Vec::new();
         for y in 0..32 {
             for x in 0..64 {
@@ -159,21 +147,21 @@ mod tests {
         let image = Fabric::sheet(Some(colors));
         let rough = Fabric::sheet(None);
         let mut start = 0;
-        for level in 0..image.texture_descriptor.mip_level_count {
+        for (level, ((_, colors), (_, rough))) in image.levels().zip(rough.levels()).enumerate() {
             let tile = Fabric::TILE >> level;
             for i in 0..tile * tile * Swatch::SPAN {
                 let slot = i / tile % Swatch::SPAN;
-                let at = (start + i) * 4;
-                let texel = &image.data.as_ref().unwrap()[at..at + 4];
+                let at = i * 4;
+                let texel = &colors[at..at + 4];
                 assert_eq!(texel[(slot + 1) % 3], 0);
                 assert_eq!(texel[(slot + 2) % 3], 0);
                 assert!(texel[slot % 3] > 190);
-                let r = &rough.data.as_ref().unwrap()[at..at + 4];
+                let r = &rough[at..at + 4];
                 assert!((140..=250).contains(&r[1]));
                 assert_eq!(r[2], 0);
             }
             start += tile * tile * Swatch::SPAN;
         }
-        assert_eq!(start * 4, image.data.unwrap().len());
+        assert_eq!(start * 4, image.bytes());
     }
 }

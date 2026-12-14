@@ -25,7 +25,7 @@ RUN sed -i 's|http://deb.debian.org/debian|https://mirror.yandex.ru/debian|g' \
     && apt-get -o Acquire::Retries=5 update \
     && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 \
     && rm -rf /var/lib/apt/lists/*
-# The wasm target is for `src/web/build.rs`, which compiles the Bevy match
+# The wasm target is for `src/web/build.rs`, which compiles the WebGL2 match
 # viewer (src/match) and embeds it. Every platform stage needs it: without it
 # the binary still builds, but ships without a replay viewer. Every stage also
 # needs the lint driver `.cargo/config.toml` makes the workspace's compiler.

@@ -1,13 +1,12 @@
 //! A second athletic cut in the same bind pose. Only pieces whose rest
 //! surface changes need another buffer.
-use super::{BodyParts, Grain, Head, Part, Profile};
-use bevy::mesh::VertexAttributeValues;
-use bevy::prelude::*;
+use super::{BodyParts, Drafts, Grain, Head, Mesh, Part, Piece, Profile};
+use glam::{Mat3, Vec3};
 
 #[derive(Default)]
 pub(super) struct Variants {
-    heads: Vec<Handle<Mesh>>,
-    athletic: Vec<(Part, Handle<Mesh>)>,
+    heads: Vec<Piece>,
+    athletic: Vec<(Part, Piece)>,
 }
 
 impl Variants {
@@ -21,7 +20,7 @@ impl Variants {
         Part::Shin,
     ];
 
-    pub(super) fn cut(parts: &BodyParts, meshes: &mut Assets<Mesh>, grain: Grain) -> Self {
+    pub(super) fn cut(parts: &BodyParts, meshes: &mut Drafts, grain: Grain) -> Self {
         let heads = (1..Profile::HEADS)
             .map(|id| meshes.add(Head::of(id).mesh(grain)))
             .collect();
@@ -39,7 +38,8 @@ impl Variants {
         Self { heads, athletic }
     }
 
-    pub(super) fn each(&self, visit: &mut impl FnMut(&Handle<Mesh>)) {
+    #[cfg(test)]
+    pub(super) fn each(&self, visit: &mut impl FnMut(&Piece)) {
         for handle in self
             .heads
             .iter()
@@ -50,17 +50,7 @@ impl Variants {
     }
 
     fn shape(mesh: &mut Mesh, part: Part) {
-        let Some(VertexAttributeValues::Float32x3(mut normals)) =
-            mesh.remove_attribute(Mesh::ATTRIBUTE_NORMAL)
-        else {
-            unreachable!()
-        };
-        let Some(VertexAttributeValues::Float32x3(points)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-        else {
-            unreachable!()
-        };
-        for (point, normal) in points.iter_mut().zip(&mut normals) {
+        for (point, normal) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
             let p = Vec3::from(*point);
             let shaped = Self::at(part, p);
             if shaped == p {
@@ -74,11 +64,6 @@ impl Variants {
                 .normalize()
                 .to_array();
             *point = shaped.to_array();
-        }
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        if matches!(part, Part::Torso | Part::TorsoLong) {
-            mesh.generate_skinned_mesh_bounds()
-                .expect("unchanged joints");
         }
     }
 
@@ -110,7 +95,7 @@ impl Variants {
 }
 
 impl BodyParts {
-    pub(super) fn worn(&self, part: Part, profile: Profile) -> &Handle<Mesh> {
+    pub(super) fn worn(&self, part: Part, profile: Profile) -> &Piece {
         if part == Part::Head && profile.head != 0 {
             return &self.variants.heads[profile.head - 1];
         }
@@ -133,7 +118,7 @@ mod tests {
     #[test]
     fn shapes_share_their_meshes_and_keep_the_same_joints() {
         for grain in Grain::ALL {
-            let mut meshes = Assets::default();
+            let mut meshes = Drafts::default();
             let parts = BodyParts::new(&mut meshes, grain);
             let lean = Profile::default();
             let strong = Profile { head: 3, build: 1 };
@@ -146,10 +131,8 @@ mod tests {
                     meshes
                         .get(parts.worn(part, key))
                         .unwrap()
-                        .attribute(Mesh::ATTRIBUTE_POSITION)
-                        .unwrap()
-                        .as_float3()
-                        .unwrap()
+                        .positions
+                        .as_slice()
                 };
                 let mut changed = 0;
                 for (&a, &b) in points(lean).iter().zip(points(strong)) {
@@ -165,13 +148,7 @@ mod tests {
                     }
                 }
                 assert!(changed > 0);
-                let normals = meshes
-                    .get(handle)
-                    .unwrap()
-                    .attribute(Mesh::ATTRIBUTE_NORMAL)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
+                let normals = meshes.get(handle).unwrap().normals.as_slice();
                 assert!(normals.iter().all(|n| Vec3::from(*n).is_normalized()));
             }
             let shoulder = Vec3::new(0.19, 0.48, 0.);

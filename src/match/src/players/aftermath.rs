@@ -30,16 +30,13 @@
 //! rather than an inference. Nothing new goes over the wire.
 
 use crate::app::config::ViewerConfig;
-use crate::recording::playback::Playback;
-use bevy::prelude::*;
-
 /// How the two sides are feeling at the playhead.
 ///
 /// A resource rather than a per-player component because it is one fact
 /// about the match clock; who it applies to is decided per actor by
 /// [`Aftermath::despair`] / [`Aftermath::elation`], which take the only
 /// thing that varies — which side he is on.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Aftermath {
     /// Which side put the ball in: `Some(true)` when the goal counts for the
     /// home team. `None` outside any goal's window.
@@ -74,18 +71,7 @@ impl Aftermath {
     /// resource by a few frames.
     pub const NOTHING: f32 = 1e-3;
 
-    /// Reads the playhead against the fixture's goals, once a frame.
-    ///
-    /// Linear scan over the goal list, which is at most a dozen entries and
-    /// usually two or three — a cursor like
-    /// [`Track`](crate::recording::replay::Track)'s would be more code than the
-    /// thing it optimised.
-    pub fn follow_playhead(
-        config: Res<ViewerConfig>,
-        playback: Res<Playback>,
-        mut aftermath: ResMut<Aftermath>,
-    ) {
-        let now = playback.time_ms;
+    pub fn at(config: &ViewerConfig, now: f64) -> Self {
         let mut latest: Option<(f64, bool)> = None;
         for goal in &config.goals {
             // Strictly after the goal: on the frame the ball crosses the line
@@ -99,21 +85,23 @@ impl Aftermath {
             }
         }
 
-        let Some((time, home)) = latest else {
-            aftermath.scored_by_home = None;
-            aftermath.weight = 0.0;
-            aftermath.since = None;
-            return;
-        };
-        let since = now - time;
+        latest.map_or_else(Self::default, |(time, home)| Self::goal(home, now - time))
+    }
+
+    pub fn goal(home: bool, since: f64) -> Self {
+        if since < 0. {
+            return Self::default();
+        }
         let weight = if since <= Self::HOLD_MS {
             1.0
         } else {
             (1.0 - (since - Self::HOLD_MS) / Self::FADE_MS).clamp(0.0, 1.0)
         };
-        aftermath.scored_by_home = (weight > 0.0).then_some(home);
-        aftermath.weight = weight as f32;
-        aftermath.since = (weight > 0.0).then_some(since);
+        Self {
+            scored_by_home: (weight > 0.).then_some(home),
+            weight: weight as f32,
+            since: (weight > 0.).then_some(since),
+        }
     }
 
     /// How long ago the goal being reacted to went in, in ms of match clock.

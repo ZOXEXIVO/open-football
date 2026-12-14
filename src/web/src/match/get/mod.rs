@@ -5,6 +5,8 @@ use core::r#match::Score;
 use core::r#match::SubstitutionInfo;
 use shared::field::FieldStyle;
 pub mod routes;
+#[cfg(test)]
+mod tests;
 
 use crate::face::skin::CountrySkin;
 use crate::leagues::address::LeagueAddress;

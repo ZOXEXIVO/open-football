@@ -63,16 +63,13 @@
 //! signal the ceremony *starts* on: see [`Lineup::hold`], where the two are
 //! told apart.
 
-use crate::app::bringup::Bringup;
 use crate::app::config::{PlayerInfo, ViewerConfig};
-use crate::broadcast::camera::{CameraFlight, CameraOrbit, CameraZoom};
-use crate::broadcast::focus::CameraSubject;
-use crate::players::actors::{PlayerActor, Undressed};
-use crate::players::body::FrontPrint;
-use crate::recording::loader::ChunkLoader;
+use crate::broadcast::camera::CameraZoom;
+use crate::players::actors::squad::Squad;
+use crate::recording::loader::Recording;
 use crate::recording::playback::Playback;
 use crate::scene::field::Field;
-use bevy::prelude::*;
+use glam::{Vec2, Vec3};
 use std::f32::consts::PI;
 
 /// Where one man stands in the line, and which way he is turned.
@@ -116,7 +113,7 @@ enum Act {
 }
 
 /// The pre-match line, and the camera that walks it.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Lineup {
     act: Act,
     /// The line itself, worked out once from the team sheets: the home eleven
@@ -298,22 +295,16 @@ impl Lineup {
     /// peaks at 128%, which is an operator rather than an animation.
     const LEAN: f32 = 0.55;
 
-    /// Forms the line up, once, from the team sheets the page sent.
-    ///
-    /// `Startup` rather than per-frame for the reason
-    /// [`ChangeoverShot::arm`](crate::broadcast::changeover::ChangeoverShot::arm)
-    /// is: the answer cannot change. Who started is fixed by the time the page
-    /// hands the document over.
-    pub fn arm(mut commands: Commands, config: Res<ViewerConfig>) {
+    pub(super) fn new(config: &ViewerConfig) -> Self {
         let row = if config.lineup {
             Self::row_of(
-                &Self::team_sheet(&config, true),
-                &Self::team_sheet(&config, false),
+                &Self::team_sheet(config, true),
+                &Self::team_sheet(config, false),
             )
         } else {
             Vec::new()
         };
-        commands.insert_resource(Lineup {
+        Self {
             // A document with nobody in it, or a page that asked for no
             // ceremony, is over before it starts.
             act: if row.len() < 2 {
@@ -322,8 +313,8 @@ impl Lineup {
                 Act::Waiting
             },
             row,
-            ..default()
-        });
+            ..Self::default()
+        }
     }
 
     /// The eleven who started, on one side, in team-sheet order.
@@ -389,44 +380,34 @@ impl Lineup {
         row
     }
 
-    /// Runs the ceremony's clock, holds the playhead still while it runs, and
-    /// hands everything back when it is over.
-    ///
-    /// ⚠ **Registered between [`Playback::handle_keyboard`] and
-    /// [`Playback::advance`], and both sides of that matter.** After the
-    /// keyboard, the transport bar and the pick, so a viewer who asks for the
-    /// football gets it on the frame he asks — every one of those turns
-    /// `playing` on, and this is what reads that as a skip. Before `advance`,
-    /// so the playhead this parks is the playhead that frame draws.
-    pub fn hold(
-        time: Res<Time<Real>>,
-        loader: Res<ChunkLoader>,
-        bringup: Res<Bringup>,
-        subject: Res<CameraSubject>,
-        flight: Res<CameraFlight>,
-        orbit: Res<CameraOrbit>,
-        squad: Query<(&PlayerActor, Has<Undressed>)>,
-        mut playback: ResMut<Playback>,
-        mut lineup: ResMut<Lineup>,
+    pub(super) fn advance(
+        &mut self,
+        delta: f32,
+        recording: &mut Recording,
+        brought_up: bool,
+        hands_off: bool,
+        dressed: impl Fn(u32) -> bool,
     ) {
+        let Recording {
+            loader, playback, ..
+        } = recording;
         // Somebody looking at something of their own. The same three the
         // substitution shot stands down for, and for the same reason: a man
         // being followed by hand, a rig in flight and a gantry that has been
         // walked round the ground are all a viewer who did not ask for this.
-        let hands_off = subject.locked() || flight.airborne() || orbit.bearing.abs() > 1e-3;
 
-        match lineup.act {
+        match self.act {
             Act::Done => return,
             // One frame behind [`Self::pose`], which needs a turn to let the
             // men go before the resource forgets it ever held them.
             Act::Releasing => {
-                lineup.act = Act::Done;
+                self.act = Act::Done;
                 return;
             }
             Act::Waiting => {
                 let ready = loader.ready;
-                let arrived = ready && !lineup.saw_ready;
-                lineup.saw_ready = ready;
+                let arrived = ready && !self.saw_ready;
+                self.saw_ready = ready;
                 if !ready {
                     // ⚠ **`playing` while the recording is still in flight can
                     // only be the viewer**, because the loader's own autoplay
@@ -447,17 +428,17 @@ impl Lineup {
                     // `resume_at` is taken when the ceremony arms, so wherever
                     // the rail was left is where the match starts.
                     if hands_off || playback.playing {
-                        lineup.act = Act::Done;
+                        self.act = Act::Done;
                     }
                     return;
                 }
                 // A goalless clip recording keeps nothing. There is no match
                 // behind the ceremony and no squad to dress for it.
                 if !arrived || loader.nothing_to_play() || hands_off {
-                    lineup.act = Act::Done;
+                    self.act = Act::Done;
                     return;
                 }
-                lineup.resume_at = playback.time_ms;
+                self.resume_at = playback.time_ms;
                 playback.time_ms = 0.0;
                 playback.playing = false;
                 // The men are about to be stood somewhere the recording never
@@ -466,40 +447,35 @@ impl Lineup {
                 // [`Actors::animate`](crate::players::actors::Actors::animate),
                 // whose whole notion of speed is one frame's displacement.
                 playback.seeked = true;
-                lineup.act = Act::Assembling;
-                lineup.assembling = 0.0;
+                self.act = Act::Assembling;
+                self.assembling = 0.0;
             }
             Act::Assembling | Act::Running(_) => {
                 // `playing` is the ceremony's to hold from here, so anything
                 // that turns it back on is somebody asking for the football.
                 if hands_off || playback.playing || playback.seeked {
                     let scrubbed = playback.seeked;
-                    lineup.release(&mut playback, !scrubbed);
+                    self.release(playback, !scrubbed);
                     return;
                 }
             }
         }
 
-        let delta = time.delta_secs();
-        match lineup.act {
+        match self.act {
             Act::Assembling => {
-                lineup.assembling += delta;
-                let dressed = lineup.row.iter().all(|stand| {
-                    squad
-                        .iter()
-                        .any(|(actor, undressed)| actor.id == stand.id && !undressed)
-                });
-                if bringup.ready() && (dressed || lineup.assembling >= Self::PATIENCE) {
-                    lineup.act = Act::Running(0.0);
+                self.assembling += delta;
+                let dressed = self.row.iter().all(|stand| dressed(stand.id));
+                if brought_up && (dressed || self.assembling >= Self::PATIENCE) {
+                    self.act = Act::Running(0.0);
                 }
             }
             Act::Running(into) => {
                 let into = into + delta;
-                if into >= lineup.total() {
-                    lineup.release(&mut playback, true);
+                if into >= self.total() {
+                    self.release(playback, true);
                     return;
                 }
-                lineup.act = Act::Running(into);
+                self.act = Act::Running(into);
             }
             _ => {}
         }
@@ -509,11 +485,11 @@ impl Lineup {
         // everything that reads the recording underneath it.
         playback.time_ms = 0.0;
 
-        let into = match lineup.act {
+        let into = match self.act {
             Act::Running(into) => into,
             _ => 0.0,
         };
-        lineup.shot = Some(lineup.shot_at(into));
+        self.shot = Some(self.shot_at(into));
     }
 
     /// Hands the replay back.
@@ -541,100 +517,26 @@ impl Lineup {
         playback.cut = true;
     }
 
-    /// Stands the men in the line, and takes everybody else off the pitch.
-    ///
-    /// ⚠ **Registered after
-    /// [`Actors::take_the_field`](crate::players::actors::Actors::take_the_field)
-    /// and before
-    /// [`Actors::animate`](crate::players::actors::Actors::animate).** The
-    /// first is what puts a body on a man at all; the second poses whatever
-    /// this leaves behind, and reading a frame-old position would have every
-    /// man in the line sprinting on the spot.
-    pub fn pose(
-        lineup: Res<Lineup>,
-        mut actors: Query<(
-            &mut PlayerActor,
-            &mut Transform,
-            &mut Visibility,
-            Has<Undressed>,
-        )>,
-    ) {
-        match lineup.act {
-            Act::Assembling | Act::Running(_) => {}
-            // The one frame the ceremony gives everybody back.
-            // `follow_playhead` has already put them where the recording says
-            // they are; all this has to do is stop claiming them.
-            Act::Releasing => {
-                for (mut actor, _, _, _) in &mut actors {
-                    actor.at_ease();
-                }
-                return;
-            }
-            _ => return,
-        }
-
-        for (mut actor, mut transform, mut visibility, undressed) in &mut actors {
-            match lineup.stand_of(actor.id) {
-                // ⚠ **Undressed is not the same as absent.** A man with no
-                // body yet has no meshes to draw, but he does have a contact
-                // shadow and a name plate and both of them hang off this
-                // flag — so he waits in the wings until the frame he is
-                // assembled on.
-                Some(stand) if !undressed => {
-                    transform.translation.x = stand.at.x;
-                    transform.translation.z = stand.at.z;
-                    actor.stand_to_attention(stand.heading);
-                    if *visibility != Visibility::Inherited {
-                        *visibility = Visibility::Inherited;
-                    }
-                }
-                _ => {
-                    if *visibility != Visibility::Hidden {
-                        *visibility = Visibility::Hidden;
-                    }
-                    actor.at_ease();
-                }
-            }
-        }
-    }
-
-    /// **Puts the name across the front of the shirt on for the walk-out, and
-    /// takes it off again.**
-    ///
-    /// The print is the same one as the back of the shirt — same panel, same
-    /// lettering, same material — half a turn round the body, and it is the
-    /// only thing naming anybody during the ceremony: the plate that follows a
-    /// footballer through the match is held back for all of it (see
-    /// [`Actors::place_labels`](crate::players::actors::Actors::place_labels)).
-    /// The pass comes down the FRONT at four metres, where this print is —
-    /// the one beat of the ceremony close enough to read a name at all.
-    ///
-    /// Every print in the squad, not only the line's, and it does not have to
-    /// be choosier than that: [`Self::pose`] hides every man who is not in the
-    /// row outright, so a substitute wearing his name is a substitute nobody
-    /// can see. `on()` is the whole test — the print is worn while the ceremony
-    /// has the picture and at no other moment of the match.
-    ///
-    /// Written only on a change, like the contact shadows and the name plates:
-    /// this is twenty-two comparisons a frame and, for all but two frames of a
-    /// match, twenty-two writes it does not do.
-    pub fn wear_the_name(
-        lineup: Res<Lineup>,
-        mut prints: Query<&mut Visibility, With<FrontPrint>>,
-    ) {
-        let wanted = if lineup.on() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        for mut visibility in &mut prints {
-            if *visibility != wanted {
-                *visibility = wanted;
-            }
-        }
-    }
-
     /// Where this man stands, if he is in the line at all.
+    pub(super) fn arrange(&self, squad: &mut Squad) {
+        if !matches!(self.act, Act::Running(_) | Act::Assembling | Act::Releasing) {
+            return;
+        }
+        for player in &mut squad.players {
+            if self.act == Act::Releasing {
+                player.actor.at_ease();
+            } else if let Some(stand) = self.stand_of(player.actor.id).filter(|_| player.dressed) {
+                player.root.translation.x = stand.at.x;
+                player.root.translation.z = stand.at.z;
+                player.actor.stand_to_attention(stand.heading);
+                player.shown = true;
+            } else {
+                player.shown = false;
+                player.actor.at_ease();
+            }
+        }
+    }
+
     fn stand_of(&self, id: u32) -> Option<&Stand> {
         self.row.iter().find(|stand| stand.id == id)
     }
@@ -903,7 +805,7 @@ impl Lineup {
                 aim: Vec3::Z,
                 lens: 1.0,
             }),
-            ..default()
+            ..Default::default()
         }
     }
 }
@@ -941,7 +843,7 @@ mod tests {
         Lineup {
             row: Lineup::row_of(&home, &away),
             act: Act::Running(0.0),
-            ..default()
+            ..Default::default()
         }
     }
 

@@ -8,6 +8,7 @@
 //! only thing on the screen that says a goal has been given. [`watermark`] is
 //! the one thing up there that is about the project rather than the match.
 
+pub(crate) mod captions;
 pub(crate) mod plate;
 pub(crate) mod scoreboard;
 pub(crate) mod teamsheet;

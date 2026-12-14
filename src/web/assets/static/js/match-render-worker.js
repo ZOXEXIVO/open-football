@@ -12,34 +12,48 @@ function supportsWebGl() {
     }
 }
 
-function reportError(error) {
-    self.postMessage({ type: "match-viewer-error", detail: String(error) });
-    self.close();
+let stopped = false;
+let request;
+function stop() {
+    if (stopped) return;
+    stopped = true;
+    if (request !== undefined) self.cancelAnimationFrame(request);
+    for (const resolve of portraits.values()) resolve(null);
+    portraits.clear();
+    try {
+        viewer?.free();
+    } finally {
+        viewer = null;
+        self.postMessage({type: "stopped"});
+        self.close();
+    }
 }
 
-function run(viewer, fpsCap, draw) {
+function reportError(error) {
+    if (stopped) return;
+    self.postMessage({ type: "match-viewer-error", detail: String(error) });
+    stop();
+}
+
+function run(fpsCap) {
     const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
     let next = 0;
-    async function frame(now) {
+    function frame(now) {
         try {
             if (now >= next) {
-                next = Math.max(now, next + interval);
-                await draw(viewer);
-                if (pendingInput) {
-                    sendInput(pendingInput);
-                    pendingInput = null;
-                }
+                next = next === 0 || now - next >= interval ? now + interval : next + interval;
+                viewer.frame();
             }
-            self.requestAnimationFrame(frame);
+            if (!stopped) request = self.requestAnimationFrame(frame);
         } catch (error) {
             reportError(error);
         }
     }
-    self.requestAnimationFrame(frame);
+    request = self.requestAnimationFrame(frame);
 }
 
 let viewer;
-let pendingInput;
+let earlyInput;
 let portraitId = 0;
 const portraits = new Map();
 
@@ -62,6 +76,11 @@ function sendInput(events) {
 }
 
 self.addEventListener("message", async ({ data }) => {
+    if (stopped) return;
+    if (data.type === "stop") {
+        stop();
+        return;
+    }
     if (data.type === "portrait") {
         portraits.get(data.id)?.(data.result);
         portraits.delete(data.id);
@@ -69,8 +88,12 @@ self.addEventListener("message", async ({ data }) => {
     }
     if (data.type === "input") {
         // The host waits for acknowledgement before sending the next batch.
-        // Never re-enter the Rust app during a suspended render frame.
-        pendingInput = data.events;
+        try {
+            if (viewer) sendInput(data.events);
+            else earlyInput = data.events;
+        } catch (error) {
+            reportError(error);
+        }
         return;
     }
     const { canvas, module, config, glueUrl, width, height, scale, handheld } = data;
@@ -78,20 +101,16 @@ self.addEventListener("message", async ({ data }) => {
         canvas.width = width;
         canvas.height = height;
         canvas.addEventListener("webglcontextlost", () => reportError("match viewer lost its graphics context"));
-        const { default: init, matchFrame, ReplayWorker } = await import(glueUrl);
-        let draw = viewer => viewer.frame();
-        if (matchFrame) {
-            draw = await matchFrame(module);
-        } else {
-            await init({ module_or_path: module });
-        }
+        const { default: init, ReplayWorker } = await import(glueUrl);
+        await init({ module_or_path: module });
+        if (stopped) return;
         self.postMessage({ type: "starting" });
         viewer = new ReplayWorker(canvas, JSON.stringify(config), scale, handheld);
-        if (pendingInput) {
-            sendInput(pendingInput);
-            pendingInput = null;
+        if (earlyInput) {
+            sendInput(earlyInput);
+            earlyInput = null;
         }
-        run(viewer, config.fps_cap ?? 120, draw);
+        run(config.fps_cap ?? 120);
     } catch (error) {
         reportError(error);
     }

@@ -1,53 +1,20 @@
-use crate::app::config::ViewerConfig;
-use crate::app::quality::Quality;
-use crate::app::stage::Stage;
-use crate::art::textures::Textures;
+use crate::render::transform::Transform;
+use glam::{EulerRot, Quat, Vec2, Vec3};
+pub(crate) mod view;
 use crate::broadcast::changeover::ChangeoverShot;
 use crate::broadcast::focus::CameraSubject;
 use crate::broadcast::goal::GoalShot;
 use crate::broadcast::lineup::Lineup;
 use crate::players::actors::BallState;
-use crate::recording::playback::Playback;
 use crate::scene::field::Field;
-use crate::ui::touch::TouchDrive;
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
-use bevy::pbr::{DistanceFog, FogFalloff};
-use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{
-    AddEventListenerOptions, Element, FocusOptions, HtmlElement, KeyboardEvent, MouseEvent,
-    WheelEvent,
-};
-
-/// The canvas the page handed the viewer, found by the CSS selector it named
-/// in [`ViewerConfig`].
-///
-/// Three things below reach for it — the pointer claims, the key claims and
-/// the focus call — and all three have to survive not finding it: a replay
-/// with no camera controls is still a replay, where a panic here is a blank
-/// page.
-struct ViewerCanvas;
-
-impl ViewerCanvas {
-    fn find(selector: &str) -> Option<Element> {
-        let found = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.query_selector(selector).ok().flatten());
-        if found.is_none() {
-            web_sys::console::warn_1(&format!("match viewer: no canvas at {selector}").into());
-        }
-        found
-    }
-}
+use view::View;
 
 /// How far the lens is pulled in, as a multiple of the default framing.
 ///
 /// Above 1 is tighter, below 1 is wider. Driven by the mouse wheel; the
 /// camera turns it into a field of view every frame, so nothing else in the
 /// rig has to know about it.
-#[derive(Resource)]
 pub struct CameraZoom {
     pub factor: f32,
 }
@@ -95,25 +62,6 @@ impl CameraZoom {
         }
         self.factor = (self.factor * ratio).clamp(Self::RANGE.0, Self::RANGE.1);
     }
-
-    /// The wheel drives the lens.
-    ///
-    /// Scrolling up pulls the play closer — the direction every map and
-    /// every 3D tool uses, and the one that matches the chips this
-    /// replaced. Both report units are handled: a notched wheel sends
-    /// lines, a trackpad sends pixels.
-    pub fn handle_wheel(mut wheel: MessageReader<MouseWheel>, mut zoom: ResMut<CameraZoom>) {
-        let notches: f32 = wheel
-            .read()
-            .map(|scroll| match scroll.unit {
-                MouseScrollUnit::Line => scroll.y,
-                MouseScrollUnit::Pixel => scroll.y / Self::PIXELS_PER_NOTCH,
-            })
-            .sum();
-        if notches != 0.0 {
-            zoom.turn(notches);
-        }
-    }
 }
 
 /// Where the operator has walked the rig to, held as a pair of angles rather
@@ -124,7 +72,6 @@ impl CameraZoom {
 /// fixed, distance is the only thing that decides how large a footballer comes
 /// out, so holding it is what makes the move read as one camera walking round
 /// the ground rather than as a cut between several.
-#[derive(Resource)]
 pub struct CameraOrbit {
     /// Rotation about the centre spot, zero at the gantry, kept in (−π, π].
     pub bearing: f32,
@@ -156,36 +103,6 @@ impl CameraOrbit {
     /// to find by hand, and the only way back to the broadcast shot once the
     /// rig has been walked off it.
     const DETENT: f32 = 0.09;
-
-    /// Right button or wheel button held, and the ground turns under the
-    /// pointer.
-    ///
-    /// The gesture itself lives in [`Self::drag`], because a finger performs
-    /// exactly the same one — see [`crate::ui::touch`]. All this system
-    /// decides is when a mouse is doing it: a bare left button belongs to the
-    /// transport bar, so the camera takes the two buttons the bar has no use
-    /// for.
-    pub fn handle_drag(
-        mouse: Res<ButtonInput<MouseButton>>,
-        mut moved: MessageReader<CursorMoved>,
-        mut orbit: ResMut<CameraOrbit>,
-        mut flight: ResMut<CameraFlight>,
-    ) {
-        // Read every frame, dragging or not. A reader left alone keeps the
-        // last couple of frames of motion, which would otherwise all arrive
-        // as one jump the moment a button went down.
-        let drag = moved.read().fold(Vec2::ZERO, |total, event| {
-            total + event.delta.unwrap_or(Vec2::ZERO)
-        });
-
-        if mouse.pressed(MouseButton::Right) || mouse.pressed(MouseButton::Middle) {
-            orbit.drag(drag, &mut flight);
-        }
-
-        if mouse.just_released(MouseButton::Right) || mouse.just_released(MouseButton::Middle) {
-            orbit.settle(&flight);
-        }
-    }
 
     /// One frame's worth of drag, whatever was doing the dragging.
     ///
@@ -240,71 +157,6 @@ impl CameraOrbit {
     fn wrap(angle: f32) -> f32 {
         (angle + PI).rem_euclid(TAU) - PI
     }
-
-    /// Takes the right button, the wheel button and the wheel itself off
-    /// the page.
-    ///
-    /// The browser answers a right-press with a context menu, a
-    /// wheel-press with autoscroll, and a wheel turn by scrolling the
-    /// document — the first two would land on top of the drag, and the
-    /// third would walk the page down while the lens zoomed. Winit will
-    /// suppress all three, but only through the same switch that swallows
-    /// the keyboard — and the page keeps the keyboard, F5 included (see
-    /// [`crate::MatchViewer::start`]) — so the listeners go on by hand
-    /// instead.
-    pub fn claim_pointer_buttons(canvas: &str) {
-        let Some(element) = ViewerCanvas::find(canvas) else {
-            return;
-        };
-
-        let menu = Closure::<dyn FnMut(MouseEvent)>::new(|event: MouseEvent| {
-            event.prevent_default();
-        });
-        let press = Closure::<dyn FnMut(MouseEvent)>::new(|event: MouseEvent| {
-            // 1 is the wheel, 2 the right button. The left one is left alone:
-            // it works the transport bar, and taking its default away would
-            // take the canvas's focus with it.
-            if event.button() == 1 || event.button() == 2 {
-                event.prevent_default();
-            }
-        });
-
-        // The wheel drives the zoom, so the document must not move with it.
-        // Registered non-passive — a passive listener is not allowed to
-        // call `prevent_default`, and browsers default wheel listeners on
-        // scrollable elements to passive.
-        let wheel = Closure::<dyn FnMut(WheelEvent)>::new(|event: WheelEvent| {
-            event.prevent_default();
-        });
-        let active = AddEventListenerOptions::new();
-        active.set_passive(false);
-        if element
-            .add_event_listener_with_callback_and_add_event_listener_options(
-                "wheel",
-                wheel.as_ref().unchecked_ref(),
-                &active,
-            )
-            .is_err()
-        {
-            web_sys::console::warn_1(&"match viewer: wheel refused".into());
-        }
-
-        for (name, listener) in [("contextmenu", &menu), ("mousedown", &press)] {
-            if element
-                .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
-                .is_err()
-            {
-                web_sys::console::warn_1(&format!("match viewer: {name} refused").into());
-            }
-        }
-
-        // All three live as long as the page does. There is nothing to hang
-        // them on and nothing to reclaim them at teardown, which is what
-        // `forget` says out loud.
-        menu.forget();
-        press.forget();
-        wheel.forget();
-    }
 }
 
 /// The rig lifted off its orbit and flown by hand.
@@ -320,7 +172,7 @@ impl CameraOrbit {
 /// centre spot by design, so it can walk round the ground but never into it.
 /// A look along the goal line, down onto the six-yard box, or out from the
 /// back row of a stand all need the rig off that sphere.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct CameraFlight {
     /// `None` while the broadcast rig has the camera. Seeded at the moment
     /// the first movement key goes down from wherever the rig was standing,
@@ -395,32 +247,12 @@ impl CameraFlight {
         self.airborne = None;
     }
 
-    /// WASD or the arrow keys fly the camera; Q and E take it down and up.
-    ///
-    /// A thumb on the on-screen stick arrives here as well, through
-    /// [`TouchDrive`] — the keys and the stick are added together rather than
-    /// chosen between, so neither can lock the other out and a laptop with
-    /// both answers both.
-    ///
-    /// Runs after [`TvCamera::follow_play`], so on the frame the rig takes off
-    /// it seeds itself from the broadcast position that system has just
-    /// written and there is no jump. On every frame after that it simply
-    /// overwrites what `follow_play` skipped.
-    pub fn steer(
-        keys: Res<ButtonInput<KeyCode>>,
-        drive: Res<TouchDrive>,
-        time: Res<Time>,
-        mut flight: ResMut<CameraFlight>,
-        mut camera: Single<&mut Transform, With<Camera3d>>,
-    ) {
-        let push = Self::push(&keys) + drive.push;
-        // Nothing pressed and still on the gantry: the broadcast rig owns the
-        // transform and this system must not touch it.
-        if push == Vec3::ZERO && !flight.airborne() {
+    fn fly(&mut self, camera: &mut Transform, push: Vec3, boost: bool, delta: f32) {
+        if push == Vec3::ZERO && !self.airborne() {
             return;
         }
 
-        let airborne = flight.airborne.get_or_insert_with(|| {
+        let airborne = self.airborne.get_or_insert_with(|| {
             // `look_at` never rolls the camera, so the Y-then-X decomposition
             // recovers the bearing and tilt exactly.
             let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
@@ -433,7 +265,7 @@ impl CameraFlight {
 
         let facing = airborne.facing();
         if push != Vec3::ZERO {
-            // Bevy cameras look down their own −Z.
+            // View cameras look down their own −Z.
             let step = (facing * Vec3::NEG_Z * push.z + facing * Vec3::X * push.x)
                 // Up is world up rather than the camera's: Q and E should
                 // gain height, not slide along a tilted frame.
@@ -445,20 +277,14 @@ impl CameraFlight {
             // shift is its rim: pushed that far out it asks for the same
             // multiplier, which is what keeps a thumb from being permanently
             // slower than a hand on a keyboard.
-            let boost =
-                if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) || drive.boost {
-                    Self::BOOST
-                } else {
-                    1.0
-                };
+            let boost = if boost { Self::BOOST } else { 1.0 };
             // Clamped rather than normalised, which is what lets an ANALOGUE
             // control through. A key is on or off, so its push is a unit
             // vector and the two are the same thing — a diagonal comes out at
             // one either way. A stick held half over is a push of half the
             // length, and normalising it would have thrown that away and flown
             // at full pelt from the first millimetre.
-            airborne.position +=
-                step.clamp_length_max(1.0) * Self::SPEED * boost * time.delta_secs();
+            airborne.position += step.clamp_length_max(1.0) * Self::SPEED * boost * delta;
 
             let along = Field::HALF_LENGTH + Self::RANGE;
             let across = Field::HALF_WIDTH + Self::RANGE;
@@ -467,98 +293,7 @@ impl CameraFlight {
             airborne.position.z = airborne.position.z.clamp(-across, across);
         }
 
-        **camera = Transform::from_translation(airborne.position).with_rotation(facing);
-    }
-
-    /// The movement keys as one vector in the camera's own frame: x strafes,
-    /// y climbs, z runs forward. WASD and the arrow keys are the same three
-    /// axes twice over rather than two different controls — whichever hand
-    /// is free gets the same camera.
-    fn push(keys: &ButtonInput<KeyCode>) -> Vec3 {
-        let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
-            f32::from(keys.any_pressed(plus.iter().copied()))
-                - f32::from(keys.any_pressed(minus.iter().copied()))
-        };
-        Vec3::new(
-            axis(
-                &[KeyCode::KeyD, KeyCode::ArrowRight],
-                &[KeyCode::KeyA, KeyCode::ArrowLeft],
-            ),
-            axis(&[KeyCode::KeyE], &[KeyCode::KeyQ]),
-            axis(
-                &[KeyCode::KeyW, KeyCode::ArrowUp],
-                &[KeyCode::KeyS, KeyCode::ArrowDown],
-            ),
-        )
-    }
-
-    /// Takes the arrow keys and the space bar off the page.
-    ///
-    /// Same problem as the pointer buttons next door, and for the same reason
-    /// — the page keeps the keyboard (see [`crate::MatchViewer::start`]), so
-    /// winit's own suppression is off and the browser still answers an arrow
-    /// with a scroll and a space with a page-down. Both would walk the article
-    /// under the canvas while the camera flew.
-    ///
-    /// The listener goes on the canvas, not the document: keydown only reaches
-    /// it while it has focus, so the rest of the page keeps its scrolling.
-    /// WASD needs no such treatment — those keys have no default action.
-    pub fn claim_flight_keys(canvas: &str) {
-        let Some(element) = ViewerCanvas::find(canvas) else {
-            return;
-        };
-
-        let press = Closure::<dyn FnMut(KeyboardEvent)>::new(|event: KeyboardEvent| {
-            if matches!(
-                event.key().as_str(),
-                "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | " "
-            ) {
-                event.prevent_default();
-            }
-        });
-        if element
-            .add_event_listener_with_callback("keydown", press.as_ref().unchecked_ref())
-            .is_err()
-        {
-            web_sys::console::warn_1(&"match viewer: keydown refused".into());
-        }
-        // Lives as long as the page, like the pointer listeners above.
-        press.forget();
-    }
-
-    /// Puts the keyboard on the canvas as the replay opens, so the flight keys
-    /// answer the first press.
-    ///
-    /// The counterpart to the note on [`CameraFlight::claim_flight_keys`]: a
-    /// keydown only reaches the canvas while it has focus, which meant the
-    /// arrow keys did nothing at all until the viewer had been clicked — and a
-    /// control you have to discover by clicking first is one the legend above
-    /// the stage promises and the page does not keep.
-    ///
-    /// A canvas is not focusable on its own, so `tabindex` comes first; it is
-    /// set here rather than in the page's markup to keep it with the reason it
-    /// exists. `preventScroll` because focus otherwise scrolls its element into
-    /// view, and the stage is already exactly where the page put it.
-    ///
-    /// Runs at `Startup` rather than beside the claims in
-    /// [`crate::MatchViewer::start`]: those only add listeners, but focus is
-    /// state winit is free to move when it adopts the canvas, so this has to
-    /// come after it has.
-    pub fn focus_canvas(config: Res<ViewerConfig>) {
-        let Some(element) = ViewerCanvas::find(&config.canvas) else {
-            return;
-        };
-        let Some(element) = element.dyn_ref::<HtmlElement>() else {
-            web_sys::console::warn_1(&"match viewer: canvas is not an HTML element".into());
-            return;
-        };
-
-        element.set_tab_index(0);
-        let options = FocusOptions::new();
-        options.set_prevent_scroll(true);
-        if element.focus_with_options(&options).is_err() {
-            web_sys::console::warn_1(&"match viewer: canvas refused focus".into());
-        }
+        *camera = Transform::from_translation(airborne.position).with_rotation(facing);
     }
 }
 
@@ -608,7 +343,6 @@ impl CameraRig {
 /// footage read as televised football rather than as a game camera. A drag on
 /// the right or wheel button walks it round the ground from there; everything
 /// below is written in the gantry's terms and turns with it.
-#[derive(Component)]
 pub struct TvCamera {
     /// Smoothed point of interest, in world space.
     focus: Vec3,
@@ -771,83 +505,26 @@ impl TvCamera {
         Self::HEIGHT.hypot(Self::rest_reach())
     }
 
-    pub fn spawn(mut commands: Commands, quality: Res<Quality>, stage: Res<Stage>) {
-        let sideline = -Self::rest_reach();
-        commands.spawn((
-            TvCamera { focus: Vec3::ZERO },
-            Camera3d::default(),
-            // Not the canvas. The replay is drawn into an image that may be
-            // smaller than the window, and a second camera puts that image on
-            // the window with the transport bar over it — see `stage`, which
-            // explains why the pixels have to come from here rather than from
-            // the window's own scale factor, and why the bar is better off for
-            // it.
-            stage.target(),
-            Projection::from(PerspectiveProjection {
-                fov: Self::FOV,
-                // Preserve depth precision at the far stands during low shots.
-                near: 0.24,
-                ..default()
-            }),
-            // How the edges in this scene are resolved, and the one setting
-            // here that is decided by the machine rather than by taste. Bevy's
-            // default is four samples and nothing ever said otherwise, which
-            // on an integrated part is four times the attachment bandwidth of
-            // the whole frame — see `quality`, which explains what replaces
-            // them and why the swap is not a downgrade of the scene.
-            quality.msaa(),
-            quality.fxaa(),
-            // Sky fill in the shade of the stands and under the brow.
-            AmbientLight {
-                color: Color::srgb(0.83, 0.91, 1.0),
-                brightness: 1_340.0,
-                ..default()
-            },
-            // Distant geometry approaches the horizon colour of the sky.
-            DistanceFog {
-                color: Textures::HORIZON,
-                falloff: FogFalloff::Linear {
-                    start: 82.0,
-                    end: 670.0,
-                },
-                ..default()
-            },
-            Transform::from_xyz(0.0, Self::HEIGHT, sideline).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-    }
-
-    pub fn follow_play(
-        ball: Res<BallState>,
-        playback: Res<Playback>,
-        time: Res<Time>,
-        zoom: Res<CameraZoom>,
-        orbit: Res<CameraOrbit>,
-        flight: Res<CameraFlight>,
-        subject: Res<CameraSubject>,
-        changeover: Res<ChangeoverShot>,
-        goal: Res<GoalShot>,
-        lineup: Res<Lineup>,
-        mut camera: Single<(&mut TvCamera, &mut Transform, &mut Projection)>,
-    ) {
-        let (rig, transform, projection) = &mut *camera;
-
-        // How far the shot has closed onto a subject of its own rather than
-        // onto the play, 0..1. Every framing constant below that a follow
-        // changes is blended by it, so picking a man out of the crowd is one
-        // continuous move of the camera rather than a cut to a second one.
-        //
-        // Whichever of the two subjects has more of the shot. They never
-        // overlap in practice — a goal stands the celebration down while a man
-        // is being followed by hand ([`GoalShot::settle`]) — but their ramps
-        // do, at the ends, and the framing has to be whichever is tighter
-        // rather than the sum or the last one written.
+    fn frame(view: &mut View, ball: &BallState, seeked: bool, delta: f32) -> Option<Transform> {
+        let View {
+            zoom,
+            orbit,
+            flight,
+            subject,
+            changeover,
+            goal,
+            lineup,
+            fov,
+            rig,
+            ..
+        } = view;
         let grip = subject.grip().max(goal.grip());
         let close = |wide: f32, tight: f32| wide + (tight - wide) * grip;
 
         // The lens. `FOV` is the framing at 1.0; zooming in narrows it. The
         // follow multiplies the wheel rather than moving it — see
         // [`CameraSubject::magnification`].
-        if let Projection::Perspective(perspective) = projection.as_mut() {
+        {
             let wanted = Self::FOV
                 / (zoom.factor
                     * subject.magnification()
@@ -855,8 +532,8 @@ impl TvCamera {
                     * goal.magnification()
                     * lineup.magnification())
                 .max(0.01);
-            if (perspective.fov - wanted).abs() > 1e-4 {
-                perspective.fov = wanted;
+            if (*fov - wanted).abs() > 1e-4 {
+                *fov = wanted;
             }
         }
 
@@ -874,12 +551,15 @@ impl TvCamera {
             (None, false) => goal.blend(Vec3::ZERO),
         };
 
-        if playback.seeked {
+        // Below a tenth of a millimetre, rounding a fresh interpolation at
+        // varying frame intervals can keep moving a resting view by one ULP.
+        // Settle exactly to let a paused picture reuse its scene texture.
+        if seeked || rig.focus.abs_diff_eq(target, 0.0001) {
             rig.focus = target;
         } else {
             // Exponential catch-up, framerate independent.
             let response = close(Self::RESPONSE, Self::LOCK_RESPONSE);
-            let blend = 1.0 - (-time.delta_secs() / response).exp();
+            let blend = 1.0 - (-delta / response).exp();
             rig.focus = rig.focus.lerp(target, blend.clamp(0.0, 1.0));
         }
 
@@ -889,7 +569,7 @@ impl TvCamera {
         // play up where it is rather than swinging across the ground to find
         // it.
         if flight.airborne() {
-            return;
+            return None;
         }
 
         // Where the gantry stands for this bearing and height. At rest the
@@ -936,6 +616,6 @@ impl TvCamera {
         let (stand, aim) = lineup.framing().unwrap_or((stand, aim));
         // Compared first: a camera at rest over a still picture is a frame
         // that changes nothing.
-        transform.set_if_neq(Transform::from_translation(stand).looking_at(aim, Vec3::Y));
+        Some(Transform::from_translation(stand).looking_at(aim, Vec3::Y))
     }
 }

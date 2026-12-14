@@ -163,7 +163,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::write(path, bytes)
 }
 
-/// Stages the Bevy replay viewer (`src/match`) into `assets/static/viewer/`,
+/// Stages the WebGL2 replay viewer (`src/match`) into `assets/static/viewer/`,
 /// where `rust-embed` picks it up along with every other static file.
 ///
 /// The directory name matters. Static files are served by the router's

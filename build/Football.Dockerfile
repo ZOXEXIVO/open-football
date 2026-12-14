@@ -12,7 +12,7 @@ ARG RUST_VERSION=1.100
 FROM rust:${RUST_VERSION} AS source
 WORKDIR /src
 
-# `src/web/build.rs` compiles the Bevy match viewer (src/match) to WebAssembly
+# `src/web/build.rs` compiles the WebGL2 match viewer (src/match) to WebAssembly
 # and embeds it. Without this target the build still succeeds, but the shipped
 # image serves match pages with no replay.
 #
@@ -83,7 +83,7 @@ RUN --mount=type=cache,id=cargo-registry-test,target=/usr/local/cargo/registry \
 # The last mount is the viewer's STAGED output, and it is what makes
 # `MatchViewer::stage`'s fast path reachable in CI at all. That function
 # fingerprints the compiled wasm and skips wasm-bindgen and a level-9 gzip
-# over ~30 MB of Bevy when the staged files already match — but it decides
+# when the staged files already match. The builder checks whether it has
 # "already staged" by looking in `src/web/assets/static/viewer/`, which is
 # gitignored (it is generated), so it is EMPTY in every build context. The
 # check therefore failed every time and the pipeline it guards ran every

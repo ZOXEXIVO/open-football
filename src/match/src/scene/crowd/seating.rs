@@ -74,8 +74,6 @@ mod tests {
     use super::*;
     use crate::app::config::VenueInfo;
     use crate::scene::pitch::Stands;
-    use bevy::prelude::default;
-
     #[test]
     fn the_same_tickets_fit_around_each_landing() {
         for (capacity, youth) in [(300, false), (5000, true), (62000, false)] {
@@ -83,7 +81,7 @@ mod tests {
                 capacity,
                 attendance: capacity,
                 youth,
-                ..default()
+                ..Default::default()
             });
             for plan in Stands::plan(stature) {
                 let t = plan.terrace();

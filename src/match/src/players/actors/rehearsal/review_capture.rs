@@ -1,6 +1,18 @@
 //! Opt-in reports and moving rig captures from the actual replay pipeline.
 use super::*;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::fs::create_dir_all;
+#[cfg(test)]
+use std::fs::write;
 use std::io::Write;
+#[cfg(test)]
+use std::path::Path;
+#[cfg(test)]
+use std::process::Command;
+#[cfg(test)]
+use std::process::Stdio;
 
 fn percentile(values: &mut [f32], q: f32) -> f32 {
     values.sort_by(f32::total_cmp);
@@ -91,10 +103,10 @@ fn measure_movement_review() {
     worst.truncate(100);
     let report = serde_json::json!({"from_ms":from, "until_ms":until, "locomotion_spikes":spikes,
         "spike_total":spikes.values().sum::<u64>(), "slip":slip_report, "worst":worst});
-    let directory = std::env::var("MATCH_REVIEW_DIR").expect("MATCH_REVIEW_DIR");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        std::path::Path::new(&directory).join("metrics.json"),
+    let directory = var("MATCH_REVIEW_DIR").expect("MATCH_REVIEW_DIR");
+    create_dir_all(&directory).unwrap();
+    write(
+        Path::new(&directory).join("metrics.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
     )
     .unwrap();
@@ -104,9 +116,9 @@ fn measure_movement_review() {
 #[test]
 #[ignore = "writes MATCH_REVIEW_DIR/movement-<speed>.mp4 using ffmpeg"]
 fn capture_movement_review() {
-    let directory = std::env::var("MATCH_REVIEW_DIR").expect("MATCH_REVIEW_DIR");
-    std::fs::create_dir_all(&directory).unwrap();
-    let ids: Vec<u32> = std::env::var("MATCH_REVIEW_PLAYERS")
+    let directory = var("MATCH_REVIEW_DIR").expect("MATCH_REVIEW_DIR");
+    create_dir_all(&directory).unwrap();
+    let ids: Vec<u32> = var("MATCH_REVIEW_PLAYERS")
         .unwrap_or_else(|_| "101,100,200".into())
         .split(',')
         .map(|id| id.parse().expect("player id"))
@@ -116,10 +128,11 @@ fn capture_movement_review() {
         let mut rehearsal = Rehearsal::open().expect("MATCH_REPLAY");
         let (from, until) = window(&mut rehearsal, 5.0);
         rehearsal.at_speed(speed);
-        let mut meshes = Assets::<Mesh>::default();
+        use crate::players::body::Drafts;
+        let mut meshes = Drafts::default();
         let parts = BodyParts::tailor(&mut meshes, Grain::of(Tier::Multisampled, Some("spare")));
-        let file = std::path::Path::new(&directory).join(format!("movement-{speed}.mp4"));
-        let mut encoder = std::process::Command::new("ffmpeg")
+        let file = Path::new(&directory).join(format!("movement-{speed}.mp4"));
+        let mut encoder = Command::new("ffmpeg")
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -146,7 +159,7 @@ fn capture_movement_review() {
                 "yuv420p",
             ])
             .arg(file)
-            .stdin(std::process::Stdio::piped())
+            .stdin(Stdio::piped())
             .spawn()
             .expect("ffmpeg");
         let mut input = encoder.stdin.take().unwrap();

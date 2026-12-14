@@ -6,24 +6,17 @@ chips, the loading notice.
 
 ## Why they are vendored
 
-Bevy's `default_font` feature compiles in `FiraMono-subset.ttf`, and that subset
-is close to ASCII-only. Football squads are not an ASCII data set: 117 distinct
-non-ASCII characters occur in the shipped `database.db`, so a name plate read
-`Concei□□o` rather than `Conceição`. Nothing falls back on the way out either —
-`fontique` resolves system fonts, and a browser tab running WASM has none — so a
-missing glyph is a box on screen, not a substituted letter.
+The viewer rasterizes shirt printing and overlays directly from embedded font
+data. Bundling the subsets keeps player names legible across languages on
+both the page and the rendering worker.
 
 ## Why two of them
 
 These are the same two faces the web UI already ships. `style.css` declares both
 under `font-family: "Outfit"`: Outfit for the Latin ranges, Manrope for
-`U+0400-045F`, because Outfit has no Cyrillic. A browser picks between them per
-character; the viewer has no per-character machinery, so `Typeface` picks per
-label instead — Outfit unless the label contains something Outfit cannot spell.
-
-That choice cannot be made from the script. Outfit is missing 29 characters
-scattered through Latin Extended-A, so `coverage.rs` — generated from the subset
-itself — is what `Faces::face_for` reads.
+`U+0400-045F`, because Outfit has no Cyrillic. The viewer checks the font's
+actual coverage in `coverage.rs`. Shirt names are fitted as a unit and
+use Manrope if any character falls outside the Outfit subset.
 
 ## Provenance
 

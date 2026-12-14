@@ -7859,17 +7859,8 @@ a.fm-seasonstep-arrow:hover {
 .match-stage {
     position: relative;
     width: min(100%, max(420px, (100vh - var(--match-chrome) - var(--match-hints, 0px)) * 16 / 9));
-    /* `svh`, not `dvh`. The dynamic unit tracks the URL bar as it collapses,
-       and WebKit updates it CONTINUOUSLY through that animation — so a single
-       scroll on a phone resized this box, and therefore the canvas, and
-       therefore the render target, once per frame for the length of the
-       animation. Every distinct size is a distinct texture descriptor, which
-       is Bevy's texture-cache key, and the cache holds an entry for three
-       frames after its last use: a scroll left three complete generations of
-       colour, depth and resolve attachments alive at once. The small viewport
-       height is the one that does not move. It is also the conservative
-       answer, which is what this rule wanted anyway — sized for the bar being
-       present, the whole pitch is above the fold whether it is or not. */
+    /* Keep canvas dimensions stable while the mobile address bar moves.
+       Each change can force allocation of new colour and depth targets. */
     width: min(100%, max(420px, (100svh - var(--match-chrome) - var(--match-hints, 0px)) * 16 / 9));
     margin: 0 auto;
     aspect-ratio: 16 / 9;
@@ -7923,12 +7914,8 @@ a.fm-seasonstep-arrow:hover {
    pitch and the stadium is not finished for several more, so a placeholder
    that relied on being painted over would vanish at the least useful moment.
 
-   ⚠ Everything that MOVES in here moves by transform or opacity, and that is
-   load-bearing rather than tidy. Linking one of Bevy's PBR shaders blocks the
-   main thread for about four seconds (see `src/match/src/bringup.rs`), and an
-   animation the compositor owns is the only kind that keeps running through
-   that — anything driven by layout or by script simply stops, which is what
-   made the old spinner read as a hung page. */
+   Transform and opacity let the compositor animate the loader during
+   shader linking and scene uploads on the page thread. */
 .match-loader {
     position: absolute;
     inset: 0;

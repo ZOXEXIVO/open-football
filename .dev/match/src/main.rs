@@ -213,7 +213,7 @@ const CHUNK_DURATION_MS: u64 = 300_000;
 const HOME_TEAM_NAME: &str = "Home FC";
 const AWAY_TEAM_NAME: &str = "Away United";
 
-/// The Bevy replay viewer, compiled to WebAssembly by `build.rs` and stored
+/// The WebGL2 replay viewer, compiled to WebAssembly by `build.rs` and stored
 /// gzipped — the same artefact the web server embeds. Empty when the machine
 /// has no wasm target; the page then says so instead of hanging on a spinner.
 const VIEWER_SCRIPT_GZ: &[u8] =
@@ -18450,8 +18450,7 @@ async fn viewer_wasm_handler() -> impl axum::response::IntoResponse {
     viewer_asset(VIEWER_WASM_GZ, "application/wasm")
 }
 
-/// Both viewer files are stored gzipped — ~30 MB of Bevy and wgpu inflated is
-/// nothing worth holding — and handed straight to the browser to inflate. The
+/// Serve both generated files directly from their compressed bytes. The
 /// wasm keeps its real content type so the browser can stream-compile it.
 fn viewer_asset(body: &'static [u8], content_type: &'static str) -> axum::response::Response {
     if body.is_empty() {

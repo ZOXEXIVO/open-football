@@ -28,7 +28,7 @@ env_logger = "0.11"
 log = "0.4"
 rand = "0.10"
 
-# Compiles the Bevy replay viewer (../../src/match) to WebAssembly and stages
+# Compiles the WebGL2 replay viewer (../../src/match) to WebAssembly and stages
 # it into OUT_DIR, so `dev_match viewer` serves the same renderer the game does.
 [build-dependencies]
 match_viewer_build = { path = "../../src/match/builder" }

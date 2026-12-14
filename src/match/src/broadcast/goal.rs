@@ -48,27 +48,19 @@
 //! one. See [`GoalShot::committed`].
 
 use crate::broadcast::Grip;
-use crate::broadcast::camera::CameraFlight;
-use crate::broadcast::focus::CameraSubject;
-use crate::broadcast::lineup::Lineup;
 use crate::players::actors::PlayerActor;
 use crate::players::aftermath::Aftermath;
-use crate::recording::playback::Playback;
+use crate::render::transform::Transform;
 use crate::scene::field::Field;
-use bevy::prelude::*;
-
+#[cfg(test)]
+use glam::Vec2;
+use glam::Vec3;
 /// The camera a goal is watched from.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct GoalShot {
     /// Where the celebration is, on the ground.
     ///
-    /// Held rather than recomputed in [`Self::blend`] for the reason
-    /// [`ChangeoverShot`](crate::broadcast::changeover::ChangeoverShot) holds
-    /// its portrait: it is measured off the men's own transforms, which only
-    /// the system that queries the actors can see. It is also what the walk
-    /// home blends OUT of — the crew empties as the reaction fades, and a
-    /// point cleared on that frame would snap the shot back to the ball
-    /// instead of easing it.
+    /// Hold the last group centre through the walk home to keep the camera smooth.
     at: Vec3,
     /// How far the shot has left the ball for them, 0..1.
     grip: f32,
@@ -132,55 +124,40 @@ impl GoalShot {
     /// football match is eleven men.
     const CAST: usize = 11;
 
-    /// Where the celebration is and how far the shot has gone to it.
-    ///
-    /// Runs after the bodies have been placed, like
-    /// [`CameraSubject::settle`] and `ChangeoverShot::settle`, and for the same
-    /// reason: the subject is a property of where the men have just been put,
-    /// and [`TvCamera::follow_play`](crate::broadcast::camera::TvCamera::follow_play)
-    /// reads what this writes.
-    pub fn settle(
-        time: Res<Time>,
-        playback: Res<Playback>,
-        aftermath: Res<Aftermath>,
-        flight: Res<CameraFlight>,
-        subject: Res<CameraSubject>,
-        lineup: Res<Lineup>,
-        actors: Query<(&PlayerActor, &Transform, &Visibility)>,
-        mut shot: ResMut<GoalShot>,
+    pub(super) fn watch<'a>(
+        &mut self,
+        delta: f32,
+        seeked: bool,
+        aftermath: &Aftermath,
+        hands_off: bool,
+        actors: impl Iterator<Item = (&'a PlayerActor, &'a Transform)>,
     ) {
-        // A man being followed by hand, a rig in flight, and the ceremony
-        // before the first whistle are all something else having the picture.
-        // The ORBIT is not, and is the one difference from the substitution
-        // shot: this one never leaves the gantry, so a viewer who has walked
-        // the rig round to behind the goal gets his goal shot from there.
-        let hands_off = flight.airborne() || subject.locked() || lineup.framing().is_some();
         let celebrating = aftermath.since().is_some_and(|since| since >= Self::NET_MS);
 
         let crowd = (!hands_off && celebrating)
-            .then(|| Self::crowd(&actors))
+            .then(|| Self::crowd(actors))
             .flatten();
 
         let wanted = crowd.map_or(0.0, |(_, packed)| Self::committed(packed));
         // Scrubbed rather than played: the shot the playhead landed in is the
         // one to be in, not one to swing into over the next second and a half.
         // The same rule the rig's own focus keeps across a seek.
-        let grip = if playback.seeked {
+        let grip = if seeked {
             wanted
         } else {
-            Grip::toward(shot.grip, wanted, Self::CLOSE_TIME, &time)
+            Grip::toward(self.grip, wanted, Self::CLOSE_TIME, delta)
         };
 
         // Same rule the rest of the rig keeps about writes that change
         // nothing: a resource dirtied every frame of a match with no goal in
         // it is eighty minutes of change detection for one that never came.
         if let Some((at, _)) = crowd
-            && shot.at != at
+            && self.at != at
         {
-            shot.at = at;
+            self.at = at;
         }
-        if shot.grip != grip {
-            shot.grip = grip;
+        if self.grip != grip {
+            self.grip = grip;
         }
     }
 
@@ -193,12 +170,13 @@ impl GoalShot {
     /// a goal is certainly not being celebrated. The touchline is the line
     /// between the two, and a celebration never crosses it — the engine keeps
     /// its cast a metre and a half inside (`GoalCelebration::TOUCHLINE_MARGIN`).
-    fn crowd(actors: &Query<(&PlayerActor, &Transform, &Visibility)>) -> Option<(Vec3, f32)> {
+    fn crowd<'a>(
+        actors: impl Iterator<Item = (&'a PlayerActor, &'a Transform)>,
+    ) -> Option<(Vec3, f32)> {
         let mut men = [Vec3::ZERO; Self::CAST];
         let mut drawn = 0;
-        for (actor, at, visibility) in actors {
-            if *visibility == Visibility::Hidden
-                || actor.elation() <= Aftermath::NOTHING
+        for (actor, at) in actors {
+            if actor.elation() <= Aftermath::NOTHING
                 || at.translation.z.abs() > Field::HALF_WIDTH
                 || drawn == men.len()
             {
@@ -213,11 +191,6 @@ impl GoalShot {
     /// **Where a set of men on the ground have piled up, and how tightly** —
     /// the weighted mean of them, and the largest number any one of them has
     /// within [`Self::MOB`].
-    ///
-    /// Split from the query above because it is the half that is about
-    /// football: which bodies are in it is a question for the ECS, and where
-    /// they have gathered is a question that can be asked of eleven
-    /// coordinates.
     fn around(men: &[Vec3]) -> Option<(Vec3, f32)> {
         let mut centre = Vec3::ZERO;
         let mut total = 0.0;

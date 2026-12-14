@@ -9,8 +9,9 @@
 
 use crate::app::browser::Browser;
 use crate::players::actors::Strike;
-use bevy::prelude::warn;
+use log::warn;
 use serde::Serialize;
+use serde_json::to_string;
 use std::cell::Cell;
 use wasm_bindgen::JsValue;
 use web_sys::{
@@ -316,7 +317,7 @@ impl Mixer {
                 AudioCommand::Net { pan, offset } => graph.net(pan, offset),
             },
             AudioOutput::Worker => {
-                if let Ok(json) = serde_json::to_string(&command) {
+                if let Ok(json) = to_string(&command) {
                     Browser::dispatch("match-viewer-audio", &JsValue::from_str(&json));
                 }
             }
@@ -339,6 +340,13 @@ impl Mixer {
         seed ^= seed >> 17;
         seed ^= seed << 5;
         seed
+    }
+}
+
+impl Drop for AudioGraph {
+    fn drop(&mut self) {
+        let _ = self.master.disconnect();
+        let _ = self.context.close();
     }
 }
 

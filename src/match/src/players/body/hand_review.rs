@@ -1,13 +1,19 @@
 //! Close-up motion review using the same mesh hierarchy and poses as playback.
 use super::preview::{Canvas, Lens, posed};
 use super::*;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::fs::write;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[test]
 #[ignore = "renders hand transitions; requires MATCH_FIGURE_DUMP"]
 fn dump_hand_motion() {
-    let directory =
-        std::path::PathBuf::from(std::env::var("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"));
-    let mut meshes = Assets::<Mesh>::default();
+    let directory = PathBuf::from(var("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"));
+    use crate::players::body::Drafts;
+    let mut meshes = Drafts::default();
     let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
     const W: usize = 240;
     const H: usize = 240;
@@ -58,7 +64,7 @@ fn dump_hand_motion() {
                 sheet[to..to + W * 4].copy_from_slice(&pixels[row * W * 4..(row + 1) * W * 4]);
             }
         }
-        std::fs::write(directory.join(format!("hands-{frame:03}.rgba")), sheet).unwrap();
+        write(directory.join(format!("hands-{frame:03}.rgba")), sheet).unwrap();
     }
     println!("60 frames, 720x240; catch / parry / punch, 30 fps");
 }

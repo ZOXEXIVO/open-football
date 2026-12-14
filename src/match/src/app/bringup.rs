@@ -1,30 +1,10 @@
-//! Building the stadium over several frames instead of one, and telling the
-//! page how far along it is.
-//!
-//! Each course creates part of the opening scene and gives the browser a frame
-//! before the next course. The loader's progress follows the scene setup, and
-//! `ready` follows a completed draw and the settling delay.
-//!
-//! The squad is dressed before its recording arrives. A dressed player can
-//! still be hidden or waiting for a pipeline, so readiness comes from the
-//! render sub-app. See [`RenderReadiness`].
-
 use crate::app::bill::MemoryBill;
-use crate::app::config::ViewerConfig;
-use crate::app::quality::{Footprint, Quality};
-use crate::app::readiness::RenderReadiness;
+use crate::app::quality::Footprint;
 use crate::players::body::Grain;
-use crate::recording::loader::ChunkLoader;
 use crate::scene::pitch::Stands;
-use bevy::app::AppExit;
-use bevy::prelude::*;
-
 /// How far through the bring-up the scene is.
-#[derive(Resource)]
 pub struct Bringup {
-    /// Updates run before the first course is laid. See
-    /// [`Self::WARM_UP`], which explains why laying one on the very first
-    /// update would put three of them in the same drawn frame.
+    /// Updates left for the browser to paint the initial progress state.
     warming: u32,
     /// The course being laid this frame. Counts from one; past
     /// [`Self::COURSES`] the structure is up and only the recording is
@@ -92,9 +72,7 @@ impl Bringup {
     /// The courses the stadium itself takes: the structure, then two per bank.
     const STANDS: usize = Self::STRUCTURE + Stands::BANKS * Self::PER_BANK;
 
-    /// …then one for each grain of the squad coarser than the finest, cut
-    /// after the stands — see
-    /// [`Tailoring`](crate::players::body::tailoring::Tailoring).
+    /// Prepare the coarser squad meshes after the stands.
     const GRAINS: usize = Grain::ALL.len() - 1;
 
     /// How many frames the bring-up is spread over.
@@ -104,55 +82,11 @@ impl Bringup {
     /// letting a large allocation GO.
     pub const COURSES: usize = Self::STANDS + Self::GRAINS;
 
-    /// Updates to let go by before the first course is laid.
-    ///
-    /// Not a fudge — it is the shape of the runner. Bevy's winit loop runs the
-    /// app several times before the browser has drawn anything: the first
-    /// update is what creates the window and the surface, so nothing is
-    /// rendered off it, and the pipelines every entity spawned so far needs
-    /// are all created together in the SECOND update's render pass. Laying a
-    /// course during that window puts it in the same frame as the last one,
-    /// which is precisely what this file exists to stop — measured, three
-    /// shader compiles inside one 10.8 s hole with the courses already split.
-    ///
-    /// Two, because two is how many it takes: one for the surface, one for the
-    /// frame that first draws through it. Getting this wrong costs a shared
-    /// frame and nothing else — courses batch, exactly as they used to.
+    /// Let the browser paint the loader before starting the stadium.
     const WARM_UP: u32 = 2;
 
-    /// How long past the squad taking the field before the page is told the
-    /// replay is ready, in seconds of REAL time.
-    ///
-    /// The kit, the boots and the face are the last materials in the scene,
-    /// and the browser stops for about four seconds linking the shader they
-    /// need — on the frame AFTER the one that dresses him, because that is
-    /// when the render pass first has to draw him. Say "ready" before that and
-    /// the overlay comes off directly onto the worst stall of the load, which
-    /// is the one moment it was there for.
-    ///
-    /// A quarter of a second, and measured on the clock rather than in frames
-    /// on purpose. Frames are the wrong unit here: Bevy's winit loop can run
-    /// several updates inside one browser task, so counting them announced
-    /// "ready" three updates and no repaints after the squad appeared — which
-    /// is exactly the bug this constant replaced. The clock cannot be fooled
-    /// that way: a stall of any length shows up in it, and a load whose
-    /// shaders are already cached pays a quarter second and no more.
+    /// Keep the loader up until the first visible frame has settled, in seconds.
     const SETTLE: f32 = 0.25;
-
-    /// A run condition: true on the frame this course is due.
-    ///
-    /// The courses are registered in `Update` in order and chained with
-    /// [`Self::pump`] behind them, so exactly one fires per frame.
-    pub fn on(course: usize) -> impl Fn(Res<Bringup>) -> bool + Clone {
-        move |bringup: Res<Bringup>| bringup.warmed() && bringup.course == course
-    }
-
-    /// True while the stadium is still going up. The courses are gated on this
-    /// as a group, so a finished bring-up costs one boolean rather than five
-    /// run conditions.
-    pub fn building(bringup: Res<Bringup>) -> bool {
-        bringup.course <= Self::COURSES
-    }
 
     /// **Whether this course raises a bank**: every other one past the
     /// structure, so no bank is ever built beside the previous bank's upload
@@ -162,32 +96,15 @@ impl Bringup {
     /// arithmetic, so a ground with a different number of banks needs nothing
     /// changed here — and there is no list of course numbers to keep in step
     /// with [`Self::COURSES`].
-    fn raises_a_bank(course: usize) -> bool {
+    pub(crate) fn raises_a_bank(course: usize) -> bool {
         course > Self::STRUCTURE
             && course <= Self::STANDS
             && (course - Self::STRUCTURE - 1).is_multiple_of(Self::PER_BANK)
     }
 
-    /// The run condition behind [`Self::raises_a_bank`].
-    pub fn raising(bringup: Res<Bringup>) -> bool {
-        bringup.warmed() && Self::raises_a_bank(bringup.course)
-    }
-
     /// Whether this course cuts one of the squad's coarser grains.
-    fn cuts_a_grain(course: usize) -> bool {
+    pub(crate) fn cuts_a_grain(course: usize) -> bool {
         course > Self::STANDS && course <= Self::COURSES
-    }
-
-    /// The run condition behind [`Self::cuts_a_grain`].
-    pub fn cutting(bringup: Res<Bringup>) -> bool {
-        bringup.warmed() && Self::cuts_a_grain(bringup.course)
-    }
-
-    /// What the page was last told, for the census that charges each shader
-    /// link to the course whose frame paid for it — see
-    /// [`ProgramCensus`](crate::app::perf::ProgramCensus).
-    pub fn phase(&self) -> Option<Phase> {
-        self.told
     }
 
     /// Whether the renderer has had time to draw a frame of its own.
@@ -195,94 +112,8 @@ impl Bringup {
         self.warming >= Self::WARM_UP
     }
 
-    pub fn stadium_built(&self) -> bool {
-        self.course > Self::STANDS
-    }
-
     pub fn ready(&self) -> bool {
         self.told == Some(Phase::Ready)
-    }
-
-    /// Advances the course and keeps the page's readout current.
-    ///
-    /// Runs every frame for the life of the app, and does nothing at all once
-    /// `ready` has gone out.
-    pub fn pump(
-        mut bringup: ResMut<Bringup>,
-        mut quality: ResMut<Quality>,
-        loader: Res<ChunkLoader>,
-        config: Res<ViewerConfig>,
-        time: Res<Time<Real>>,
-        readiness: Res<RenderReadiness>,
-        mut exit: MessageWriter<AppExit>,
-    ) {
-        if readiness.failed() {
-            exit.write(AppExit::error());
-            return;
-        }
-        if bringup.told == Some(Phase::Ready) {
-            return;
-        }
-        // Carried onto every phase the page is told about. It is the one
-        // decision in this viewer that changes the whole scene and the one
-        // nobody can read off the screen, and this is where a device with no
-        // console gets to see it — see [`Footprint::probe`].
-        let footprint = quality.footprint();
-
-        if !bringup.warmed() {
-            bringup.warming += 1;
-            bringup.announce(Phase::Starting, footprint);
-            return;
-        }
-
-        if bringup.course <= Self::COURSES {
-            let laid = bringup.course;
-            bringup.course += 1;
-            bringup.announce(Phase::Building(laid), footprint);
-            if bringup.course > Self::COURSES {
-                // The shader compiles are behind us; frame times mean
-                // something again. See [`Quality::relent`].
-                quality.start();
-            }
-            return;
-        }
-
-        if !readiness.stadium() {
-            return;
-        }
-
-        if readiness.squad() {
-            let now = time.elapsed_secs();
-            let since = *bringup.settle_at.get_or_insert(now);
-            let phase = if now - since >= Self::SETTLE {
-                Phase::Ready
-            } else {
-                Phase::Squad
-            };
-            bringup.announce(phase, footprint);
-            return;
-        }
-
-        // A goalless clip recording keeps nothing, and the loader says so by
-        // going ready with no chunk to wait for. Nobody will ever be dressed,
-        // so waiting for the squad would hold the overlay over an empty pitch
-        // for the rest of the session.
-        //
-        // `?squad=off` is the same situation arrived at deliberately — a
-        // bisection knob, see [`ViewerConfig::squad`] — and it has to be named
-        // here or the overlay never comes off the one scene somebody is
-        // holding a failing phone to look at.
-        if loader.nothing_to_play() || config.squad_is_off() {
-            bringup.announce(Phase::Ready, footprint);
-            return;
-        }
-
-        let phase = if loader.ready {
-            Phase::Squad
-        } else {
-            Phase::Recording
-        };
-        bringup.announce(phase, footprint);
     }
 
     /// Tells the page, once per phase.
@@ -293,6 +124,63 @@ impl Bringup {
     /// beside it are on the SCREEN until the reload takes them, so whoever is
     /// holding the phone can read which course the scene died on and what it
     /// was holding when it did. See [`MemoryBill`].
+    /// One actual scene task per step. Link polling and the first submitted
+    /// frame are deliberately separate from geometry preparation.
+    pub(crate) fn next(&mut self, footprint: Footprint) -> Option<usize> {
+        if self.course > Self::COURSES {
+            return None;
+        }
+        if !self.warmed() {
+            self.warming += 1;
+            self.announce(Phase::Starting, footprint);
+            return None;
+        }
+        Some(self.course)
+    }
+
+    pub(crate) fn built(&mut self, footprint: Footprint) {
+        self.announce(Phase::Building(self.course), footprint);
+        self.course += 1;
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.course > Self::COURSES
+    }
+
+    pub(crate) fn presented(
+        &mut self,
+        now: f32,
+        footprint: Footprint,
+        loaded: bool,
+        exception: bool,
+        visible: usize,
+    ) {
+        if self.ready() || !self.complete() {
+            return;
+        }
+        let phase = self.after_draw(now, loaded, exception, visible);
+        self.announce(phase, footprint);
+    }
+    fn after_draw(&mut self, now: f32, loaded: bool, exception: bool, visible: usize) -> Phase {
+        if exception {
+            return Phase::Ready;
+        }
+        if visible == 0 || !loaded {
+            self.settle_at = None;
+            return if loaded {
+                Phase::Squad
+            } else {
+                Phase::Recording
+            };
+        }
+        let since = *self.settle_at.get_or_insert(now);
+        if now - since >= Self::SETTLE {
+            Phase::Ready
+        } else {
+            Phase::Squad
+        }
+    }
+
     fn announce(&mut self, phase: Phase, footprint: Footprint) {
         if self.told == Some(phase) {
             return;
@@ -319,6 +207,7 @@ impl Progress {
     #[cfg(target_arch = "wasm32")]
     fn dispatch(phase: Phase, courses: usize, footprint: Footprint) {
         use crate::app::browser::Browser;
+        use js_sys::{Object, Reflect};
         use wasm_bindgen::JsValue;
 
         let (name, done) = match phase {
@@ -329,9 +218,9 @@ impl Progress {
             Phase::Ready => ("ready", courses),
         };
 
-        let detail = js_sys::Object::new();
+        let detail = Object::new();
         let set = |key: &str, value: JsValue| {
-            let _ = js_sys::Reflect::set(&detail, &JsValue::from_str(key), &value);
+            let _ = Reflect::set(&detail, &JsValue::from_str(key), &value);
         };
         set("phase", JsValue::from_str(name));
         set("done", JsValue::from_f64(done as f64));
@@ -370,6 +259,26 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_continuously_visible_loaded_squad_can_settle() {
+        let mut b = Bringup::default();
+        assert!(b.after_draw(1., false, false, 1) == Phase::Recording);
+        assert!(b.after_draw(2., true, false, 0) == Phase::Squad);
+        assert!(b.after_draw(3., true, false, 1) == Phase::Squad);
+        assert!(b.after_draw(3.2, true, false, 0) == Phase::Squad);
+        assert!(b.after_draw(4., true, false, 1) == Phase::Squad);
+        assert!(b.after_draw(4.249, true, false, 22) == Phase::Squad);
+        assert!(b.after_draw(4.25, true, false, 22) == Phase::Ready);
+    }
+
+    #[test]
+    fn a_completed_draw_without_requested_players_has_no_delay() {
+        let mut b = Bringup::default();
+        assert!(b.after_draw(0., false, true, 0) == Phase::Ready);
+        assert!(b.after_draw(0., true, true, 0) == Phase::Ready);
+        assert!(b.settle_at.is_none());
+    }
 
     /// **Every bank is raised, and no two on consecutive courses.**
     ///

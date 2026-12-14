@@ -1,36 +1,53 @@
 use crate::app::config::{PlayerInfo, ViewerConfig};
-use crate::app::perf::FrameCost;
-use crate::app::quality::Quality;
-use crate::app::stage::Backdrop;
-use crate::art::textures::Textures;
-use crate::art::typeface::Faces;
+#[cfg(test)]
 use crate::broadcast::lineup::Lineup;
 use crate::players::aftermath::Aftermath;
-use crate::players::body::tailoring::Tailoring;
+#[cfg(test)]
+use crate::players::body::BodyParts;
+#[cfg(test)]
+use crate::players::body::skeleton::still;
+#[cfg(test)]
+use crate::players::body::skeleton::tossing;
 use crate::players::body::{Carriage, Gait, Grain, Hold, Joint, Physique, Posture};
-use crate::players::kit::{Complexion, Wardrobe};
-use crate::players::portrait::Portraits;
-use crate::recording::loader::ChunkLoader;
-use crate::recording::playback::Playback;
+use crate::players::kit::Complexion;
+use crate::recording::loader::Recording;
+use crate::recording::playback::{Playback, RecordedSpans};
 use crate::recording::replay::{MatchEvent, ReplayTracks, Track};
+use crate::render::transform::Transform;
 use crate::scene::field::Field;
-use crate::scene::pitch::Pitch;
-use crate::ui::timeline::DebugOverlay;
-use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-use bevy::prelude::*;
-use bevy::text::FontSource;
-use bevy::window::PrimaryWindow;
 use footing::Plant;
 use gesture::Idle;
+#[cfg(test)]
+use glam::EulerRot;
+use glam::{Quat, Vec2, Vec3};
+use std::array::from_fn;
+#[cfg(test)]
+use std::cmp::Reverse;
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+#[cfg(test)]
+use std::fs::read_to_string;
+#[cfg(test)]
+use std::fs::write;
+#[cfg(test)]
+use std::iter::repeat_n;
+use std::mem::take;
+#[cfg(test)]
+use std::path::Path;
 use strike::Claims;
 
 /// A player on the pitch: the root of one footballer's rig, carrying where they
 /// are, which way they are facing and where they have got to in their stride.
 /// The name plate that tracks them is drawn as a UI node (see [`PlayerLabel`]).
-#[derive(Component)]
 pub struct PlayerActor {
     pub id: u32,
+    #[cfg(test)]
+    reset_phase: Option<f32>,
     /// Where this player stood last frame. How they are moving — heading,
     /// stride, effort — is read back out of the replay from this, which is what
     /// keeps the animation in step with the playhead however it is being
@@ -536,53 +553,12 @@ impl Spring {
     }
 }
 
-/// The name plate for one player, positioned each frame from the rig's
-/// projected screen position.
-#[derive(Component)]
-pub struct PlayerLabel {
-    pub actor: Entity,
-}
-
-/// The engine-state line under a name plate. Debug overlay only — this is the
-/// whole reason the match harness has a viewer at all.
-#[derive(Component)]
-pub struct PlayerStateLabel {
-    pub id: u32,
-}
-
-#[derive(Component)]
-pub struct BallActor;
-
-/// The contact patch under the ball. Without it a lofted ball is impossible to
-/// place on the turf from a broadcast angle.
-#[derive(Component)]
-pub struct BallShadow;
-
-/// A player who has a place on the team sheet but no body yet.
-///
-/// Removed by [`Actors::take_the_field`] on the frame it builds him, and never
-/// put back: going off does not undress a man.
-#[derive(Component)]
-pub struct Undressed;
-
-/// One player's shadow on the turf.
-///
-/// A root entity that TRACKS a player rather than a child that hangs off him,
-/// which it used to be, and the difference is the whole point of it. A shadow
-/// belongs to the light and not to the body: it has to lie along the light's
-/// bearing whichever way the player happens to be facing, and a child of an
-/// actor is rotated by his heading and scaled by his build. Following him from
-/// outside costs one transform a frame and buys a shadow that stays put while
-/// he turns.
-#[derive(Component)]
-pub struct Silhouette {
-    pub actor: Entity,
-}
-
 /// Where the ball is right now, in world space, so the camera does not have to
 /// go looking for it.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct BallState {
+    /// Presented ball position after possession and contact constraints.
+    pub drawn: Option<Vec3>,
     pub position: Vec3,
     pub on_pitch: bool,
     /// Where the ball was on the previous frame, and how fast it is going in
@@ -954,17 +930,12 @@ impl Siege {
             ball: [None; 2],
         };
         if let Some(ball) = ball {
-            siege.ball = std::array::from_fn(|end| Some(Self::flat(Self::goal(end), ball)));
+            siege.ball = from_fn(|end| Some(Self::flat(Self::goal(end), ball)));
         }
         siege
     }
 
     /// Fold one player into it.
-    ///
-    /// Split out from the survey so the census can build the same picture
-    /// off a recording without a Bevy world to query — what the harness
-    /// measures then goes through the same geometry the renderer uses,
-    /// rather than through a second copy of it that can quietly drift.
     pub(crate) fn observe(&mut self, is_home: bool, position: Vec3) {
         let side = usize::from(is_home);
         for (end, nearest) in self.nearest.iter_mut().enumerate() {
@@ -974,22 +945,6 @@ impl Siege {
                 *slot = gap;
             }
         }
-    }
-
-    /// Walk every visible actor once and record how near each side has got
-    /// to each goal.
-    fn survey(
-        actors: &Query<(&mut PlayerActor, &mut Transform, &Visibility)>,
-        ball: &BallState,
-    ) -> Self {
-        let mut siege = Self::opened(ball.on_pitch.then_some(ball.position));
-        for (actor, transform, visibility) in actors {
-            if *visibility == Visibility::Hidden {
-                continue;
-            }
-            siege.observe(actor.is_home, transform.translation);
-        }
-        siege
     }
 
     /// How near the nearest OPPONENT has got to the goal at this end, in
@@ -1069,7 +1024,7 @@ struct Animate<'a> {
     aftermath: &'a Aftermath,
     siege: Siege,
     tracks: Option<&'a ReplayTracks>,
-    spans: Option<&'a crate::recording::playback::RecordedSpans>,
+    spans: Option<&'a RecordedSpans>,
     clock: f32,
     match_delta: f32,
     pace: f32,
@@ -1082,15 +1037,6 @@ impl Actors {
     /// A match ball is 22 cm across. This one is half again as big: at the
     /// distance a broadcast camera sits, a regulation ball is four pixels.
     pub(crate) const BALL_RADIUS: f32 = 0.16;
-    /// Width of the shadow on the turf, in metres.
-    const FOOTPRINT: f32 = 1.32;
-    /// How far up a standing body its shadow's middle lands, as a share of its
-    /// height. Low, because the legs are the wider half of a footballer's
-    /// outline and so carry most of the shadow with them.
-    const SHADOW_CENTRE: f32 = 0.34;
-    /// And how far the disc floats above the turf, in metres — clear of the
-    /// grass and the paint.
-    const SHADOW_LIFT: f32 = 0.018;
     /// Ground speed, in metres per second, that counts as flat out.
     pub(crate) const SPRINT: f32 = 6.0;
     /// Above this a player with no ball to watch faces where he is going, and
@@ -1568,13 +1514,13 @@ impl Actors {
     /// metres or in pixels is what keeps the plate clear of the boots at any
     /// distance and under any camera: a world-space offset shrinks to nothing
     /// as the rig flattens, and a pixel offset crowds whoever is nearest.
-    const LABEL_GAP: f32 = 0.15;
+    pub(crate) const LABEL_GAP: f32 = 0.15;
     /// How far past a touchline a player may be and still be labelled, in
     /// metres. A metre covers a man who has overrun the line and the
     /// substitute waiting to come on (0.75 m out); it does not reach the
     /// technical area, which the engine puts 2.1 m out. See
     /// [`Self::place_labels`].
-    const PLATE_TOUCHLINE: f32 = 1.0;
+    pub(crate) const PLATE_TOUCHLINE: f32 = 1.0;
     /// The band of heights, in metres, that means a ball is in a goalkeeper's
     /// gloves.
     ///
@@ -2067,370 +2013,12 @@ impl Actors {
     /// …and the speed under which it has simply stopped, wherever it is.
     const SAVE_SMOTHERED: f32 = 2.0;
 
-    pub fn spawn(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-        config: Res<ViewerConfig>,
-        faces: Res<Faces>,
-        quality: Res<Quality>,
-        mut cost: ResMut<FrameCost>,
-    ) {
-        // The finest grain the twenty-two are cut at, decided once, here, off
-        // the same tier that decides the sampling — see [`Grain`]. The coarser
-        // grains are cut on the bring-up's own courses, and a man wears
-        // whichever his height on the screen calls for.
-        let grain = Grain::of(quality.tier(), config.grain.as_deref());
-        let tailoring = Tailoring::new(&mut meshes, &mut bindposes, grain);
-        // Said out loud while the vertices are still here to be counted — see
-        // [`FrameCost::note_geometry`], and the elevenfold regression that
-        // went unnoticed for want of exactly this line.
-        cost.note_geometry(tailoring.describe());
-        let wardrobe = Wardrobe::new(&mut materials, &mut images, &config);
-        // Empty, and filled a man at a time by [`Self::take_the_field`]. See
-        // [`crate::players::portrait::Portraits`], which explains why the send
-        // has to follow the body rather than lead it.
-        commands.insert_resource(Portraits::waiting(&wardrobe, grain));
-
-        let patch = meshes.add(Plane3d::default().mesh().size(1.0, 1.0));
-
-        // `?squad=off` leaves the pitch empty and the stadium standing. Not a
-        // watchable replay and not meant to be one — it is a bisection knob
-        // for a device that reloads its tab instead of reporting anything, and
-        // the question it answers is whether the STADIUM alone fits. See
-        // [`ViewerConfig::squad`], and
-        // [`Bringup`](crate::app::bringup::Bringup), which has to be told the
-        // same thing or the overlay never lifts off an empty pitch.
-        //
-        // ⚠ **Taken here and not at the top of this system**, deliberately.
-        // Everything above builds RESOURCES — the shared parts, the wardrobe,
-        // the portrait mailbox — and half a dozen systems downstream take them
-        // as `Res<_>` and would panic on the first frame if they were missing.
-        // What the knob is buying is the per-player half: twenty-two bodies,
-        // their kits, their numbers, their names and their faces, which is
-        // where the squad's bytes actually are.
-        let squad: &[PlayerInfo] = if config.squad_is_off() {
-            &[]
-        } else {
-            &config.players
-        };
-
-        for player in squad {
-            let actor = commands
-                .spawn((
-                    PlayerActor::new(player.id, player.is_goalkeeper(), player.is_home),
-                    // Height and build are separate axes, so the squad is a
-                    // spread of physiques rather than one model at twenty-two
-                    // sizes. `splat` gave everybody an identical shape.
-                    Transform::from_scale(Vec3::new(
-                        Complexion::build(player.id),
-                        Complexion::height(player.id),
-                        Complexion::build(player.id),
-                    )),
-                    Visibility::Hidden,
-                    // Nobody is built here. See [`Self::take_the_field`].
-                    Undressed,
-                ))
-                .id();
-
-            // The contact shadow does not turn with him: see [`Silhouette`].
-            commands.spawn((
-                Silhouette { actor },
-                Mesh3d(patch.clone()),
-                MeshMaterial3d(wardrobe.shadow()),
-                Transform::from_xyz(0.0, 0.018, 0.0),
-                Visibility::Hidden,
-            ));
-
-            let mut plate = commands.spawn((
-                PlayerLabel { actor },
-                // The trailing newline is what puts the state on its own line
-                // below the name when the debug span is attached.
-                Text::new(Self::label_for(player, config.debug)),
-                TextFont {
-                    font: FontSource::Handle(faces.face_for(&player.last_name)),
-                    font_size: FontSize::Px(12.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.95, 0.96, 1.0)),
-                // Tight enough to read as an outline rather than as a second
-                // copy of the name: these plates sit over grass, over white
-                // paint and over each other.
-                TextShadow {
-                    offset: Vec2::splat(1.0),
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
-                },
-                TextLayout::justify(Justify::Center),
-                // The whole layout, written once. `place_labels` moves the
-                // plate by its `UiTransform` and never touches the `Node`
-                // again: a `Node` write dirties the taffy tree and re-measures
-                // text, so twenty-two plates following a panning camera used
-                // to bill a full UI layout pass to every frame the camera
-                // moved. A transform is applied after layout and costs the
-                // frame nothing. The zero insets are the anchor that
-                // translation is measured from — left to `Auto`, an absolute
-                // root's corner is wherever taffy's static position puts it,
-                // which is an answer this plate must not depend on.
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    top: Val::Px(0.0),
-                    width: Val::Px(88.0),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                },
-                // A plate names a footballer, so it belongs to the picture
-                // rather than to the interface: it is drawn over the replay and
-                // UNDER the dip a cut fades in through, and goes dark with the
-                // man it is following. See [`Backdrop::PICTURE`].
-                GlobalZIndex(Backdrop::PLATES),
-                Visibility::Hidden,
-            ));
-
-            if config.debug {
-                plate.with_child((
-                    PlayerStateLabel { id: player.id },
-                    TextSpan::default(),
-                    TextFont {
-                        font_size: FontSize::Px(11.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(1.0, 0.93, 0.4)),
-                ));
-            }
-        }
-
-        let ball_material = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(Textures::football(&mut images)),
-            // Trimmed from 0.25. The emissive is there to keep the ball
-            // legible against the turf, but it is added uniformly — at 0.25
-            // it lifted the black panels to grey and the ball was white
-            // again, which defeats the point of painting it.
-            emissive: LinearRgba::rgb(0.08, 0.08, 0.08),
-            perceptual_roughness: 0.6,
-            ..default()
-        });
-        commands.spawn((
-            BallActor,
-            Mesh3d(meshes.add(Sphere::new(Self::BALL_RADIUS).mesh().uv(16, 10))),
-            MeshMaterial3d(ball_material),
-            Transform::from_xyz(0.0, Self::BALL_RADIUS, 0.0),
-            Visibility::Hidden,
-        ));
-
-        commands.spawn((
-            BallShadow,
-            Mesh3d(patch),
-            MeshMaterial3d(wardrobe.shadow()),
-            Transform::from_xyz(0.0, 0.02, 0.0),
-            Visibility::Hidden,
-        ));
-
-        // Both kept for the whole match rather than dropped here, because the
-        // squad is no longer assembled here.
-        commands.insert_resource(tailoring);
-        commands.insert_resource(wardrobe);
-    }
-
-    /// Builds a man's body the first time the match has any use for it.
-    ///
-    /// **The squad is thirty-six and the pitch holds twenty-two.** The page
-    /// sends both full team sheets — eleven and seven a side — and every one
-    /// of them used to be assembled at startup: twenty-seven mesh entities, a
-    /// painted face, a printed number, a printed name and a fetch for his
-    /// photograph, for fourteen men who may sit down for ninety minutes. On
-    /// the browser's main thread, before the first frame, next to the two turf
-    /// sheets and their mip chains. It is a good part of why the replay takes
-    /// a moment to appear.
-    ///
-    /// Three things keep it from simply moving that cost to the moment of a
-    /// substitution, which would be worse — a hitch in the middle of the match
-    /// against a slow start:
-    ///
-    /// - **The lead.** A man is dressed when the playhead comes within
-    ///   [`Self::DRESSING_LEAD`] of his first recorded sample, not when he
-    ///   appears. That is fifteen seconds of match time — thirty seconds at
-    ///   half speed, a second at 16x — and it is measured against the same
-    ///   clock the recording is in, so it means the same thing at every speed.
-    /// - **The budget.** At most [`Self::DRESSING_ROOM`] a frame, so a kickoff
-    ///   asking for twenty-two at once is spread over a handful of frames
-    ///   rather than stalling one — and with the lead above, the ordinary case
-    ///   has hundreds of frames to use. Lifted entirely on the frame a seek
-    ///   lands: see the note in the body for why a cut is the one place the
-    ///   whole cost belongs.
-    /// - **The order.** Assembled first, sent for second — see
-    ///   [`crate::players::portrait::Portraits`], whose whole correctness
-    ///   rests on a picture never arriving before the body it belongs to.
-    ///
-    /// A man is dressed once. Going off does not undress him: he keeps his
-    /// materials, so coming back on costs nothing and does not move him out of
-    /// the batch every player sharing his complexion is drawn in.
-    pub fn take_the_field(
-        mut commands: Commands,
-        playback: Res<Playback>,
-        config: Res<ViewerConfig>,
-        lineup: Res<Lineup>,
-        tracks: Res<ReplayTracks>,
-        tailoring: Res<Tailoring>,
-        mut wardrobe: ResMut<Wardrobe>,
-        mut portraits: ResMut<Portraits>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-        waiting: Query<(Entity, &PlayerActor), With<Undressed>>,
-    ) {
-        // In match time, so the lead is the same stretch of football however
-        // fast it is being watched.
-        let horizon = playback.time_ms + f64::from(Self::DRESSING_LEAD * playback.speed.max(0.1));
-        let mut dressed = 0;
-
-        // **A cut has no budget.** Most recordings are not a film of the match
-        // — the game keeps the goals and throws the rest away — so the normal
-        // way a pitch fills is a jump from an empty stretch into the start of
-        // a clip, and the frame that lands on is already the dearest in the
-        // replay: a chunk parsed, the camera re-framed, every follower cutting
-        // rather than gliding. Two dozen men appearing three to a frame across
-        // that is a squad fading in, which reads as a fault. Everyone who is
-        // needed is built on the one frame that was going to cost something
-        // anyway, and it happens once — the second time the playhead lands
-        // there they are all still dressed.
-        let budget = if playback.seeked {
-            usize::MAX
-        } else {
-            Self::DRESSING_ROOM
-        };
-
-        for (entity, actor) in &waiting {
-            if dressed >= budget {
-                return;
-            }
-            // No samples yet means either that he never plays or that his part
-            // of the recording is still in flight. Either way there is nothing
-            // to dress him for.
-            //
-            // ⚠ **Unless he is walking out**, in which case the recording is
-            // not the authority: a starter who came off before the first goal
-            // has no sample anywhere in a goals-only document, and he still
-            // stood in the line before kick-off. See
-            // [`Lineup::wants`](crate::broadcast::lineup::Lineup::wants).
-            let opens = tracks.players.get(&actor.id).and_then(Track::opens_at);
-            let walking_out = lineup.wants(actor.id);
-            if !walking_out && opens.is_none_or(|opens| opens > horizon) {
-                continue;
-            }
-            let Some(player) = config.players.iter().find(|player| player.id == actor.id) else {
-                continue;
-            };
-
-            let outfit = wardrobe.outfit(player, &mut materials, &mut images);
-            portraits.send_for(player, outfit.face.clone());
-            tailoring.dress(&mut commands, entity, &outfit, player.is_goalkeeper());
-            commands.entity(entity).remove::<Undressed>();
-            dressed += 1;
-        }
-    }
-
-    /// Drives every player and the ball from the recording at the current
-    /// playhead. Players with no samples around `now` were substituted off (or
-    /// have not come on yet) and simply vanish.
-    pub fn follow_playhead(
-        playback: Res<Playback>,
-        lineup: Res<Lineup>,
-        time: Res<Time>,
-        loader: Res<ChunkLoader>,
-        mut tracks: ResMut<ReplayTracks>,
-        mut ball_state: ResMut<BallState>,
-        mut players: Query<(
-            &mut PlayerActor,
-            &mut Transform,
-            &mut Visibility,
-            Has<Undressed>,
-        )>,
-        mut ball: Query<(&mut Transform, &mut Visibility), (With<BallActor>, Without<PlayerActor>)>,
-        mut shadow: Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallShadow>, Without<PlayerActor>, Without<BallActor>),
-        >,
-    ) {
-        let now = playback.time_ms;
-        // Seconds of MATCH time this frame covered. Everything derived from
-        // the recording — velocity, rotation, the hold ramp — is measured
-        // against this rather than against the wall clock, so it all means the
-        // same thing at 1x and at 8x, and holds still while paused.
-        let delta = playback.match_delta(lineup.on(), time.delta_secs());
-        // No samples here can mean two things. If the chunk covering `now` has
-        // arrived, the entity really is off the pitch. If it has not, the data
-        // is simply still in flight — freeze everyone where they stand rather
-        // than blanking the pitch every time the viewer scrubs.
-        let covered = loader.covers(now);
-
-        let ball_position = tracks
-            .ball
-            .position_at(now)
-            .map(|[x, y, z]| Field::to_world(x, y, z));
-
-        // The next kick, found by walking the recording ahead of the playhead.
-        // Blanked on a seek: there is no continuity to predict across one.
-        let coming = if playback.seeked {
-            None
-        } else {
-            // The ball's own track first, and the event log for the two
-            // contacts it cannot show. See [`Actors::recorded_contact`].
-            let tracks = &mut *tracks;
-            match Self::next_impact(&mut tracks.ball, now) {
-                Some(contact) => Some(contact),
-                None => Self::recorded_contact(&tracks.events, &mut tracks.ball, now),
-            }
-        };
-        // …and the next arrival, likewise. See [`Actors::next_reception`].
-        let arriving = if playback.seeked {
-            None
-        } else {
-            Self::next_reception(&mut tracks.ball, now)
-        };
-
-        let mut cast = Cast::default();
-        for (mut actor, mut transform, mut visibility, undressed) in &mut players {
-            Self::watch_actor(
-                &mut cast,
-                &mut actor,
-                &mut transform,
-                &mut visibility,
-                undressed,
-                &mut tracks,
-                &mut ball_state,
-                &playback,
-                now,
-                delta,
-                covered,
-                ball_position,
-                coming,
-                arriving,
-            );
-        }
-
-        Self::settle_ball(
-            &playback,
-            &mut ball_state,
-            &mut ball,
-            &mut shadow,
-            &cast,
-            delta,
-            ball_position,
-            covered,
-            coming,
-            arriving,
-        );
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn watch_actor(
         cast: &mut Cast,
         actor: &mut PlayerActor,
         transform: &mut Transform,
-        visibility: &mut Visibility,
+        visible: &mut bool,
         undressed: bool,
         tracks: &mut ReplayTracks,
         ball_state: &mut BallState,
@@ -2497,22 +2085,12 @@ impl Actors {
                 // shown on the frame after he is built, which at a kickoff
                 // is within a tenth of a second of the first chunk landing
                 // and is inside the pause that landing already costs.
-                let wanted = if undressed {
-                    Visibility::Hidden
-                } else {
-                    Visibility::Inherited
-                };
-                if *visibility != wanted {
-                    *visibility = wanted;
-                }
+                *visible = !undressed;
             }
-            None if covered && *visibility != Visibility::Hidden => {
-                *visibility = Visibility::Hidden;
-            }
+            None if covered => *visible = false,
             None => {}
         }
-
-        if *visibility == Visibility::Hidden {
+        if !*visible {
             actor.arrival = None;
             return;
         }
@@ -2563,7 +2141,7 @@ impl Actors {
         let mut striker = cast.striker;
         let mut receiver = cast.receiver;
         let mut dribbler = cast.dribbler;
-        let mut claims = std::mem::take(&mut cast.claims);
+        let mut claims = take(&mut cast.claims);
         if let Some(contact) = coming {
             // Whoever will be standing over it — off his own track at the
             // instant it is struck. Not whoever is nearest it NOW: over a
@@ -2746,14 +2324,6 @@ impl Actors {
     fn settle_ball(
         playback: &Playback,
         ball_state: &mut BallState,
-        ball: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallActor>, Without<PlayerActor>),
-        >,
-        shadow: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallShadow>, Without<PlayerActor>, Without<BallActor>),
-        >,
         cast: &Cast,
         delta: f32,
         ball_position: Option<Vec3>,
@@ -2802,8 +2372,6 @@ impl Actors {
         };
         Self::settle_world(
             ball_state,
-            ball,
-            shadow,
             playback,
             delta,
             holder,
@@ -2817,14 +2385,6 @@ impl Actors {
     #[allow(clippy::too_many_arguments)]
     fn settle_world(
         ball_state: &mut BallState,
-        ball: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallActor>, Without<PlayerActor>),
-        >,
-        shadow: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallShadow>, Without<PlayerActor>, Without<BallActor>),
-        >,
         playback: &Playback,
         delta: f32,
         holder: Option<(u32, Vec3, f32)>,
@@ -2931,15 +2491,7 @@ impl Actors {
             if ball_state.lead < 1e-3 {
                 ball_state.led_by = None;
             }
-            Self::draw_ball(
-                ball_state,
-                ball,
-                shadow,
-                claims,
-                world,
-                delta,
-                playback.seeked,
-            );
+            Self::draw_ball(ball_state, claims, world, delta, playback.seeked);
         } else if covered {
             ball_state.previous = None;
             ball_state.velocity = Vec3::ZERO;
@@ -2949,25 +2501,11 @@ impl Actors {
             ball_state.cradle = 0.0;
             ball_state.led_by = None;
             ball_state.lead = 0.0;
-            if let Ok((_, mut visibility)) = ball.single_mut() {
-                visibility.set_if_neq(Visibility::Hidden);
-            }
-            if let Ok((_, mut visibility)) = shadow.single_mut() {
-                visibility.set_if_neq(Visibility::Hidden);
-            }
+            ball_state.drawn = None;
         }
     }
-    #[allow(clippy::too_many_arguments)]
     fn draw_ball(
         ball_state: &mut BallState,
-        ball: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallActor>, Without<PlayerActor>),
-        >,
-        shadow: &mut Query<
-            (&mut Transform, &mut Visibility),
-            (With<BallShadow>, Without<PlayerActor>, Without<BallActor>),
-        >,
         claims: &Claims,
         world: Vec3,
         delta: f32,
@@ -2983,29 +2521,7 @@ impl Actors {
         );
         Self::turn_ball(ball_state, delta, seeked);
 
-        if let Ok((mut transform, mut visibility)) = ball.single_mut() {
-            let at = drawn + Vec3::Y * Self::BALL_RADIUS;
-            if transform.translation != at || transform.rotation != ball_state.rotation {
-                transform.translation = at;
-                transform.rotation = ball_state.rotation;
-            }
-            visibility.set_if_neq(Visibility::Inherited);
-        }
-        if let Ok((mut transform, mut visibility)) = shadow.single_mut() {
-            // Thrown along the light like everything else's — see
-            // [`Actors::cast_shadows`]. A ball twenty metres up over the
-            // penalty spot does not put its shadow on the penalty spot.
-            let offset = Self::sun_throw() * drawn.y.max(0.0);
-            // Fade and spread the patch with height, the way a real one does.
-            let spread = 0.51 * (1.0 + (drawn.y.max(0.0) * 0.16).min(1.0));
-            let rotation = transform.rotation;
-            transform.set_if_neq(Transform {
-                translation: Vec3::new(drawn.x + offset.x, 0.02, drawn.z + offset.y),
-                rotation,
-                scale: Vec3::new(spread, 1.0, spread),
-            });
-            visibility.set_if_neq(Visibility::Inherited);
-        }
+        ball_state.drawn = Some(drawn);
     }
 
     /// What the recorded state track says a keeper is doing off his feet —
@@ -3042,9 +2558,6 @@ impl Actors {
     /// holds it out at arm's length through a dive, while
     /// `GoalCelebration::move_ball` writes the carrier's own coordinate into
     /// it at 1.05 m and leaves it there for the whole walk back.
-    ///
-    /// Its own function so the rule can be tested rather than living inside a
-    /// system that needs a world stood up around it.
     fn in_his_hands(reach: f32, height: f32, is_goalkeeper: bool) -> bool {
         let allowed = if is_goalkeeper {
             Self::GLOVE_REACH
@@ -3746,30 +3259,24 @@ impl Actors {
         }
     }
 
-    /// Turns each player's change of position into a heading and a stride, then
-    /// poses their limbs from it.
-    ///
-    /// The recording holds positions and nothing else — no facing, no speed, no
-    /// animation track — so everything a footballer's body does is derived here
-    /// from the ground they cover. Driving the stride by distance rather than by
-    /// time is what stops the feet from skating: however fast the playhead is
-    /// running, a player still takes one step per stride length of turf.
-    pub fn animate(
-        playback: Res<Playback>,
-        ball: Res<BallState>,
-        aftermath: Res<Aftermath>,
-        lineup: Res<Lineup>,
-        time: Res<Time>,
-        tracks: Option<Res<ReplayTracks>>,
-        spans: Option<Res<crate::recording::playback::RecordedSpans>>,
-        mut actors: Query<(&mut PlayerActor, &mut Transform, &Visibility)>,
-    ) {
-        let clock = playback.match_delta(lineup.on(), time.delta_secs());
+    fn context<'a>(
+        recording: &'a Recording,
+        ball: &'a BallState,
+        aftermath: &'a Aftermath,
+        siege: Siege,
+    ) -> Option<Animate<'a>> {
+        let Recording {
+            playback,
+            tracks,
+            spans,
+            ..
+        } = recording;
+        let clock = playback.match_delta();
         // Paused, waiting on the recording or at full time: nothing that moves
         // a body has moved, so nobody is touched, not an actor and not a
         // joint. A seek still poses everyone wherever it landed.
         if clock <= 0.0 && !playback.seeked {
-            return;
+            return None;
         }
         // Floored only for the divisions below, on a seek that moved no match
         // time.
@@ -3785,30 +3292,26 @@ impl Actors {
         // claim about HIS GOAL, so it cannot be worked out from his own
         // actor alone — it needs everybody else's position, which is
         // exactly what this loop is about to start mutating.
-        let siege = Siege::survey(&actors, &ball);
 
-        let context = Animate {
-            playback: &playback,
-            ball: &ball,
-            aftermath: &aftermath,
+        Some(Animate {
+            playback,
+            ball,
+            aftermath,
             siege,
-            tracks: tracks.as_deref(),
-            spans: spans.as_deref(),
+            tracks: Some(tracks),
+            spans: Some(spans),
             clock,
             match_delta,
             pace,
             mood,
-        };
-        for (mut actor, mut transform, visibility) in &mut actors {
-            Self::animate_tick(&context, &mut actor, &mut transform, visibility);
-        }
+        })
     }
 
     fn animate_tick(
         context: &Animate<'_>,
         actor: &mut PlayerActor,
         transform: &mut Transform,
-        visibility: &Visibility,
+        visible: bool,
     ) {
         let playback = context.playback;
         let ball = context.ball;
@@ -3818,7 +3321,7 @@ impl Actors {
         let clock = context.clock;
         let match_delta = context.match_delta;
         let mood = context.mood;
-        if *visibility == Visibility::Hidden {
+        if !visible {
             actor.previous = None;
             return;
         }
@@ -3870,6 +3373,10 @@ impl Actors {
         if reset {
             actor.reset_locomotion(position);
         }
+        #[cfg(test)]
+        {
+            actor.reset_phase = reset.then_some(actor.phase);
+        }
 
         let gathering = ball.held_by == Some(actor.id) || actor.carry > 1e-3;
         Self::animate_strike(context, actor, position, gathering, heedless);
@@ -3889,15 +3396,17 @@ impl Actors {
             .as_ref()
             .and_then(|tracks| tracks.players.get(&actor.id));
         actor.advance_locomotion(
-            track,
-            bounds,
-            playback.time_ms,
-            match_delta,
-            ball,
             transform,
-            step,
-            gathering || heedless,
-            reset,
+            Motion {
+                track,
+                bounds,
+                now: playback.time_ms,
+                delta: match_delta,
+                ball,
+                fallback_step: step,
+                unwatched: gathering || heedless,
+                reset,
+            },
         );
         let forward = Vec3::new(actor.heading.sin(), 0.0, actor.heading.cos());
         let sideways = Vec3::new(actor.heading.cos(), 0.0, -actor.heading.sin());
@@ -4261,95 +3770,6 @@ impl Actors {
         actor.settle_dive(landed, match_delta, playback.seeked);
         actor.tire(match_delta, playback.seeked);
         actor.settle_gesture(match_delta, playback.seeked);
-    }
-
-    /// Poses every man's joints from the gait [`Self::animate`] left him in.
-    pub fn pose_joints(
-        playback: Res<Playback>,
-        lineup: Res<Lineup>,
-        time: Res<Time>,
-        actors: Query<(&PlayerActor, &Visibility)>,
-        mut joints: Query<(&Joint, &mut Transform)>,
-    ) {
-        // A still frame moved nobody; see `animate`.
-        if playback.match_delta(lineup.on(), time.delta_secs()) <= 0.0 && !playback.seeked {
-            return;
-        }
-
-        // **Where the rig actually gets posed**, and the one loop in the
-        // viewer whose cost is the SQUAD size rather than the eleven on the
-        // pitch. The page hands over both team sheets — starters and
-        // substitutes, thirty-six men — and every one of them is assembled at
-        // startup, so this walks some six hundred joints where at most three
-        // hundred and seventy belong to anybody currently on the field.
-        //
-        // Two guards, and they are not the same guard:
-        //
-        // **The first** skips a man who is not on the pitch. His gait was left
-        // untouched by [`Self::animate`], which passes a hidden actor by,
-        // so posing him writes last-known angles over identical last-known
-        // angles — some two hundred and fifty entities dirtied for a picture
-        // nobody is being shown. It is also wrong in the small way that matters here:
-        // `Transform` is change-detected, and a write feeds transform
-        // propagation whether or not the value moved.
-        //
-        // **The second** is the same point made about a man who IS on the
-        // pitch and is standing still. `Joint::pose_in` is a pure function of the
-        // gait, so an unchanged gait produces bit-identical angles — and a
-        // paused replay, a stopped player, half time and the seconds before
-        // kickoff are all cases where the whole squad's joints reduce to a
-        // comparison. Against a `Vec3` and a `Quat` that is seven floats
-        // against the propagation pass, the `GlobalTransform` write and the
-        // per-entity uniform this frame would otherwise re-upload for each of
-        // them.
-        for (joint, mut transform) in &mut joints {
-            let Ok((actor, visibility)) = actors.get(joint.owner) else {
-                continue;
-            };
-            if *visibility == Visibility::Hidden {
-                continue;
-            }
-            let rotation = joint.pose_in(&actor.pose, &actor.posture);
-            let translation = joint.place_in(&actor.posture, rotation);
-            if transform.rotation != rotation {
-                transform.rotation = rotation;
-            }
-            if transform.translation != translation {
-                transform.translation = translation;
-            }
-        }
-    }
-
-    /// Takes the whole figure off its feet: the topple that puts a diving
-    /// keeper horizontal and the lift that gets him off the grass.
-    ///
-    /// Its own system rather than a second loop inside [`Actors::pose_joints`]
-    /// because the carriage and the joints both want `&mut Transform`, and
-    /// two mutable transform queries in one system have to be proved
-    /// disjoint by filters that say nothing about why they are there.
-    ///
-    /// The transform lands on the [`Carriage`] and not on the actor, so the
-    /// contact shadow and the team ring — which hang off the actor itself —
-    /// stay flat on the turf underneath him.
-    pub fn carry_body(
-        actors: Query<&PlayerActor>,
-        mut carriages: Query<(&Carriage, &mut Transform)>,
-    ) {
-        for (carriage, mut transform) in &mut carriages {
-            let Ok(actor) = actors.get(carriage.owner) else {
-                continue;
-            };
-            let (pitch, roll) = actor.topple();
-            // Written only on a change, for the reason
-            // [`Self::pose_joints`] gives at length: a carriage is the root of a man's whole body,
-            // so dirtying one dirties the twenty-odd meshes hanging off it —
-            // and for all but a handful of players on any given frame the
-            // value being written is the value already there.
-            let placed = Carriage::placed(pitch, roll, actor.lift());
-            if *transform != placed {
-                *transform = placed;
-            }
-        }
     }
 
     /// **He is standing beyond the touchline waiting to come on.**
@@ -4757,74 +4177,6 @@ impl Actors {
         1.0 - Self::ease((pace - from) / (to - from))
     }
 
-    /// How far a point one metre above the turf throws its shadow across it,
-    /// and which way. Straight off the light — see [`Pitch::SUN`].
-    fn sun_throw() -> Vec2 {
-        Vec2::new(Pitch::SUN.x, Pitch::SUN.z) / -Pitch::SUN.y
-    }
-
-    /// Lays each player's shadow on the grass where the stadium light puts it.
-    ///
-    /// The soft patch holds the boots to the turf on both rendering tiers.
-    /// It is also the only shadow on devices without the depth pass.
-    ///
-    /// Its own system, after the body has been moved, and reading the actor's
-    /// world transform rather than hanging off it — see [`Silhouette`].
-    pub fn cast_shadows(
-        actors: Query<(&PlayerActor, &Transform, &Visibility)>,
-        mut shadows: Query<(&Silhouette, &mut Transform, &mut Visibility), Without<PlayerActor>>,
-    ) {
-        let throw = Self::sun_throw();
-        let bearing = throw.x.atan2(throw.y);
-        // A disc seen from the light's angle covers this much more ground
-        // along the bearing than across it.
-        let stretch = (1.0 + throw.length_squared()).sqrt();
-
-        // Written only on a change, all three times below. `Visibility` is
-        // change-detected and every write feeds the propagation pass, so
-        // twenty-two shadows saying "still visible" on every frame is
-        // twenty-two entities dirtied for nothing — the same trap
-        // [`Bank::cull`] documents.
-        let settle = |visibility: &mut Visibility, wanted: Visibility| {
-            if *visibility != wanted {
-                *visibility = wanted;
-            }
-        };
-
-        for (mark, mut transform, mut visibility) in &mut shadows {
-            let Ok((actor, body, shown)) = actors.get(mark.actor) else {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            };
-            if *shown == Visibility::Hidden {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            }
-            // A body's shadow is the smear between the shadow of its boots and
-            // the shadow of its head, so it is centred on neither — and the
-            // legs are the wider half of a footballer's silhouette, which is
-            // why the middle sits low.
-            let centre = Physique::STATURE * body.scale.y * Self::SHADOW_CENTRE + actor.lift();
-            let offset = throw * centre;
-            let translation = Vec3::new(
-                body.translation.x + offset.x,
-                Self::SHADOW_LIFT,
-                body.translation.z + offset.y,
-            );
-            // It spreads as its caster leaves the ground. The material is
-            // shared by the whole squad and so cannot be faded per player, but
-            // spreading the same painted disc over more grass thins it, which
-            // is most of what a keeper half a metre up needs from it.
-            let spread = Self::FOOTPRINT * 0.79 * (1.0 + 0.38 * actor.lift().min(1.2));
-            transform.set_if_neq(Transform {
-                translation,
-                rotation: Quat::from_rotation_y(bearing),
-                scale: Vec3::new(spread, 1.0, spread * stretch),
-            });
-            settle(&mut visibility, Visibility::Inherited);
-        }
-    }
-
     /// Smoothstep on 0..1 — a ramp that leaves and arrives at rest.
     ///
     /// Every one of the dive's ramps runs through this rather than being
@@ -4835,196 +4187,14 @@ impl Actors {
         let t = t.clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
-
-    /// Writes each player's current engine state under their name. Debug
-    /// overlay only, and only for recordings that carry state tracking.
-    pub fn follow_states(
-        playback: Res<Playback>,
-        overlay: Res<DebugOverlay>,
-        mut tracks: ResMut<ReplayTracks>,
-        mut labels: Query<(&PlayerStateLabel, &mut TextSpan)>,
-    ) {
-        let now = playback.time_ms;
-        for (label, mut span) in &mut labels {
-            let wanted = if overlay.states {
-                tracks
-                    .states
-                    .get_mut(&label.id)
-                    .and_then(|track| track.name_at(now))
-                    .unwrap_or_default()
-            } else {
-                ""
-            };
-            if span.as_str() != wanted {
-                **span = wanted.to_string();
-            }
-        }
-    }
-
-    /// Projects each visible player to screen space and parks their name plate
-    /// just below their feet.
-    ///
-    /// Both the camera and the players are root entities, so their local
-    /// transforms are their world transforms — projecting from those rather
-    /// than from `GlobalTransform` keeps the plates locked to the players
-    /// instead of trailing a frame behind the pan.
-    pub fn place_labels(
-        camera: Single<(&Camera, &Transform), With<Camera3d>>,
-        window: Single<&Window, With<PrimaryWindow>>,
-        lineup: Res<Lineup>,
-        actors: Query<(&Transform, &Visibility), With<PlayerActor>>,
-        mut labels: Query<(&PlayerLabel, &mut UiTransform, &mut Visibility), Without<PlayerActor>>,
-    ) {
-        let (camera, camera_transform) = *camera;
-        let eye = camera_transform.translation;
-        let ahead = camera_transform.forward();
-        let camera_transform = GlobalTransform::from(*camera_transform);
-
-        // **The plates are not in the same space the projection lands in.**
-        //
-        // `world_to_viewport` answers in the coordinates of whatever the camera
-        // is pointed at, and this one is pointed at an image that is sized in
-        // physical pixels and may be smaller than the window on purpose — see
-        // `stage`. `bevy_ui` lays out in the window's LOGICAL pixels. So the
-        // two differ by the display's own scale factor and by whichever rung
-        // of the resolution ladder is in force, and a plate placed without
-        // this correction sits in the top-left corner at a fraction of the
-        // distance out to the player it belongs to.
-        //
-        // Read off the camera rather than from `Stage`, so it cannot disagree
-        // with the projection it is correcting: on the frame a resize lands,
-        // the camera's own idea of its target is what the projection above
-        // used, and the resource has already moved on.
-        let projected = camera.logical_viewport_size().unwrap_or(Vec2::ONE);
-        let to_plate = Vec2::new(window.width(), window.height()) / projected.max(Vec2::ONE);
-
-        // Same rule as the contact shadows: touch neither the visibility nor
-        // the transform unless the value actually moved. The plate rides its
-        // `UiTransform` now, which taffy never reads — the `Node` was retired
-        // from this system because writing one reruns layout and re-measures
-        // text over the whole UI tree, and a panning camera moves all
-        // twenty-two plates on every frame it pans. The guard is still worth
-        // having: change detection is not free, and a still camera should
-        // write nothing at all.
-        let settle = |visibility: &mut Visibility, wanted: Visibility| {
-            if *visibility != wanted {
-                *visibility = wanted;
-            }
-        };
-
-        for (label, mut plate, mut visibility) in &mut labels {
-            let Ok((actor_transform, actor_visibility)) = actors.get(label.actor) else {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            };
-            if *actor_visibility == Visibility::Hidden {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            }
-            // **Nobody is captioned while the teams are being walked out.**
-            //
-            // The ceremony names its men off their own shirts — the back print
-            // in the two shots taken from behind the line, and a print across
-            // the front of the shirt, worn for the walk-out alone, in the pass
-            // along the faces. A plate on top of that is a second name in a
-            // shot whose whole subject is a man's kit and his face. See
-            // [`Lineup::wear_the_name`](crate::broadcast::lineup::Lineup::wear_the_name).
-            if lineup.on() {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            }
-            // Project the player twice — once at the boots, once at the crown —
-            // and hang the plate below the boots by a share of the height
-            // between them.
-            let boots = actor_transform.translation;
-            // **A man behind the lens does not get one either.**
-            //
-            // `world_to_viewport` MIRRORS a point behind the camera rather
-            // than refusing it, so his plate lands somewhere inside the frame
-            // with no body under it. From the gantry nothing is ever behind
-            // the camera and it never showed; the substitution shot stands
-            // the rig on the touchline twenty-eight metres from the halfway
-            // line, and half a dozen names appeared floating in the far
-            // stand. A dot product is the only thing that separates the two
-            // cases, because both come back as a point on the screen.
-            if (boots - eye).dot(*ahead) <= 0.0 {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            }
-            // **A man well beyond the touchline does not get a name plate.**
-            //
-            // A plate belongs to somebody in the match. The man walking to his
-            // dugout after a change is not, and neither is anybody who has
-            // stepped into the run-off to fetch a ball — the ball is out of
-            // play and so is he.
-            //
-            // The margin is a metre, which is wider than it looks: it keeps
-            // the plate on a substitute waiting at the fourth official's
-            // shoulder (three quarters of a metre out) through the seconds
-            // before he comes on, where knowing who is about to arrive is
-            // most of the point.
-            if boots.z.abs() > Field::HALF_WIDTH + Self::PLATE_TOUCHLINE {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            }
-            let crown = boots + Vec3::Y * Physique::STATURE * actor_transform.scale.y;
-            let (Ok(boots), Ok(crown)) = (
-                camera.world_to_viewport(&camera_transform, boots),
-                camera.world_to_viewport(&camera_transform, crown),
-            ) else {
-                settle(&mut visibility, Visibility::Hidden);
-                continue;
-            };
-
-            // The plate is centred by hand: UI nodes are positioned by their
-            // top-left corner and the text width is not known here.
-            //
-            // Rounded to the pixel it will be drawn at, so a player standing
-            // still — before kickoff, at a restart, through half time — stops
-            // writing his plate's transform at all. Sub-pixel positions buy
-            // nothing on text this size, and the rounding is what lets the
-            // guard below hold through a still shot.
-            //
-            // The node itself was written once, at the spawn, and never again:
-            // the plate is moved by translation, which is applied after layout
-            // — so a pan costs twenty-two component writes and no relayout,
-            // no text measure. That difference is the whole reason this
-            // system stopped touching `Node`.
-            let boots = boots * to_plate;
-            let crown = crown * to_plate;
-            let stature = (boots.y - crown.y).abs().max(6.0);
-            // A plate hangs below the boots, which is a label on the grass a
-            // man is standing on and cannot collide with the ball above him.
-            // There is no second case: the one shot in the replay that framed a
-            // man too close for that — the line-up's pass along the faces —
-            // does not draw plates at all any more.
-            let wanted = Val2::px(
-                (boots.x - 44.0).round(),
-                (boots.y + stature * Self::LABEL_GAP).round(),
-            );
-            if plate.translation != wanted {
-                plate.translation = wanted;
-            }
-            settle(&mut visibility, Visibility::Inherited);
-        }
-    }
-
-    /// The name plate. Just the surname: the shirt number is on the player's
-    /// back, where a viewer reads it from, and repeating it in front of every
-    /// name only crowds the pitch.
-    fn label_for(player: &PlayerInfo, debug: bool) -> String {
-        if debug {
-            format!("{}\n", player.last_name)
-        } else {
-            player.last_name.clone()
-        }
-    }
 }
 
 impl PlayerActor {
     fn new(id: u32, is_goalkeeper: bool, is_home: bool) -> Self {
         PlayerActor {
             id,
+            #[cfg(test)]
+            reset_phase: None,
             is_goalkeeper,
             is_home,
             despair: 0.0,
@@ -5077,13 +4247,13 @@ impl PlayerActor {
             // phase advances with ground covered, so two players moving at
             // the same speed from the same start stay in step for the whole
             // match — which is why the squad used to move as one organism.
-            phase: Complexion::carriage(id) * std::f32::consts::PI,
+            phase: Complexion::carriage(id) * PI,
             speed: 0.0,
             travel: Vec3::ZERO,
             strike: None,
             // Offset so twenty-two players are not all breathing in unison,
             // which would be its own kind of robot.
-            idle: Complexion::carriage(id) * std::f32::consts::PI,
+            idle: Complexion::carriage(id) * PI,
             turn: 0.0,
             turn_rate: 0.0,
             look: 0.0,
@@ -6632,9 +5802,11 @@ mod keeper_census;
 mod keeper_dive;
 mod keeper_motion;
 mod locomotion;
+use locomotion::Motion;
 pub(crate) mod pre_roll;
 #[cfg(test)]
 mod rehearsal;
+pub(crate) mod squad;
 mod strike;
 
 #[cfg(test)]
@@ -6666,7 +5838,7 @@ mod flight {
         let mut actor = PlayerActor::new(1, true, true);
         let mut frames = Vec::new();
         let step = 0.03;
-        for height in heights.iter().chain(std::iter::repeat_n(&0.0, tail)) {
+        for height in heights.iter().chain(repeat_n(&0.0, tail)) {
             actor.height = *height;
             actor.speed = pace;
             // What the recording has him doing once he is down is a separate
@@ -6692,7 +5864,7 @@ mod flight {
     fn land(heights: &[f32], pace: f32, after: f32, tail: usize, way: Vec2) -> PlayerActor {
         let mut actor = PlayerActor::new(1, true, true);
         let step = 0.03;
-        for height in heights.iter().chain(std::iter::repeat_n(&0.0, tail)) {
+        for height in heights.iter().chain(repeat_n(&0.0, tail)) {
             actor.height = *height;
             actor.speed = pace;
             let ground = if *height > Actors::AIRBORNE_FEET {
@@ -6728,7 +5900,7 @@ mod flight {
             let way = Vec2::X * (tenth as f32 / 20.0);
             let mut actor = PlayerActor::new(1, true, true);
             actor.despair = 1.0;
-            for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, 12)) {
+            for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, 12)) {
                 actor.height = *height;
                 actor.speed = if *height > Actors::AIRBORNE_FEET {
                     9.0
@@ -6770,7 +5942,7 @@ mod flight {
         for tenth in 0..=20 {
             let way = Vec2::X * (tenth as f32 / 20.0);
             let mut actor = PlayerActor::new(1, true, true);
-            for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, 12)) {
+            for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, 12)) {
                 actor.height = *height;
                 actor.speed = if *height > Actors::AIRBORNE_FEET {
                     9.0
@@ -6831,7 +6003,7 @@ mod flight {
     fn bounce(heights: &[f32], pace: f32, tail: usize) -> Vec<(f32, f32, f32)> {
         let mut actor = PlayerActor::new(1, true, true);
         let mut frames = Vec::new();
-        for height in heights.iter().chain(std::iter::repeat_n(&0.0, tail)) {
+        for height in heights.iter().chain(repeat_n(&0.0, tail)) {
             actor.height = *height;
             actor.speed = pace;
             actor.track_flight(0.03, pace, pace, false);
@@ -6997,7 +6169,8 @@ mod flight {
                 ));
             }
             samples.push(']');
-            let raw = serde_json::value::RawValue::from_string(samples).expect("well-formed");
+            use serde_json::value::RawValue;
+            let raw = RawValue::from_string(samples).expect("well-formed");
             let mut track = Track::default();
             track.merge(ChunkPayload::open(&raw));
             track
@@ -7048,7 +6221,7 @@ mod flight {
             actor.despair = 1.0;
             // Land him: through the flight, then held on the deck long
             // enough for the sprawl to settle but not to have got up.
-            for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, 12)) {
+            for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, 12)) {
                 actor.height = *height;
                 let airborne = *height > Actors::AIRBORNE_FEET;
                 actor.speed = if airborne { 9.0 } else { 0.0 };
@@ -7094,11 +6267,7 @@ mod flight {
             let mut actor = PlayerActor::new(1, true, true);
             actor.despair = despair;
             println!("--- despair {despair}");
-            for (frame, height) in FULL_LENGTH
-                .iter()
-                .chain(std::iter::repeat_n(&0.0, 200))
-                .enumerate()
-            {
+            for (frame, height) in FULL_LENGTH.iter().chain(repeat_n(&0.0, 200)).enumerate() {
                 actor.height = *height;
                 let airborne = *height > Actors::AIRBORNE_FEET;
                 actor.speed = if airborne { 9.0 } else { 0.0 };
@@ -7161,18 +6330,17 @@ mod flight {
     #[ignore = "writes a file; run by hand when the recovery changes"]
     fn dump_rising() {
         use crate::players::body::preview::{Canvas, Lens, posed};
-        use bevy::asset::Assets;
-        use bevy::mesh::Mesh;
 
         const WIDE: usize = 300;
         const TALL: usize = 300;
         const STEPS: usize = 9;
 
-        let Ok(directory) = std::env::var("MATCH_FIGURE_DUMP") else {
+        let Ok(directory) = var("MATCH_FIGURE_DUMP") else {
             panic!("set MATCH_FIGURE_DUMP to a directory");
         };
-        let mut meshes = Assets::<Mesh>::default();
-        let parts = crate::players::body::BodyParts::tailor(&mut meshes, Grain::FULL);
+        use crate::players::body::Drafts;
+        let mut meshes = Drafts::default();
+        let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
 
         let mut sheet = vec![0u8; WIDE * STEPS * TALL * 2 * 4];
         // Frames of match time between columns, at the recording's own 30 ms.
@@ -7185,7 +6353,7 @@ mod flight {
             let mut column = 0;
             for (frame, height) in FULL_LENGTH
                 .iter()
-                .chain(std::iter::repeat_n(&0.0, STEPS * every))
+                .chain(repeat_n(&0.0, STEPS * every))
                 .enumerate()
             {
                 actor.height = *height;
@@ -7230,8 +6398,8 @@ mod flight {
             }
         }
 
-        let path = std::path::Path::new(&directory).join("rising.rgba");
-        std::fs::write(&path, &sheet).expect("wrote the sheet");
+        let path = Path::new(&directory).join("rising.rgba");
+        write(&path, &sheet).expect("wrote the sheet");
         println!("{}x{} at {}", WIDE * STEPS, TALL * 2, path.display());
     }
 
@@ -7314,7 +6482,7 @@ mod flight {
     fn he_comes_up_off_the_floor_in_his_own_time() {
         let mut actor = PlayerActor::new(1, true, true);
         let mut over = Vec::new();
-        for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, 90)) {
+        for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, 90)) {
             actor.height = *height;
             actor.speed = 9.0;
             let ground = if *height > Actors::AIRBORNE_FEET {
@@ -7377,11 +6545,7 @@ mod flight {
 
         let mut actor = PlayerActor::new(1, true, true);
         let mut pushing = false;
-        for (frame, height) in FULL_LENGTH
-            .iter()
-            .chain(std::iter::repeat_n(&0.0, 120))
-            .enumerate()
-        {
+        for (frame, height) in FULL_LENGTH.iter().chain(repeat_n(&0.0, 120)).enumerate() {
             actor.height = *height;
             let airborne = *height > Actors::AIRBORNE_FEET;
             actor.speed = if airborne { 9.0 } else { 0.0 };
@@ -7465,7 +6629,7 @@ mod flight {
         let hips = |tail: usize, despair: f32| {
             let mut actor = PlayerActor::new(1, true, true);
             actor.despair = despair;
-            for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, tail)) {
+            for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, tail)) {
                 actor.height = *height;
                 let airborne = *height > Actors::AIRBORNE_FEET;
                 actor.speed = if airborne { 9.0 } else { 0.0 };
@@ -7508,7 +6672,7 @@ mod flight {
     fn getting_up_holds_the_sprawl_for_a_get_up() {
         let hips = |tail: usize, getting_up: bool| {
             let mut actor = PlayerActor::new(1, true, true);
-            for height in FULL_LENGTH.iter().chain(std::iter::repeat_n(&0.0, tail)) {
+            for height in FULL_LENGTH.iter().chain(repeat_n(&0.0, tail)) {
                 actor.height = *height;
                 let airborne = *height > Actors::AIRBORNE_FEET;
                 actor.getting_up = getting_up && !airborne;
@@ -7780,7 +6944,8 @@ mod flight {
             .sum();
         assert!(busy > 1.0, "a keeper with a whole match off never moves");
 
-        let gates: [(&str, &dyn Fn(&mut PlayerActor)); 6] = [
+        type Gate<'a> = (&'a str, &'a dyn Fn(&mut PlayerActor));
+        let gates: [Gate<'_>; 6] = [
             ("the ball is at his goal", &|a: &mut PlayerActor| {
                 a.set = 1.0
             }),
@@ -8457,7 +7622,7 @@ mod kicks {
     /// this is that claim, as positions.
     #[test]
     fn the_throw_carries_the_ball_over_his_head() {
-        let posed = |swing: f32| Physique::hands(crate::players::body::skeleton::tossing(swing));
+        let posed = |swing: f32| Physique::hands(tossing(swing));
 
         let cocked = posed(-0.6);
         let over = posed(-0.2);
@@ -9859,8 +9024,8 @@ pub(crate) mod replayed {
 
     impl Chunk {
         pub fn open() -> Option<ReplayTracks> {
-            let path = std::env::var("MATCH_REPLAY").ok()?;
-            let body = std::fs::read_to_string(path).expect("readable chunk");
+            let path = var("MATCH_REPLAY").ok()?;
+            let body = read_to_string(path).expect("readable chunk");
             let chunk: ChunkPayload = serde_json::from_str(&body).expect("a chunk");
             let mut tracks = ReplayTracks::default();
             for (id, samples) in tracks.absorb(chunk) {
@@ -9957,12 +9122,9 @@ pub(crate) mod replayed {
         /// Callers treat an unknown as nobody's opponent, which under-counts
         /// by at most the handful of minutes a sub is on for and never
         /// invents an opponent that is not there.
-        pub fn sides(
-            tracks: &mut ReplayTracks,
-            start: f64,
-        ) -> std::collections::HashMap<u32, bool> {
+        pub fn sides(tracks: &mut ReplayTracks, start: f64) -> HashMap<u32, bool> {
             let ids: Vec<u32> = tracks.players.keys().copied().collect();
-            let mut sides = std::collections::HashMap::new();
+            let mut sides = HashMap::new();
             for id in ids {
                 let Some(track) = tracks.players.get_mut(&id) else {
                     continue;
@@ -10657,7 +9819,7 @@ mod keeper {
 
                 // His back to the play: the heading inside a right angle of
                 // the goal he is defending.
-                if forward.x * post > std::f32::consts::FRAC_1_SQRT_2 {
+                if forward.x * post > FRAC_1_SQRT_2 {
                     goalward[band] += 1;
                 }
 
@@ -10905,7 +10067,8 @@ mod outfield {
                     .unwrap_or(5);
                 samples += 1;
                 in_band[band] += 1;
-                let span = |axis: &dyn Fn(&(Vec3, Vec3, Vec3, f32, f32)) -> f32| {
+                type Frame = (Vec3, Vec3, Vec3, f32, f32);
+                let span = |axis: &dyn Fn(&Frame) -> f32| {
                     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
                     for entry in &trail {
                         let value = axis(entry);
@@ -11048,7 +10211,7 @@ mod outfield {
                 }
             }
             let mut ranked: Vec<(String, u64)> = dwell.into_iter().collect();
-            ranked.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            ranked.sort_by_key(|(_, n)| Reverse(*n));
             println!("  STATE DWELL, outfield:");
             for (name, n) in ranked.iter().take(10) {
                 println!(
@@ -11177,7 +10340,7 @@ mod outfield {
                 // Half the round trip: how far the hand goes one way.
                 low[2] = 0.0;
                 high[2] = travelled * 0.5;
-                seen.push(std::array::from_fn(|axis| high[axis] - low[axis]));
+                seen.push(from_fn(|axis| high[axis] - low[axis]));
             }
             let stat = |axis: usize, scale: f32| {
                 let values: Vec<f32> = seen.iter().map(|entry| entry[axis] * scale).collect();
@@ -11657,7 +10820,7 @@ mod arrival {
     /// exactly as a square one does.
     #[test]
     fn a_staggered_stander_keeps_his_boots_on_the_grass() {
-        let flat = boot(1.0, crate::players::body::skeleton::still()).y;
+        let flat = boot(1.0, still()).y;
         let widest = (1..200u32)
             .max_by(|a, b| Complexion::stance(*a).total_cmp(&Complexion::stance(*b)))
             .expect("a squad");
@@ -11698,28 +10861,27 @@ mod arrival {
         use super::replayed::{Chunk, Walker};
         use crate::players::body::preview::{Canvas, Lens, figure};
         use crate::players::body::{BodyParts, Grain};
-        use bevy::asset::Assets;
-        use bevy::mesh::Mesh;
 
         const WIDE: usize = 160;
         const TALL: usize = 360;
         const COLUMNS: usize = 20;
         const EVERY: usize = 3;
-        let Ok(directory) = std::env::var("MATCH_FIGURE_DUMP") else {
+        let Ok(directory) = var("MATCH_FIGURE_DUMP") else {
             panic!("set MATCH_FIGURE_DUMP to a directory");
         };
         let Some(mut tracks) = Chunk::open() else {
             panic!("set MATCH_REPLAY to a decompressed chunk");
         };
-        let id: u32 = std::env::var("MATCH_PLAYER")
+        let id: u32 = var("MATCH_PLAYER")
             .ok()
             .and_then(|id| id.parse().ok())
             .expect("MATCH_PLAYER");
-        let at: f64 = std::env::var("MATCH_AT")
+        let at: f64 = var("MATCH_AT")
             .ok()
             .and_then(|at| at.parse().ok())
             .expect("MATCH_AT, in ms");
-        let mut meshes = Assets::<Mesh>::default();
+        use crate::players::body::Drafts;
+        let mut meshes = Drafts::default();
         let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
         let mut sheet = vec![0u8; WIDE * COLUMNS * TALL * 2 * 4];
         // Two seconds of run-up so every filter has settled, then the
@@ -11783,8 +10945,8 @@ mod arrival {
                 column += 1;
             }
         }
-        let path = std::path::Path::new(&directory).join("replayed.rgba");
-        std::fs::write(&path, &sheet).expect("wrote the sheet");
+        let path = Path::new(&directory).join("replayed.rgba");
+        write(&path, &sheet).expect("wrote the sheet");
         println!("{}x{} at {}", WIDE * COLUMNS, TALL * 2, path.display());
     }
 
@@ -11799,17 +10961,16 @@ mod arrival {
     fn dump_arrival() {
         use crate::players::body::preview::{Canvas, Lens, figure};
         use crate::players::body::{BodyParts, Grain};
-        use bevy::asset::Assets;
-        use bevy::mesh::Mesh;
 
         const WIDE: usize = 160;
         const TALL: usize = 360;
         const COLUMNS: usize = 16;
         const EVERY: usize = 4;
-        let Ok(directory) = std::env::var("MATCH_FIGURE_DUMP") else {
+        let Ok(directory) = var("MATCH_FIGURE_DUMP") else {
             panic!("set MATCH_FIGURE_DUMP to a directory");
         };
-        let mut meshes = Assets::<Mesh>::default();
+        use crate::players::body::Drafts;
+        let mut meshes = Drafts::default();
         let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
         let mut sheet = vec![0u8; WIDE * COLUMNS * TALL * 2 * 4];
         for (row, bearing) in [FRAC_PI_2, 0.7].into_iter().enumerate() {
@@ -11846,32 +11007,20 @@ mod arrival {
                 column += 1;
             }
         }
-        let path = std::path::Path::new(&directory).join("arrival.rgba");
-        std::fs::write(&path, &sheet).expect("wrote the sheet");
+        let path = Path::new(&directory).join("arrival.rgba");
+        write(&path, &sheet).expect("wrote the sheet");
         println!("{}x{} at {}", WIDE * COLUMNS, TALL * 2, path.display());
     }
 
     /// One man on the pitch with the playhead held and the line-up as given,
-    /// for the real [`Actors::animate`] to run on.
-    fn held(lineup: Lineup) -> (World, Entity) {
-        let mut world = World::new();
+    /// for the squad animation pass.
+    fn held(lineup: Lineup) -> (squad::Squad, Recording) {
         let mut playback = Playback::new(100_000.0);
         playback.time_ms = 50_000.0;
-        world.insert_resource(playback);
-        let mut time = Time::<()>::default();
-        time.advance_by(std::time::Duration::from_secs_f32(FRAME));
-        world.insert_resource(time);
-        world.insert_resource(BallState::default());
-        world.insert_resource(Aftermath::default());
-        world.insert_resource(lineup);
-        let actor = world
-            .spawn((
-                PlayerActor::new(7, false, true),
-                Transform::default(),
-                Visibility::Inherited,
-            ))
-            .id();
-        (world, actor)
+        playback.begin_frame(lineup.on(), FRAME);
+        let mut players = squad::Squad::new([(7, false, true)]);
+        players.players[0].shown = true;
+        (players, Recording::new(playback))
     }
 
     /// What his pose is built from: the idle clock, the stride, which way
@@ -11891,29 +11040,27 @@ mod arrival {
 
     #[test]
     fn a_paused_replay_holds_every_figure_still() {
-        use bevy::ecs::system::RunSystemOnce;
-        let (mut world, man) = held(Lineup::default());
-        world.resource_mut::<Playback>().advanced_ms = f64::from(FRAME) * 1000.0;
+        let (mut squad, mut recording) = held(Lineup::default());
+        recording.playback.advanced_ms = f64::from(FRAME) * 1000.0;
         for _ in 0..30 {
-            world.run_system_once(Actors::animate).unwrap();
+            squad.animate(&recording, None);
         }
-        world.resource_mut::<Playback>().advanced_ms = 0.0;
-        let paused = stance(world.get::<PlayerActor>(man).unwrap());
+        recording.playback.advanced_ms = 0.0;
+        let paused = stance(&squad.players[0].actor);
         for _ in 0..120 {
-            world.run_system_once(Actors::animate).unwrap();
+            squad.animate(&recording, None);
         }
-        assert_eq!(stance(world.get::<PlayerActor>(man).unwrap()), paused);
+        assert_eq!(stance(&squad.players[0].actor), paused);
     }
 
     #[test]
     fn the_line_up_keeps_breathing_while_the_playhead_is_held() {
-        use bevy::ecs::system::RunSystemOnce;
-        let (mut world, man) = held(Lineup::walking_out());
-        let before = world.get::<PlayerActor>(man).unwrap().idle;
+        let (mut squad, recording) = held(Lineup::walking_out());
+        let before = squad.players[0].actor.idle;
         for _ in 0..30 {
-            world.run_system_once(Actors::animate).unwrap();
+            squad.animate(&recording, None);
         }
-        assert_ne!(world.get::<PlayerActor>(man).unwrap().idle, before);
+        assert_ne!(squad.players[0].actor.idle, before);
     }
 }
 

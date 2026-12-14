@@ -223,19 +223,15 @@ fn locomotion_newly_loaded_neighbors_do_not_restart_the_stride() {
     };
     let mut partial = Track::default();
     partial.merge(rows(0, 100));
-    rehearsal
-        .world
-        .resource_mut::<ReplayTracks>()
-        .players
-        .insert(1, partial);
+    rehearsal.recording.tracks.players.insert(1, partial);
     rehearsal.seek(0.0);
     for _ in 0..180 {
         rehearsal.tick();
     }
     let before = picture(rehearsal.actor(1).unwrap(), 1.0 / 60.0);
     rehearsal
-        .world
-        .resource_mut::<ReplayTracks>()
+        .recording
+        .tracks
         .players
         .get_mut(&1)
         .unwrap()
@@ -273,8 +269,8 @@ fn locomotion_reset_discards_source_motion_and_support() {
     for _ in 0..180 {
         rehearsal.tick();
     }
-    let entity = rehearsal.entity(1);
-    let mut actor = rehearsal.world.get_mut::<PlayerActor>(entity).unwrap();
+    let index = rehearsal.index(1);
+    let actor = &mut rehearsal.squad.players[index].actor;
     actor.reset_locomotion(Vec3::new(20.0, 0.0, 10.0));
     assert_eq!(actor.heading_rate, 0.0);
     assert_eq!(actor.drive_rate, 0.0);
@@ -506,8 +502,8 @@ fn locomotion_pause_freezes_all_movement_state() {
     let fingerprint = |rehearsal: &Rehearsal| {
         let mut hash = DefaultHasher::new();
         rehearsal.fingerprint(&mut hash);
-        for &(_, entity) in &rehearsal.players {
-            let actor = rehearsal.world.get::<PlayerActor>(entity).unwrap();
+        for slot in &rehearsal.squad.players {
+            let actor = &slot.actor;
             for value in [
                 actor.phase,
                 actor.speed,
@@ -553,15 +549,17 @@ fn locomotion_lineup_uses_ceremony_roots_even_with_loaded_tracks() {
     ]);
     let mut root = Transform::from_translation(Vec3::new(2.0, 0.0, 3.0));
     actor.advance_locomotion(
-        Some(&track),
-        (0.0, 1000.0),
-        500.0,
-        1.0 / 60.0,
-        &BallState::default(),
         &mut root,
-        Vec3::ZERO,
-        true,
-        true,
+        Motion {
+            track: Some(&track),
+            bounds: (0.0, 1000.0),
+            now: 500.0,
+            delta: 1.0 / 60.0,
+            ball: &BallState::default(),
+            fallback_step: Vec3::ZERO,
+            unwatched: true,
+            reset: true,
+        },
     );
     let held: Vec<_> = actor
         .plants
@@ -571,4 +569,29 @@ fn locomotion_lineup_uses_ceremony_roots_even_with_loaded_tracks() {
         .collect();
     assert!(!held.is_empty());
     assert!(held.iter().all(|at| at.distance(root.translation) < 1.5));
+}
+
+#[test]
+fn at_sixteen_times_speed_a_sprint_advances_at_most_a_quarter_turn() {
+    for fps in [30., 60., 120.] {
+        let mut scene = fixture();
+        scene.at_fps(fps);
+        scene.at_speed(16.);
+        scene.seek(2000.);
+        let mut phase = scene.actor(3).unwrap().phase;
+        let mut capped = 0;
+        while scene.now() < 4600. {
+            scene.tick();
+            let actor = scene.actor(3).unwrap();
+            assert!(actor.reset_phase.is_none());
+            let step = folded(actor.phase - phase);
+            assert!(
+                (0.0..=FRAC_PI_2 + 1e-5).contains(&step),
+                "{fps} fps step {step}"
+            );
+            phase = actor.phase;
+            capped += usize::from(step >= FRAC_PI_2 - 1e-5);
+        }
+        assert!(capped > 0);
+    }
 }

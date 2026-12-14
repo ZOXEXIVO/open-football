@@ -1,13 +1,19 @@
 //! A daylight sky carried with the lens, outside the shadow pass.
 
 use crate::art::textures::Textures;
+use crate::render::Held;
+use crate::render::asset::Handle as Shared;
+use crate::render::batch::{DrawList, Object};
+use crate::render::geometry::Geometry;
+use crate::render::material::Material as Finish;
+use crate::render::mesh::Mesh as GeometryData;
+use crate::render::surface::Surface;
+use crate::render::upload::Map;
 use crate::scene::pitch::Pitch;
-use bevy::light::NotShadowCaster;
-use bevy::prelude::*;
-use bevy::render::mesh::Mesh;
+use glam::{Mat4, Quat, Vec3};
 use std::f32::consts::FRAC_PI_2;
+use wasm_bindgen::JsValue;
 
-#[derive(Component)]
 pub struct Sky;
 
 impl Sky {
@@ -18,55 +24,40 @@ impl Sky {
     /// stands are at most ~110 m from a lens that may itself be 200 m out, and
     /// the projection's far plane is 1000 m; 400 sits comfortably between.
     const RADIUS: f32 = 400.0;
+}
 
-    pub fn spawn(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-    ) {
-        let gradient = Textures::sky(&mut images, Pitch::SUN);
-        let shell = materials.add(StandardMaterial {
-            base_color_texture: Some(gradient),
-            // The texture already carries sky radiance and atmospheric haze.
+pub struct Dome {
+    pub draws: DrawList,
+    shell: Object,
+}
+
+impl Dome {
+    pub fn new(surface: &Surface) -> Result<Self, JsValue> {
+        let gradient = Map::upload(surface, Held::Sheets, Textures::sky_map(Pitch::SUN))?;
+        let shell = Shared::new(Finish {
+            albedo: Some(gradient),
             unlit: true,
-            fog_enabled: false,
-            // The lens is inside the sphere, so what faces it is the back of
-            // every triangle and the default cull would discard the lot.
-            cull_mode: None,
-            ..default()
+            fog: false,
+            double_sided: true,
+            casts_shadow: false,
+            receives_shadow: false,
+            ..Default::default()
         });
-
-        commands.spawn((
-            Sky,
-            NotShadowCaster,
-            Mesh3d(meshes.add(Sphere::new(Self::RADIUS).mesh().uv(32, 24))),
-            MeshMaterial3d(shell),
-            // Bevy's UV sphere is built around the z axis — v runs from the
-            // +Z pole to the −Z one — and the gradient is written zenith-first,
-            // so the mesh is stood upright here rather than the texture being
-            // authored sideways to compensate.
-            Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
-        ));
+        let mut draws = DrawList::default();
+        let geometry = Geometry::upload(surface, Held::Ground, &GeometryData::sphere(32, 24), &[])?;
+        let shell = draws.add(geometry, shell, Self::centred(Vec3::ZERO), [1.; 4]);
+        Ok(Self { draws, shell })
     }
 
-    /// Keeps the dome centred on the lens.
-    ///
-    /// A sky is at infinity: it may turn as the camera turns, but it must not
-    /// slide as the camera moves, or flying down the touchline drags the
-    /// horizon along like a painted backdrop on rails. Carrying it means the
-    /// horizon also stays at eye level, which is where a horizon is.
-    pub fn follow_lens(
-        lens: Single<&Transform, (With<Camera3d>, Without<Sky>)>,
-        mut dome: Single<&mut Transform, (With<Sky>, Without<Camera3d>)>,
-    ) {
-        // Only on a change. The dome is a 1,536-triangle shell and the write
-        // is cheap, but the write is not what costs: `Transform` is
-        // change-detected, so an unconditional one puts the sky through
-        // transform propagation and re-uploads its uniform on every frame of
-        // a replay watched from a camera that has not moved since kickoff.
-        if dome.translation != lens.translation {
-            dome.translation = lens.translation;
-        }
+    fn centred(eye: Vec3) -> Mat4 {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(Sky::RADIUS),
+            Quat::from_rotation_x(-FRAC_PI_2),
+            eye,
+        )
+    }
+
+    pub fn follow(&mut self, eye: Vec3) {
+        self.draws.set(self.shell, Self::centred(eye), [1.; 4]);
     }
 }

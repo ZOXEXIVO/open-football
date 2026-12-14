@@ -1,12 +1,11 @@
 use super::*;
 use crate::players::aftermath::Aftermath;
-use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
-use bevy::mesh::VertexAttributeValues;
+use crate::render::geometry::Geometry;
+use std::array::from_fn;
 use std::f32::consts::PI;
+use wasm_bindgen::JsValue;
 
 /// Six staggered groups, sampled directly from the most recent credited goal.
-#[derive(Component)]
 pub(crate) struct EndReaction {
     home: bool,
     supporters: Vec<Supporter>,
@@ -109,7 +108,7 @@ impl EndReaction {
         self.supporters.push(supporter);
     }
 
-    pub(crate) fn mesh(&self) -> Option<Mesh> {
+    pub(super) fn geometry(&self) -> Option<CrowdMesh> {
         let count = self.supporters.len();
         if count == 0 {
             return None;
@@ -129,26 +128,13 @@ impl EndReaction {
         }
         debug_assert_eq!(positions.len(), vertices);
         debug_assert_eq!(indices.len(), count * 132);
-        Some(
-            Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-            .with_inserted_indices(Indices::U16(indices)),
-        )
-    }
-
-    pub(super) fn bounds(&self) -> (Aabb, NoAutoAabb) {
-        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-        for fan in &self.supporters {
-            let reach = Vec3::splat(1.45 * fan.seat.size);
-            low = low.min(fan.seat.pivot - reach);
-            high = high.max(fan.seat.pivot + reach);
-        }
-        (Aabb::from_min_max(low, high), NoAutoAabb)
+        Some(CrowdMesh {
+            positions,
+            normals,
+            uv: uvs,
+            indices: Some(Elements::Short(indices)),
+            ..Default::default()
+        })
     }
 
     fn pose(&self, score: &Aftermath) -> [f32; 6] {
@@ -156,7 +142,7 @@ impl EndReaction {
         let Some(ms) = score.since().filter(|_| weight > 0.) else {
             return [0.; 6];
         };
-        std::array::from_fn(|group| {
+        from_fn(|group| {
             let time = ms as f32 - 95. * group as f32;
             let up = Crowd::ease(((time - 85.) / 540.).clamp(0., 1.));
             let down = Crowd::ease(((time - 4350.) / 1370.).clamp(0., 1.));
@@ -164,51 +150,53 @@ impl EndReaction {
         })
     }
 
-    fn update(&mut self, score: &Aftermath, handle: &Mesh3d, meshes: &mut Assets<Mesh>) -> bool {
+    pub(super) fn react(
+        &mut self,
+        score: &Aftermath,
+        geometry: &Geometry,
+    ) -> Result<bool, JsValue> {
+        self.write(score, |at, points, normals| {
+            geometry.positions(at, points)?;
+            geometry.normals(at, normals)
+        })
+    }
+
+    fn write<E>(
+        &mut self,
+        score: &Aftermath,
+        mut patch: impl FnMut(usize, &[[f32; 3]], &[[f32; 3]]) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let next = self.pose(score);
         if next == self.last {
-            return false;
+            return Ok(false);
         }
-        let Some(mut mesh) = meshes.get_mut(&handle.0) else {
-            return false;
-        };
-        let (mut points, mut normals) = (None, None);
-        for (key, values) in mesh.attributes_mut() {
-            if let VertexAttributeValues::Float32x3(data) = values {
-                if key.id == Mesh::ATTRIBUTE_POSITION.id {
-                    points = Some(data);
-                } else if key.id == Mesh::ATTRIBUTE_NORMAL.id {
-                    normals = Some(data);
-                }
-            }
-        }
-        let (Some(points), Some(normals)) = (points, normals) else {
-            return false;
-        };
+        let mut points = [[0.; 3]; Supporter::VERTICES * Self::LIMIT];
+        let mut normals = [[0.; 3]; Supporter::VERTICES * Self::LIMIT];
+        let mut begin = 0;
+        let mut count = 0;
         for (index, supporter) in self.supporters.iter().enumerate() {
             let group = supporter.group;
             if self.last[group] == next[group] {
+                if count > 0 {
+                    patch(begin, &points[..count], &normals[..count])?;
+                    count = 0;
+                }
                 continue;
             }
-            let mut cursor = index * Supporter::VERTICES;
+            if count == 0 {
+                begin = index * Supporter::VERTICES;
+            }
             supporter.draw(next[group], |p, n, _| {
-                points[cursor] = p.to_array();
-                normals[cursor] = n.to_array();
-                cursor += 1;
+                points[count] = p.to_array();
+                normals[count] = n.to_array();
+                count += 1;
             });
         }
-        self.last = next;
-        true
-    }
-
-    pub(crate) fn follow(
-        score: Res<Aftermath>,
-        mut ends: Query<(&Mesh3d, &mut Self)>,
-        mut meshes: ResMut<Assets<Mesh>>,
-    ) {
-        for (handle, mut end) in &mut ends {
-            end.update(&score, handle, &mut meshes);
+        if count > 0 {
+            patch(begin, &points[..count], &normals[..count])?;
         }
+        self.last = next;
+        Ok(true)
     }
 }
 
@@ -216,6 +204,7 @@ impl EndReaction {
 mod tests {
     use super::*;
     use crate::app::config::ViewerConfig;
+    use crate::recording::loader::Recording;
     use crate::recording::playback::Playback;
     use serde_json::from_str;
 
@@ -241,14 +230,13 @@ mod tests {
         let throng = Throng::FULL;
         let full = tickets.len() * Figures::vertices(throng) + legs * Figures::leg_vertices(throng);
         let removed = moving * 2 * (4 * throng.limb_sides + 1);
-        assert_eq!(crowd.count_vertices() + removed, full);
+        assert_eq!(crowd.positions.len() + removed, full);
         reaction
     }
 
     #[test]
     fn raised_scarves_stay_within_the_bank_and_shoulders_do_not_move() {
         let end = reaction(Stand::HomeEnd);
-        let bounds = end.bounds().0;
         for supporter in &end.supporters {
             for tick in 0..=30 {
                 let t = tick as f32 / 30.;
@@ -262,8 +250,8 @@ mod tests {
                     }
                 }
                 supporter.draw(t, |p, n, _| {
-                    let offset = (p - Vec3::from(bounds.center)).abs();
-                    assert!(offset.cmple(Vec3::from(bounds.half_extents)).all());
+                    let offset = (p - supporter.seat.pivot).abs();
+                    assert!(offset.cmple(Vec3::splat(1.45 * supporter.seat.size)).all());
                     assert!(n.is_normalized());
                 });
             }
@@ -280,28 +268,31 @@ mod tests {
             "goals":[{"player_id":7,"time":1000},{"player_id":7,"time":23000,"is_auto_goal":true},
                 {"player_id":9,"time":46000}]
         }"##).unwrap();
-        let mut world = World::new();
-        world.insert_resource(Playback::new(80000.));
-        world.insert_resource(config);
-        world.init_resource::<Aftermath>();
-        let mut schedule = Schedule::default();
-        schedule.add_systems(Aftermath::follow_playhead);
+        let mut replay = Recording::new(Playback::new(80000.));
         let mut home = reaction(Stand::HomeEnd);
         let mut away = reaction(Stand::AwayEnd);
-        let mut assets = Assets::default();
-        let h = Mesh3d(assets.add(home.mesh().unwrap()));
-        let a = Mesh3d(assets.add(away.mesh().unwrap()));
+        let mut h = home.geometry().unwrap();
+        let mut a = away.geometry().unwrap();
         let mut visit = |time, speed| {
-            let mut clock = world.resource_mut::<Playback>();
+            let clock = &mut replay.playback;
             clock.time_ms = time;
             clock.playing = speed > 0.;
             clock.speed = speed;
-            schedule.run(&mut world);
-            let score = world.resource::<Aftermath>();
-            let writes = (
-                home.update(score, &h, &mut assets),
-                away.update(score, &a, &mut assets),
-            );
+            let score = Aftermath::at(&config, clock.time_ms);
+            let update = |end: &mut EndReaction, mesh: &mut CrowdMesh| {
+                let mut writes = 0;
+                let changed = end
+                    .write(&score, |first, p, n| {
+                        mesh.positions[first..first + p.len()].copy_from_slice(p);
+                        mesh.normals[first..first + n.len()].copy_from_slice(n);
+                        writes += p.len();
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(changed, writes != 0);
+                changed
+            };
+            let writes = (update(&mut home, &mut h), update(&mut away, &mut a));
             (writes, home.last, away.last)
         };
         let still = [0.; 6];

@@ -165,3 +165,68 @@ Under the same cold-start conditions for each reference device, median time from
 #### Scenario: Revisit players and both ends of the stadium
 - **WHEN** the same lineup, goal and substitution are revisited after the roster's pictures have settled and the required recording intervals are resident
 - **THEN** the memory limits hold and repeated camera changes or seeks do not accumulate additional copies of player or stadium resources
+
+### Requirement: Both replay hosts run without Bevy
+
+The embedded viewer and standalone match viewer SHALL build, run and pass their tests without Bevy. Their resolved dependencies, including optional and test dependencies, SHALL contain no Bevy packages. The delivered replay SHALL use one WebAssembly renderer for both the worker-owned canvas and the in-page canvas. Neither path SHALL load a second engine or require graphics capabilities beyond the existing WebGL2 browser baseline.
+
+#### Scenario: Clean viewer build
+- **WHEN** the viewer is built from its locked dependencies for the browser and its native tests run
+- **THEN** the dependency inventory and staged viewer contain no Bevy crates, plugins or engine assets
+- **AND** the embedded and standalone hosts can each start the resulting build with their existing configuration and recording data
+
+#### Scenario: Rendering in a worker is unavailable
+- **WHEN** a browser can render WebGL2 on the page but cannot transfer the canvas to a rendering worker
+- **THEN** the same viewer build plays the recording on the page with working controls, sound, progress reporting and device quality selection
+- **AND** the browser requests no alternative renderer
+
+#### Scenario: Rendering fails after transfer
+- **WHEN** a worker has taken ownership of the canvas and cannot create the required graphics resources or loses its context
+- **THEN** the viewer reports failure to its host and stops rendering without starting a second session on the transferred canvas
+
+### Requirement: Cold startup and peak memory improve on each device
+
+For the same complete replay at equivalent quality, the viewer SHALL reach ready sooner and use less peak memory than the pre-replacement viewer. Median cold time to ready, median peak committed Wasm bytes and median peak reported scene asset bytes SHALL each be strictly lower. Compare each metric independently over three matched runs per build on the reference desktop and physical handheld, separately for worker rendering where supported and in-page rendering. A gain on another device or metric SHALL NOT offset a tie or regression. The existing startup, memory and playback budgets remain in force.
+
+Measure elapsed time from opening the match page with an empty cache to the ready notification after the complete first playable picture and existing settling interval. Measure each memory peak from initialization through the same 60 seconds of foreground play with 22 players and the same subsequent portrait, seek, camera and resize sequence. Use identical resource categories, accounting boundaries and quality settings for both builds, including transient resources and any equivalent allocations moved outside Wasm.
+
+#### Scenario: An uncached replay starts on either path
+- **WHEN** the same large fixture starts from a cold cache on a supported path with the same network conditions and portrait delays
+- **THEN** the median time to ready is shorter than for that path on the reference build
+- **AND** the opening shot already shows the complete stadium and visible players, accepts input and has no deferred initialization stall when play starts
+
+#### Scenario: Memory use rises after startup
+- **WHEN** the viewer loads portraits, follows the ball across the pitch, revisits a goal and substitution and resizes the picture
+- **THEN** the median of the per-run peak committed Wasm bytes and the median of the per-run peak held asset bytes are both below their corresponding reference values
+- **AND** repeated visits do not accumulate extra copies of geometry, textures, recording data or render targets
+
+#### Scenario: A faster load conceals higher memory use
+- **WHEN** a candidate downloads fewer bytes and starts faster but equals or exceeds either reference memory peak on the handheld
+- **THEN** the comparison fails even if the desktop improves and the original memory allowance is met
+
+### Requirement: Replay presentation matches the reference at equal quality
+
+The viewer SHALL preserve or improve visible detail, legibility, motion continuity and lighting compared with the last pre-replacement viewer. The comparison SHALL use aligned stills and moving sequences from the same recordings, portrait inputs, camera paths, playhead times and frame steps on the same display and device settings. Actual resolution, antialiasing quality, shadow coverage, player detail and crowd coverage SHALL meet or exceed the reference for each device tier. The existing frame pacing, memory, startup and paused-work limits SHALL continue to apply.
+
+#### Scenario: Broadcast play crosses the penalty area
+- **WHEN** the same passage of a packed fixture is viewed at broadcast distance and then from near the goal
+- **THEN** the ball, pitch lines, mowing direction, grass wear, skinned kits, crowd blocks and contact shadows remain as distinct and stable as in the reference
+- **AND** player and ball placement, foot plants, a strike, a keeper dive and a net deflection retain their recorded timing with no new sliding, clipping, flicker or gaps in clothing
+
+#### Scenario: A close-up crosses detail levels
+- **WHEN** a lineup or substitution shows a player from the front, side and back before returning to live play, with a photograph, a drawn portrait or a local fallback
+- **THEN** the player's profile, facial features, coloring, hair, physique, garment detail, number and lettering retain their identity and clarity throughout the shot
+- **AND** a delayed picture causes no blank frame, mismatched body or change to a teammate
+
+#### Scenario: The picture and controls agree across hosts
+- **WHEN** a viewer follows a player, pauses, scrubs across a clip gap, resumes, watches a goal and reaches full time using the same inputs on the worker and page paths
+- **THEN** the same player, camera framing, score, celebration, cut, audio events and result appear at corresponding moments
+- **AND** the labels, timeline markers, controls and cards remain as legible as the reference and respond at their drawn locations after resizing and fullscreen changes
+
+#### Scenario: Performance is measured on a lower quality setting
+- **WHEN** the candidate achieves its frame target by shrinking the scene, dropping shadow detail, simplifying the squad or reducing the crowd below the reference at the same settings
+- **THEN** the quality comparison fails even if the replay starts faster and draws more frames
+
+#### Scenario: The handheld runs the constrained scene
+- **WHEN** the same recording runs on the reference physical handheld with its default quality settings
+- **THEN** the crowd remains off, the empty stands retain their detail, the squad and pitch match the handheld reference, and the touch controls and labels remain clear at the display resolution

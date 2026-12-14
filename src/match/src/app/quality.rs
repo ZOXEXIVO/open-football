@@ -1,66 +1,14 @@
 //! What the machine on the other end can afford to draw.
 //!
-//! The replay was tuned on a desktop GPU, where the scene is bound by how many
-//! things are submitted and not by how many pixels they cover — `Pitch` records
-//! the measurement: the same 3.9 ms at 1280x720 and at 3840x2160. That result
-//! does not travel. An Intel or AMD integrated part has no memory of its own:
-//! every attachment write, every texture fetch and every resolve goes across
-//! the same bus the CPU is using, at a fifth to a tenth of the bandwidth a
-//! discrete card has to itself. On one of those the scene stops being bound per
-//! entity and starts being bound per SAMPLE, and the two costs this file exists
-//! to control are the two largest of those:
-//!
-//! - **Multisampling.** Bevy's default is four samples and nothing here ever
-//!   said otherwise. On WebGL2 that means the whole 3D pass renders into a
-//!   4x-sampled colour target and a 4x-sampled depth target and is then
-//!   resolved down — four times the attachment traffic of the frame, plus a
-//!   full-screen resolve, every frame. At 1600x900 that is some 46 MB of
-//!   attachment bandwidth per frame against the ~15 GB/s an integrated part
-//!   actually has. It is invisible on the machine this was written on, where
-//!   the tile memory resolves for free.
-//!
-//! - **What replaces it.** Turning multisampling off and leaving nothing in its
-//!   place is not an option: this scene is white paint on dark grass, stepped
-//!   concrete against sky and a goal net — thin, high-contrast geometry is most
-//!   of what is in frame, and unantialiased it crawls as the camera pans, which
-//!   is exactly the complaint. FXAA is a single full-screen pass that reads the
-//!   already-resolved image; it costs a fraction of a millisecond and it cannot
-//!   recover an edge the rasteriser never sampled, but on edges it CAN see it
-//!   is most of the way to four samples for a twentieth of the bandwidth.
-//!
-//! So the tier is not "pretty" against "fast" — both tiers are antialiased, and
-//! the picture the reduced one draws differs by softer coverage on edges, not
-//! by anything missing from the scene. Nothing is culled, nothing is turned
-//! off, no distance is cut short.
-//!
-//! ## Deciding which one
-//!
-//! Two mechanisms, because neither is sufficient alone.
-//!
-//! **The probe** asks the browser what it is running on, before the first frame
-//! and before the camera is built, so a machine that is known to be integrated
-//! never renders a single 4x frame and never has to change its mind. Chrome and
-//! Edge answer; Firefox answers depending on a preference and Safari removed
-//! the question altogether. So it is an optimisation, not the mechanism.
-//!
-//! **The measurement** is the mechanism. [`FrameCost`] is already keeping a
-//! two-second median of the whole frame for the debug overlay; if that median
-//! is still bad once the load has settled, the tier steps down. Once, and only
-//! downward: changing the sample count re-specialises every render pipeline,
-//! which on WebGL2 means the driver recompiles every shader in the scene — a
-//! visible hitch. One hitch to buy the rest of the match is a good trade; a
-//! controller that hunts between two tiers is worse than either of them.
+//! Choose four samples or a single sample with FXAA from the device and
+//! canvas size before allocating targets. A sustained slow frame median
+//! after startup can step the tier down once. Keeping the decision one-way
+//! avoids cycling between two sets of targets on a refresh-limited display.
 
-use crate::app::perf::FrameCost;
-use crate::app::stage::Stage;
-use bevy::anti_alias::fxaa::{Fxaa, Sensitivity};
-use bevy::platform::time::Instant;
-use bevy::prelude::*;
-use bevy::render::renderer::RenderAdapterInfo;
-use bevy::render::view::Msaa;
-use wasm_bindgen::JsCast;
-use web_sys::{HtmlCanvasElement, WebGl2RenderingContext, WebglDebugRendererInfo};
-
+use super::bill::MemoryBill;
+use super::stage::Stage;
+use glam::UVec2;
+use web_time::Instant;
 /// **What the device can be asked to HOLD**, which is a different question
 /// from what it can be asked to draw in sixteen milliseconds.
 ///
@@ -189,10 +137,7 @@ impl Footprint {
         // decision is taken on somebody else's device, it changes the whole
         // scene, and until it was printed the only way to find out which way
         // it had gone was to count the people in a stand.
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
-            "match viewer — handheld: {}",
-            said.join(", "),
-        )));
+        MemoryBill::announce(&format!("match viewer — handheld: {}", said.join(", "),));
         Footprint::Handheld
     }
 
@@ -250,7 +195,6 @@ pub enum Tier {
 }
 
 /// The chosen tier, and whether it is still open to being lowered.
-#[derive(Resource)]
 pub struct Quality {
     tier: Tier,
     /// Set once the tier has been lowered by measurement, or once the window
@@ -366,23 +310,14 @@ impl Quality {
     /// [`Self::CONSECUTIVE`] on its own.
     const REVIEW: f32 = 2.5;
 
-    /// Asks the browser what it is drawing with, and picks a starting tier.
-    ///
-    /// Called before the app is built rather than from a system, so the camera
-    /// can be spawned already carrying the answer — a tier decided on the first
-    /// frame is a tier that costs nothing to adopt.
-    pub fn probe(footprint: Footprint, canvas: &str) -> Self {
-        Self::for_canvas(footprint, Self::canvas(canvas), Self::renderer().as_deref())
-    }
-
     pub fn for_canvas(footprint: Footprint, canvas: UVec2, renderer: Option<&str>) -> Self {
         let named = match renderer {
             Some(name) => {
                 let integrated = Self::is_integrated(name);
-                web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
+                MemoryBill::announce(&format!(
                     "match viewer — renderer: {name} ({})",
                     if integrated { "integrated" } else { "discrete" }
-                )));
+                ));
                 integrated
             }
             // Nothing to go on. Start where the picture is best and let the
@@ -424,7 +359,7 @@ impl Quality {
         } else {
             Tier::Multisampled
         };
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
+        MemoryBill::announce(&format!(
             "match viewer — {} · {}",
             match footprint {
                 Footprint::Handheld => "handheld",
@@ -434,13 +369,13 @@ impl Quality {
                 Tier::PostProcessed => "one sample + FXAA",
                 Tier::Multisampled => "four samples",
             },
-        )));
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
+        ));
+        MemoryBill::announce(&format!(
             "match viewer — canvas {}x{}; the picture may hold {} MiB",
             canvas.x,
             canvas.y,
             Stage::CEILING / (1024 * 1024),
-        )));
+        ));
 
         Quality {
             tier,
@@ -471,83 +406,22 @@ impl Quality {
         self.tier
     }
 
-    /// **Checks the probe's guess against the adapter that is actually going
-    /// to draw**, and corrects it before anything is built.
-    ///
-    /// [`Self::probe`] has to run before the app exists, so it asks a canvas
-    /// of its own — and a canvas of its own is not the canvas wgpu got. The
-    /// two now ask for the same power preference (see [`Self::renderer`]), but
-    /// "the same request" is not "the same answer": the browser is free to
-    /// place two contexts on two adapters, and on a desktop with a discrete
-    /// card beside an integrated one it sometimes does.
-    ///
-    /// `RenderAdapterInfo` is the real answer — the adapter wgpu opened, named
-    /// by the backend itself. Bevy's `RenderPlugin::finish` puts it in the main
-    /// world before any schedule runs, which is what makes this correction
-    /// possible at all: registered in `PreStartup`, it lands before
-    /// [`TvCamera::spawn`](crate::broadcast::camera::TvCamera::spawn) reads the
-    /// tier and before [`BodyParts`](crate::players::body::BodyParts) is cut,
-    /// so a machine that was guessed wrong is simply built right.
-    ///
-    /// ⚠ **Correcting it here rather than leaving it to [`Self::relent`] is
-    /// the whole value.** Relenting changes the sample count, and changing the
-    /// sample count re-specialises every render pipeline in the scene — which
-    /// on this backend is the four-to-six-seconds-per-program shader link that
-    /// `bringup` exists to keep behind the loading overlay, happening again,
-    /// in the middle of the football. A tier that is right before the first
-    /// frame costs nothing to adopt.
-    ///
-    /// It only ever moves DOWNWARD, like every other decision in this file: if
-    /// wgpu names an integrated part the tier drops and settles. A card named
-    /// here does not raise a tier the probe already lowered — the probe's
-    /// false positives are the cheap ones, and a machine that has already
-    /// started cutting a coarse figure would have to be rebuilt to undo it.
-    pub fn confirm(mut quality: ResMut<Quality>, adapter: Option<Res<RenderAdapterInfo>>) {
-        let Some(adapter) = adapter else {
-            return;
-        };
-        let name = adapter.name.clone();
-        let integrated = Self::is_integrated(&name);
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
-            "match viewer — wgpu opened: {name} ({})",
-            if integrated { "integrated" } else { "discrete" },
-        )));
+    pub fn samples(&self) -> u32 {
+        match self.tier {
+            Tier::Multisampled => 4,
+            Tier::PostProcessed => 1,
+        }
+    }
 
-        // **A third way to catch an iPad**, and the only one that speaks for
-        // the part rather than for the enclosure.
-        //
-        // `Apple GPU` is what wgpu names on an iPhone, an iPad AND an
-        // Apple-silicon Mac, so on its own it says nothing — see
-        // [`Footprint::probe`], which is why the enclosure is asked about
-        // separately. Together with a touch panel it says a great deal: a Mac
-        // has no touch panel of any kind, and an iPad reports one however its
-        // keyboard has confused the pointer queries.
-        //
-        // One-way, like every other decision in this file. A footprint already
-        // lowered is never raised — the scene is being built from it, and a
-        // handheld corrected back to roomy here would mean re-cutting the
-        // squad and re-seating the crowd.
-        if quality.footprint == Footprint::Roomy && Self::apple_handheld(&name) {
-            web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-                "match viewer — wgpu opened an Apple GPU on a touch device; \
-                 building the handheld scene",
-            ));
-            quality.footprint = Footprint::Handheld;
+    /// Check the adapter on the actual drawing surface before building the scene.
+    pub fn confirm_device(&mut self, name: &str) {
+        if self.footprint == Footprint::Roomy && Self::apple_handheld(name) {
+            self.footprint = Footprint::Handheld;
         }
-        if quality.footprint == Footprint::Handheld && quality.tier == Tier::Multisampled {
-            quality.tier = Tier::PostProcessed;
-            quality.settled = true;
+        if self.footprint == Footprint::Handheld || Self::is_integrated(name) {
+            self.tier = Tier::PostProcessed;
+            self.settled = true;
         }
-
-        if !integrated || quality.tier == Tier::PostProcessed {
-            return;
-        }
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-            "match viewer — the probe read a different adapter; \
-             dropping to one sample + FXAA before the first frame",
-        ));
-        quality.tier = Tier::PostProcessed;
-        quality.settled = true;
     }
 
     /// Whether the tier has stopped moving.
@@ -556,34 +430,6 @@ impl Quality {
     /// until this is true so that one slow stretch does not get answered twice.
     pub fn settled(&self) -> bool {
         self.settled
-    }
-
-    /// The sample count this tier renders at.
-    ///
-    /// Only 1 and 4 exist on the web — WebGL2 offers no two-sample target —
-    /// so there is no middle rung to stand on and the two tiers are the whole
-    /// ladder.
-    pub fn msaa(&self) -> Msaa {
-        match self.tier {
-            Tier::Multisampled => Msaa::Sample4,
-            Tier::PostProcessed => Msaa::Off,
-        }
-    }
-
-    /// The post-process pass that stands in for those samples.
-    ///
-    /// `Low` sensitivity deliberately, against Bevy's own `High` default. FXAA
-    /// finds edges by local contrast, and the two things in this scene with the
-    /// most local contrast in them are the mown stripes and the blades of the
-    /// turf sheet itself — neither of which is an edge. At `High` the pitch
-    /// smears; at `Low` the pass keeps to the goal net, the paint and the
-    /// silhouettes, which is what it is here for.
-    pub fn fxaa(&self) -> Fxaa {
-        Fxaa {
-            enabled: matches!(self.tier, Tier::PostProcessed),
-            edge_threshold: Sensitivity::Low,
-            edge_threshold_min: Sensitivity::Low,
-        }
     }
 
     /// Starts the clock the measurement runs against.
@@ -595,186 +441,41 @@ impl Quality {
         self.started.get_or_insert_with(Instant::now);
     }
 
-    /// Lowers the tier if the frame says it has to be lowered.
-    ///
-    /// Runs every frame and does nothing on almost all of them: the whole body
-    /// is behind a `settled` flag that is set the first time either branch
-    /// fires. See the module note for why this only ever goes one way.
-    pub fn relent(
-        mut quality: ResMut<Quality>,
-        cost: Res<FrameCost>,
-        mut camera: Single<(&mut Msaa, &mut Fxaa), With<Camera3d>>,
-    ) {
-        if quality.settled {
-            return;
-        }
-        // Nothing to judge until there is football on the screen. `start` is
-        // called by the bring-up when the last course is laid; until then the
-        // frame window is full of shader compiles, which no render tier would
-        // have helped with and which are over by the time this reads them.
-        let Some(started) = quality.started else {
-            return;
+    /// Called once per frame with a median of completed frame intervals.
+    /// The initial settle window and the resolution ladder are independent.
+    pub fn review(&mut self, now: Instant, median_ms: f32) -> bool {
+        let Some(started) = self.started else {
+            return false;
         };
-        let now = Instant::now();
-        let age = (now - started).as_secs_f32();
-        if age < Self::SETTLE_AFTER {
-            return;
+        let age = now.saturating_duration_since(started).as_secs_f32();
+        if self.settled || age < Self::SETTLE_AFTER {
+            return false;
         }
         if age > Self::SETTLE_BEFORE {
-            quality.settled = true;
-            return;
+            self.settled = true;
+            return false;
         }
-        // One reading per window, not one per frame. `FrameCost`'s median is
-        // two seconds wide, so asking it sixty times a second counts the same
-        // two seconds sixty times over and [`Self::CONSECUTIVE`] would be
-        // satisfied by two frames rather than by two measurements — which is
-        // the whole thing it exists to rule out.
-        let due = quality
+        if self
             .reviewed
-            .is_none_or(|last| (now - last).as_secs_f32() >= Self::REVIEW);
-        if !due {
-            return;
+            .is_some_and(|last| now.saturating_duration_since(last).as_secs_f32() < Self::REVIEW)
+        {
+            return false;
         }
-        quality.reviewed = Some(now);
-
-        // Between struggling and stalled, exactly as the resolution ladder
-        // reads the same figure: below the band the machine is fine, above it
-        // the page is not slow but STOPPED and no tier would help — see
-        // [`Self::STALLED_MS`], which is where the argument for both bounds
-        // is. Either way the count goes back to nothing: a comfortable
-        // reading and a stalled one are both evidence that the last reading
-        // was not a measurement of a struggling machine.
-        if !(Self::STRUGGLING_MS..Self::STALLED_MS).contains(&cost.typical_frame_ms()) {
-            quality.struggling = 0;
-            return;
+        self.reviewed = Some(now);
+        if !(Self::STRUGGLING_MS..Self::STALLED_MS).contains(&median_ms) {
+            self.struggling = 0;
+            return false;
         }
-        quality.struggling += 1;
-        if quality.struggling < Self::CONSECUTIVE {
-            return;
+        self.struggling += 1;
+        if self.struggling < Self::CONSECUTIVE {
+            return false;
         }
-
-        quality.tier = Tier::PostProcessed;
-        quality.settled = true;
-        let (msaa, fxaa) = &mut *camera;
-        **msaa = quality.msaa();
-        **fxaa = quality.fxaa();
-        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
-            "match viewer — {:.0} ms frames at four samples; dropping to one sample + FXAA",
-            cost.typical_frame_ms(),
-        )));
-    }
-
-    /// **How many pixels the replay is about to be asked for**, off the
-    /// element the page named.
-    ///
-    /// Asked here rather than taken from the window, because the window does
-    /// not exist yet: this runs before `App::new`, and the tier has to be
-    /// settled before [`TvCamera::spawn`](crate::broadcast::camera::TvCamera)
-    /// reads it — a tier changed later re-specialises every pipeline in the
-    /// scene, which on WebGL2 is the four-second shader link
-    /// [`bringup`](crate::app::bringup) exists to keep off the football.
-    ///
-    /// `clientWidth` is CSS pixels and the attachments are physical ones, so
-    /// the ratio is the factor between them — and it is the factor that makes
-    /// this worth asking at all, since it is 3 on a phone and 2 on every
-    /// Retina panel. Zero when the element cannot be found or has not been
-    /// laid out, which reads as "no canvas to pay for" and leaves the tier to
-    /// the two tests above.
-    #[cfg(target_arch = "wasm32")]
-    fn canvas(selector: &str) -> UVec2 {
-        let Some(window) = web_sys::window() else {
-            return UVec2::ZERO;
-        };
-        let ratio = window.device_pixel_ratio().max(1.0) as f32;
-        let element = window
-            .document()
-            .and_then(|document| document.query_selector(selector).ok().flatten())
-            .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok());
-        let Some(canvas) = element else {
-            return UVec2::ZERO;
-        };
-        let physical =
-            Vec2::new(canvas.client_width() as f32, canvas.client_height() as f32) * ratio;
-        UVec2::new(physical.x as u32, physical.y as u32)
-    }
-
-    /// There is no DOM to measure off.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn canvas(_selector: &str) -> UVec2 {
-        UVec2::ZERO
-    }
-
-    /// What the browser says it is drawing with, where it will say.
-    ///
-    /// A throwaway canvas rather than the viewer's own: this runs before winit
-    /// has adopted the real one, and taking a context on a canvas that is about
-    /// to be handed to wgpu is how you get a canvas wgpu cannot have. The
-    /// element is never added to the document, so it is collected as soon as
-    /// this returns.
-    ///
-    /// ⚠ **It must ask for the context on the same terms wgpu will**, and it
-    /// used to ask on different ones. A bare `getContext('webgl2')` carries
-    /// `powerPreference: "default"`, where Bevy hands wgpu its canvas with
-    /// `PowerPreference::HighPerformance` — and on a machine with two adapters
-    /// in it a browser is entitled to answer those two requests with two
-    /// different GPUs. That is the whole purpose of the preference. Asked the
-    /// weaker question on a desktop holding a discrete card beside an
-    /// integrated one, this can read the card, start the viewer at four
-    /// samples, and leave a machine that is drawing on the iGPU to be rescued
-    /// by [`Self::relent`] — which then pays for the correction with a
-    /// recompile of every shader in the scene, in play. Reported 2026-09-01 on
-    /// exactly that hardware.
-    fn renderer() -> Option<String> {
-        let canvas: HtmlCanvasElement = web_sys::window()?
-            .document()?
-            .create_element("canvas")
-            .ok()?
-            .dyn_into()
-            .ok()?;
-        let attributes = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(
-            &attributes,
-            &wasm_bindgen::JsValue::from_str("powerPreference"),
-            &wasm_bindgen::JsValue::from_str("high-performance"),
-        );
-        let context: WebGl2RenderingContext = canvas
-            .get_context_with_context_options("webgl2", &attributes)
-            .ok()??
-            .dyn_into()
-            .ok()?;
-        // The extension has to be asked for before the parameter it defines can
-        // be read, and asking for it is where a browser that declines to answer
-        // declines.
-        let named = context
-            .get_extension("WEBGL_debug_renderer_info")
-            .ok()
-            .flatten()
-            .and_then(|_| {
-                context
-                    .get_parameter(WebglDebugRendererInfo::UNMASKED_RENDERER_WEBGL)
-                    .ok()
-            })
-            .and_then(|renderer| renderer.as_string());
-
-        // **Given back rather than dropped.** Letting the Rust handle fall out
-        // of scope releases a wasm-bindgen slot; the context behind it lives
-        // until the JS engine collects the canvas, and nothing here makes that
-        // happen. wgpu takes the real context a few hundred milliseconds
-        // later, so the two are co-resident across the whole bring-up — on a
-        // device where a live WebGL context is a Metal device, a command queue
-        // and the GPU process's state for both.
-        //
-        // It costs most where it buys least: on Safari the extension above is
-        // absent, so this context is created, asked a question it cannot
-        // answer, and abandoned, on precisely the browser that cannot afford
-        // to hold it.
-        if let Ok(Some(lose)) = context.get_extension("WEBGL_lose_context") {
-            let _ = js_sys::Reflect::get(&lose, &wasm_bindgen::JsValue::from_str("loseContext"))
-                .ok()
-                .and_then(|method| method.dyn_into::<js_sys::Function>().ok())
-                .map(|method| method.call0(&lose));
-        }
-        named
+        self.tier = Tier::PostProcessed;
+        self.settled = true;
+        MemoryBill::announce(&format!(
+            "match viewer ? {median_ms:.0} ms frames at four samples; dropping to one sample + FXAA"
+        ));
+        true
     }
 
     /// Whether a renderer string names a part that shares its memory with the
@@ -830,6 +531,25 @@ impl Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_stall_breaks_the_slow_streak_and_a_downgrade_is_permanent() {
+        let mut quality = Quality::for_canvas(Footprint::Roomy, UVec2::new(1920, 1080), None);
+        assert_eq!(quality.samples(), 4);
+        quality.start();
+        let start = quality.started.unwrap();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!quality.review(at(5999), 40.));
+        assert!(!quality.review(at(6000), 40.));
+        assert!(!quality.review(at(8500), 700.));
+        assert!(!quality.review(at(11000), 40.));
+        assert!(!quality.review(at(13499), 40.));
+        assert!(quality.review(at(13500), 40.));
+        assert!(quality.settled());
+        assert!(!quality.review(at(17000), 10.));
+        assert_eq!(quality.samples(), 1);
+    }
 
     #[test]
     fn laptop_parts_are_named_as_integrated() {

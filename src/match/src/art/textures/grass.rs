@@ -1,8 +1,7 @@
 //! Colour variation shared by groups of leaves in the same tuft.
 
 use super::Textures;
-use bevy::prelude::*;
-
+use glam::Vec2;
 pub(super) struct RootZone;
 
 impl RootZone {
@@ -15,9 +14,10 @@ impl RootZone {
         let w = f * f * (Vec2::splat(3.) - 2. * f);
         let next = (cell + 1.).rem_euclid(count);
         let at = |x, y| Textures::hash(Vec2::new(x, y + salt));
-        let near = at(cell.x, cell.y).lerp(at(next.x, cell.y), w.x);
-        let far = at(cell.x, next.y).lerp(at(next.x, next.y), w.x);
-        2. * near.lerp(far, w.y) - 1.
+        let lerp = |a: f32, b: f32, t: f32| a * (1. - t) + b * t;
+        let near = lerp(at(cell.x, cell.y), at(next.x, cell.y), w.x);
+        let far = lerp(at(cell.x, next.y), at(next.x, next.y), w.x);
+        2. * lerp(near, far, w.y) - 1.
     }
 
     // Sub-centimetre blade contrast disappears in a long shot. Small
@@ -33,8 +33,9 @@ impl RootZone {
         )
     }
 
-    pub(super) fn group(size: u32, light: &mut [f32], dry: &mut [f32]) {
+    pub(super) fn group(size: u32, start: usize, light: &mut [f32], dry: &mut [f32]) {
         for (i, (value, hue)) in light.iter_mut().zip(dry).enumerate() {
+            let i = i + start;
             let p = Vec2::new((i as u32 % size) as f32, (i as u32 / size) as f32);
             let tuft = Self::sample((p + 0.5) / size as f32);
             *value *= tuft.x;

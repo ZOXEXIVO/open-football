@@ -30,15 +30,15 @@
 //! give a footballer a backswing — see
 //! [`Track::position_ahead`](crate::recording::replay::Track).
 
+use crate::app::input::{FingerPhase, Input, InputEvent};
 use crate::players::actors::{Actors, BallState};
+use crate::recording::loader::Recording;
 use crate::recording::playback::Playback;
 use crate::recording::replay::ReplayTracks;
 use crate::scene::field::Field;
 use crate::scene::net::Netting;
 use crate::sound::mixer::{Meeting, Mixer};
-use bevy::input::touch::Touches;
-use bevy::prelude::*;
-
+use glam::{Vec2, Vec3};
 /// The browser's audio engine, once it has been persuaded to hand one over.
 ///
 /// A non-send resource because everything inside it is a JavaScript handle,
@@ -96,7 +96,7 @@ struct Cue {
 }
 
 /// Who has the ball, and what has already been played about it.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Soundtrack {
     /// Whether the viewer has asked for quiet. Owned here rather than in the
     /// transport bar because the bar is a view of it: the chip reads this and
@@ -296,30 +296,24 @@ impl Soundtrack {
     /// it being placed.
     const SPREAD: f32 = 0.55;
 
-    /// Once a frame: works out what has become of the ball and tells the
-    /// mixer.
-    ///
-    /// Runs behind [`Actors::follow_playhead`], which is what settles
-    /// [`BallState`], and ahead of [`Playback::end_frame`], which clears the
-    /// `seeked` flag this reads.
-    pub fn follow_playhead(
-        playback: Res<Playback>,
-        ball: Res<BallState>,
-        mut tracks: ResMut<ReplayTracks>,
-        mut soundtrack: ResMut<Soundtrack>,
-        mut speakers: NonSendMut<Speakers>,
-        mouse: Res<ButtonInput<MouseButton>>,
-        keys: Res<ButtonInput<KeyCode>>,
-        touches: Res<Touches>,
+    fn play(
+        &mut self,
+        recording: &mut Recording,
+        ball: &BallState,
+        speakers: &mut Speakers,
+        activate: bool,
     ) {
+        let Recording {
+            playback, tracks, ..
+        } = recording;
         // A paused replay is a still picture, and nothing is being kicked in
         // a still picture. Muted is the same instruction arriving from the bar
         // instead of from the transport.
-        if soundtrack.muted || !playback.playing {
+        if self.muted || !playback.playing {
             if let Some(mixer) = speakers.live() {
                 mixer.listen(0.0);
             }
-            soundtrack.resync(&ball);
+            self.resync(ball);
             return;
         }
 
@@ -331,10 +325,7 @@ impl Soundtrack {
         // the viewer did something, the only kind of frame a browser resumes
         // audio on; asked on every frame it was a call into JavaScript per
         // frame and a console warning per refusal.
-        if mouse.get_just_pressed().next().is_some()
-            || keys.get_just_pressed().next().is_some()
-            || touches.any_just_pressed()
-        {
+        if activate {
             mixer.wake();
         }
         mixer.listen(Self::LEVEL);
@@ -345,7 +336,7 @@ impl Soundtrack {
         // just left: the strike that was armed for the frame after this one is
         // now forty minutes away, and whoever had the ball no longer does.
         if playback.seeked {
-            soundtrack.resync(&ball);
+            self.resync(ball);
             return;
         }
 
@@ -353,15 +344,15 @@ impl Soundtrack {
         // ball is out of play — see [`Self::netted`]. It used to run last,
         // and then the two disagreed by a frame at exactly the moment a
         // goal goes in.
-        if let Some(pan) = soundtrack.netting(&ball) {
+        if let Some(pan) = self.netting(ball) {
             mixer.net(pan);
         }
-        let sent = soundtrack.sent(&playback, &ball, &mut tracks);
-        let changed = soundtrack.possession(playback.time_ms, &ball, &mut tracks);
+        let sent = self.sent(playback, ball, tracks);
+        let changed = self.possession(playback.time_ms, ball, tracks);
         for cue in [sent, changed].into_iter().flatten() {
             mixer.touch(cue.meeting, cue.weight, cue.pan, cue.delay);
         }
-        soundtrack.carried = ball.velocity;
+        self.carried = ball.velocity;
     }
 
     /// **The ball being sent**, off the animation rig's own lookahead.
@@ -712,6 +703,37 @@ impl Soundtrack {
     }
 }
 
+/// The mixer and its contact history have the same lifetime as the recording.
+#[derive(Default)]
+pub struct MatchAudio {
+    soundtrack: Soundtrack,
+    speakers: Speakers,
+}
+impl MatchAudio {
+    pub fn frame(
+        &mut self,
+        recording: &mut Recording,
+        ball: &BallState,
+        input: &Input,
+        muted: bool,
+    ) {
+        let activate = input.events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::Button { pressed: true, .. }
+                    | InputEvent::Key { pressed: true, .. }
+                    | InputEvent::Touch {
+                        phase: FingerPhase::Started,
+                        ..
+                    }
+            )
+        });
+        self.soundtrack.muted = muted;
+        self.soundtrack
+            .play(recording, ball, &mut self.speakers, activate);
+    }
+}
+
 /// The rules here that are about a football match rather than about audio:
 /// who has the ball, and which of the things done to it are worth hearing.
 #[cfg(test)]
@@ -726,7 +748,7 @@ mod possession {
             position: Vec3::new(0.0, 0.2, 0.0),
             on_pitch: true,
             nearest: Some((7, range)),
-            ..default()
+            ..Default::default()
         }
     }
 
@@ -893,7 +915,7 @@ mod possession {
             // The ball leaving him has already been heard off the lookahead.
             spoken: true,
             carried: Vec3::new(18.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
 
         let mut over = ball(0.4);
@@ -932,14 +954,14 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             carried: Vec3::new(-14.0, 6.0, 0.0),
-            ..default()
+            ..Default::default()
         };
 
         let climbing = BallState {
             position: Vec3::new(0.0, 3.0, 0.0),
             on_pitch: true,
             nearest: Some((7, 0.8)),
-            ..default()
+            ..Default::default()
         };
         let out = soundtrack
             .possession(0.0, &climbing, &mut cleared)
@@ -966,7 +988,7 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             carried: Vec3::new(5.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
 
         // Mid-knock: the ball is three metres in front of him, so nobody is
@@ -975,7 +997,7 @@ mod possession {
             position: Vec3::new(0.0, 0.1, 0.0),
             on_pitch: true,
             nearest: Some((7, 3.0)),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack.possession(0.0, &loose, &mut tracks).is_none(),
@@ -1003,14 +1025,14 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             carried: Vec3::new(12.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
 
         let away = BallState {
             position: Vec3::new(0.0, 0.1, 0.0),
             on_pitch: true,
             nearest: Some((7, 4.0)),
-            ..default()
+            ..Default::default()
         };
         let out = soundtrack
             .possession(0.0, &away, &mut gone)
@@ -1026,7 +1048,7 @@ mod possession {
         let mut receiving = Soundtrack {
             holder: Some(3),
             carried: Vec3::new(9.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         let arrival = receiving
             .possession(0.0, &ball(0.4), &mut taken)
@@ -1046,7 +1068,7 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(3),
             carried: Vec3::new(12.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack
@@ -1074,13 +1096,13 @@ mod possession {
             took: Vec3::new(39.6, 0.0, 0.0),
             // Two per cent slower, which is the grass and not a boot.
             carried: Vec3::new(38.8, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         let away = BallState {
             position: Vec3::new(0.0, 0.1, 0.0),
             on_pitch: true,
             nearest: Some((7, 4.0)),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack.possession(0.0, &away, &mut past).is_none(),
@@ -1111,7 +1133,7 @@ mod possession {
                 holder: Some(7),
                 took: Vec3::new(10.0, 0.0, 0.0),
                 carried: Vec3::new(9.8, 0.0, 0.0),
-                ..default()
+                ..Default::default()
             };
             assert!(
                 soundtrack
@@ -1122,7 +1144,7 @@ mod possession {
             let loose = BallState {
                 on_pitch: true,
                 nearest: None,
-                ..default()
+                ..Default::default()
             };
             assert!(
                 soundtrack.possession(200.0, &loose, &mut tracks).is_none(),
@@ -1140,7 +1162,7 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             carried: Vec3::new(5.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack
@@ -1160,7 +1182,7 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             carried: Vec3::new(12.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack
@@ -1182,7 +1204,7 @@ mod possession {
         let ball = BallState {
             on_pitch: true,
             impact: Some(Impact { by: 7, contact }),
-            ..default()
+            ..Default::default()
         };
         for (start, end, audible) in [
             (50.0, 50.0, true),
@@ -1228,14 +1250,14 @@ mod possession {
             position: Vec3::new(0.0, 0.1, 0.0),
             on_pitch: true,
             nearest: Some((7, 4.0)),
-            ..default()
+            ..Default::default()
         };
         let mut soundtrack = Soundtrack {
             holder: Some(7),
             // Straddling the strike: the shot is already away.
             took: Vec3::new(19.2, 0.0, 0.0),
             carried: Vec3::new(38.3, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack.possession(0.0, &away, &mut past).is_none(),
@@ -1248,7 +1270,7 @@ mod possession {
             holder: Some(7),
             took: Vec3::new(4.0, 0.0, 0.0),
             carried: Vec3::new(30.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             ran_onto.possession(0.0, &away, &mut past).is_some(),
@@ -1272,7 +1294,7 @@ mod possession {
             position: Vec3::new(0.0, 0.1, 0.0),
             on_pitch: true,
             nearest: Some((7, 4.0)),
-            ..default()
+            ..Default::default()
         };
         let mut soundtrack = Soundtrack {
             holder: Some(7),
@@ -1280,7 +1302,7 @@ mod possession {
             struck: Some(0.0),
             took: Vec3::new(4.0, 0.0, 0.0),
             carried: Vec3::new(30.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         // Every frame from the departure until well past the rearm window.
         for now in [10.0, 40.0, 80.0, 121.0, 200.0, 400.0] {
@@ -1307,13 +1329,13 @@ mod possession {
             took: Vec3::new(39.0, 0.0, 0.0),
             // What the netting left of it.
             carried: Vec3::new(17.9, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         let scored = BallState {
             position: Vec3::new(Field::HALF_LENGTH + 0.5, 0.4, 0.0),
             on_pitch: true,
             nearest: Some((7, 3.0)),
-            ..default()
+            ..Default::default()
         };
         // In the order `follow_playhead` runs them: the netting pass sets the
         // latch this reads. See [`Soundtrack::netted`].
@@ -1338,7 +1360,7 @@ mod possession {
         let inside = |across: f32| BallState {
             position: Vec3::new(Field::HALF_LENGTH + 0.9, 0.4, across),
             on_pitch: true,
-            ..default()
+            ..Default::default()
         };
         let mut soundtrack = Soundtrack::default();
         assert!(soundtrack.netting(&inside(0.0)).is_some(), "it went in");
@@ -1357,7 +1379,7 @@ mod possession {
         let away = BallState {
             position: Vec3::ZERO,
             on_pitch: true,
-            ..default()
+            ..Default::default()
         };
         assert!(soundtrack.netting(&away).is_none(), "nothing to hear yet");
         assert!(!soundtrack.netted, "the ball is out of the goal");
@@ -1428,7 +1450,7 @@ mod possession {
         let mut soundtrack = Soundtrack {
             holder: Some(3),
             carried: Vec3::new(0.4, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         assert!(
             soundtrack
@@ -1473,7 +1495,7 @@ mod possession {
             holder: Some(3),
             netted: true,
             carried: Vec3::new(20.0, 0.0, 0.0),
-            ..default()
+            ..Default::default()
         };
         soundtrack.resync(&ball(0.5));
         assert_eq!(soundtrack.struck, None);

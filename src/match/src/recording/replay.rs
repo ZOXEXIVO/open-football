@@ -1,5 +1,6 @@
 use crate::scene::field::Field;
-use bevy::prelude::{Resource, Vec3, error};
+use glam::Vec3;
+use log::error;
 use serde::de::{Error as DeError, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -655,7 +656,7 @@ impl Track {
 }
 
 /// Everything streamed out of the recording so far.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ReplayTracks {
     pub ball: Track,
     pub players: HashMap<u32, Track>,
@@ -663,6 +664,7 @@ pub struct ReplayTracks {
     pub events: Vec<MatchEvent>,
     /// Index of the first event not yet written to the console.
     pub next_event: usize,
+    announced_through: Option<f64>,
 }
 
 impl ReplayTracks {
@@ -695,7 +697,25 @@ impl ReplayTracks {
         if !events.is_empty() {
             self.events.extend(events);
             self.events.sort_by_key(|event| event.timestamp);
+            self.realign_events();
         }
+    }
+
+    fn realign_events(&mut self) {
+        self.next_event = self.announced_through.map_or(0, |time| {
+            self.events
+                .partition_point(|event| event.timestamp as f64 <= time)
+        });
+    }
+
+    pub fn events_at(&mut self, time: f64, seeked: bool) -> &[MatchEvent] {
+        let start = self.next_event;
+        self.announced_through = Some(time);
+        self.realign_events();
+        if seeked || start >= self.next_event {
+            return &[];
+        }
+        &self.events[start..self.next_event]
     }
 
     /// One of those players, read and merged.
@@ -741,6 +761,16 @@ impl ReplayTracks {
         for track in self.players.values_mut() {
             track.keep_within(spans);
         }
+        let kept = |time: f64| spans.iter().any(|&(from, to)| from <= time && time < to);
+        self.states.retain(|_, track| {
+            track.entries.retain(|entry| kept(f64::from(entry.t)));
+            track.entries.shrink_to_fit();
+            track.cursor = 0;
+            !track.entries.is_empty()
+        });
+        self.events.retain(|event| kept(event.timestamp as f64));
+        self.events.shrink_to_fit();
+        self.realign_events();
     }
 
     /// **What the recording is holding**, in bytes of samples.

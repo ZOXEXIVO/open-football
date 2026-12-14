@@ -1,110 +1,14 @@
-//! **The score, as the replay reaches it** — in the corner while the match is
-//! on, and on a card of its own once it is over.
-//!
-//! [`Scoreboard`] is the bug in the corner: two digits that tick over on the
-//! frame the ball goes in. [`FullTime`] is what the replay ends on, and the two
-//! are one module because they are one fact — the bug hands the screen to the
-//! card at the final whistle, and neither may ever say a different score from
-//! the other.
-//!
-//! # Why a replay needs one at all
-//!
-//! Nothing in the viewer used to say that a goal had been given. The net
-//! rippled, a rustle came out of the speakers, and the match page above the
-//! canvas carried the FULL-TIME score from the first frame — so a goal changed
-//! no number anywhere on the screen, and the seconds after one read as play
-//! continuing rather than as a goal being awarded. The pins on the seek rail
-//! are no help: they are in the same places before the ball crosses the line as
-//! after it, because they describe the whole match rather than the moment.
-//!
-//! So the bug in the corner counts the goals BEHIND the playhead, and its
-//! digits tick over on the frame the ball goes in.
-//!
-//! # Named, at last
-//!
-//! Both of them say which club is which in words. The viewer spent its whole
-//! life unable to: nothing in the document said what a side was CALLED, so two
-//! blocks of shirt colour were the entire answer, and a viewer who did not
-//! already know the fixture could not tell which of them was his.
-//! `ViewerConfig::home_name` is what changed that. Nothing is truncated to make
-//! it fit — the bug grows to hold the longest name it is given, because a club
-//! called Borussia Mönchengladbach is not called Borussia Mönch.
-//!
-//! # A white panel rather than two shirts
-//!
-//! The bug used to BE the two kits: a block of each club's colour with its
-//! figure printed on it in the club's own ink. It said whose score was whose
-//! without a word, which was the whole point when there were no words to be
-//! had — and once there are, two saturated blocks in the corner of a green
-//! pitch are a lot of paint for a thing that now spells the answer out.
-//!
-//! So it is what a televised match puts there instead: one translucent white
-//! plate, the names set on it in near-black, and the two figures meeting in the
-//! middle. The kits have not gone anywhere — the pins on the seek rail, the men
-//! on the pitch and the plates on [`FullTime`] are all still shirt-coloured.
-//!
-//! The project's own mark is NOT on it. It was, for a version: a second row
-//! under the two clubs. That is a signature inside the one piece of furniture
-//! on the screen that has to be read at a glance, and it made the plate twice
-//! as tall to carry something that never changes. It has the opposite corner to
-//! itself now — see [`Watermark`](crate::ui::watermark::Watermark).
-//!
-//! ⚠ **No colour tab either**, which was tried: a four-pixel strip of each
-//! club's shirt down the ends of the plate. A club that plays in white then has
-//! an invisible one, and a bug with a tab at one end and nothing at the other
-//! reads as a fault rather than as a kit.
-//!
-//! # And it flashes
-//!
-//! **The figure of whoever has just scored takes his club's colour**, for as
-//! long as the celebration runs — the one moment the kit is worth spending on
-//! the corner of the screen, and it lands on exactly the number that has just
-//! changed. The signal is [`Aftermath`]'s and not a clock of this module's own:
-//! the bug lights for exactly the window the bodies are celebrating in and goes
-//! out with them, so one goal is one event on the screen rather than two that
-//! nearly agree.
-
 use crate::app::config::ViewerConfig;
-use crate::app::stage::Backdrop;
-use crate::art::typeface::Faces;
 use crate::broadcast::Grip;
-use crate::broadcast::lineup::Lineup;
 use crate::players::aftermath::Aftermath;
+#[cfg(test)]
+use crate::recording::loader::Recording;
 use crate::recording::playback::Playback;
+use crate::render::color::Color;
+use crate::render::overlay::{Align, Bounds, Overlay, Text as Letter};
+use crate::ui::captions::Captions;
 use crate::ui::plate::Plate;
-use bevy::ecs::relationship::RelatedSpawnerCommands;
-use bevy::prelude::*;
-use bevy::text::{FontSource, LineBreak};
-use bevy::ui::FocusPolicy;
-
-/// The bug itself, so [`Scoreboard::refresh`] can take it off the screen for a
-/// card that supersedes it. Two namings of the same fixture, one of them over
-/// the other in the corner, is worse than either alone.
-#[derive(Component)]
-pub struct ScoreBug;
-
-/// One side's figure on the plate: what it currently reads, and the kit it
-/// takes while that side is celebrating.
-///
-/// The number is kept here rather than read back off the label because
-/// [`Scoreboard::refresh`] runs every frame and the score changes three times
-/// a match: an unconditional write would re-shape a line of text for every one
-/// of those frames, and shaping text is the most expensive thing the interface
-/// does. The same rule every label on the transport bar keeps.
-///
-/// The two colours are kept here for the same reason: the flash has to have
-/// something to come back to, and a second copy of the config to look it up in
-/// would be the more expensive half of the two.
-#[derive(Component)]
-pub struct ScoreDigit {
-    is_home: bool,
-    drawn: u32,
-    /// The club's shirt, which the figure's own chip takes while he is
-    /// celebrating, and its ink, which the figure takes with it.
-    shirt: Color,
-    ink: Color,
-}
-
+use glam::Vec2;
 /// The score bug in the corner of the picture.
 pub struct Scoreboard;
 
@@ -140,197 +44,75 @@ impl Scoreboard {
     const DASH: (f32, f32) = (8.0, 2.0);
     const DASH_INK: Color = Color::srgb(0.545, 0.58, 0.62);
 
-    pub fn spawn(mut commands: Commands, config: Res<ViewerConfig>, faces: Res<Faces>) {
-        // The same two fallbacks the seek rail's markers take, so a fixture
-        // with no kit on record still flashes two different colours here and
-        // there rather than one colour in both places.
-        let sides = [
-            (
-                true,
-                config.home.background_color(Color::srgb(0.0, 0.19, 0.49)),
-                config.home.foreground_color(Color::WHITE),
-                config.home_name.as_str(),
-            ),
-            (
-                false,
-                config.away.background_color(Color::srgb(0.70, 0.25, 0.0)),
-                config.away.foreground_color(Color::WHITE),
-                config.away_name.as_str(),
-            ),
-        ];
-
-        commands
-            .spawn((
-                ScoreBug,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(Self::MARGIN),
-                    top: px(Self::MARGIN),
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    height: px(Self::HEIGHT),
-                    border_radius: BorderRadius::all(px(Self::CORNER)),
-                    ..default()
-                },
-                BackgroundColor(Self::PANEL),
-            ))
-            .with_children(|line| {
-                // **The two figures meet in the middle**, with a club's name on
-                // the outside of each, so the plate reads outward from the
-                // score the way a televised one does.
-                let [home, away] = sides;
-                Self::club(line, &faces, home.3);
-                Self::figure(line, &faces, home);
-                line.spawn((
-                    Node {
-                        width: px(Self::DASH.0),
-                        height: px(Self::DASH.1),
-                        flex_shrink: 0.0,
-                        margin: UiRect::axes(px(5), px(0)),
-                        border_radius: BorderRadius::all(px(Self::DASH.1 * 0.5)),
-                        ..default()
-                    },
-                    BackgroundColor(Self::DASH_INK),
-                ));
-                Self::figure(line, &faces, away);
-                Self::club(line, &faces, away.3);
-            });
-    }
-
-    /// A club's name on the plate, or nothing at all when the document did not
-    /// carry one — an empty label would still spend the air beside it and push
-    /// the figure off the middle.
-    fn club(line: &mut RelatedSpawnerCommands<ChildOf>, faces: &Faces, name: &str) {
-        if name.is_empty() {
-            return;
-        }
-        // Upper case, which is what a broadcast plate is set in and what the
-        // page sets its own full-time mark in. Cased BEFORE the face is chosen:
-        // a capital Outfit has no glyph for is a box on screen whatever the
-        // lower-case letter was.
-        let name = name.to_uppercase();
-        line.spawn((
-            Text::new(name.clone()),
-            TextFont {
-                font: FontSource::Handle(faces.face_for(&name)),
-                font_size: FontSize::Px(Self::NAME),
-                ..default()
-            },
-            TextColor(Self::INK),
-            // The plate is as wide as its names; wrapping one would make it two
-            // lines tall instead, over the corner of the picture.
-            TextLayout {
-                linebreak: LineBreak::NoWrap,
-                ..default()
-            },
-            Node {
-                padding: UiRect::axes(px(Self::BREATH), px(0)),
-                ..default()
-            },
-        ));
-    }
-
-    /// …and a side's figure, which is also the thing that lights up when he
-    /// scores: the chip behind it is the club's shirt, drawn at nothing until
-    /// [`Scoreboard::refresh`] has a celebration to spend it on.
-    fn figure(
-        line: &mut RelatedSpawnerCommands<ChildOf>,
-        faces: &Faces,
-        side: (bool, Color, Color, &str),
-    ) {
-        let (is_home, shirt, ink, _) = side;
-        line.spawn((
-            ScoreDigit {
-                is_home,
-                drawn: 0,
-                shirt,
-                ink,
-            },
-            Text::new("0"),
-            TextFont {
-                // Digits, in every locale — so the face is chosen once here
-                // rather than per frame as the score changes.
-                font: FontSource::Handle(faces.face_for("0123456789")),
-                font_size: FontSize::Px(Self::DIGITS),
-                ..default()
-            },
-            TextColor(Self::INK),
-            TextLayout::justify(Justify::Center),
-            Node {
-                min_width: px(Self::FIGURES),
-                padding: UiRect::axes(px(4), px(2)),
-                border_radius: BorderRadius::all(px(4)),
-                ..default()
-            },
-            BackgroundColor(shirt.with_alpha(0.0)),
-        ));
-    }
-
-    /// The tally at the playhead, and the flash on whoever just scored.
-    ///
-    /// Behind [`Aftermath::follow_playhead`], which is what resolves the
-    /// window the flash is drawn over — reading last frame's would leave the
-    /// bug a frame behind a scrub. And behind the two systems that decide
-    /// whether there is a card on the screen for the bug to stand down for:
-    /// [`Lineup::hold`] at the start and [`FullTime::follow_playhead`] at the
-    /// end.
-    pub fn refresh(
-        config: Res<ViewerConfig>,
-        playback: Res<Playback>,
-        aftermath: Res<Aftermath>,
-        card: Res<FullTime>,
-        lineup: Res<Lineup>,
-        bug: Single<&mut Visibility, With<ScoreBug>>,
-        mut digits: Query<(
-            &mut ScoreDigit,
-            &mut Text,
-            &mut TextColor,
-            &mut BackgroundColor,
-        )>,
-    ) {
-        // Whenever a card has the picture, the corner is quiet: the team sheets
-        // over the walk-out and the full-time card both name the two clubs
-        // larger than the bug does, and a second naming of the same fixture
-        // underneath one of them reads as a fault in it. The bug is what says
-        // the score when nothing else on the screen is saying it.
-        bug.into_inner()
-            .set_if_neq(if card.showing() || lineup.presenting() {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            });
-
-        let (home, away) = Self::tally(&config, playback.time_ms);
-
-        for (mut digit, mut text, mut ink, mut chip) in &mut digits {
-            let wanted = if digit.is_home { home } else { away };
-            if digit.drawn != wanted {
-                digit.drawn = wanted;
-                **text = wanted.to_string();
-            }
-
-            // `elation` is the celebration read for this side — non-zero for
-            // exactly the side the goal belongs to, own goals already resolved,
-            // and it fades out at the end of the window on its own.
-            let lit = aftermath.elation(digit.is_home);
-            let ground = digit.shirt.with_alpha(lit.clamp(0.0, 1.0));
-            if chip.0 != ground {
-                chip.0 = ground;
-            }
-            let printed = Self::mix(Self::INK, digit.ink, lit);
-            if ink.0 != printed {
-                ink.0 = printed;
-            }
-        }
-    }
-
     /// The goals either side had scored by `now`.
     ///
     /// A linear scan over the goal list, which is two or three entries and a
     /// dozen at the very worst — the same scan [`Aftermath`] makes of the same
     /// list, and for the same reason a cursor would be more code than the
     /// thing it saved.
-    fn tally(config: &ViewerConfig, now: f64) -> (u32, u32) {
+    pub(super) fn draw(canvas: &mut Overlay, captions: &Captions, aftermath: &Aftermath) {
+        let name = Letter::new(Self::NAME, Captions::ink(Self::INK));
+        let digit = Letter::new(Self::DIGITS, name.ink);
+        let mut clubs = [0.; 2];
+        let mut chips = [0.; 2];
+        for i in 0..2 {
+            let club = &captions.sides[i].club;
+            if !club.is_empty() {
+                clubs[i] = canvas.width(club, name).ceil() + 2. * Self::BREATH;
+            }
+            chips[i] = (canvas.width(&captions.score[i], digit).ceil() + 8.).max(Self::FIGURES);
+        }
+        let separator = Self::DASH.0 + 10.;
+        let figures = chips[0] + chips[1] + separator;
+        let space = (canvas.size.x - 2. * Self::MARGIN - figures).max(0.);
+        let share = (space / (clubs[0] + clubs[1]).max(1.)).min(1.);
+        let width = (clubs[0] + clubs[1]) * share + figures;
+        let mut x = Self::MARGIN;
+        let y = Self::MARGIN;
+        canvas.rect(
+            Bounds::new(x, y, width, Self::HEIGHT),
+            Captions::ink(Self::PANEL),
+            Self::CORNER,
+        );
+        for (i, side) in captions.sides.iter().enumerate() {
+            let w = clubs[i] * share;
+            let inset = Self::BREATH * share;
+            let left = if i == 0 { x } else { x + chips[i] };
+            canvas.fit(
+                Bounds::new(left + inset, y, w - 2. * inset, Self::HEIGHT),
+                &side.club,
+                name,
+            );
+            if i == 0 {
+                x += w;
+            }
+            let chip = Bounds::new(x, y + 2., chips[i], Self::HEIGHT - 4.);
+            let weight = aftermath.elation(i == 0);
+            canvas.rect(
+                chip,
+                Captions::ink(side.shirt.with_alpha(weight.clamp(0., 1.))),
+                4.,
+            );
+            let ink = Captions::ink(Self::mix(Self::INK, side.ink, weight));
+            canvas.label(chip, &captions.score[i], Letter { ink, ..digit });
+            if i == 0 {
+                x += chips[0];
+                canvas.rect(
+                    Bounds::new(
+                        x + 5.,
+                        y + (Self::HEIGHT - Self::DASH.1) * 0.5,
+                        Self::DASH.0,
+                        Self::DASH.1,
+                    ),
+                    Captions::ink(Self::DASH_INK),
+                    1.,
+                );
+                x += separator;
+            }
+        }
+    }
+
+    pub(super) fn tally(config: &ViewerConfig, now: f64) -> (u32, u32) {
         let mut score = (0, 0);
         for goal in &config.goals {
             if goal.time > now {
@@ -356,59 +138,14 @@ impl Scoreboard {
             return rest;
         }
         let weight = weight.clamp(0.0, 1.0);
-        let (rest, lit) = (rest.to_srgba(), lit.to_srgba());
-        Color::from(Srgba {
+        Color {
             red: rest.red + (lit.red - rest.red) * weight,
             green: rest.green + (lit.green - rest.green) * weight,
             blue: rest.blue + (lit.blue - rest.blue) * weight,
             alpha: rest.alpha + (lit.alpha - rest.alpha) * weight,
-        })
+        }
     }
 }
-
-/// The sheet the card sits on: one node over the whole window, and the only
-/// thing on it whose visibility is switched.
-#[derive(Component)]
-pub struct FullTimeVeil;
-
-/// The sheet the panel is centred on — everything the card is made of, at the
-/// default depth with the rest of the interface. It is what rises the last few
-/// pixels into place as the card comes up, and what is switched on and off.
-#[derive(Component)]
-pub struct FullTimeCard;
-
-/// **Something the card writes WITH**, and the colour it settles at.
-///
-/// Bevy has no opacity a subtree can inherit, so a card that fades has to be
-/// faded one node at a time — and a node that has been faded no longer knows
-/// what it was. This is where that is kept, for the same reason [`ScoreDigit`]
-/// keeps the kit it flashes into.
-#[derive(Component)]
-pub struct FullTimeInk(Color);
-
-/// …and something it writes ON.
-///
-/// ⚠ **Two components rather than one, and the split is load-bearing.** `Node`
-/// REQUIRES `BackgroundColor`, so every node on the card carries one — a line
-/// of text every bit as much as a plate. A single marker covering both roles
-/// therefore matched the text nodes in the background pass as well, and painted
-/// each label's own box in its own ink: a solid rectangle exactly the size of
-/// the node, in exactly the colour the letters were meant to be, drawn behind
-/// them. Every word on the card came out a blank block, and it looked for all
-/// the world like a font that had failed to load. Keeping the two roles in two
-/// components is what makes the two passes disjoint by construction rather than
-/// by a filter somebody has to remember to write.
-#[derive(Component)]
-pub struct FullTimeGround(Color);
-
-/// A plate's edge, which fades with the rest of the card.
-///
-/// A marker rather than a third colour component because a chip already
-/// carries one for its shirt, and one entity cannot hold two of a component.
-/// It needs no colour of its own: every edge on the card is
-/// [`FullTime::PLATE_EDGE`].
-#[derive(Component)]
-pub struct FullTimeEdge;
 
 /// **The card the replay ends on**: the result, and the men who scored it.
 ///
@@ -437,24 +174,8 @@ pub struct FullTimeEdge;
 /// than one. The kit is on the chip and nowhere else, so a club that plays in
 /// white gets an edge rather than a hole — see [`Self::PLATE_EDGE`].
 ///
-/// # Nothing on it is worked out at full time
-///
-/// The card is built once at startup, hidden, off the document the page handed
-/// over: the goals are fixed by the time a replay exists, so the final score
-/// and every name on it are known before the first frame is drawn. Full time
-/// only makes it VISIBLE. That is the rule the rest of this crate keeps about
-/// anything that appears mid-replay — see
-/// [`CutFade::spawn`](crate::broadcast::cut::CutFade::spawn) — and here it also
-/// means the end of the match spends nothing on shaping a dozen lines of text.
-///
-/// # It is a caption, not a page
-///
-/// Drawn over the picture and the dip, and UNDER the transport bar, which stays
-/// lit and answers the pointer through it: the whole point of a card at full
-/// time is that somebody can watch the match again from it. Ordered by
-/// [`Backdrop::CAPTION`] rather than by which startup system happened to run
-/// first.
-#[derive(Resource, Default)]
+/// Keep the transport above the card so viewers can seek back into play.
+#[derive(Default)]
 pub struct FullTime {
     /// How far the card has come up, 0..1.
     weight: f32,
@@ -536,379 +257,6 @@ impl FullTime {
     const HEADING: f32 = 10.0;
     const SCORER: f32 = 12.0;
 
-    /// Builds the card, hidden, at startup.
-    pub fn spawn(mut commands: Commands, config: Res<ViewerConfig>, faces: Res<Faces>) {
-        // The same two fallbacks the bug and the seek rail's markers take.
-        let home_shirt = config.home.background_color(Color::srgb(0.0, 0.19, 0.49));
-        let away_shirt = config.away.background_color(Color::srgb(0.70, 0.25, 0.0));
-        let home_ink = config.home.foreground_color(Color::WHITE);
-        let away_ink = config.away.foreground_color(Color::WHITE);
-
-        // Every goal in the match, which is what a full-time score is — asked
-        // of the bug's own tally, so the corner and the card cannot be made to
-        // disagree by a rule that was changed in one of them.
-        let (home_goals, away_goals) = Scoreboard::tally(&config, f64::INFINITY);
-        let (home_scorers, away_scorers) = Self::scorers(&config);
-
-        // Upper case, which is the vernacular of the broadcast graphics this is
-        // pretending to be and what the page sets its own full-time mark in.
-        // Cased BEFORE the face is chosen: a capital Outfit has no glyph for is
-        // a box on screen whatever the lower-case letter was.
-        let heading = config.labels.full_time.to_uppercase();
-
-        Self::veil(&mut commands);
-        let kit = ((home_shirt, home_ink), (away_shirt, away_ink));
-        Self::root(
-            &mut commands,
-            &faces,
-            &config,
-            &heading,
-            kit,
-            (home_goals, away_goals),
-            (&home_scorers, &away_scorers),
-        );
-    }
-
-    /// The scrim is its own root, and the card is another. They are two depths,
-    /// not one: the scrim belongs to the picture and goes UNDER the transport
-    /// bar, which has to stay lit and usable; the card is furniture and takes
-    /// the default depth beside the bar and the score plate, which is where
-    /// every label in this crate that draws correctly lives. They never
-    /// overlap on screen — the card is centred and the bar is along the bottom
-    /// — so nothing is covered by the split.
-    fn veil(commands: &mut Commands) {
-        commands.spawn((
-            FullTimeVeil,
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-            BackgroundColor(Self::SCRIM),
-            FullTimeGround(Self::SCRIM),
-            GlobalZIndex(Backdrop::CAPTION),
-            // A full-screen node swallows the hover and the press of everything
-            // under it by default, and the rail is under this one.
-            FocusPolicy::Pass,
-            Visibility::Hidden,
-        ));
-    }
-
-    fn root(
-        commands: &mut Commands,
-        faces: &Faces,
-        config: &ViewerConfig,
-        heading: &str,
-        kit: ((Color, Color), (Color, Color)),
-        goals: (u32, u32),
-        scorers: (&[String], &[String]),
-    ) {
-        commands
-            .spawn((
-                FullTimeCard,
-                Node {
-                    display: Display::None,
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    padding: UiRect::all(px(Self::GUTTER)),
-                    ..default()
-                },
-                FocusPolicy::Pass,
-                Visibility::Hidden,
-            ))
-            .with_children(|over| {
-                over.spawn((
-                    Node {
-                        // Full width of whatever it is given and no wider than
-                        // the panel: a card that shrank to fit "0 - 0" would be
-                        // a different piece of furniture on a goalless draw,
-                        // and one with no cap would be a banner across a
-                        // desktop.
-                        width: percent(100),
-                        max_width: px(Self::PANEL_WIDTH),
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(px(Self::CORNER)),
-                        ..default()
-                    },
-                    BackgroundColor(Self::PANEL),
-                    FullTimeGround(Self::PANEL),
-                ))
-                .with_children(|card| {
-                    Self::band(card, kit.0.0, kit.1.0);
-                    Self::body(card, faces, config, heading, kit, goals, scorers);
-                });
-            });
-    }
-
-    fn band(card: &mut RelatedSpawnerCommands<ChildOf>, home_shirt: Color, away_shirt: Color) {
-        card.spawn(Node {
-            width: percent(100),
-            height: px(Self::BAND),
-            flex_direction: FlexDirection::Row,
-            flex_shrink: 0.0,
-            // Held off the ends by the corner it would otherwise have to be
-            // clipped to. Three pixels tall cannot express a fourteen-pixel
-            // radius — a rounded corner is clamped to half the height — so a
-            // full-bleed band either needs the card to clip it or has to stop
-            // where the curve starts. It stops.
-            padding: UiRect::axes(px(Self::CORNER), px(0)),
-            ..default()
-        })
-        .with_children(|band| {
-            for shirt in [home_shirt, away_shirt] {
-                band.spawn((
-                    Node {
-                        width: percent(50),
-                        height: percent(100),
-                        ..default()
-                    },
-                    BackgroundColor(shirt),
-                    FullTimeGround(shirt),
-                ));
-            }
-        });
-    }
-
-    fn body(
-        card: &mut RelatedSpawnerCommands<ChildOf>,
-        faces: &Faces,
-        config: &ViewerConfig,
-        heading: &str,
-        kit: ((Color, Color), (Color, Color)),
-        goals: (u32, u32),
-        scorers: (&[String], &[String]),
-    ) {
-        card.spawn(Node {
-            width: percent(100),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(px(24), px(22)),
-            ..default()
-        })
-        .with_children(|body| {
-            body.spawn((
-                Text::new(heading.to_string()),
-                TextFont {
-                    font: FontSource::Handle(faces.face_for(heading)),
-                    font_size: FontSize::Px(Self::HEADING),
-                    ..default()
-                },
-                TextColor(Self::INK_MUTED),
-                FullTimeInk(Self::INK_MUTED),
-                Node {
-                    margin: UiRect::bottom(px(16)),
-                    ..default()
-                },
-            ));
-
-            Self::score(body, faces, config, kit, goals);
-
-            // A rule with nothing under it is a line across an empty
-            // card, so a goalless match simply ends on the score.
-            if scorers.0.is_empty() && scorers.1.is_empty() {
-                return;
-            }
-            body.spawn((
-                Node {
-                    width: percent(100),
-                    height: px(1),
-                    margin: UiRect::axes(px(0), px(18)),
-                    ..default()
-                },
-                BackgroundColor(Self::HAIRLINE),
-                FullTimeGround(Self::HAIRLINE),
-            ));
-            body.spawn(Node {
-                width: percent(100),
-                flex_direction: FlexDirection::Row,
-                column_gap: px(18),
-                ..default()
-            })
-            .with_children(|sides| {
-                Self::column(sides, faces, scorers.0, true);
-                Self::column(sides, faces, scorers.1, false);
-            });
-        });
-    }
-
-    fn score(
-        body: &mut RelatedSpawnerCommands<ChildOf>,
-        faces: &Faces,
-        config: &ViewerConfig,
-        kit: ((Color, Color), (Color, Color)),
-        goals: (u32, u32),
-    ) {
-        body.spawn(Node {
-            width: percent(100),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
-        .with_children(|score| {
-            // **Outward from the middle**: the two figures meet
-            // at the dash and a club's name reads away from it
-            // on either side, which is how a televised result
-            // is set and how the corner plate sets the same
-            // thing all match.
-            Self::club(score, faces, &config.home_name, true);
-            Self::chip(score, faces, kit.0, goals.0);
-            score.spawn((
-                Node {
-                    width: px(Self::DASH.0),
-                    height: px(Self::DASH.1),
-                    flex_shrink: 0.0,
-                    margin: UiRect::axes(px(9), px(0)),
-                    border_radius: BorderRadius::all(px(Self::DASH.1 * 0.5)),
-                    ..default()
-                },
-                BackgroundColor(Self::DASH_INK),
-                FullTimeGround(Self::DASH_INK),
-            ));
-            Self::chip(score, faces, kit.1, goals.1);
-            Self::club(score, faces, &config.away_name, false);
-        });
-    }
-
-    /// A club's name, reading away from the score.
-    ///
-    /// Takes an equal share of whatever the chips leave, so a long club wraps
-    /// inside its own half rather than pushing the score off the middle of the
-    /// card. Nothing at all when the document carried no name: the chips then
-    /// sit in the centre by themselves, which is what the card said before
-    /// there were names to set.
-    fn club(score: &mut RelatedSpawnerCommands<ChildOf>, faces: &Faces, name: &str, home: bool) {
-        if name.is_empty() {
-            return;
-        }
-        // Upper case, as the corner plate sets the same two names.
-        let name = name.to_uppercase();
-        let (reading, air) = if home {
-            (Justify::Right, UiRect::right(px(Self::BESIDE)))
-        } else {
-            (Justify::Left, UiRect::left(px(Self::BESIDE)))
-        };
-        score.spawn((
-            Text::new(name.clone()),
-            TextFont {
-                font: FontSource::Handle(faces.face_for(&name)),
-                font_size: FontSize::Px(Self::CLUB),
-                ..default()
-            },
-            TextColor(Self::INK),
-            FullTimeInk(Self::INK),
-            TextLayout::justify(reading),
-            Node {
-                flex_grow: 1.0,
-                flex_basis: px(0),
-                min_width: px(0),
-                padding: air,
-                ..default()
-            },
-        ));
-    }
-
-    /// …and a side's figure, on a chip of its own kit.
-    fn chip(
-        score: &mut RelatedSpawnerCommands<ChildOf>,
-        faces: &Faces,
-        kit: (Color, Color),
-        goals: u32,
-    ) {
-        let (shirt, ink) = kit;
-        score
-            .spawn((
-                Node {
-                    width: px(Self::CHIP),
-                    height: px(Self::CHIP),
-                    flex_shrink: 0.0,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(8)),
-                    ..default()
-                },
-                BackgroundColor(shirt),
-                FullTimeGround(shirt),
-                BorderColor::all(Self::PLATE_EDGE),
-                FullTimeEdge,
-            ))
-            .with_child((
-                Text::new(goals.to_string()),
-                TextFont {
-                    font: FontSource::Handle(faces.face_for("0123456789")),
-                    font_size: FontSize::Px(Self::DIGITS),
-                    ..default()
-                },
-                TextColor(ink),
-                FullTimeInk(ink),
-            ));
-    }
-
-    /// One side's scorers, reading outward from the score the way the page
-    /// above the canvas sets the same two lists: the home side's hard against
-    /// the middle, the away side's away from it.
-    fn column(
-        sides: &mut RelatedSpawnerCommands<ChildOf>,
-        faces: &Faces,
-        scorers: &[String],
-        home: bool,
-    ) {
-        let (edge, justify) = if home {
-            (AlignItems::FlexEnd, Justify::Right)
-        } else {
-            (AlignItems::FlexStart, Justify::Left)
-        };
-        sides
-            .spawn(Node {
-                flex_grow: 1.0,
-                flex_basis: px(0),
-                // A column that may not shrink pushes its neighbour off the
-                // card when one side has scored four and the other none.
-                min_width: px(0),
-                flex_direction: FlexDirection::Column,
-                align_items: edge,
-                row_gap: px(5),
-                ..default()
-            })
-            .with_children(|list| {
-                for line in scorers.iter().take(Self::MOST) {
-                    list.spawn((
-                        Text::new(line.clone()),
-                        TextFont {
-                            font: FontSource::Handle(faces.face_for(line)),
-                            font_size: FontSize::Px(Self::SCORER),
-                            ..default()
-                        },
-                        TextColor(Self::INK_SOFT),
-                        FullTimeInk(Self::INK_SOFT),
-                        TextLayout::justify(justify),
-                    ));
-                }
-                let Some(rest) = scorers
-                    .len()
-                    .checked_sub(Self::MOST)
-                    .filter(|rest| *rest > 0)
-                else {
-                    return;
-                };
-                list.spawn((
-                    Text::new(format!("+{rest}")),
-                    TextFont {
-                        font_size: FontSize::Px(Self::SCORER),
-                        ..default()
-                    },
-                    TextColor(Self::INK_MUTED),
-                    FullTimeInk(Self::INK_MUTED),
-                ));
-            });
-    }
-
     /// **Who scored, as two lists of lines ready to be set.**
     ///
     /// Split out of the spawn because it is the half that is about football
@@ -917,7 +265,168 @@ impl FullTime {
     /// the one rule here that a list of scorers cannot be read off directly.
     /// [`ViewerConfig::goal_belongs_to_home`] owns it, the same way the bug and
     /// the celebration ask it.
-    fn scorers(config: &ViewerConfig) -> (Vec<String>, Vec<String>) {
+    pub(super) fn advance(&mut self, delta: f32, playback: &Playback) -> bool {
+        let was = self.weight;
+        let wanted = f32::from(playback.at_full_time());
+        self.weight = if playback.seeked {
+            wanted
+        } else {
+            Grip::toward(self.weight, wanted, Self::RISE_TIME, delta)
+        };
+        was != self.weight
+    }
+    pub(super) fn scrim(&self, canvas: &mut Overlay, bounds: Bounds) {
+        if self.showing() {
+            canvas.rect(
+                bounds,
+                Captions::ink(Self::sheer(Self::SCRIM, Self::ease(self.weight))),
+                0.,
+            );
+        }
+    }
+
+    pub(super) fn draw(&self, canvas: &mut Overlay, captions: &Captions) {
+        if !self.showing() {
+            return;
+        }
+        let alpha = Self::ease(self.weight);
+        let ink = |color| Captions::ink(Self::sheer(color, alpha));
+        let lines = captions
+            .sides
+            .iter()
+            .map(|side| side.scorers.len().min(Self::MOST + 1))
+            .max()
+            .unwrap_or(0);
+        let row = Self::SCORER * 1.2 + 5.;
+        let body = Self::BAND + 44. + Self::HEADING * 1.2 + 16. + Self::CHIP;
+        let height = body
+            + if lines == 0 {
+                0.
+            } else {
+                37. + lines as f32 * row - 5.
+            };
+        let width = (canvas.size.x - 2. * Self::GUTTER).clamp(0., Self::PANEL_WIDTH);
+        let factor = ((canvas.size.y - 2. * Self::GUTTER) / height)
+            .min(width / 210.)
+            .clamp(0., 1.);
+        if factor <= 0. {
+            return;
+        }
+        let center = canvas.size * 0.5 + Vec2::Y * Self::RISE * (1. - alpha);
+        let panel = Bounds::centered(center, width, height * factor);
+        let area = |dx: f32, dy: f32, w: f32, h: f32| {
+            Bounds::new(
+                center.x + factor * dx,
+                panel.y + factor * dy,
+                w * factor,
+                h * factor,
+            )
+        };
+        let half = width / (2. * factor);
+        canvas.rect(panel, ink(Self::PANEL), Self::CORNER * factor);
+        let heading = area(
+            24. - half,
+            Self::BAND + 22.,
+            half * 2. - 48.,
+            Self::HEADING * 1.2,
+        );
+        canvas.fit(
+            heading,
+            &captions.heading,
+            Letter::new(Self::HEADING * factor, ink(Self::INK_MUTED)),
+        );
+        let top = body - 22. - Self::CHIP;
+        let dash = area(
+            -Self::DASH.0 / 2.,
+            top + (Self::CHIP - Self::DASH.1) / 2.,
+            Self::DASH.0,
+            Self::DASH.1,
+        );
+        canvas.rect(dash, ink(Self::DASH_INK), factor);
+        if lines > 0 {
+            canvas.rect(
+                area(24. - half, body - 4., half * 2. - 48., 1.),
+                ink(Self::HAIRLINE),
+                0.,
+            );
+        }
+        Self::columns(canvas, captions, area, factor, half, body, alpha);
+    }
+
+    fn columns(
+        canvas: &mut Overlay,
+        captions: &Captions,
+        area: impl Fn(f32, f32, f32, f32) -> Bounds,
+        factor: f32,
+        half: f32,
+        body: f32,
+        alpha: f32,
+    ) {
+        let ink = |color| Captions::ink(Self::sheer(color, alpha));
+        let row = Self::SCORER * 1.2 + 5.;
+        let top = body - 22. - Self::CHIP;
+        for (i, side) in captions.sides.iter().enumerate() {
+            let home = i == 0;
+            let edge = half - Self::CORNER;
+            canvas.rect(
+                area(if home { -edge } else { 0. }, 0., edge, Self::BAND),
+                ink(side.shirt),
+                0.,
+            );
+            let middle = Self::DASH.0 * 0.5 + 9.;
+            let chip = area(
+                if home { -middle - Self::CHIP } else { middle },
+                top,
+                Self::CHIP,
+                Self::CHIP,
+            );
+            canvas.rect(chip, ink(side.shirt), 8. * factor);
+            canvas.stroke(chip, ink(Self::PLATE_EDGE), 8. * factor, factor);
+            canvas.fit(
+                chip,
+                &side.goals,
+                Letter::new(Self::DIGITS * factor, ink(side.ink)),
+            );
+            let offset = middle + Self::CHIP + Self::BESIDE;
+            let align = if home { Align::Right } else { Align::Left };
+            let club = area(
+                if home { 24. - half } else { offset },
+                top,
+                half - 24. - offset,
+                Self::CHIP,
+            );
+            canvas.fit(
+                club,
+                &side.club,
+                Letter::new(Self::CLUB * factor, ink(Self::INK)).align(align),
+            );
+            let bounds = |n: usize| {
+                area(
+                    if home { 24. - half } else { 9. },
+                    body + 15. + n as f32 * row,
+                    half - 33.,
+                    row - 5.,
+                )
+            };
+            for (n, line) in side.scorers.iter().take(Self::MOST).enumerate() {
+                canvas.fit(
+                    bounds(n),
+                    line,
+                    Letter::new(Self::SCORER * factor, ink(Self::INK_SOFT)).align(align),
+                );
+            }
+            if side.scorers.len() > Self::MOST {
+                let rest = format!("+{}", side.scorers.len() - Self::MOST);
+                canvas.fit(
+                    bounds(Self::MOST),
+                    &rest,
+                    Letter::new(Self::SCORER * factor, ink(Self::INK_MUTED)).align(align),
+                );
+            }
+        }
+    }
+
+    pub(super) fn scorers(config: &ViewerConfig) -> (Vec<String>, Vec<String>) {
         let mut home = Vec::new();
         let mut away = Vec::new();
         for goal in &config.goals {
@@ -954,88 +463,13 @@ impl FullTime {
         (time * 90.0 / match_time_ms) as u32
     }
 
-    /// Runs the card up when the replay reaches the end, and back down when
-    /// anybody asks for the football again.
-    ///
-    /// Behind [`Playback::advance`], which is what parks the playhead on the
-    /// duration, and in front of [`Scoreboard::refresh`], which stands the
-    /// corner bug down for whatever this leaves on the screen.
-    pub fn follow_playhead(
-        time: Res<Time>,
-        playback: Res<Playback>,
-        mut card: ResMut<FullTime>,
-        veil: Single<&mut Visibility, With<FullTimeVeil>>,
-        screen: Single<
-            (&mut Visibility, &mut UiTransform, &mut Node),
-            (With<FullTimeCard>, Without<FullTimeVeil>),
-        >,
-        mut grounds: Query<(&FullTimeGround, &mut BackgroundColor)>,
-        mut inks: Query<(&FullTimeInk, &mut TextColor)>,
-        mut edges: Query<&mut BorderColor, With<FullTimeEdge>>,
-    ) {
-        let wanted = if playback.at_full_time() { 1.0 } else { 0.0 };
-        // Cut rather than walked across a scrub: the card the playhead landed
-        // in is the one to be in, which is the rule every written shot in
-        // `broadcast` keeps about a seek. It is also what takes the card off
-        // the screen on the frame the space bar restarts the match.
-        let weight = if playback.seeked {
-            wanted
-        } else {
-            Grip::toward(card.weight, wanted, Self::RISE_TIME, &time)
-        };
-        // Most of a match is spent neither showing this nor hiding it, and a
-        // frame that changes nothing must not repaint two dozen nodes.
-        if card.weight == weight {
-            return;
-        }
-        card.weight = weight;
-
-        let drawn = if card.showing() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        veil.into_inner().set_if_neq(drawn);
-        let (mut seen, mut lift, mut node) = screen.into_inner();
-        seen.set_if_neq(drawn);
-        // Out of the layout as well as out of sight while it is down: nothing
-        // reads its size then, and a node that is only hidden is still laid
-        // out on every frame.
-        let display = if card.showing() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
-
-        let shown = Self::ease(weight);
-        // A transform rather than the panel's own `top`: an inset is a layout
-        // property, and writing one every frame of the ramp would have taffy
-        // re-solve the whole card — two plates, a rule and a dozen lines of
-        // text — for each pixel of a lift that moves nothing inside it.
-        lift.translation = Val2::px(0.0, Self::RISE * (1.0 - shown));
-        for (rest, mut ground) in &mut grounds {
-            ground.0 = Self::sheer(rest.0, shown);
-        }
-        for (rest, mut ink) in &mut inks {
-            ink.0 = Self::sheer(rest.0, shown);
-        }
-        let edge = Self::sheer(Self::PLATE_EDGE, shown);
-        for mut border in &mut edges {
-            border.set_all(edge);
-        }
-    }
-
     /// A resting colour at `weight` of its own strength.
     ///
     /// On the card rather than on either marker: the ink, the ground and the
     /// chips' shared edge all fade by the same rule, and the edge has no node
     /// of its own to be kept on.
     fn sheer(rest: Color, weight: f32) -> Color {
-        let rest = rest.to_srgba();
-        Color::from(rest.with_alpha(rest.alpha * weight))
+        rest.with_alpha(rest.alpha * weight)
     }
 
     /// Whether there is a card on the screen at all.
@@ -1085,6 +519,69 @@ mod tests {
     }
 
     /// One forward a side, and the goals they scored between them.
+    #[test]
+    fn cards_fit_long_names_and_release_after_full_time() {
+        use crate::render::{Squad, View};
+        let mut people = Vec::new();
+        for n in 0..40 {
+            let mut p = player(n + 1, n < 20);
+            p.starting = n % 20 < 11;
+            p.last_name = "Van den Berg Montenegro da Silva".to_owned();
+            people.push(p);
+        }
+        let mut config = ViewerConfig::of_players(people);
+        config.lineup = true;
+        config.home_name = "Club Internacional de Futebol Universitario".into();
+        config.away_name = "Sporting Club de Montevideo".into();
+        config.match_time_ms = 5_400_000.;
+        config.goals = vec![goal(1, 1000., false), goal(2, 2000., true)];
+        let mut replay = Recording::new(Playback::new(config.match_time_ms));
+        replay.loader.ready = true;
+        let squad = Squad::default();
+        for (w, h) in [(320, 640), (568, 280), (1920, 1080)] {
+            let mut view = View::new(&config);
+            let mut cards = Captions::new(&config);
+            let mut canvas = Overlay::default();
+            let size = Vec2::new(w as f32, h as f32);
+            canvas.begin(size, w, h);
+            view.hold(0., &mut replay, true, &squad);
+            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            assert!(canvas.boxes().count() > 500);
+            assert!(canvas.boxes().all(|b| b.x >= 0.
+                && b.y >= 0.
+                && b.x + b.w <= size.x + 0.01
+                && b.y + b.h <= size.y + 0.01));
+            view = View::default();
+            replay.playback.seek_to(0.49999);
+            cards.advance(0., &config, &replay);
+            assert!(cards.clock.starts_with("44:59"));
+            replay.playback.seek_to(0.5);
+            cards.advance(0., &config, &replay);
+            assert!(cards.clock.starts_with("0:00"));
+            replay.playback.seek_to(1.);
+            cards.advance(0., &config, &replay);
+            assert!(cards.card.showing());
+            assert_eq!(cards.score, ["1", "1"]);
+            assert!(cards.sides[1].scorers[0].ends_with("(OG)"));
+            canvas.begin(size, w, h);
+            cards.under(&mut canvas, &config, &view, &squad, &mut replay, false);
+            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            assert!(canvas.boxes().all(|b| b.x >= 0.
+                && b.y >= 0.
+                && b.x + b.w <= size.x + 0.01
+                && b.y + b.h <= size.y + 0.01));
+            replay.playback.toggle();
+            cards.advance(0., &config, &replay);
+            assert!(!cards.card.showing());
+            assert_eq!(cards.score, ["0", "0"]);
+            canvas.begin(size, w, h);
+            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            assert!(canvas.boxes().all(|b| b.x >= 0. && b.x + b.w <= size.x));
+            replay.playback.end_frame();
+            replay.playback.playing = false;
+        }
+    }
+
     fn fixture(goals: Vec<GoalInfo>) -> ViewerConfig {
         let mut config = ViewerConfig::of_players(vec![player(1, true), player(2, false)]);
         config.goals = goals;
@@ -1128,17 +625,13 @@ mod tests {
         let club = Color::srgb(0.0, 0.19, 0.49);
         assert_eq!(Scoreboard::mix(Scoreboard::INK, club, 0.0), Scoreboard::INK);
         assert_eq!(
-            Scoreboard::mix(Scoreboard::INK, club, 1.0).to_srgba(),
-            club.to_srgba(),
+            Scoreboard::mix(Scoreboard::INK, club, 1.0),
+            club,
             "a goal did not light the figure"
         );
-        let midway = Scoreboard::mix(Scoreboard::INK, club, 0.5).to_srgba();
-        assert_ne!(midway, Scoreboard::INK.to_srgba());
-        assert_ne!(
-            midway,
-            club.to_srgba(),
-            "the flash is a switch rather than a fade"
-        );
+        let midway = Scoreboard::mix(Scoreboard::INK, club, 0.5);
+        assert_ne!(midway, Scoreboard::INK);
+        assert_ne!(midway, club, "the flash is a switch rather than a fade");
     }
 
     /// The same squad, with names worth telling apart.
@@ -1260,9 +753,9 @@ mod tests {
         // `Color::WHITE` is a linear one, so a round trip through the space the
         // fade works in is the only comparison that means anything.
         for rest in [FullTime::SCRIM, FullTime::PANEL, Color::WHITE] {
-            assert_eq!(FullTime::sheer(rest, 1.0).to_srgba(), rest.to_srgba());
-            assert_eq!(FullTime::sheer(rest, 0.0).to_srgba().alpha, 0.0);
-            assert!(FullTime::sheer(rest, 0.5).to_srgba().alpha < rest.to_srgba().alpha);
+            assert_eq!(FullTime::sheer(rest, 1.0), rest);
+            assert_eq!(FullTime::sheer(rest, 0.0).alpha, 0.0);
+            assert!(FullTime::sheer(rest, 0.5).alpha < rest.alpha);
         }
     }
 }

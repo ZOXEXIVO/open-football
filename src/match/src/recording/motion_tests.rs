@@ -1,5 +1,5 @@
 use super::replay::*;
-use bevy::prelude::Vec3;
+use glam::Vec3;
 
 fn track(rows: &[(u32, f32, f32)]) -> Track {
     let mut track = Track::default();

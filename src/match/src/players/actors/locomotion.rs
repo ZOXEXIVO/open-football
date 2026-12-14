@@ -1,6 +1,17 @@
 //! Shared match-time movement response. Root positions still belong to the replay.
 use super::*;
 
+pub(super) struct Motion<'a> {
+    pub track: Option<&'a Track>,
+    pub bounds: (f64, f64),
+    pub now: f64,
+    pub delta: f32,
+    pub ball: &'a BallState,
+    pub fallback_step: Vec3,
+    pub unwatched: bool,
+    pub reset: bool,
+}
+
 impl PlayerActor {
     pub(super) fn reset_locomotion(&mut self, position: Vec3) {
         self.heading_rate = 0.0;
@@ -35,18 +46,17 @@ impl PlayerActor {
         self.vertical_speed = 0.0;
     }
 
-    pub(super) fn advance_locomotion(
-        &mut self,
-        track: Option<&Track>,
-        bounds: (f64, f64),
-        now: f64,
-        delta: f32,
-        ball: &BallState,
-        root: &mut Transform,
-        fallback_step: Vec3,
-        unwatched: bool,
-        reset: bool,
-    ) {
+    pub(super) fn advance_locomotion(&mut self, root: &mut Transform, motion: Motion<'_>) {
+        let Motion {
+            track,
+            bounds,
+            now,
+            delta,
+            ball,
+            fallback_step,
+            unwatched,
+            reset,
+        } = motion;
         // The ceremony supplies its own roots while replay tracks may already
         // be loaded. Its feet must be anchored to the line, not to kick-off.
         let track = track.filter(|_| self.at_attention.is_none());

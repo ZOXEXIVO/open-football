@@ -1,10 +1,9 @@
-use bevy::prelude::{Color, Resource, Srgba};
 use serde::Deserialize;
 
 /// Everything the match page already knows and the viewer would otherwise have
 /// to re-derive: which recording to stream, who is on the pitch, and in which
 /// colours. Handed over as a JSON document when the page starts the viewer.
-#[derive(Resource, Deserialize)]
+#[derive(Deserialize)]
 pub struct ViewerConfig {
     /// CSS selector of the canvas element to render into.
     pub canvas: String,
@@ -332,17 +331,38 @@ pub struct TeamColors {
     pub foreground: String,
 }
 
+/// Encoded sRGB channels and linear alpha, as supplied by the page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rgba(pub [u8; 4]);
+
+impl Rgba {
+    pub(crate) fn hex(input: &str) -> Option<Self> {
+        let digits = input.strip_prefix('#').unwrap_or(input);
+        let width = match digits.len() {
+            3 | 4 => 1,
+            6 | 8 => 2,
+            _ => return None,
+        };
+        let mut channels = [255; 4];
+        for (out, chunk) in channels
+            .iter_mut()
+            .zip(digits.as_bytes().chunks_exact(width))
+        {
+            let high = (chunk[0] as char).to_digit(16)?;
+            let low = (chunk[width - 1] as char).to_digit(16)?;
+            *out = (high * 16 + low) as u8;
+        }
+        Some(Self(channels))
+    }
+}
+
 impl TeamColors {
-    pub fn background_color(&self, fallback: Color) -> Color {
-        Self::parse(&self.background, fallback)
+    pub fn background_color<C: From<Rgba>>(&self, fallback: C) -> C {
+        Rgba::hex(&self.background).map(C::from).unwrap_or(fallback)
     }
 
-    pub fn foreground_color(&self, fallback: Color) -> Color {
-        Self::parse(&self.foreground, fallback)
-    }
-
-    fn parse(hex: &str, fallback: Color) -> Color {
-        Srgba::hex(hex).map(Color::from).unwrap_or(fallback)
+    pub fn foreground_color<C: From<Rgba>>(&self, fallback: C) -> C {
+        Rgba::hex(&self.foreground).map(C::from).unwrap_or(fallback)
     }
 }
 
@@ -486,6 +506,82 @@ impl ViewerConfig {
             readahead: None,
             lineup: true,
             fps_cap: Self::high_refresh(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rgba, ViewerConfig};
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn legacy_fixture_uses_defaults_and_accepts_short_colors() {
+        let config: ViewerConfig = from_value(json!({
+            "canvas": "#match", "api_base": "/api/match/7", "match_time_ms": 90_000,
+            "home": {"background": "#0ac", "foreground": "FfF8"},
+            "away": {"background": "123456", "foreground": "#01aB23Cd"},
+            "players": [{"id": 8, "shirt_number": 1, "last_name": "Петров",
+                         "position": "GK", "is_home": true}]
+        }))
+        .unwrap();
+        let fallback = Rgba([0; 4]);
+        assert_eq!(
+            config.home.background_color(fallback),
+            Rgba([0, 170, 204, 255])
+        );
+        assert_eq!(
+            config.home.foreground_color(fallback),
+            Rgba([255, 255, 255, 136])
+        );
+        assert_eq!(
+            config.away.background_color(fallback),
+            Rgba([18, 52, 86, 255])
+        );
+        assert_eq!(
+            config.away.foreground_color(fallback),
+            Rgba([1, 171, 35, 205])
+        );
+        assert!(config.players[0].is_goalkeeper());
+        assert!(config.players[0].first_name.is_empty());
+        assert!(config.lineup && !config.instrumented());
+        assert_eq!(config.fps_cap, 120.0);
+        assert!(config.substitutions.is_empty());
+        assert_eq!(config.venue.attendance, 50_000);
+        assert_eq!(config.chunk_url(3), "/api/match/7/chunk/3");
+        assert_eq!(config.metadata_url(), "/api/match/7/metadata");
+    }
+
+    #[test]
+    fn current_fixture_keeps_localization_team_identity_and_overrides() {
+        let config: ViewerConfig = from_value(json!({
+            "canvas": "#pitch", "api_base": "/api/match/5", "match_time_ms": 1234.5,
+            "home": {"background": "#f0zz", "foreground": "#λ21"},
+            "away": {"background": "", "foreground": "##fff"},
+            "labels": {"first_half": "I"}, "venue": {"field_style": 19},
+            "fps_cap": 0, "lineup": false, "perf": true, "squad": "off",
+            "players": [{"id": 1, "shirt_number": 4, "first_name": "João",
+                "last_name": "Silva", "position": "DC", "is_home": true,
+                "skin": 8, "starting": true, "photo": "/picture/1"}],
+            "goals": [{"player_id": 1, "time": 123, "is_auto_goal": true}],
+            "chances": [{"player_id": 1, "time": 234}],
+            "substitutions": [{"player_in_id": 1, "time": 56, "break_ms": 8100}]
+        }))
+        .unwrap();
+        assert_eq!(config.labels.first_half, "I");
+        assert_eq!(config.labels.second_half, "2nd");
+        assert_eq!(config.venue.field_style, 19);
+        assert!(!config.lineup && config.instrumented() && config.squad_is_off());
+        assert_eq!(config.fps_cap, 0.0);
+        assert!(!config.goal_belongs_to_home(&config.goals[0]));
+        assert!(config.chance_belongs_to_home(&config.chances[0]));
+        assert!(config.substitution_belongs_to_home(&config.substitutions[0]));
+        assert_eq!(config.substitutions[0].break_ms, 8100);
+        assert_eq!(config.players[0].photo.as_deref(), Some("/picture/1"));
+        for colors in [&config.home, &config.away] {
+            let fallback = Rgba([5, 6, 7, 255]);
+            assert_eq!(colors.background_color(fallback), fallback);
+            assert_eq!(colors.foreground_color(fallback), fallback);
         }
     }
 }

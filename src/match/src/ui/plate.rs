@@ -11,8 +11,7 @@
 //! panels laid over a stilled one, and they are not the same object at two
 //! sizes.
 
-use bevy::prelude::*;
-
+use crate::render::color::Color;
 /// The ink and the rules every card on the picture is set with.
 pub struct Plate;
 

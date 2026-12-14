@@ -8,14 +8,13 @@
 //! [`goal`] are the three moments with a shot of their own: a substitution,
 //! the two elevens before the first whistle, and the ball hitting the net.
 
-use bevy::prelude::*;
-
 pub(crate) mod camera;
 pub(crate) mod changeover;
 pub(crate) mod cut;
 pub(crate) mod focus;
 pub(crate) mod goal;
 pub(crate) mod lineup;
+pub(crate) mod ring;
 
 /// How far a written shot has taken the picture off the broadcast rig, 0..1,
 /// and the one rule every one of them moves it by.
@@ -30,11 +29,11 @@ pub struct Grip;
 
 impl Grip {
     /// One frame of a ramp from `from` towards `to`, `seconds` long end to end.
-    pub fn toward(from: f32, to: f32, seconds: f32, time: &Time) -> f32 {
+    pub fn toward(from: f32, to: f32, seconds: f32, delta: f32) -> f32 {
         if from == to {
             return to;
         }
-        let step = time.delta_secs() / seconds;
+        let step = delta / seconds;
         if from < to {
             (from + step).min(to)
         } else {

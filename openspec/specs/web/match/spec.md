@@ -103,3 +103,22 @@ When a match finishes and recordings are enabled, the system SHALL split its pos
 #### Scenario: An unrecorded match still gets metadata
 - **WHEN** a match is played with recordings switched off or produces no position data
 - **THEN** the system SHALL still write a metadata document (with zero chunks) so the viewer can distinguish "not recorded" from "not yet written"
+
+### Requirement: The full replay download is smaller on a cold visit
+
+For each of the worker and page rendering paths, the match page SHALL require fewer encoded response body bytes for its replay software than the pre-replacement build. The gzipped WebAssembly module itself SHALL also be smaller. Both comparisons SHALL use freshly staged release builds with the same toolchain, optimization and compression settings, browser, fixture, enabled features and empty cache.
+
+The total SHALL include all viewer modules, bindings, worker and host scripts, viewer-specific inline code and rendering assets required for the complete replay, including resources loaded after the first frame. Count each network transfer once at its encoded size. Measure inline viewer code separately using the same compression settings for both builds. Exclude unrelated page content, recording data, fixture configuration and the existing per-player portrait responses.
+
+#### Scenario: An uncached match opens on either rendering path
+- **WHEN** the same replay is loaded from a clean cache first with worker rendering and separately with in-page rendering
+- **THEN** the compressed module and the total replay software bytes are each strictly smaller than the corresponding reference measurement on both paths
+- **AND** the viewer uses the versioned assets of the active build and retains the existing repeat-visit caching behavior
+
+#### Scenario: A smaller module shifts bytes to another file
+- **WHEN** the compressed module shrinks but additional scripts, shader data, fonts or deferred resources bring the total to or above the corresponding reference size
+- **THEN** the download comparison fails for that path
+
+#### Scenario: Required files are missing or stale
+- **WHEN** a staged asset is a placeholder, belongs to an earlier build or fails to load for the comparison
+- **THEN** the incomplete download cannot count as a size reduction

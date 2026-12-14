@@ -1,5 +1,13 @@
 //! Goalkeeper-only timing derived from the recording; no simulation changes.
 use super::*;
+#[cfg(test)]
+use crate::players::body::skeleton::crown;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::fs::write;
+#[cfg(test)]
+use std::path::PathBuf;
 
 impl PlayerActor {
     /// Landing ends flight even while the recovery envelope is decaying.
@@ -76,56 +84,41 @@ impl PlayerActor {
 
 #[cfg(test)]
 mod tests {
+    use super::squad::Squad;
     use super::*;
-    use crate::broadcast::lineup::Lineup;
     use crate::players::body::skeleton::{boot, glove};
-    use bevy::ecs::system::RunSystemOnce;
-    use std::time::Duration;
 
-    fn world(speed: f32, frame: f32) -> (World, Entity) {
-        let mut world = World::new();
+    fn scenario(speed: f32, frame: f32) -> (Squad, Recording) {
         let mut playback = Playback::new(100_000.0);
         playback.playing = true;
         playback.speed = speed;
         playback.seeked = false;
         // Every run of `animate` here is one frame of play.
         playback.advanced_ms = f64::from(frame * speed) * 1000.0;
-        world.insert_resource(playback);
-        let mut time = Time::<()>::default();
-        time.advance_by(Duration::from_secs_f32(frame));
-        world.insert_resource(time);
-        world.insert_resource(BallState::default());
-        world.insert_resource(Aftermath::default());
-        world.insert_resource(Lineup::default());
-        let actor = world
-            .spawn((
-                PlayerActor::new(100, true, true),
-                Transform::default(),
-                Visibility::Inherited,
-            ))
-            .id();
-        (world, actor)
+        let mut squad = Squad::new([(100, true, true)]);
+        squad.players[0].root = Transform::default();
+        squad.players[0].shown = true;
+        (squad, Recording::new(playback))
     }
 
     // Exercise the production system: the older flight harness computed
     // touchdown before track_flight and therefore missed the actual bug.
     #[test]
     fn playback_landing_absorbs_weight_and_returns_to_running() {
-        let (mut world, entity) = world(1.0, 1.0 / 60.0);
+        let (mut squad, mut recording) = scenario(1.0, 1.0 / 60.0);
         let mut maximum = 0.0f32;
         for frame in 0..110 {
             let t = frame as f32 / 60.0;
             let h = (3.2 * t - 4.905 * t * t).max(0.0);
             {
-                let mut actor = world.get_mut::<PlayerActor>(entity).unwrap();
+                let actor = &mut squad.players[0].actor;
                 actor.height = h;
                 actor.declared = KeeperFlight::Leap;
             }
-            world.get_mut::<Transform>(entity).unwrap().translation.z =
-                t * 3.0 + (t - 0.9).max(0.0);
-            world.resource_mut::<Playback>().time_ms = t as f64 * 1000.0;
-            world.run_system_once(Actors::animate).unwrap();
-            let actor = world.get::<PlayerActor>(entity).unwrap();
+            squad.players[0].root.translation.z = t * 3.0 + (t - 0.9).max(0.0);
+            recording.playback.time_ms = t as f64 * 1000.0;
+            squad.animate(&recording, None);
+            let actor = &squad.players[0].actor;
             if frame > 40 {
                 maximum = maximum.max(actor.pose.land);
             }
@@ -138,7 +131,7 @@ mod tests {
             }
         }
         assert!(maximum > 0.12, "landing was not absorbed: {maximum}");
-        let actor = world.get::<PlayerActor>(entity).unwrap();
+        let actor = &squad.players[0].actor;
         assert!(
             actor.pose.run > 0.5,
             "running after landing is still suppressed"
@@ -168,9 +161,7 @@ mod tests {
         let mut without_dive_arch = apex;
         without_dive_arch.stretch = 0.0;
         assert!(
-            crate::players::body::skeleton::crown(apex)
-                .distance(crate::players::body::skeleton::crown(without_dive_arch))
-                < 0.02,
+            crown(apex).distance(crown(without_dive_arch)) < 0.02,
             "upright jump is also receiving the dive's back arch"
         );
         let left = boot(-1.0, apex);
@@ -190,7 +181,7 @@ mod tests {
     #[test]
     fn replay_speed_preserves_running_and_turning_in_match_time() {
         let sample = |speed, frame| {
-            let (mut world, entity) = world(speed, frame);
+            let (mut squad, mut recording) = scenario(speed, frame);
             for step in 0..90 {
                 let t = step as f32 / 60.0;
                 let z = if t < 0.8 {
@@ -198,12 +189,11 @@ mod tests {
                 } else {
                     2.4 - (t - 0.8) * 2.0
                 };
-                world.get_mut::<Transform>(entity).unwrap().translation =
-                    Vec3::new(t * 1.5, 0.0, z);
-                world.resource_mut::<Playback>().time_ms = t as f64 * 1000.0;
-                world.run_system_once(Actors::animate).unwrap();
+                squad.players[0].root.translation = Vec3::new(t * 1.5, 0.0, z);
+                recording.playback.time_ms = t as f64 * 1000.0;
+                squad.animate(&recording, None);
             }
-            let actor = world.get::<PlayerActor>(entity).unwrap();
+            let actor = &squad.players[0].actor;
             (
                 actor.speed,
                 actor.heading,
@@ -254,26 +244,26 @@ mod tests {
 
     #[test]
     fn only_a_recorded_punch_closes_the_gloves_and_it_releases_smoothly() {
-        let (mut world, entity) = world(1.0, 1.0 / 60.0);
+        let (mut squad, recording) = scenario(1.0, 1.0 / 60.0);
         {
-            let mut actor = world.get_mut::<PlayerActor>(entity).unwrap();
+            let actor = &mut squad.players[0].actor;
             actor.parry = 1.0;
             actor.reaction = 1.0;
         }
-        world.run_system_once(Actors::animate).unwrap();
-        assert_eq!(world.get::<PlayerActor>(entity).unwrap().pose.punch, 0.0);
-        world.get_mut::<PlayerActor>(entity).unwrap().punching = true;
+        squad.animate(&recording, None);
+        assert_eq!(squad.players[0].actor.pose.punch, 0.0);
+        squad.players[0].actor.punching = true;
         for _ in 0..12 {
-            world.run_system_once(Actors::animate).unwrap();
+            squad.animate(&recording, None);
         }
-        assert!(world.get::<PlayerActor>(entity).unwrap().pose.punch > 0.98);
-        world.get_mut::<PlayerActor>(entity).unwrap().punching = false;
-        world.run_system_once(Actors::animate).unwrap();
-        assert!(world.get::<PlayerActor>(entity).unwrap().pose.punch > 0.8);
+        assert!(squad.players[0].actor.pose.punch > 0.98);
+        squad.players[0].actor.punching = false;
+        squad.animate(&recording, None);
+        assert!(squad.players[0].actor.pose.punch > 0.8);
         for _ in 0..60 {
-            world.run_system_once(Actors::animate).unwrap();
+            squad.animate(&recording, None);
         }
-        assert!(world.get::<PlayerActor>(entity).unwrap().pose.punch < 0.01);
+        assert!(squad.players[0].actor.pose.punch < 0.01);
     }
 
     #[test]
@@ -314,21 +304,20 @@ mod tests {
             preview::{Canvas, Lens, posed},
         };
         let mut tracks = super::super::replayed::Chunk::open().expect("MATCH_REPLAY");
-        let start: f64 = std::env::var("MATCH_KEEPER_START")
+        let start: f64 = var("MATCH_KEEPER_START")
             .expect("MATCH_KEEPER_START")
             .parse()
             .unwrap();
-        let directory = std::path::PathBuf::from(
-            std::env::var("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"),
-        );
-        let keeper: u32 = std::env::var("MATCH_KEEPER_ID")
+        let directory = PathBuf::from(var("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"));
+        let keeper: u32 = var("MATCH_KEEPER_ID")
             .unwrap_or("100".into())
             .parse()
             .unwrap();
-        let (mut world, entity) = world(1.0, 1.0 / 60.0);
-        world.get_mut::<PlayerActor>(entity).unwrap().id = keeper;
-        world.get_mut::<PlayerActor>(entity).unwrap().heading = FRAC_PI_2;
-        let mut meshes = Assets::<Mesh>::default();
+        let (mut squad, mut recording) = scenario(1.0, 1.0 / 60.0);
+        squad.players[0].actor.id = keeper;
+        squad.players[0].actor.heading = FRAC_PI_2;
+        use crate::players::body::Drafts;
+        let mut meshes = Drafts::default();
         let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
         let lens = Lens {
             bearing: 1.0,
@@ -354,7 +343,7 @@ mod tests {
                 .get_mut(&keeper)
                 .and_then(|track| track.name_at(now));
             {
-                let mut actor = world.get_mut::<PlayerActor>(entity).unwrap();
+                let actor = &mut squad.players[0].actor;
                 actor.height = position.y;
                 actor.declared = Actors::declared(named, position.y, actor.declared);
                 actor.arrival = Actors::next_arrival(&mut tracks.ball, now, position);
@@ -363,10 +352,9 @@ mod tests {
                         Actors::keeper_takeoff(tracks.players.get_mut(&keeper).unwrap(), now);
                 }
             }
-            world.get_mut::<Transform>(entity).unwrap().translation =
-                Vec3::new(position.x, 0.0, position.z);
+            squad.players[0].root.translation = Vec3::new(position.x, 0.0, position.z);
             if let Some(b) = tracks.ball.position_at(now) {
-                let mut ball = world.resource_mut::<BallState>();
+                let ball = &mut squad.ball;
                 ball.on_pitch = true;
                 ball.position = Field::to_world(b[0], b[1], b[2]);
                 let reach =
@@ -375,12 +363,12 @@ mod tests {
                 ball.held_by = Actors::in_his_hands(reach, b[2], true).then_some(keeper);
                 ball.cradle = f32::from(ball.held_by.is_some());
             }
-            world.resource_mut::<Playback>().time_ms = now;
-            world.run_system_once(Actors::animate).unwrap();
+            recording.playback.time_ms = now;
+            squad.animate(&recording, None);
             if frame < 0 {
                 continue;
             }
-            let actor = world.get::<PlayerActor>(entity).unwrap();
+            let actor = &squad.players[0].actor;
             let gait = actor.pose;
             let (pitch, roll) = actor.topple();
             let mut canvas = Canvas::new(W, H);
@@ -394,7 +382,7 @@ mod tests {
                 true,
             );
             let pixels = canvas.pixels();
-            std::fs::write(directory.join(format!("frame-{frame:03}.rgba")), &pixels).unwrap();
+            write(directory.join(format!("frame-{frame:03}.rgba")), &pixels).unwrap();
             if let Some(column) = captures.iter().position(|&capture| capture == frame) {
                 for row in 0..H {
                     let to = (row * W * captures.len() + column * W) * 4;
@@ -412,8 +400,8 @@ mod tests {
                 ));
             }
         }
-        std::fs::write(directory.join("recorded-keeper.rgba"), sheet).unwrap();
-        std::fs::write(directory.join("recorded-keeper.csv"), report).unwrap();
+        write(directory.join("recorded-keeper.rgba"), sheet).unwrap();
+        write(directory.join("recorded-keeper.csv"), report).unwrap();
         println!(
             "Rendered 91 frames, {W}x{H}; strip {}x{H}",
             W * captures.len()

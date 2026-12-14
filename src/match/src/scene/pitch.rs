@@ -1,17 +1,19 @@
-use crate::app::bill::{Held, MemoryBill};
-use crate::app::config::ViewerConfig;
-use crate::app::quality::{Quality, Tier};
-use crate::art::textures::{Textures, Turf};
-use crate::scene::crowd::{Spectators, Stand, Stature, Terrace, Throng};
+use crate::app::quality::Tier;
+use crate::art::textures::Textures;
+use crate::render::color::Color;
+use crate::render::color::LinearRgba;
+use crate::render::mesh::{Indices as Elements, Mesh as SurfaceMesh};
+use crate::render::shadow::SUN as SUN_DIRECTION;
+use crate::scene::crowd::{Stand, Stature, Terrace, Throng};
 use crate::scene::field::Field;
-use crate::scene::net::Netting;
-use bevy::asset::RenderAssetUsages;
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::math::Affine2;
-use bevy::mesh::Indices;
-use bevy::prelude::*;
-use bevy::render::render_resource::PrimitiveTopology;
+use glam::{Quat, Vec2, Vec3};
+#[cfg(test)]
+use std::env::var;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+#[cfg(test)]
+use std::fs::write;
+#[cfg(test)]
+use std::path::Path;
 
 #[cfg(test)]
 mod field_review;
@@ -20,6 +22,8 @@ mod surface;
 mod terracing;
 use crate::scene::crowd::Seating;
 use surface::Surface;
+pub(crate) mod ground;
+pub(crate) mod terraces;
 use terracing::Terracing;
 
 /// One bank of seating, as the box it fills and the turn that points it at
@@ -32,7 +36,6 @@ use terracing::Terracing;
 /// sides stand and whichever one it is inside steps aside instead: a camera
 /// behind the goal is *in* the end stand, and not drawing that stand is what
 /// being there looks like.
-#[derive(Component)]
 pub struct Bank {
     /// Turns a point from the world into the bank's own frame, where the box
     /// below is axis-aligned.
@@ -61,37 +64,6 @@ impl Bank {
             && local.x.abs() * self.near <= self.flank * local.z
             && local.y * self.near <= self.top * local.z
     }
-
-    /// Hide whichever banks the camera is standing in.
-    ///
-    /// Without this the fourth stand is simply a wall across the shot for
-    /// the quarter of the arc the rig spends behind it — which is why the
-    /// near touchline was left unbuilt when the camera had one place to
-    /// stand. Now it is built and steps aside instead.
-    ///
-    /// At a corner the rig is behind two front faces at once and both go,
-    /// which is correct: from there you are looking out through the gap
-    /// between them.
-    pub fn cull(
-        camera: Single<&Transform, With<Camera3d>>,
-        mut banks: Query<(&Bank, &mut Visibility)>,
-    ) {
-        // The unparented lens has already moved this frame. Its global
-        // transform is not propagated until PostUpdate.
-        let eye = camera.translation;
-        for (bank, mut visibility) in &mut banks {
-            let wanted = if bank.encloses(eye) {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
-            // Only write on a change: `Visibility` is change-detected and
-            // touching it every frame would dirty the whole hierarchy.
-            if *visibility != wanted {
-                *visibility = wanted;
-            }
-        }
-    }
 }
 
 /// **One bank, planned but not yet poured.**
@@ -113,6 +85,16 @@ pub struct BankPlan {
 /// bank without a `World` behind it. Nothing in the running viewer reads a
 /// plan except [`Pitch::raise_bank`], which owns it.
 impl BankPlan {
+    fn extent(&self) -> Bank {
+        Bank {
+            // World → local is the inverse of the placement turn.
+            frame: Quat::from_rotation_y(-self.turn),
+            flank: self.terrace.length * 0.5 + 1.0,
+            near: self.terrace.from,
+            top: self.terrace.crest() + Bank::CLEARANCE,
+        }
+    }
+
     fn layout(&self, throng: Throng) -> Seating {
         Seating::plan(&self.terrace, throng)
     }
@@ -120,10 +102,6 @@ impl BankPlan {
 
 #[cfg(test)]
 impl BankPlan {
-    pub(crate) fn architecture(&self, throng: Option<Throng>) -> Mesh {
-        Terracing::build(&self.terrace, &self.layout(throng.unwrap_or(Throng::FULL)))
-    }
-
     pub(crate) fn terrace(&self) -> &Terrace {
         &self.terrace
     }
@@ -133,55 +111,7 @@ impl BankPlan {
     }
 }
 
-/// **The four banks, and the frames they are still owed.**
-///
-/// ⚠ **All four used to go up on one frame**, at the end of the last course of
-/// the bring-up, and that one frame was the largest allocation in the whole
-/// session: four spectator meshes at up to 30 MB apiece, every one of them
-/// alive at once, and each still alive on the NEXT frame while the renderer
-/// extracted it. Computed at some 175 MiB of transient on a computer and 85 on
-/// a phone.
-///
-/// On a desktop that is a spike nobody would ever notice. On wasm32 it is
-/// permanent: linear memory has no `memory.shrink`, so the browser accounts the
-/// high-water mark for the rest of the session however much of it dlmalloc
-/// hands back — and on iOS crossing the tab's ceiling does not draw slowly, it
-/// kills the renderer. See [`MemoryBill`](crate::app::bill::MemoryBill).
-///
-/// So the plan is laid on the course that builds the ground and the banks are
-/// raised one per course after it, which turns one 175 MiB peak into four
-/// 40 MiB ones.
-///
-/// ⚠ **"Freed before the next is started" is not true of one frame's gap on
-/// WebGL2, and that is why a bank costs two courses rather than one.** There
-/// is no `glBufferStorage` there, so wgpu's GLES backend emulates every map:
-/// the mesh is packed into a `vec![0; size]` in LINEAR MEMORY with no GL
-/// object behind it, and that Vec is held as a temporary resource of the
-/// submission that copies it — released when a LATER submit retires that
-/// submission, not on the frame that uploaded it. Raised back to back, bank
-/// N's upload copy is therefore still resident while bank N+1's attribute
-/// Vecs and bank N+1's own upload copy are being built: three copies of the
-/// largest mesh in the scene, in the one instant that sets the tab's
-/// permanent high-water mark. The idle course between them is what submits,
-/// retires and frees, so dlmalloc has the block back before the next bank
-/// asks for one — see [`Bringup::PER_BANK`](crate::app::bringup::Bringup).
-///
-/// It costs nothing else. All four share one material and one mesh layout, so
-/// no course after the first queues a render pipeline — which is the thing
-/// [`Bringup`](crate::app::bringup::Bringup) is spending frames on in the first
-/// place, and the reason a course that queues no pipeline "costs a frame and
-/// returns a frame".
-#[derive(Resource)]
-pub struct Stands {
-    /// Still to raise. Popped off the BACK, so the plan reads in the order the
-    /// banks go up: the far touchline first, because it is the one the
-    /// broadcast rest shot is looking at.
-    pending: Vec<BankPlan>,
-    seating: Handle<StandardMaterial>,
-    spectators: Option<Spectators>,
-    stature: Stature,
-    throng: Option<Throng>,
-}
+pub struct Stands;
 
 impl Stands {
     /// How many banks a ground has, which is what the bring-up spends its
@@ -359,15 +289,14 @@ impl LineMesh {
         self.uvs.push((point / 0.72).to_array());
     }
 
-    fn build(self) -> Mesh {
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
-        .with_inserted_indices(Indices::U32(self.indices))
+    fn build(self) -> SurfaceMesh {
+        SurfaceMesh {
+            positions: self.positions,
+            normals: self.normals,
+            uv: self.uvs,
+            indices: Some(Elements::new(self.indices)),
+            ..Default::default()
+        }
     }
 }
 
@@ -409,7 +338,7 @@ impl LineMesh {
 /// Everything else — the surround, the tile, the mip chain, the relief — comes
 /// along for free, because all of it is already a tint on the one sheet and
 /// the sheet is drawn in whatever green this hands it.
-#[derive(Resource, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Upkeep {
     /// 0 at a park pitch, 1 at a great ground.
     kept: f32,
@@ -471,8 +400,8 @@ impl Upkeep {
     /// law in [`Self::TIRED`] then makes the walk between them close to even
     /// on screen as well.
     fn sward(&self) -> Color {
-        let great = Srgba::from(Pitch::MOWN);
-        let tired = Srgba::from(Self::TIRED);
+        let great = Pitch::MOWN;
+        let tired = Self::TIRED;
         Color::srgb(
             tired.red + (great.red - tired.red) * self.kept,
             tired.green + (great.green - tired.green) * self.kept,
@@ -489,21 +418,21 @@ impl Upkeep {
     /// Start with the difference between the two cuts and fade it as the
     /// grass gets longer and loses its common direction.
     fn mow(&self) -> Vec3 {
-        let great = Srgba::from(Pitch::MOWN);
-        let against = Srgba::from(Pitch::AGAINST);
+        let great = Pitch::MOWN;
+        let against = Pitch::AGAINST;
         let ratio = Vec3::new(
             against.red / great.red,
             against.green / great.green,
             against.blue / great.blue,
         );
 
-        let sward = Srgba::from(self.sward());
+        let sward = self.sward();
         let turned = LinearRgba::from(Color::srgb(
             sward.red * ratio.x,
             sward.green * ratio.y,
             sward.blue * ratio.z,
         ));
-        let sward = LinearRgba::from(Color::Srgba(sward));
+        let sward = LinearRgba::from(sward);
         let full = Vec3::new(
             turned.red / sward.red,
             turned.green / sward.green,
@@ -761,7 +690,7 @@ impl Sward {
     /// `tile` is how much ground one repeat of the blade sheet covers; the
     /// second stripe as a fraction of the first is [`Upkeep::mow`]'s to say,
     /// and at a poor enough ground it is no fraction at all.
-    fn mow(upkeep: Upkeep, tile: f32, cell: f32) -> Mesh {
+    fn mow(upkeep: Upkeep, tile: f32, cell: f32) -> SurfaceMesh {
         let mut sward = Sward {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -799,7 +728,7 @@ impl Sward {
     /// Coarser than the playing surface by a factor of eight: there is nothing
     /// out here at the scale of a penalty spot to resolve, and this quad is
     /// eleven times the area of the pitch.
-    fn rough(upkeep: Upkeep, size: Vec2, tile: f32) -> Mesh {
+    fn rough(upkeep: Upkeep, size: Vec2, tile: f32) -> SurfaceMesh {
         let mut sward = Sward {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -1152,7 +1081,7 @@ impl Sward {
     /// different, not what colour the grass is, so whatever they do to the
     /// average is taken back out here. The mow is untouched by it: the pair of
     /// shades and their sixteen per cent survive exactly as written.
-    fn build(mut self) -> Mesh {
+    fn build(self) -> SurfaceMesh {
         let mut mean = Vec3::ZERO;
         for ground in &self.ground {
             mean += *ground;
@@ -1197,19 +1126,15 @@ impl Sward {
             .map(|(axis, sign)| axis.normalize().extend(sign).to_array())
             .collect();
 
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_POSITION,
-            std::mem::take(&mut self.positions),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(&mut self.normals))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(&mut self.uvs))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
-        .with_inserted_indices(Indices::U32(std::mem::take(&mut self.indices)))
+        SurfaceMesh {
+            positions: self.positions,
+            normals: self.normals,
+            tangents,
+            uv: self.uvs,
+            colors: colours,
+            indices: Some(Elements::new(self.indices)),
+            ..Default::default()
+        }
     }
 }
 
@@ -1223,7 +1148,7 @@ impl Pitch {
     const LINE_HEIGHT: f32 = 0.012;
 
     /// Sunlight and the contact patches share the same projection.
-    pub const SUN: Vec3 = Vec3::new(-0.74, -1.0, 0.46);
+    pub const SUN: Vec3 = SUN_DIRECTION;
 
     /// **How much ground there is outside the playing surface**, in metres:
     /// across the touchlines, and behind the goal lines. The advertising
@@ -1298,206 +1223,7 @@ impl Pitch {
     /// repeats often enough that the eye can start hunting for the period.
     const TURF_TILE: f32 = 2.0;
 
-    /// Mown run-off outside the lines is slightly darker than the playing surface.
-    const APRON: Color = Color::linear_rgb(0.84, 0.76, 0.58);
-
-    /// The playing surface and the light that falls on it — the first course
-    /// of the bring-up.
-    ///
-    /// Split from the rest of the stadium on purpose: this is one of the four
-    /// materials whose shader takes about six seconds to link in a browser
-    /// that has not seen it before, and a course per frame is what gives the
-    /// page the thread back between them. See [`crate::app::bringup`].
-    pub fn lay_turf(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-        config: Res<ViewerConfig>,
-        quality: Res<Quality>,
-    ) {
-        // **The fixture is read on the FIRST course, not the last.** The
-        // stands are built on the fifth and read it there, which was fine
-        // while the ground was the only thing that answered to the venue —
-        // but the grass answers to it now, and the grass is course one. Read
-        // here and handed down as a resource, so the whole scene is graded
-        // off one reading of one document and no two courses can disagree
-        // about what kind of ground this is.
-        let upkeep = Upkeep::of(Stature::of(&config.venue));
-        let surface = Surface::from_id(config.venue.field_style).for_tier(quality.tier());
-
-        // The one green in the scene, and every other surface is a tint on
-        // it: the stripes, the worn patches, the ground beyond the touchlines.
-        // So grading the pitch is grading THIS, and nothing downstream has to
-        // know that a ladder exists.
-        let grass = Textures::turf(&mut images, upkeep.sward());
-        Self::spawn_playing_surface(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &grass,
-            upkeep,
-            surface,
-        );
-        // Kept for the surround, which is laid on the next frame off the same
-        // sheet — generating it twice would cost a second 1024-square texture
-        // and its mip chain for a picture nobody could tell apart.
-        commands.insert_resource(grass);
-        commands.insert_resource(upkeep);
-        commands.insert_resource(surface);
-    }
-
-    /// The ground itself: the grass inside the touchlines, and the grass
-    /// outside them.
-    ///
-    /// One texture for all of it. The blades are painted in [`Self::MOWN`], and
-    /// every surface here is that same grass under a different light — the
-    /// stripe lying the other way, the shadow of the stand — so each is a TINT
-    /// on the one sheet rather than a colour of its own. Which is the point: a
-    /// second green written down anywhere in here is a green that can drift
-    /// away from the first, and a pitch whose stripes are two different greens
-    /// is a pitch with stripes painted on it.
-    fn spawn_playing_surface(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        grass: &Turf,
-        upkeep: Upkeep,
-        surface: Surface,
-    ) {
-        // One material for the whole playing surface. Both mow shades, the
-        // wear and the unevenness are vertex colours on [`Sward`] — which is
-        // what a second material could never have carried, since the thing
-        // that varies varies from metre to metre and not from stripe to
-        // stripe.
-        //
-        // Rein in the yellow highlights from the sun while keeping the
-        // shadows green under the cooler skylight.
-        let playing_surface = materials.add(StandardMaterial {
-            base_color: Color::linear_rgb(1.08, 0.94, 0.66),
-            base_color_texture: Some(grass.albedo.clone()),
-            normal_map_texture: Some(grass.relief.clone()),
-            // Low reflectance keeps the broad fill from washing out the stripes.
-            perceptual_roughness: 0.92,
-            reflectance: 0.11,
-            ..default()
-        });
-        commands.spawn((
-            NotShadowCaster,
-            Mesh3d(Self::stock(meshes, surface.mesh(upkeep))),
-            MeshMaterial3d(playing_surface),
-        ));
-    }
-
-    /// The grass beyond the touchlines — the second course of the bring-up.
-    ///
-    /// A frame of its own rather than a few lines under the playing surface,
-    /// and for one reason: it is the same vertex layout with a DIFFERENT
-    /// shader — see the note on the relief below — so it is a second program
-    /// for the driver to compile, and the two of them next to each other are
-    /// what made the first frame of a match twelve seconds long.
-    pub fn lay_surround(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        grass: Res<Turf>,
-        upkeep: Res<Upkeep>,
-        surface: Res<Surface>,
-    ) {
-        // Same grass at the same scale, so the pitch does not stop at a change
-        // of texture as well as a change of light.
-        const SURROUND: Vec2 = Vec2::new(320.0, 260.0);
-        let shade = LinearRgba::from(Self::APRON);
-        let tint = surface.colour();
-        let surround = materials.add(StandardMaterial {
-            base_color: Color::linear_rgb(
-                shade.red * tint.x,
-                shade.green * tint.y,
-                shade.blue * tint.z,
-            ),
-            base_color_texture: Some(grass.albedo.clone()),
-            perceptual_roughness: 1.0,
-            reflectance: 0.0,
-            ..default()
-        });
-        // ⚠ **Set 1 cm below the turf, not 5.** It only ever had to clear
-        // the turf's own z-fighting, and 5 cm was free while nothing was
-        // ever drawn out here — the ball was snapped back onto the pitch
-        // the instant it crossed a line. It is not free now: a ball put out
-        // of play runs into this strip and comes to rest on it (`RunOff`),
-        // and the engine puts it at height zero, so at −0.05 it floated a
-        // visible finger's width above the ground with its contact shadow
-        // (pinned at +0.02) hanging under it. The fetching player's boots
-        // did the same.
-        commands.spawn((
-            NotShadowCaster,
-            Mesh3d(Self::stock(
-                &mut meshes,
-                Sward::rough(*upkeep, SURROUND, surface.tile()),
-            )),
-            MeshMaterial3d(surround),
-            Transform::from_xyz(0.0, -0.01, 0.0),
-        ));
-    }
-
-    /// The paint — the third course of the bring-up.
-    pub fn paint_markings(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-        upkeep: Res<Upkeep>,
-    ) {
-        let chalk = images.add(Textures::chalk(upkeep.kept));
-        Self::spawn_markings(&mut commands, &mut meshes, &mut materials, *upkeep, chalk);
-    }
-
-    /// Both goals, frame and netting — the fourth course. The netting is not
-    /// scenery: it is deformable, and [`Netting::ripple`] drives it from the
-    /// ball.
-    pub fn raise_goals(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-    ) {
-        Netting::spawn(&mut commands, &mut meshes, &mut materials, &mut images);
-    }
-
-    /// Hoardings, stands, the people in them and the ground they all stand on
-    /// — the last course.
-    ///
-    /// The one course that reads the fixture. How much stadium there is comes
-    /// off the venue the page handed over, so a cup final and an under-18s
-    /// friendly are not played in the same building — see
-    /// [`Stature`](crate::scene::crowd::Stature).
-    pub fn build_stands(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut images: ResMut<Assets<Image>>,
-        config: Res<ViewerConfig>,
-        quality: Res<Quality>,
-        upkeep: Res<Upkeep>,
-    ) {
-        Self::spawn_ground(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &mut images,
-            &config,
-            Throng::of(quality.footprint(), quality.tier(), config.crowd.as_deref()),
-            *upkeep,
-        );
-    }
-
-    fn spawn_markings(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        upkeep: Upkeep,
-        chalk: Handle<Image>,
-    ) {
+    fn markings() -> SurfaceMesh {
         let mut lines = LineMesh::new(Self::LINE_HEIGHT, Self::LINE_WIDTH);
 
         lines.rectangle(Vec2::ZERO, Vec2::new(Field::LENGTH, Field::WIDTH));
@@ -1547,388 +1273,23 @@ impl Pitch {
             }
         }
 
-        let paint = materials.add(StandardMaterial {
-            base_color: upkeep.paint(),
-            base_color_texture: Some(chalk),
-            perceptual_roughness: 0.9,
-            cull_mode: None,
-            ..default()
-        });
-        commands.spawn((
-            NotShadowCaster,
-            Mesh3d(Self::stock(meshes, lines.build())),
-            MeshMaterial3d(paint),
-        ));
-    }
-
-    /// Folds one piece of scenery into a buffer that is accumulating others,
-    /// seeding the buffer if it is the first.
-    ///
-    /// The whole stadium is static: not one vertex of it moves for the length
-    /// of a match, and nothing in it is ever culled except the bank the lens
-    /// has walked into. So its natural unit is the buffer, not the entity —
-    /// and the entity is what this viewer pays for. Measured on a machine
-    /// where the scene renders in the same 3.9 ms at 1280x720 and at
-    /// 3840x2160, so the pixels are free and the walk is not.
-    /// **Registers a piece of the ground and puts its bytes on the bill.**
-    ///
-    /// Every `meshes.add` in this file goes through here, and the only reason
-    /// it exists is that nothing downstream can do the counting. These are
-    /// `RenderAssetUsages::RENDER_WORLD` meshes: the moment one has been
-    /// extracted its vertex data is dropped from the main world, so a system
-    /// walking `Assets<Mesh>` afterwards finds handles with nothing behind
-    /// them. See [`MemoryBill`], which carries the whole argument.
-    ///
-    /// The crowd is NOT stocked through here — it is charged to its own kind
-    /// by [`Spectators::seat`], because it is most of the scene's bytes and a
-    /// bill that folded it into the concrete would answer nothing.
-    pub(crate) fn stock(meshes: &mut Assets<Mesh>, mesh: Mesh) -> Handle<Mesh> {
-        MemoryBill::mesh(Held::Ground, &mesh);
-        meshes.add(mesh)
-    }
-
-    fn gather(buffer: &mut Option<Mesh>, piece: Mesh) {
-        match buffer {
-            Some(gathered) => gathered
-                .merge(&piece)
-                .expect("the stadium is built out of cuboids and rectangles"),
-            None => *buffer = Some(piece),
-        }
-    }
-
-    /// The ground the pitch sits in: advertising hoardings around the touchlines
-    /// and the low bowl of a stand behind them.
-    ///
-    /// Without it the turf simply stops and eleven-a-side is played in a void.
-    /// All four sides are built, including the one the broadcast gantry hangs
-    /// over: a rig that can be walked round the ground would otherwise find a
-    /// hole in it. [`Bank`] takes the one in the way back out again.
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_ground(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
-        venue: &ViewerConfig,
-        throng: Option<Throng>,
-        upkeep: Upkeep,
-    ) {
-        let stature = Stature::of(&venue.venue);
-        Self::spawn_hoardings(commands, meshes, materials, images, upkeep);
-        Self::spawn_stands(commands, materials, images, venue, throng, stature);
-    }
-
-    fn spawn_hoardings(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
-        upkeep: Upkeep,
-    ) -> Handle<StandardMaterial> {
-        // Advertising hoardings. Lifted out of near-black too, but only to a
-        // mid tone: these run the full length of the touchline right at the
-        // edge of the play, and a bright band there pulls the eye off the
-        // ball in a way the stands behind them do not.
-        let board = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.200, 0.230, 0.300),
-            perceptual_roughness: 0.65,
-            ..default()
-        });
-        // The lit strip along the top of the hoardings. It is the one crisp
-        // line in the background, and it is what draws the edge of the playing
-        // surface from a camera looking down onto it.
-        // Now that the stands behind it are pale, the walkway has to be paler
-        // still or it stops reading as lit — at 0.22 it would be the darkest
-        // thing on a light structure, which is the opposite of a lit strip.
-        //
-        // And it is lit by FLOODLIGHTS, which is the one thing about the
-        // perimeter that a small ground does not have. So the glow — and only
-        // the glow — runs down the same ladder the grass does: the same
-        // concrete, the same boards, no lights on them. See [`Upkeep::lit`].
-        let lit = upkeep.lit();
-        let trim = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.86, 0.90, 0.96),
-            emissive: LinearRgba::rgb(0.16 * lit, 0.19 * lit, 0.24 * lit),
-            perceptual_roughness: 0.4,
-            ..default()
-        });
-
-        let advert = Textures::hoarding(images, "OF", "OpenFootball", "open-football.org");
-        let (boards, trims, adverts) = Self::perimeter();
-        Self::spawn_perimeter(
-            commands,
-            meshes,
-            materials,
-            &advert,
-            lit,
-            board,
-            trim.clone(),
-            boards,
-            trims,
-            adverts,
-        );
-        trim
-    }
-
-    fn perimeter() -> (Option<Mesh>, Option<Mesh>, Vec<(f32, Mesh)>) {
-        const HOARDING_HEIGHT: f32 = 0.95;
-        const HOARDING_DEPTH: f32 = 0.14;
-        // How wide one advert reads on the boards, in metres. Matched to the
-        // panel `Textures::hoarding` draws — 1024 texels against 128 for the
-        // 0.95 m height — so a texel is square and the lockup is neither
-        // stretched nor squashed.
-        const AD_PANEL: f32 = 7.6;
-
-        let along = Field::HALF_LENGTH + Self::END_MARGIN;
-        let across = Field::HALF_WIDTH + Self::SIDE_MARGIN;
-        // The perimeter, accumulated rather than spawned: one buffer for the
-        // boards, one for the lit strip along their tops, and one per distinct
-        // advert repeat.
-        let mut boards: Option<Mesh> = None;
-        let mut trims: Option<Mesh> = None;
-        let mut adverts: Vec<(f32, Mesh)> = Vec::new();
-        // `turn` points a panel at the pitch: a `Rectangle` faces +Z, and
-        // rotating about Y by `turn` carries that onto `(sin, 0, cos)`.
-        let ends = across * 2.0 - HOARDING_DEPTH;
-        for (position, length, turn) in [
-            (Vec3::Z * across, along * 2. + HOARDING_DEPTH, PI),
-            (Vec3::NEG_Z * across, along * 2. + HOARDING_DEPTH, 0.),
-            (Vec3::X * along, ends, -FRAC_PI_2),
-            (Vec3::NEG_X * along, ends, FRAC_PI_2),
-        ] {
-            // Build all four panels in the same local axes. Separate the
-            // luminous fascia from its casing by 4 cm even behind the goals.
-            let facing = Quat::from_rotation_y(turn);
-            let centre = position + Vec3::Y * HOARDING_HEIGHT * 0.5;
-            let placement = Transform::from_translation(centre).with_rotation(facing);
-            Self::gather(
-                &mut boards,
-                Mesh::from(Cuboid::new(length, HOARDING_HEIGHT, HOARDING_DEPTH))
-                    .transformed_by(placement),
-            );
-            Self::gather(
-                &mut trims,
-                Mesh::from(Cuboid::new(length, 0.07, HOARDING_DEPTH + 0.08)).transformed_by(
-                    Transform::from_translation(position + Vec3::Y * (HOARDING_HEIGHT + 0.035))
-                        .with_rotation(facing),
-                ),
-            );
-            let panels = (length / AD_PANEL).round().max(1.0);
-            let face = Mesh::from(Rectangle::new(length, HOARDING_HEIGHT)).transformed_by(
-                Transform::from_translation(
-                    centre + facing * Vec3::Z * (HOARDING_DEPTH * 0.5 + 0.04),
-                )
-                .with_rotation(facing),
-            );
-            match adverts.iter_mut().find(|(repeat, _)| *repeat == panels) {
-                Some((_, gathered)) => gathered
-                    .merge(&face)
-                    .expect("every face is the same rectangle"),
-                None => adverts.push((panels, face)),
-            }
-        }
-
-        (boards, trims, adverts)
-    }
-
-    fn spawn_perimeter(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        advert: &Handle<Image>,
-        lit: f32,
-        board: Handle<StandardMaterial>,
-        trim: Handle<StandardMaterial>,
-        boards: Option<Mesh>,
-        trims: Option<Mesh>,
-        adverts: Vec<(f32, Mesh)>,
-    ) {
-        for (panels, face) in adverts {
-            commands.spawn((
-                Mesh3d(Self::stock(meshes, face)),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    base_color_texture: Some(advert.clone()),
-                    // Perimeter boards at a floodlit ground are lit panels,
-                    // and the emissive TEXTURE is what keeps that honest: the
-                    // lockup glows and the dark ground behind it does not,
-                    // where a flat emissive would have the whole board give
-                    // off light like a lightbox.
-                    //
-                    // Held to roughly the lit trim's level above, and for the
-                    // reason the boards are a mid tone rather than a bright
-                    // one in the first place: this runs the full length of the
-                    // touchline at the very edge of the play, and anything
-                    // here that out-glows the one crisp line in the background
-                    // is competing with the ball for the eye.
-                    //
-                    // …and dimmed with the lit trim above it at a ground that
-                    // has no floodlights to light it — a village club's boards
-                    // are painted, not backlit.
-                    emissive: LinearRgba::rgb(0.20 * lit, 0.24 * lit, 0.30 * lit),
-                    emissive_texture: Some(advert.clone()),
-                    uv_transform: Affine2::from_scale(Vec2::new(panels, 1.0)),
-                    perceptual_roughness: 0.55,
-                    ..default()
-                })),
-            ));
-        }
-
-        if let Some(mesh) = boards {
-            commands.spawn((Mesh3d(Self::stock(meshes, mesh)), MeshMaterial3d(board)));
-        }
-        if let Some(mesh) = trims {
-            commands.spawn((
-                Mesh3d(Self::stock(meshes, mesh)),
-                MeshMaterial3d(trim.clone()),
-            ));
-        }
-    }
-
-    fn spawn_stands(
-        commands: &mut Commands,
-        materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
-        venue: &ViewerConfig,
-        throng: Option<Throng>,
-        stature: Stature,
-    ) {
-        let home = venue.home.background_color(Color::srgb(0.10, 0.16, 0.34));
-        let seating = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(Textures::seats(images, home)),
-            emissive: Terrace::SKY_FILL,
-            reflectance: 0.08,
-            cull_mode: None,
-            perceptual_roughness: 0.95,
-            ..default()
-        });
-
-        // …and the people on them, in the colours of BOTH sides: the home
-        // club's through the ends and scattered down the touchlines, and the
-        // visitors' in the one block of the far end their support was given.
-        // One palette and one material for the whole stadium; see
-        // [`Spectators`].
-        let spectators = throng.map(|_| {
-            Spectators::dressed(
-                images,
-                materials,
-                (
-                    venue.home.background_color(Color::srgb(0.10, 0.16, 0.34)),
-                    venue.home.foreground_color(Color::WHITE),
-                ),
-                (
-                    venue.away.background_color(Color::srgb(0.70, 0.25, 0.00)),
-                    venue.away.foreground_color(Color::WHITE),
-                ),
-            )
-        });
-
-        // …and the four banks themselves are NOT built here. They are planned
-        // here and raised one per frame — see [`Stands`], which carries the
-        // whole argument, and the courses in `lib.rs` that spend the frames.
-        commands.insert_resource(Stands {
-            pending: Stands::plan(stature),
-            seating,
-            spectators,
-            stature,
-            throng,
-        });
-    }
-
-    /// **One bank of the four**, popped off the plan the last course laid.
-    ///
-    /// Registered four times over four courses of the bring-up — see
-    /// [`Stands`] — and does nothing at all once the plan is empty, which is
-    /// what makes a ground with fewer banks than courses harmless.
-    pub fn raise_bank(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        stands: Option<ResMut<Stands>>,
-    ) {
-        let Some(mut stands) = stands else {
-            return;
-        };
-        let Some(plan) = stands.pending.pop() else {
-            return;
-        };
-        let layout = plan.layout(stands.throng.unwrap_or(Throng::FULL));
-        Self::spawn_stand(&mut commands, &mut meshes, &stands, &plan, &layout);
-    }
-
-    fn spawn_stand(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        stands: &Stands,
-        plan: &BankPlan,
-        layout: &Seating,
-    ) {
-        let terrace = &plan.terrace;
-        let turn = plan.turn;
-
-        // Every row of this bank, in ONE buffer.
-        //
-        // They used to be an entity each — twenty-one to a touchline bank,
-        // nineteen to an end, eighty-four across the ground — sharing a mesh
-        // and a material and differing only in where they sat. That is exactly
-        // the shape of thing this viewer cannot afford: the frame is spent
-        // per-entity, not per-pixel (the scene renders in the same 3.9 ms at
-        // 1280x720 and at 3840x2160), so eighty-four rows cost eighty-four
-        // times the walk, the extract and the submit for one flight of steps.
-        //
-        // Nothing is lost by merging. A stand is stepped concrete that never
-        // moves, and it is culled as a unit anyway — `Bank::cull` hides the
-        // whole bank or none of it, and no row was ever in shot without the
-        // rows either side of it.
-        let flight = Self::stock(meshes, Terracing::build(terrace, layout));
-        let bank_extent = Bank {
-            // World → local is the inverse of the placement turn.
-            frame: Quat::from_rotation_y(-turn),
-            flank: terrace.length * 0.5 + 1.0,
-            near: terrace.from,
-            top: terrace.crest() + Bank::CLEARANCE,
-        };
-
-        let placement = Transform::from_rotation(Quat::from_rotation_y(turn));
-        let anchor = commands
-            .spawn((placement, Visibility::default(), bank_extent))
-            .id();
-
-        commands.entity(anchor).with_children(|bank| {
-            bank.spawn((
-                NotShadowReceiver,
-                Mesh3d(flight),
-                MeshMaterial3d(stands.seating.clone()),
-            ));
-            if let (Some(spectators), Some(throng)) = (&stands.spectators, stands.throng) {
-                spectators.seat(
-                    bank,
-                    meshes,
-                    terrace,
-                    stands.stature,
-                    plan.stand,
-                    plan.seed,
-                    throng,
-                    layout,
-                );
-            }
-        });
+        lines.build()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::textures::Turf;
+    use crate::render::texture::Texture;
 
     /// Reads the vertex colours back off a built sward.
-    fn colours(mesh: &Mesh) -> Vec<Vec3> {
-        match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x4(values)) => values
-                .iter()
-                .map(|colour| Vec3::new(colour[0], colour[1], colour[2]))
-                .collect(),
-            _ => panic!("the sward carries no vertex colours"),
-        }
+    fn colours(mesh: &SurfaceMesh) -> Vec<Vec3> {
+        assert!(!mesh.colors.is_empty());
+        mesh.colors
+            .iter()
+            .map(|colour| Vec3::new(colour[0], colour[1], colour[2]))
+            .collect()
     }
 
     fn turned() -> Vec3 {
@@ -1948,7 +1309,7 @@ mod tests {
     /// actually lands on screen is a question for a rendered frame and the
     /// note on [`Upkeep::TIRED`] says so.
     fn hue_and_saturation(colour: Color) -> (f32, f32) {
-        let rgb = Srgba::from(colour);
+        let rgb = colour;
         let (red, green, blue) = (rgb.red, rgb.green, rgb.blue);
         let high = red.max(green).max(blue);
         let low = red.min(green).min(blue);
@@ -2028,8 +1389,8 @@ mod tests {
     fn a_great_ground_is_the_pitch_that_was_calibrated() {
         let great = Upkeep::at(1.0);
 
-        let sward = Srgba::from(great.sward());
-        let mown = Srgba::from(Pitch::MOWN);
+        let sward = great.sward();
+        let mown = Pitch::MOWN;
         assert_eq!(
             (sward.red, sward.green, sward.blue),
             (mown.red, mown.green, mown.blue),
@@ -2079,7 +1440,7 @@ mod tests {
             low_hue < top_hue - 15.0,
             "a park pitch has not turned toward yellow: {low_hue}° against {top_hue}°"
         );
-        let value = |colour: Color| Srgba::from(colour).green;
+        let value = |colour: Color| colour.green;
         assert!(
             value(park.sward()) >= value(great.sward()),
             "a park pitch has been made darker rather than drier"
@@ -2110,7 +1471,7 @@ mod tests {
 
         // And the paint has stopped being white.
         assert!(
-            Srgba::from(park.paint()).red < Srgba::from(great.paint()).red - 0.1,
+            park.paint().red < great.paint().red - 0.1,
             "a park pitch is marked in the same fresh white"
         );
     }
@@ -2271,19 +1632,9 @@ mod tests {
         }
 
         let mesh = Sward::mow(Upkeep::at(1.0), Pitch::TURF_TILE, Sward::CELL);
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x3(values)) => values.clone(),
-            _ => panic!("the sward carries no positions"),
-        };
-        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x2(values)) => values.clone(),
-            _ => panic!("the sward carries no uvs"),
-        };
-        let tangents = match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x4(values)) => values.clone(),
-            _ => panic!("the sward carries no tangents"),
-        };
-
+        let positions = &mesh.positions;
+        let uvs = &mesh.uv;
+        let tangents = &mesh.tangents;
         // Then on the mesh: every step along the mow has to move through the
         // sheet the way that vertex's own tangent frame says it does. Read off
         // neighbours rather than off a band index, because the wander means a
@@ -2392,14 +1743,13 @@ mod tests {
     #[test]
     #[ignore = "writes files; run by hand when the mow changes"]
     fn dump_mow() {
-        let Ok(directory) = std::env::var("MATCH_PITCH_DUMP") else {
+        let Ok(directory) = var("MATCH_PITCH_DUMP") else {
             panic!("set MATCH_PITCH_DUMP to a directory");
         };
-        let directory = std::path::Path::new(&directory);
+        let directory = Path::new(&directory);
 
-        let mut images = Assets::<Image>::default();
         let upkeep = Upkeep::at(1.0);
-        let grass = Textures::turf(&mut images, upkeep.sward());
+        let grass = Textures::grass(upkeep.sward());
         let mesh = Sward::mow(upkeep, Pitch::TURF_TILE, Sward::CELL);
 
         for (name, from, to, width, level) in [
@@ -2418,8 +1768,8 @@ mod tests {
                 0,
             ),
         ] {
-            let (across, down, pixels) = overhead(&mesh, &images, &grass, from, to, width, level);
-            std::fs::write(directory.join(format!("{name}.rgba")), &pixels).expect("wrote it");
+            let (across, down, pixels) = overhead(&mesh, &grass, from, to, width, level);
+            write(directory.join(format!("{name}.rgba")), &pixels).expect("wrote it");
             println!(
                 "{across}x{down} at {}",
                 directory.join(format!("{name}.rgba")).display()
@@ -2428,17 +1778,12 @@ mod tests {
     }
 
     /// One texel of a packed mip chain, wrapped.
-    fn texel(image: &Image, level: u32, uv: Vec2) -> Vec3 {
-        let mut size = image.texture_descriptor.size.width;
-        let mut offset = 0usize;
-        for _ in 0..level {
-            offset += (size * size * 4) as usize;
-            size = (size / 2).max(1);
-        }
-        let data = image.data.as_ref().expect("pixels");
+    fn texel(image: &Texture, level: u32, uv: Vec2) -> Vec3 {
+        let (mip, data) = image.levels().nth(level as usize).unwrap();
+        let size = mip.width;
         let wrap =
             |value: f32| (((value * size as f32).floor() as i64).rem_euclid(size as i64)) as u32;
-        let at = offset + ((wrap(uv.y) * size + wrap(uv.x)) * 4) as usize;
+        let at = ((wrap(uv.y) * size + wrap(uv.x)) * 4) as usize;
         Vec3::new(
             data[at] as f32 / 255.0,
             data[at + 1] as f32 / 255.0,
@@ -2455,8 +1800,7 @@ mod tests {
     /// colours. Which is enough to see whether a stripe is a lit thing or a
     /// painted one.
     pub(super) fn overhead(
-        mesh: &Mesh,
-        images: &Assets<Image>,
+        mesh: &SurfaceMesh,
         grass: &Turf,
         from: Vec2,
         to: Vec2,
@@ -2465,27 +1809,15 @@ mod tests {
     ) -> (u32, u32, Vec<u8>) {
         let span = to - from;
         let height = (width as f32 * span.y / span.x).round() as u32;
-        let albedo = images.get(&grass.albedo).expect("just built");
-        let relief = images.get(&grass.relief).expect("just built");
+        let albedo = &grass.albedo;
+        let relief = &grass.relief;
         let sun = -Pitch::SUN.normalize();
 
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x3(values)) => values,
-            _ => panic!("no positions"),
-        };
-        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x2(values)) => values,
-            _ => panic!("no uvs"),
-        };
-        let tangents = match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x4(values)) => values,
-            _ => panic!("no tangents"),
-        };
+        let positions = &mesh.positions;
+        let uvs = &mesh.uv;
+        let tangents = &mesh.tangents;
         let tints = colours(mesh);
-        let indices: Vec<u32> = match mesh.indices() {
-            Some(Indices::U32(values)) => values.clone(),
-            _ => panic!("no indices"),
-        };
+        let indices = mesh.indices.as_ref().expect("sward indices").to_vec();
 
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let to_pixel = |point: Vec2| {

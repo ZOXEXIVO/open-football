@@ -9,6 +9,7 @@
 pub(crate) mod loader;
 pub(crate) mod playback;
 pub(crate) mod replay;
+pub(crate) mod requests;
 
 #[cfg(test)]
 mod motion_tests;

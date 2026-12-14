@@ -1,8 +1,6 @@
-use crate::app::config::{ViewerConfig, ViewerLabels};
-use crate::recording::loader::ChunkLoader;
-use crate::recording::replay::ReplayTracks;
-use bevy::prelude::*;
-use wasm_bindgen::JsValue;
+use super::loader::ChunkLoader;
+use crate::app::config::ViewerLabels;
+use std::cmp::Ordering;
 
 /// Which parts of the match the recording actually covers.
 ///
@@ -14,7 +12,7 @@ use wasm_bindgen::JsValue;
 ///
 /// `partial == false` — the default until the metadata says otherwise — means
 /// the whole match is there and none of the above applies.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RecordedSpans {
     spans: Vec<(f64, f64)>,
     partial: bool,
@@ -102,7 +100,7 @@ impl RecordedSpans {
                 (a - time_ms)
                     .abs()
                     .partial_cmp(&(b - time_ms).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             })
             .unwrap_or(time_ms)
     }
@@ -111,7 +109,6 @@ impl RecordedSpans {
 /// The playhead. Replay time is wall-clock time — one second of viewing is one
 /// second of the recording — so the only state here is where we are and whether
 /// we are moving.
-#[derive(Resource)]
 pub struct Playback {
     pub time_ms: f64,
     pub duration_ms: f64,
@@ -125,6 +122,7 @@ pub struct Playback {
     /// while paused, waiting on the recording or finished, and nothing on a
     /// frame that cut rather than played. See [`Self::match_delta`].
     pub advanced_ms: f64,
+    ceremony_seconds: Option<f32>,
     /// Set for one frame when the playhead ran out of a clip and was carried
     /// to the next one — a cut the REPLAY made, as against a seek somebody
     /// asked for.
@@ -158,6 +156,7 @@ impl Playback {
             speed: 1.0,
             seeked: false,
             advanced_ms: 0.0,
+            ceremony_seconds: None,
             cut: false,
         }
     }
@@ -256,41 +255,44 @@ impl Playback {
         format!("{}:{:02} ({})", seconds / 60, seconds % 60, half_label)
     }
 
-    pub fn advance(
-        mut playback: ResMut<Playback>,
-        loader: Res<ChunkLoader>,
-        spans: Res<RecordedSpans>,
-        time: Res<Time>,
-    ) {
-        playback.advanced_ms = 0.0;
-        if !playback.playing || !loader.ready {
+    pub fn begin_frame(&mut self, lineup: bool, real: f32) {
+        self.advanced_ms = 0.;
+        self.ceremony_seconds = lineup.then_some(real);
+    }
+
+    pub fn advance(&mut self, loader: &ChunkLoader, spans: &RecordedSpans, seconds: f64) {
+        self.advanced_ms = 0.0;
+        if !self.playing || !loader.ready || self.duration_ms <= 0. || loader.nothing_to_play() {
             return;
         }
-        let from = playback.time_ms;
-        playback.time_ms += time.delta_secs_f64() * 1000.0 * playback.speed as f64;
-
+        let from = self.time_ms;
+        if spans.covers(from) && !loader.covers(from) {
+            return;
+        }
+        let step = seconds * 1000. * f64::from(self.speed);
+        self.time_ms += step;
         // Run out of the end of a clip and there is nothing ahead but empty
         // pitch, so cut to the next one. `seeked` because that is what it is
         // — followers have to cut with it rather than glide across forty
         // minutes of match in a frame. And `cut`, because a viewer has to be
         // told: see [`crate::broadcast::cut`], which fades the next episode in.
-        if !spans.covers(playback.time_ms) {
-            match spans.next_start(playback.time_ms) {
+        if !spans.covers(self.time_ms) {
+            match spans.next_start(self.time_ms) {
                 Some(start) => {
-                    playback.time_ms = start;
-                    playback.seeked = true;
-                    playback.cut = true;
+                    self.time_ms = start;
+                    self.seeked = true;
+                    self.cut = true;
                 }
-                None => playback.time_ms = playback.duration_ms,
+                None => self.time_ms = self.duration_ms,
             }
         }
 
-        if playback.time_ms >= playback.duration_ms {
-            playback.time_ms = playback.duration_ms;
-            playback.playing = false;
+        if self.time_ms >= self.duration_ms {
+            self.time_ms = self.duration_ms;
+            self.playing = false;
         }
-        if !playback.seeked {
-            playback.advanced_ms = playback.time_ms - from;
+        if !self.seeked {
+            self.advanced_ms = (self.time_ms - from).min(step);
         }
     }
 
@@ -300,78 +302,24 @@ impl Playback {
     /// The playhead's own advance, so a replay that is paused, waiting on the
     /// recording or finished is a still picture — except while the line-up
     /// has the picture: it holds the playhead and is a live scene, so it runs
-    /// on the real clock (`ceremony`, `real`).
-    pub fn match_delta(&self, ceremony: bool, real: f32) -> f32 {
-        if ceremony {
-            real
-        } else {
-            (self.advanced_ms / 1000.0) as f32
-        }
+    /// on the real clock.
+    pub fn match_delta(&self) -> f32 {
+        self.ceremony_seconds
+            .unwrap_or((self.advanced_ms / 1000.0) as f32)
     }
 
     /// Runs last: everything that reacts to a seek has had its turn by now.
-    pub fn end_frame(mut playback: ResMut<Playback>) {
-        playback.seeked = false;
-        playback.cut = false;
+    pub fn end_frame(&mut self) {
+        self.seeked = false;
+        self.cut = false;
     }
 
-    /// Replay controls do not share the arrow keys with camera flight.
-    pub fn handle_keyboard(mut playback: ResMut<Playback>, keys: Res<ButtonInput<KeyCode>>) {
-        if keys.just_pressed(KeyCode::Space) {
-            let restart = playback.time_ms >= playback.duration_ms;
-            if restart {
-                playback.seek_to(0.0);
-            }
-            playback.playing = !playback.playing || restart;
+    pub fn toggle(&mut self) {
+        let restart = self.at_full_time();
+        if restart {
+            self.seek_to(0.);
         }
-        if keys.just_pressed(KeyCode::BracketLeft) {
-            playback.adjust_speed(false);
-        } else if keys.just_pressed(KeyCode::BracketRight) {
-            playback.adjust_speed(true);
-        }
-    }
-}
-
-/// Mirrors the recorded engine events into the browser console as the playhead
-/// passes them. This is the only view into the engine's own commentary, and the
-/// pixi viewer had it — keep it.
-pub struct EventLog;
-
-impl EventLog {
-    pub fn follow_playhead(
-        playback: Res<Playback>,
-        config: Res<ViewerConfig>,
-        mut tracks: ResMut<ReplayTracks>,
-    ) {
-        if playback.seeked {
-            let time = playback.time_ms;
-            tracks.next_event = tracks
-                .events
-                .partition_point(|e| (e.timestamp as f64) <= time);
-            return;
-        }
-
-        while tracks.next_event < tracks.events.len() {
-            let event = &tracks.events[tracks.next_event];
-            if (event.timestamp as f64) > playback.time_ms {
-                break;
-            }
-            let (kind, color) = if event.category == "ball" {
-                ("Ball", "color: #4fc3f7")
-            } else {
-                ("Player", "color: #81c784")
-            };
-            web_sys::console::log_2(
-                &JsValue::from_str(&format!(
-                    "%c[{}] {}: {}",
-                    playback.stamp(event.timestamp as f64, &config.labels),
-                    kind,
-                    event.description
-                )),
-                &JsValue::from_str(color),
-            );
-            tracks.next_event += 1;
-        }
+        self.playing = !self.playing || restart;
     }
 }
 

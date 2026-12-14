@@ -1,8 +1,9 @@
 //! Landmarks in head space, shared by every cut and the face painter.
-use super::{BodyParts, Grain, Relief, Ring, Sculptor};
+use super::{BodyParts, Grain, Mesh, Relief, Ring, Sculptor};
 use crate::players::kit::Profile;
-use bevy::prelude::*;
-
+#[cfg(test)]
+use crate::render::color::Color;
+use glam::Vec3;
 #[derive(Clone, Copy)]
 pub(crate) struct Head {
     temple: f32,
@@ -124,7 +125,6 @@ impl Head {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::mesh::VertexAttributeValues;
     use std::f32::consts::TAU;
 
     #[test]
@@ -141,11 +141,7 @@ mod tests {
         for index in 0..Profile::HEADS {
             for grain in Grain::ALL {
                 let mesh = Head::of(index).mesh(grain);
-                let positions = mesh
-                    .attribute(Mesh::ATTRIBUTE_POSITION)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
+                let positions = mesh.positions.as_slice();
                 for (aspect, centre, eyes, pupils) in
                     [(0.92, 0.46, 0.38, 44.), (1.08, 0.53, 0.43, 52.)]
                 {
@@ -172,9 +168,9 @@ mod tests {
                         height: 210,
                         drawn: false,
                     };
-                    let image = Textures::photographed_face(&layout, &look, &patch, grain);
-                    let w = image.width() as usize;
-                    let data = image.data.as_ref().unwrap();
+                    let sheet = Textures::face_sheet(&layout, &look, Some(&patch), grain);
+                    let (image, data) = sheet.levels().next().unwrap();
+                    let w = image.width as usize;
                     for (dx, y, channel) in
                         [(-0.032, 0.130, 0), (0.032, 0.130, 0), (0.042, 0.103, 1)]
                     {
@@ -189,7 +185,7 @@ mod tests {
                             .unwrap();
                         let t = (-dx - pair[0][0]) / (pair[1][0] - pair[0][0]);
                         let x = ((col as f32 + t) * w as f32 / grain.head_sides as f32) as usize;
-                        let y = ((y - layout.foot) * image.height() as f32 / layout.span) as usize;
+                        let y = ((y - layout.foot) * image.height as f32 / layout.span) as usize;
                         assert!(
                             data[(y * w + x) * 4 + channel] > 190,
                             "{index} {dx} {aspect}"
@@ -210,21 +206,9 @@ mod tests {
             assert!(layout.brow < layout.hairline && layout.hairline < layout.foot + layout.span);
             for grain in Grain::ALL {
                 let mesh = head.mesh(grain);
-                let points = mesh
-                    .attribute(Mesh::ATTRIBUTE_POSITION)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                let normals = mesh
-                    .attribute(Mesh::ATTRIBUTE_NORMAL)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                let VertexAttributeValues::Float32x2(uv) =
-                    mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
-                else {
-                    panic!()
-                };
+                let points = mesh.positions.as_slice();
+                let normals = mesh.normals.as_slice();
+                let uv = &mesh.uv;
                 let point = |height: f32, column: usize| {
                     let row = points
                         .chunks(grain.head_sides + 1)

@@ -2,7 +2,7 @@ use match_viewer_build::MatchViewer;
 use std::env;
 use std::path::PathBuf;
 
-/// Builds the Bevy replay viewer and parks it in `OUT_DIR` for `main.rs` to
+/// Builds the WebGL2 replay viewer and parks it in `OUT_DIR` for `main.rs` to
 /// embed. Same helper the web crate uses, so the harness and the game always
 /// show the same match.
 fn main() {

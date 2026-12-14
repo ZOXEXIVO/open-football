@@ -148,7 +148,7 @@ impl Terracing {
         }
     }
 
-    pub(super) fn build(t: &Terrace, seating: &Seating) -> Mesh {
+    pub(super) fn build(t: &Terrace, seating: &Seating) -> SurfaceMesh {
         let mut mesh = Self::default();
         for row in 0..t.rows {
             let step = t.step(row);
@@ -191,14 +191,13 @@ impl Terracing {
         if seating.tier.is_some() {
             mesh.canopy(t);
         }
-        let mut result = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, mesh.points)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, mesh.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, mesh.uvs)
-        .with_inserted_indices(Indices::U16(mesh.indices));
+        let mut result = SurfaceMesh {
+            positions: mesh.points,
+            normals: mesh.normals,
+            uv: mesh.uvs,
+            indices: Some(Elements::Short(mesh.indices)),
+            ..Default::default()
+        };
         if seating.tier.is_some() {
             Self::roof_shade(&mut result, t.crest());
         }
@@ -207,13 +206,9 @@ impl Terracing {
 
     // Fixed shade below the canopy avoids a moving shadow map sampling
     // subpixel rails, seats and steps as the camera travels past them.
-    fn roof_shade(mesh: &mut Mesh, crest: f32) {
-        let positions = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
-        let colors: Vec<[f32; 4]> = positions
+    fn roof_shade(mesh: &mut SurfaceMesh, crest: f32) {
+        mesh.colors = mesh
+            .positions
             .iter()
             .map(|p| {
                 let under = ((p[1] / crest - 0.18) * 2.2).clamp(0., 1.);
@@ -222,14 +217,12 @@ impl Terracing {
                 [light, light * 1.04, light * 1.12, 1.]
             })
             .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::mesh::VertexAttributeValues;
 
     #[test]
     fn only_tiered_grounds_get_roofs_and_they_clear_the_camera() {
@@ -244,16 +237,9 @@ mod tests {
             };
             let seating = Seating::plan(&t, Throng::FULL);
             let mesh = Terracing::build(&t, &seating);
-            let Some(VertexAttributeValues::Float32x3(positions)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                panic!()
-            };
-            let Some(VertexAttributeValues::Float32x3(normals)) =
-                mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
-            else {
-                panic!()
-            };
+            mesh.validate().unwrap();
+            let positions = &mesh.positions;
+            let normals = &mesh.normals;
             assert!(normals.iter().all(|n| Vec3::from(*n).is_normalized()));
             assert!(
                 positions
@@ -262,7 +248,7 @@ mod tests {
             );
             assert_eq!(positions.iter().any(|p| p[1] > t.crest() + 4.), rows == 34);
             assert!(positions.len() < u16::MAX as usize);
-            assert_eq!(mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR), rows == 34);
+            assert_eq!(!mesh.colors.is_empty(), rows == 34);
         }
         let bank = Bank {
             frame: Quat::IDENTITY,

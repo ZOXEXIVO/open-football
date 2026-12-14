@@ -1,5 +1,5 @@
 //! **The viewer's own pipeline over a real recording, headless**: the
-//! playhead, [`Actors::follow_playhead`] and [`Actors::animate`] for all
+//! playhead, [`Squad::follow`] and [`Squad::animate`] for all
 //! twenty-two at sixty frames a second, so what is measured or drawn here is
 //! the gait the renderer is handed — the ball at a man's feet, the kick about
 //! to leave him and the save he is making included, none of which
@@ -10,37 +10,34 @@
 //! MATCH_REPLAY=<chunk.json> MATCH_PLAYER=<id> MATCH_AT=<ms> MATCH_FIGURE_DUMP=<dir> cargo test --lib dump_rehearsal -- --ignored --nocapture
 //! ```
 
-use super::pre_roll::PreRoll;
 use super::replayed::Chunk;
+use super::squad::Squad;
 use super::*;
 use crate::app::quality::Tier;
 use crate::players::body::preview::{Canvas, Lens, ball, posed};
 use crate::players::body::skeleton::{boot, crown, step};
-use crate::players::body::{BodyParts, Footballer, Limb};
-use crate::players::kit::{HairStyle, Outfit};
-use crate::recording::playback::RecordedSpans;
-use bevy::ecs::system::SystemId;
-use bevy::transform::systems::{
-    StaticTransformOptimizations, mark_dirty_trees, propagate_parent_transforms,
-    sync_simple_transforms,
-};
+use crate::players::body::{BodyParts, Limb};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::fs::write;
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::path::PathBuf;
+use std::time::Instant;
 
 mod locomotion_review;
 mod review_capture;
 
-/// One recording, one world, the real systems in the order the app runs them.
+/// A recording run through the same squad as live playback.
 pub(crate) struct Rehearsal {
-    world: World,
-    ball: Entity,
-    players: Vec<(u32, Entity)>,
-    systems: Vec<(&'static str, SystemId)>,
+    recording: Recording,
+    squad: Squad,
     /// What each system cost on the last frame, in microseconds.
     laps: Vec<f32>,
-    /// How many `GlobalTransform`s the last frame changed.
+    /// How many joint transforms the last frame changed.
     changed: usize,
     /// Match seconds a drawn frame covers, as the speed chip sets it.
     speed: f32,
@@ -71,54 +68,29 @@ impl Rehearsal {
         let mut ids: Vec<u32> = tracks.players.keys().copied().collect();
         ids.sort_unstable();
 
-        let mut world = World::new();
         let mut playback = Playback::new(until);
         playback.playing = true;
         playback.time_ms = start;
-        world.insert_resource(playback);
-        let mut time = Time::<()>::default();
-        time.advance_by(Duration::from_secs_f64(Self::FRAME_MS / 1000.0));
-        world.insert_resource(time);
-        world.insert_resource(ChunkLoader::default());
-        world.insert_resource(BallState::default());
-        world.insert_resource(Aftermath::default());
-        world.insert_resource(Lineup::default());
-        world.insert_resource(tracks);
-        let ball = world
-            .spawn((BallActor, Transform::default(), Visibility::Hidden))
-            .id();
-        let players = ids
-            .into_iter()
-            .map(|id| {
-                let actor = PlayerActor::new(
-                    id,
-                    keepers.contains(&id),
-                    sides.get(&id).copied().unwrap_or(true),
-                );
-                (
-                    id,
-                    world
-                        .spawn((actor, Transform::default(), Visibility::Inherited))
-                        .id(),
-                )
-            })
-            .collect();
-        world.insert_resource(RecordedSpans::default());
-        let follow = world.register_system(Actors::follow_playhead);
-        let animate = world.register_system(Actors::animate);
-        world.insert_resource(PreRoll::new(vec![follow, animate]));
-        let systems = vec![
-            ("follow", follow),
-            ("animate", animate),
-            ("pre-roll", world.register_system(PreRoll::run)),
-            ("pose", world.register_system(Actors::pose_joints)),
-            ("end", world.register_system(Playback::end_frame)),
-        ];
+        let recording = Recording {
+            tracks,
+            ..Recording::new(playback)
+        };
+        let mut squad = Squad::new(ids.into_iter().map(|id| {
+            (
+                id,
+                keepers.contains(&id),
+                sides.get(&id).copied().unwrap_or(true),
+            )
+        }));
+        // The rehearsal uses a unit mannequin, including for undressed gait probes.
+        for slot in &mut squad.players {
+            slot.root = Transform::default();
+            slot.shown = true;
+            slot.dressed = true;
+        }
         Rehearsal {
-            world,
-            ball,
-            players,
-            systems,
+            recording,
+            squad,
             laps: Vec::new(),
             changed: 0,
             speed: 1.0,
@@ -129,64 +101,17 @@ impl Rehearsal {
         }
     }
 
-    /// Hangs a body on every man, as [`Actors::take_the_field`] does, and adds
-    /// what the app runs on those bodies every frame: the carriage, and Bevy's
-    /// transform propagation behind the whole of `Update`.
-    pub fn dress(&mut self, grain: Grain) {
-        let mut meshes = Assets::<Mesh>::default();
-        let mut binds = Assets::<SkinnedMeshInverseBindposes>::default();
-        let mut parts = BodyParts::new(&mut meshes, grain);
-        parts.bind_clothes(&mut binds);
-        // Prints and hair as a dressed man wears them, so the entity count is
-        // the app's; nothing here is ever drawn, so no handle has to resolve.
-        let outfit = Outfit {
-            profile: Default::default(),
-            kit: Handle::default(),
-            limb: Handle::default(),
-            strip: 0,
-            boots: Handle::default(),
-            skin: Handle::default(),
-            face: Handle::default(),
-            hands: Handle::default(),
-            hair: Handle::default(),
-            hair_style: HairStyle::Short,
-            number: Some(Handle::default()),
-            name: Some(Handle::default()),
-            name_front: Some(Handle::default()),
-        };
-        for &(_, entity) in &self.players {
-            let keeper = self
-                .world
-                .get::<PlayerActor>(entity)
-                .is_some_and(|actor| actor.is_goalkeeper);
-            Footballer::assemble(&mut self.world.commands(), entity, &parts, &outfit, keeper);
+    /// Attach the same indexed skeleton as the on-screen squad.
+    pub fn dress(&mut self, _grain: Grain) {
+        for slot in &mut self.squad.players {
+            slot.dress();
         }
-        self.world.flush();
-        self.world.insert_resource(meshes);
-        self.world.insert_resource(binds);
-        self.world.init_resource::<StaticTransformOptimizations>();
-        let carry = self.world.register_system(Actors::carry_body);
-        let after_pose = self
-            .systems
-            .iter()
-            .position(|(name, _)| *name == "pose")
-            .map_or(self.systems.len(), |at| at + 1);
-        self.systems.insert(after_pose, ("carry", carry));
-        let propagation = [
-            ("dirty", self.world.register_system(mark_dirty_trees)),
-            (
-                "propagate",
-                self.world.register_system(propagate_parent_transforms),
-            ),
-            ("sync", self.world.register_system(sync_simple_transforms)),
-        ];
-        self.systems.extend(propagation);
     }
 
     /// Cuts to `at` the way a scrub does, so every filter starts from rest.
     pub fn seek(&mut self, at: f64) {
         self.now = at;
-        let mut playback = self.world.resource_mut::<Playback>();
+        let playback = &mut self.recording.playback;
         playback.time_ms = at;
         playback.seeked = true;
         playback.advanced_ms = 0.0;
@@ -196,13 +121,13 @@ impl Rehearsal {
     /// Plays at `speed` from here on, as the speed chip does.
     pub fn at_speed(&mut self, speed: f32) {
         self.speed = speed;
-        self.world.resource_mut::<Playback>().speed = speed;
+        self.recording.playback.speed = speed;
     }
 
     /// One frame of play.
     pub fn tick(&mut self) {
         self.now += self.frame_ms * f64::from(self.speed);
-        let mut playback = self.world.resource_mut::<Playback>();
+        let playback = &mut self.recording.playback;
         playback.time_ms = self.now;
         playback.playing = true;
         playback.advanced_ms = self.frame_ms * f64::from(self.speed);
@@ -212,14 +137,11 @@ impl Rehearsal {
     fn at_fps(&mut self, fps: f64) {
         assert!(fps.is_finite() && fps > 0.0);
         self.frame_ms = 1000.0 / fps;
-        self.world
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f64(1.0 / fps));
     }
 
     /// One frame with the playhead stopped, as the transport bar's pause has it.
     pub fn hold(&mut self) {
-        let mut playback = self.world.resource_mut::<Playback>();
+        let playback = &mut self.recording.playback;
         playback.playing = false;
         playback.advanced_ms = 0.0;
         self.run();
@@ -229,22 +151,25 @@ impl Rehearsal {
     /// at the end of every update — so `changed` counts this frame's writes.
     fn run(&mut self) {
         self.laps.clear();
-        for index in 0..self.systems.len() {
-            let (_, system) = self.systems[index];
-            let clock = Instant::now();
-            self.world.run_system(system).expect("a pipeline system");
+        let mut clock = Instant::now();
+        let mut lap = || {
             self.laps.push(clock.elapsed().as_secs_f32() * 1e6);
-        }
-        self.changed = self
-            .world
-            .query_filtered::<(), Changed<GlobalTransform>>()
-            .iter(&self.world)
-            .count();
-        self.world.clear_trackers();
+            clock = Instant::now();
+        };
+        self.squad.follow(&mut self.recording);
+        lap();
+        self.squad.animate(&self.recording, None);
+        lap();
+        self.squad.pre_roll(&mut self.recording, None, false);
+        lap();
+        self.changed = self.squad.pose(&self.recording.playback);
+        lap();
+        self.recording.playback.end_frame();
+        lap();
     }
 
-    pub fn stages(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.systems.iter().map(|(name, _)| *name)
+    pub fn stages(&self) -> impl Iterator<Item = &'static str> {
+        ["follow", "animate", "pre-roll", "pose", "end"].into_iter()
     }
 
     pub fn laps(&self) -> &[f32] {
@@ -255,45 +180,44 @@ impl Rehearsal {
         self.changed
     }
 
-    pub fn joints(&mut self) -> usize {
-        self.world.query::<&Joint>().iter(&self.world).count()
+    pub fn joints(&self) -> usize {
+        self.squad
+            .players
+            .iter()
+            .filter_map(|slot| slot.rig.as_ref())
+            .map(|rig| rig.bones.len())
+            .sum()
     }
 
-    /// Every joint's rotation this frame, for comparing two frames.
-    pub fn joint_rotations(&mut self) -> HashMap<Entity, Quat> {
-        self.world
-            .query_filtered::<(Entity, &Transform), With<Joint>>()
-            .iter(&self.world)
-            .map(|(entity, transform)| (entity, transform.rotation))
-            .collect()
+    pub fn joint_rotations(&self) -> HashMap<(usize, usize), Quat> {
+        let mut rotations = HashMap::new();
+        for (i, slot) in self.squad.players.iter().enumerate() {
+            if let Some(rig) = &slot.rig {
+                for (j, bone) in rig.bones.iter().enumerate() {
+                    rotations.insert((i, j), bone.rotation);
+                }
+            }
+        }
+        rotations
     }
 
-    /// Every pose in the squad folded into `hasher`: each man's root, carriage
-    /// and joints, walked down his own hierarchy so the order is the rig's and
-    /// not the order the archetypes happen to be stored in.
     pub fn fingerprint(&self, hasher: &mut DefaultHasher) {
-        for &(_, entity) in &self.players {
-            self.fold(entity, hasher);
-        }
-    }
-
-    fn fold(&self, entity: Entity, hasher: &mut DefaultHasher) {
-        let node = self.world.entity(entity);
-        let posed = node.contains::<PlayerActor>()
-            || node.contains::<Carriage>()
-            || node.contains::<Joint>();
-        if let Some(transform) = node.get::<Transform>().filter(|_| posed) {
-            transform
-                .translation
-                .to_array()
-                .map(f32::to_bits)
-                .hash(hasher);
-            transform.rotation.to_array().map(f32::to_bits).hash(hasher);
-            transform.scale.to_array().map(f32::to_bits).hash(hasher);
-        }
-        if let Some(children) = node.get::<Children>() {
-            for child in children.iter() {
-                self.fold(child, hasher);
+        let mut fold = |translation: Vec3, rotation: Quat, scale: Vec3| {
+            translation.to_array().map(f32::to_bits).hash(hasher);
+            rotation.to_array().map(f32::to_bits).hash(hasher);
+            scale.to_array().map(f32::to_bits).hash(hasher);
+        };
+        for slot in &self.squad.players {
+            fold(slot.root.translation, slot.root.rotation, slot.root.scale);
+            if let Some(rig) = &slot.rig {
+                fold(
+                    slot.carriage.translation,
+                    slot.carriage.rotation,
+                    slot.carriage.scale,
+                );
+                for bone in &rig.bones {
+                    fold(bone.translation, bone.rotation, bone.scale);
+                }
             }
         }
     }
@@ -303,51 +227,36 @@ impl Rehearsal {
     }
 
     pub fn players(&self) -> impl Iterator<Item = u32> + '_ {
-        self.players.iter().map(|(id, _)| *id)
+        self.squad.players.iter().map(|slot| slot.actor.id)
     }
 
-    fn entity(&self, id: u32) -> Entity {
-        self.players
+    fn index(&self, id: u32) -> usize {
+        self.squad
+            .players
             .iter()
-            .find(|(each, _)| *each == id)
-            .map(|(_, entity)| *entity)
+            .position(|slot| slot.actor.id == id)
             .expect("a player in this chunk")
     }
 
-    /// The actor, if the recording has him on the pitch this frame. A default
-    /// loader covers nothing, so the pipeline leaves a man with no samples
-    /// standing where he was rather than hiding him; the track is the answer.
     pub fn actor(&mut self, id: u32) -> Option<&PlayerActor> {
-        let now = self.now;
-        let entity = self.entity(id);
-        let recorded = self
-            .world
-            .resource_mut::<ReplayTracks>()
+        self.recording
+            .tracks
             .players
-            .get_mut(&id)
-            .and_then(|track| track.position_at(now))
-            .is_some();
-        if !recorded || self.world.get::<Visibility>(entity) == Some(&Visibility::Hidden) {
-            return None;
-        }
-        self.world.get::<PlayerActor>(entity)
+            .get_mut(&id)?
+            .position_at(self.now)?;
+        let slot = &self.squad.players[self.index(id)];
+        slot.shown.then_some(&slot.actor)
     }
 
     pub fn position(&self, id: u32) -> Vec3 {
-        self.world
-            .get::<Transform>(self.entity(id))
-            .map_or(Vec3::ZERO, |transform| transform.translation)
+        self.squad.players[self.index(id)].root.translation
     }
 
-    /// Where the ball is drawn, and whether there is one — off the ball the
-    /// pipeline itself placed, every offset it draws the ball at included.
     pub fn ball(&self) -> Option<Vec3> {
-        self.world
-            .resource::<BallState>()
-            .on_pitch
-            .then(|| self.world.get::<Transform>(self.ball))
-            .flatten()
-            .map(|transform| transform.translation)
+        let ball = &self.squad.ball;
+        ball.drawn
+            .filter(|_| ball.on_pitch)
+            .map(|p| p + Vec3::Y * Actors::BALL_RADIUS)
     }
 }
 
@@ -489,16 +398,16 @@ fn census_motion() {
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(120.0);
     // `MATCH_STRIKES` lists the pops inside a strike too.
-    let strikes = std::env::var("MATCH_STRIKES").is_ok();
+    let strikes = var("MATCH_STRIKES").is_ok();
     let until = (from + span * 1000.0).min(rehearsal.until);
     rehearsal.seek(from - 2_000.0);
     while rehearsal.now() < from {
@@ -587,7 +496,7 @@ fn census_motion() {
         *by_family.entry(spike.joint).or_default() += 1;
     }
     println!("  by joint: {by_family:?}");
-    let only: Option<String> = std::env::var("MATCH_JOINT").ok();
+    let only: Option<String> = var("MATCH_JOINT").ok();
     for spike in spikes
         .iter()
         .filter(|spike| only.as_deref().is_none_or(|joint| joint == spike.joint))
@@ -636,11 +545,11 @@ fn census_contact() {
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(120.0);
@@ -821,11 +730,11 @@ fn census_strikes() {
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(120.0);
@@ -844,7 +753,7 @@ fn census_strikes() {
         rehearsal.tick();
         let now = rehearsal.now();
         let ball = rehearsal.ball();
-        let recorded = rehearsal.world.resource::<BallState>().position.y;
+        let recorded = rehearsal.squad.ball.position.y;
         for &id in &ids {
             let position = rehearsal.position(id);
             let Some(actor) = rehearsal.actor(id) else {
@@ -931,11 +840,11 @@ fn census_ball() {
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(120.0);
@@ -961,7 +870,7 @@ fn census_ball() {
     while rehearsal.now() < until {
         rehearsal.tick();
         let (recorded, now_on) = {
-            let state = rehearsal.world.resource::<BallState>();
+            let state = &rehearsal.squad.ball;
             if state.led_by.is_some() && state.lead > 0.5 {
                 underfoot.note(state.position.y * 100.0);
             }
@@ -1012,7 +921,7 @@ fn census_ball() {
 #[test]
 #[ignore = "needs MATCH_REPLAY, MATCH_PLAYER and MATCH_AT"]
 fn trace_rehearsal() {
-    let read = |name: &str| std::env::var(name).ok();
+    let read = |name: &str| var(name).ok();
     let id: u32 = read("MATCH_PLAYER")
         .and_then(|id| id.parse().ok())
         .expect("MATCH_PLAYER");
@@ -1041,7 +950,7 @@ fn trace_rehearsal() {
         let position = rehearsal.position(id);
         let drawn = rehearsal.ball();
         let (recorded, led, held) = {
-            let state = rehearsal.world.resource::<BallState>();
+            let state = &rehearsal.squad.ball;
             (
                 state.position,
                 state.led_by,
@@ -1137,7 +1046,7 @@ fn trace_rehearsal() {
 fn dump_rehearsal() {
     const BOTTOM: f32 = -0.08;
     const TOP: f32 = 2.6;
-    let read = |name: &str| std::env::var(name).ok();
+    let read = |name: &str| var(name).ok();
     // `MATCH_GRAIN` cuts him at another grain and `MATCH_PIXELS` draws him that
     // many pixels tall, so two neighbouring grains can be compared at the
     // height a man is cut over from one to the other.
@@ -1147,7 +1056,7 @@ fn dump_rehearsal() {
         .unwrap_or(240.0);
     let tall = (pixels * (TOP - BOTTOM) / Physique::STATURE).round() as usize;
     let wide = tall * 2 / 3;
-    let directory = std::path::PathBuf::from(read("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"));
+    let directory = PathBuf::from(read("MATCH_FIGURE_DUMP").expect("MATCH_FIGURE_DUMP"));
     let id: u32 = read("MATCH_PLAYER")
         .and_then(|id| id.parse().ok())
         .expect("MATCH_PLAYER");
@@ -1166,7 +1075,8 @@ fn dump_rehearsal() {
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let mut meshes = Assets::<Mesh>::default();
+    use crate::players::body::Drafts;
+    let mut meshes = Drafts::default();
     let parts = BodyParts::tailor(&mut meshes, grain);
     rehearsal.seek(at - 2_000.0);
     while rehearsal.now() < at {
@@ -1243,8 +1153,8 @@ fn dump_rehearsal() {
             }
         }
     }
-    std::fs::write(directory.join("rehearsal.rgba"), sheet).expect("wrote the sheet");
-    std::fs::write(directory.join("rehearsal.csv"), report).expect("wrote the report");
+    write(directory.join("rehearsal.rgba"), sheet).expect("wrote the sheet");
+    write(directory.join("rehearsal.csv"), report).expect("wrote the report");
     println!("{}x{}", wide * columns, tall * rows.len());
 }
 
@@ -1286,21 +1196,15 @@ impl Laps {
         println!("  {:<26} {}", "frame", self.total.line());
         println!(
             "  {:<26} {}",
-            "GlobalTransforms changed",
+            "joint transforms changed",
             self.changed.line()
         );
     }
 }
 
-/// **What a frame of the squad costs the CPU**, system by system, over the
-/// real bodies: the playhead, the posing, the carriage and Bevy's transform
-/// propagation — playing, on the frame of a seek and the frames after it, and
-/// paused. Also how many `GlobalTransform`s each frame dirties, and a
-/// fingerprint of every pose played, so a change that claims to leave the
-/// figures alone can prove it.
-///
-/// Native, so it is an A/B instrument rather than a figure for the browser:
-/// run both sides on the same machine and compare.
+/// Time each squad pass during play, discontinuities and pauses. The
+/// fingerprint covers every local transform and the write count includes
+/// every changed joint matrix. Compare both builds on the same host.
 ///
 /// ```text
 /// MATCH_REPLAY=<chunk.json> [MATCH_AT=<ms>] [MATCH_SPAN=<s>] [MATCH_GRAIN=spare] cargo test --release --lib bench_frame -- --ignored --nocapture
@@ -1308,18 +1212,15 @@ impl Laps {
 #[test]
 #[ignore = "needs MATCH_REPLAY pointed at a decompressed recording chunk"]
 fn bench_frame() {
-    let grain = Grain::of(
-        Tier::Multisampled,
-        std::env::var("MATCH_GRAIN").ok().as_deref(),
-    );
+    let grain = Grain::of(Tier::Multisampled, var("MATCH_GRAIN").ok().as_deref());
     let Some(mut rehearsal) = Rehearsal::open() else {
         panic!("set MATCH_REPLAY to a decompressed chunk");
     };
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(60.0);
@@ -1387,11 +1288,11 @@ fn apart(a: Vec2, b: Vec2) -> Option<f32> {
 /// `MATCH_SPAN` seconds (or `span`), after two seconds of play so every
 /// filter has settled.
 fn window(rehearsal: &mut Rehearsal, span: f64) -> (f64, f64) {
-    let from: f64 = std::env::var("MATCH_AT")
+    let from: f64 = var("MATCH_AT")
         .ok()
         .and_then(|at| at.parse().ok())
         .unwrap_or(rehearsal.start + 5_000.0);
-    let span: f64 = std::env::var("MATCH_SPAN")
+    let span: f64 = var("MATCH_SPAN")
         .ok()
         .and_then(|span| span.parse().ok())
         .unwrap_or(span);
@@ -1621,7 +1522,7 @@ fn census_pause() {
     window(&mut rehearsal, 0.0);
     // Zero only when the rotation is the same bits: `angle_between` of a
     // quaternion and itself rounds to a few hundredths of a degree.
-    let turned = |before: &HashMap<Entity, Quat>, after: &HashMap<Entity, Quat>| {
+    let turned = |before: &HashMap<(usize, usize), Quat>, after: &HashMap<(usize, usize), Quat>| {
         after
             .iter()
             .filter_map(|(joint, now)| {
@@ -1670,7 +1571,7 @@ fn census_pause() {
     println!("joint turn between two frames, ° p50 p95 p99.9 max");
     println!("  playing             {}", ordinary.line());
     println!(
-        "  paused              {}  ({moving_frames} of {HOLD} frames moved a joint, {} joint moves, {changed} GlobalTransforms changed)",
+        "  paused              {}  ({moving_frames} of {HOLD} frames moved a joint, {} joint moves, {changed} joint transforms changed)",
         paused.line(),
         paused.values.len()
     );
@@ -1699,6 +1600,9 @@ fn census_stride() {
         let mut seen = Spread::default();
         let mut backwards = 0u64;
         let mut past_quarter = 0u64;
+        let mut excess = 0f32;
+        let mut reset_jumps = 0;
+        let mut peak_reset = 0f32;
         for _ in 0..frames {
             if rehearsal.now() >= rehearsal.until {
                 break;
@@ -1720,6 +1624,14 @@ fn census_stride() {
                     seen.note(step.to_degrees());
                     backwards += u64::from(step < 0.0);
                     past_quarter += u64::from(step.abs() > FRAC_PI_2);
+                    // A placement seeds a new stride. Keep the across-cut delta
+                    // in the report above and test the actual advance as well.
+                    if actor.reset_phase.is_some() && step.abs() > FRAC_PI_2 + 1e-5 {
+                        reset_jumps += 1;
+                        peak_reset = peak_reset.max(step.abs());
+                    }
+                    let moved = folded(actor.phase - actor.reset_phase.unwrap_or(was));
+                    excess = excess.max(moved.abs() - FRAC_PI_2);
                 }
             }
         }
@@ -1731,5 +1643,52 @@ fn census_stride() {
             100.0 * backwards as f64 / moving,
             100.0 * past_quarter as f64 / moving
         );
+        println!(
+            "       maximum stride excess {excess:.9} radians, {reset_jumps} reset jumps up to {:.3} degrees",
+            peak_reset.to_degrees()
+        );
+        assert!(
+            excess <= 1e-5,
+            "phase exceeded the cadence test tolerance at {speed}x"
+        );
     }
+}
+
+#[test]
+#[ignore = "requires a decompressed recording chunk and MATCH_RIG_TRACE"]
+fn joint_trace() {
+    use std::env::var;
+    use std::fs::read;
+    let mut scene = Rehearsal::open().unwrap();
+    scene.dress(Grain::of(Tier::Multisampled, None));
+    let bytes = read(var("MATCH_RIG_TRACE").unwrap()).unwrap();
+    let (matrices, remainder) = bytes.as_chunks::<64>();
+    let mut reference = matrices.iter();
+    let mut peak = 0.0f32;
+    for frame in 0..360 {
+        match frame {
+            0 | 190 => scene.seek(scene.start + 5000.),
+            75..=85 => scene.hold(),
+            165 => scene.seek(scene.start + 20000.),
+            _ => scene.tick(),
+        }
+        for slot in &scene.squad.players {
+            for bone in &slot.rig.as_ref().unwrap().bones {
+                let expected = reference.next().unwrap();
+                for (v, bytes) in bone
+                    .world
+                    .to_cols_array()
+                    .into_iter()
+                    .zip(expected.as_chunks::<4>().0.iter())
+                {
+                    let delta = (v - f32::from_ne_bytes(*bytes)).abs();
+                    assert!(delta.is_finite());
+                    peak = peak.max(delta);
+                }
+            }
+        }
+    }
+    assert!(reference.next().is_none() && remainder.is_empty());
+    println!("{} joint matrices, peak error {peak}", bytes.len() / 64);
+    assert!(peak <= 0.0001);
 }

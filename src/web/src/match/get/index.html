@@ -496,7 +496,7 @@
 
     let done = false;
     let shown = null;
-    let viewerStarted = false;
+    let removeLoader;
 
     // Once the stadium is up there is something worth looking at behind this,
     // and the recording may be minutes away — a match that is still being
@@ -543,14 +543,16 @@
         loader.classList.add("match-loader-gone");
         // After the fade, so the canvas is not left under a transparent box
         // that still eats nothing but is still in the layer tree.
-        window.setTimeout(() => loader.remove(), 400);
+        removeLoader = window.setTimeout(() => loader.remove(), 400);
     }
 
     function fail(error) {
-        if (done || signal.aborted) {
-            return;
-        }
-        console.error("match viewer failed to start", error);
+        if (signal.aborted) return;
+        console.error("match viewer failed", error);
+        clearTimeout(removeLoader);
+        done = false;
+        loader.classList.remove("match-loader-gone", "match-loader-clear");
+        if (!loader.isConnected) canvas.after(loader);
         show("failed", 0);
         loader.classList.add("match-loader-failed");
         done = true;
@@ -583,6 +585,9 @@
             return;
         }
         const detail = event.detail || {};
+        if (["squad", "recording", "ready"].includes(detail.phase) && document.activeElement === document.body) {
+            canvas.focus({preventScroll: true});
+        }
         weigh(detail);
         if (detail.phase === "ready") {
             finish();
@@ -604,7 +609,7 @@
             return;
         }
         show("starting", STARTING_AT);
-    });
+    }, {signal});
 
     function downloading(received) {
         show("download", total > 0 ? Math.min(received / total, 1) * DOWNLOAD_SHARE : null);
@@ -781,19 +786,7 @@
         if (config && !("fps_cap" in config) && refresh > 0 && refresh <= UNCAP_BELOW) {
             config.fps_cap = 0;
         }
-        // `?perf=1` turns on the frame-cost readout: the strip on the
-        // transport bar and a console line every two seconds saying
-        // where the frame went — our systems, the rest of Bevy's main
-        // world, or the renderer and the browser.
-        //
-        // It is set from the page rather than from the server because
-        // the question it answers is about the MACHINE, not about the
-        // match: a replay that is smooth on one computer and unwatchable
-        // on the next is the same document either way, and whoever is
-        // looking into it has only the second computer. It deliberately
-        // does not turn on `debug`, which is the engine's overlay —
-        // every player's state named over his head is not what somebody
-        // chasing a frame rate asked for.
+        // Show timing, draw calls and memory usage without enabling player labels.
         const asked = new URLSearchParams(location.search);
         if (config && asked.get("perf") === "1") {
             config.perf = true;
@@ -915,19 +908,20 @@
         show("starting", STARTING_AT);
         await paintBeforeWork();
         if (!signal.aborted) {
-            viewerStarted = true;
+            signal.addEventListener("abort", () => {
+                glue.MatchViewer.stop();
+                canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+            }, {once: true});
             glue.MatchViewer.start(JSON.stringify(config));
         }
     }
 
     const canvas = document.getElementById("match-canvas");
-    document.addEventListener("match-viewer-error", (event) => fail(event.detail));
-    canvas.addEventListener("webglcontextlost", () => fail(new Error("match viewer lost its graphics context")));
+    document.addEventListener("match-viewer-error", (event) => fail(event.detail), {signal});
+    canvas.addEventListener("webglcontextlost", () => fail(new Error("match viewer lost its graphics context")), {signal});
     window.addEventListener("pagehide", () => {
+        clearTimeout(removeLoader);
         startup.abort();
-        if (viewerStarted) {
-            canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
-        }
     }, { once: true });
     window.addEventListener("pageshow", (event) => {
         // A restored document holds the canceled loader and its released context.

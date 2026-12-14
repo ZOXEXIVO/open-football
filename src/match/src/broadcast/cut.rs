@@ -32,19 +32,8 @@
 //! cut would read as a fault rather than as a transition. That order is held by
 //! three numbers and nothing else — see [`Backdrop::PICTURE`].
 
-use crate::app::stage::Backdrop;
-use crate::art::textures::Textures;
-use crate::recording::playback::Playback;
-use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
-
-/// The sheet the dip is painted on: one node over the whole window, dark at the
-/// edges and thinner in the middle, showing only while a fade is running.
-#[derive(Component)]
-pub struct CutVeil;
-
 /// How far through the dip we are.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct CutFade {
     /// Seconds of fade left. Zero means the picture is clear and the veil is
     /// not being drawn at all.
@@ -66,83 +55,10 @@ impl CutFade {
     /// tenth of a ten-second clip looking at a dark screen.
     const FADE: f32 = 0.55;
 
-    /// The dark the picture comes up out of.
-    ///
-    /// `#080c12` — the ground the match page paints behind the stage, and the
-    /// colour of its own loading vignette. The dip and the frame around the
-    /// replay are then the same dark rather than two nearby ones.
-    const DIP: Srgba = Srgba::new(0.031, 0.047, 0.071, 1.0);
-
-    /// Builds the veil, hidden, at startup.
-    ///
-    /// Built here rather than on the frame it is first wanted, for the reason
-    /// everything else in this viewer is (see `bringup`): a node assembled at
-    /// the moment of a cut is a texture uploaded in the middle of one.
-    ///
-    /// An `ImageNode` for a second reason of the same kind. `BackgroundGradient`
-    /// would draw this ring with no texture at all — and out of its own shader,
-    /// which is a program the browser would have to link on the frame the ring
-    /// first appears, for the better part of four seconds. The backdrop under
-    /// this is already a stretched `ImageNode`, so this one queues nothing the
-    /// first frame did not.
-    pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-        commands.spawn((
-            CutVeil,
-            ImageNode {
-                image: Textures::vignette(&mut images),
-                // The node's size decides the image's: a square ring stretched
-                // across a 16:9 window, which is what a lens does anyway.
-                image_mode: NodeImageMode::Stretch,
-                color: Self::DIP.with_alpha(0.0).into(),
-                ..default()
-            },
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-            GlobalZIndex(Backdrop::DIP),
-            // A full-screen node captures the hover and the press of everything
-            // under it by default — `FocusPolicy::Block` is what a node with no
-            // opinion gets. Nothing interactive is under this one today, and the
-            // day something is, it must not stop working for half a second every
-            // time the replay cuts.
-            FocusPolicy::Pass,
-            Visibility::Hidden,
-        ));
-    }
-
-    /// Arms the dip on the frame the playhead was cut, and runs it out.
-    ///
-    /// Registered behind [`Playback::advance`], which is what sets the flag,
-    /// and ahead of [`Playback::end_frame`], which clears it. It reads `cut`
-    /// and never `seeked`: see [`Playback::cut`] for why the two are separate.
-    pub fn follow_playhead(
-        mut fade: ResMut<CutFade>,
-        playback: Res<Playback>,
-        time: Res<Time>,
-        veil: Single<(&mut ImageNode, &mut Visibility), With<CutVeil>>,
-    ) {
-        let Some(strength) = fade.advance(playback.cut, playback.speed, time.delta_secs()) else {
-            return;
-        };
-
-        let (mut veil, mut visibility) = veil.into_inner();
-        veil.color = Self::DIP.with_alpha(strength).into();
-        // Taken off the screen rather than left at zero alpha: a transparent
-        // full-window quad is still a quad, drawn for the rest of the match.
-        visibility.set_if_neq(if strength > 0.0 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-
     /// Runs the dip on by `elapsed` seconds, arming it first if the playhead
     /// was cut. `None` when there is nothing on the screen and nothing to put
     /// there, which is almost every frame of a match.
-    fn advance(&mut self, cut: bool, speed: f32, elapsed: f32) -> Option<f32> {
+    pub(super) fn advance(&mut self, cut: bool, speed: f32, elapsed: f32) -> Option<f32> {
         if cut {
             // Real seconds at 1x and less than that above it. At 8x a
             // ten-second clip is over in a second and a quarter, and a fade

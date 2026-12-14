@@ -31,10 +31,6 @@
 //! the module generates for itself, so the whole soundtrack costs no bytes
 //! over the wire and nothing in the wasm artefact but the code that builds it.
 //!
-//! It also means the crate stays free of `bevy_audio`, which is deliberately
-//! absent from the feature list in `Cargo.toml` — it would drag in a decoder
-//! stack and an asset pipeline to play files that do not exist.
-//!
 //! # The browser has the last word
 //!
 //! No page may make a noise before somebody has interacted with it, so the

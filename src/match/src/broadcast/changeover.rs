@@ -49,13 +49,10 @@
 
 use crate::app::config::ViewerConfig;
 use crate::broadcast::Grip;
-use crate::broadcast::camera::{CameraFlight, CameraOrbit};
-use crate::broadcast::focus::CameraSubject;
-use crate::players::actors::PlayerActor;
-use crate::recording::playback::Playback;
+use crate::render::transform::Transform;
 use crate::scene::field::Field;
 use crate::scene::pitch::Pitch;
-use bevy::prelude::*;
+use glam::{Quat, Vec3};
 use std::f32::consts::PI;
 
 /// One change, as the camera needs it: when, and which men the shot is on.
@@ -84,7 +81,7 @@ struct Portrait {
 }
 
 /// The camera a substitution is watched from.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct ChangeoverShot {
     changes: Vec<Change>,
     /// How far the shot has left the gantry, 0..1.
@@ -98,10 +95,6 @@ pub struct ChangeoverShot {
     grip: f32,
     /// The beat this frame, if the shot is on one. `None` once the change is
     /// over and the shot has moved to the touchline.
-    ///
-    /// Carried on the resource rather than worked out in [`Self::blend`]
-    /// because it is measured off the men's own transforms, which only the
-    /// system that queries the actors can see.
     portrait: Option<Portrait>,
     /// **Where the rig planted itself behind the men it is watching**, and
     /// which change that was — keyed on [`Change::from`], which is the one
@@ -397,13 +390,7 @@ impl ChangeoverShot {
         Self::PORTRAIT_MS + Self::PAN_MS * men.saturating_sub(1) as f64
     }
 
-    /// Group the config's substitutions into one shot per stoppage.
-    ///
-    /// A double change is one moment and gets one shot: the marks share a
-    /// timestamp, so anything within a second of another belongs with it — and
-    /// the camera then pans across their men as a row, which is why the
-    /// grouping has to match the window the engine opened.
-    pub fn arm(mut commands: Commands, config: Res<ViewerConfig>) {
+    pub(super) fn new(config: &ViewerConfig) -> Self {
         let mut changes: Vec<Change> = Vec::new();
         for change in &config.substitutions {
             let hold = if change.break_ms > 0 {
@@ -419,10 +406,10 @@ impl ChangeoverShot {
                 change.player_out_id,
             );
         }
-        commands.insert_resource(ChangeoverShot {
+        Self {
             changes,
-            ..default()
-        });
+            ..Self::default()
+        }
     }
 
     /// Add one change to the list, folding it into the stoppage it shares a
@@ -458,33 +445,17 @@ impl ChangeoverShot {
         }
     }
 
-    /// Whether the shot should be on this frame, how far it has closed, and
-    /// where the men it is looking at are standing.
-    ///
-    /// Runs after the bodies have been placed, like [`CameraSubject::settle`],
-    /// because it measures the beats off the men themselves: where a man is
-    /// standing and **which way he is pointing** are properties of his
-    /// transform, and a shot that comes round to somebody's back has to be
-    /// worked out from the back he actually has rather than from where the
-    /// ball is.
-    pub fn settle(
-        time: Res<Time>,
-        playback: Res<Playback>,
-        orbit: Res<CameraOrbit>,
-        flight: Res<CameraFlight>,
-        subject: Res<CameraSubject>,
-        actors: Query<(&PlayerActor, &Transform, &Visibility)>,
-        mut shot: ResMut<ChangeoverShot>,
+    pub(super) fn watch<'a>(
+        &mut self,
+        delta: f32,
+        now: f64,
+        hands_off: bool,
+        actors: impl Iterator<Item = (u32, &'a Transform)> + Clone,
     ) {
-        // The viewer's own camera outranks this one. A man being followed by
-        // hand, a rig in flight, or a gantry the viewer has walked round the
-        // ground are all somebody asking to look at something else.
-        let hands_off = flight.airborne() || subject.locked() || orbit.bearing.abs() > 1e-3;
-        let now = playback.time_ms;
         let wanted = if hands_off {
             None
         } else {
-            shot.changes
+            self.changes
                 .iter()
                 .find(|change| now >= change.from && now <= change.to)
         };
@@ -492,11 +463,8 @@ impl ChangeoverShot {
         // Nobody drawn means the chunk holding him has not landed yet, or the
         // playhead was scrubbed past him. Either way there is nothing to
         // watch, and the shot stays where it is.
-        let anybody = wanted.is_some_and(|change| {
-            actors.iter().any(|(actor, _, visibility)| {
-                *visibility != Visibility::Hidden && change.coming_on.contains(&actor.id)
-            })
-        });
+        let anybody = wanted
+            .is_some_and(|change| actors.clone().any(|(id, _)| change.coming_on.contains(&id)));
         // Where the men of the change are standing and how far through their
         // one beat we are. Past it the shot is at the touchline, holding the
         // ground until play resumes.
@@ -514,11 +482,8 @@ impl ChangeoverShot {
             let mut row = [Vec3::ZERO; Self::ROW];
             let mut heading = Vec3::ZERO;
             let mut drawn = 0;
-            for (actor, at, visibility) in &actors {
-                if *visibility == Visibility::Hidden
-                    || !change.coming_on.contains(&actor.id)
-                    || drawn == row.len()
-                {
+            for (id, at) in actors.clone() {
+                if !change.coming_on.contains(&id) || drawn == row.len() {
                     continue;
                 }
                 row[drawn] = at.translation;
@@ -546,7 +511,7 @@ impl ChangeoverShot {
 
             // **They are running — the rig stays where the swing left it.**
             if into >= Self::portrait_ms(men) as f32 {
-                let planted = shot
+                let planted = self
                     .plant
                     .filter(|(on, _, _)| *on == change.from)
                     .map(|(_, stand, lens)| (stand, lens));
@@ -579,10 +544,10 @@ impl ChangeoverShot {
             // front of.
             let mut others = [Vec3::ZERO; 32];
             let mut count = 0;
-            for (actor, at, visibility) in &actors {
+            for (id, at) in actors.clone() {
                 let in_the_change =
-                    change.coming_on.contains(&actor.id) || change.coming_off.contains(&actor.id);
-                if !in_the_change && *visibility != Visibility::Hidden && count < others.len() {
+                    change.coming_on.contains(&id) || change.coming_off.contains(&id);
+                if !in_the_change && count < others.len() {
                     others[count] = at.translation;
                     count += 1;
                 }
@@ -607,20 +572,20 @@ impl ChangeoverShot {
         let grip = if portrait.is_some() {
             1.0
         } else {
-            Grip::toward(shot.grip, f32::from(anybody), Self::CLOSE_TIME, &time)
+            Grip::toward(self.grip, f32::from(anybody), Self::CLOSE_TIME, delta)
         };
 
         // Same rule the name plates and the contact shadows keep: write
         // nothing that has not moved, so the resource is not dirtied through
         // the eighty minutes with no change in them.
-        if shot.grip != grip {
-            shot.grip = grip;
+        if self.grip != grip {
+            self.grip = grip;
         }
-        if shot.portrait.is_some() || portrait.is_some() {
-            shot.portrait = portrait;
+        if self.portrait.is_some() || portrait.is_some() {
+            self.portrait = portrait;
         }
-        if shot.plant.is_some() || plant.is_some() {
-            shot.plant = plant;
+        if self.plant.is_some() || plant.is_some() {
+            self.plant = plant;
         }
     }
 

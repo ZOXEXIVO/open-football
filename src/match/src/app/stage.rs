@@ -1,45 +1,9 @@
 //! How many pixels the replay is actually drawn into.
 //!
-//! [`crate::app::quality`] deals with the other half of the same problem and
-//! says why it is a problem at all: on an integrated part the frame is bound
-//! per SAMPLE, and there are only two ways to write fewer of them — take
-//! fewer samples per pixel, which is what the tier does, or have fewer pixels,
-//! which is what this does.
-//!
-//! Of the two this is the one with the better exchange rate. Sampling is a
-//! ladder with two rungs on the web (WebGL2 offers one sample or four and
-//! nothing between), where resolution is continuous: a scene drawn at 87% of
-//! the canvas costs 76% of the fill and gives up a quarter of a pixel of
-//! sharpness, which nobody can see on a moving picture. **A softer frame that
-//! arrives on time reads as better than a sharp one that does not** — motion
-//! is what the eye judges a replay by, and a camera that hitches four times a
-//! second is the complaint this whole file exists to answer.
-//!
-//! ## Why it cannot simply be asked for
-//!
-//! Bevy has a knob that looks like exactly this — `WindowResolution::
-//! set_scale_factor_override` — and on the web it is a trap, twice over:
-//!
-//! - It does not size the backing store. winit's web backend reports the
-//!   canvas size from a `ResizeObserver` in physical pixels (CSS size times
-//!   `devicePixelRatio`), and `react_to_resize` writes that straight into the
-//!   resolution the surface is configured from. The override only changes what
-//!   Bevy calls the LOGICAL size derived from it.
-//! - Setting it does damage. `changed_windows` answers a changed override by
-//!   calling `request_inner_size`, and winit's web backend implements that by
-//!   writing `style.width` and `style.height` in pixels — over the `100%` that
-//!   `fit_canvas_to_parent` put there. The canvas stops being responsive, and
-//!   the ResizeObserver then reports the size it was just given, which feeds
-//!   back in.
-//!
-//! So the pixels have to come from somewhere this crate owns. The 3D camera
-//! renders into an image of its own choosing; a second, orthographic camera
-//! owns the window and draws that image across it, with the transport bar on
-//! top. Which turns out to be better than a scale factor would have been
-//! anyway: **the interface is not scaled**. Text, the seek rail and the chips
-//! are laid out and rasterised at the canvas's own resolution whatever the
-//! replay behind them is drawn at, so the one part of the frame where a soft
-//! pixel is legible is the one part that never gets one.
+//! The offscreen scene follows the quality tier and pixel budget. The browser
+//! owns the canvas layout. The final pass composites the scene and draws the
+//! overlay at canvas resolution, keeping text and hit targets independent of
+//! the scale selected here.
 //!
 //! ## The ladder, and why it only goes down
 //!
@@ -58,55 +22,12 @@
 //! reallocates its render target each time. Going one way converges in the
 //! first seconds and then stops, which is what smoothness is made of.
 
-use crate::app::bill::{Held, MemoryBill};
-use crate::app::config::ViewerConfig;
-use crate::app::perf::FrameCost;
-use crate::app::quality::{Footprint, Quality};
-use bevy::camera::{ImageRenderTarget, RenderTarget};
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
-use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureFormat};
-use bevy::render::renderer::RenderDevice;
-use bevy::render::view::Msaa;
-use bevy::window::{PrimaryWindow, WindowResolution};
+use super::bill::MemoryBill;
+use super::quality::{Footprint, Quality};
+use glam::{UVec2, Vec2};
 
-/// The full-screen node the replay is shown in, behind the transport bar.
-#[derive(Component)]
-pub struct Backdrop;
-
-impl Backdrop {
-    /// **Below zero is the picture; zero and above is the interface.**
-    ///
-    /// Four roots share the window and the order between them is not
-    /// negotiable, so it is written down here rather than left to the order
-    /// their `Startup` systems happen to run in — which Bevy does not promise.
-    ///
-    /// The replay is the floor. The name plates over the players' heads are
-    /// part of the football, so they sit on it and go dark with it. The dip
-    /// between two clips ([`crate::broadcast::cut`]) covers both, and the
-    /// full-time card ([`crate::ui::scoreboard::FullTime`]) covers the dip —
-    /// it is a caption laid over the picture rather than part of it, and it
-    /// comes up on a frozen frame nothing is fading any more. And everything
-    /// at the default zero — the transport bar, the flight stick, the
-    /// altitude buttons — is furniture laid over the lot of it, which never
-    /// dims, because a control that went dark at every cut would read as a
-    /// fault, and because the card must not take the rail away from somebody
-    /// who wants to watch the match again.
-    pub const PICTURE: i32 = -4;
-    /// The plates, over the picture and under the dip. See [`Self::PICTURE`].
-    pub const PLATES: i32 = -3;
-    /// The cut's own veil, over both. See [`Self::PICTURE`].
-    pub const DIP: i32 = -2;
-    /// The full-time card, over all three. See [`Self::PICTURE`].
-    pub const CAPTION: i32 = -1;
-}
-
-/// The image the replay is drawn into, and how large it is being kept.
-#[derive(Resource)]
+/// Resolution budget, adaptation history and current physical dimensions.
 pub struct Stage {
-    /// What [`crate::broadcast::camera::TvCamera`] renders into and
-    /// [`Backdrop`] shows.
-    canvas: Handle<Image>,
     /// Where on [`Self::SCALES`] the controller has settled.
     step: usize,
     /// The size the image currently is, so a frame that changed nothing does
@@ -124,13 +45,6 @@ pub struct Stage {
     missing: u32,
     /// The most pixels this device may be asked for, in area — see
     /// [`Self::budget`].
-    ///
-    /// Re-derived at the top of every [`Self::fit`] rather than settled once
-    /// here, and that is not laziness. This resource is built by
-    /// `init_resource`, which runs before `PreStartup`, and `PreStartup` is
-    /// where [`Quality::confirm`] gets its one chance to correct the footprint
-    /// off the adapter wgpu actually opened. A budget cached at construction
-    /// would be the guess and not the correction.
     budget: u32,
     footprint: Footprint,
     /// What the page asked for, if anything, kept so the line above can be
@@ -139,28 +53,57 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// Start at the canvas's CSS size; winit applies the device pixel ratio.
-    /// Its default 1280x720 window otherwise allocates a 4K surface at 3x DPR
-    /// before the browser's first resize notification can correct it.
-    pub fn initial_resolution(selector: &str) -> WindowResolution {
-        #[cfg(target_arch = "wasm32")]
-        let size = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.query_selector(selector).ok().flatten())
-            .map(|canvas| {
-                UVec2::new(
-                    canvas.client_width().max(1) as u32,
-                    canvas.client_height().max(1) as u32,
-                )
-            })
-            .unwrap_or(UVec2::ONE);
-        #[cfg(not(target_arch = "wasm32"))]
-        let size = {
-            let _ = selector;
-            UVec2::ONE
-        };
+    pub fn new(quality: &Quality, asked: Option<f32>) -> Self {
+        let footprint = quality.footprint();
+        Self {
+            step: 0,
+            size: UVec2::ZERO,
+            drawn: 1.,
+            review: Self::REVIEW,
+            missing: 0,
+            footprint,
+            asked,
+            budget: Self::budget(UVec2::ZERO, quality.samples(), footprint, asked),
+        }
+    }
 
-        WindowResolution::new(size.x, size.y)
+    pub fn size(&self) -> UVec2 {
+        self.size
+    }
+
+    /// Evaluate only whole-frame samples once antialiasing has settled.
+    pub fn resize(
+        &mut self,
+        canvas: UVec2,
+        side: u32,
+        quality: &Quality,
+        seconds: f32,
+        median: f32,
+    ) -> UVec2 {
+        self.footprint = quality.footprint();
+        self.budget = Self::budget(canvas, quality.samples(), self.footprint, self.asked);
+        if quality.settled() {
+            self.review -= seconds;
+            if self.review <= 0. {
+                self.review = Self::REVIEW;
+                self.missing = if (Self::STRUGGLING_MS..Self::STALLED_MS).contains(&median) {
+                    self.missing + 1
+                } else {
+                    0
+                };
+                if self.missing >= Self::CONSECUTIVE && self.step + 1 < Self::SCALES.len() {
+                    self.step += 1;
+                    self.missing = 0;
+                    MemoryBill::announce(&format!(
+                        "match viewer ? {median:.0} ms frames; drawing the replay at {:.0}% of the canvas",
+                        self.scale() * 100.
+                    ));
+                }
+            }
+        }
+        self.size = self.wanted(&canvas, side);
+        self.drawn = self.size.x as f32 / canvas.x.max(1) as f32;
+        self.size
     }
 
     /// The rungs, sharpest first.
@@ -265,18 +208,6 @@ impl Stage {
         3 + resolved + samples
     }
 
-    /// The longest side to allow before the renderer has said what it can
-    /// actually allocate.
-    ///
-    /// WebGL2 guarantees only 2048, and a device that means it would refuse
-    /// the texture rather than draw a soft one. In practice nothing reaches
-    /// here: [`Self::fit`] reads the real figure off the device — which
-    /// exists before the first frame, `RenderPlugin::finish` puts it in the
-    /// main world before any schedule runs — and desktop parts report 8192 or
-    /// 16384. This is what the tests use, and what one frame would fall back
-    /// to if that ever stopped being true.
-    const GUARANTEED_SIDE: u32 = 2048;
-
     fn scale(&self) -> f32 {
         Self::SCALES[self.step]
     }
@@ -313,42 +244,13 @@ impl Stage {
         Self::attachments(canvas, canvas, 4) <= Self::CEILING
     }
 
-    /// **What the render attachments behind this stage come to**, in bytes.
-    ///
-    /// Told rather than counted, for the reason the whole ledger is — see
-    /// [`MemoryBill`]. Nothing in the main world can see a texture the render
-    /// sub-app cached, and these are the largest allocation in the scene that
-    /// is not a mesh.
-    ///
-    /// Two views, and they never share. Bevy keys its colour pair on
-    /// `(target, usage, format, samples)` — `prepare_view_targets` — and the
-    /// replay's camera draws into an IMAGE while the window camera draws into
-    /// the WINDOW, so the two targets differ whatever the sizes do. That was
-    /// worth checking rather than assuming: at the top rung the two are the
-    /// same size and the same format, and a cache that keyed on the descriptor
-    /// alone would have halved this figure.
-    ///
-    /// - The replay's view, at the stage's size: `main_texture_a` and `_b` at
-    ///   four bytes a pixel, the resolve target at `samples` times that when
-    ///   there is multisampling, and a `Depth32Float` at `samples` times.
-    /// - The window's view, at the canvas's size, always one sample — see
-    ///   [`Self::spawn`], which turns multisampling off there because nothing
-    ///   in that pass has an edge for a sample to find.
-    /// - The stage image itself, which is what the first is resolved into and
-    ///   the second reads.
-    ///
-    /// ⚠ **The swapchain is NOT in this figure.** The browser owns those
-    /// buffers and there are two or three of them at the canvas's size; a
-    /// reader chasing the difference between this and a device's own
-    /// measurement should add roughly `window x 4 x 2`.
+    /// Conservative sizing policy, shared by tier selection and the stage.
+    /// Reserve colour, depth and resolve space for the scene and three
+    /// planes at canvas size. Actual live allocations are tracked separately
+    /// by the render targets in the memory ledger.
     pub(crate) fn attachments(target: UVec2, window: UVec2, samples: u32) -> usize {
         let pixels = |size: UVec2| size.x as usize * size.y as usize * 4;
-        // The colour pair, the resolve target where there is something to
-        // resolve, the depth buffer, and the stage image — see
-        // [`Self::planes`], which is the same count [`Self::budget`] divides
-        // by. Stated once so the price and the ceiling cannot drift apart.
         let replay = pixels(target) * Self::planes(samples);
-        // The window's pair and its own depth, always at one sample.
         let canvas = pixels(window) * 3;
         replay + canvas
     }
@@ -398,12 +300,8 @@ impl Stage {
     /// pixel on each side of the ratio, which is a fraction of a percent at
     /// any size worth drawing into and three orders of magnitude below a
     /// stretch anybody could see.
-    fn wanted(&self, window: &Window, longest_side: u32) -> UVec2 {
-        let canvas = Vec2::new(
-            window.physical_width() as f32,
-            window.physical_height() as f32,
-        )
-        .max(Vec2::splat(2.0));
+    fn wanted(&self, window: &UVec2, longest_side: u32) -> UVec2 {
+        let canvas = Vec2::new(window.x as f32, window.y as f32).max(Vec2::splat(2.0));
 
         let mut shrink = self.scale();
         // Memory: the budget is an area, so the factor that meets it is a
@@ -442,12 +340,7 @@ impl Stage {
     /// exists to catch.
     #[cfg(test)]
     pub(crate) fn measured(window: UVec2, samples: u32, footprint: Footprint) -> UVec2 {
-        let mut canvas = Window::default();
-        canvas
-            .resolution
-            .set_physical_resolution(window.x, window.y);
         Stage {
-            canvas: Handle::default(),
             step: 0,
             size: UVec2::ZERO,
             drawn: Self::SCALES[0],
@@ -457,258 +350,28 @@ impl Stage {
             footprint,
             asked: None,
         }
-        .wanted(&canvas, 8192)
-    }
-
-    /// The image the camera should be pointed at.
-    pub fn target(&self) -> RenderTarget {
-        RenderTarget::Image(ImageRenderTarget {
-            handle: self.canvas.clone(),
-            // The image is sized in physical pixels already — see
-            // `Self::wanted` — so its logical size and its physical size are
-            // the same thing and there is no second factor to apply. What the
-            // window's own scale factor does to the plates drawn over the top
-            // is `Actors::place_labels`' problem, and it reads it off the
-            // camera rather than being told.
-            scale_factor: 1.0,
-        })
-    }
-
-    /// The window camera, and the sheet the replay is shown on.
-    ///
-    /// Runs at `Startup` beside the rest of the spawns. Order against
-    /// [`crate::ui::timeline::Timeline::spawn`] does not matter: the backdrop
-    /// is held at a negative global depth, so it is behind the bar whichever of
-    /// them is built first. See [`Backdrop::PICTURE`] for the whole ladder.
-    pub fn spawn(mut commands: Commands, stage: Res<Stage>) {
-        commands.spawn((
-            Camera2d,
-            Camera {
-                // After the replay, which is what it is drawing.
-                order: 1,
-                ..default()
-            },
-            // Said out loud rather than left to be inferred. `bevy_ui` picks
-            // the highest-order camera pointed at the primary window and this
-            // is the only one that is — but "the only one" is a property of
-            // the scene that a second camera added later would quietly break,
-            // where this is not.
-            IsDefaultUiCamera,
-            // The window itself is never multisampled. Nothing is rasterised
-            // into it but one textured quad and the transport bar, both of
-            // them axis-aligned rectangles with no edge for a sample to find,
-            // so four samples here would be four times the bandwidth of the
-            // final target for a picture identical to the pixel.
-            Msaa::Off,
-        ));
-
-        commands.spawn((
-            Backdrop,
-            ImageNode {
-                image: stage.canvas.clone(),
-                // The node's size decides the image's, not the other way
-                // round: it is a window's worth of screen showing a target
-                // that may be two thirds of that on a side, and `Auto` would
-                // lay it out at its texture size and leave a band of
-                // background round it.
-                image_mode: NodeImageMode::Stretch,
-                ..default()
-            },
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-            // Behind every other root — the plates over the players' heads,
-            // the dip between two clips, the bar and the flight stick. See
-            // [`Backdrop::PICTURE`], which is where that order is set out.
-            GlobalZIndex(Backdrop::PICTURE),
-        ));
-    }
-
-    /// Keeps the image the size the window and the ladder say it should be,
-    /// and walks down the ladder when the frame cannot be afforded.
-    ///
-    /// Registered at the head of the `Update` chain so a resize lands on the
-    /// frame it was decided, rather than being drawn once at the old size
-    /// first.
-    pub fn fit(
-        mut stage: ResMut<Stage>,
-        mut images: ResMut<Assets<Image>>,
-        window: Single<&Window, With<PrimaryWindow>>,
-        quality: Res<Quality>,
-        cost: Res<FrameCost>,
-        time: Res<Time>,
-        // Asked rather than assumed. The largest texture a device will make is
-        // 2048 by the WebGL2 guarantee and 8192 or 16384 on anything with a
-        // desktop part in it, and the difference decides whether a very wide
-        // canvas is drawn at its own resolution or at two thirds of it. Held
-        // as an `Option` for the same reason the size starts at 2x2: this is
-        // one system that would rather return a frame late than not compile
-        // for want of a resource that was always going to be there.
-        device: Option<Res<RenderDevice>>,
-    ) {
-        // Before anything reads it: the footprint can still have moved in
-        // `PreStartup` — see the field's own note.
-        let canvas = UVec2::new(window.physical_width(), window.physical_height());
-        let samples = match quality.msaa() {
-            Msaa::Sample4 => 4,
-            _ => 1,
-        };
-        stage.footprint = quality.footprint();
-        stage.budget = Self::budget(canvas, samples, stage.footprint, stage.asked);
-
-        // Ahead of the resize, so a rung taken this frame is applied this
-        // frame rather than costing a second reallocation on the next one.
-        //
-        // Held off until the sampling tier has stopped moving. Both
-        // controllers read the same median and answer it the same way, so
-        // running them together would spend two corrections on one slow
-        // stretch — and the tier is the one to spend first: dropping from four
-        // samples to one costs nothing at the distance a replay is watched
-        // from, where every rung of this ladder costs a little sharpness
-        // everywhere.
-        if quality.settled() {
-            stage.review -= time.delta_secs();
-            if stage.review <= 0.0 {
-                stage.review = Self::REVIEW;
-                let median = cost.typical_frame_ms();
-                let missing = (Self::STRUGGLING_MS..Self::STALLED_MS).contains(&median);
-                // A comfortable reading and a stalled one both say the last
-                // one was not a measurement of a machine that is missing the
-                // display, so both put the count back to nothing. See
-                // [`Self::CONSECUTIVE`].
-                stage.missing = if missing { stage.missing + 1 } else { 0 };
-                if stage.missing >= Self::CONSECUTIVE && stage.step + 1 < Self::SCALES.len() {
-                    stage.step += 1;
-                    // Spent, so the next rung needs its own two readings
-                    // rather than walking the whole ladder down on the
-                    // strength of one slow stretch.
-                    stage.missing = 0;
-                    web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
-                        "match viewer — {median:.0} ms frames; drawing the replay at {:.0}% of the canvas",
-                        stage.scale() * 100.0,
-                    )));
-                }
-            }
-        }
-
-        let longest_side = device
-            .map(|device| device.limits().max_texture_dimension_2d)
-            .unwrap_or(Self::GUARANTEED_SIDE);
-        let wanted = stage.wanted(&window, longest_side);
-        if wanted == stage.size {
-            return;
-        }
-        let Some(mut canvas) = images.get_mut(&stage.canvas) else {
-            return;
-        };
-        canvas.resize(Extent3d {
-            width: wanted.x,
-            height: wanted.y,
-            depth_or_array_layers: 1,
-        });
-        stage.size = wanted;
-        stage.drawn = wanted.x as f32 / window.physical_width().max(1) as f32;
-        // Held rather than added: a resize FREES the old attachments, so
-        // accumulating would print the sum of every size the stage has ever
-        // been. See [`MemoryBill::hold`].
-        MemoryBill::hold(
-            Held::Stage,
-            Self::attachments(
-                wanted,
-                UVec2::new(window.physical_width(), window.physical_height()),
-                match quality.msaa() {
-                    Msaa::Sample4 => 4,
-                    _ => 1,
-                },
-            ),
-        );
-    }
-}
-
-impl FromWorld for Stage {
-    /// Built through `init_resource` rather than at `Startup`, because
-    /// `TvCamera::spawn` needs the handle and startup systems have no order
-    /// between them worth relying on. `Assets<Image>` exists from the moment
-    /// `DefaultPlugins` is added, which is before this runs.
-    fn from_world(world: &mut World) -> Self {
-        // One by one until the first `fit`, which is on the first frame: the
-        // window's size is not known here — winit has not adopted the canvas
-        // yet — and allocating a guess would mean allocating twice.
-        let size = UVec2::new(2, 2);
-        let mut canvas = Image::new_target_texture(
-            size.x,
-            size.y,
-            // Eight bits a channel, as the camera is not in HDR. Asking for
-            // more would double the bandwidth of every attachment in the
-            // frame, which is the opposite of the errand.
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-        );
-        // Bilinear, so the step back up to the canvas is a soft picture rather
-        // than a blocky one. It is also what makes the ladder viable at all:
-        // point sampling a target at 75% is visibly a smaller image stretched,
-        // where filtering it is simply less sharp.
-        canvas.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
-        // There is nothing in a render target worth carrying across a resize —
-        // the next frame overwrites every pixel of it — and the copy would
-        // want a `COPY_SRC` usage that `new_target_texture` does not ask for.
-        canvas.copy_on_resize = false;
-        // **And nothing worth holding on the CPU either.** `new_target_texture`
-        // fills a zeroed RGBA `Vec` the size of the whole image, and
-        // `RenderAssetUsages::default()` is `MAIN_WORLD | RENDER_WORLD`, so
-        // that buffer is not dropped after extraction — it is kept, resized on
-        // every rung of the ladder and every canvas change, and CLONED whole
-        // into the render world each time, for a texture no code on this side
-        // ever reads. At a 16-inch Retina canvas that is 30 MB held and 30 MB
-        // copied, on wasm32, where the module note in [`MemoryBill`] says the
-        // peak is permanent.
-        //
-        // Taking the data away rather than the usage: the image has to stay in
-        // the main world, because `fit` reaches for it by handle to resize it.
-        // With no data `Image::resize` only writes the descriptor, and
-        // `GpuImage::prepare_asset` takes its `create_texture` branch and
-        // uploads nothing — which is what a render target wanted in the first
-        // place.
-        canvas.data = None;
-
-        // Both read before the image is handed over, because the budget is
-        // decided once and for the life of the session: it answers to what
-        // KIND of machine this is, not to how the frame is going. `Quality`
-        // and the config are both in the world before `init_resource` reaches
-        // here — see the order in `MatchViewer::start`.
-        let samples = match world.resource::<Quality>().msaa() {
-            Msaa::Sample4 => 4,
-            _ => 1,
-        };
-        let asked = world.resource::<ViewerConfig>().stage;
-        let footprint = world.resource::<Quality>().footprint();
-        Stage {
-            canvas: world.resource_mut::<Assets<Image>>().add(canvas),
-            // The window has not been adopted yet, so this is the ceiling
-            // with nothing taken out of it for the canvas. `fit` re-derives it
-            // against the real one on the first frame, before the first
-            // allocation — see the field's own note.
-            budget: Self::budget(UVec2::ZERO, samples, footprint, asked),
-            footprint,
-            asked,
-            step: 0,
-            // Deliberately NOT `size`: the image was just built at 2x2 and this
-            // says what `fit` has been told about, so leaving them equal would
-            // have the first frame decide there was nothing to do.
-            size: UVec2::ZERO,
-            drawn: Self::SCALES[0],
-            missing: 0,
-            review: Self::REVIEW,
-        }
+        .wanted(&window, 8192)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_reviews_wait_for_the_sample_tier_then_only_step_down() {
+        let window = UVec2::new(1600, 900);
+        let mut quality = Quality::for_canvas(Footprint::Roomy, window, None);
+        let mut stage = Stage::new(&quality, None);
+        for _ in 0..4 {
+            assert_eq!(stage.resize(window, 8192, &quality, 3., 30.), window);
+        }
+        quality.confirm_device("Intel(R) UHD Graphics 620");
+        assert_eq!(stage.resize(window, 8192, &quality, 3., 30.), window);
+        let smaller = stage.resize(window, 8192, &quality, 3., 30.);
+        assert!(smaller.x < window.x && smaller.y < window.y);
+        assert_eq!(stage.resize(window, 8192, &quality, 3., 15.), smaller);
+    }
 
     /// What a desktop part reports, and what every test below assumes unless
     /// it is the one asking what happens when the device is smaller than the
@@ -726,7 +389,6 @@ mod tests {
     impl Stage {
         fn on(step: usize, window: UVec2, samples: u32) -> Stage {
             Stage {
-                canvas: Handle::default(),
                 step,
                 size: UVec2::ZERO,
                 drawn: Stage::SCALES[step],
@@ -739,15 +401,13 @@ mod tests {
         }
     }
 
-    fn canvas(width: u32, height: u32) -> Window {
-        let mut window = Window::default();
-        window.resolution.set_physical_resolution(width, height);
-        window
+    fn canvas(width: u32, height: u32) -> UVec2 {
+        UVec2::new(width, height)
     }
 
     /// How far the target's shape sits from the canvas's, as a share.
-    fn misshapen(window: &Window, target: UVec2) -> f32 {
-        let canvas = window.physical_width() as f32 / window.physical_height() as f32;
+    fn misshapen(window: &UVec2, target: UVec2) -> f32 {
+        let canvas = window.x as f32 / window.y as f32;
         let drawn = target.x as f32 / target.y as f32;
         (drawn / canvas - 1.0).abs()
     }
@@ -853,8 +513,7 @@ mod tests {
         }
     }
 
-    /// A canvas with no area yet — the first frame, before winit has adopted
-    /// it — must still produce a target something can be rendered into.
+    /// Before the first resize there must still be a drawable target.
     #[test]
     fn a_canvas_with_no_size_still_gets_a_target() {
         let wanted = stage(0).wanted(&canvas(0, 0), DESKTOP);

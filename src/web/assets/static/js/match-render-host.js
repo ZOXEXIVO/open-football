@@ -154,6 +154,8 @@ export class MatchRenderHost {
         let transfer = [];
         let timer;
         const image = new Image(width || undefined, height || undefined);
+        const cancel = () => image.removeAttribute("src");
+        this.signal.addEventListener("abort", cancel, { once: true });
         try {
             image.src = url;
             await Promise.race([
@@ -162,6 +164,7 @@ export class MatchRenderHost {
                     timer = setTimeout(() => reject(new Error("Portrait decode timed out")), 4000);
                 }),
             ]);
+            if (this.signal.aborted) return;
             if (image.naturalWidth > 2048 || image.naturalHeight > 2048) {
                 throw new Error("Oversized portrait");
             }
@@ -175,7 +178,8 @@ export class MatchRenderHost {
             // The viewer already has a fallback face.
         } finally {
             clearTimeout(timer);
-            image.removeAttribute("src");
+            this.signal.removeEventListener("abort", cancel);
+            cancel();
             URL.revokeObjectURL(url);
         }
         if (!this.signal.aborted) {
@@ -315,22 +319,34 @@ export async function startRenderWorker({canvas, module, config, glueUrl, worker
     return new Promise((resolve) => {
         let transferred = false;
         let stopped = false;
+        let timer;
+        const terminate = () => {
+            clearTimeout(timer);
+            worker.terminate();
+        };
         const stop = () => {
             if (stopped) {
                 return;
             }
             stopped = true;
-            worker.terminate();
             signal.removeEventListener("abort", stop);
+            if (transferred) {
+                // Allow the worker to drop its session. A failed worker may
+                // never acknowledge, so do not depend on it for termination.
+                timer = setTimeout(terminate, 500);
+                try { worker.postMessage({ type: "stop" }); } catch { terminate(); }
+            } else {
+                terminate();
+            }
             resolve(false);
         };
         signal.addEventListener("abort", stop, { once: true });
         function report(error) {
+            if (stopped) return;
             if (transferred) {
                 fail(error);
-            } else {
-                stop();
             }
+            stop();
         }
         worker.addEventListener("error", (event) => {
             event.preventDefault();
@@ -338,6 +354,10 @@ export async function startRenderWorker({canvas, module, config, glueUrl, worker
         });
         worker.addEventListener("messageerror", () => report("match renderer worker response could not be read"));
         worker.addEventListener("message", ({ data }) => {
+            if (data.type === "stopped") {
+                terminate();
+                return;
+            }
             if (stopped) {
                 return;
             }

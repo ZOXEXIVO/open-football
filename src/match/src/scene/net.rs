@@ -26,16 +26,11 @@
 //!   ball hit into the top corner peels the netting off the crossbar.
 
 use crate::art::textures::Textures;
-use crate::broadcast::lineup::Lineup;
-use crate::players::actors::{Actors, BallState};
-use crate::recording::playback::Playback;
+use crate::players::actors::Actors;
+use crate::render::mesh::{Indices, Mesh as PanelMesh};
 use crate::scene::field::Field;
-use crate::scene::pitch::Pitch;
-use bevy::asset::RenderAssetUsages;
-use bevy::light::NotShadowCaster;
-use bevy::mesh::Indices;
-use bevy::prelude::*;
-use bevy::render::render_resource::PrimitiveTopology;
+use glam::{Mat4, Quat, UVec2, Vec2, Vec3};
+pub(crate) mod goals;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// One deformable face of a goal net, and the state of the wave running
@@ -46,7 +41,6 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 /// is what lets the side netting drop from the crossbar to the back bar
 /// rather than standing as a rectangle. `normal` points out of the goal,
 /// which is the way the ball pushes.
-#[derive(Component)]
 pub struct NetPanel {
     /// Undisturbed vertex positions, relative to the entity's translation.
     /// The mesh is rewritten from these every frame rather than accumulated,
@@ -142,7 +136,7 @@ impl NetPanel {
         edge_near: f32,
         edge_far: f32,
         steps: UVec2,
-    ) -> (Self, Mesh) {
+    ) -> (Self, PanelMesh) {
         let (nx, ny) = (steps.x.max(1), steps.y.max(1));
         let capacity = ((nx + 1) * (ny + 1)) as usize;
         let mut rest = Vec::with_capacity(capacity);
@@ -183,16 +177,13 @@ impl NetPanel {
 
         let positions: Vec<[f32; 3]> = rest.iter().map(|p| [p.x, p.y, p.z]).collect();
         let normals = vec![[normal.x, normal.y, normal.z]; positions.len()];
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            // Read back and rewritten whenever the ball is in the goal, so
-            // the vertex data has to stay in the main world.
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(indices));
+        let mesh = PanelMesh {
+            positions,
+            normals,
+            uv: uvs,
+            indices: Some(Indices::new(indices)),
+            ..Default::default()
+        };
 
         (
             NetPanel {
@@ -280,18 +271,11 @@ impl NetPanel {
     }
 
     /// Write the current deformation into `mesh`.
-    fn shape(&self, mesh: &mut Mesh) {
+    fn shape(&self, positions: &mut [[f32; 3]]) {
         let swing = self.amplitude * self.phase.cos();
-        let positions: Vec<[f32; 3]> = self
-            .rest
-            .iter()
-            .zip(self.param.iter())
-            .map(|(rest, param)| {
-                let point = rest + self.normal * (swing * self.weight(*rest, *param));
-                [point.x, point.y, point.z]
-            })
-            .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        for ((target, rest), param) in positions.iter_mut().zip(&self.rest).zip(&self.param) {
+            *target = (*rest + self.normal * (swing * self.weight(*rest, *param))).to_array();
+        }
     }
 
     /// How much of the deflection this vertex takes: a Gaussian around the
@@ -365,216 +349,92 @@ impl Netting {
     /// is in the goal, and it grazes the boundary as it settles.
     const RELEASE: f32 = Self::GIVE_SIDE;
 
-    pub fn spawn(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
-    ) {
-        let frame = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.97, 0.97, 0.97),
-            perceptual_roughness: 0.5,
-            ..default()
-        });
-        // The cords come from the texture's alpha, so the base colour carries
-        // only their brightness — tinting it as well would darken the twine
-        // twice. `cull_mode: None` because a goal is looked into from the
-        // front and out of from behind.
-        //
-        // **Unlit, and that is a statement about the geometry rather than a
-        // shortcut.** A panel's normal is a fiction here: the surface being
-        // drawn is not a sheet facing one way, it is a mesh of cylinders
-        // facing every way at once, so from any angle some part of every cord
-        // has the light on it. Shaded as a sheet, the side panels — whose
-        // normals point at the touchlines — came out a dark grey mesh against
-        // the grass, and a goal net is white from wherever you stand. The
-        // stadium is lit from four corners (`Pitch::SUN` and the fills), so
-        // there is no shadow here for the diffuse term to be earning either.
-        let cords = Textures::netting(images);
-        let netting = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.88, 0.90, 0.92),
-            base_color_texture: Some(cords),
-            alpha_mode: AlphaMode::Blend,
-            cull_mode: None,
-            double_sided: true,
-            unlit: true,
-            ..default()
-        });
-
-        // **The frame is built on the INNER faces, which is where the Laws
-        // measure a goal and where the physics keeps its posts.** Each
-        // member's axis therefore sits one radius OUTSIDE the nominal
-        // dimension: the posts wide of the mouth and the bar above it. Put
-        // the axes on the nominal lines instead — which is what this used to
-        // do — and half of every member hangs inside the goal, so a shot the
-        // engine scores is drawn passing through the woodwork and a shot the
-        // engine rebounds is drawn missing it.
-        let half_goal = Field::PHYSICS_GOAL_HALF_WIDTH;
-        let post_axis = half_goal + Self::POST_RADIUS;
-        let bar_axis = Field::PHYSICS_GOAL_HEIGHT + Self::POST_RADIUS;
-        // The upright runs from the grass to the underside of the bar.
-        let post = Pitch::stock(meshes, Cylinder::new(Self::POST_RADIUS, bar_axis).into());
-        let bar = Pitch::stock(
-            meshes,
-            Cylinder::new(Self::POST_RADIUS, (post_axis + Self::POST_RADIUS) * 2.0).into(),
+    fn posts(side: f32) -> [Mat4; 3] {
+        let r = Self::POST_RADIUS;
+        let x = side * Field::HALF_LENGTH;
+        let z = Field::PHYSICS_GOAL_HALF_WIDTH + r;
+        let height = Field::PHYSICS_GOAL_HEIGHT + r;
+        let post = |at| {
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(r, height, r),
+                Quat::IDENTITY,
+                Vec3::new(x, height * 0.5, at),
+            )
+        };
+        let bar = Mat4::from_scale_rotation_translation(
+            Vec3::new(r, 2. * (z + r), r),
+            Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(x, height, 0.),
         );
-        let back_height = Field::NET_BACK_HEIGHT;
-
-        for side in [-1.0f32, 1.0] {
-            let goal_line = side * Field::HALF_LENGTH;
-            // Out of the goal, for this end, is away from the pitch.
-            let out = Vec3::new(side, 0.0, 0.0);
-
-            for post_side in [-1.0f32, 1.0] {
-                commands.spawn((
-                    Mesh3d(post.clone()),
-                    MeshMaterial3d(frame.clone()),
-                    Transform::from_xyz(goal_line, bar_axis * 0.5, post_side * post_axis),
-                ));
-            }
-
-            commands.spawn((
-                Mesh3d(bar.clone()),
-                MeshMaterial3d(frame.clone()),
-                Transform::from_xyz(goal_line, bar_axis, 0.0)
-                    .with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-            ));
-
-            // Back panel — the one that bags when a shot goes in.
-            Self::panel(
-                commands,
-                meshes,
-                &netting,
-                Vec3::new(goal_line + side * Field::NET_DEPTH, 0.0, 0.0),
-                Vec3::Z,
-                Vec3::Y,
-                out,
-                half_goal,
-                back_height,
-                back_height,
-                Self::BACK_STEPS,
-            );
-
-            // Side panels: a trapezoid each, full crossbar height at the goal
-            // line falling to the back bar's height at the back.
-            for post_side in [-1.0f32, 1.0] {
-                Self::panel(
-                    commands,
-                    meshes,
-                    &netting,
-                    Vec3::new(
-                        goal_line + side * Field::NET_DEPTH * 0.5,
-                        0.0,
-                        post_side * half_goal,
-                    ),
-                    out,
-                    Vec3::Y,
-                    Vec3::new(0.0, 0.0, post_side),
-                    Field::NET_DEPTH * 0.5,
-                    Field::PHYSICS_GOAL_HEIGHT,
-                    back_height,
-                    Self::SIDE_STEPS,
-                );
-            }
-
-            // Roof netting, sloping from the crossbar down to the back bar.
-            // Its own "up" runs along the slope and its normal is the
-            // perpendicular of that, tilted back over the goal.
-            let slope = Vec3::new(
-                side * Field::NET_DEPTH,
-                back_height - Field::PHYSICS_GOAL_HEIGHT,
-                0.0,
-            );
-            let length = slope.length();
-            let along = slope / length;
-            let above = Vec3::new(-along.y * side, along.x * side, 0.0).normalize();
-            Self::panel(
-                commands,
-                meshes,
-                &netting,
-                Vec3::new(goal_line, Field::PHYSICS_GOAL_HEIGHT, 0.0),
-                Vec3::Z,
-                along,
-                above,
-                half_goal,
-                length,
-                length,
-                Self::ROOF_STEPS,
-            );
-        }
+        [post(-z), post(z), bar]
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn panel(
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        material: &Handle<StandardMaterial>,
-        origin: Vec3,
-        across: Vec3,
-        up: Vec3,
-        normal: Vec3,
-        half_across: f32,
-        edge_near: f32,
-        edge_far: f32,
-        steps: UVec2,
-    ) {
-        let (panel, mesh) = NetPanel::build(
-            origin,
-            across,
-            up,
-            normal,
-            half_across,
-            edge_near,
-            edge_far,
-            steps,
+    fn panels(side: f32) -> [(NetPanel, PanelMesh); 4] {
+        let goal_line = side * Field::HALF_LENGTH;
+        let back_height = Field::NET_BACK_HEIGHT;
+        let half_goal = Field::PHYSICS_GOAL_HALF_WIDTH;
+        let out = Vec3::X * side;
+        let back = NetPanel::build(
+            Vec3::new(goal_line + side * Field::NET_DEPTH, 0., 0.),
+            Vec3::Z,
+            Vec3::Y,
+            out,
+            half_goal,
+            back_height,
+            back_height,
+            Self::BACK_STEPS,
         );
-        commands.spawn((
-            NotShadowCaster,
-            Mesh3d(Pitch::stock(meshes, mesh)),
-            MeshMaterial3d(material.clone()),
-            // The vertices already carry the panel's world orientation, so
-            // the entity only has to be moved to its origin.
-            Transform::from_translation(origin),
-            panel,
-        ));
+        let flank = |sign: f32| {
+            NetPanel::build(
+                Vec3::new(
+                    goal_line + side * Field::NET_DEPTH * 0.5,
+                    0.,
+                    sign * half_goal,
+                ),
+                out,
+                Vec3::Y,
+                Vec3::Z * sign,
+                Field::NET_DEPTH * 0.5,
+                Field::PHYSICS_GOAL_HEIGHT,
+                back_height,
+                Self::SIDE_STEPS,
+            )
+        };
+        let slope = Vec3::new(
+            side * Field::NET_DEPTH,
+            back_height - Field::PHYSICS_GOAL_HEIGHT,
+            0.,
+        );
+        let length = slope.length();
+        let along = slope / length;
+        let above = Vec3::new(-along.y * side, along.x * side, 0.).normalize();
+        let roof = NetPanel::build(
+            Vec3::new(goal_line, Field::PHYSICS_GOAL_HEIGHT, 0.),
+            Vec3::Z,
+            along,
+            above,
+            half_goal,
+            length,
+            length,
+            Self::ROOF_STEPS,
+        );
+        [back, flank(-1.), flank(1.), roof]
     }
 
     /// The back panel of the right-hand goal, built exactly as `spawn`
     /// builds it. Exists so the deformation can be interrogated without a
     /// GPU — see the tests below.
     #[cfg(test)]
-    fn back_panel() -> (NetPanel, Mesh) {
-        NetPanel::build(
-            Vec3::new(Field::HALF_LENGTH + Field::NET_DEPTH, 0.0, 0.0),
-            Vec3::Z,
-            Vec3::Y,
-            Vec3::X,
-            Field::PHYSICS_GOAL_HALF_WIDTH,
-            Field::NET_BACK_HEIGHT,
-            Field::NET_BACK_HEIGHT,
-            Self::BACK_STEPS,
-        )
+    fn back_panel() -> (NetPanel, PanelMesh) {
+        Self::panels(1.).into_iter().nth(0).unwrap()
     }
 
     /// The near-touchline side panel of the right-hand goal, built exactly
     /// as `spawn` builds it. This is the panel a shot that misses wide
     /// passes closest to, so it is the one the miss test needs.
     #[cfg(test)]
-    fn side_panel() -> (NetPanel, Mesh) {
-        NetPanel::build(
-            Vec3::new(
-                Field::HALF_LENGTH + Field::NET_DEPTH * 0.5,
-                0.0,
-                Field::PHYSICS_GOAL_HALF_WIDTH,
-            ),
-            Vec3::X,
-            Vec3::Y,
-            Vec3::Z,
-            Field::NET_DEPTH * 0.5,
-            Field::PHYSICS_GOAL_HEIGHT,
-            Field::NET_BACK_HEIGHT,
-            Self::SIDE_STEPS,
-        )
+    fn side_panel() -> (NetPanel, PanelMesh) {
+        Self::panels(1.).into_iter().nth(2).unwrap()
     }
 
     /// Is the ball inside one of the two goals?
@@ -693,38 +553,6 @@ impl Netting {
             Field::PHYSICS_GOAL_HEIGHT + (Field::NET_BACK_HEIGHT - Field::PHYSICS_GOAL_HEIGHT) * t;
         mesh + Self::GIVE_SIDE * 4.0 * t * (1.0 - t)
     }
-
-    /// Push the netting around with the ball, once per frame.
-    pub fn ripple(
-        ball: Res<BallState>,
-        playback: Res<Playback>,
-        lineup: Res<Lineup>,
-        time: Res<Time>,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut panels: Query<(&mut NetPanel, &Mesh3d)>,
-    ) {
-        // On the same clock as the ball that pushes it: a paused replay holds
-        // the netting where it was, wobble and all.
-        let delta = playback
-            .match_delta(lineup.on(), time.delta_secs())
-            .min(0.1);
-        if delta <= 0.0 && !playback.seeked {
-            return;
-        }
-        // Resolved once for the whole net rather than per panel: it is a
-        // question about the BALL, and asking it ten times invites ten
-        // different answers — which is precisely how the side panels came
-        // to disagree with the back one about what "in the goal" means.
-        let contact = Self::inside_a_goal(ball.position).then_some(ball.position);
-        for (mut panel, handle) in &mut panels {
-            if !panel.absorb(contact, Actors::BALL_RADIUS, delta) {
-                continue;
-            }
-            if let Some(mut mesh) = meshes.get_mut(&handle.0) {
-                panel.shape(&mut mesh);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -732,17 +560,12 @@ mod tests {
     use super::*;
 
     /// Read the mesh's positions back out.
-    fn positions(mesh: &Mesh) -> Vec<Vec3> {
-        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-            Some(bevy::mesh::VertexAttributeValues::Float32x3(values)) => {
-                values.iter().map(|p| Vec3::from(*p)).collect()
-            }
-            _ => panic!("the panel has no positions"),
-        }
+    fn positions(mesh: &PanelMesh) -> Vec<Vec3> {
+        mesh.positions.iter().copied().map(Vec3::from).collect()
     }
 
     /// Furthest any vertex has been pushed along the panel's outward normal.
-    fn deepest(panel: &NetPanel, mesh: &Mesh) -> f32 {
+    fn deepest(panel: &NetPanel, mesh: &PanelMesh) -> f32 {
         positions(mesh)
             .iter()
             .zip(panel.rest.iter())
@@ -764,7 +587,7 @@ mod tests {
             0.0,
         );
         assert!(panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
-        panel.shape(&mut mesh);
+        panel.shape(&mut mesh.positions);
         let reach = deepest(&panel, &mesh);
         assert!(
             reach > 0.45,
@@ -788,7 +611,7 @@ mod tests {
             Field::PHYSICS_GOAL_HALF_WIDTH + 0.2,
         );
         assert!(panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
-        panel.shape(&mut mesh);
+        panel.shape(&mut mesh.positions);
         let reach = deepest(&panel, &mesh);
         assert!(
             reach > 0.15,
@@ -806,7 +629,7 @@ mod tests {
         // First call reports nothing to do…
         assert!(!panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
         // …and if something does write the mesh, it writes it flat.
-        panel.shape(&mut mesh);
+        panel.shape(&mut mesh.positions);
         assert!(deepest(&panel, &mesh).abs() < 1.0e-6);
     }
 
@@ -821,7 +644,7 @@ mod tests {
             0.0,
         );
         panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0);
-        panel.shape(&mut mesh);
+        panel.shape(&mut mesh.positions);
         assert!(deepest(&panel, &mesh) > 0.4, "it starts bagged");
         // Ball gone. Four seconds of frames, sampling what the ring has left
         // at one second — a net is visually dead well inside that, even
@@ -831,7 +654,7 @@ mod tests {
         for frame in 0..240 {
             if panel.absorb(None, Actors::BALL_RADIUS, 1.0 / 60.0) {
                 ringing += 1;
-                panel.shape(&mut mesh);
+                panel.shape(&mut mesh.positions);
             }
             if frame == 59 {
                 after_a_second = deepest(&panel, &mesh).abs();
@@ -878,7 +701,7 @@ mod tests {
             );
             let contact = Netting::inside_a_goal(ball).then_some(ball);
             panel.absorb(contact, Actors::BALL_RADIUS, 1.0 / 60.0);
-            panel.shape(&mut mesh);
+            panel.shape(&mut mesh.positions);
             let reach = deepest(&panel, &mesh).abs();
             assert!(
                 reach < 1.0e-6,
@@ -1012,20 +835,14 @@ mod tests {
     /// featureless surface for the eye to track.
     #[test]
     fn the_netting_texture_is_cords_and_holes() {
-        let mut images = Assets::<Image>::default();
-        let handle = Textures::netting(&mut images);
-        let image = images.get(&handle).expect("texture was added");
-        let data = image.data.as_ref().expect("texture has pixels");
-        // A repeating net texture MUST carry a mip chain — see
-        // `Textures::mipped_netting`. Without one the cords sample to dotted
-        // lines at any distance, which was the state the net was screenshotted
-        // in.
-        let levels = image.texture_descriptor.mip_level_count;
+        let image = Textures::cords();
+        let levels = image.levels().len();
+        let (base, data) = image.levels().next().unwrap();
         assert!(
             levels > 1,
             "the netting has to be pre-filtered, got {levels} mip level(s)"
         );
-        let size = image.texture_descriptor.size.width as usize;
+        let size = base.width as usize;
         assert_eq!(
             1 << (levels - 1),
             size,

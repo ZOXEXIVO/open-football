@@ -16,13 +16,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# Bevy systems take their world access as parameters, so wide signatures and
-# nested `Query<(..), (With<..>, Without<..>)>` types are the idiom; Bevy's own
-# templates allow both lints.
+[[example]]
+name = "webgl"
+crate-type = ["cdylib"]
+
 [lints.clippy]
 all = { level = "deny", priority = -1 }
-too_many_arguments = "allow"
-type_complexity = "allow"
+absolute_paths = "deny"
 too_many_lines = "deny"
 
 [lints.rust]
@@ -35,69 +35,23 @@ unfulfilled_lint_expectations = "deny"
 # drawn from, and an index that means "tone 8" here has to mean "tone 8"
 # there. Carries no dependencies of its own — see its manifest.
 shared = { path = "../shared" }
-# Hand-picked rather than a feature collection: the collections drag in audio,
-# glTF, sprites, gamepads and the desktop windowing backends, none of which a
-# replay viewer in a browser tab has any use for.
-# `default_font` is deliberately absent: it compiles in `FiraMono-subset.ttf`,
-# which cannot spell half the squad list. `Typeface` fills the same slot with the
-# faces the web UI uses — see `fonts/README.md`.
-bevy = { version = "0.20.1", default-features = false, features = [
-    "async_executor",
-    # FXAA, and only FXAA of the four it carries. It is what stands in for
-    # multisampling on hardware that cannot pay for multisampling — see
-    # `quality`, which explains why the choice is between two kinds of
-    # antialiasing rather than between having it and not. Costs a handful of
-    # kilobytes: SMAA's lookup tables are behind their own `smaa_luts` feature
-    # and are deliberately not taken, and TAA and DLSS compile to nothing
-    # without their components on a camera.
-    "bevy_anti_alias",
-    "bevy_asset",
-    "bevy_camera",
-    "bevy_color",
-    "bevy_core_pipeline",
-    "bevy_image",
-    "bevy_input_focus",
-    "bevy_light",
-    "bevy_log",
-    "bevy_material",
-    "bevy_mesh",
-    "bevy_pbr",
-    "bevy_render",
-    "bevy_shader",
-    "bevy_text",
-    "bevy_ui",
-    "bevy_ui_render",
-    "bevy_window",
-    "bevy_winit",
-    "keyboard",
-    "ktx2",
-    "mouse",
-    "std",
-    "tonemapping_luts",
-    # A finger is not a mouse: winit reports one through `WindowEvent::Touch`,
-    # and without this feature those messages have nowhere to land — every
-    # gesture over the canvas would simply never arrive. It is also what inserts
-    # `Touches`, which `bevy_ui`'s own focus system takes unconditionally, so it
-    # is what makes a TAP on the transport bar register at all.
-    "touch",
-    "webgl2",
-    "zstd_rust",
-] }
-# The rasteriser behind Bevy's own text, taken as a direct dependency so the
-# print on the back of a shirt can be set in the SAME face as the label over
-# the player's head — see `typeface::Stencil`. Costs nothing in the artefact:
-# `bevy_text` already compiles it in, this only names it.
+bytemuck = "1.25"
+glam = "0.33.12"
+log = "0.4"
+web-time = "1.1"
+
+# One rasterizer for shirt printing and overlay text.
 swash = "0.2.10"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3"
-raw-window-handle = "0.6.2"
 web-sys = { version = "0.3", features = [
     "console",
     "Headers",
     "Request",
     "RequestCache",
     "RequestInit",
+    "AbortController",
     "AbortSignal",
     "Response",
     "Window",
@@ -127,11 +81,20 @@ web-sys = { version = "0.3", features = [
     "CanvasRenderingContext2d",
     "ImageData",
     "MouseEvent",
+    "PointerEvent",
+    "DomRect",
     "WheelEvent",
-    # Asking the browser what it is about to draw with, before anything is
-    # drawn — see `quality::Quality::probe`. A throwaway context on a
-    # throwaway canvas; the viewer's own canvas belongs to wgpu.
     "WebGl2RenderingContext",
+    "WebGlBuffer",
+    "WebGlContextAttributes",
+    "WebGlPowerPreference",
+    "WebGlFramebuffer",
+    "WebGlProgram",
+    "WebGlRenderbuffer",
+    "WebGlShader",
+    "WebGlTexture",
+    "WebGlUniformLocation",
+    "WebGlVertexArrayObject",
     "WebglDebugRendererInfo",
     # …and asking what KIND of machine it is, which the renderer string cannot
     # say: Safari removed the extension above, so every iPhone and iPad answers
@@ -152,11 +115,7 @@ web-sys = { version = "0.3", features = [
     # Focusing the canvas on load, so the flight keys answer the first press.
     "HtmlElement",
     "FocusOptions",
-    # The stadium's own sound, synthesised in the browser rather than
-    # downloaded — see `sound/mod.rs`, which explains why `bevy_audio` is
-    # absent from the feature list above and why nothing here is a file. The
-    # whole soundtrack is these nodes and four seconds of pink noise the crate
-    # generates for itself.
+    # The stadium mix is synthesized through Web Audio.
     "AudioContext",
     "AudioContextState",
     "BaseAudioContext",

@@ -83,12 +83,17 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
     const fail = error => {
         if (signal.aborted) return;
         startup.abort();
+        if (!loader.isConnected) canvas.before(loader);
+        loader.classList.remove("clear");
         loader.classList.add("failed");
         status.textContent = "Viewer failed to start. " + error;
     };
     const starting = () => { status.textContent = "Preparing the match"; };
     document.addEventListener("match-viewer-progress", ({detail}) => {
         if (signal.aborted) return;
+        if (["squad", "recording", "ready"].includes(detail.phase) && document.activeElement === document.body) {
+            canvas.focus({preventScroll: true});
+        }
         if (detail.phase === "ready") {
             loader.remove();
         } else if (detail.phase === "building") {
@@ -97,8 +102,9 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
             loader.classList.add("clear");
             status.textContent = detail.phase === "squad" ? "Preparing the teams" : "Loading replay";
         }
-    });
-    document.addEventListener("match-viewer-error", event => fail(event.detail));
+    }, {signal});
+    document.addEventListener("match-viewer-error", event => fail(event.detail), {signal});
+    canvas.addEventListener("webglcontextlost", () => fail("Graphics context lost"), {signal});
     window.addEventListener("pagehide", () => startup.abort(), {once: true});
     window.addEventListener("pageshow", event => {
         if (event.persisted && signal.aborted) window.location.reload();
@@ -121,7 +127,12 @@ body { background: #0e1419; color: #c8d6e0; font-family: -apple-system, BlinkMac
         if (signal.aborted) return;
         const glue = await import(glueUrl);
         await glue.default({module_or_path: module});
-        if (!signal.aborted) glue.MatchViewer.start(JSON.stringify(config));
+        if (signal.aborted) return;
+        signal.addEventListener("abort", () => {
+            glue.MatchViewer.stop();
+            canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+        }, {once: true});
+        glue.MatchViewer.start(JSON.stringify(config));
     }
     if (config) start().catch(fail);
 </script>

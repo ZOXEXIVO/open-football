@@ -1,13 +1,16 @@
 //! Material previews and geometry checks for the runtime home surfaces.
 use super::surface::{Pattern, Style, Surface};
 use super::*;
-
-impl Pitch {
-    /// Charge the same grid used by the selected desktop or handheld tier.
-    pub(crate) fn sample_turf(stature: Stature, tier: Tier) -> Mesh {
-        Surface::from_id(0).for_tier(tier).mesh(Upkeep::of(stature))
-    }
-}
+#[cfg(test)]
+use std::collections::HashSet;
+#[cfg(test)]
+use std::env::var;
+#[cfg(test)]
+use std::fs::create_dir_all;
+#[cfg(test)]
+use std::fs::write;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[test]
 fn stands_leave_each_others_corner_rows_clear() {
@@ -17,7 +20,7 @@ fn stands_leave_each_others_corner_rows_clear() {
         let stadium = Stature::of(&VenueInfo {
             capacity,
             attendance: capacity,
-            ..default()
+            ..Default::default()
         });
         let banks = Stands::plan(stadium);
         let side = banks
@@ -52,11 +55,10 @@ fn chalk_stays_on_the_recorded_pitch() {
     }
     for kept in [0., 1.] {
         let paint = Textures::chalk(kept);
-        assert!(paint.texture_descriptor.mip_level_count > 1);
+        assert!(paint.levels().len() > 1);
         assert!(
             paint
-                .data
-                .unwrap()
+                .into_bytes()
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -67,23 +69,19 @@ fn chalk_stays_on_the_recorded_pitch() {
 
 #[test]
 fn blade_mips_keep_their_mean_and_flatten_at_distance() {
-    let mut images = Assets::<Image>::default();
-    let turf = Textures::turf(&mut images, Pitch::MOWN);
-    let color = images.get(&turf.albedo).unwrap();
-    let relief = images.get(&turf.relief).unwrap();
-    assert_eq!(
-        color.texture_descriptor.size,
-        relief.texture_descriptor.size
-    );
-    let levels = relief.texture_descriptor.mip_level_count;
-    assert_eq!(color.texture_descriptor.mip_level_count, levels);
+    let grass = Textures::grass(Pitch::MOWN);
+    let color = grass.albedo;
+    let relief = grass.relief;
+    assert_eq!(color.levels().len(), relief.levels().len());
+    assert_eq!((color.anisotropy, relief.anisotropy), (16, 4));
     let mut offset = 0;
     let mut previous = None;
-    for level in 0..levels {
-        let side = color.width() >> level;
-        let end = offset + (side * side * 4) as usize;
-        let rgb = &color.data.as_ref().unwrap()[offset..end];
-        let normal = &relief.data.as_ref().unwrap()[offset..end];
+    for (level, ((base, rgb), (map, normal))) in color.levels().zip(relief.levels()).enumerate() {
+        assert_eq!(base, map);
+        assert_eq!(base.width, base.height);
+        assert_eq!(base.bytes.start, offset);
+        let side = base.width;
+        let end = base.bytes.end;
         let mean = rgb
             .as_chunks::<4>()
             .0
@@ -118,8 +116,8 @@ fn blade_mips_keep_their_mean_and_flatten_at_distance() {
         }
         offset = end;
     }
-    assert_eq!(offset, color.data.as_ref().unwrap().len());
-    assert_eq!(offset, relief.data.as_ref().unwrap().len());
+    assert_eq!(offset, color.bytes());
+    assert_eq!(offset, relief.bytes());
 }
 
 #[test]
@@ -142,41 +140,23 @@ fn replay_style_ids_round_trip_and_old_documents_keep_the_original_field() {
         assert_eq!(fallback.colour(), Vec3::ONE);
         assert_eq!(fallback.tile(), Pitch::TURF_TILE);
         let mesh = fallback.mesh(Upkeep::at(1.0));
-        for attribute in [
-            Mesh::ATTRIBUTE_POSITION,
-            Mesh::ATTRIBUTE_COLOR,
-            Mesh::ATTRIBUTE_UV_0,
-        ] {
-            assert_eq!(mesh.attribute(attribute), original.attribute(attribute));
-        }
+        assert_eq!(mesh.positions, original.positions);
+        assert_eq!(mesh.colors, original.colors);
+        assert_eq!(mesh.uv, original.uv);
     }
 }
 
 #[test]
 fn upkeep_changes_condition_without_changing_style_or_geometry() {
-    use bevy::mesh::VertexAttributeValues;
     for id in 1..=20 {
         let surface = Surface::from_id(id);
         let kept = surface.mesh(Upkeep::at(1.0));
         for condition in [0.0, 0.5] {
             let worn = surface.mesh(Upkeep::at(condition));
-            assert_eq!(
-                kept.attribute(Mesh::ATTRIBUTE_POSITION),
-                worn.attribute(Mesh::ATTRIBUTE_POSITION)
-            );
-            assert_eq!(
-                kept.attribute(Mesh::ATTRIBUTE_UV_0),
-                worn.attribute(Mesh::ATTRIBUTE_UV_0)
-            );
-            assert_ne!(
-                kept.attribute(Mesh::ATTRIBUTE_COLOR),
-                worn.attribute(Mesh::ATTRIBUTE_COLOR)
-            );
-            let Some(VertexAttributeValues::Float32x4(colours)) =
-                worn.attribute(Mesh::ATTRIBUTE_COLOR)
-            else {
-                panic!()
-            };
+            assert_eq!(kept.positions, worn.positions);
+            assert_eq!(kept.uv, worn.uv);
+            assert_ne!(kept.colors, worn.colors);
+            let colours = &worn.colors;
             assert!(colours.iter().flatten().all(|c| c.is_finite() && *c > 0.0));
         }
     }
@@ -184,7 +164,6 @@ fn upkeep_changes_condition_without_changing_style_or_geometry() {
 
 #[test]
 fn candidate_surfaces_are_complete_and_finite() {
-    use bevy::mesh::VertexAttributeValues;
     let catalogue = Style::catalogue();
     assert_eq!(catalogue.len(), 20);
     assert_eq!(
@@ -194,7 +173,7 @@ fn candidate_surfaces_are_complete_and_finite() {
             .count(),
         10
     );
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     for (index, candidate) in catalogue.iter().enumerate() {
         assert_eq!(
             candidate.id,
@@ -212,29 +191,24 @@ fn candidate_surfaces_are_complete_and_finite() {
             candidate.pattern == Pattern::Plain
         );
         let mesh = Surface::from_id(index as u8 + 1).mesh(Upkeep::at(1.0));
-        for attribute in [
-            Mesh::ATTRIBUTE_POSITION,
-            Mesh::ATTRIBUTE_NORMAL,
-            Mesh::ATTRIBUTE_UV_0,
-            Mesh::ATTRIBUTE_COLOR,
-            Mesh::ATTRIBUTE_TANGENT,
+        mesh.validate().unwrap();
+        let positions = &mesh.positions;
+        let count = positions.len();
+        for channel in [
+            positions.as_flattened(),
+            mesh.normals.as_flattened(),
+            mesh.uv.as_flattened(),
+            mesh.colors.as_flattened(),
+            mesh.tangents.as_flattened(),
         ] {
-            let finite = match mesh.attribute(attribute).unwrap() {
-                VertexAttributeValues::Float32x2(v) => v.iter().flatten().all(|x| x.is_finite()),
-                VertexAttributeValues::Float32x3(v) => v.iter().flatten().all(|x| x.is_finite()),
-                VertexAttributeValues::Float32x4(v) => v.iter().flatten().all(|x| x.is_finite()),
-                _ => panic!("unexpected attribute"),
-            };
-            assert!(finite, "{} {}", candidate.id, candidate.name);
+            assert!(
+                channel.len() >= 2 * count && channel.iter().all(|x| x.is_finite()),
+                "{} {}",
+                candidate.id,
+                candidate.name
+            );
         }
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!()
-        };
-        let Some(Indices::U32(indices)) = mesh.indices() else {
-            panic!()
-        };
+        let indices = mesh.indices.as_ref().expect("field indices").to_vec();
         let mut area = 0.0;
         for triangle in indices.as_chunks::<3>().0 {
             let [a, b, c] = [
@@ -260,16 +234,12 @@ fn candidate_surfaces_are_complete_and_finite() {
 #[test]
 #[ignore = "writes field review images; requires MATCH_FIELD_REVIEW"]
 fn dump_field_candidates() {
-    let directory = std::path::PathBuf::from(
-        std::env::var("MATCH_FIELD_REVIEW").expect("set MATCH_FIELD_REVIEW"),
-    );
-    std::fs::create_dir_all(&directory).unwrap();
-    let mut images = Assets::<Image>::default();
-    let grass = Textures::turf(&mut images, Pitch::MOWN);
-    let render = |id: &str, mesh: &Mesh| {
+    let directory = PathBuf::from(var("MATCH_FIELD_REVIEW").expect("set MATCH_FIELD_REVIEW"));
+    create_dir_all(&directory).unwrap();
+    let grass = Textures::grass(Pitch::MOWN);
+    let render = |id: &str, mesh: &SurfaceMesh| {
         let (width, height, pixels) = super::tests::overhead(
             mesh,
-            &images,
             &grass,
             Vec2::new(-Field::HALF_LENGTH, -Field::HALF_WIDTH),
             Vec2::new(Field::HALF_LENGTH, Field::HALF_WIDTH),
@@ -280,7 +250,7 @@ fn dump_field_candidates() {
             pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
             "{id}: uncovered pixels"
         );
-        std::fs::write(directory.join(format!("{id}.rgba")), pixels).unwrap();
+        write(directory.join(format!("{id}.rgba")), pixels).unwrap();
         println!("{id}: {width}x{height}");
     };
     render(
@@ -297,21 +267,14 @@ fn dump_field_candidates() {
 
 #[test]
 fn desktop_grass_retains_the_recorded_boundary_and_extra_detail() {
-    use bevy::mesh::VertexAttributeValues;
     for id in [0, 1, 7, 11] {
         let surface = Surface::from_id(id);
         let upkeep = Upkeep::at(1.);
         let small = surface.for_tier(Tier::PostProcessed).mesh(upkeep);
         let detailed = surface.for_tier(Tier::Multisampled).mesh(upkeep);
-        assert!(detailed.count_vertices() > 3 * small.count_vertices());
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            detailed.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!()
-        };
-        let Some(Indices::U32(indices)) = detailed.indices() else {
-            panic!()
-        };
+        assert!(detailed.positions.len() > 3 * small.positions.len());
+        let positions = &detailed.positions;
+        let indices = detailed.indices.as_ref().expect("field indices").to_vec();
         let mut area = 0.0;
         for face in indices.as_chunks::<3>().0 {
             let [a, b, c] = face.map(|i| Vec3::from(positions[i as usize]));

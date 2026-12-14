@@ -1,6 +1,8 @@
 use js_sys::{Object, Promise, Reflect, global};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{CustomEvent, CustomEventInit, DedicatedWorkerGlobalScope, window};
+use web_sys::{
+    AbortSignal, CustomEvent, CustomEventInit, DedicatedWorkerGlobalScope, RequestInit, window,
+};
 
 pub(crate) struct Browser;
 
@@ -9,11 +11,13 @@ impl Browser {
         global().dyn_into().ok()
     }
 
-    pub fn fetch(url: &str) -> Option<Promise> {
+    pub fn fetch(url: &str, signal: &AbortSignal) -> Option<Promise> {
+        let options = RequestInit::new();
+        options.set_signal(Some(signal));
         if let Some(window) = window() {
-            return Some(window.fetch_with_str(url));
+            return Some(window.fetch_with_str_and_init(url, &options));
         }
-        Some(Self::worker()?.fetch_with_str(url))
+        Some(Self::worker()?.fetch_with_str_and_init(url, &options))
     }
 
     pub fn origin() -> Option<String> {

@@ -34,7 +34,7 @@ impl Style {
 }
 
 /// Chosen once during bring-up and reused by the surrounding grass.
-#[derive(Resource, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct Surface {
     style: Option<&'static Style>,
     cell: f32,
@@ -59,7 +59,7 @@ impl Surface {
         self
     }
 
-    pub(super) fn mesh(self, upkeep: Upkeep) -> Mesh {
+    pub(super) fn mesh(self, upkeep: Upkeep) -> SurfaceMesh {
         self.style.map_or_else(
             || Sward::mow(upkeep, Pitch::TURF_TILE, self.cell),
             |style| style.mesh(upkeep, self.cell),
@@ -76,7 +76,7 @@ impl Surface {
 }
 
 impl Style {
-    pub(super) fn mesh(&self, upkeep: Upkeep, cell: f32) -> Mesh {
+    pub(super) fn mesh(&self, upkeep: Upkeep, cell: f32) -> SurfaceMesh {
         let mut sward = Sward {
             positions: Vec::new(),
             normals: Vec::new(),

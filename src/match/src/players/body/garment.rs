@@ -17,16 +17,16 @@ impl Garment {
         )
     }
 
-    pub(super) fn binds() -> Vec<Mat4> {
-        vec![
+    pub(super) fn binds() -> [Mat4; 3] {
+        [
             Mat4::IDENTITY,
             Self::shoulder(-1.0).inverse(),
             Self::shoulder(1.0).inverse(),
         ]
     }
 
-    pub(super) fn shorts_binds() -> Vec<Mat4> {
-        vec![
+    pub(super) fn shorts_binds() -> [Mat4; 3] {
+        [
             Mat4::IDENTITY,
             Mat4::from_translation(Vec3::X * Physique::HIP_SPREAD),
             Mat4::from_translation(Vec3::NEG_X * Physique::HIP_SPREAD),
@@ -391,14 +391,13 @@ impl Garment {
                 *n = Self::folds(Vec3::from(*p), Vec3::from(*n), pattern.shorts).to_array();
             }
         }
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(indices))
+        Mesh {
+            positions,
+            normals,
+            uv: uvs,
+            indices: Some(Indices::new(indices)),
+            ..Mesh::default()
+        }
     }
 
     /// Split triangles at the cuff boundary. Each face samples one swatch, while
@@ -471,11 +470,7 @@ impl Garment {
     /// Added after merging the collar, so every attribute has the same length.
     pub(super) fn skin(mesh: &mut Mesh, grain: Grain, keeper: bool) {
         let pattern = Pattern::new(grain, keeper);
-        let positions = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let positions = mesh.positions.as_slice();
         let mut joints = Vec::with_capacity(positions.len());
         let mut weights = Vec::with_capacity(positions.len());
         for &p in positions {
@@ -484,21 +479,12 @@ impl Garment {
             joints.push([0, if p.x < 0.0 { 1 } else { 2 }, 0, 0]);
             weights.push([1.0 - arm, arm, 0.0, 0.0]);
         }
-        mesh.insert_attribute(
-            Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(joints),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
-        mesh.generate_skinned_mesh_bounds()
-            .expect("shirt weights match its vertices");
+        mesh.joints = joints;
+        mesh.weights = weights;
     }
 
     pub(super) fn skin_shorts(mesh: &mut Mesh) {
-        let positions = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let positions = mesh.positions.as_slice();
         let mut weights = Vec::with_capacity(positions.len());
         for &p in positions {
             let leg = Relief::fade((-p[1] - 0.025) / 0.17);
@@ -509,13 +495,8 @@ impl Garment {
             weights.push([1.0 - leg, leg * (1.0 - right), leg * right, 0.0]);
         }
         let count = weights.len();
-        mesh.insert_attribute(
-            Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(vec![[0, 1, 2, 0]; count]),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
-        mesh.generate_skinned_mesh_bounds()
-            .expect("shorts weights match their vertices");
+        mesh.joints = vec![[0, 1, 2, 0]; count];
+        mesh.weights = weights;
     }
 
     #[cfg(test)]
@@ -552,26 +533,10 @@ impl Garment {
 
     #[cfg(test)]
     fn deform(mut mesh: Mesh, transforms: &[Mat4]) -> Mesh {
-        let Some(VertexAttributeValues::Uint16x4(joints)) =
-            mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-        else {
-            unreachable!()
-        };
-        let Some(VertexAttributeValues::Float32x4(weights)) =
-            mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-        else {
-            unreachable!()
-        };
-        let positions = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
-        let normals = mesh
-            .attribute(Mesh::ATTRIBUTE_NORMAL)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let joints = &mesh.joints;
+        let weights = &mesh.weights;
+        let positions = mesh.positions.as_slice();
+        let normals = mesh.normals.as_slice();
         let mut moved = Vec::new();
         let mut turned = Vec::new();
         for index in 0..positions.len() {
@@ -591,8 +556,8 @@ impl Garment {
                     .to_array(),
             );
         }
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, moved);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, turned);
+        mesh.positions = moved;
+        mesh.normals = turned;
         mesh
     }
 }
@@ -618,71 +583,53 @@ mod tests {
 
     #[test]
     fn assembled_clothes_use_each_players_own_joints() {
-        use crate::players::kit::HairStyle;
-        let mut meshes = Assets::<Mesh>::default();
-        let mut binds = Assets::<SkinnedMeshInverseBindposes>::default();
-        let mut parts = BodyParts::new(&mut meshes, Grain::SPARE);
-        parts.bind_clothes(&mut binds);
-        let outfit = Outfit {
-            profile: Default::default(),
-            kit: Handle::default(),
-            limb: Handle::default(),
-            strip: 0,
-            boots: Handle::default(),
-            skin: Handle::default(),
-            face: Handle::default(),
-            hands: Handle::default(),
-            hair: Handle::default(),
-            hair_style: HairStyle::Shaved,
-            number: None,
-            name: None,
-            name_front: None,
-        };
-        let mut world = World::new();
+        use super::super::rig::Rig;
+        let mut meshes = Drafts::default();
+        let parts = BodyParts::new(&mut meshes, Grain::SPARE);
         for keeper in [false, true] {
-            let owner = world.spawn(Transform::default()).id();
-            Footballer::assemble(&mut world.commands(), owner, &parts, &outfit, keeper);
-            world.flush();
-        }
-        let mut count = 0;
-        for (entity, shirt, mesh, chest) in world
-            .query::<(Entity, &SkinnedMesh, &Mesh3d, &Joint)>()
-            .iter(&world)
-        {
-            count += 1;
-            assert_eq!(shirt.joints.len(), 3);
-            assert_eq!(shirt.joints[0], entity);
-            let shorts = matches!(chest.limb, Limb::Pelvis);
-            assert!(shorts || matches!(chest.limb, Limb::Torso));
-            assert_eq!(binds.get(&shirt.inverse_bindposes).unwrap().len(), 3);
-            assert!(world.get::<DynamicSkinnedMeshBounds>(entity).is_some());
-            if shorts {
-                assert_eq!(mesh.0, parts.pelvis);
-            } else {
-                assert!(mesh.0 == parts.torso || mesh.0 == parts.torso_long);
-            }
-            for (index, side) in [(1, -1.0), (2, 1.0)] {
-                let arm = world.get::<Joint>(shirt.joints[index]).unwrap();
+            let rig = Rig::new(keeper);
+            let shirt = if keeper { Part::TorsoLong } else { Part::Torso };
+            for (part, slots, binds) in [
+                (shirt, rig.shirt, Garment::binds()),
+                (Part::Pelvis, rig.shorts, Garment::shorts_binds()),
+            ] {
+                let mesh = meshes.get(parts.standard(part)).unwrap();
+                mesh.validate().unwrap();
+                assert_eq!(binds.len(), slots.len());
+                assert_eq!(mesh.joints.len(), mesh.positions.len());
+                assert!(
+                    mesh.joints
+                        .iter()
+                        .flatten()
+                        .all(|&id| usize::from(id) < slots.len())
+                );
+                let shorts = part == Part::Pelvis;
+                let trunk = &rig.bones[slots[0]];
                 assert!(if shorts {
-                    matches!(arm.limb, Limb::Hip)
+                    matches!(trunk.limb(), Limb::Pelvis)
                 } else {
-                    matches!(arm.limb, Limb::Shoulder)
+                    matches!(trunk.limb(), Limb::Torso)
                 });
-                assert_eq!(arm.side, side);
-                assert_eq!(arm.owner, chest.owner);
+                for (index, side) in [(1, -1.), (2, 1.)] {
+                    let limb = &rig.bones[slots[index]];
+                    assert!(if shorts {
+                        matches!(limb.limb(), Limb::Hip)
+                    } else {
+                        matches!(limb.limb(), Limb::Shoulder)
+                    });
+                    assert_eq!(limb.side(), side);
+                    assert_eq!(limb.parent, (!shorts).then_some(slots[0]));
+                }
             }
+            assert!(meshes.get(&parts.head).unwrap().joints.is_empty());
+            assert_eq!(
+                rig.bones
+                    .iter()
+                    .filter(|b| matches!(b.limb(), Limb::Head))
+                    .count(),
+                1
+            );
         }
-        assert_eq!(count, 4);
-        let heads = world
-            .query::<(&Joint, &Mesh3d, Option<&SkinnedMesh>)>()
-            .iter(&world)
-            .filter(|(joint, _, _)| matches!(joint.limb, Limb::Head))
-            .map(|(_, mesh, skin)| {
-                assert_eq!(mesh.0, parts.head);
-                assert!(skin.is_none());
-            })
-            .count();
-        assert_eq!(heads, 2);
     }
 
     fn root(parents: &mut [usize], mut at: usize) -> usize {
@@ -701,21 +648,9 @@ mod tests {
                 Garment::shirt(grain, true),
                 Garment::shorts(grain),
             ] {
-                let positions = mesh
-                    .attribute(Mesh::ATTRIBUTE_POSITION)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                let normals = mesh
-                    .attribute(Mesh::ATTRIBUTE_NORMAL)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                let Some(VertexAttributeValues::Float32x2(uvs)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_UV_0)
-                else {
-                    panic!("shirt UVs")
-                };
+                let positions = mesh.positions.as_slice();
+                let normals = mesh.normals.as_slice();
+                let uvs = &mesh.uv;
                 let mut parents: Vec<_> = (0..positions.len()).collect();
                 let mut seams = HashMap::new();
                 // The only duplicate vertices are colour boundaries. Weld
@@ -732,7 +667,7 @@ mod tests {
                         seams.insert(key, index);
                     }
                 }
-                let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+                let indices: Vec<_> = mesh.indices.as_ref().unwrap().iter().collect();
                 for tri in indices.as_chunks::<3>().0 {
                     let first = root(&mut parents, tri[0]);
                     for &index in &tri[1..] {
@@ -761,21 +696,9 @@ mod tests {
             for keeper in [false, true] {
                 let mut mesh = Garment::shirt(grain, keeper);
                 Garment::skin(&mut mesh, grain, keeper);
-                let positions = mesh
-                    .attribute(Mesh::ATTRIBUTE_POSITION)
-                    .unwrap()
-                    .as_float3()
-                    .unwrap();
-                let Some(VertexAttributeValues::Uint16x4(joints)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-                else {
-                    panic!("shirt joints")
-                };
-                let Some(VertexAttributeValues::Float32x4(weights)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-                else {
-                    panic!("shirt weights")
-                };
+                let positions = mesh.positions.as_slice();
+                let joints = &mesh.joints;
+                let weights = &mesh.weights;
                 let rest = [
                     Mat4::IDENTITY,
                     Garment::shoulder(-1.0),

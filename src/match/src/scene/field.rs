@@ -1,4 +1,4 @@
-use bevy::prelude::Vec3;
+use glam::Vec3;
 
 /// The pitch as the match engine sees it: an 840 x 545 grid with the origin in
 /// one corner. One grid unit is 0.125 m, so the playing surface is
@@ -78,5 +78,23 @@ impl Field {
             z,
             (y - Self::UNITS_Y * 0.5) * Self::METERS_PER_UNIT,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Vec3};
+
+    #[test]
+    fn pitch_is_centred_in_metres_with_unscaled_height() {
+        assert_eq!(Field::to_world(420., 272.5, 0.), Vec3::ZERO);
+        for (x, sx) in [(0., -1.), (840., 1.)] {
+            for (y, sy) in [(0., -1.), (545., 1.)] {
+                assert_eq!(
+                    Field::to_world(x, y, 2.44),
+                    Vec3::new(sx * 52.5, 2.44, sy * 34.0625)
+                );
+            }
+        }
     }
 }

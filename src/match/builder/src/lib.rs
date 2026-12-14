@@ -1,4 +1,4 @@
-//! Compiles the Bevy replay viewer to WebAssembly and stages it for embedding.
+//! Compiles the replay viewer to WebAssembly and stages it for embedding.
 //!
 //! Meant to be called from a `build.rs`; every entry point reports failure as a
 //! human-readable string rather than panicking, because a machine without the
@@ -23,7 +23,6 @@ pub struct MatchViewer;
 impl MatchViewer {
     pub const TARGET: &'static str = "wasm32-unknown-unknown";
     pub const OUT_NAME: &'static str = "match_viewer";
-    const WORKER_FRAME: &'static str = include_str!("worker-frame.js");
     /// Set to skip the (slow) wasm build and keep whatever is already staged.
     pub const SKIP_ENV: &'static str = "OPEN_FOOTBALL_SKIP_MATCH_VIEWER";
 
@@ -37,27 +36,22 @@ impl MatchViewer {
 
     /// Tells cargo which viewer sources should trigger a rebuild.
     pub fn watch(crate_dir: &Path) {
-        println!("cargo:rerun-if-changed={}", crate_dir.join("src").display());
-        println!(
-            "cargo:rerun-if-changed={}",
-            crate_dir.join("Cargo.toml").display()
-        );
-        // The viewer's one path dependency, and the only source outside its
-        // own directory that ends up inside the wasm. Left off this list it
-        // would go stale in exactly the way it exists to prevent: the server
-        // would rebuild against a new palette and the viewer would keep
-        // shipping the old one, and every player would change colour on the
-        // way to the pitch.
-        if let Some(workspace) = crate_dir.parent() {
-            println!(
-                "cargo:rerun-if-changed={}",
-                workspace.join("shared").join("src").display()
-            );
+        // Cargo watches directories recursively. This includes the GLSL,
+        // lookup table and parser embedded alongside the Rust modules.
+        for path in [
+            "src",
+            "fonts",
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo/config.toml",
+        ] {
+            println!("cargo:rerun-if-changed={}", crate_dir.join(path).display());
         }
-        println!(
-            "cargo:rerun-if-changed={}",
-            crate_dir.join(".cargo").join("config.toml").display()
-        );
+        if let Some(workspace) = crate_dir.parent() {
+            for path in ["shared/src", "shared/Cargo.toml"] {
+                println!("cargo:rerun-if-changed={}", workspace.join(path).display());
+            }
+        }
         println!("cargo:rerun-if-env-changed={}", Self::SKIP_ENV);
     }
 
@@ -68,26 +62,24 @@ impl MatchViewer {
     /// Builds the viewer and writes `match_viewer.js.gz` and
     /// `match_viewer_bg.wasm.gz` into `assets_dir`.
     ///
-    /// Cheap when nothing moved. The nested cargo build settles in well under a
-    /// second once its target dir is warm, but wasm-bindgen and a level-9 gzip
-    /// over ~30 MB of Bevy cost seconds every time, and the build script re-runs
-    /// for reasons that have nothing to do with the viewer — a stylesheet edit
-    /// is enough. So the compiled wasm is fingerprinted and the rest of the
-    /// pipeline is skipped whole when that fingerprint matches what is already
-    /// staged.
+    /// A web-only edit can run the build script again. Reuse staged bytes
+    /// when the compiled module, staging recipe and output hashes match.
     pub fn stage(crate_dir: &Path, assets_dir: &Path) -> Result<(), String> {
         let wasm = Self::compile(crate_dir)?;
         let fingerprint = Self::fingerprint(&wasm)?;
         let staging = Self::staging(crate_dir, assets_dir);
 
-        if Self::staged(assets_dir) && Self::stamp(&staging).as_deref() == Some(&fingerprint) {
+        if Self::cached(&staging, assets_dir, &fingerprint) {
             return Self::census(&staging, assets_dir);
         }
 
         Self::bindgen(&wasm, &staging)?;
         Self::optimize(&staging)?;
         Self::compress(&staging, assets_dir)?;
-        Self::stamp_write(&staging, &fingerprint)?;
+        Self::stamp_write(
+            &staging,
+            &format!("{fingerprint}:{}", Self::version(assets_dir)),
+        )?;
         Self::census(&staging, assets_dir)
     }
 
@@ -172,29 +164,10 @@ impl MatchViewer {
 
     /// Runs binaryen over the bindgen output, in place.
     ///
-    /// **The pass that matters is inlining, and what it buys is not bytes.**
-    /// The module leaves LLVM with 167,840 function bodies whose median length
-    /// is 57 bytes — better than half of them fit in a cache line — because
-    /// `opt-level = "z"` is under instruction to outline rather than inline,
-    /// and fat LTO does not merge across the final link the way binaryen does.
-    /// A JavaScript engine is billed per FUNCTION at `WebAssembly.Module`
-    /// construction, not per byte: it materialises a callee and a metadata
-    /// vector for each one. V8 defers that until a function is first called and
-    /// so never pays for most of them; JavaScriptCore does it eagerly for the
-    /// whole module, which is why a module this shape opens in Chrome and
-    /// kills the tab in Safari on both macOS and iOS. Collapsing tens of
-    /// thousands of 57-byte bodies into their callers is the only lever in this
-    /// pipeline that moves that count.
-    ///
-    /// Measured on the artefact this replaced: 25,573,425 bytes to 20,815,970,
-    /// a fifth of the module, in about two minutes.
-    ///
-    /// ⚠ **The feature set has to be named.** `Bindgen` strips every custom
-    /// section, `target_features` included, so nothing in the artefact records
-    /// that `.cargo/config.toml` built it with `+simd128` — and binaryen
-    /// refuses to parse a `v128` opcode it was not told to expect. These are
-    /// the features LLVM emits for this target, not a wish list; dropping one
-    /// that is actually present fails the parse rather than degrading.
+    /// Inlining also reduces the number of functions browsers need to
+    /// compile. Record both sizes and the function count on each build.
+    /// Bindgen strips target_features, so enable the SIMD instructions used
+    /// by the viewer explicitly in Binaryen.
     fn optimize(staging: &Path) -> Result<(), String> {
         let wasm = staging.join(format!("{}_bg.wasm", Self::OUT_NAME));
         let optimized = wasm.with_extension("opt.wasm");
@@ -221,8 +194,19 @@ impl MatchViewer {
             .map_err(|error| format!("could not read {}: {}", wasm.display(), error))?;
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
-        Self::WORKER_FRAME.hash(&mut hasher);
+        // Invalidate derived output when the binding or compression recipe
+        // changes, even for an identical compiler artifact.
+        include_bytes!("lib.rs").hash(&mut hasher);
+        include_bytes!("../Cargo.toml").hash(&mut hasher);
         Ok(format!("{:x}", hasher.finish()))
+    }
+
+    fn cached(staging: &Path, assets_dir: &Path, fingerprint: &str) -> bool {
+        Self::staged(assets_dir)
+            && staging
+                .join(format!("{}_bg.wasm", Self::OUT_NAME))
+                .is_file()
+            && Self::stamp(staging) == Some(format!("{fingerprint}:{}", Self::version(assets_dir)))
     }
 
     fn stamp_path(staging: &Path) -> PathBuf {
@@ -292,6 +276,9 @@ impl MatchViewer {
     /// Short content hash of the staged viewer, for cache busting. `"none"`
     /// when nothing is staged.
     pub fn version(assets_dir: &Path) -> String {
+        if !Self::staged(assets_dir) {
+            return "none".to_string();
+        }
         let Ok(bytes) = fs::read(assets_dir.join(Self::wasm_file())) else {
             return "none".to_string();
         };
@@ -320,18 +307,16 @@ impl MatchViewer {
 
         let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let mut command = Command::new(cargo);
-        command
-            .current_dir(crate_dir)
-            .args(["build", "--release", "--target", Self::TARGET]);
+        command.current_dir(crate_dir).args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            Self::TARGET,
+        ]);
 
-        // A build script inherits the outer build's cargo environment whole:
-        // the outer target directory, the outer rustflags, the calling
-        // package's features, and — the one that actually bites — the host's
-        // `CARGO_CFG_*` view of the world. wgpu's build script reads
-        // `CARGO_CFG_WINDOWS` to decide whether to enable its Vulkan backend,
-        // so leaving it in place makes a WebAssembly build reach for Vulkan and
-        // fail to compile. Cargo sets the right values for the nested build
-        // itself; the job here is purely to stop the wrong ones from surviving.
+        // The nested build needs its own target settings, features, flags
+        // and output directory, independent of the consuming host.
         for (key, _) in env::vars() {
             if key.starts_with("CARGO_CFG_")
                 || key.starts_with("CARGO_FEATURE_")
@@ -413,10 +398,7 @@ impl MatchViewer {
 
     /// Moves the wasm-bindgen output into `assets_dir`, gzipped.
     ///
-    /// The viewer is ~30 MB of Bevy, wgpu and naga. Storing it pre-compressed
-    /// cuts that to about a quarter both in the binary and on the wire, and the
-    /// servers pass the bytes through untouched under `Content-Encoding: gzip`
-    /// — nothing ever holds the inflated copy.
+    /// Both hosts serve these bytes directly under Content-Encoding gzip.
     fn compress(staging: &Path, assets_dir: &Path) -> Result<(), String> {
         fs::create_dir_all(assets_dir)
             .map_err(|error| format!("could not create {}: {}", assets_dir.display(), error))?;
@@ -434,12 +416,8 @@ impl MatchViewer {
             format!("{}_bg.wasm", Self::OUT_NAME),
         ] {
             let source = staging.join(&name);
-            let mut bytes = fs::read(&source)
+            let bytes = fs::read(&source)
                 .map_err(|error| format!("could not read {}: {}", source.display(), error))?;
-            if name.ends_with(".js") {
-                // The worker needs access to the generated WebGL imports.
-                bytes.extend_from_slice(Self::WORKER_FRAME.as_bytes());
-            }
             let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
             encoder
                 .write_all(&bytes)
@@ -503,6 +481,36 @@ impl MatchViewer {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "binds the webgl example under MATCH_REVIEW_DIR"]
+    fn bind_review_example() {
+        let output = PathBuf::from(env::var_os("MATCH_REVIEW_DIR").unwrap());
+        let wasm = env::var_os("MATCH_REVIEW_WASM")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("target/wasm32-unknown-unknown/release/examples/webgl.wasm")
+            });
+        MatchViewer::bindgen(&wasm, &output.join("example")).unwrap();
+    }
+
+    /// Independent of either host's cache. An old consumer build must never
+    /// be able to supply both sides of the comparison.
+    #[test]
+    #[ignore = "stages a release into a new MATCH_REVIEW_DIR/viewer directory"]
+    fn stage_review_viewer() {
+        assert!(!MatchViewer::skipped());
+        let output = PathBuf::from(env::var_os("MATCH_REVIEW_DIR").unwrap());
+        let viewer = output.join("viewer");
+        fs::create_dir(&viewer).expect("use a fresh review directory");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        MatchViewer::stage(source, &viewer).unwrap();
+        assert!(MatchViewer::staged(&viewer));
+        fs::write(output.join("version"), MatchViewer::version(&viewer)).unwrap();
+    }
+
     /// One `() -> ()` type, two functions of it, two empty bodies.
     const TWO_FUNCTIONS: [u8; 28] = [
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
@@ -510,6 +518,132 @@ mod tests {
         0x03, 0x03, 0x02, 0x00, 0x00, // function section
         0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, // code section
     ];
+
+    #[test]
+    fn only_a_complete_matching_bundle_is_a_cache_hit() {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        use std::process::id;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("target")
+            .join(format!("staging-test-{}", id()));
+        let staged = root.join("output");
+        let assets = root.join("assets");
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&staged).unwrap();
+        MatchViewer::ensure_placeholders(&assets).unwrap();
+        assert!(!MatchViewer::staged(&assets));
+        assert_eq!(MatchViewer::version(&assets), "none");
+        let js = b"export class MatchViewer {}";
+        fs::write(staged.join("match_viewer.js"), js).unwrap();
+        let raw = staged.join("match_viewer_bg.wasm");
+        fs::write(&raw, TWO_FUNCTIONS).unwrap();
+        let input = MatchViewer::fingerprint(&raw).unwrap();
+        MatchViewer::compress(&staged, &assets).unwrap();
+        let version = MatchViewer::version(&assets);
+        assert_ne!(version, "none");
+        MatchViewer::stamp_write(&staged, &format!("{input}:{version}")).unwrap();
+        assert!(MatchViewer::cached(&staged, &assets, &input));
+        assert_eq!(
+            MatchViewer::inflated_bytes(&assets),
+            TWO_FUNCTIONS.len() as u64
+        );
+        for (file, expected) in [
+            (MatchViewer::script_file(), js.as_slice()),
+            (MatchViewer::wasm_file(), TWO_FUNCTIONS.as_slice()),
+        ] {
+            let gz = fs::read(assets.join(file)).unwrap();
+            let mut decoded = Vec::new();
+            GzDecoder::new(gz.as_slice())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, expected);
+        }
+        let script = assets.join(MatchViewer::script_file());
+        fs::write(&script, b"stale").unwrap();
+        assert_ne!(MatchViewer::version(&assets), version);
+        assert!(!MatchViewer::cached(&staged, &assets, &input));
+        fs::remove_file(script).unwrap();
+        assert_eq!(MatchViewer::version(&assets), "none");
+        MatchViewer::compress(&staged, &assets).unwrap();
+        assert_eq!(MatchViewer::version(&assets), version);
+        fs::write(&raw, &TWO_FUNCTIONS[..8]).unwrap();
+        let next = MatchViewer::fingerprint(&raw).unwrap();
+        assert!(!MatchViewer::cached(&staged, &assets, &next));
+        MatchViewer::compress(&staged, &assets).unwrap();
+        assert_ne!(MatchViewer::version(&assets), version);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the wasm target and a writable MATCH_REVIEW_DIR"]
+    fn rebuild_embedded_shader() {
+        let root = PathBuf::from(env::var_os("MATCH_REVIEW_DIR").unwrap());
+        let source = root.join("staging-fixture");
+        let assets = source.join("viewer");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(source.join("src")).unwrap();
+        fs::write(
+            source.join("Cargo.toml"),
+            r#"[workspace]
+[package]
+name = "match_viewer"
+version = "0.0.0"
+edition = "2024"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+wasm-bindgen = "=0.2.130"
+"#,
+        )
+        .unwrap();
+        let lib = source.join("src/lib.rs");
+        let shader = source.join("src/scene.frag");
+        let code = r#"use wasm_bindgen::prelude::*;
+#[wasm_bindgen]
+pub struct Fixture;
+#[wasm_bindgen]
+impl Fixture {
+    pub fn shader() -> u32 {
+        u32::from(include_bytes!("scene.frag")[0]) + 3
+    }
+}
+"#;
+        fs::write(&lib, code).unwrap();
+        fs::write(&shader, "a").unwrap();
+        assert!(
+            Command::new("cargo")
+                .current_dir(&source)
+                .args(["generate-lockfile", "--offline"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let stage = || {
+            MatchViewer::stage(&source, &assets).unwrap();
+            MatchViewer::version(&assets)
+        };
+        let first = stage();
+        assert_ne!(first, "none");
+        let stamp = MatchViewer::stamp_path(&MatchViewer::staging(&source, &assets));
+        let modified = || fs::metadata(&stamp).unwrap().modified().unwrap();
+        let created = modified();
+        assert_eq!(first, stage());
+        assert_eq!(created, modified());
+        fs::write(&shader, "b").unwrap();
+        let second = stage();
+        assert_ne!(first, second);
+        fs::write(&lib, code.replace("+ 3", "+ 8")).unwrap();
+        let third = stage();
+        assert_ne!(second, third);
+        fs::remove_file(assets.join(MatchViewer::script_file())).unwrap();
+        assert!(!MatchViewer::staged(&assets));
+        assert_eq!(third, stage());
+    }
 
     #[test]
     fn counts_the_bodies_in_the_code_section() {
