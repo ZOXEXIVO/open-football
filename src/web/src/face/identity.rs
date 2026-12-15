@@ -80,7 +80,7 @@ pub enum Moustache {
 /// — cheekbone height, jaw corner, crown shape, philtrum — used to be the
 /// same for every man, which is why a squad read as one face in wigs. These
 /// axes move the scaffolding itself. All in −1..1 except where noted.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Structure {
     /// Cheekbone height: high Slavic cheekbones vs low-slung ones
     pub zygo_dy: f32,
@@ -107,7 +107,7 @@ pub struct Structure {
 }
 
 /// Continuous departures from the archetype, all roughly in −2..2.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Morph {
     /// Skull breadth
     pub width: f32,
@@ -155,6 +155,34 @@ pub struct Morph {
     pub brow_ridge: f32,
 }
 
+/// Soft tissue and hair develop at different rates on the same skull.
+#[derive(Clone, Copy, Debug)]
+pub struct Aging {
+    pub maturity: f32,
+    pub fullness: f32,
+    pub lids: f32,
+    pub brow: f32,
+    pub folds: f32,
+    pub recession: f32,
+    pub grey: f32,
+}
+
+impl Aging {
+    fn new(age: u8, width: f32, silver: f32, m: &Morph) -> Self {
+        let progress = |start: f32, years: f32| ((age as f32 - start) / years).clamp(0.0, 1.0);
+        let fill = progress(17.0, 20.0);
+        Self {
+            maturity: progress(16.0 + width * 2.0, 11.0),
+            fullness: -1.1 + width * 1.2 + fill * (2.4 + width * 0.5),
+            lids: progress(22.0 - m.lid_heavy * 3.0, 18.0),
+            brow: progress(27.0 + m.brow_ridge * 2.0, 14.0),
+            folds: progress(23.0 + m.cheek, 17.0),
+            recession: progress(25.0 + width * 3.0, 12.0),
+            grey: progress(29.0, 9.0) * (silver * 0.45 + 0.18 * progress(33.0, 5.0)),
+        }
+    }
+}
+
 pub struct Identity {
     pub look: Appearance,
     pub phenotype: Phenotype,
@@ -176,16 +204,13 @@ pub struct Identity {
     pub moustache: Option<Moustache>,
     /// Asymmetry offsets (x, y)
     pub asym: (f32, f32),
-    /// Age-driven face width
-    pub fw: f32,
+    pub age: Aging,
     pub morph: Morph,
     pub structure: Structure,
     /// Photographic head tilt in degrees
     pub tilt: f32,
     /// Slight head turn, −1..1: the far side of the face narrows
     pub turn: f32,
-    /// Grey hair share 0..1
-    pub grey: f32,
 }
 
 impl Identity {
@@ -203,13 +228,13 @@ impl Identity {
         let marks = rng.range(5);
         let (beard, moustache) = Self::facial_hair(rng, ph, age);
         let asym = (rng.frange(-0.8, 0.8), rng.frange(-0.5, 0.5));
-        let fw = Self::face_width(rng, age);
+        let width = rng.frange(0.0, 1.0);
         let morph = Self::morph(rng);
         let tilt = rng.frange(-3.0, 3.0);
         let turn = rng.frange(-1.0, 1.0);
         let hairline = Self::hairline(rng, age);
         let part_side = if rng.chance(50) { -1.0 } else { 1.0 };
-        let grey = Self::grey(rng, age);
+        let silver = rng.frange(0.0, 1.0);
 
         // The scaffolding axes, drawn LAST off the stream: every draw above
         // keeps the order (and so the value) it had before these existed,
@@ -232,12 +257,11 @@ impl Identity {
             beard,
             moustache,
             asym,
-            fw,
+            age: Aging::new(age, width, silver, &morph),
             morph,
             structure,
             tilt,
             turn,
-            grey,
         }
     }
 
@@ -348,8 +372,10 @@ impl Identity {
         let (bn, bd) = ph.beard_mul();
         let bc = ((bc as u16 * bn / bd).min(85)) as u8;
         let mc = ((mc as u16 * bn / bd).min(70)) as u8;
-        let grown = bc > 0 && rng.chance(bc);
-        let lip_hair = mc > 0 && rng.chance(mc);
+        // Even a zero-percent roll consumes one draw. Keep the adult stream
+        // for every birthday so grooming never moves the bones or the pose.
+        let grown = rng.chance(bc);
+        let lip_hair = rng.chance(mc);
         let beard_v = rng.range(5);
         let mst_v = rng.range(4);
         let beard = grown.then_some(match beard_v {
@@ -366,17 +392,6 @@ impl Identity {
             _ => Moustache::Walrus,
         });
         (beard, moustache)
-    }
-
-    fn face_width(rng: &mut AppearanceRng, age: u8) -> f32 {
-        // Face width by age — soft tissue fills out through the twenties
-        match age {
-            0..=19 => rng.frange(-1.1, 0.1),
-            20..=24 => rng.frange(-0.5, 0.8),
-            25..=29 => rng.frange(0.0, 1.6),
-            30..=34 => rng.frange(0.8, 2.4),
-            _ => rng.frange(1.3, 3.0),
-        }
     }
 
     fn morph(rng: &mut AppearanceRng) -> Morph {
@@ -425,16 +440,6 @@ impl Identity {
         }
     }
 
-    fn grey(rng: &mut AppearanceRng, age: u8) -> f32 {
-        let grey_roll = rng.frange(0.0, 1.0);
-        match age {
-            0..=29 => 0.0,
-            30..=33 => grey_roll * 0.18,
-            34..=36 => 0.08 + grey_roll * 0.30,
-            _ => 0.18 + grey_roll * 0.45,
-        }
-    }
-
     fn structure(rng: &mut AppearanceRng) -> Structure {
         Structure {
             zygo_dy: rng.frange(-1.0, 1.0),
@@ -464,5 +469,91 @@ impl Identity {
     /// The same jitter centred on zero: −1..1.
     pub fn jitter_signed(&self, i: usize, k: usize) -> f32 {
         self.jitter(i, k) * 2.0 - 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aging_is_bounded_and_grooming_respects_minimum_ages() {
+        for seed in 0..128 {
+            let draw =
+                |age| Identity::draw(&mut AppearanceRng::new(seed), SkinDist::default(), age);
+            let mut last = draw(0).age;
+            for years in 0..=u8::MAX {
+                let id = draw(years);
+                let a = id.age;
+                for (prev, value) in [
+                    (last.maturity, a.maturity),
+                    (last.lids, a.lids),
+                    (last.brow, a.brow),
+                    (last.folds, a.folds),
+                    (last.recession, a.recession),
+                    (last.grey, a.grey),
+                ] {
+                    assert!((0.0..=1.0).contains(&value));
+                    assert!((0.0..0.12).contains(&(value - prev)));
+                }
+                assert!((-1.1..=3.0).contains(&a.fullness));
+                assert!((0.0..0.15).contains(&(a.fullness - last.fullness)));
+                if years < 20 {
+                    assert_eq!((id.beard, id.moustache), (None, None));
+                }
+                if years <= 23 {
+                    assert_ne!(id.hair, HairStyle::Bald);
+                }
+                if years < 26 {
+                    assert_ne!(id.hairline, Hairline::Receding);
+                    assert_eq!(a.recession, 0.0);
+                }
+                if years < 30 {
+                    assert_eq!(a.grey, 0.0);
+                }
+                last = a;
+            }
+        }
+    }
+
+    #[test]
+    fn birthdays_keep_the_same_player_and_palette() {
+        let dist = SkinDist::default();
+        for player in (0..256).chain([2_000_265_953, u32::MAX]) {
+            let draw = |age| Identity::draw(&mut AppearanceRng::new(player), dist, age);
+            let adult = draw(26);
+            let palette = Appearance::of(player, dist);
+            for age in 16..=41 {
+                let id = draw(age);
+                assert!(id.phenotype == palette.phenotype);
+                assert_eq!(
+                    (id.look.skin, id.look.hair, id.look.eyes),
+                    (palette.skin, palette.hair, palette.eyes)
+                );
+                assert_eq!(
+                    (id.face_var, id.brow_st, id.eye_st, id.nose_st, id.mouth_st),
+                    (
+                        adult.face_var,
+                        adult.brow_st,
+                        adult.eye_st,
+                        adult.nose_st,
+                        adult.mouth_st
+                    )
+                );
+                assert_eq!(
+                    (id.seed, id.marks, id.asym, id.tilt, id.turn, id.part_side),
+                    (
+                        adult.seed,
+                        adult.marks,
+                        adult.asym,
+                        adult.tilt,
+                        adult.turn,
+                        adult.part_side
+                    )
+                );
+                assert_eq!(id.morph, adult.morph, "seed {player} age {age}");
+                assert_eq!(id.structure, adult.structure);
+            }
+        }
     }
 }

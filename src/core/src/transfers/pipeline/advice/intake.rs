@@ -20,6 +20,7 @@ use crate::transfers::view::player::CountryPlayerLookup;
 use crate::transfers::view::world::WorldPool;
 use crate::{Club, Country};
 use chrono::{Duration, NaiveDate};
+use rayon::prelude::*;
 
 struct IntakeCandidate {
     request: TransferRequest,
@@ -571,38 +572,54 @@ impl RecommendationIntake {
         legacy_only: bool,
     ) {
         let lookup = CountryPlayerLookup::build(country);
-        for index in 0..country.clubs.len() {
-            let club = &country.clubs[index];
-            let legacy = club.transfer_plan.transfer_requests.iter().any(|r| {
-                AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation
+        // A club's intake reads the country and changes only its own plan.
+        // Match the staged decisions to clubs by their original roster order.
+        let staged: Vec<_> = country
+            .clubs
+            .par_iter()
+            .map(|club| {
+                let legacy = club.transfer_plan.transfer_requests.iter().any(|r| {
+                    AdviceJobs::live(r) && r.reason == TransferNeedReason::StaffRecommendation
+                });
+                if !legacy
+                    && (legacy_only
+                        || !club.transfer_plan.initialized
+                        || club.transfer_plan.staff_recommendations.is_empty())
+                {
+                    return None;
+                }
+                let suitor = Suitor::of(country, club, date);
+                let rep = suitor.standing;
+                let actions = IntakeScan {
+                    country,
+                    club,
+                    lookup: &lookup,
+                    suitor,
+                    world,
+                    market_map,
+                    date,
+                    jobs: AdviceJobs::at(club, date),
+                }
+                .stage(legacy_only);
+                Some((legacy, rep, actions))
+            })
+            .collect();
+
+        country
+            .clubs
+            .par_iter_mut()
+            .zip(staged)
+            .for_each(|(club, review)| {
+                let Some((legacy, rep, actions)) = review else {
+                    return;
+                };
+                if legacy {
+                    Self::retire_legacy(&mut club.transfer_plan);
+                }
+                for action in actions {
+                    action.commit(&mut club.transfer_plan, rep);
+                }
             });
-            if !legacy
-                && (legacy_only
-                    || !club.transfer_plan.initialized
-                    || club.transfer_plan.staff_recommendations.is_empty())
-            {
-                continue;
-            }
-            let suitor = Suitor::of(country, club, date);
-            let rep = suitor.standing;
-            let actions = IntakeScan {
-                country,
-                club,
-                lookup: &lookup,
-                suitor,
-                world,
-                market_map,
-                date,
-                jobs: AdviceJobs::at(club, date),
-            }
-            .stage(legacy_only);
-            if legacy {
-                Self::retire_legacy(&mut country.clubs[index].transfer_plan);
-            }
-            for a in actions {
-                a.commit(&mut country.clubs[index].transfer_plan, rep);
-            }
-        }
     }
 }
 

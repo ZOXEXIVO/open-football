@@ -7,7 +7,7 @@
 
 use super::canvas::{Blur, Canvas, PathBuilder};
 use super::color::Rgb;
-use super::geometry::Landmarks;
+use super::geometry::{EyeShape, Landmarks};
 use super::identity::Identity;
 use super::tones::Tones;
 use std::f32::consts::TAU;
@@ -56,12 +56,12 @@ impl Features {
         let brow_col = hair_col.shade(0.85).desaturate(0.1);
         let brow_lt = brow_col.lift(0.18);
         for (bi, (ex, side)) in [(l.eye_l, -1.0f32), (l.eye_r, 1.0)].into_iter().enumerate() {
-            let inner_x = ex - side * (bs.len - 5.0);
+            let inner_x = ex - side * (bs.len - 5.0 + aggr * 2.0);
             let outer_x = ex + side * (bs.len + 3.0);
             // No pair of brows sits level: one rides a little higher, and
             // whose it is belongs to the id
             let raise = id.jitter_signed(3, 77) * 0.9 * side;
-            let y0 = l.brow + 1.6 + aggr * 2.2 + raise;
+            let y0 = l.brow + 1.2 + aggr * 2.7 + raise;
             let yc = l.brow - bs.arch * 1.5 * (1.0 - aggr * 0.35) + raise;
             let y1 = l.brow + 0.8 + bs.tilt * 2.4 + raise;
             let peak_x = inner_x + (outer_x - inner_x) * 0.62;
@@ -150,62 +150,71 @@ impl Features {
     }
 
     pub fn nose(c: &mut Canvas, l: &Landmarks, t: &Tones) {
-        let cx = l.cx;
-        let ns = &l.nose_shape;
-        let ny = l.nose;
-        let dark = Rgb::hex("#1A0E0A");
+        let n = &l.nose_shape;
+        let x = l.cx;
+        let y = l.nose;
+        let underside = PathBuilder::smooth_closed(
+            &[
+                (x - n.tip, y - 1.8),
+                (x - n.ball, y - 1.9),
+                (x, y - 0.6),
+                (x + n.ball, y - 2.0),
+                (x + n.tip, y - 2.2),
+                (x + n.tip * 0.72, y + 1.6),
+                (x, y + 3.1),
+                (x - n.tip * 0.72, y + 1.4),
+            ],
+            0.18,
+        );
+        c.fill(&underside, t.skin_shadow, 0.48, Blur::Fine);
         for side in [-1.0f32, 1.0] {
-            let nx = cx + side * ns.tip * 0.55;
-            // Nostril: a dark comma angled with the ala, softened at the rim
-            c.ellipse(
-                nx,
-                ny - 0.2,
-                ns.nostril * 1.25,
-                2.2,
-                dark,
-                0.32,
-                Blur::Soft,
-                side * -22.0,
+            let at = |u: f32, v: f32| (x + side * n.tip * u, y + v);
+            let near = side < 0.0;
+            let wing = PathBuilder::smooth_open(
+                &[at(0.73, -6.4), at(1.02, -3.1), at(0.93, 0.1), at(0.65, 1.4)],
+                0.1,
             );
-            c.ellipse(
-                nx,
-                ny - 0.2,
-                ns.nostril * 1.1,
-                1.7,
-                dark,
-                0.80,
+            c.stroke(
+                &wing,
+                t.skin_shadow,
+                1.45,
+                if near { 0.43 } else { 0.66 },
+                Blur::Hair,
+            );
+            let rim = PathBuilder::arc(at(0.40, -2.0), at(0.83, -5.3), at(0.92, -1.6));
+            c.stroke(
+                &rim,
+                t.skin_hi,
+                1.9,
+                if near { 0.58 } else { 0.27 },
                 Blur::Fine,
-                side * -22.0,
             );
-            // Alar groove: the crease where the wing meets the cheek
-            let groove = PathBuilder::arc(
-                (cx + side * ns.tip * 0.85, ny - 6.5),
-                (cx + side * (ns.tip + 1.4), ny - 1.5),
-                (cx + side * ns.tip * 0.72, ny + 2.6),
+            // A tapered aperture tucked beneath the lit wing, tilted
+            // toward the septum and shallowest at its inner end.
+            let nx = x + side * n.tip * 0.55;
+            let r = side * n.nostril;
+            let nostril = format!(
+                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}Z",
+                nx - r,
+                y + 1.1,
+                nx + r * 0.28,
+                y - 2.65,
+                nx + r,
+                y - 0.7,
+                nx + r * 0.85,
+                y + 0.55,
+                nx - r,
+                y + 1.1
             );
-            let op = if side > 0.0 { 0.55 } else { 0.38 };
-            c.stroke(&groove, t.skin_dk2, 1.6, op, Blur::Fine);
-            // The wing itself, lit on the near side
-            if side < 0.0 {
-                c.ellipse(
-                    cx + side * ns.tip * 0.62,
-                    ny - 3.6,
-                    2.6,
-                    1.8,
-                    t.skin_hi,
-                    0.30,
-                    Blur::Fine,
-                    0.0,
-                );
-            }
+            c.fill(&nostril, t.skin_shadow.shade(0.48), 0.71, Blur::Hair);
         }
-        // Columella between the nostrils, and the shadow under the tip
-        c.ellipse(cx, ny + 0.8, 1.7, 1.5, t.skin_hi, 0.30, Blur::Fine, 0.0);
-        c.ellipse(cx, ny + 2.9, 2.6, 1.2, t.skin_dk2, 0.34, Blur::Fine, 0.0);
+        let tip = PathBuilder::arc((x - n.ball, y - 3.2), (x, y + 0.6), (x + n.ball, y - 3.4));
+        c.stroke(&tip, t.skin_dk2, 1.2, 0.36, Blur::Fine);
+        c.ellipse(x - 0.5, y + 0.8, 1.3, 1.9, t.skin_hi, 0.44, Blur::Fine, 0.0);
     }
 
-    pub fn mouth(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, aggr: f32) {
-        MouthPaint::new(l, id, aggr).paint(c, t);
+    pub fn mouth(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
+        MouthPaint::paint(c, l, t, id);
     }
 }
 
@@ -450,7 +459,7 @@ struct EyePaint {
     index: usize,
     ir: f32,
     ey: f32,
-    es: super::geometry::EyeShape,
+    es: EyeShape,
 }
 
 impl EyePaint {
@@ -458,18 +467,18 @@ impl EyePaint {
         let es = l.eye_shape;
         let ey = l.eye;
         let rx = es.rx;
-        let ry = es.ry;
-        let inner = (ex - side * rx, ey + es.tilt * 0.35);
-        let outer = (ex + side * rx, ey - es.tilt);
+        let ry = es.ry + side * es.asym;
+        let inner = (ex - side * rx, ey + 0.65 + es.tilt * 0.23);
+        let outer = (ex + side * rx, ey - es.tilt * 0.85);
         let peak_x = inner.0 + side * 2.0 * rx * es.peak;
         let top = ey - ry;
-        let low = (ex + side * rx * 0.1, ey + ry * es.bottom);
+        let low = (ex + side * rx * 0.14, ey + es.ry * es.bottom);
         let upper = format!(
             "M{:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
             inner.0,
             inner.1,
             inner.0 + side * rx * 0.30,
-            inner.1 - ry * 0.55,
+            inner.1 - ry * 0.75,
             peak_x - side * rx * 0.35,
             top,
             peak_x,
@@ -477,7 +486,7 @@ impl EyePaint {
             peak_x + side * rx * 0.40,
             top,
             outer.0 - side * rx * 0.22,
-            outer.1 - ry * 0.40,
+            outer.1 - ry * 0.30,
             outer.0,
             outer.1,
         );
@@ -568,8 +577,8 @@ impl EyePaint {
         c.ellipse_ref(ix, iy, ir - 0.35, ir - 0.35, "irg", 1.0, Blur::Crisp, 0.0);
         // Fibres: radial strands of the stroma, alternating light and
         // dark, no two eyes the same
-        for k in 0..14 {
-            let a = (k as f32 / 14.0) * TAU + id.jitter(k, 30 + self.index) * 0.4;
+        for k in 0..8 {
+            let a = (k as f32 / 8.0) * TAU + id.jitter(k, 30 + self.index) * 0.4;
             let r0 = self.es.pupil_r + 0.4;
             let r1 = ir - 0.5;
             let d = PathBuilder::line(
@@ -581,7 +590,7 @@ impl EyePaint {
             } else {
                 (t.iris_dk, 0.20 + id.jitter(k, 41) * 0.2)
             };
-            c.stroke(&d, col, 0.35, op, Blur::Hair);
+            c.stroke(&d, col, 0.33, op * 0.68, Blur::Crisp);
         }
         // Light passing through the iris lights the side opposite the
         // key, the collarette ring round the pupil
@@ -612,84 +621,54 @@ impl EyePaint {
             1.0,
             Blur::Crisp,
         );
-        // The upper lid's shadow across the top of the eye
-        let lid_cap = if self.es.lid_extra > 0.3 {
-            self.ry
-        } else {
-            self.ry * 0.62
-        };
-        let lid_ry =
-            (self.ry * 0.34 + id.morph.lid_heavy * 0.9 + self.es.lid_extra * 0.7 + aggr * 0.5)
-                .clamp(1.0, lid_cap);
-        let lid_op =
-            (0.30 + id.morph.lid_heavy * 0.14 + self.es.lid_extra * 0.08 + aggr * 0.08).min(0.55);
+        // The cast shadow tracks the actual upper lid, inside the same
+        // clip as the iris, pupil, whites and reflected light.
+        let lid = 1.8 + self.es.lid_extra * 0.45 + id.morph.lid_heavy * 0.7 + aggr * 0.55;
+        c.stroke(&self.upper, t.skin_shadow, lid + 1.4, 0.46, Blur::Fine);
+        c.stroke(&self.upper, t.iris_rim, lid, 0.33, Blur::Crisp);
         c.ellipse(
-            self.ex,
-            self.top - 0.2,
-            self.rx * 1.05,
-            lid_ry + 0.8,
-            Rgb::hex("#241713"),
-            lid_op,
-            Blur::Fine,
-            0.0,
-        );
-        // Catchlights: the studio softbox, upper-left, and its bounce
-        c.ellipse(
-            ix - ir * 0.42,
-            iy - ir * 0.50,
-            0.95,
-            0.75,
+            ix - ir * 0.32,
+            iy - self.ry * 0.34,
+            0.68,
+            0.50,
             Rgb::WHITE,
-            0.92,
+            0.72,
             Blur::Crisp,
             -20.0,
-        );
-        c.circle(
-            ix + ir * 0.38,
-            iy + ir * 0.42,
-            0.35,
-            Rgb::WHITE,
-            0.35,
-            Blur::Crisp,
         );
         c.close("g");
     }
 
     fn lashes(&self, c: &mut Canvas, t: &Tones, id: &Identity) {
-        let lash = Rgb::hex("#1A100C");
-        // Lash line: a soft dark mass along the upper lid, heavier and
-        // thicker toward the outer corner, with a crisp edge under it
-        c.stroke(&self.upper, lash, 1.9, 0.42, Blur::Soft);
-        c.stroke(&self.upper, lash, 1.15, 0.88, Blur::Hair);
-        let tail = PathBuilder::arc(
-            (self.peak_x + self.side * self.rx * 0.3, self.top - 0.2),
-            (self.outer.0 - self.side * 1.5, self.outer.1 - 1.4),
-            (self.outer.0 + self.side * 1.6, self.outer.1 - 0.4),
+        let lash = t.hair_dk.mix(t.skin_shadow, 0.45).shade(0.72);
+        // A wedge peaks over the iris and narrows to the two canthi.
+        let width = 0.9 + id.morph.lid_heavy * 0.45 + self.es.lid_extra * 0.18;
+        let edge = format!(
+            "{} Q{:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}Z",
+            self.upper,
+            self.outer.0 - self.side * self.rx * 0.42,
+            self.top - width * 1.3,
+            self.peak_x,
+            self.top - width,
+            self.inner.0 + self.side * self.rx * 0.31,
+            self.top - width * 0.65,
+            self.inner.0,
+            self.inner.1,
         );
-        c.stroke(&tail, lash, 1.3, 0.70, Blur::Hair);
-        // Lower lid: its own thickness catches light, lashes below it
-        c.stroke(
-            &self.lower_edge,
-            t.skin_hi.mix(t.sclera, 0.4),
-            0.7,
-            0.50,
-            Blur::Hair,
+        c.stroke(&self.upper, lash, 1.5, 0.58, Blur::Hair);
+        c.fill(&edge, lash, 0.76, Blur::Crisp);
+        // The lower rim is flesh, lit from above, with a much softer edge.
+        c.stroke(&self.lower_edge, t.skin_shadow, 1.25, 0.49, Blur::Hair);
+        let rim = PathBuilder::arc(
+            (self.inner.0 + self.side * 2.4, self.inner.1 + 1.6),
+            (self.low.0, self.low.1 + 2.2),
+            (self.outer.0 - self.side * 2.0, self.outer.1 + 1.7),
         );
-        c.stroke(&self.lower_edge, t.skin_dk2, 0.9, 0.30, Blur::Fine);
-        c.ellipse(
-            self.ex,
-            self.low.1 + 1.6,
-            self.rx * 0.8,
-            1.1,
-            lash,
-            0.16,
-            Blur::Fine,
-            0.0,
-        );
+        c.stroke(&rim, t.skin_hi, 1.0, 0.50, Blur::Hair);
 
         // Crease: the fold above the lid, absent on a monolid, hidden
         // under the hood on a hooded eye
-        let crease_y = self.top - 3.0 - self.es.lid_extra * 0.4 - id.morph.lid_heavy * 0.6;
+        let crease_y = self.top - 3.3 - self.es.lid_extra * 0.4 - id.morph.lid_heavy * 0.6;
         if self.es.crease > 0.01 {
             let d = format!(
                 "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
@@ -700,8 +679,8 @@ impl EyePaint {
                 self.outer.0 + self.side * 1.0,
                 self.outer.1 - 1.6,
             );
-            c.stroke(&d, t.skin_dk2, 1.0, self.es.crease + 0.1, Blur::Fine);
-            c.stroke(&d, t.skin_hi, 0.6, 0.2, Blur::Hair);
+            c.stroke(&d, t.skin_dk2, 1.0, self.es.crease + 0.19, Blur::Hair);
+            c.stroke(&d, t.skin_shadow, 1.7, 0.20, Blur::Fine);
         }
     }
 
@@ -749,244 +728,82 @@ impl EyePaint {
     }
 }
 
-struct MouthPaint<'a> {
-    cx: f32,
-    ms: super::geometry::MouthShape,
-    my: f32,
-    half: f32,
-    lip_top: f32,
-    corner_dy: f32,
-    upper: String,
-    lower: String,
-    id: &'a Identity,
-}
+struct MouthPaint;
 
-impl<'a> MouthPaint<'a> {
-    fn new(l: &'a Landmarks, id: &'a Identity, aggr: f32) -> MouthPaint<'a> {
-        let cx = l.cx;
-        let ms = l.mouth_shape;
-        let my = l.mouth;
-        let half = ms.half;
-        let lip_top = my - ms.upper;
-        // The resting set of the mouth is the man's own before it is the
-        // temperament's: corners lifted on a sunny face, dropped on a dour
-        // one, and aggression pulls them down on top of that
-        let corner_dy = (aggr * 1.9 - 0.7 - id.structure.smile * 1.2).clamp(-2.2, 2.4);
-        let upper = format!(
-            "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1}Z",
-            cx - half,
-            my + corner_dy,
-            cx - half * 0.45,
-            lip_top - 0.6,
-            cx - 3.4,
-            lip_top,
-            lip_top + ms.bow,
-            cx + 3.4,
-            lip_top,
-            cx + half * 0.45,
-            lip_top - 0.6,
-            cx + half,
-            my + corner_dy,
-            my + 1.0,
-            cx - half,
-            my + corner_dy,
+impl MouthPaint {
+    fn paint(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
+        let x = l.cx;
+        let y = l.mouth;
+        let m = &l.mouth_shape;
+        let w = m.half;
+        let yl = y + m.corners[0];
+        let yr = y + m.corners[1];
+        let (upper, lower) = m.edges(x, y);
+        // Lips meet on a shallow, asymmetric wave. Both planes terminate
+        // at the same corners, even when the mouth tightens.
+        let seam = format!(
+            "M{:.1} {yl:.1} Q{:.1} {:.1} {:.1} {:.1} Q{x:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {yr:.1}",
+            x - w,
+            x - w * 0.54,
+            y + 0.5,
+            x - w * 0.19,
+            y - 0.25,
+            y + m.bow,
+            x + w * 0.19,
+            y - 0.25,
+            x + w * 0.54,
+            y + 0.5,
+            x + w
         );
-        let lower = format!(
-            "M{:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1}Z",
-            cx - half + 1.2,
-            my + 0.6 + corner_dy * 0.6,
-            my + ms.lower * 2.15,
-            cx + half - 1.2,
-            my + 0.6 + corner_dy * 0.6,
-            my + 1.2,
-            cx - half + 1.2,
-            my + 0.6 + corner_dy * 0.6,
-        );
-        MouthPaint {
-            cx,
-            ms,
-            my,
-            half,
-            lip_top,
-            corner_dy,
-            upper,
-            lower,
-            id,
+        let lower_plane = format!("{seam} {lower}Z");
+        let upper_plane = format!("{upper} Q{x:.1} {:.1} {:.1} {yl:.1}Z", y + 0.6, x - w);
+        c.fill(&upper_plane, t.lip_dk, 0.90, Blur::Fine);
+        c.fill(&upper_plane, t.lip_dk, 0.32, Blur::Crisp);
+        c.fill(&lower_plane, t.lip, 0.85, Blur::Hair);
+        c.stroke(&upper, t.skin_hi, 0.85, 0.35, Blur::Hair);
+        Self::lower(c, l, t, id);
+        c.stroke(&seam, t.mouth_line, 1.65, 0.65, Blur::Fine);
+        c.stroke(&seam, t.mouth_line, 0.76, 0.88, Blur::Crisp);
+        for (side, cy) in [(-1.0, yl), (1.0, yr)] {
+            let at = x + side * w;
+            c.ellipse(at, cy, 1.65, 1.2, t.skin_shadow, 0.60, Blur::Fine, 0.0);
+            let d = PathBuilder::arc((at, cy - 1.2), (at + side, cy), (at + side * 0.5, cy + 2.0));
+            c.stroke(&d, t.mouth_line, 0.95, 0.46, Blur::Hair);
         }
     }
 
-    fn paint(&self, c: &mut Canvas, t: &Tones) {
-        self.lips(c, t);
-        self.lower(c, t);
-        self.line(c, t);
-        self.corners(c, t);
-        self.under(c, t);
-    }
-
-    fn lips(&self, c: &mut Canvas, t: &Tones) {
-        let cx = self.cx;
-        // The upper lip faces down, away from the light; the lower faces up
-        c.fill(&self.upper, t.lip_dk, 0.80, Blur::Fine);
-        c.fill(&self.lower, t.lip, 0.88, Blur::Fine);
-        c.fill(&self.lower, t.lip_dk, 0.22, Blur::Soft);
-        // White roll: the vermilion border catching light
-        let roll = format!(
-            "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-            self.cx - self.half + 1.0,
-            self.my - 0.4,
-            self.cx - self.half * 0.45,
-            self.lip_top - 1.1,
-            self.cx - 3.4,
-            self.lip_top - 0.5,
-            self.lip_top + self.ms.bow - 0.5,
-            self.cx + 3.4,
-            self.lip_top - 0.5,
-            self.cx + self.half * 0.45,
-            self.lip_top - 1.1,
-            self.cx + self.half - 1.0,
-            self.my - 0.4,
-        );
-        c.stroke(&roll, t.skin_hi, 0.7, 0.40, Blur::Hair);
-    }
-
-    fn lower(&self, c: &mut Canvas, t: &Tones) {
-        let cx = self.cx;
-        let my = self.my;
-        let half = self.half;
-        let ms = &self.ms;
-        // Lower lip: a highlight band, and the vertical grain of lip skin
+    fn lower(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
+        let x = l.cx;
+        let y = l.mouth;
+        let w = l.mouth_shape.half;
+        let depth = l.mouth_shape.lower;
         c.ellipse(
-            cx - 1.5,
-            my + ms.lower * 0.95,
-            half * 0.42,
-            ms.lower * 0.48,
+            x - 1.5,
+            y + depth * 0.55,
+            w * 0.56,
+            depth * 0.37,
             t.lip_hi,
-            0.36,
+            0.60,
             Blur::Fine,
             0.0,
         );
-        c.ellipse(
-            cx - 3.0,
-            my + ms.lower * 0.8,
-            half * 0.2,
-            ms.lower * 0.28,
-            t.lip_hi.lift(0.25),
-            0.28,
-            Blur::Fine,
-            0.0,
+        let glint = PathBuilder::arc(
+            (x - w * 0.45, y + depth * 0.48),
+            (x - 3.0, y + depth * 0.76),
+            (x + w * 0.15, y + depth * 0.55),
         );
-        c.ellipse(
-            cx,
-            my + ms.lower * 1.7,
-            half * 0.7,
-            ms.lower * 0.5,
-            t.lip_dk,
-            0.30,
-            Blur::Fine,
-            0.0,
-        );
-        for k in 0..7 {
-            let u = (k as f32 - 3.0) / 3.0;
-            let lx = cx + u * half * 0.7 + self.id.jitter_signed(k, 50) * 1.0;
-            let d = PathBuilder::line((lx, my + 1.4), (lx + u * 0.6, my + ms.lower * 1.9));
-            c.stroke(
-                &d,
-                t.lip_dk,
-                0.35,
-                0.18 + self.id.jitter(k, 51) * 0.15,
-                Blur::Hair,
-            );
+        c.stroke(&glint, t.skin_spec, 1.0, 0.29, Blur::Hair);
+        for k in 0..5 {
+            let u = (k as f32 - 2.0) * 0.24;
+            let lx = x + u * w + id.jitter_signed(k, 50);
+            let d = PathBuilder::line((lx, y + 1.0), (lx + u, y + depth * 0.85));
+            c.stroke(&d, t.lip_dk, 0.35, 0.22, Blur::Hair);
         }
-    }
-
-    fn line(&self, c: &mut Canvas, t: &Tones) {
-        let cx = self.cx;
-        let my = self.my;
-        let half = self.half;
-        // The line between the lips: the darkest mark on the lower face,
-        // its corners tucked into small shadows
-        let line = format!(
-            "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-            cx - half,
-            my + self.corner_dy,
-            cx - half * 0.5,
-            my + 1.0,
-            cx - 3.6,
-            my + 0.2,
-            my + 1.3,
-            cx + 3.6,
-            my + 0.2,
-            cx + half * 0.5,
-            my + 1.0,
-            cx + half,
-            my + self.corner_dy,
+        let hollow = PathBuilder::arc(
+            (x - w * 0.74, y + depth * 0.77),
+            (x, l.sulcus + 1.2),
+            (x + w * 0.74, y + depth * 0.77),
         );
-        c.stroke(&line, t.mouth_line, 1.8, 0.30, Blur::Fine);
-        c.stroke(&line, t.mouth_line, 0.8, 0.72, Blur::Hair);
-        let mid = format!(
-            "M{:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1}",
-            cx - half * 0.55,
-            my + 0.7,
-            my + 0.7,
-            cx + half * 0.55,
-            my + 0.7
-        );
-        c.stroke(&mid, t.mouth_line, 1.0, 0.55, Blur::Hair);
-    }
-
-    fn corners(&self, c: &mut Canvas, t: &Tones) {
-        let cx = self.cx;
-        let my = self.my;
-        let half = self.half;
-        for side in [-1.0f32, 1.0] {
-            c.ellipse(
-                cx + side * (half + 0.8),
-                my + self.corner_dy + 0.2,
-                1.6,
-                1.1,
-                t.skin_shadow,
-                0.40,
-                Blur::Fine,
-                0.0,
-            );
-            c.ellipse(
-                cx + side * (half + 2.4),
-                my + self.corner_dy - 0.6,
-                1.8,
-                1.0,
-                t.skin_hi,
-                0.18,
-                Blur::Fine,
-                0.0,
-            );
-        }
-    }
-
-    fn under(&self, c: &mut Canvas, t: &Tones) {
-        let cx = self.cx;
-        let my = self.my;
-        let half = self.half;
-        let ms = &self.ms;
-        // Under the lower lip
-        c.ellipse(
-            cx + 1.0,
-            my + ms.lower * 2.15 + 1.5,
-            half * 0.62,
-            2.6,
-            t.skin_dk2,
-            0.46,
-            Blur::Soft,
-            0.0,
-        );
-        c.ellipse(
-            cx - 1.0,
-            my + ms.lower * 2.15 + 5.0,
-            half * 0.45,
-            2.4,
-            t.skin_hi,
-            0.16,
-            Blur::Soft,
-            0.0,
-        );
+        c.stroke(&hollow, t.skin_shadow, 3.2, 0.45, Blur::Soft);
     }
 }

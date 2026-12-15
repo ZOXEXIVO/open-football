@@ -108,11 +108,11 @@ impl Skull {
         let grown = (maturity - 0.5) * 3.0;
         s.parietal += m.width * 1.2;
         s.temple += m.width * 1.2;
-        s.zygo += m.width * 1.0 + m.cheek * 1.2 + fw * 0.2;
-        s.sub += m.width * 0.9 + m.cheek * 0.4 + heft * 0.9 + fw * 0.45 + grown * 0.4;
-        s.jaw += m.width * 0.7 + m.jaw * 2.6 + m.jaw_angle * 1.2 + heft * 1.4 + fw * 0.5 + grown;
+        s.zygo += m.width + m.cheek * 1.2;
+        s.sub += m.width * 0.9 + m.cheek * 0.4 + fw * 0.52 - grown * 0.45;
+        s.jaw += m.width * 0.7 + m.jaw * 2.2 + m.jaw_angle * 1.1 + fw * 0.45 + grown;
         s.jaw_y += m.jaw_angle * 1.5 + m.length * 1.0;
-        s.chin_half += m.chin_w * 2.0 + m.round * 0.5 + heft * 0.5 + grown * 0.7;
+        s.chin_half += m.chin_w * 2.0 + m.round * 0.5 + heft * 0.65 + grown * 0.7;
         s.crown -= m.length * 1.2;
         s.chin += m.length * 0.9;
 
@@ -124,13 +124,29 @@ impl Skull {
         s.zygo = s
             .zygo
             .clamp((s.temple - 2.5).max(44.5), (s.parietal + 2.0).min(59.0));
-        s.sub = s.sub.min(s.zygo - 1.0).max(34.0);
-        s.jaw = s.jaw.clamp(28.0, s.sub - 2.0);
+        // Reserve room on broad faces before adding the soft tissue. Even
+        // a square jaw can fill out without overtaking the cheek above it.
+        s.sub = s.sub.clamp(38.0, s.zygo - 3.6);
+        s.jaw = s.jaw.clamp(33.5, s.sub - 3.0) + heft * 1.55;
+        s.sub += heft * 1.22;
         s.chin_half = s.chin_half.clamp(11.0, s.jaw - 8.0);
         s.chin = s.chin.clamp(202.0, 208.0);
         s.jaw_y = s.jaw_y.clamp(174.0, s.chin - 18.0);
         s.crown = s.crown.clamp(31.0, 40.0);
         s
+    }
+
+    fn width_at(&self, y: f32) -> f32 {
+        let stops = self.stops();
+        for pair in stops.windows(2) {
+            let (y0, w0) = pair[0];
+            let (y1, w1) = pair[1];
+            if y <= y1 {
+                let t = ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+                return w0 + (w1 - w0) * t * t * (3.0 - 2.0 * t);
+            }
+        }
+        0.0
     }
 
     /// The silhouette as (y, half-width) stops, crown to chin. The single
@@ -179,6 +195,8 @@ pub struct EyeShape {
     pub bottom: f32,
     pub crease: f32,
     pub lid_extra: f32,
+    /// Difference between left and right lid height, with a level gaze.
+    pub asym: f32,
     /// Effective canthal tilt (positive lifts the outer corner)
     pub tilt: f32,
     /// Where along the width the upper lid peaks, 0..1 from the inner corner
@@ -207,6 +225,47 @@ pub struct MouthShape {
     pub lower: f32,
     /// Cupid's bow depth
     pub bow: f32,
+    /// Signed corner offsets, independent of the position of the seam.
+    pub corners: [f32; 2],
+}
+
+impl MouthShape {
+    /// Follow the lip margin clockwise from the left corner. Both the
+    /// colour planes and the opening in the beard use these curves.
+    pub fn edges(&self, x: f32, y: f32) -> (String, String) {
+        let w = self.half;
+        let left = x - w;
+        let right = x + w;
+        let yl = y + self.corners[0];
+        let yr = y + self.corners[1];
+        let top = y - self.upper;
+        let bow = w * 0.19;
+        let upper = format!(
+            "M{left:.1} {yl:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {top:.1} Q{x:.1} {:.1} {:.1} {top:.1} C{:.1} {:.1} {:.1} {:.1} {right:.1} {yr:.1}",
+            x - w * 0.65,
+            yl - 1.4,
+            x - w * 0.42,
+            top - 0.6,
+            x - bow,
+            top + self.bow * 1.8,
+            x + bow,
+            x + w * 0.42,
+            top - 0.6,
+            x + w * 0.65,
+            yr - 1.4
+        );
+        let bottom = y + self.lower;
+        let lower = format!(
+            "C{:.1} {:.1} {:.1} {bottom:.1} {x:.1} {bottom:.1} C{:.1} {bottom:.1} {:.1} {:.1} {left:.1} {yl:.1}",
+            x + w * 0.70,
+            yr + 1.4,
+            x + w * 0.64,
+            x - w * 0.64,
+            x - w * 0.70,
+            yl + 1.4
+        );
+        (upper, lower)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,9 +297,14 @@ pub struct Landmarks {
     pub mouth: f32,
     pub sulcus: f32,
     pub head_path: String,
+    /// Path from one jaw angle around the chin to the other.
+    pub jaw_path: String,
+    /// Weight relative to height, normalized over the supported build range.
+    pub fullness: f32,
     pub neck_path: String,
     pub neck_half: f32,
     pub neck_top: f32,
+    pub collar: f32,
     /// Eye centres, left and right on the page
     pub eye_l: f32,
     pub eye_r: f32,
@@ -249,26 +313,21 @@ pub struct Landmarks {
     pub mouth_shape: MouthShape,
     pub brow_shape: BrowShape,
     pub ear: Ear,
-    /// 0 at 17, 1 at 36+
+    /// Jaw development through the twenties.
     pub maturity: f32,
 }
 
 impl Landmarks {
-    pub fn new(id: &Identity, age: u8, heft: f32, aggr: f32) -> Landmarks {
+    pub fn new(id: &Identity, heft: f32, aggr: f32) -> Landmarks {
         let cx = 100.0f32;
         let m = &id.morph;
         let st = &id.structure;
-        let maturity = ((age as f32 - 17.0) / 19.0).clamp(0.0, 1.0);
-        let skull = Skull::morphed(id.face_var, m, st, id.fw, heft, maturity);
+        let maturity = id.age.maturity;
+        let skull = Skull::morphed(id.face_var, m, st, id.age.fullness, heft, maturity);
         let head_path = Self::head_path(id, cx, &skull);
 
         let eye = 118.0 + id.asym.1 * 0.6 + st.eye_y * 0.3;
-        let brow = 107.5 - m.brow_gap * 1.3 + aggr * 1.8 + id.asym.1 * 0.3 + st.brow_h * 1.7;
-        let nose =
-            (156.5 + m.nose_len * 2.8 + m.length * 0.5 + st.nose_y * 1.5).clamp(150.0, 163.0);
-        let mouth = nose + (skull.chin - nose) * (0.36 + st.philtrum * 0.035 + m.lip * 0.01);
-        let sulcus = mouth + (skull.chin - mouth) * 0.42;
-        let hairline = Self::hairline(id, age, &skull);
+        let hairline = Self::hairline(id, &skull);
 
         // Eyes: an eye is a fifth of the face wide and the pair sit one eye
         // apart, which puts the centres about 20 units either side
@@ -276,16 +335,25 @@ impl Landmarks {
         let eye_off = 20.0 + m.eye_spacing * 1.1;
         let eye_l = cx - eye_off + id.asym.0 * 0.8 + turn * 1.5;
         let eye_r = cx + eye_off - id.asym.0 * 0.4 + turn * 1.5;
-        let eye_shape = Self::eye_shape(id, m, aggr);
-        let nose_shape = Self::nose_shape(id, m, &skull, maturity);
-        let mouth_shape = Self::mouth_shape(id, m, maturity);
+        let spacing = eye_r - eye_l;
+        let eye_shape = Self::eye_shape(id, m, aggr, skull.width_at(eye), spacing);
         let brow_shape = Self::brow_shape(id, m);
+        // Keep even the lower, knitted brow clear of the upper lid.
+        let clearance = eye_shape.ry + eye_shape.asym.abs() + 5.2 + 1.8 * brow_shape.thickness;
+        let brow =
+            (eye - 11.6 - m.brow_gap * 1.3 + aggr * 1.7 + st.brow_h * 1.6).min(eye - clearance);
+        let nose = (eye + (skull.chin - eye) * 0.424 + m.nose_len * 2.6 + st.nose_y * 1.6)
+            .clamp(149.0, 161.0);
+        let nose_shape = Self::nose_shape(id, m, spacing, nose - eye);
+        let mouth = nose + (skull.chin - nose) * (0.36 + st.philtrum * 0.038 + m.lip * 0.012);
+        let mouth_shape = Self::mouth_shape(id, m, spacing, mouth - nose, aggr);
+        let sulcus = mouth + mouth_shape.lower + (skull.chin - mouth - mouth_shape.lower) * 0.22;
         let ear = Self::ear(m, maturity, brow, nose);
 
         // Neck: nearly as wide as the jaw on an athlete, and thickest of
         // all on a heavy build — the strongest weight cue in a head shot
-        let neck_half = (skull.jaw * 0.92 + heft * 1.6 + 2.0).clamp(28.0, skull.jaw + 2.0);
-        let neck_top = skull.chin - 24.0;
+        let neck_half = (skull.jaw * 0.61 + 10.0 + heft * 1.15).min(skull.jaw - 2.8);
+        let neck_top = skull.jaw_y - 6.0;
         let neck_path = Self::neck_path(cx, neck_half, neck_top);
 
         Landmarks {
@@ -298,9 +366,12 @@ impl Landmarks {
             mouth,
             sulcus,
             head_path,
+            jaw_path: Self::jaw_path(cx, &skull),
+            fullness: (heft + 2.0) / 4.5,
             neck_path,
             neck_half,
             neck_top,
+            collar: skull.chin + 7.0,
             eye_l,
             eye_r,
             eye_shape,
@@ -330,18 +401,12 @@ impl Landmarks {
         PathBuilder::smooth_closed(&pts, 0.05)
     }
 
-    fn hairline(id: &Identity, age: u8, skull: &Skull) -> f32 {
-        let recession = match age {
-            0..=25 => 0.0,
-            26..=30 => 1.5,
-            31..=34 => 3.0,
-            _ => 4.5,
-        };
-        (64.0 - id.morph.forehead * 3.5 + recession * 0.7 + (skull.crown - 36.0) * 0.6)
+    fn hairline(id: &Identity, skull: &Skull) -> f32 {
+        (64.0 - id.morph.forehead * 3.5 - id.age.recession * 3.0 + (skull.crown - 36.0) * 0.6)
             .max(skull.crown + 18.0)
     }
 
-    fn eye_shape(id: &Identity, m: &Morph, aggr: f32) -> EyeShape {
+    fn eye_shape(id: &Identity, m: &Morph, aggr: f32, width: f32, spacing: f32) -> EyeShape {
         let (rx, ry, iris, pupil, bottom, crease, lid_extra, tilt_bias, peak): (
             f32,
             f32,
@@ -370,21 +435,27 @@ impl Landmarks {
             // Wide-open almond — tall, pointed corners
             _ => (10.2, 4.6, 4.3, 1.7, 0.84, 0.28, -0.4, 0.5, 0.44),
         };
-        let es = m.eye_scale * 1.13;
+        let scale =
+            (width / 50.0 * 0.50 + spacing / 40.0 * 0.50) * (1.0 + (m.eye_scale - 1.0) * 0.6);
+        let rx = (rx * scale).clamp(8.3, 11.2);
+        let iris_r = iris * (0.6 + 0.04 * rx);
+        let hood = m.lid_heavy * 0.38 + aggr * 0.45 + id.age.lids * 0.22;
+        let ry = (ry * 0.72 + 1.04 - hood).clamp(2.55, iris_r * 0.87);
         EyeShape {
-            rx: rx * es,
-            ry: ry * es * 0.92 * (1.0 - aggr * 0.08),
-            iris_r: iris * (0.5 + 0.5 * es),
-            pupil_r: pupil * (0.5 + 0.5 * es),
-            bottom,
+            rx,
+            ry,
+            iris_r,
+            pupil_r: pupil * (0.7 + rx * 0.03),
+            bottom: (bottom + 0.10).clamp(1.9 / ry, 0.94),
+            asym: id.asym.1 * 0.36,
             crease,
             lid_extra,
-            tilt: m.eye_tilt + tilt_bias,
+            tilt: (m.eye_tilt * 0.74 + tilt_bias).clamp(-2.0, 2.1),
             peak,
         }
     }
 
-    fn nose_shape(id: &Identity, m: &Morph, _skull: &Skull, maturity: f32) -> NoseShape {
+    fn nose_shape(id: &Identity, m: &Morph, spacing: f32, length: f32) -> NoseShape {
         let (bridge, tip, nostril, ball, hump): (f32, f32, f32, f32, f32) = match id.nose_st {
             // Narrow, straight
             0 => (3.2, 8.0, 2.4, 4.4, 0.0),
@@ -399,17 +470,18 @@ impl Landmarks {
             // Roman, long
             _ => (3.9, 9.4, 3.0, 5.0, 0.5),
         };
-        let nw = 1.0 + m.nose_w * 0.12 + id.fw * 0.03 + maturity * 0.05;
+        let nw = 1.0 + m.nose_w * 0.09 + (spacing - 40.0) * 0.011;
+        let tip = (tip * nw).clamp(8.2, 14.5);
         NoseShape {
-            bridge: bridge * (1.0 + m.nose_w * 0.08),
-            tip: tip * nw,
-            nostril: nostril * nw,
-            ball: ball * (1.0 + m.nose_w * 0.06 + maturity * 0.05),
+            bridge: bridge * (1.0 + m.nose_w * 0.07 + (length - 37.0) * 0.012),
+            tip,
+            nostril: (nostril * nw).min(tip * 0.31),
+            ball: (ball * nw).min(tip * 0.55),
             hump,
         }
     }
 
-    fn mouth_shape(id: &Identity, m: &Morph, maturity: f32) -> MouthShape {
+    fn mouth_shape(id: &Identity, m: &Morph, spacing: f32, gap: f32, aggr: f32) -> MouthShape {
         let (mh, upper, lower, bow): (f32, f32, f32, f32) = match id.mouth_st {
             0 => (19.0, 3.6, 5.4, 1.0),
             // Wide
@@ -421,12 +493,14 @@ impl Landmarks {
             // Thin
             _ => (18.0, 2.6, 4.2, 0.9),
         };
-        let lip_k = 1.0 + m.lip * 0.22 - maturity * 0.12;
+        let lip_k = 1.0 + m.lip * 0.18 - id.age.folds * 0.10 - aggr * 0.09;
+        let corner = (aggr * 2.5 - 1.0 - id.structure.smile * 1.35).clamp(-2.3, 2.6);
         MouthShape {
-            half: (mh + 1.5 + m.mouth_w * 1.4 + id.fw * 0.25).clamp(14.5, 26.5),
-            upper: upper * lip_k,
-            lower: lower * lip_k,
+            half: (mh + (spacing - 40.0) * 0.28 + m.mouth_w * 1.35).clamp(14.5, 26.0),
+            upper: (upper * lip_k).clamp(2.4, gap * 0.36),
+            lower: (lower * lip_k).clamp(3.0, 8.0),
             bow,
+            corners: [corner + id.asym.0, corner - id.asym.0],
         }
     }
 
@@ -461,16 +535,28 @@ impl Landmarks {
         }
     }
 
+    fn jaw_path(cx: f32, skull: &Skull) -> String {
+        let stops = skull.stops();
+        let mut points = Vec::with_capacity(7);
+        for &(y, w) in &stops[7..] {
+            points.push((cx - w, y));
+        }
+        for &(y, w) in stops[7..10].iter().rev() {
+            points.push((cx + w, y));
+        }
+        PathBuilder::smooth_open(&points, 0.05)
+    }
+
     fn neck_path(cx: f32, neck_half: f32, neck_top: f32) -> String {
         format!(
             "M{:.1} {neck_top:.1} C{:.1} {:.1} {:.1} 232 {:.1} 250 L{:.1} 250 C{:.1} 232 {:.1} {:.1} {:.1} {neck_top:.1}Z",
             cx - neck_half,
             cx - neck_half,
             neck_top + 26.0,
-            cx - neck_half - 3.0,
+            cx - neck_half - 1.0,
             cx - neck_half - 14.0,
             cx + neck_half + 14.0,
-            cx + neck_half + 3.0,
+            cx + neck_half + 1.0,
             cx + neck_half,
             neck_top + 26.0,
             cx + neck_half,
@@ -479,26 +565,45 @@ impl Landmarks {
 
     /// The head's half-width at height `y`, interpolated along the outline.
     pub fn half_width_at(&self, y: f32) -> f32 {
-        let stops = self.skull.stops();
-        if y <= stops[0].0 {
-            return 0.0;
-        }
-        for w in stops.windows(2) {
-            let (y0, w0) = w[0];
-            let (y1, w1) = w[1];
-            if y <= y1 {
-                let t = ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
-                // Smoothstep so the interpolation follows the curve, not
-                // the polygon
-                let t = t * t * (3.0 - 2.0 * t);
-                return w0 + (w1 - w0) * t;
-            }
-        }
-        0.0
+        self.skull.width_at(y)
     }
 
     /// The x of the outline at `y`, on the given side (−1 left, +1 right).
     pub fn edge_x(&self, y: f32, side: f32) -> f32 {
         self.cx + side * self.half_width_at(y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::{AppearanceRng, SkinDist};
+
+    #[test]
+    fn weight_fills_the_lower_face_without_moving_the_features() {
+        for seed in 0..256 {
+            for age in [17, 26, 38] {
+                let id = Identity::draw(&mut AppearanceRng::new(seed), SkinDist::default(), age);
+                let builds = [-2.0, 0.0, 2.5].map(|heft| Landmarks::new(&id, heft, 0.5));
+                for l in &builds {
+                    assert!(l.neck_top < l.skull.jaw_y);
+                    assert!(l.neck_half + 1.5 < l.half_width_at(l.neck_top));
+                    assert!(l.collar > l.skull.chin && l.collar + 10.0 < 250.0);
+                    assert!(l.neck_path.contains(" 250 L"));
+                }
+                for [a, b] in builds.array_windows() {
+                    assert!(a.skull.sub < b.skull.sub && a.skull.jaw < b.skull.jaw);
+                    assert!(a.neck_half < b.neck_half);
+                    assert_eq!(
+                        (a.eye_l, a.eye_r, a.eye, a.nose),
+                        (b.eye_l, b.eye_r, b.eye, b.nose)
+                    );
+                    assert_eq!(
+                        (a.eye_shape.rx, a.nose_shape.tip, a.skull.zygo),
+                        (b.eye_shape.rx, b.nose_shape.tip, b.skull.zygo)
+                    );
+                }
+            }
+        }
     }
 }

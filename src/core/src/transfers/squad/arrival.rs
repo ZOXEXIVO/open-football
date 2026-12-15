@@ -33,6 +33,7 @@ use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom, ClubView};
 use crate::transfers::view::player::PlayerView;
 use crate::{Club, ClubLevelAnchor, Country, Player, PlayerSquadStatus, Team};
 use chrono::{Days, NaiveDate};
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -392,6 +393,14 @@ impl ArrivalCandidate {
     }
 }
 
+/// The squad and fixture list stay fixed during an invitation round, even
+/// when a new offer changes the available money or playing time.
+#[derive(Default)]
+pub(crate) struct LoanOutlook {
+    shirts: OnceLock<BorrowerShirts>,
+    fixtures: OnceLock<f32>,
+}
+
 /// The borrowing coach's chart and existing commitments for this market pass.
 pub(crate) struct LoanFootballBoard<'a> {
     country: &'a Country,
@@ -401,9 +410,8 @@ pub(crate) struct LoanFootballBoard<'a> {
     term: ArrivalTerm,
     date: NaiveDate,
     climate: ShareClimate,
-    shirts: OnceLock<BorrowerShirts>,
-    reviewed: Option<&'a OnceLock<BorrowerShirts>>,
-    fixtures: f32,
+    local: LoanOutlook,
+    reviewed: Option<&'a LoanOutlook>,
     days: u16,
     reserved: Vec<ShirtReservation<'a>>,
     coaching: f32,
@@ -432,9 +440,8 @@ impl<'a> LoanFootballBoard<'a> {
             term,
             date,
             climate,
-            shirts: OnceLock::new(),
+            local: LoanOutlook::default(),
             reviewed: None,
-            fixtures: Self::fixtures(country, team, date, end, &climate),
             days: (end - date).num_days().clamp(1, i64::from(u16::MAX)) as u16,
             reserved: ArrivalProjection::reservations(country, club.id, 0, date, term),
             coaching,
@@ -494,18 +501,39 @@ impl<'a> LoanFootballBoard<'a> {
     }
 
     pub(crate) fn expected_cost(&self, fee: f64, pay: Contribution, share: f32) -> f64 {
-        let receipts = (self.fixtures * share).floor() as u64 * u64::from(pay.per_start);
+        let receipts =
+            (self.remaining_fixtures() * share).floor() as u64 * u64::from(pay.per_start);
         LoanPromise::net_cost(fee, pay.wage, u32::from(self.days), receipts)
     }
 
-    /// Only the incumbents are unchanged between invitations. The live
-    /// reservations, spending room and goalkeeper plan still apply each time.
-    pub(crate) fn share_incumbents(&mut self, reviewed: &'a OnceLock<BorrowerShirts>) {
+    pub(crate) fn prepare_outlook(self) -> LoanOutlook {
+        self.shirts();
+        self.remaining_fixtures();
+        self.local
+    }
+
+    pub(crate) fn share_outlook(&mut self, reviewed: &'a LoanOutlook) {
         self.reviewed = Some(reviewed);
     }
 
+    fn remaining_fixtures(&self) -> f32 {
+        *self
+            .reviewed
+            .unwrap_or(&self.local)
+            .fixtures
+            .get_or_init(|| {
+                Self::fixtures(
+                    self.country,
+                    self.team,
+                    self.date,
+                    self.term.end.unwrap(),
+                    &self.climate,
+                )
+            })
+    }
+
     fn shirts(&self) -> &BorrowerShirts {
-        self.reviewed.unwrap_or(&self.shirts).get_or_init(|| {
+        self.reviewed.unwrap_or(&self.local).shirts.get_or_init(|| {
             let squad: Vec<_> = self.team.players.iter().collect();
             let chart = SquadDepthChart::for_observer(
                 &squad,
@@ -636,7 +664,8 @@ impl<'a> LoanFootballBoard<'a> {
             true,
             self.team.staffs.keeper_plan(),
         )?;
-        (job.accepts(role.position, role.share, home) && self.fixtures * role.share >= 1.0)
+        (job.accepts(role.position, role.share, home)
+            && self.remaining_fixtures() * role.share >= 1.0)
             .then_some((100.0 * role.share).floor() as u8)
     }
 
@@ -667,7 +696,7 @@ impl<'a> LoanFootballBoard<'a> {
         };
         look.record(LoanCheck::ProjectedRole);
         let away = (role.share * 100.0).floor() / 100.0;
-        if !Self::useful(away, self.fixtures, development, home)
+        if !Self::useful(away, self.remaining_fixtures(), development, home)
             || placement.is_some_and(|r| !r.accepts(role.position, away, home))
         {
             look.record(LoanCheck::InsufficientMinutes);
@@ -1451,6 +1480,7 @@ impl ArrivalProjection {
         player: &PlayerSummary,
         today: NaiveDate,
         start: NaiveDate,
+        incumbents: &OnceCell<Box<BorrowerShirts>>,
     ) -> Option<BorrowerPlayingTime> {
         let first = u16::try_from((start - today).num_days()).ok()?;
         let candidate = ArrivalCandidate {
@@ -1464,13 +1494,16 @@ impl ArrivalProjection {
             nationality: player.nationality_country_id,
         };
         let brief = PlayerSquadStatus::FirstTeamSquadRotation;
-        Self::read_during(
+        let candidate = Self::assessed_candidate(country.club(buyer)?, candidate, today);
+        Self::project_assessed(
             country,
             buyer,
             candidate,
             brief,
             first..first.checked_add(365)?,
             today,
+            false,
+            Some(incumbents),
         )
         .map(|p| p.role)
     }
@@ -1485,7 +1518,7 @@ impl ArrivalProjection {
     ) -> Option<Self> {
         let club = country.clubs.iter().find(|club| club.id == buyer)?;
         let candidate = Self::assessed_candidate(club, candidate, date);
-        Self::project_assessed(country, buyer, candidate, brief, days, date, false)
+        Self::project_assessed(country, buyer, candidate, brief, days, date, false, None)
     }
 
     fn project_loan(
@@ -1496,7 +1529,7 @@ impl ArrivalProjection {
         days: Range<u16>,
         date: NaiveDate,
     ) -> Option<Self> {
-        Self::project_assessed(country, buyer, candidate, brief, days, date, true)
+        Self::project_assessed(country, buyer, candidate, brief, days, date, true, None)
     }
 
     fn project_assessed(
@@ -1507,6 +1540,7 @@ impl ArrivalProjection {
         days: Range<u16>,
         date: NaiveDate,
         temporary: bool,
+        incumbents: Option<&OnceCell<Box<BorrowerShirts>>>,
     ) -> Option<Self> {
         let club = country.club(buyer)?;
         let team = club.teams.main()?;
@@ -1518,7 +1552,7 @@ impl ArrivalProjection {
         let reserved = Self::reservations(country, buyer, candidate.id, date, term);
         let duration = days.end.checked_sub(days.start)?;
         let mut role = BorrowerPlayingTime::during(
-            team, candidate, brief, date, &climate, days, &reserved, temporary,
+            team, candidate, brief, date, &climate, days, &reserved, temporary, incumbents,
         )?;
         if temporary {
             // Commit whole percentage points so a fractional change as the

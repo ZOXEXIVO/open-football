@@ -136,6 +136,8 @@ pub(crate) struct PlacementSearch {
 }
 
 impl PlacementSearch {
+    const SCREENS: usize = 6;
+
     fn new(purpose: LoanOutReason, listed: NaiveDate, reviewed: NaiveDate) -> Self {
         Self {
             purpose,
@@ -155,7 +157,6 @@ impl PlacementSearch {
     /// Continue down the list next week. A new opening gets its own look
     /// without disturbing the outstanding weekly search.
     fn shortlist(&mut self, places: &mut Vec<ProspectDestination>, fresh: bool) {
-        const SCREENS: usize = 6;
         if !fresh
             && let Some(next) = self.next_club.take()
             && let Some(index) = places.iter().position(|p| p.club == next)
@@ -164,9 +165,9 @@ impl PlacementSearch {
         }
         places.sort_by_key(|d| self.contacts.get(&d.club).map(|(date, _)| *date));
         if !fresh {
-            self.next_club = places.get(SCREENS).map(|next| next.club);
+            self.next_club = places.get(Self::SCREENS).map(|next| next.club);
         }
-        places.truncate(SCREENS);
+        places.truncate(Self::SCREENS);
     }
 
     #[cfg(test)]
@@ -175,11 +176,14 @@ impl PlacementSearch {
     }
 }
 
+type Openings = [FxHashSet<u32>; PlayerFieldPositionGroup::COUNT];
+
 struct Invitations {
     fresh: bool,
     country: u32,
     owner: u32,
     player: u32,
+    invitation: Option<Box<Invitation>>,
     request: PlacementRequest,
     listed: NaiveDate,
     places: Vec<ProspectDestination>,
@@ -254,7 +258,7 @@ impl Invitations {
         club: &Club,
         c: &LoanOutCandidate,
         market: &DevelopmentMarket,
-        fresh: &[FxHashSet<u32>; PlayerFieldPositionGroup::COUNT],
+        fresh: &Openings,
         day: NaiveDate,
     ) -> Option<Self> {
         let _stage = PerformanceProfiler::stage_scope("placement_prepare", 2);
@@ -282,14 +286,27 @@ impl Invitations {
         }
         let mut places = Vec::new();
         let level = request.local_level(team, p, day);
+        let mut invitation = None;
         let reason = if level == 0 {
             "no_owner_reading"
         } else if !LoanAssetGuard::for_approach(club, p, day, &country.code).entertains() {
             "parent_hold"
-        } else if ArrivalProjection::home_share(country, club.id, p, day) >= request.minimum {
-            "home_role"
         } else {
-            "no_opening"
+            let share = ArrivalProjection::home_share(country, club.id, p, day);
+            if share >= request.minimum {
+                "home_role"
+            } else {
+                invitation = Some(Box::new(Invitation::prepare(
+                    country,
+                    club,
+                    team,
+                    p,
+                    day,
+                    share,
+                    Some(request),
+                )));
+                "no_opening"
+            }
         };
         if reason == "no_opening" {
             let capacity = DevelopmentCapacity::read(club, Some(country), market, Some(p.id), day)
@@ -335,6 +352,7 @@ impl Invitations {
             fresh: early,
             owner: club.id,
             player: p.id,
+            invitation,
             request,
             listed,
             reason: if places.is_empty() { reason } else { "search" },
@@ -387,9 +405,12 @@ impl Invitations {
         search.shortlist(&mut places, self.fresh);
         let mut contacted = 0;
         let mut commitment = None;
-        if !places.is_empty()
-            && let Some(mut invitation) = Invitation::new(data, self.owner, self.player, day)
-        {
+        let invitation = if !places.is_empty() && round.needs_refresh(self.owner) {
+            Invitation::new(data, self.owner, self.player, day).map(Box::new)
+        } else {
+            self.invitation
+        };
+        if let Some(mut invitation) = invitation {
             for place in places {
                 let reply = invitation.send(
                     data,
@@ -443,48 +464,71 @@ impl LoanPipeline {
         Self::review_offers(data, market, day, MarketSwitches::start_bonus_enabled());
     }
 
+    fn collect_visits(
+        country: &mut Country,
+        market: &DevelopmentMarket,
+        day: NaiveDate,
+    ) -> (Openings, Vec<(u32, LoanVisit)>) {
+        let fresh = market.new_openings(country, day);
+        let mut visits = Vec::new();
+        for club in &mut country.clubs {
+            let plan = &mut club.transfer_plan;
+            visits.extend(plan.loan_visits.drain(..).map(|v| (country.id, v)));
+            plan.prune_loan_leads(day);
+            plan.placement_searches.retain(|id, search| {
+                let renewed = plan.loan_out_candidates.iter().find(|c| c.player_id == *id);
+                !plan.loan_withdrawals.contains(id)
+                    && renewed.is_none_or(|c| {
+                        c.reason == search.purpose && c.status != LoanOutStatus::Completed
+                    })
+                    && (day - search.reviewed).num_days() <= 365
+                    && club
+                        .teams
+                        .find_team_with_player(*id)
+                        .and_then(|t| t.players.find(*id))
+                        .is_some_and(|p| {
+                            !p.is_on_loan()
+                                && !p.move_is_agreed()
+                                && !p.statuses.has(PlayerStatusType::Lst)
+                        })
+            });
+        }
+        (fresh, visits)
+    }
+
     pub(super) fn review_offers(
         data: &mut SimulatorData,
         market: &DevelopmentMarket,
         day: NaiveDate,
         allow_bonus: bool,
     ) {
-        let _stage = PerformanceProfiler::stage_scope("placement_reviews", 1);
+        let _phase = PerformanceProfiler::phase_scope("placement_reviews", 1);
+        let visits_phase = PerformanceProfiler::phase_scope("placement_visits", 2);
+        let reviews: Vec<_> = data
+            .continents
+            .par_iter_mut()
+            .flat_map(|c| c.countries.par_iter_mut())
+            .map(|country| Self::collect_visits(country, market, day))
+            .collect();
         let mut visits = Vec::new();
-        let mut fresh: [FxHashSet<u32>; PlayerFieldPositionGroup::COUNT] = Default::default();
-        for country in data.continents.iter_mut().flat_map(|c| &mut c.countries) {
-            for (group, openings) in fresh.iter_mut().zip(market.new_openings(country, day)) {
-                group.extend(openings);
-            }
-            for club in &mut country.clubs {
-                let plan = &mut club.transfer_plan;
-                visits.extend(plan.loan_visits.drain(..).map(|v| (country.id, v)));
-                plan.prune_loan_leads(day);
-                plan.placement_searches.retain(|id, search| {
-                    let renewed = plan.loan_out_candidates.iter().find(|c| c.player_id == *id);
-                    !plan.loan_withdrawals.contains(id)
-                        && renewed.is_none_or(|c| {
-                            c.reason == search.purpose && c.status != LoanOutStatus::Completed
-                        })
-                        && (day - search.reviewed).num_days() <= 365
-                        && club
-                            .teams
-                            .find_team_with_player(*id)
-                            .and_then(|t| t.players.find(*id))
-                            .is_some_and(|p| {
-                                !p.is_on_loan()
-                                    && !p.move_is_agreed()
-                                    && !p.statuses.has(PlayerStatusType::Lst)
-                            })
-                });
+        let mut fresh = Openings::default();
+        for (openings, jobs) in reviews {
+            visits.extend(jobs);
+            for (group, clubs) in fresh.iter_mut().zip(openings) {
+                group.extend(clubs);
             }
         }
         let mut round = InvitationRound::default();
+        round.prepare(
+            data,
+            day,
+            visits.iter().map(|(market, v)| (*market, v.borrower)),
+        );
         visits.sort_unstable_by_key(|(market, v)| {
             (*market, v.borrower, v.scheduled, v.observer, v.player)
         });
         for (market_id, mut visit) in visits {
-            if let Some(ready) = visit.review(data, market_id, day)
+            if let Some(ready) = visit.review(data, market_id, day, &mut round)
                 && let Some(club) = data.club_mut(visit.borrower)
             {
                 let (owner, player, borrower, fee) =
@@ -502,6 +546,8 @@ impl LoanPipeline {
                 }
             }
         }
+        drop(visits_phase);
+        let preparation = PerformanceProfiler::phase_scope("placement_searches", 2);
         let countries = data.continents.iter().flat_map(|c| &c.countries);
         let talking: FxHashSet<_> = countries
             .clone()
@@ -529,7 +575,17 @@ impl LoanPipeline {
                 Invitations::prepare(country, club, c, market, &fresh, day)
             })
             .collect();
-        batch.sort_unstable_by_key(|i| (i.country, i.owner, i.player));
+        round.prepare(
+            data,
+            day,
+            batch
+                .iter()
+                .flat_map(|i| i.places.iter().take(PlacementSearch::SCREENS))
+                .map(|p| (p.country, p.club)),
+        );
+        batch.par_sort_unstable_by_key(|i| (i.country, i.owner, i.player));
+        drop(preparation);
+        let _contacts = PerformanceProfiler::phase_scope("placement_contacts", 2);
         for invites in batch {
             invites.send(data, day, &mut round, allow_bonus);
         }
@@ -539,7 +595,13 @@ impl LoanPipeline {
 impl LoanVisit {
     /// Validate the invitation before using the observer's time. The day's
     /// training is delivered after this pass, so a report can be read tomorrow.
-    fn review(&mut self, data: &SimulatorData, market: u32, day: NaiveDate) -> Option<bool> {
+    fn review(
+        &mut self,
+        data: &SimulatorData,
+        market: u32,
+        day: NaiveDate,
+        round: &mut InvitationRound,
+    ) -> Option<bool> {
         let _stage = PerformanceProfiler::stage_scope("placement_visit", 2);
         if !self.live(day) {
             return None;
@@ -566,7 +628,8 @@ impl LoanVisit {
         }
         let main = club.teams.main()?;
         let end = LoanPipeline::season_end(country, club.id, day);
-        let board = LoanFootballBoard::new(country, club, main, day, end);
+        let mut board = LoanFootballBoard::new(country, club, main, day, end);
+        board.share_outlook(round.outlook(self.borrower));
         let home = LoanFootballBoard::home(parent.teams.main(), p);
         let candidate = ArrivalCandidate::observed(p, day);
         let share = board.vacancy(candidate, job, home)?;

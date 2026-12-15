@@ -11,6 +11,7 @@ use crate::{
     Person, Player, PlayerPositionType, PlayerSquadStatus, RoleFamiliarity, RoleLevels, Team,
 };
 use chrono::NaiveDate;
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// What the staff know about a prospective arrival, including every role he covers.
@@ -97,6 +98,7 @@ impl BorrowerPlayingTime {
             0..term_days,
             &bookings,
             false,
+            None,
         )
     }
 
@@ -109,27 +111,23 @@ impl BorrowerPlayingTime {
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
         temporary: bool,
+        incumbents: Option<&OnceCell<Box<BorrowerShirts>>>,
     ) -> Option<Self> {
-        let squad: Vec<_> = team
-            .players
-            .iter()
-            .filter(|p| p.id != candidate.id)
-            .collect();
-        let chart = SquadDepthChart::for_observer(
-            &squad,
-            &team.tactics(),
-            team.staffs.keeper_plan(),
-            Some(&team.staffs.head_coach().coach_memory),
-            climate.side,
-            date,
-            FootballObserver::Coach {
-                staff: team.staffs.head_coach(),
-                profile: &CoachProfile::from_staff(team.staffs.head_coach()),
-                club: Some(team.club_id),
-                team: Some(team.id),
-            },
-        );
-        BorrowerShirts::read(team, &chart, climate, date, Some(&candidate.roles)).project(
+        // A club weighing several outsiders has the same incumbents for
+        // every one. A player already on this team must vacate his own
+        // place before competing for the projected role.
+        let individual;
+        let shirts = if let Some(cache) = incumbents
+            && !team.players.contains(candidate.id)
+        {
+            cache
+                .get_or_init(|| Box::new(BorrowerShirts::for_coach(team, climate, date, None)))
+                .as_ref()
+        } else {
+            individual = BorrowerShirts::for_coach(team, climate, date, Some(&candidate));
+            &individual
+        };
+        shirts.project(
             candidate,
             brief,
             days,
@@ -151,6 +149,40 @@ pub(crate) struct BorrowerShirts {
 }
 
 impl BorrowerShirts {
+    fn for_coach(
+        team: &Team,
+        climate: &ShareClimate,
+        date: NaiveDate,
+        except: Option<&ArrivalCandidate>,
+    ) -> Self {
+        let squad: Vec<_> = team
+            .players
+            .iter()
+            .filter(|p| except.is_none_or(|candidate| p.id != candidate.id))
+            .collect();
+        let chart = SquadDepthChart::for_observer(
+            &squad,
+            &team.tactics(),
+            team.staffs.keeper_plan(),
+            Some(&team.staffs.head_coach().coach_memory),
+            climate.side,
+            date,
+            FootballObserver::Coach {
+                staff: team.staffs.head_coach(),
+                profile: &CoachProfile::from_staff(team.staffs.head_coach()),
+                club: Some(team.club_id),
+                team: Some(team.id),
+            },
+        );
+        Self::read(
+            team,
+            &chart,
+            climate,
+            date,
+            except.map(|candidate| &candidate.roles),
+        )
+    }
+
     pub(crate) fn read(
         team: &Team,
         chart: &SquadDepthChart,
@@ -516,6 +548,59 @@ mod tests {
     use super::*;
     use crate::PlayerPosition;
     use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
+
+    #[test]
+    fn a_shared_squad_reading_respects_the_candidate_and_current_reservations() {
+        let date = TestDate::today();
+        let keeper = PlayerPositionType::Goalkeeper;
+        let back = PlayerPositionType::DefenderRight;
+        let player = |id, position| {
+            TestPlayer::new(id)
+                .position(position)
+                .position_level(20)
+                .ability(130)
+                .skills_match_ability()
+                .proven()
+                .build()
+        };
+        let team = TestTeam::new(1).players(vec![player(1, keeper)]).build();
+        let cache = OnceCell::new();
+        let project = |candidate, reserved: &[ShirtReservation<'_>]| {
+            let read = |cache| {
+                BorrowerPlayingTime::during(
+                    &team,
+                    candidate,
+                    PlayerSquadStatus::FirstTeamRegular,
+                    date,
+                    &ShareClimate::ONE_COMPETITION,
+                    0..180,
+                    reserved,
+                    false,
+                    cache,
+                )
+            };
+            let result = read(Some(&cache));
+            assert_eq!(result, read(None));
+            result
+        };
+        let recruit = ArrivalCandidate::observed(&player(2, keeper), date);
+        let open = project(recruit, &[]).unwrap();
+        assert!(cache.get().is_some());
+        let held = BorrowerPlayingTime {
+            share: 1.0,
+            ..open.clone()
+        };
+        let booking = ShirtReservation {
+            role: &held,
+            days: 0..180,
+        };
+        assert_ne!(project(recruit, &[booking]), Some(open));
+        assert!(project(ArrivalCandidate::observed(&player(3, back), date), &[]).is_some());
+        project(
+            ArrivalCandidate::observed(team.players.find(1).unwrap(), date),
+            &[],
+        );
+    }
 
     #[test]
     fn an_alternate_shirt_respects_the_players_arrival_status() {

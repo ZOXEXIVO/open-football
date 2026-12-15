@@ -21,6 +21,7 @@ mod timing;
 use super::MoveTiming;
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
 use crate::club::staff::DossierTuning;
+use crate::club::staff::coach::projection::BorrowerShirts;
 use crate::transfers::scouting::tournament::TournamentCoverage;
 use chrono::NaiveDate;
 
@@ -37,7 +38,7 @@ use crate::transfers::{
 };
 use crate::{Club, Country, Player, PlayerFieldPositionGroup};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 /// One account of a buying club, taken once for a pass: the division its
 /// first team plays in, its standing, what it could hold for one shirt, the
@@ -73,6 +74,9 @@ pub(crate) struct Suitor<'a> {
     scout_coverage: FxHashMap<u32, u8>,
     /// Reach memoised by `(nationality, country he plays in)`.
     reach: RefCell<FxHashMap<(u32, u32), f32>>,
+    /// Valid only for this immutable club and date. Reservations and the
+    /// candidate's own role are still evaluated on every enquiry.
+    incumbents: OnceCell<Box<BorrowerShirts>>,
 }
 
 impl<'a> Suitor<'a> {
@@ -137,6 +141,7 @@ impl<'a> Suitor<'a> {
             owner_envelope: unnamed.owner_subsidy,
             scout_coverage,
             reach: RefCell::new(FxHashMap::default()),
+            incumbents: OnceCell::new(),
         }
     }
 

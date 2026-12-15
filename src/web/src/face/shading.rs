@@ -27,7 +27,6 @@ impl Shading {
         let seed_a = id.seed;
         let seed_b = id.seed + 7;
         let seed_c = id.seed + 13;
-        let seed_d = id.seed + 29;
         let skin_mid = t.skin.mix(t.skin_hi, 0.35);
         let (j_light, j_base, j_dark) = jersey;
         let s = &l.skull;
@@ -58,9 +57,9 @@ impl Shading {
             t.skin_dk.css(),
             t.skin.css(),
             t.skin_dk.css(),
-            t.hair_hi.css(),
-            t.hair.css(),
-            t.hair_dk.css(),
+            t.hair_hi.mix(t.grey_hair, id.age.grey * 0.38).css(),
+            t.hair_greyed(id.age.grey).css(),
+            t.hair_dk.mix(t.grey_hair, id.age.grey * 0.26).css(),
             t.sclera.css(),
             t.sclera.mix(t.sclera_dk, 0.35).css(),
             t.sclera_dk.css(),
@@ -71,13 +70,11 @@ impl Shading {
         ));
         c.raw(Blur::defs());
 
-        // Textures. `gr` is film grain; `pore` a coarser mottle under it;
-        // `stb` the speckle of cropped hair; `htx`/`hfx` displace a hair edge
-        // so it never reads as a vector curve
+        // Two octaves give both pores and fine grain in one pass. The head
+        // clip already masks the noise. Only the hair needs displacement.
         c.raw(&format!(
-            r##"<filter id="gr" x="0" y="0" width="200" height="250" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="{seed_a}" result="n"/><feColorMatrix in="n" type="saturate" values="0" result="d"/><feComponentTransfer in="d" result="a"><feFuncA type="linear" slope="0.10" intercept="0"/></feComponentTransfer><feComposite in="a" in2="SourceGraphic" operator="in"/></filter>
-<filter id="pore" x="0" y="0" width="200" height="250" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.42" numOctaves="3" seed="{seed_d}" result="n"/><feColorMatrix in="n" type="saturate" values="0" result="d"/><feComponentTransfer in="d" result="a"><feFuncA type="linear" slope="0.11" intercept="-0.01"/></feComponentTransfer><feComposite in="a" in2="SourceGraphic" operator="in"/></filter>
-<filter id="stb" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="1.5" numOctaves="3" seed="{seed_b}" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.5 -0.38" result="a"/><feComposite in="SourceGraphic" in2="a" operator="in"/></filter>
+            r##"<filter id="pore" x="30" y="0" width="140" height="215" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.47" numOctaves="2" seed="{seed_a}"/><feColorMatrix type="saturate" values="0"/></filter>
+<filter id="stb" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="1.5" numOctaves="2" seed="{seed_b}" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.5 -0.38" result="a"/><feComposite in="SourceGraphic" in2="a" operator="in"/></filter>
 <filter id="htx" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="turbulence" baseFrequency="0.09 0.015" numOctaves="3" seed="{seed_c}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="4" xChannelSelector="R" yChannelSelector="G"/></filter>
 <filter id="hfx" x="-25%" y="-25%" width="150%" height="150%"><feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="3" seed="{seed_c}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="11" xChannelSelector="R" yChannelSelector="G"/></filter>"##
         ));
@@ -105,21 +102,21 @@ impl Shading {
     }
 
     /// The skin, lit. Everything here is clipped to the head silhouette.
-    pub fn head(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, age: u8, heft: f32) {
+    pub fn head(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, age: u8) {
         c.fill_ref(&l.head_path, "sg", 1.0, Blur::Crisp);
         c.clip("hc");
 
         Self::colour_zoning(c, l, t, id, age);
-        Self::form(c, l, t, id, heft);
+        Self::form(c, l, t, id);
         Self::brow_sockets(c, l, t, id);
         Self::nose(c, l, t);
         Self::mouth_chin(c, l, t);
         Self::jaw(c, l, t);
         Self::sheen(c, l, t);
 
-        Self::age_lines(c, l, t, id, age);
+        Self::age_lines(c, l, t, id);
         Self::marks(c, l, t, id);
-        Self::texture(c, l, t);
+        Self::texture(c, l);
 
         c.close("g");
     }
@@ -219,7 +216,7 @@ impl Shading {
     /// ── Form: the big turns of the head ────────────────
     /// The far side of the face turns from the light, the near side
     /// only just; the jaw tucks under into shadow, the forehead lifts.
-    fn form(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, heft: f32) {
+    fn form(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
         let cx = l.cx;
         let s = &l.skull;
         let m = &id.morph;
@@ -266,32 +263,33 @@ impl Shading {
                 Blur::Soft,
                 0.0,
             );
-            // Cheekbone catching light, and the plane under it dropping away
-            let lit = if side < 0.0 { 0.28 } else { 0.10 } + m.cheek * 0.03;
+            let cheek = l.edge_x(s.zygo_y, side) - side * (17.0 + l.fullness * 2.5);
+            let cheek_y = s.zygo_y + 5.0 + id.age.folds * 2.0;
+            let lit = if side < 0.0 { 0.43 } else { 0.19 } + m.cheek * 0.04;
             c.ellipse(
-                cx + side * s.zygo * 0.60,
-                s.zygo_y + 4.0,
-                12.0,
-                6.0,
+                cheek,
+                cheek_y,
+                13.0,
+                7.0 + l.fullness * 3.0,
                 t.skin_hi,
                 lit,
                 Blur::Broad,
-                side * -18.0,
+                side * -22.0,
             );
-            let hollow = (0.12 + maturity * 0.08 + (if side > 0.0 { 0.10 } else { 0.0 })
-                - heft * 0.035
-                - m.cheek.min(0.0) * 0.03)
-                .max(0.03);
-            c.ellipse(
-                cx + side * s.sub * 0.70,
-                s.sub_y + 1.0,
-                10.0,
-                9.0,
-                t.skin_dk2,
-                hollow,
-                Blur::Broad,
-                side * -18.0,
+            let depth = (0.28 + maturity * 0.34 + m.cheek * 0.05)
+                * (1.0 - l.fullness * 0.81)
+                * if side < 0.0 { 0.74 } else { 1.0 };
+            let hollow = PathBuilder::smooth_closed(
+                &[
+                    (l.edge_x(s.zygo_y, side), s.zygo_y + 4.0),
+                    (l.edge_x(s.sub_y, side), s.sub_y + 3.0),
+                    (cx + side * s.jaw * 0.74, l.mouth + 4.0),
+                    (cx + side * s.sub * 0.58, s.sub_y + 1.5),
+                    (cheek + side * 4.0, cheek_y + 9.0),
+                ],
+                0.18,
             );
+            c.fill(&hollow, t.skin_dk2, depth, Blur::Broad);
         }
     }
 
@@ -380,10 +378,19 @@ impl Shading {
             ],
             0.2,
         );
-        c.fill(&bridge_r, t.skin_dk2, 0.34, Blur::Soft);
-        c.fill(&bridge_r, t.skin_dk2, 0.16, Blur::Broad);
-        c.fill(&bridge_l, t.skin_hi, 0.30, Blur::Soft);
-        c.fill(&bridge_l, t.skin_spec, 0.14, Blur::Soft);
+        c.fill(&bridge_r, t.skin_shadow, 0.46, Blur::Soft);
+        let plane = PathBuilder::smooth_open(
+            &[
+                (cx + ns.bridge * 2.2, l.eye - 5.0),
+                (cx + ns.bridge * 0.9 + ns.hump, l.eye + 9.0),
+                (cx + ns.ball * 1.1, l.nose - 9.0),
+                (cx + ns.tip * 0.8, l.nose - 6.0),
+            ],
+            0.2,
+        );
+        c.stroke(&plane, t.skin_dk2, 2.2, 0.38, Blur::Fine);
+        c.fill(&bridge_l, t.skin_hi, 0.44, Blur::Soft);
+        c.fill(&bridge_l, t.skin_spec, 0.13, Blur::Fine);
         if ns.hump > 0.05 {
             c.ellipse(
                 cx - ns.bridge * 0.2,
@@ -401,9 +408,9 @@ impl Shading {
         // Base plane facing down, and the cast shadow to the lower right
         c.ellipse(
             cx + 1.5,
-            l.nose + 3.8,
-            ns.tip * 1.0,
-            3.2,
+            l.nose + 2.0,
+            ns.tip,
+            2.6,
             t.skin_shadow,
             0.46,
             Blur::Soft,
@@ -445,9 +452,9 @@ impl Shading {
         );
         c.ellipse(
             cx - 1.2,
-            l.nose - ns.ball * 1.25,
-            3.4,
-            2.4,
+            l.nose - ns.ball * 1.05,
+            ns.ball * 0.70,
+            ns.ball * 0.42,
             t.skin_spec,
             0.42,
             Blur::Fine,
@@ -460,11 +467,11 @@ impl Shading {
         let ns = &l.nose_shape;
         // Alae: each wing a small sphere
         for side in [-1.0f32, 1.0] {
-            let op = if side < 0.0 { 0.20 } else { 0.08 };
+            let op = if side < 0.0 { 0.40 } else { 0.19 };
             c.circle(
                 cx + side * ns.tip * 0.68,
-                l.nose - 2.8,
-                4.0,
+                l.nose - 3.1,
+                ns.tip * 0.36,
                 t.skin_hi,
                 op,
                 Blur::Fine,
@@ -543,10 +550,10 @@ impl Shading {
         c.ellipse(
             cx,
             l.sulcus,
-            l.mouth_shape.half * 0.6,
-            3.0,
+            l.mouth_shape.half * 0.52,
+            2.5,
             t.skin_dk2,
-            0.22,
+            0.34,
             Blur::Soft,
             0.0,
         );
@@ -557,17 +564,8 @@ impl Shading {
         let cx = l.cx;
         let s = &l.skull;
         let maturity = l.maturity;
-        let jaw_d = PathBuilder::smooth_open(
-            &[
-                (cx - s.jaw + 2.0, s.jaw_y - 2.0),
-                (cx - s.chin_half - 4.0, s.chin - 5.0),
-                (cx, s.chin - 1.0),
-                (cx + s.chin_half + 4.0, s.chin - 5.0),
-                (cx + s.jaw - 2.0, s.jaw_y - 2.0),
-            ],
-            0.2,
-        );
-        c.stroke(&jaw_d, t.skin_dk2, 5.0, 0.28 + maturity * 0.10, Blur::Broad);
+        let edge = (0.37 + maturity * 0.24) * (1.0 - l.fullness * 0.36);
+        c.stroke(&l.jaw_path, t.skin_shadow, 9.0, edge, Blur::Broad);
         c.ellipse(
             cx,
             s.chin + 1.0,
@@ -650,106 +648,103 @@ impl Shading {
         }
     }
 
-    /// ── Texture: mottle and grain ──────────────────────
-    fn texture(c: &mut Canvas, l: &Landmarks, t: &Tones) {
-        let pore_op = 0.75 + l.maturity * 0.25;
+    fn texture(c: &mut Canvas, l: &Landmarks) {
+        let opacity = 0.13 + l.maturity * 0.025;
         c.raw(&format!(
-            r##"<rect x="0" y="0" width="200" height="250" fill="{}" filter="url(#pore)" opacity="{pore_op:.2}"/>"##,
-            t.skin_dk2
+            r##"<rect x="30" y="0" width="140" height="215" filter="url(#pore)" opacity="{opacity:.2}"/>"##
         ));
-        c.raw(r##"<rect x="0" y="0" width="200" height="250" fill="#888" filter="url(#gr)"/>"##);
     }
 
-    fn age_lines(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, age: u8) {
-        let cx = l.cx;
-        let es = &l.eye_shape;
-        let maturity = l.maturity;
-        let wrinkle = match age {
-            0..=25 => 0.0f32,
-            26..=29 => 0.04,
-            30..=33 => 0.09,
-            34..=36 => 0.15,
-            _ => 0.22,
-        };
-
-        // Nasolabial: from the alar groove down and out past the mouth
-        // corner; present on everyone, a crease on the old
-        let fold = 0.08 + wrinkle * 1.2;
-        for side in [-1.0f32, 1.0] {
-            let d = PathBuilder::smooth_open(
+    fn age_lines(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
+        let age = &id.age;
+        for (i, (ex, side)) in [(l.eye_l, -1.0), (l.eye_r, 1.0)].into_iter().enumerate() {
+            Self::lid_folds(c, l, t, id, ex, side, i);
+            let w = l.mouth_shape.half;
+            let x = l.cx + side * (w + 1.0);
+            let y = l.mouth + l.mouth_shape.corners[i];
+            let spread = 1.2 + l.fullness * 2.6 + id.jitter(i, 61) * 2.5;
+            let depth =
+                (0.06 + age.folds * (0.50 + id.jitter(i, 62) * 0.14)) * (1.0 - l.fullness * 0.32);
+            let start = (l.cx + side * l.nose_shape.tip * 0.94, l.nose - 1.4);
+            let crease = PathBuilder::smooth_open(
                 &[
-                    (cx + side * (l.nose_shape.tip * 0.9 + 1.0), l.nose - 1.0),
-                    (cx + side * (l.mouth_shape.half + 2.5), l.mouth - 6.0),
-                    (cx + side * (l.mouth_shape.half + 4.0), l.mouth + 4.0),
+                    start,
+                    (x - side * 2.5, l.nose + 4.0),
+                    (x + side * spread, y - 4.0),
+                    (x + side * (spread + 0.6), y + id.jitter(i, 63) * 5.0),
                 ],
                 0.2,
             );
-            let op = fold * if side > 0.0 { 1.2 } else { 0.85 };
-            c.stroke(&d, t.skin_dk2, 2.2, op, Blur::Soft);
-            c.stroke(&d, t.skin_hi, 1.0, op * 0.35, Blur::Fine);
+            c.stroke(&crease, t.skin_shadow, 3.6, depth * 0.76, Blur::Soft);
+            c.stroke(&crease, t.skin_dk2, 1.05, depth * 0.82, Blur::Hair);
+            let ridge = PathBuilder::arc(
+                (start.0 + side * 2.2, start.1),
+                (x + side * spread, l.nose + 3.5),
+                (x + side * (spread + 2.0), y - 2.0),
+            );
+            c.stroke(&ridge, t.skin_hi, 3.2, depth * 0.78, Blur::Soft);
+            let drop = PathBuilder::arc(
+                (x, y + 1.0),
+                (x + side * 3.4, l.sulcus - 1.0),
+                (x + side, l.sulcus + id.jitter(i, 65) * 5.0),
+            );
+            c.stroke(&drop, t.skin_dk2, 2.0, age.folds * 0.33, Blur::Fine);
         }
+        // Short furrows ride the arch and break before the temples.
+        for i in 0..3 {
+            let strength = (age.brow - id.jitter(i, 60) * 0.48).max(0.0);
+            let x = l.cx + id.jitter_signed(i, 64) * 9.0;
+            let y = l.brow - 8.5 - i as f32 * 4.5 + id.jitter_signed(i, 67);
+            let d = PathBuilder::arc(
+                (x - 11.0 - id.jitter(i, 66) * 10.0, y + 1.3),
+                (x, y - l.brow_shape.arch),
+                (x + 9.0 + id.jitter(i, 68) * 12.0, y),
+            );
+            c.stroke(&d, t.skin_dk2, 1.0, strength * 0.40, Blur::Hair);
+        }
+    }
 
-        if wrinkle > 0.05 {
-            // Forehead: three furrows following the brow's curve
-            let top = l.hairline + 8.0;
-            let span = (l.brow - 12.0) - top;
-            for wi in 0..3 {
-                let wy = top + span * (0.25 + wi as f32 * 0.28) + id.jitter_signed(wi, 3) * 1.2;
-                let d =
-                    PathBuilder::arc((cx - 21.0, wy + 1.5), (cx, wy - 2.5), (cx + 21.0, wy + 1.5));
-                c.stroke(&d, t.skin_dk2, 0.9, wrinkle * 0.7, Blur::Fine);
-                c.stroke(&d, t.skin_hi, 0.6, wrinkle * 0.3, Blur::Hair);
-            }
-        }
-        if age >= 29 {
-            // Crow's feet fanning from the outer corners
-            for (ex, side) in [(l.eye_l, -1.0f32), (l.eye_r, 1.0)] {
-                let x0 = ex + side * (es.rx + 1.5);
-                for k in 0..3 {
-                    let dy = (k as f32 - 1.0) * 2.2;
-                    let d = PathBuilder::arc(
-                        (x0, l.eye + dy),
-                        (x0 + side * 3.0, l.eye + dy * 1.4),
-                        (x0 + side * 5.5, l.eye + dy * 2.4 + 1.0),
-                    );
-                    c.stroke(&d, t.skin_dk2, 0.7, (wrinkle + 0.02) * 0.6, Blur::Fine);
-                }
-            }
-        }
-        if age >= 33 {
-            // Marionette lines
-            for side in [-1.0f32, 1.0] {
-                let d = PathBuilder::arc(
-                    (cx + side * (l.mouth_shape.half + 1.0), l.mouth + 2.0),
-                    (cx + side * (l.mouth_shape.half + 3.0), l.sulcus + 4.0),
-                    (cx + side * (l.mouth_shape.half + 1.0), l.skull.chin - 8.0),
-                );
-                c.stroke(&d, t.skin_dk2, 1.4, wrinkle * 0.5, Blur::Soft);
-            }
-        }
-        // Under-eye: a bag with a crease under it, filling in with age
-        let bag = 0.04 + maturity * 0.14 + id.morph.lid_heavy * 0.04;
-        for ex in [l.eye_l, l.eye_r] {
-            c.ellipse(
-                ex,
-                l.eye + es.ry + 3.5,
-                es.rx * 0.8,
-                2.2,
-                t.skin_hi,
-                bag * 0.6,
-                Blur::Soft,
-                0.0,
+    fn lid_folds(
+        c: &mut Canvas,
+        l: &Landmarks,
+        t: &Tones,
+        id: &Identity,
+        ex: f32,
+        side: f32,
+        i: usize,
+    ) {
+        let es = l.eye_shape;
+        let y = l.eye + es.ry * es.bottom;
+        let outer = (ex + side * es.rx, l.eye - es.tilt * 0.85);
+        let depth = id.age.lids * (0.74 + id.jitter(i, 72) * 0.26);
+        let sag = 2.4 + depth * 3.2 + id.morph.lid_heavy * 1.8;
+        let under = PathBuilder::arc(
+            (ex - side * es.rx * 0.88, l.eye + 2.0),
+            (ex, y + sag * 1.65),
+            (outer.0 + side * 1.2, outer.1 + 3.1),
+        );
+        c.ellipse(
+            ex,
+            y + sag * 0.48,
+            es.rx,
+            3.0,
+            t.skin_hi,
+            depth * 0.33,
+            Blur::Soft,
+            0.0,
+        );
+        c.stroke(&under, t.skin_shadow, 3.0, 0.10 + depth * 0.28, Blur::Soft);
+        c.stroke(&under, t.skin_dk2, 1.0, depth * 0.58, Blur::Hair);
+        for k in 0..3 {
+            let dy = (k as f32 - 0.6) * 1.6 + id.jitter_signed(k, i + 71);
+            let len = 4.5 + id.jitter(k, i + 74) * 5.0;
+            let d = PathBuilder::arc(
+                (outer.0 + side * 0.4, outer.1 + dy * 0.55),
+                (outer.0 + side * 3.0, outer.1 + dy),
+                (outer.0 + side * len, outer.1 + dy * 2.2 + 0.9),
             );
-            c.ellipse(
-                ex,
-                l.eye + es.ry + 6.0,
-                es.rx * 0.9,
-                2.0,
-                t.skin_dk2,
-                bag,
-                Blur::Soft,
-                0.0,
-            );
+            let strength = (depth - id.jitter(k, i + 76) * 0.50).max(0.0);
+            c.stroke(&d, t.skin_shadow, 0.92, strength * 0.50, Blur::Hair);
         }
     }
 

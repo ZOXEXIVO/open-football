@@ -20,28 +20,21 @@ impl Body {
         let top = l.neck_top;
         c.fill_ref(&l.neck_path, "ng", 1.0, Blur::Crisp);
         c.clip("nc");
-        // The head's cast shadow: the strongest single photographic cue in
-        // the lower half of a portrait — deep just under the jaw, gone by
-        // the collar
-        c.ellipse(
-            cx,
-            top + 10.0,
-            nh + 6.0,
-            13.0,
+        // Follow the turn of the chin. A full neck carries a broader
+        // penumbra, while a lean jaw has a sharper contact shadow.
+        c.stroke(
+            &l.jaw_path,
             t.skin_shadow,
-            0.55,
+            22.0 + l.fullness * 9.0,
+            0.64,
             Blur::Broad,
-            0.0,
         );
-        c.ellipse(
-            cx + 2.0,
-            top + 5.0,
-            nh + 4.0,
-            7.0,
+        c.stroke(
+            &l.jaw_path,
             t.skin_shadow,
-            0.45,
+            8.0,
+            0.64 - l.fullness * 0.20,
             Blur::Soft,
-            0.0,
         );
         // The cylinder: the far side turns into shadow, the near side has a
         // rim of light along the sternocleidomastoid
@@ -84,10 +77,19 @@ impl Body {
             c.stroke(&d, col, 4.0, op, Blur::Soft);
         }
         // Throat hollow and the larynx above it
-        c.ellipse(cx, top + 40.0, 6.0, 4.0, t.skin_dk2, 0.16, Blur::Soft, 0.0);
+        c.ellipse(
+            cx,
+            l.collar - 1.0,
+            6.0,
+            4.0,
+            t.skin_dk2,
+            0.16,
+            Blur::Soft,
+            0.0,
+        );
         c.ellipse(
             cx - 1.0,
-            top + 26.0,
+            l.skull.chin + 3.5,
             4.0,
             5.0,
             t.skin_hi,
@@ -106,7 +108,7 @@ impl Body {
         let (light, base, dark) = jersey;
         // Collar-front height sits a fixed distance below the chin: a long
         // face pushes the shirt down so a real stretch of neck shows
-        let ct = l.skull.chin + 7.0;
+        let ct = l.collar;
         let d = format!(
             "M-10 250 L-10 238 C28 226 58 216 {:.1} {ct:.1} Q{cx:.1} {:.1} {:.1} {ct:.1} C142 216 172 226 210 238 L210 250Z",
             cx - nh - 7.0,

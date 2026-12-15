@@ -254,7 +254,7 @@ A club covering a senior continental tournament SHALL be able to discover a pros
 
 ### Requirement: A scouting visit records what happened in the watched fixture
 
-A scout's firsthand assessment SHALL belong to a specific covered fixture, player and observer. It SHALL reflect the minutes the player was on the pitch, role and opposition known to the scout, and recorded actions or rating for that fixture. An unused substitute, an omitted player and an abandoned visit with no observed play SHALL yield no firsthand playing assessment. Historical records SHALL retain their dates and source. Reviewing a past appearance can inform a report but SHALL NOT count as another match attended. The club SHALL distinguish an unrated appearance from a poor one.
+A scout's firsthand match assessment SHALL belong to a specific covered fixture, player and observer. It SHALL reflect the minutes the player was on the pitch, role and opposition known to the scout, and recorded actions or rating for that fixture. An unused substitute, an omitted player and an abandoned visit with no observed play SHALL yield no firsthand playing assessment. Historical records SHALL retain their dates and source. Reviewing a past appearance can inform a report but SHALL NOT count as another match attended. The club SHALL distinguish an unrated appearance from a poor one.
 
 #### Scenario: The target stays on the bench
 
@@ -270,6 +270,11 @@ A scout's firsthand assessment SHALL belong to a specific covered fixture, playe
 
 - **WHEN** an old record confirms an appearance but lacks individual minutes, actions or a rating
 - **THEN** the scout can credit the confirmed involvement and leaves the missing details unknown
+
+#### Scenario: Training is separate from fixture attendance
+
+- **WHEN** a scout watches an invited drill before any fixture involving the player
+- **THEN** the club records no match visit, performance, minutes or appearance for that drill
 
 ### Requirement: The recruiting club compares candidates on performances relevant to the brief
 
@@ -533,3 +538,46 @@ When the owner has evidence that a player could fill a reachable first-team open
 - **WHEN** the same recommendation reaches a club twice without new evidence, or its only relevant vacancy has been filled
 - **THEN** the repeated contact adds no viewing or confidence and the club closes any follow-up that has lost its sporting basis
 - **AND** a club outside reach or without available scouting capacity cannot use the referral to bypass those limits
+
+### Requirement: A borrower can assess a recommended player without a fixture
+
+When a recommended player lacks enough accessible playing evidence for a real senior opening and has no timely match to watch, a borrower with permission to scout that loan, coverage and available staff SHALL be able to arrange a private visit to a forthcoming relevant session with the owner. The vacancy and the proposed duty SHALL justify a specific question. An existing assignment for that exact duty SHALL NOT be a prerequisite. The visit SHALL use the same limited staff time as other scouting work. The club SHALL use sufficient existing evidence directly.
+
+A recommendation or booking alone SHALL create no assessment, active monitoring, public interest, offer or claim on the player. A club SHALL end outstanding work when its vacancy, access, invitation or authority to pursue the player lapses. An unchanged refusal SHALL stand. Repeated messages SHALL neither duplicate a visit nor extend the life of an observation.
+
+#### Scenario: A small club needs a starter
+
+- **WHEN** a smaller club has an attainable opening for a first-choice keeper, its available manager covers scouting, it can privately pursue a recommended U20 player and no fixture can answer its question in time
+- **THEN** the club can arrange to watch the player in goal without first opening a youth recruitment assignment
+- **AND** the reserved staff time is unavailable for another visit at the same time
+
+#### Scenario: Two players compete for one visit
+
+- **WHEN** two recommendations qualify for the same vacancy and the club can cover only one observation
+- **THEN** the club prioritises the stronger case for that job on available evidence and cost and defers the other
+- **AND** neither a repeated invitation nor a famous parent gives the second player an extra visit
+
+#### Scenario: The opening closes before the visit
+
+- **WHEN** another signing fills the role or the owner withdraws the player before the session
+- **THEN** the club cancels the follow-up, releases the unused capacity and gains no report
+
+#### Scenario: The borrower already knows the player
+
+- **WHEN** the borrower has adequate current observations for the proposed duty or can resolve its question from a covered performance
+- **THEN** it uses that evidence without waiting for a training visit or counting a second viewing
+
+### Requirement: A senior vacancy can lead to a permanent approach for a loanee
+
+A club recruiting for immediate first-team use SHALL consider attainable current and returning loanees on current performance in the required role, actual minutes, availability at the required date and the full cost of a permanent deal. A modest or unknown forecast of improvement SHALL NOT exclude a player from that comparison. The borrower can use the football it has seen and a third club SHALL need its own accessible evidence. A club selecting the player SHALL pursue the owner through the appropriate purchase process, preserving valid observations and outstanding agreements at return.
+
+#### Scenario: A rival needs a regular full-back
+
+- **WHEN** a full-back proves himself on loan in a lower division, a covered rival's immediate vacancy can wait until his return, the rival ranks him first and a purchase is admissible
+- **THEN** it approaches the owner for a permanent move after the spell even without a development assignment or evidence of high resale value
+- **AND** if the player returns before talks begin, the club rechecks its case on the same dated performances without requiring another match at the parent
+
+#### Scenario: The vacancy cannot wait
+
+- **WHEN** the buyer needs a starter before a loan can lawfully end or could only pay a subsidised loan wage
+- **THEN** the player cannot fill that permanent job on those terms and a later loan remains a separate decision

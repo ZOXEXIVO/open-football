@@ -16,8 +16,10 @@ pub struct WorldPass;
 impl WorldPass {
     pub fn run(data: &mut SimulatorData) {
         let today = data.date.date();
+        let phase = PerformanceProfiler::phase_scope("D0_registration_and_loan_reviews", 0);
         data.expire_external_registrations(today);
         data.review_placements(today);
+        drop(phase);
 
         // Order within the manager market is load-bearing — see
         // `ManagerMarketTick::run` for the dependency rationale.

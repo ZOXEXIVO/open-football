@@ -787,3 +787,80 @@ The agreed extra amount per start and maximum total SHALL follow the offer throu
 - **WHEN** a cross-border borrower gives a player three eligible starts with an extra 300 per start and a maximum total of 600
 - **THEN** each club records its side of exactly 600 in extra payments even if a result is processed twice
 - **AND** recall or expiry releases any unearned balance without paying it or changing the ordinary appearance terms
+
+### Requirement: An approved search for football follows the player's needs
+
+When the owner authorises a search for playing time, it SHALL be available to any eligible player with a real need for the proposed role. The player's age, reputation, squad designation and ability band SHALL NOT by themselves determine access to targeted outreach. The player and owner SHALL retain their separate choices. An owner SHALL consider the proposed benefit, contract control and cover it actually needs before authorising a loan. The search SHALL respect the player's preferred level, the senior competition ladder, reachable foreign markets and actual opportunities.
+
+#### Scenario: Two players at different career stages
+
+- **WHEN** a teenage academy graduate and an experienced senior player returning to competition each have an approved placement request, no home opening and a reachable club with a suitable role
+- **THEN** staff can recommend each player for his own role even if the senior player has no projected growth and the academy player has no public rating
+- **AND** the same process can find a peer, a stronger side or a lower division depending on where the player can actually contribute
+
+#### Scenario: An important player is needed at home
+
+- **WHEN** an owner needs a player for a continuing first-team job and has a credible plan for him
+- **THEN** his wish for more starts receives a review but does not bypass the owner's right to retain him
+
+### Requirement: A borrower acts on new evidence for a real opening
+
+For a player seeking regular football with the owner's approval, a borrower SHALL compare its own assessment for the actual duty with its incumbents, commitments and affordable alternatives. A supported provisional assessment SHALL permit a loan for immediate help when the role and level are credible, including where the player lacks a public rating, senior appearances or evidence of high future growth. The owner's development aim SHALL NOT require the borrower to justify a development signing.
+
+New relevant evidence SHALL prompt a decision by that borrower at the next eligible review while its opening remains available. The borrower SHALL be able to follow up without waiting for the owner to approach every other club. Unchanged invitations SHALL respect the contact limit and existing refusals. The new evidence SHALL remain private to the observing club. The same role assessment and agreed costs SHALL inform the initial comparison, terms and recheck of the opportunity before registration.
+
+#### Scenario: The smaller club makes the first approach
+
+- **WHEN** a club with a senior vacancy has credible evidence for an unlisted substitute at another club, can offer him regular starts and cannot carry the normal wage contribution
+- **THEN** it can propose a fee-free loan with the owner continuing to pay his salary without a prior invitation
+- **AND** the owner can agree for the football, require a contribution for financial reasons or retain necessary cover, and the player can refuse
+- **AND** any agreed zero contribution survives the budget checks and registration while the player's full salary remains payable and selection stays with the coach
+
+#### Scenario: A Serie C club can start a keeper
+
+- **WHEN** a listed U20 keeper has no recorded games, a Serie C club's own observation supports him as first choice, the job meets the requested minutes, the club prefers him on affordable terms and the ordinary checks pass
+- **THEN** the club opens talks on its next eligible review despite the absence of a public rating
+- **AND** if the parties agree and the opening remains available, he registers once and competes for starts under normal selection
+
+#### Scenario: A covered foreign vacancy fits an outfielder
+
+- **WHEN** a Russian Second Division club can scout and register a reserve full-back, both sides know the route, his own plans allow the level and the club's assessment supports the job at the offered wage share
+- **THEN** it can pursue the loan even when it would decline a permanent purchase
+- **AND** a club outside reach or unable to register him cannot use the invitation to bypass those restrictions
+
+#### Scenario: A first-choice place is already taken
+
+- **WHEN** an incumbent or another commitment leaves only backup minutes for a goalkeeper seeking regular starts
+- **THEN** the club cannot make the requested promise even with favourable evidence and free terms
+- **AND** if the opening disappears during talks the club must secure acceptable revised terms or let the deal fall through
+
+#### Scenario: Better evidence is still insufficient
+
+- **WHEN** the visitor finds the role too demanding or a cheaper suitable alternative wins
+- **THEN** that club can decline and the owner can continue searching elsewhere without resetting the search or repeating an unchanged refusal
+
+#### Scenario: Only the hidden rating changes
+
+- **WHEN** a player's stored current ability changes from 109 to 110 with observations, circumstances, terms, decision makers and random inputs held fixed
+- **THEN** the player's objective, contacts, assessments, offers, loan decisions and renewal decisions stay the same
+
+### Requirement: Each spell leads to a decision the parties can pursue
+
+At the end of a spell or a permitted earlier review the owner SHALL compare the player's current wishes, competitive work in the agreed role, previous delivery, probable home involvement, remaining contract and credible outside jobs. A further approved search SHALL carry forward what needs to improve. A player still blocked after a useful loan SHALL be able to pursue a permanent job with his borrower or a different club. When the owner agrees to sell, the club SHALL act through the appropriate permanent market and stop incompatible loan work. Each move requires its own agreement and registration.
+
+#### Scenario: Two loans lead to a permanent job
+
+- **WHEN** a player earns regular starts in a lower division, a second spell offers a more demanding viable role, he fulfils that role and a smaller club offers a permanent place while he remains blocked at home
+- **THEN** the parties can complete both spells in turn and, on agreement to the sale and personal terms, register him permanently once at the permitted date
+- **AND** the record preserves the minutes and clubs for each spell and closes the old search even if the player has aged out of youth football
+
+#### Scenario: The borrower left him on the bench
+
+- **WHEN** a loanee has been repeatedly left out while eligible and the same club offers the same role without a material improvement
+- **THEN** the parties reconsider a different job, a permanent route or a real place at home before another loan and the unused spell confers no proof of poor play
+
+#### Scenario: The search fails again
+
+- **WHEN** a player has no willing suitor or declines all offers
+- **THEN** the owner retains the lawful registration and the next decision has a date and a reason, including a decision to revisit sale or expiry
+- **AND** the elapsed time alone never mandates a transfer, contract termination or number of loans

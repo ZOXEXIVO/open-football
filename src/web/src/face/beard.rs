@@ -12,6 +12,7 @@ use super::color::Rgb;
 use super::geometry::Landmarks;
 use super::identity::{Beard, Identity, Moustache};
 use super::tones::Tones;
+use shared::Phenotype;
 
 pub struct FacialHair;
 
@@ -23,26 +24,8 @@ struct Region<'a> {
 
 impl Region<'_> {
     fn new(l: &Landmarks) -> Region<'_> {
-        let cx = l.cx;
-        let ms = &l.mouth_shape;
-        let my = l.mouth;
-        let lip_l = cx - ms.half + 0.5;
-        let lip_r = cx + ms.half - 0.5;
-        let lip_top = my - ms.upper + 0.2;
-        // Only the lips stay bare, and the hole is lip-shaped rather than an
-        // ellipse: the moustache then lands on the upper lip instead of
-        // ringing the whole mouth with a punched-out band of skin
-        let lip_hole = format!(
-            "M{lip_l:.1} {my:.1} Q{:.1} {:.1} {:.1} {lip_top:.1} Q{cx:.1} {:.1} {:.1} {lip_top:.1} Q{:.1} {:.1} {lip_r:.1} {my:.1} Q{cx:.1} {:.1} {lip_l:.1} {my:.1}Z",
-            cx - ms.half * 0.5,
-            my - ms.upper - 0.8,
-            cx - 3.0,
-            my - ms.upper * 0.5,
-            cx + 3.0,
-            cx + ms.half * 0.5,
-            my - ms.upper - 0.8,
-            my + ms.lower * 2.2,
-        );
+        let (upper, lower) = l.mouth_shape.edges(l.cx, l.mouth);
+        let lip_hole = format!("{upper} {lower}Z");
         Region { l, lip_hole }
     }
 
@@ -61,17 +44,17 @@ impl Region<'_> {
         let bx_b = s.chin + 16.0;
         let gate_l = cx - mw - 3.0;
         let gate_r = cx + mw + 3.0;
-        let gate_y = my - 3.0;
-        let cheek_c = sb + (gate_y - sb) * 0.5;
-        let in_l = bx_l + 10.0;
-        let in_r = bx_r - 10.0;
-        let out_l = gate_l - 13.0;
-        let out_r = gate_r + 13.0;
+        let gate_y = my - 2.8 - ms.upper * 0.34;
+        let cheek_c = sb + (gate_y - sb) * 0.38;
+        let in_l = cx - s.sub + 5.0;
+        let in_r = cx + s.sub - 5.0;
+        let out_l = gate_l - 8.0;
+        let out_r = gate_r + 8.0;
         // Moustache: wings droop out to the mouth corners and the top dips at
         // the philtrum, following the base of the nose
         let mo_top = mst + 0.5;
-        let mo_mid = mst + 4.5;
-        let mo_drop = mst + 6.0;
+        let mo_mid = (mst + 4.5).min(my - ms.upper - 1.0);
+        let mo_drop = (mst + 6.0).min(gate_y - 1.0);
         let mo_out_l = cx - mw * 0.45;
         let mo_out_r = cx + mw * 0.45;
         let mo_sh_l = cx - mw * 0.72;
@@ -96,27 +79,31 @@ impl Region<'_> {
 
 impl FacialHair {
     pub fn paint(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, age: u8) {
+        let shadow = age >= 22 && !id.phenotype.epicanthic() && id.phenotype != Phenotype::Andean;
+        if id.beard.is_none() && id.moustache.is_none() && !shadow {
+            return;
+        }
         let region = Region::new(l);
         let colors = BeardColors::of(t, id);
-        let s = &l.skull;
-        let sb_base = s.zygo_y + 22.0;
-
+        // Keep even the feathered edges and individual strands off the lips.
         c.clip("hc");
-
+        c.raw(&format!(
+            r#"<clipPath id="growth"><path clip-rule="evenodd" d="M0 0H200V250H0Z {}"/></clipPath>"#,
+            region.lip_hole
+        ));
+        c.clip("growth");
         if let Some(beard) = id.beard {
             Self::beard(c, l, id, beard, &region, &colors);
-        } else if age >= 22
-            && !(id.phenotype.epicanthic() || id.phenotype == shared::Phenotype::Andean)
-        {
+        } else if shadow {
             // Five o'clock shadow — deepens with maturity; sparse-growth
             // classes never shadow the jaw
-            let (reg, _) = region.shape(sb_base + 6.0, l.nose + 9.0);
+            let (reg, _) = region.shape(l.skull.zygo_y + 20.0, l.nose + 7.0);
             c.fill_evenodd(&reg, colors.shadow, 0.10 + l.maturity * 0.08, Blur::Vast);
-            Self::speckle(c, &reg, colors.shadow, 0.16 + l.maturity * 0.22);
+            Self::speckle(c, &reg, colors.shadow, 0.10 + l.maturity * 0.13);
         }
 
         Self::moustache(c, l, id, &colors);
-        Self::grey(c, l, t, id, &region, sb_base);
+        c.close("g");
         c.close("g");
     }
 
@@ -129,28 +116,28 @@ impl FacialHair {
         colors: &BeardColors,
     ) {
         let s = &l.skull;
-        let sb_base = s.zygo_y + 22.0;
+        let sb_base = s.zygo_y + 10.0 + id.jitter_signed(2, 107) * 2.0;
         match beard {
             Beard::Stubble => {
                 let (reg, edge) = region.shape(sb_base + 3.0, l.nose + 8.0);
                 c.fill_evenodd(&reg, colors.shadow, 0.22 + l.maturity * 0.1, Blur::Broad);
-                Self::speckle(c, &reg, colors.shadow, 0.62 + l.maturity * 0.18);
-                Self::fringe(c, &edge, colors.shadow, 5.0, 0.35);
+                Self::speckle(c, &reg, colors.shadow, 0.37 + l.maturity * 0.19);
+                Self::fringe(c, &edge, colors.shadow, 3.4, 0.25);
             }
             Beard::Boxed => {
                 let (reg, edge) = region.shape(sb_base - 1.0, l.nose + 7.0);
                 c.fill_evenodd(&reg, colors.hair, 0.26, Blur::Broad);
-                c.fill_evenodd(&reg, colors.hair, 0.50, Blur::Fine);
-                Self::speckle(c, &reg, colors.stubble, 0.70);
+                c.fill_evenodd(&reg, colors.hair, 0.42, Blur::Soft);
+                Self::speckle(c, &reg, colors.stubble, 0.54);
                 Self::fringe(c, &edge, colors.stubble, 4.5, 0.50);
-                Self::grain(c, l, id, &reg, colors.hair_hi, colors.hair_dk, 120);
+                Self::grain(c, l, id, &reg, colors.hair_hi, colors.hair_dk, 96);
             }
             Beard::Full => Self::full(c, l, id, region, colors, sb_base),
             Beard::Goatee => Self::goatee(c, l, id, region, colors),
             Beard::Chinstrap => {
                 let strap = Self::chinstrap_path(l);
-                c.stroke(&strap, colors.hair, 7.0, 0.45, Blur::Fine);
-                Self::fringe(c, &strap, colors.stubble, 8.0, 0.75);
+                c.stroke(&strap, colors.hair, 8.0, 0.46, Blur::Soft);
+                Self::fringe(c, &strap, colors.stubble, 7.0, 0.49);
             }
         }
     }
@@ -167,11 +154,11 @@ impl FacialHair {
         let s = &l.skull;
         let mw = l.mouth_shape.half;
         let (reg, edge) = region.shape(sb_base - 6.0, l.nose + 4.0);
-        c.fill_evenodd(&reg, colors.hair, 0.40, Blur::Soft);
-        c.fill_evenodd(&reg, colors.hair, 0.62, Blur::Fine);
+        c.fill_evenodd(&reg, colors.hair, 0.38, Blur::Broad);
+        c.fill_evenodd(&reg, colors.hair, 0.46, Blur::Soft);
         Self::speckle(c, &reg, colors.hair_hi, 0.20);
-        Self::fringe(c, &edge, colors.hair, 5.5, 0.55);
-        Self::grain(c, l, id, &reg, colors.hair_hi, colors.hair_dk, 200);
+        Self::fringe(c, &edge, colors.hair, 4.5, 0.46);
+        Self::grain(c, l, id, &reg, colors.hair_hi, colors.hair_dk, 136);
         // Volume: the chin front catches the key light, the jaw
         // underside stays in shadow
         c.ellipse(
@@ -219,7 +206,7 @@ impl FacialHair {
         let mw = ms.half;
         let g_l = cx - mw - 4.0;
         let g_r = cx + mw + 4.0;
-        let g_top = ny + 6.0;
+        let g_top = (ny + 5.5).min(my - ms.upper - 3.0);
         let g_bot = s.chin + 1.0;
         let g_side = my + 2.0;
         let g_mid = g_side + (g_bot - g_side) * 0.55;
@@ -244,8 +231,8 @@ impl FacialHair {
             region.lip_hole,
         );
         c.fill_evenodd(&goatee, colors.hair, 0.36, Blur::Soft);
-        c.fill_evenodd(&goatee, colors.hair, 0.62, Blur::Fine);
-        Self::speckle(c, &goatee, colors.stubble, 0.70);
+        c.fill_evenodd(&goatee, colors.hair, 0.46, Blur::Soft);
+        Self::speckle(c, &goatee, colors.stubble, 0.54);
         Self::grain(c, l, id, &goatee, colors.hair_hi, colors.hair_dk, 40);
     }
 
@@ -290,16 +277,20 @@ impl FacialHair {
                 Moustache::Walrus => (1.08, 7.5, 0.70),
             };
             let w = mw * k;
+            let top = my - ms.upper - 0.6;
+            let peak = (top - h).max(l.nose + 3.0);
             let d = format!(
-                "M{:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1}Z",
+                "M{:.1} {:.1} Q{:.1} {peak:.1} {cx:.1} {:.1} Q{:.1} {peak:.1} {:.1} {:.1} Q{cx:.1} {:.1} {:.1} {:.1}Z",
                 cx - w,
-                my - ms.upper - 0.4,
-                my - ms.upper - h - 1.0,
+                my + ms.corners[0] - 1.0,
+                cx - w * 0.46,
+                peak + h * 0.30,
+                cx + w * 0.46,
                 cx + w,
-                my - ms.upper - 0.4,
-                my - ms.upper - 1.6,
+                my + ms.corners[1] - 1.0,
+                top - ms.upper * 0.7,
                 cx - w,
-                my - ms.upper - 0.4,
+                my + ms.corners[0] - 1.0
             );
             if m == Moustache::Thin {
                 // A pencil line of growth, not a mass
@@ -326,21 +317,6 @@ impl FacialHair {
         }
     }
 
-    /// Grey threads through a beard before it does the hair.
-    fn grey(
-        c: &mut Canvas,
-        l: &Landmarks,
-        t: &Tones,
-        id: &Identity,
-        region: &Region<'_>,
-        sb_base: f32,
-    ) {
-        if id.grey > 0.05 && id.beard.is_some() {
-            let (reg, _) = region.shape(sb_base - 2.0, l.nose + 5.0);
-            Self::speckle(c, &reg, t.grey_hair, (id.grey * 1.1).min(0.5));
-        }
-    }
-
     fn speckle(c: &mut Canvas, d: &str, col: Rgb, op: f32) {
         c.raw(&format!(
             r#"<path d="{d}" fill-rule="evenodd" fill="{col}" filter="url(#stb)" opacity="{op:.2}"/>"#
@@ -364,7 +340,7 @@ struct BeardColors {
 
 impl BeardColors {
     fn of(t: &Tones, id: &Identity) -> BeardColors {
-        let hair = t.hair_greyed(id.grey);
+        let hair = t.hair_greyed(id.age.grey);
         BeardColors {
             hair,
             stubble: hair.shade(0.72),
@@ -383,27 +359,36 @@ impl FacialHair {
         let cx = l.cx;
         let s = &l.skull;
         c.raw(&format!(
-            r#"<clipPath id="bcl" clip-rule="evenodd"><path d="{reg}"/></clipPath>"#
+            r#"<clipPath id="bcl"><path clip-rule="evenodd" d="{reg}"/></clipPath>"#
         ));
         c.clip("bcl");
         for k in 0..n {
             let u = id.jitter_signed(k, 100);
             let v = id.jitter(k, 101);
             let x = cx + u * (s.sub + 4.0);
-            let y = l.nose + 4.0 + v * (s.chin + 10.0 - l.nose);
-            let len = 2.5 + id.jitter(k, 102) * 3.0;
+            let y = l.nose + 3.0 + v * (s.chin - l.nose - 3.0);
+            let len = 1.5 + id.jitter(k, 102) * 2.4;
             let d = format!(
                 "M{x:.1} {y:.1} q{:.1} {:.1} {:.1} {len:.1}",
                 u * 1.2,
                 len * 0.5,
                 u * 2.0
             );
-            let (col, op) = if id.jitter(k, 103) < 0.4 {
+            let roll = id.jitter(k, 103);
+            let (col, op) = if roll < id.age.grey * (0.50 + u.abs() * 0.25) {
+                (hi.lift(0.38), 0.47)
+            } else if roll < 0.45 {
                 (hi, 0.25 + id.jitter(k, 104) * 0.25)
             } else {
                 (dk, 0.30 + id.jitter(k, 104) * 0.30)
             };
-            c.stroke_butt(&d, col, 0.45 + id.jitter(k, 105) * 0.4, op, Blur::Hair);
+            c.stroke_butt(
+                &d,
+                col,
+                0.43 + id.jitter(k, 105) * 0.35,
+                op * 0.78,
+                Blur::Crisp,
+            );
         }
         c.close("g");
     }

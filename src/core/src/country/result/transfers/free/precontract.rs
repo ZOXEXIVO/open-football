@@ -28,6 +28,7 @@ use crate::club::player::transfer::{LevelFloor, MarketStage, PreContractAgreemen
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
+use crate::club::team::squad_life::SquadLadder;
 use crate::country::result::transfers::config::TransferConfig;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
@@ -55,6 +56,7 @@ use crate::{
 };
 use chrono::{Days, NaiveDate};
 use log::debug;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 /// A staged pre-contract decision produced by the read phase, applied to
@@ -179,6 +181,98 @@ impl LeavingPlayer {
     }
 }
 
+/// A club's open requests and roster do not change until the agreements
+/// have all been staged. Build these once, even in a large expiry window.
+struct PreContractBuyer<'a> {
+    club: &'a Club,
+    main: &'a Team,
+    ladder: SquadLadder,
+    recruitment: Option<YouthRecruitment>,
+    requests: Vec<&'a TransferRequest>,
+    league_reputation: u16,
+}
+
+impl<'a> PreContractBuyer<'a> {
+    fn read(country: &'a Country, date: NaiveDate) -> Vec<Self> {
+        country
+            .clubs
+            .par_iter()
+            .filter_map(|club| {
+                let plan = &club.transfer_plan;
+                if !plan.initialized || club.teams.teams.is_empty() {
+                    return None;
+                }
+                let main = club.first_team()?;
+                let requests: Vec<_> = plan
+                    .transfer_requests
+                    .iter()
+                    .filter(|r| {
+                        r.board_approved != Some(false)
+                            && !matches!(
+                                r.status,
+                                TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
+                            )
+                    })
+                    .collect();
+                if requests.is_empty() {
+                    return None;
+                }
+                let recruitment = requests
+                    .iter()
+                    .any(|r| r.youth_team().is_some())
+                    .then(|| YouthRecruitment::at(club, date));
+                Some(Self {
+                    club,
+                    main,
+                    ladder: main.squad_ladder(),
+                    recruitment,
+                    requests,
+                    league_reputation: LoanPipeline::club_league_reputation(country, club),
+                })
+            })
+            .collect()
+    }
+
+    fn request(
+        &self,
+        player: &LeavingPlayer,
+        config: &TransferConfig,
+    ) -> Option<(&'a TransferRequest, BuyerRoleFit)> {
+        let senior_role =
+            BuyerRoleFit::arriving(&self.ladder, player.ability, player.age, player.group);
+        self.requests
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.position.position_group() == player.group
+                    && r.admits(player.ability, config.free_agent_ability_slack)
+            })
+            .filter_map(|request| {
+                let role = if let Some(team) = request.youth_team() {
+                    self.recruitment
+                        .as_ref()?
+                        .offers(team, player.group, player.age)
+                        .then_some(BuyerRoleFit::YouthProspect)?
+                } else {
+                    senior_role?
+                };
+                request
+                    .supports_development(
+                        player.age,
+                        player.arrival.level,
+                        player.potential,
+                        player.recent_growth,
+                        role.offers_development_minutes(),
+                    )
+                    .then_some((request, role))
+            })
+            .max_by(|(a, _), (b, _)| {
+                a.age_preference(player.age)
+                    .total_cmp(&b.age_preference(player.age))
+            })
+    }
+}
+
 pub(crate) struct PreContractManager;
 
 impl PreContractManager {
@@ -198,6 +292,7 @@ impl PreContractManager {
             return;
         }
 
+        let mut buyers = None;
         let mut staged: Vec<StagedPreContract> = Vec::new();
         for player in &leaving {
             if staged.len() >= cap {
@@ -213,7 +308,8 @@ impl PreContractManager {
             if roll > chance {
                 continue;
             }
-            if let Some(decision) = Self::choose_buyer(country, player, date, config) {
+            let buyers = buyers.get_or_insert_with(|| PreContractBuyer::read(country, date));
+            if let Some(decision) = Self::choose_from(country, player, date, config, buyers) {
                 staged.push(decision);
             }
         }
@@ -518,54 +614,67 @@ impl PreContractManager {
         date: NaiveDate,
         config: &TransferConfig,
     ) -> Vec<LeavingPlayer> {
-        let mut out: Vec<LeavingPlayer> = Vec::new();
-        let mut sources = PreContractSources::default();
-        for club in &country.clubs {
-            let league_rep = LoanPipeline::club_league_reputation(country, club);
-            for team in &club.teams.teams {
-                for player in &team.players.players {
-                    if let Some(agreement) = player.pending_pre_contract() {
-                        sources
-                            .entry(agreement.to_club_id)
-                            .or_default()
-                            .push((club.id, player.id));
-                        continue;
+        // Preserve roster order for equal recognition and the subsequent
+        // capped draws, while each club reads its own contracts independently.
+        let scans: Vec<_> = country
+            .clubs
+            .par_iter()
+            .map(|club| {
+                let mut out = Vec::new();
+                let mut pending = Vec::new();
+                let league_rep = LoanPipeline::club_league_reputation(country, club);
+                for team in &club.teams.teams {
+                    for player in &team.players.players {
+                        if let Some(agreement) = player.pending_pre_contract() {
+                            pending.push((agreement.to_club_id, (club.id, player.id)));
+                            continue;
+                        }
+                        if player.future_purchase.is_some()
+                            || player.is_on_loan()
+                            || player.is_retired()
+                        {
+                            continue;
+                        }
+                        let Some(contract) = player.contract.as_ref() else {
+                            continue;
+                        };
+                        let days_to_expiry = (contract.expiration - date).num_days();
+                        if days_to_expiry < 1 || days_to_expiry > config.pre_contract_window_days {
+                            continue;
+                        }
+                        let ability = AbilityEstimator::level_on(player, date);
+                        if ability < config.pre_contract_min_ability {
+                            continue;
+                        }
+                        if !Self::is_leaving(player, contract, date) {
+                            continue;
+                        }
+                        out.push(LeavingPlayer {
+                            experience: RecruitmentExperience::read(player, date),
+                            arrival: ArrivalCandidate::observed(player, date),
+                            player_id: player.id,
+                            current_club_id: club.id,
+                            group: player.position().position_group(),
+                            ability,
+                            potential: PotentialEstimator::observable_ceiling(player, date),
+                            recent_growth: PotentialEstimator::recent_growth(player, date),
+                            current_reputation: player.player_attributes.current_reputation,
+                            age: player.age(date),
+                            days_to_expiry,
+                            level_floor: player.level_floor(date, league_rep),
+                        });
                     }
-                    if player.future_purchase.is_some()
-                        || player.is_on_loan()
-                        || player.is_retired()
-                    {
-                        continue;
-                    }
-                    let Some(contract) = player.contract.as_ref() else {
-                        continue;
-                    };
-                    let days_to_expiry = (contract.expiration - date).num_days();
-                    if days_to_expiry < 1 || days_to_expiry > config.pre_contract_window_days {
-                        continue;
-                    }
-                    let ability = AbilityEstimator::level_on(player, date);
-                    if ability < config.pre_contract_min_ability {
-                        continue;
-                    }
-                    if !Self::is_leaving(player, contract, date) {
-                        continue;
-                    }
-                    out.push(LeavingPlayer {
-                        experience: RecruitmentExperience::read(player, date),
-                        arrival: ArrivalCandidate::observed(player, date),
-                        player_id: player.id,
-                        current_club_id: club.id,
-                        group: player.position().position_group(),
-                        ability,
-                        potential: PotentialEstimator::observable_ceiling(player, date),
-                        recent_growth: PotentialEstimator::recent_growth(player, date),
-                        current_reputation: player.player_attributes.current_reputation,
-                        age: player.age(date),
-                        days_to_expiry,
-                        level_floor: player.level_floor(date, league_rep),
-                    });
                 }
+                (out, pending)
+            })
+            .collect();
+
+        let mut out = Vec::new();
+        let mut sources = PreContractSources::default();
+        for (players, pending) in scans {
+            out.extend(players);
+            for (buyer, source) in pending {
+                sources.entry(buyer).or_default().push(source);
             }
         }
         country.transfer_market.pre_contract_sources = sources.into();
@@ -607,34 +716,44 @@ impl PreContractManager {
             || player.statuses.has(PlayerStatusType::Bid)
     }
 
-    /// Pick the best domestic buyer for a leaving player: a club (other
-    /// than his current one) with an open transfer request whose terms he
-    /// meets, roster room, a role for him that does not leave him surplus,
-    /// and a tier whose quality band fits him. Among candidates the strongest fitting club wins — the
-    /// realistic destination a player negotiates toward. Returns the
-    /// staged agreement with priced terms, or `None` when no club fits.
+    #[cfg(test)]
     fn choose_buyer(
         country: &Country,
         player: &LeavingPlayer,
         date: NaiveDate,
         config: &TransferConfig,
     ) -> Option<StagedPreContract> {
+        let buyers = PreContractBuyer::read(country, date);
+        Self::choose_from(country, player, date, config, &buyers)
+    }
+
+    /// Pick the best domestic buyer for a leaving player: a club (other
+    /// than his current one) with an open transfer request whose terms he
+    /// meets, roster room, a role for him that does not leave him surplus,
+    /// and a tier whose quality band fits him. Among candidates the strongest fitting club wins — the
+    /// realistic destination a player negotiates toward. Returns the
+    /// staged agreement with priced terms, or `None` when no club fits.
+    fn choose_from(
+        country: &Country,
+        player: &LeavingPlayer,
+        date: NaiveDate,
+        config: &TransferConfig,
+        buyers: &[PreContractBuyer<'_>],
+    ) -> Option<StagedPreContract> {
         let joining = date.checked_add_days(Days::new(player.days_to_expiry.max(0) as u64))?;
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
         let mut best: Option<(f32, StagedPreContract)> = None;
-        for club in &country.clubs {
-            if club.id == player.current_club_id || club.teams.teams.is_empty() {
+        for buyer in buyers {
+            let club = buyer.club;
+            if club.id == player.current_club_id {
                 continue;
             }
-
-            let Some(main_team) = club.first_team() else {
+            let Some((request, role)) = buyer.request(player, config) else {
                 continue;
             };
-            let Some((request, role)) = Self::request(club, player, main_team, config, date) else {
-                continue;
-            };
+            let main_team = buyer.main;
             let age_preference = request.age_preference(player.age);
-            let league_reputation = LoanPipeline::club_league_reputation(country, club);
+            let league_reputation = buyer.league_reputation;
             // The division he will not drop to weighs on a club as it weighs
             // on every other offer he hears, and a full span under it is out.
             let floor_allows = 1.0 - player.level_floor.below(league_reputation as f32);
@@ -726,66 +845,6 @@ impl PreContractManager {
             }
         }
         best.map(|(_, decision)| decision)
-    }
-
-    fn request<'a>(
-        club: &'a Club,
-        player: &LeavingPlayer,
-        main: &Team,
-        config: &TransferConfig,
-        date: NaiveDate,
-    ) -> Option<(&'a TransferRequest, BuyerRoleFit)> {
-        let plan = &club.transfer_plan;
-        if !plan.initialized {
-            return None;
-        }
-        let senior_role = BuyerRoleFit::arriving(
-            &main.squad_ladder(),
-            player.ability,
-            player.age,
-            player.group,
-        );
-        // Build the youth view once: the request loop below asks about the
-        // same club roster for every request that names a youth side.
-        let recruitment = plan
-            .transfer_requests
-            .iter()
-            .any(|r| r.youth_team().is_some())
-            .then(|| YouthRecruitment::at(club, date));
-        plan.transfer_requests
-            .iter()
-            .filter(|r| {
-                r.board_approved != Some(false)
-                    && !matches!(
-                        r.status,
-                        TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
-                    )
-                    && r.position.position_group() == player.group
-                    && r.admits(player.ability, config.free_agent_ability_slack)
-            })
-            .filter_map(|request| {
-                let role = if let Some(team) = request.youth_team() {
-                    recruitment
-                        .as_ref()?
-                        .offers(team, player.group, player.age)
-                        .then_some(BuyerRoleFit::YouthProspect)?
-                } else {
-                    senior_role?
-                };
-                request
-                    .supports_development(
-                        player.age,
-                        player.arrival.level,
-                        player.potential,
-                        player.recent_growth,
-                        role.offers_development_minutes(),
-                    )
-                    .then_some((request, role))
-            })
-            .max_by(|(a, _), (b, _)| {
-                a.age_preference(player.age)
-                    .total_cmp(&b.age_preference(player.age))
-            })
     }
 
     /// Price the pre-contract through the shared free-agent wage chain so

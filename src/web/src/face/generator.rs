@@ -82,7 +82,7 @@ impl FacePortrait {
             Palette::EYES[id.look.eyes],
             id.morph.redness,
         );
-        let l = Landmarks::new(&id, age, heft, aggr);
+        let l = Landmarks::new(&id, heft, aggr);
 
         // Jersey: real club colour when provided; otherwise a deterministic
         // per-player hue (wrapping_mul so large generated ids don't overflow)
@@ -131,13 +131,20 @@ impl FacePortrait {
         Hair::back(&mut c, &l, &tones, &id);
         Body::neck(&mut c, &l, &tones);
         Features::ears(&mut c, &l, &tones);
-        Shading::head(&mut c, &l, &tones, &id, age, heft);
+        Shading::head(&mut c, &l, &tones, &id, age);
         Features::eyes(&mut c, &l, &tones, &id, aggr);
-        Features::brows(&mut c, &l, &tones, &id, aggr, tones.hair_greyed(id.grey));
+        Features::brows(
+            &mut c,
+            &l,
+            &tones,
+            &id,
+            aggr,
+            tones.hair_greyed(id.age.grey),
+        );
         Features::nose(&mut c, &l, &tones);
-        Features::mouth(&mut c, &l, &tones, &id, aggr);
+        Features::mouth(&mut c, &l, &tones, &id);
         FacialHair::paint(&mut c, &l, &tones, &id, age);
-        Hair::scalp(&mut c, &l, &tones, &id, age);
+        Hair::scalp(&mut c, &l, &tones, &id);
         c.close("g");
 
         // Everything from here down is the SETTING rather than the man, so a
@@ -254,31 +261,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn same_inputs_repeat_byte_for_byte() {
+        for age in [19, 20, 26, 38] {
+            for frame in [FaceFrame::Portrait, FaceFrame::Cutout] {
+                let draw = || {
+                    FacePortrait::svg(
+                        2_000_265_953,
+                        age,
+                        SkinDist::default(),
+                        0.0,
+                        0.5,
+                        None,
+                        frame,
+                    )
+                };
+                assert_eq!(draw(), draw());
+            }
+        }
+    }
+
     /// The landmarks the viewer projects by are where it thinks they are.
     #[test]
     fn the_landmarks_stay_where_the_viewer_expects() {
-        for player_id in 1..200u32 {
-            for (age, heft) in [(17u8, -2.0f32), (26, 0.0), (36, 2.5)] {
+        let mut faces = [false; 8];
+        let mut eyes = [false; 8];
+        for player_id in 1..=256u32 {
+            for age in [0, 17, 20, 26, 31, 38, 255] {
                 let mut rng = AppearanceRng::new(player_id);
                 let id = Identity::draw(&mut rng, SkinDist::default(), age);
-                let l = Landmarks::new(&id, age, heft, 0.3);
-                assert!((l.eye - 118.0).abs() < 1.0, "eye line drifted: {}", l.eye);
-                assert!(
-                    (202.0..=208.0).contains(&l.skull.chin),
-                    "chin drifted: {}",
-                    l.skull.chin
-                );
-                assert!(
-                    (44.0..=60.0).contains(&l.half_width_at(l.eye)),
-                    "face width drifted: {}",
-                    l.half_width_at(l.eye)
-                );
-                // The silhouette narrows from the cheekbones to the chin
-                assert!(l.skull.zygo >= l.skull.sub);
-                assert!(l.skull.sub > l.skull.jaw);
-                assert!(l.skull.jaw > l.skull.chin_half + 6.0);
+                faces[id.face_var] = true;
+                eyes[id.eye_st] = true;
+                for heft in [-2.0, 0.0, 2.5] {
+                    for aggression in [0.0, 1.0] {
+                        let l = Landmarks::new(&id, heft, aggression);
+                        let s = l.skull;
+                        assert_eq!(l.cx, 100.0);
+                        assert!((l.eye - 118.0).abs() < 1.0);
+                        assert!((202.0..=208.0).contains(&s.chin));
+                        assert!((44.0..=60.0).contains(&l.half_width_at(l.eye)));
+                        assert!((l.eye_r - l.eye_l - 40.0).abs() < 6.0);
+                        let e = l.eye_shape;
+                        assert!(l.brow + 5.0 < l.eye - e.ry - e.asym.abs());
+                        assert!(e.ry + e.asym.abs() < e.iris_r);
+                        assert!(e.ry - e.asym.abs() > e.pupil_r);
+                        assert!(l.eye_l - e.rx > l.edge_x(l.eye, -1.0));
+                        assert!(l.eye_r + e.rx < l.edge_x(l.eye, 1.0));
+                        assert!(l.hairline < l.brow && l.eye + e.iris_r < l.nose);
+                        assert!(l.nose + 6.0 < l.mouth - l.mouth_shape.upper);
+                        assert!(l.mouth + l.mouth_shape.lower < l.sulcus);
+                        assert!(l.sulcus + 6.0 < s.chin);
+                        assert!(l.mouth_shape.half + 2.0 < l.half_width_at(l.mouth));
+                        assert!(s.zygo >= s.sub && s.sub > s.jaw && s.jaw > s.chin_half + 6.0);
+                    }
+                }
             }
         }
+        assert!(faces.into_iter().all(|seen| seen));
+        assert!(eyes.into_iter().all(|seen| seen));
     }
 
     /// Dev-only contact sheet: writes one SVG file per face (inline SVGs in a

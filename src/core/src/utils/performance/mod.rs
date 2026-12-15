@@ -32,11 +32,7 @@
 //! [`AllocationProbe`]; every phase and stage row then also counts the
 //! allocations, reallocations and bytes requested while it ran.
 //!
-//! Enable with `OF_PERFORMANCE` and run the world-sim harness:
-//!
-//! ```text
-//! OF_PERFORMANCE=1 ./target/release/dev_simulate 60
-//! ```
+//! Set `OF_PERFORMANCE=1` before running the simulation to enable profiling.
 //!
 //! Off by default: [`PerformanceProfiler::enabled`] is one relaxed atomic
 //! load and the phases are top-level (tens per tick, not millions), so the

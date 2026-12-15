@@ -87,3 +87,18 @@ The opt-in loan report SHALL follow each owner and player from an approved searc
 - **WHEN** matched runs use ordinary terms and improved start payments for the same eligible opportunities
 - **THEN** the report gives counts and denominators for borrowers opening talks, registered loans, first-team starts and minutes, and spells with eligible games but no use
 - **AND** it separates incomplete spells and cases with no opportunity, reconciles earned extras with both clubs' accounts and reports keepers separately from outfield players
+
+### Requirement: The market report explains why a player did or did not receive an offer
+
+The opt-in report SHALL distinguish a lack of reachable openings, an unaffordable fee or wage, insufficient evidence, unavailable scouting capacity, a private visit, an assessment, a sporting rejection, an alternative, a refusal, a negotiation and registration. It SHALL retain the first known obstacle at the relevant decision even when a player also lacks a public assessment. It SHALL report distinct players and parties, dates, roles, divisions and actual eligible first-team use. Private work alone SHALL count as neither declared interest nor a bid.
+
+#### Scenario: A missing public rating masks a different problem
+
+- **WHEN** a borrower fails the wage test for an unrated player before assessing his role
+- **THEN** the report shows the wage obstacle and no independent verdict on his football
+- **AND** it distinguishes that outcome from a solvent club with no evidence, a club waiting for a visit and a club that assessed and passed
+
+#### Scenario: The scout returns with evidence
+
+- **WHEN** the same borrower defers twice, watches a drill, opens talks once and registers the player
+- **THEN** the report separates the two evaluations, one borrower, one observation, one negotiation and one registration, then links his actual starts and minutes

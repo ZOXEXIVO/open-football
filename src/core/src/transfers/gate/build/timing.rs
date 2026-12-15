@@ -2,6 +2,7 @@ use super::{MoveTerms, MoveTiming, PlayerSummary, Suitor, TransferMoveAssessment
 use crate::Country;
 use crate::club::player::mind::observation::CareerComparison;
 use crate::club::player::transfer::LevelFloor;
+use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::transfers::deal::offer::ArrivalTerm;
 use crate::transfers::gate::{TransferMoveStage as Stage, TransferPlausibilityReason as Reason};
 use crate::transfers::market::TransferWindowManager;
@@ -12,6 +13,21 @@ use crate::transfers::view::player::LoanMarket;
 use chrono::NaiveDate;
 
 impl Suitor<'_> {
+    pub(crate) fn post_loan_role(
+        &self,
+        target: &PlayerSummary,
+        start: NaiveDate,
+    ) -> Option<BorrowerPlayingTime> {
+        ArrivalProjection::post_loan_role(
+            self.country,
+            self.club.id,
+            target,
+            self.date,
+            start,
+            &self.incumbents,
+        )
+    }
+
     pub(crate) fn can_wait_for(&self, request: &TransferRequest, target: &PlayerSummary) -> bool {
         CareerComparison::enabled()
             && target
@@ -154,14 +170,9 @@ impl TransferMoveAssessment {
             return self.cap(Stage::CanShortlistInternally, Some(Reason::UnaffordableFee));
         }
         if self.stage >= Stage::CanStartNegotiation
-            && ArrivalProjection::post_loan_role(
-                suitor.country,
-                suitor.club.id,
-                target,
-                suitor.date,
-                start,
-            )
-            .is_none_or(|r| r.share <= 0.0)
+            && suitor
+                .post_loan_role(target, start)
+                .is_none_or(|r| r.share <= 0.0)
         {
             return self.cap(
                 Stage::CanShortlistInternally,

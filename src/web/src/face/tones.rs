@@ -77,7 +77,9 @@ impl Tones {
         let iris_hi = iris.lift(0.45).saturate(0.30);
         let iris_dk = iris.shade(0.60);
         let iris_rim = iris.shade(0.28);
-        let sclera = Rgb::hex("#F1ECE5").mix(skin, 0.08 + 0.18 * luma);
+        // Ambient light and the socket soften the white, especially where
+        // a white highlight would overwhelm the surrounding skin at 44px.
+        let sclera = Rgb::hex("#E5DBD1").mix(skin, 0.28 - 0.14 * luma);
         let sclera_dk = sclera.shade(0.70).toward("#8C7E78", 0.30);
         let canthus = Rgb::hex("#C8736C").mix(skin, 0.25);
 

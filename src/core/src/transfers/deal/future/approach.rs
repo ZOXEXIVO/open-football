@@ -9,7 +9,6 @@ use crate::transfers::gate::{
 };
 use crate::transfers::market::TransferWindowManager;
 use crate::transfers::pipeline::PlayerSummary;
-use crate::transfers::squad::arrival::ArrivalProjection;
 use chrono::NaiveDate;
 
 impl LoanPurchase {
@@ -66,7 +65,8 @@ impl Country {
                 .unwrap_or(Reason::NoSportingUpside));
         }
         let (start, _) = loan.delivery(self, date)?;
-        let role = ArrivalProjection::post_loan_role(self, buyer, target, date, start)
+        let role = suitor
+            .post_loan_role(target, start)
             .filter(|r| r.share > 0.0)
             .ok_or(Reason::NoSportingUpside)?;
         let proposed = offer.personal_terms.get_or_insert_with(Default::default);

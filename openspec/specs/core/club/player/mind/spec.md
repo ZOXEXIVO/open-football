@@ -228,3 +228,76 @@ The player SHALL be able to weigh continuity, responsibility, family settlement 
 
 - **WHEN** a previously modest player sustains a higher standard as a regular and receives a credible invitation to progress
 - **THEN** he can pursue the next challenge now and the evidence reaches his next scheduled dream review with its date, without an immediate change to the dream
+
+### Requirement: Every player reviews his career against the football he wants
+
+Every active player SHALL be eligible for the same career assessment at ordinary personal reviews and when a material change to his role, opportunities, contract or offers calls for a decision. A rating, squad designation, age band, club size, league, position, list status or method of arrival SHALL NOT select who receives it. The player SHALL compare the role and level he values with actual involvement, credible future work, feedback, trust, ties, financial security and attainable alternatives. Career stage and personal priorities SHALL affect the value of those alternatives. Contract rights, eligibility and authority SHALL constrain the actions available.
+
+A player SHALL be able to keep a satisfactory arrangement, compete, ask for a different role, pursue an attainable move up, across or down, or reconsider his commitment. When there is too little evidence he can wait for a stated review without assuming a problem. The same choice on unchanged facts SHALL produce no duplicate requests, promises or moves.
+
+#### Scenario: An established player at a smaller club
+
+- **WHEN** a regular is meeting his objectives, values his role and sees no better opportunity
+- **THEN** he can continue without an unnecessary request
+- **AND** if his ambition and a later credible opportunity at a higher level support a move, he can reconsider while still playing regularly
+
+#### Scenario: A former first choice loses his place
+
+- **WHEN** an established international and a previously untested teammate both lose realistic access to the first team
+- **THEN** both review the loss even at different levels of ability and can choose different actions based on their experience, priorities and credible alternatives
+
+#### Scenario: A loaned player and an unattached player
+
+- **WHEN** a player on loan is denied his agreed role and a free agent compares two genuine offers
+- **THEN** the former can seek a review with the parties to the loan and the latter can weigh the roles against time without a club
+- **AND** neither can grant a new loan or claim an offer that does not exist
+
+### Requirement: A player recognises a sustained lack of opportunity
+
+At a personal review a settled, available player SHALL distinguish an established absence of playable fixtures or an exhausted route to the team from an unknown schedule. He SHALL be able to recognise that he is blocked through his own experience and communicated opportunities even without a first-team appearance, a league record or an assessment of his ability. Repeated eligible omissions in a playing squad SHALL also inform that decision. These facts SHALL influence his personal objective without creating fictitious matches, poor performances, broken promises or playing-time complaints.
+
+The player SHALL compare the expected benefit of waiting, asking for a specific opportunity, seeking a loan and moving permanently. His priorities, career stage, time already spent waiting, prior treatment and security SHALL affect the choice. The leading objective SHALL identify a reason, a measure of progress, a review date and a credible alternative where one exists. Private scouting, hidden ratings and interest the player has never been told about SHALL have no influence.
+
+#### Scenario: An idle U20 keeper has no league record
+
+- **WHEN** a settled, fit keeper has no games in his squad, no eligible internal opening and no credible senior trial, and wants to start playing
+- **THEN** at the next personal review he can seek a first-choice loan and ask his manager to help even with zero recorded matches
+- **AND** his record shows the objective, why competing at home is unlikely to work and when he will reconsider
+
+#### Scenario: A substitute sees another route
+
+- **WHEN** a senior outfielder keeps sitting through eligible games and his manager offers a feasible trial on the other flank before an agreed review
+- **THEN** he can take the trial and defer his request until the review
+- **AND** if the opportunity disappears or he is never used while eligible, he reconsiders instead of restarting the same trial on unchanged facts
+
+#### Scenario: Two players on the same bench
+
+- **WHEN** one player values regular football and the other actively prefers a genuine deputy role, stability and coaching at his current club
+- **THEN** they can respectively seek a move and choose to stay, with different reasons and future reviews despite identical minutes
+
+#### Scenario: Waiting for fixtures or recovery
+
+- **WHEN** the team awaits a new calendar, a recent arrival is settling in, or injury, suspension or international duty accounts for the absence
+- **THEN** that interval alone creates no conclusion that the club has denied him football and no attempt is charged against a route he could not take
+
+### Requirement: An unanswered career objective changes the next decision
+
+The player SHALL retain unresolved requests, credible promises, failed attempts and evidence of delivery across squad changes, seasons, contract extensions and loan returns with the same owner. A bench appearance without play, an isolated cameo, a new squad label or an unanswered listing SHALL NOT satisfy a regular football objective. Meaningful football with a borrower SHALL count as playing there while the question of a place at the parent remains open.
+
+A player still seeking football SHALL review an unfulfilled loan plan after each main window, even without a first-team sample. Repeated failure SHALL increase the weight of a permanent opportunity at a realistic level against another season waiting. A count of windows or loans alone SHALL NOT mandate a transfer request. He SHALL be able to pursue that route earlier when a home opportunity closes, he has little time under contract or a suitable offer exists. His long-term dream stays subject to its own review.
+
+#### Scenario: A loan listing survives two main windows
+
+- **WHEN** a fit reserve prioritises playing, the parent offers no workable alternative, two main windows pass without a loan and he remains willing to move
+- **THEN** by the second review he actively considers permanent first-team football at an attainable level even if he still has no match record and can ask to leave
+- **AND** repeated checks and an intervening shorter window add no extra attempt
+
+#### Scenario: The player gets the role he asked for
+
+- **WHEN** a player asking to leave for football instead establishes himself in his intended role at home
+- **THEN** the objective is answered by his actual involvement and the related desire to leave subsides under the existing withdrawal rules
+
+#### Scenario: A returnee is still blocked
+
+- **WHEN** a player returns from regular starts on loan and the promised home opportunity never arrives
+- **THEN** he can prefer settling at the club that played him over another temporary move and need not repeat his original wait as a new arrival

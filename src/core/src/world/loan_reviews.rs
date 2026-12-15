@@ -9,12 +9,12 @@ use crate::country::result::CountryResult;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::{HappinessEventType, Player, Staff, Team};
 use chrono::{Datelike, NaiveDate, Weekday};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 #[derive(Default)]
 struct Appointments {
-    calls: FxHashMap<u32, u8>,
-    visits: FxHashSet<u32>,
+    calls: u8,
 }
 
 struct Meeting {
@@ -28,13 +28,7 @@ impl SimulatorData {
         if day.weekday() != Weekday::Mon || !CareerComparison::enabled() {
             return;
         }
-        let mut schedule = Appointments::default();
-        let meetings: Vec<_> = self
-            .clubs()
-            .flat_map(|c| c.teams.loanees())
-            .filter_map(|(team, p)| schedule.stage(self, team, p, day))
-            .collect();
-        for meeting in meetings {
+        for (_, meeting) in Appointments::plan(self, day) {
             if let Some(p) = self.player_mut(meeting.id.player)
                 && p.loan_spell_id(meeting.id.borrower) == Some(meeting.id)
             {
@@ -50,23 +44,57 @@ impl SimulatorData {
 }
 
 impl Appointments {
+    /// Only calls from the same coach compete for his time. Keep that
+    /// queue in roster order while other coaches assess their own players.
+    fn plan(data: &SimulatorData, day: NaiveDate) -> Vec<(usize, Meeting)> {
+        let mut agendas = FxHashMap::<_, Vec<_>>::default();
+        let loans = data.clubs().flat_map(|c| c.teams.loanees());
+        for (index, (team, p)) in loans.enumerate() {
+            let Some(id) = p.loan_spell_id(team.club_id) else {
+                continue;
+            };
+            if id.expires < day
+                || id.started.is_some_and(|d| d > day)
+                || id.owner == Some(team.club_id)
+            {
+                continue;
+            }
+            let home = id
+                .owner
+                .and_then(|id| data.club(id))
+                .and_then(|c| c.teams.main());
+            let coach = home.and_then(|t| t.staffs.social_head_coach());
+            agendas
+                .entry(coach.map(|c| c.id))
+                .or_default()
+                .push((index, id, home, coach, team, p));
+        }
+        let mut meetings: Vec<_> = agendas
+            .into_par_iter()
+            .flat_map_iter(|(_, agenda)| {
+                let mut schedule = Self::default();
+                agenda
+                    .into_iter()
+                    .filter_map(move |(index, id, home, coach, team, p)| {
+                        let meeting = schedule.stage(data, team, p, day, id, home, coach)?;
+                        Some((index, meeting))
+                    })
+            })
+            .collect();
+        meetings.sort_unstable_by_key(|(index, _)| *index);
+        meetings
+    }
+
     fn stage(
         &mut self,
         data: &SimulatorData,
         team: &Team,
         p: &Player,
         day: NaiveDate,
+        id: LoanSpellId,
+        home: Option<&Team>,
+        manager: Option<&Staff>,
     ) -> Option<Meeting> {
-        let id = p.loan_spell_id(team.club_id)?;
-        if id.expires < day || id.started.is_some_and(|d| d > day) || id.owner == Some(team.club_id)
-        {
-            return None;
-        }
-        let home = id
-            .owner
-            .and_then(|id| data.club(id))
-            .and_then(|c| c.teams.main());
-        let manager = home.and_then(|t| t.staffs.social_head_coach());
         let mut meeting = Meeting {
             id,
             brief: None,
@@ -146,18 +174,17 @@ impl Appointments {
             willing,
             support,
             delivered,
-            arrange_visit: delivered && self.visits.insert(coach.id),
+            arrange_visit: delivered && self.calls == 1,
         });
         Some(meeting)
     }
 
     fn allocate(&mut self, coach: &Staff) -> bool {
-        let count = self.calls.entry(coach.id).or_default();
         let capacity = 1 + coach.staff_attributes.mental.man_management / 5;
-        if *count >= capacity {
+        if self.calls >= capacity {
             return false;
         }
-        *count += 1;
+        self.calls += 1;
         true
     }
 
@@ -216,6 +243,64 @@ mod tests {
             team.staffs = StaffCollection::new(vec![manager]);
             let club_data = TestClub::new(club).teams(vec![team]).build();
             TestCountry::new(club).clubs(vec![club_data]).build()
+        }
+    }
+
+    #[test]
+    fn parallel_reviews_keep_each_coachs_first_visit_and_call_limit_in_roster_order() {
+        use rayon::ThreadPoolBuilder;
+        let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+        let mut countries = vec![Abroad::side(1, None), Abroad::side(2, None)];
+        for (index, owner) in [2, 1, 2, 2, 1, 1].into_iter().enumerate() {
+            let borrower = index as u32 + 3;
+            let mut p = TestPlayer::new(1000 - borrower).age(19).fit().build();
+            p.contract_loan = Some(
+                PlayerClubContract::new_loan(
+                    10_000,
+                    day + Duration::days(200),
+                    owner,
+                    10 * owner,
+                    borrower,
+                )
+                .starting_on(day),
+            );
+            countries.push(Abroad::side(borrower, Some(p)));
+        }
+        for country in &mut countries[..2] {
+            country.clubs[0].teams.teams[0].staffs.staffs[0]
+                .staff_attributes
+                .mental
+                .man_management = 5;
+        }
+        let data = SimulatorData::new(
+            day.and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), countries, Vec::new())],
+            GlobalCompetitions::new(vec![]),
+        );
+        for workers in [1, 4] {
+            let pool = ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let meetings = pool.install(|| Appointments::plan(&data, day));
+            let calls: Vec<_> = meetings
+                .into_iter()
+                .map(|(_, m)| {
+                    let c = m.message.unwrap();
+                    (m.id.borrower, c.speaker, c.delivered, c.arrange_visit)
+                })
+                .collect();
+            assert_eq!(
+                calls,
+                [
+                    (3, 200, true, true),
+                    (4, 100, true, true),
+                    (5, 200, true, false),
+                    (6, 200, false, false),
+                    (7, 100, true, false),
+                    (8, 100, false, false),
+                ]
+            );
         }
     }
 

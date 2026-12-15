@@ -53,6 +53,14 @@ struct FaceQuery {
 }
 
 impl FacePortrait {
+    /// Each missing measurement has its own fallback, in centimetres and kilograms.
+    fn heft(height: u8, weight: u8) -> f32 {
+        let cm = if height >= 150 { height } else { 180 };
+        let kg = if weight >= 45 { weight } else { 75 };
+        let metres = f32::from(cm) / 100.0;
+        ((f32::from(kg) - 23.0 * metres * metres) / 6.0).clamp(-2.0, 2.5)
+    }
+
     pub async fn action(
         State(state): State<GameAppData>,
         Path(path): Path<FacePathParams>,
@@ -71,20 +79,10 @@ impl FacePortrait {
 
         let skin_dist = CountrySkin::for_country(simulator_data, player.country_id);
 
-        // Weight-for-height drives facial fullness; fall back to an average
-        // build when the record carries no plausible body data
-        let height_cm = if player.player_attributes.height >= 150 {
-            player.player_attributes.height as f32
-        } else {
-            180.0
-        };
-        let weight_kg = if player.player_attributes.weight >= 45 {
-            player.player_attributes.weight as f32
-        } else {
-            75.0
-        };
-        let athletic_kg = 23.0 * (height_cm / 100.0) * (height_cm / 100.0);
-        let heft = (weight_kg - athletic_kg) / 6.0;
+        let heft = Self::heft(
+            player.player_attributes.height,
+            player.player_attributes.weight,
+        );
 
         // Expression: short fuse (low temperament) + dirty tackling read as a
         // harder face; both attributes are on the 0..20 scale
@@ -126,3 +124,6 @@ impl FacePortrait {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests;

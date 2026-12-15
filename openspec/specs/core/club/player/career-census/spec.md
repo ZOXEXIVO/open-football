@@ -275,3 +275,26 @@ Verification SHALL cover focused scenarios, end-to-end autonomous paths and matc
 
 - **WHEN** a continent fails, a requested horizon is shortened or an observer loses required data
 - **THEN** the report records the last complete date and coverage gap and cannot claim comprehensive verification
+
+### Requirement: The career census identifies long spells without football or a change of plan
+
+The career census SHALL observe career choices across the full population and identify the first confirmed lack of playable fixtures or sustained eligible omissions for settled, fit players, including those never listed or contacted. It SHALL support comparisons by recorded ability at entry, with unknown values separate. Filtering the report SHALL leave the original cohorts, decisions and random sequence unchanged. A change in rating SHALL NOT move a player out of his original comparison group.
+
+It SHALL follow the same players for up to ten complete seasons within the long run, including through loans, returns, renewals, transfers, free agency and retirement. It SHALL distinguish no football anywhere from no first-team football at the owner and record dates of objectives, requests, responses, decisions to stay, reviews, actual opportunities and competitive minutes. It SHALL report time to regular football, first external loan and permanent move, the share still idle with the same owner after one, two, five and ten full seasons, and the reasons some careers remained unresolved. It SHALL show counts, denominators, incomplete follow-up and unknown reasons separately, including breakdowns for big clubs, keepers, outfielders and lower-division destinations.
+
+#### Scenario: Nobody contacted the player
+
+- **WHEN** a report is filtered to entry ratings below 110 and a player rated 109 at entry never appears on a transfer list and remains without a competitive minute under the same owner for ten observed seasons
+- **THEN** the report includes him in the below-110 denominator, identifies whether he ever reconsidered his position, and flags any missed reviews or unsupported renewals
+- **AND** a comparable player entering at exactly 110 belongs to the comparison group
+
+#### Scenario: Three very different careers
+
+- **WHEN** one player plays regularly for a borrower, another chooses a documented deputy role without appearing and a third stays without games or a decision
+- **THEN** the report distinguishes playing elsewhere, an explained choice to stay and an unexplained lack of action, even though all three have zero parent starts
+
+#### Scenario: A departure without a new club
+
+- **WHEN** a player declines an extension, becomes a free agent and signs for a smaller team months later
+- **THEN** departure, unemployment, registration and actual use are dated separately and leaving alone earns no credit for minutes
+- **AND** a player observed for only three seasons contributes no inferred five-year or ten-year outcome

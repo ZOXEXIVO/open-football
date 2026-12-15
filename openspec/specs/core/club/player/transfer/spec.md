@@ -241,3 +241,31 @@ be withdrawn as for any request that ends. What he wants SHALL NOT change becaus
 #### Scenario: A falling-out does not wait
 - **WHEN** he falls out with his manager inside that year
 - **THEN** he asks to leave at once
+
+### Requirement: A player can follow up an unanswered request for football
+
+A player SHALL be able to take a due career decision to the manager while loan-listed if no agreement answers it. The manager SHALL address the actual request through an attainable role and review, a search for a suitable loan, consideration of a permanent departure, or a reason for declining and a next decision date. The player's record SHALL distinguish a private intention, a conversation, the answer, a formal transfer request and the outcome. A listing initiated by the club alone SHALL confer no player consent.
+
+An expressed preference to move down for regular football SHALL inform which admissible offers the player considers and, if it persists, his existing request for first-team football. Ordinary cooldowns, existing grievance and request periods, live commitments, withdrawal and the player's right to decline SHALL apply. A loan enquiry alone SHALL NOT make a formal transfer request.
+
+#### Scenario: Already listed and still waiting
+
+- **WHEN** a reserve's promised search has reached its review without a move, he asks what happens next, the topic is available and no agreement or pending grievance precludes a talk
+- **THEN** the manager addresses the unsuccessful search despite the loan listing
+- **AND** the response leaves one actionable plan and no duplicate listing, promise or repeated talk on the same facts
+
+#### Scenario: The player wants to leave permanently
+
+- **WHEN** a blocked player maintains a wish to move down for regular football for the ordinary two-week period, no trial is in progress and no other reason has already opened a request
+- **THEN** he makes one request for first-team football and his owner reassesses the loan plan and a permanent listing before the next viable window
+- **AND** if the club decides to sell, the obsolete loan search yields to the sale under the existing listing rules
+
+#### Scenario: A smaller club offers an immediate job
+
+- **WHEN** a settled reserve seeking regular football can join a smaller club permanently on acceptable terms or move to another crowded bench on similar terms
+- **THEN** the credible job can win even without a previous loan and the player can still reject an unsuitable division, role or wage
+
+#### Scenario: The owner refuses release
+
+- **WHEN** the club needs the player for genuine cover and declines his request
+- **THEN** he can retain his aim for the next eligible review, with the refusal recorded and no invented offer, competing commitment or premature release

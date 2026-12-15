@@ -92,11 +92,15 @@ impl MatchdayPhase {
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
         NegotiationPass::decide_seller_fees(data, today);
         if CareerComparison::enabled() {
-            data.snapshot_loan_market(today);
+            PerformanceProfiler::phase("A0_loan_market", 1, || data.snapshot_loan_market(today));
         }
         data.share_scout_tips(today);
-        let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
-        let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
+        let world_pool = PerformanceProfiler::phase("A0_player_pool", 1, || {
+            Self::world_player_pool(data, today, window_open_somewhere)
+        });
+        let world_index = PerformanceProfiler::phase("A0_market_index", 1, || {
+            WorldPoolIndex::build(&world_pool).with_development(data)
+        });
         if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
             market.reconcile_incentives(data);
             if window_open_somewhere {

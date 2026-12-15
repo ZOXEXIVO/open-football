@@ -6,6 +6,7 @@ use crate::club::player::squad::plan::OwnershipObjective;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::{Club, Country, Player, SimulatorData, Team};
 use chrono::NaiveDate;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -211,21 +212,28 @@ impl PlayerSummary {
 
 impl SimulatorData {
     pub(crate) fn snapshot_loan_market(&mut self, date: NaiveDate) {
-        let mut by_country = FxHashMap::default();
-        for country in self.continents.iter().flat_map(|c| &c.countries) {
-            let mut rows = FxHashMap::default();
-            for club in &country.clubs {
-                for (team, player) in club.teams.loanees() {
-                    let owner = player
-                        .parent_club_id()
-                        .and_then(|id| self.country_by_club(id));
-                    if let Some(view) = LoanMarket::read(country, team, player, date, owner) {
-                        rows.insert(player.id, Arc::new(view));
-                    }
-                }
-            }
-            by_country.insert(country.id, rows);
-        }
+        // A loanee's employer may be abroad. Finish all reads against the
+        // same world before publishing any country's replacement market.
+        let mut by_country: FxHashMap<_, _> = self
+            .continents
+            .par_iter()
+            .flat_map(|c| c.countries.par_iter())
+            .map(|country| {
+                let rows = country
+                    .clubs
+                    .par_iter()
+                    .flat_map_iter(|club| club.teams.loanees())
+                    .filter_map(|(team, player)| {
+                        let owner = player
+                            .parent_club_id()
+                            .and_then(|id| self.country_by_club(id));
+                        let view = LoanMarket::read(country, team, player, date, owner)?;
+                        Some((player.id, Arc::new(view)))
+                    })
+                    .collect::<FxHashMap<_, _>>();
+                (country.id, rows)
+            })
+            .collect();
         for country in self.continents.iter_mut().flat_map(|c| &mut c.countries) {
             country.transfer_market.loan_market =
                 by_country.remove(&country.id).unwrap_or_default();

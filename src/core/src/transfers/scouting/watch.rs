@@ -51,6 +51,7 @@ use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::player::PlayerView;
 use crate::transfers::view::world::ForeignPool;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use youth::YouthLead;
@@ -69,8 +70,8 @@ use crate::transfers::pipeline::circulation::BuyerScan;
 use crate::transfers::pipeline::processor::PlayerSummary;
 use crate::transfers::pipeline::trace::TransferTrace;
 use crate::transfers::pipeline::{
-    FileObservation, FileReading, KnownPlayerMemory, RecommendationSource, RecommendationType,
-    StaffRecommendation,
+    ClubTransferPlan, FileObservation, FileReading, KnownPlayerMemory, RecommendationSource,
+    RecommendationType, StaffRecommendation,
 };
 use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::recruitment::{ScoutMonitoringSource, ScoutMonitoringStatus};
@@ -324,6 +325,14 @@ struct ScoredFind<'a> {
     score: f32,
     lead: Option<YouthLead>,
     reading: FileReading,
+}
+
+struct BuyerSlate<'a> {
+    suitor: Suitor<'a>,
+    recommender_id: u32,
+    club_overall_score: f32,
+    open: usize,
+    scored: Vec<ScoredFind<'a>>,
 }
 
 struct BuyerRead<'a> {
@@ -775,19 +784,20 @@ impl FormWatch {
             .iter()
             .map(|c| (c.summary.player_id, c))
             .collect();
-        let mut actions: Vec<WatchAction> = Vec::new();
-        for club in &country.clubs {
-            Self::evaluate_buyer(
-                country,
-                club,
-                date,
-                candidates,
-                &indexed,
-                market_map,
-                &mut actions,
-            );
+        // A large league can still have dozens of buyers left after every
+        // other country has finished. Share scoring across the pool, then
+        // draw on the country's own random stream in roster order.
+        let slates: Vec<_> = country
+            .clubs
+            .par_iter()
+            .filter_map(|club| {
+                Self::evaluate_buyer(country, club, date, candidates, &indexed, market_map)
+            })
+            .collect();
+        let mut actions = Vec::new();
+        for slate in slates {
+            Self::draw_finds(slate, &mut actions);
         }
-
         actions
     }
 
@@ -909,18 +919,17 @@ impl FormWatch {
 
     /// One club's read of the names the sweep turned up: is any of them
     /// inside its network's reach, plausible for it, and worth a watch.
-    fn evaluate_buyer(
-        country: &Country,
-        club: &Club,
+    fn evaluate_buyer<'a>(
+        country: &'a Country,
+        club: &'a Club,
         date: NaiveDate,
-        candidates: &[BreakoutCandidate],
-        indexed: &FxHashMap<u32, &BreakoutCandidate>,
+        candidates: &'a [BreakoutCandidate],
+        indexed: &FxHashMap<u32, &'a BreakoutCandidate>,
         market_map: &MarketMap,
-        actions: &mut Vec<WatchAction>,
-    ) {
+    ) -> Option<BuyerSlate<'a>> {
         let plan = &club.transfer_plan;
         if !plan.initialized || club.teams.teams.is_empty() {
-            return;
+            return None;
         }
         let club_overall_score = club
             .first_team()
@@ -932,9 +941,7 @@ impl FormWatch {
         // with one part-time scout, and holding every club to the same
         // three-a-week ceiling was itself a wall — a giant could see a
         // standout abroad and simply never have a slot to file him in.
-        let Some(scan) = BuyerScan::build(country, club, date) else {
-            return;
-        };
+        let scan = BuyerScan::build(country, club, date)?;
 
         let team = &club.teams.teams[0];
         let resolved = team.staffs.resolve_for_transfers();
@@ -1010,6 +1017,25 @@ impl FormWatch {
                 "supply day={date} buyer={} association={} channel=watch_slate home={home} foreign={}",
                 club.id, country.id, scored.len() - home);
         }
+        Some(BuyerSlate {
+            suitor,
+            recommender_id,
+            club_overall_score,
+            open,
+            scored,
+        })
+    }
+
+    fn draw_finds(slate: BuyerSlate<'_>, actions: &mut Vec<WatchAction>) {
+        let BuyerSlate {
+            suitor,
+            recommender_id,
+            club_overall_score,
+            open,
+            scored,
+        } = slate;
+        let club = suitor.club;
+        let plan = &club.transfer_plan;
         let slate: Vec<(u32, f32)> = scored
             .iter()
             .enumerate()
@@ -1099,6 +1125,25 @@ impl FormWatch {
         }
     }
 
+    /// One index for the entire slate. A stale file below the meeting bar
+    /// may still be raised. Rejections stand even after the file goes dormant.
+    fn blocked(plan: &ClubTransferPlan, date: NaiveDate) -> FxHashSet<u32> {
+        let active = plan.scout_monitoring.iter().filter(|m| {
+            m.is_active_interest()
+                && (m.is_ready_for_meeting()
+                    || matches!(
+                        m.status,
+                        ScoutMonitoringStatus::PromotedToShortlist
+                            | ScoutMonitoringStatus::Negotiating
+                    ))
+        });
+        let rejected = plan
+            .rejected_players
+            .iter()
+            .filter_map(|&(id, until)| (until > date).then_some(id));
+        active.map(|m| m.player_id).chain(rejected).collect()
+    }
+
     /// Score every name the sweep turned up against this buyer: is he inside
     /// the network's reach, plausible for the club, and an upgrade on what it
     /// already has.
@@ -1114,6 +1159,7 @@ impl FormWatch {
         let reach = read.reach;
         let suitor = read.suitor;
         let market_map = read.market_map;
+        let blocked = Self::blocked(plan, date);
         let mut scored: Vec<ScoredFind> = candidates
             .filter_map(|c| {
                 let s = &c.summary;
@@ -1129,29 +1175,7 @@ impl FormWatch {
                 {
                     return None;
                 }
-                // A file that already says what this find would say, or that
-                // the club is already acting on, needs nothing from the
-                // watch. A stale one below the meeting bar does: the pool
-                // path opens every file at its single-observation
-                // confidence and cannot raise it, so treating any row as
-                // "already tracking him" let one cheap look shut the
-                // standing channel out of a player for good.
-                if plan.monitorings_for_player(s.player_id).iter().any(|m| {
-                    m.is_ready_for_meeting()
-                        || matches!(
-                            m.status,
-                            ScoutMonitoringStatus::PromotedToShortlist
-                                | ScoutMonitoringStatus::Negotiating
-                        )
-                }) {
-                    return None;
-                }
-                // Meeting rejections blocklist the player for 6 months.
-                // The Rejected monitoring row fails is_active_interest,
-                // so the dedup above misses him and the watch used to
-                // re-seed a meeting-ready row the very next Monday —
-                // an agenda churn loop the blocklist exists to stop.
-                if plan.is_rejected(s.player_id, date) {
+                if blocked.contains(&s.player_id) {
                     return None;
                 }
                 // A standing find is a judgement about LEVEL, not a

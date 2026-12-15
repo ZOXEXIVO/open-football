@@ -44,6 +44,12 @@ struct Cap {
     strands: usize,
 }
 
+/// One contour for the scalp boundary, the roots and their shadow.
+struct Roots {
+    points: Vec<(f32, f32)>,
+    curve: String,
+}
+
 pub struct Hair;
 
 impl Hair {
@@ -52,7 +58,7 @@ impl Hair {
         if id.hair != HairStyle::Long {
             return;
         }
-        let col = t.hair_greyed(id.grey);
+        let col = t.hair_greyed(id.age.grey);
         let s = &l.skull;
         let cx = l.cx;
         let w = s.parietal + 4.0;
@@ -108,108 +114,48 @@ impl Hair {
     }
 
     /// The cut, painted last so it overlaps forehead, temples and ears.
-    pub fn scalp(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, age: u8) {
-        let col = t.hair_greyed(id.grey);
+    pub fn scalp(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity) {
+        let col = t.hair_greyed(id.age.grey);
         let hi = col.lift(0.15).toward("#C9A574", 0.06);
         let dk = col.shade(0.55);
         let sheen = col.lift(0.42).toward("#A8B8C8", 0.18);
 
-        // Hair shadow on the forehead and the sideburns come first: they are
-        // skin-side, under the cap's edge
+        let points = Self::hairline_pts(l, id);
+        let curve = PathBuilder::smooth_open(&points, 0.2);
+        let roots = Roots { points, curve };
         if id.hair != HairStyle::Bald {
-            Self::skin_side(c, l, t, id, col, age);
+            Self::skin_side(c, l, t, id, col, &roots);
         }
-
-        match id.hair {
-            HairStyle::Bald => Self::bald(c, l, t, id),
-            HairStyle::Buzz => Self::buzz(c, l, id, col),
-            HairStyle::Afro => Self::afro(c, l, id, col, hi, dk),
+        let cap = |top, side, peak_dx, comb, strands| Cap {
+            top,
+            side,
+            peak_dx,
+            comb,
+            strands,
+        };
+        let cap = match id.hair {
+            HairStyle::Bald => return Self::bald(c, l, t, id),
+            HairStyle::Buzz => return Self::buzz(c, l, &roots, col),
+            HairStyle::Afro => return Self::afro(c, l, &roots, col, hi, dk),
             HairStyle::Fade => {
-                Self::shaved_sides(c, l, id, col, 0.72);
-                let cap = Cap {
-                    top: 5.0,
-                    side: -3.0,
-                    peak_dx: 0.0,
-                    comb: Comb::Up,
-                    strands: 80,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
+                Self::shaved_sides(c, l, &roots, col, 0.55);
+                cap(5.0, 0.1, 0.0, Comb::Up, 64)
             }
             HairStyle::FauxHawk => {
-                Self::shaved_sides(c, l, id, col, 0.70);
-                Self::hawk(c, l, id, col, hi, dk, sheen);
+                Self::shaved_sides(c, l, &roots, col, 0.70);
+                return Self::hawk(c, l, id, col, hi, dk, sheen);
             }
-            HairStyle::Crop => {
-                let cap = Cap {
-                    top: 3.0,
-                    side: 1.5,
-                    peak_dx: 0.0,
-                    comb: Comb::Up,
-                    strands: 90,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::SidePart => {
-                let cap = Cap {
-                    top: 5.5,
-                    side: 2.0,
-                    peak_dx: -id.part_side * 9.0,
-                    comb: Comb::Part,
-                    strands: 100,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::Medium => {
-                let cap = Cap {
-                    top: 10.0,
-                    side: 5.0,
-                    peak_dx: -id.part_side * 3.0,
-                    comb: Comb::Down,
-                    strands: 110,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::SweptBack => {
-                let cap = Cap {
-                    top: 9.5,
-                    side: 2.0,
-                    peak_dx: 4.0,
-                    comb: Comb::Back,
-                    strands: 100,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::Curly => {
-                let cap = Cap {
-                    top: 8.5,
-                    side: 4.5,
-                    peak_dx: 0.0,
-                    comb: Comb::Curl,
-                    strands: 130,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::Long => {
-                let cap = Cap {
-                    top: 6.0,
-                    side: 5.0,
-                    peak_dx: -id.part_side * 6.0,
-                    comb: Comb::Down,
-                    strands: 120,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-            }
-            HairStyle::Cornrows => {
-                let cap = Cap {
-                    top: 2.0,
-                    side: 1.0,
-                    peak_dx: 0.0,
-                    comb: Comb::Rows,
-                    strands: 0,
-                };
-                Self::cap(c, l, t, id, &cap, col, hi, dk, sheen);
-                Self::braids(c, l, id, hi, dk);
-            }
+            HairStyle::Crop => cap(3.0, 1.5, 0.0, Comb::Up, 72),
+            HairStyle::SidePart => cap(5.5, 2.0, -id.part_side * 9.0, Comb::Part, 80),
+            HairStyle::Medium => cap(10.0, 5.0, -id.part_side * 3.0, Comb::Down, 88),
+            HairStyle::SweptBack => cap(9.5, 2.0, 4.0, Comb::Back, 80),
+            HairStyle::Curly => cap(8.5, 4.5, 0.0, Comb::Curl, 104),
+            HairStyle::Long => cap(6.0, 5.0, -id.part_side * 6.0, Comb::Down, 96),
+            HairStyle::Cornrows => cap(2.0, 1.0, 0.0, Comb::Rows, 0),
+        };
+        Self::cap(c, l, t, id, &roots, &cap, col, hi, dk, sheen);
+        if id.hair == HairStyle::Cornrows {
+            Self::braids(c, l, id, hi, dk);
         }
     }
 
@@ -219,34 +165,34 @@ impl Hair {
     }
 
     /// The front edge, right to left, as points the cap path runs through.
-    fn hairline_pts(l: &Landmarks, id: &Identity, age: u8, lift: f32) -> Vec<(f32, f32)> {
+    fn hairline_pts(l: &Landmarks, id: &Identity) -> Vec<(f32, f32)> {
         let cx = l.cx;
-        let hl = l.hairline - lift;
+        let hl = l.hairline + if id.hair == HairStyle::Afro { 6.0 } else { 0.0 };
         let tw = l.skull.temple;
         let sy = Self::side_y(l);
-        let recess = match age {
-            0..=27 => 0.0,
-            28..=32 => 3.0,
-            _ => 6.0,
+        let recess = if id.hairline == Hairline::Receding {
+            id.age.recession
+        } else {
+            0.0
         };
         let mut right: Vec<(f32, f32)> = match id.hairline {
             Hairline::Straight => vec![(cx + tw * 0.80, hl + 4.0), (cx + 16.0, hl + 0.3), (cx, hl)],
-            Hairline::Rounded => vec![(cx + tw * 0.82, hl + 9.0), (cx + 22.0, hl + 2.0), (cx, hl)],
+            Hairline::Rounded | Hairline::Receding => vec![
+                (cx + tw * 0.82, hl + 9.0 - recess * 5.0),
+                (cx + tw * 0.55, hl + 4.0 - recess * 14.0),
+                (cx + 14.0, hl + 0.9 - recess * 1.8),
+                (cx, hl + recess),
+            ],
             Hairline::WidowsPeak => vec![
                 (cx + tw * 0.82, hl + 5.0),
                 (cx + 15.0, hl - 0.6),
                 (cx, hl + 3.8),
             ],
-            Hairline::Receding => vec![
-                (cx + tw * 0.86, hl + 3.0),
-                (cx + tw * 0.56, hl - 7.0 - recess),
-                (cx + 13.0, hl + 0.5),
-                (cx, hl + 1.0),
-            ],
         };
+        let temple = if id.hair == HairStyle::Fade { 4.5 } else { 2.4 };
         let mut pts = vec![
-            (l.edge_x(sy, 1.0) - 0.5, sy),
-            (l.edge_x(sy - 10.0, 1.0) - 1.0, sy - 10.0),
+            (l.edge_x(sy, 1.0) - 1.8, sy),
+            (l.edge_x(sy - 10.0, 1.0) - temple, sy - 10.0),
         ];
         pts.append(&mut right);
         let n = pts.len();
@@ -293,33 +239,31 @@ impl Hair {
         pts
     }
 
-    fn cap_path(l: &Landmarks, id: &Identity, age: u8, cap: &Cap, lift: f32) -> String {
+    fn cap_path(l: &Landmarks, cap: &Cap, roots: &Roots) -> String {
         let outer = PathBuilder::smooth_open(&Self::outer_pts(l, cap), 0.1);
-        let inner = PathBuilder::smooth_open(&Self::hairline_pts(l, id, age, lift), 0.2);
-        // The inner run starts with its own M; joined with an L so the two
-        // meet in a corner at the sideburn
-        let inner = inner.replacen('M', "L", 1);
+        let inner = roots.curve.replacen('M', "L", 1);
         format!("{outer} {inner}Z")
     }
 
     /// The shadow the cap throws on the forehead, and the sideburns. Both
     /// sit on skin, under the hair's edge.
-    fn skin_side(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, col: Rgb, age: u8) {
-        let cx = l.cx;
+    fn skin_side(c: &mut Canvas, l: &Landmarks, t: &Tones, id: &Identity, col: Rgb, roots: &Roots) {
         let sy = Self::side_y(l);
         c.clip("hc");
-        let pts = Self::hairline_pts(l, id, age, 0.0);
-        let under: Vec<(f32, f32)> = pts.iter().map(|(x, y)| (*x, y + 3.0)).collect();
-        let d = PathBuilder::smooth_open(&under, 0.2);
-        let op = if id.hair == HairStyle::Buzz {
+        c.raw(r#"<g transform="translate(0.7 2.4)">"#);
+        let op = if matches!(
+            id.hair,
+            HairStyle::Buzz | HairStyle::Fade | HairStyle::FauxHawk
+        ) {
             0.10
         } else {
             0.22
         };
-        c.stroke(&d, t.skin_dk2, 5.0, op, Blur::Broad);
+        c.stroke(&roots.curve, t.skin_shadow, 5.0, op, Blur::Soft);
+        c.close("g");
         // Sideburns: cropped hair running from the cap down past the ear
         let burn_end = match id.hair {
-            HairStyle::Fade | HairStyle::FauxHawk => l.ear.top + 8.0,
+            HairStyle::Fade | HairStyle::FauxHawk => l.ear.top + 11.0,
             _ => l.ear.top + 16.0 + l.maturity * 4.0,
         };
         for side in [-1.0f32, 1.0] {
@@ -332,12 +276,22 @@ impl Hair {
                 ],
                 0.3,
             );
-            c.fill(&d, col, 0.38, Blur::Soft);
+            c.fill(&d, col, 0.55, Blur::Fine);
+            for k in 0..5 {
+                let x = l.edge_x(sy, side) - side * (0.6 + id.jitter(k, 87) * 2.8);
+                let len = (burn_end - sy) * (0.48 + id.jitter(k, 88) * 0.58);
+                let strand = format!(
+                    "M{x:.1} {sy:.1} l{:.1} {len:.1} l{:.1} {:.1}Z",
+                    side * 0.65,
+                    -side * 1.5,
+                    -len
+                );
+                c.fill(&strand, col, 0.52, Blur::Crisp);
+            }
             c.raw(&format!(
                 r#"<path d="{d}" fill="{col}" filter="url(#stb)" opacity="0.42"/>"#
             ));
         }
-        let _ = cx;
         c.close("g");
     }
 
@@ -347,6 +301,7 @@ impl Hair {
         l: &Landmarks,
         t: &Tones,
         id: &Identity,
+        roots: &Roots,
         cap: &Cap,
         col: Rgb,
         hi: Rgb,
@@ -355,8 +310,7 @@ impl Hair {
     ) {
         let cx = l.cx;
         let s = &l.skull;
-        let age_lift = 0.0;
-        let d = Self::cap_path(l, id, 0, cap, age_lift);
+        let d = Self::cap_path(l, cap, roots);
         c.raw(&format!(
             r#"<clipPath id="hcap"><path d="{d}"/></clipPath>"#
         ));
@@ -375,17 +329,8 @@ impl Hair {
         );
         // Roots: dark along the hairline and under the sides, where the
         // hair grows out of shadow
-        let pts = Self::hairline_pts(l, id, 0, age_lift);
-        let root = PathBuilder::smooth_open(&pts, 0.2);
-        c.stroke(&root, dk, 5.0, 0.45, Blur::Soft);
-        let fringe: Vec<(f32, f32)> = pts.iter().map(|(x, y)| (*x, y - 0.8)).collect();
-        c.stroke(
-            &PathBuilder::smooth_open(&fringe, 0.2),
-            t.skin,
-            3.5,
-            0.34,
-            Blur::Soft,
-        );
+        c.stroke(&roots.curve, dk, 5.0, 0.42, Blur::Soft);
+        c.stroke(&roots.curve, t.skin, 2.6, 0.28, Blur::Fine);
         for side in [-1.0f32, 1.0] {
             c.ellipse(
                 l.edge_x(s.temple_y, side) + side * 2.0,
@@ -446,10 +391,10 @@ impl Hair {
             c.stroke(&part, dk, 2.4, 0.55, Blur::Fine);
             c.stroke(&part, t.skin_dk, 0.8, 0.55, Blur::Hair);
         }
+        Self::grey_temples(c, l, id, t);
         c.close("g");
         c.raw("</g>");
-        Self::wisps(c, l, id, &pts, dk, col);
-        Self::grey_temples(c, l, id, t);
+        Self::wisps(c, l, id, &roots.points, dk, col);
     }
 
     /// Strands over the cap, run the way the style combs.
@@ -471,7 +416,12 @@ impl Hair {
             let jy = id.jitter(k, 71);
             // Seed points spread over the cap, denser toward the front
             let x0 = cx + jx * (s.parietal + cap.side);
-            let y0 = s.crown - cap.top + jy * (sy - s.crown + cap.top);
+            let end = if jx.abs() > 0.78 {
+                sy
+            } else {
+                l.hairline + 2.0
+            };
+            let y0 = s.crown - cap.top + jy * (end - s.crown + cap.top);
             let len = 6.0 + id.jitter(k, 72) * 8.0;
             let (dx, dy, bend) = match cap.comb {
                 Comb::Up => {
@@ -511,7 +461,7 @@ impl Hair {
                 dy * 0.5 + dx * 0.15 * bend
             );
             let roll = id.jitter(k, 74);
-            let (colr, op) = if id.grey > 0.0 && roll < id.grey * 0.6 {
+            let (colr, op) = if id.age.grey > 0.0 && roll < id.age.grey * 0.6 {
                 (Rgb::hex("#C9C5BE"), 0.45)
             } else if roll < 0.35 {
                 (hi, 0.18 + id.jitter(k, 75) * 0.22)
@@ -544,7 +494,7 @@ impl Hair {
             let (x1, y1) = hairline[(i + 1).min(n - 1)];
             let x = x0 + (x1 - x0) * f;
             let y = y0 + (y1 - y0) * f - 0.5;
-            let len = 2.5 + id.jitter(k, 81) * 4.5;
+            let len = 1.4 + id.jitter(k, 81) * 2.3;
             let lean = (x - l.cx) / 60.0;
             let d = format!(
                 "M{x:.1} {y:.1} q{:.1} {:.1} {:.1} {len:.1}",
@@ -557,7 +507,7 @@ impl Hair {
                 &d,
                 colr,
                 0.55 + id.jitter(k, 82) * 0.4,
-                0.45 + id.jitter(k, 83) * 0.35,
+                0.34 + id.jitter(k, 83) * 0.26,
                 Blur::Hair,
             );
         }
@@ -566,7 +516,7 @@ impl Hair {
 
     /// Grey comes in at the temples first.
     fn grey_temples(c: &mut Canvas, l: &Landmarks, id: &Identity, t: &Tones) {
-        if id.grey < 0.05 {
+        if id.age.grey < 0.05 {
             return;
         }
         let s = &l.skull;
@@ -576,7 +526,7 @@ impl Hair {
                 l.edge_x(s.temple_y - 4.0, side) - side * 3.0,
                 s.temple_y - 6.0,
                 t.grey_hair,
-                (id.grey * 0.9).min(0.6)
+                (id.age.grey * 0.9).min(0.6)
             ));
         }
     }
@@ -597,17 +547,17 @@ impl Hair {
             -8.0,
         );
         for side in [-1.0f32, 1.0] {
-            c.raw(&format!(
-                r#"<ellipse cx="{:.1}" cy="{:.1}" rx="8" ry="18" fill="{}" filter="url(#stb)" opacity="0.35"/>"#,
-                l.edge_x(s.temple_y, side),
-                s.temple_y - 2.0,
-                t.hair_greyed(id.grey)
-            ));
+            let ghost = PathBuilder::arc(
+                (l.edge_x(s.parietal_y - 12.0, side), s.parietal_y - 12.0),
+                (l.edge_x(s.temple_y, side) - side * 4.0, s.temple_y),
+                (l.edge_x(l.ear.top, side), l.ear.top + 10.0),
+            );
+            c.stroke(&ghost, t.hair_greyed(id.age.grey), 8.0, 0.44, Blur::Broad);
         }
         c.close("g");
     }
 
-    fn buzz(c: &mut Canvas, l: &Landmarks, id: &Identity, col: Rgb) {
+    fn buzz(c: &mut Canvas, l: &Landmarks, roots: &Roots, col: Rgb) {
         let cap = Cap {
             top: 0.8,
             side: 0.4,
@@ -615,7 +565,7 @@ impl Hair {
             comb: Comb::Up,
             strands: 0,
         };
-        let d = Self::cap_path(l, id, 0, &cap, 0.0);
+        let d = Self::cap_path(l, &cap, roots);
         c.clip("hc");
         c.fill(&d, col, 0.45, Blur::Soft);
         c.raw(&format!(
@@ -637,9 +587,7 @@ impl Hair {
 
     /// Shaved sides for a fade or a hawk: speckle on the scalp, clipped to
     /// the head, densest at the top and fading out toward the ear.
-    fn shaved_sides(c: &mut Canvas, l: &Landmarks, id: &Identity, col: Rgb, op: f32) {
-        let s = &l.skull;
-        let sy = Self::side_y(l);
+    fn shaved_sides(c: &mut Canvas, l: &Landmarks, roots: &Roots, col: Rgb, op: f32) {
         let cap = Cap {
             top: 0.5,
             side: 0.3,
@@ -647,25 +595,11 @@ impl Hair {
             comb: Comb::Up,
             strands: 0,
         };
-        let d = Self::cap_path(l, id, 0, &cap, 0.0);
+        let d = Self::cap_path(l, &cap, roots);
         c.clip("hc");
         c.raw(&format!(
             r#"<path d="{d}" fill="{col}" filter="url(#stb)" opacity="{op:.2}"/>"#
         ));
-        // Fade: lighter toward the ear
-        for side in [-1.0f32, 1.0] {
-            c.ellipse(
-                l.edge_x(sy - 4.0, side),
-                sy - 2.0,
-                12.0,
-                9.0,
-                col.lift(0.5).mix(Rgb::WHITE, 0.2),
-                0.0,
-                Blur::Broad,
-                0.0,
-            );
-        }
-        let _ = s;
         c.close("g");
     }
 
@@ -717,7 +651,7 @@ impl Hair {
             side: 0.0,
             peak_dx: 0.0,
             comb: Comb::Up,
-            strands: 70,
+            strands: 56,
         };
         Self::strands(c, l, id, &cap, col, hi, dk);
         c.close("g");
@@ -725,17 +659,17 @@ impl Hair {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn afro(c: &mut Canvas, l: &Landmarks, id: &Identity, col: Rgb, hi: Rgb, dk: Rgb) {
+    fn afro(c: &mut Canvas, l: &Landmarks, roots: &Roots, col: Rgb, hi: Rgb, dk: Rgb) {
         let cx = l.cx;
         let s = &l.skull;
         let cap = Cap {
-            top: 30.0,
+            top: (s.crown - 7.0).min(30.0),
             side: 14.0,
             peak_dx: 0.0,
             comb: Comb::Curl,
             strands: 0,
         };
-        let d = Self::cap_path(l, id, 0, &cap, -6.0);
+        let d = Self::cap_path(l, &cap, roots);
         c.raw(r#"<g filter="url(#hfx)">"#);
         c.fill(&d, col, 1.0, Blur::Crisp);
         c.raw(&format!(
@@ -770,18 +704,8 @@ impl Hair {
             Blur::Vast,
             0.0,
         );
-        c.ellipse(
-            cx,
-            l.hairline + 2.0,
-            s.temple,
-            8.0,
-            dk,
-            0.45,
-            Blur::Broad,
-            0.0,
-        );
+        c.stroke(&roots.curve, dk, 8.0, 0.40, Blur::Broad);
         c.close("g");
-        let _ = id;
     }
 
     fn braids(c: &mut Canvas, l: &Landmarks, id: &Identity, hi: Rgb, dk: Rgb) {

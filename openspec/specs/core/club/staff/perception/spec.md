@@ -9,9 +9,11 @@ from evidence a coach could actually see.
 
 ### Requirement: Staff perception classifies a player's current level from observable evidence, not hidden ability
 
-For a given role and date the staff assessment SHALL express the player's demonstrated level, recent form, expected development and the confidence supported for each. It SHALL use only records available to the observer by that date. Club coaches can use witnessed or reported work in their own training group, match performances, and the player's record across spells. A visiting scout's playing assessment SHALL use accessible past match performances and what the scout has seen in covered fixtures. Playing position, opposition, competition standard, recency, actual minutes and extent of coverage SHALL qualify that evidence. Appearances and experience SHALL inform how well a player has demonstrated he can play at a standard.
+For a given role and date the staff assessment SHALL express the player's demonstrated level, recent form, expected development and the confidence supported for each. It SHALL use only records available to the observer by that date. Club coaches can use witnessed or reported work in their own training group, match performances, and the player's record across spells. A visiting scout's match assessment SHALL use accessible past match performances and what the scout has seen in covered fixtures. For an invited loan assessment the visiting club SHALL also be able to form a provisional opinion for the proposed duty from relevant work its observer witnesses in a specifically authorised future training session. The visitor SHALL have no access to the owner's grades, other sessions or private reports. Playing position, opposition, competition standard, recency, actual minutes and extent of coverage SHALL qualify that evidence. Appearances and experience SHALL inform how well a player has demonstrated he can play at a standard.
 
 Ratings for particular duties SHALL reflect what the player had an opportunity to do. A quiet spell with no relevant chances to act SHALL add little evidence about that duty. Match volume SHALL increase the confidence supported by a record without by itself proving superiority. A projection of development SHALL need evidence of progress over time. Missing minutes, missing event detail and a training session a player missed SHALL be distinguishable from a poor performance. Without supporting evidence the respective assessment SHALL be unknown. In every case, changing stored current ability, potential ability, raw skill ratings or an aggregate reconstructed from those ratings while holding observations fixed SHALL leave the assessment unchanged.
+
+The visiting club SHALL keep the source, observer, player, duty and session date with its own assessment. A drill alone SHALL support at most a provisional level for that loan role. It SHALL confer no public rating, match experience, established senior record or growth forecast. Independent competitive evidence for the same duty SHALL carry more weight. A second reading of the same work SHALL add no confidence.
 
 #### Scenario: Early-season player with a thin match sample
 
@@ -34,6 +36,22 @@ Ratings for particular duties SHALL reflect what the player had an opportunity t
 
 - **WHEN** a player begins regularly creating chances against stronger opposition after a season in which he rarely did so
 - **THEN** an observer with both sets of performances can revise the development projection upwards even if the stored potential stays fixed
+
+#### Scenario: An invited scout watches a goalkeeper
+
+- **WHEN** a listed goalkeeper with no match record completes a relevant drill after the owner has arranged for a named scout to attend
+- **THEN** the visiting club can form a tentative opinion in goal with limited confidence and the observation's actual date
+- **AND** a second club with no observer, the public record and the player's appearance totals remain unchanged
+
+#### Scenario: The visit supplies no relevant evidence
+
+- **WHEN** the player misses the session, only does recovery work or completes no drill relevant to the question the scout came to answer
+- **THEN** the club gains no evidence for that duty and the absence supplies no negative grade
+
+#### Scenario: A repeat visit and an independent match
+
+- **WHEN** staff review the same witnessed drill twice and later see the keeper struggle repeatedly in competitive matches
+- **THEN** the drill counts once, the competitive record can lower the assessment and the earlier opinion retains its source and date
 
 ### Requirement: Staff perceive a player's state of mind from observable evidence
 A staff member's view of a player's state of mind (how assured he is at a standard, how confident and how nervous he

@@ -24,6 +24,7 @@ use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
 use crate::{PathwayStage, PlayerPositionType};
 use chrono::NaiveDate;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug)]
@@ -329,39 +330,44 @@ impl DevelopmentMarket {
         for country in &countries {
             market.read_commitments(country, date, &mut bookings);
         }
-        for country in countries {
-            let Some(registration_from) =
-                TransferWindowManager::for_country(country.id, &country.code, date)
-                    .next_registration_open_date(country.id, date)
-            else {
-                continue;
-            };
-            let borrowers: Vec<_> = country
-                .clubs
-                .iter()
-                .filter_map(|club| {
-                    Borrower::read(
-                        country,
-                        club,
-                        bookings.get(&club.id),
-                        &market,
-                        date,
-                        registration_from,
-                    )
-                })
-                .collect();
-            let active = country.transfer_market.active_negotiation_counts();
-            market.unavailable.extend(
-                country
+        // Incoming reservations can cross borders. Once collected, every
+        // club can read its own remaining room from the same commitments.
+        let readings: Vec<_> = countries
+            .into_par_iter()
+            .filter_map(|country| {
+                let registration_from =
+                    TransferWindowManager::for_country(country.id, &country.code, date)
+                        .next_registration_open_date(country.id, date)?;
+                let borrowers: Vec<_> = country
+                    .clubs
+                    .par_iter()
+                    .filter_map(|club| {
+                        Borrower::read(
+                            country,
+                            club,
+                            bookings.get(&club.id),
+                            &market,
+                            date,
+                            registration_from,
+                        )
+                    })
+                    .collect();
+                let active = country.transfer_market.active_negotiation_counts();
+                let unavailable: Vec<_> = country
                     .clubs
                     .iter()
                     .filter(|club| {
                         active.get(&club.id).copied().unwrap_or(0)
                             >= club.transfer_plan.max_concurrent_negotiations
                     })
-                    .map(|club| club.id),
-            );
-            market.borrowers.insert(country.id, borrowers);
+                    .map(|club| club.id)
+                    .collect();
+                Some((country.id, borrowers, unavailable))
+            })
+            .collect();
+        for (country_id, borrowers, unavailable) in readings {
+            market.unavailable.extend(unavailable);
+            market.borrowers.insert(country_id, borrowers);
         }
         market
     }

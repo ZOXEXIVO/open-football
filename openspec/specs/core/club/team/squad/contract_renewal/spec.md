@@ -83,3 +83,36 @@ When a developing player's deal expires, including one already expired at world 
 
 - **WHEN** the player's deal expires with a valid pre-contract ready to be fulfilled at another club and he declines his owner's final offer
 - **THEN** the agreed move follows the existing pre-contract rules and the owner records one departure
+
+### Requirement: Another contract needs a credible reason to stay
+
+For each player the owner SHALL consider the actual work available, commitments kept, ongoing sporting need and the player's expressed wishes at renewal and again at expiry. It SHALL retain the history of the same ownership spell even if no league season was recorded. An old squad label, a nominal place on a side without games, an unchanged unsuccessful loan plan or fear of losing value alone SHALL NOT justify another contract. Lack of match data alone SHALL NOT establish poor ability or justify disposal.
+
+The player SHALL independently weigh a concrete opportunity, security, trust in earlier offers and the chance to leave. He SHALL be able to reject an unchanged long extension or seek a shorter commitment that protects a viable exit. Existing renewal eligibility, signed rights, budget limits, final evaluation and pre-contract precedence SHALL apply.
+
+#### Scenario: A regular weighs a different future
+
+- **WHEN** a long-serving starter considers a new deal and the manager credibly offers a reduced role that suits his priorities
+- **THEN** the player can choose to stay and judge subsequent delivery against the new agreement
+- **AND** another player who values continued starts can decline the same change
+
+#### Scenario: The same offer after years without games
+
+- **WHEN** the player still wants to play, multiple reviews have confirmed there is no attainable role or supported placement, and the club has no new case for keeping him
+- **THEN** it makes no automatic proactive or last-chance extension, including through an outstanding offer that no longer fits the decision
+- **AND** the existing agreement runs its course, followed once by any valid pre-contract or natural expiry and free agency
+
+#### Scenario: The club still wants him
+
+- **WHEN** the owner can justify keeping a player but the offered long deal leaves his request for a credible route to regular football unanswered
+- **THEN** he can decline despite a pay rise or counter for a shorter term and the same decision applies when a final offer is evaluated at expiry
+
+#### Scenario: An extension serves a purpose
+
+- **WHEN** a credible succession opening, a funded placement within the extended term, a real development programme or a deputy role the player values supports staying
+- **THEN** the parties can agree eligible terms and later review delivery without losing the record of earlier decisions
+
+#### Scenario: The teenager has just arrived
+
+- **WHEN** a new player has little playing history but the club offers a real development role and can afford it
+- **THEN** missing history alone leaves the player eligible for assessment and an otherwise lawful final offer

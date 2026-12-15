@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.9.335"
+version = "1.9.380"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"
@@ -102,8 +102,6 @@ opt-level = 1
 # Optimized build that keeps full debug info + symbols so a sampling
 # profiler (samply) can resolve stacks. `inherits = "release"` ⇒ same
 # opt-level/LTO as production, so the trace reflects real hot paths.
-# Build the headless profiling harness with it:
-#   cargo build --profile profiling --example profile_sim
 [profile.profiling]
 inherits = "release"
 debug = true
