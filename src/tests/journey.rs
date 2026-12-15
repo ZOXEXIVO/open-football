@@ -4,6 +4,7 @@ mod audit;
 mod cohorts;
 mod market;
 mod observer;
+mod pathways;
 mod report;
 mod tests;
 
@@ -97,6 +98,9 @@ async fn shipped_world_career_journey() {
     let mut world = run.world(&reader);
     let start = Instant::now();
     report.opening(&world);
+    if run.observe {
+        report.paths.opening(&world);
+    }
     let mut day = 0;
     while world.date.date() < run.through {
         let date = world.date.date();
@@ -131,6 +135,11 @@ async fn shipped_world_career_journey() {
     }
     PerformanceProfiler::report("career journey");
     report.finish(&run, &world, start.elapsed());
+    println!(
+        "decisions={:016x} next_draw={}",
+        Report::decision_signature(&world),
+        RandomEngine::gen_f64()
+    );
     assert_eq!(world.date.date(), run.through);
     assert_eq!(report.failures, 0);
 }

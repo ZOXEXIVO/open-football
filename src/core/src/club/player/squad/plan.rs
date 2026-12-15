@@ -149,6 +149,8 @@ pub struct PlayerPlan {
     /// (age, fee > 0) is answered from here instead.
     pub mandate: SigningMandate,
     pub owner: Option<u32>,
+    /// Latest senior handover confirmed against the coach's actual allocation.
+    pub(crate) succession: Option<(NaiveDate, u32)>,
     pub(crate) last_context: Option<super::intention::OwnershipContext>,
     pub intention: OwnershipIntention,
     pub revisions: Vec<IntentionRevision>,
@@ -298,6 +300,7 @@ impl PlayerPlan {
             started: date,
             intention: OwnershipIntention::opening(mandate, stage, date),
             owner: None,
+            succession: None,
             last_context: None,
             revisions: Vec::new(),
             acquisition_known: true,

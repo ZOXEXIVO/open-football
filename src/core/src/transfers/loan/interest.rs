@@ -166,20 +166,22 @@ impl BorrowerTaste {
         let believed = ClubOpinion::of(self.club_id, candidate.player_id, self.judging)
             .believed_ability(candidate.true_ability);
 
-        // Quality, read as a gain over what the club already fields. A
-        // continuous curve, not a rank: +15 CA over the squad average is
-        // roughly twice as interesting as parity, and a candidate below the
-        // average still counts for something — he may be a prospect, and the
-        // minutes gate has already said he would play.
+        // Once the vacancy and minutes fit, extra quality has diminishing
+        // returns. Familiarity helps discovery on a speculative sweep only.
         let gain = if self.squad_average == 0 {
             0.0
         } else {
             (believed - self.squad_average as f32) / 15.0
         };
-        let quality = (1.0 + gain).clamp(0.25, 2.5);
+        let quality = 1.0 + 0.55 * gain.tanh();
+        let familiarity = if candidate.answers_open_request {
+            1.0
+        } else {
+            1.0 + 0.08 * candidate.recognition
+        };
 
         let interest = quality
-            * (1.0 + 0.30 * candidate.recognition)
+            * familiarity
             * self.age_fit(candidate.age, candidate.is_development)
             * self.profile_fit(candidate.is_development)
             * self.fee_comfort(candidate.fee)
@@ -658,6 +660,18 @@ mod tests {
         let good = TasteFixtures::candidate(10, 24, 130);
         let modest = TasteFixtures::candidate(10, 24, 90);
         assert!(taste.interest_in(&good).unwrap() > taste.interest_in(&modest).unwrap());
+    }
+
+    #[test]
+    fn an_open_job_values_the_same_fit_at_different_levels() {
+        let mut taste = TasteFixtures::balanced(1);
+        let mut p = TasteFixtures::candidate(10, 25, 100);
+        p.answers_open_request = true;
+        let ordinary = taste.interest_in(&p).unwrap();
+        taste.squad_average = 160;
+        p.true_ability = 160;
+        p.recognition = 1.0;
+        assert!((ordinary - taste.interest_in(&p).unwrap()).abs() < 0.0001);
     }
 
     /// The whole point: identical clubs facing an identical market must not

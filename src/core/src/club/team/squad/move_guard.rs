@@ -144,7 +144,7 @@ impl<'a> MainSquadMoveGuard<'a> {
     }
 
     /// Importance-scaled cover requirement for a useful want-away player.
-    fn has_required_cover(&self, player: &Player) -> bool {
+    pub(crate) fn has_required_cover(&self, player: &Player) -> bool {
         if player.positions.is_goalkeeper() {
             // Don't leave fewer than two usable senior keepers behind a
             // non-surplus keeper.

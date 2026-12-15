@@ -19,6 +19,7 @@ pub mod judgement;
 pub mod recruitment;
 pub(crate) mod rumours;
 pub(crate) mod tournament;
+pub(crate) mod visit;
 pub mod watch;
 pub mod watchlist;
 
@@ -171,6 +172,7 @@ struct MonitoringUpdate {
 /// A player a scout actually got to look at tonight, and the standing
 /// assignment that sent him.
 struct PlayerSeen<'a> {
+    action: PursuitAction,
     fixture: Option<RoleReading>,
     player: &'a Player,
     assignment: &'a ScoutingAssignment,
@@ -801,7 +803,8 @@ impl ScoutingPass {
                 .map(|a| a.scout_staff_id)
                 .collect();
             for match_assignment in &plan.scout_match_assignments {
-                if match_assignment.last_attended == Some(current_date)
+                if plan.visiting(match_assignment.scout_staff_id, current_date)
+                    || match_assignment.last_attended == Some(current_date)
                     || CareerComparison::enabled()
                         && attended.contains(&match_assignment.scout_staff_id)
                 {
@@ -963,10 +966,12 @@ impl ScoutingPass {
                 continue;
             }
             let job = ScoutingJob::assigned(assignment);
+            let (terms, action) =
+                job.pursuit(watch.suitor, assignment.transfer_request_id, &summary);
             let assessment = TransferMovePlausibility::read(
                 watch.suitor,
                 &summary,
-                job.terms(&summary),
+                terms,
                 &MarketMap::default(),
             );
             if !published && assessment.reaches(PursuitAction::KeepFile.needs()) {
@@ -990,6 +995,7 @@ impl ScoutingPass {
                 club,
                 watch,
                 &PlayerSeen {
+                    action,
                     fixture: fixture.for_shirt(),
                     player,
                     assignment,
@@ -1045,7 +1051,7 @@ impl ScoutingPass {
         let report_ready = final_obs_count >= config.assignment.match_report_threshold as usize;
         let job = ScoutingJob::assigned(assignment);
         let decision = if !seen.reading.allows(PursuitAction::KeepFile)
-            || player.is_on_loan() && !seen.reading.allows(job.action())
+            || player.is_on_loan() && !seen.reading.allows(seen.action)
         {
             FollowUp::Pass
         } else if report_ready {
@@ -1884,37 +1890,6 @@ impl ScoutingPass {
             .filter(|(at, _, _)| *at > since)
             .max()?;
         RecruitmentObservation::from_fixture(player, fixture, team, at)
-    }
-
-    /// Higher reputation = more likely to be discovered (media exposure, word of mouth).
-    /// A player with 5000 world_rep is ~6x more likely to be picked than one with 0.
-    fn pick_reputation_weighted<'a>(players: &[&'a &PlayerSummary]) -> &'a PlayerSummary {
-        if players.len() <= 1 {
-            return players.first().unwrap();
-        }
-
-        // Weight = base(1.0) + reputation bonus (0.0 to 5.0)
-        // Uses max of world and home reputation for visibility
-        let weights: Vec<f32> = players
-            .iter()
-            .map(|p| {
-                let rep = p.world_reputation.max(p.home_reputation) as f32;
-                1.0 + (rep / 2000.0).min(5.0)
-            })
-            .collect();
-
-        let total: f32 = weights.iter().sum();
-        let roll = IntegerUtils::random(0, (total * 100.0) as i32) as f32 / 100.0;
-
-        let mut cumulative = 0.0;
-        for (i, w) in weights.iter().enumerate() {
-            cumulative += w;
-            if roll < cumulative {
-                return players[i];
-            }
-        }
-
-        players.last().unwrap()
     }
 }
 

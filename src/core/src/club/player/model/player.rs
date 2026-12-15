@@ -1736,6 +1736,7 @@ impl Player {
         let standing = self.squad_standing_view.unwrap_or_default();
 
         MindSituation {
+            access: self.mind.career.history.at(self.is_on_loan()),
             age: self.age(now),
             ambition: self.attributes.ambition,
             pressure: self.attributes.pressure,

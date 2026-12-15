@@ -129,6 +129,7 @@ pub struct ParentWillingness {
 #[derive(Debug, Clone, Copy)]
 pub struct PreviousPlacement {
     borrower: u32,
+    unused: bool,
     delivered: f32,
     missed: f32,
 }
@@ -136,18 +137,26 @@ pub struct PreviousPlacement {
 impl PreviousPlacement {
     pub(super) fn underused(record: &CompletedLoanSpell) -> Option<Self> {
         let evidence = record.spell;
-        if evidence.eligible_fixtures == 0
-            || !matches!(
-                evidence.verdict,
-                LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
-            )
+        let usage = record
+            .assessment
+            .map(|r| r.usage)
+            .filter(|u| u.eligible > 0);
+        let eligible = usage.map_or(evidence.eligible_fixtures, |u| u.eligible);
+        let minutes = usage.map_or(evidence.minutes, |u| u.minutes);
+        let unused = eligible >= 6 && minutes == 0;
+        if eligible == 0
+            || !unused
+                && !matches!(
+                    evidence.verdict,
+                    LoanSpellVerdict::Peripheral | LoanSpellVerdict::Struggled
+                )
         {
             return None;
         }
-        let delivered = (evidence.minutes as f32 / (90.0 * f32::from(evidence.eligible_fixtures)))
-            .clamp(0.0, 1.0);
+        let delivered = (minutes as f32 / (90.0 * f32::from(eligible))).clamp(0.0, 1.0);
         Some(Self {
             borrower: record.borrower_club_id,
+            unused,
             delivered,
             missed: record
                 .promised_share
@@ -156,6 +165,12 @@ impl PreviousPlacement {
     }
 
     fn value(self, proposed: PlacementMinutes) -> f32 {
+        if self.unused
+            && self.borrower == proposed.borrower
+            && proposed.away < (self.missed + 0.15).max(0.5)
+        {
+            return 0.0;
+        }
         let discount = if self.borrower == proposed.borrower {
             self.missed
         } else {
@@ -1498,6 +1513,7 @@ mod tests {
         assert!(starting.development_value(0.85) > bench.development_value(1.0));
         let previous = PreviousPlacement {
             borrower: 1,
+            unused: false,
             delivered: 0.1,
             missed: 0.5,
         };
@@ -1509,6 +1525,25 @@ mod tests {
                     ..starting
                 })
         );
+    }
+
+    #[test]
+    fn a_failed_borrower_needs_a_materially_better_job() {
+        let previous = PreviousPlacement {
+            borrower: 1,
+            unused: true,
+            delivered: 0.0,
+            missed: 0.5,
+        };
+        let offer = |borrower, away| PlacementMinutes {
+            borrower,
+            away,
+            home: 0.0,
+            coaching: 0.5,
+        };
+        assert_eq!(previous.value(offer(1, 0.5)), 0.0);
+        assert!(previous.value(offer(1, 0.75)) > 0.0);
+        assert!(previous.value(offer(2, 0.5)) > 0.0);
     }
 
     #[test]

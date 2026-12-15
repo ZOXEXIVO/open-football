@@ -45,6 +45,163 @@ impl Academy {
 }
 
 #[test]
+fn access_requires_a_settled_available_player_and_an_established_programme() {
+    let day = TestDate::today();
+    let mut p = Academy::player(71, Shirt::Goalkeeper, 19, 92);
+    p.contract.as_mut().unwrap().started = Some(day);
+    let mut team = Academy::side(20, TeamType::U20, vec![], false);
+    let since = day - Duration::days(90);
+    assert_eq!(team.career_access(&p, day, day).cause, None);
+    assert_eq!(
+        team.career_access(&p, day, since).cause,
+        Some(Blockage::NoProgramme)
+    );
+    team.league_id = Some(17);
+    assert_eq!(team.career_access(&p, day, since).fixtures, None);
+    assert_eq!(team.career_access(&p, day, since).cause, None);
+    team.league_id = None;
+    p.player_attributes.is_injured = true;
+    assert_eq!(team.career_access(&p, day, since).cause, None);
+    p.player_attributes.is_injured = false;
+    p.player_attributes.is_banned = true;
+    assert_eq!(team.career_access(&p, day, since).cause, None);
+    p.player_attributes.is_banned = false;
+    p.statuses.add(day, PlayerStatusType::Int);
+    assert_eq!(team.career_access(&p, day, since).cause, None);
+    p.statuses.remove(PlayerStatusType::Int);
+    p.contract.as_mut().unwrap().started = Some(since);
+    let before = p.happiness.factors.playing_time;
+    team.players.add(p);
+    let mut club = TestClub::new(1).teams(vec![team]).build();
+    club.review_career_access(day);
+    let p = club.teams.find(20).unwrap().players.find(71).unwrap();
+    let s = p.mind_situation(day, 1, "");
+    assert_eq!(s.access.cause, Some(Blockage::NoProgramme));
+    assert!(!s.has_playing_view());
+    assert_eq!(p.happiness.factors.playing_time, before);
+    assert_eq!(p.happiness.eligible_official_matches_since_join, 0);
+    assert!(!p.statuses.has(PlayerStatusType::Req));
+}
+
+#[test]
+fn an_injured_keeper_does_not_count_as_cover_but_his_return_reopens_the_request() {
+    let day = TestDate::today();
+    let mut deputy = Academy::player(71, Shirt::Goalkeeper, 26, 90);
+    deputy.contract.as_mut().unwrap().started = Some(day - Duration::days(120));
+    deputy.happiness.starter_ratio = 0.0;
+    deputy.happiness.appearances_tracked = 12;
+    deputy.happiness.eligible_official_matches_since_join = 12;
+    let starter = Academy::player(72, Shirt::Goalkeeper, 28, 115);
+    let mut injured = Academy::player(73, Shirt::Goalkeeper, 25, 95);
+    injured.player_attributes.is_injured = true;
+    let mut team = Academy::side(10, TeamType::Main, vec![deputy, starter, injured], true);
+    team.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(10)], &[], 0.5);
+    let mut club = TestClub::new(1).teams(vec![team]).build();
+    club.review_career_access(day);
+    let players = &mut club.teams.main_mut().unwrap().players;
+    let p = players.find(71).unwrap();
+    assert!(p.mind.career.history.home.cover);
+    assert!(!p.open_to_placement(day));
+    assert_eq!(p.mind.career.history.unresolved, Some(day));
+    players.find_mut(73).unwrap().player_attributes.is_injured = false;
+    let next = day + Duration::days(7);
+    club.review_career_access(next);
+    let p = club.teams.main().unwrap().players.find(71).unwrap();
+    assert!(!p.mind.career.history.home.cover);
+    assert!(p.open_to_placement(next));
+    assert_eq!(p.mind.career.history.unresolved, Some(day));
+}
+
+#[test]
+fn eligible_omissions_and_a_dated_trial_are_visible_but_do_not_invent_starts() {
+    let day = TestDate::today();
+    let mut p = Academy::player(71, Shirt::MidfielderLeft, 28, 99);
+    let since = day - Duration::days(120);
+    p.contract.as_mut().unwrap().started = Some(since);
+    let mut team = Academy::side(10, TeamType::Main, vec![], true);
+    p.happiness.starter_ratio = 0.0;
+    p.happiness.appearances_tracked = 5;
+    p.happiness.eligible_official_matches_since_join = 5;
+    assert_eq!(team.career_access(&p, day, since).cause, None);
+    p.happiness.appearances_tracked = 6;
+    p.happiness.eligible_official_matches_since_join = 6;
+    assert_eq!(
+        team.career_access(&p, day, since).cause,
+        Some(Blockage::SeniorOmissions)
+    );
+    let until = day + Duration::days(21);
+    p.mind.career.football.role_trial = Some((Shirt::MidfielderRight, until));
+    team.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(3)], &[], 0.5);
+    team.players.add(p);
+    let mut club = TestClub::new(1).teams(vec![team]).build();
+    club.review_career_access(day);
+    let p = club.teams.teams[0].players.find_mut(71).unwrap();
+    let view = p.mind_situation(day, 1, "");
+    assert!(view.has_playing_view());
+    assert_eq!(view.access.trial.unwrap().until, until);
+    p.happiness.eligible_official_matches_since_join += 2;
+    club.review_career_access(until);
+    let p = club.teams.main().unwrap().players.find(71).unwrap();
+    assert_eq!(p.mind.career.history.cause, Some(Blockage::TrialMissed));
+    assert_eq!(p.mind.career.history.home.starts, 0);
+}
+
+#[test]
+fn history_belongs_to_the_owner_across_assignments_contracts_and_loans() {
+    let day = TestDate::today();
+    let mut p = Academy::player(71, Shirt::Goalkeeper, 19, 92);
+    let mut access = CareerAccess {
+        club: 1,
+        team: 20,
+        available: true,
+        settled: true,
+        fixtures: Some(0),
+        cause: Some(Blockage::NoProgramme),
+        ..Default::default()
+    };
+    p.mind.career.history.observe(1, day, access);
+    p.begin_registration();
+    p.contract.as_mut().unwrap().expiration += Duration::days(365);
+    access.team = 10;
+    access.cause = None;
+    access.internal = true;
+    p.mind
+        .career
+        .history
+        .observe(1, day + Duration::days(365), access);
+    p.begin_registration();
+    p.contract_loan = Some(PlayerClubContract::new_loan(
+        5000,
+        day + Duration::days(500),
+        1,
+        10,
+        2,
+    ));
+    p.happiness.starts_since_join = 8;
+    p.happiness.official_minutes_since_join = 720;
+    p.happiness.eligible_official_matches_since_join = 9;
+    access.club = 2;
+    access.minutes = 720;
+    p.mind
+        .career
+        .history
+        .observe(1, day + Duration::days(440), access);
+    assert_eq!(p.mind_situation(day, 1, "").access.minutes, 720);
+    let end = day + Duration::days(500);
+    p.close_loan_evidence(2, end).unwrap();
+    p.contract_loan = None;
+    p.begin_registration();
+    let h = p.mind.career.history;
+    assert_eq!(h.home.minutes, 0);
+    assert_eq!(h.last_loan.unwrap().minutes, 720);
+    assert_eq!((h.first, h.latest), (Some(day), Some(day)));
+    p.mind.career.on_club_change();
+    assert_eq!(p.mind.career.history.first, None);
+    assert_eq!(p.mind.career.history.last_loan, None);
+    assert_eq!(p.mind.career.history.cause, None);
+}
+
+#[test]
 fn no_calendar_is_distinct_from_an_idle_side_and_only_eligible_fixtures_count() {
     let date = TestDate::today();
     let mut team = Academy::side(20, TeamType::U20, vec![], false);

@@ -3,6 +3,7 @@ use super::{
     EmergencySignedTerms, FreeAgentCandidate, FreeAgentMarketCalculator, FreeAgentOfferPricing,
 };
 use crate::club::player::happiness::Arrival;
+use crate::club::player::mind::objective::Priorities;
 use crate::club::player::mind::observation::CareerComparison;
 use crate::transfers::deal::negotiation::FreeChoice;
 use crate::transfers::gate::appraisal::Appraisal;
@@ -17,6 +18,7 @@ pub(super) struct JobSearch {
     released_by: Option<u32>,
     pub(super) pressure: f32,
     security: f32,
+    priorities: Priorities,
 }
 
 impl JobSearch {
@@ -43,6 +45,7 @@ impl JobSearch {
             - 0.36 * ambition * (1.0 - runway))
             .clamp(-0.4, 1.0);
         Some(Self {
+            priorities: Priorities::read(player, &player.mind_situation(date, 0, "")),
             observed: state.free_since,
             confirmed: state.known_release,
             released_by: state.last_club_id,
@@ -62,7 +65,11 @@ impl JobSearch {
             0.0
         };
         let reluctant = self.released_by == Some(club) && terms.contract_years <= 1;
-        security - if reluctant { 0.085 } else { 0.0 }
+        let job = self.priorities.job(
+            FreeAgentMarketCalculator::role_score(terms.role),
+            terms.contract_years > 1,
+        );
+        security + job - if reluctant { 0.085 } else { 0.0 }
     }
 
     pub(super) fn agreement(

@@ -17,6 +17,7 @@ use std::ops::Range;
 #[derive(Debug, Clone, Copy)]
 pub struct ArrivalCandidate {
     pub id: u32,
+    pub(crate) registration: u32,
     pub(crate) evidence: Option<[RoleAssessment; 3]>,
     pub position: PlayerPositionType,
     pub roles: RoleLevels,
@@ -29,6 +30,7 @@ impl ArrivalCandidate {
     pub fn observed(player: &Player, date: NaiveDate) -> Self {
         Self {
             id: player.id,
+            registration: player.registration,
             evidence: AbilityEstimator::roles(player, date).and_then(|r| {
                 r.iter()
                     .find(|(g, _)| *g == player.position().position_group())
@@ -127,25 +129,30 @@ impl BorrowerPlayingTime {
                 team: Some(team.id),
             },
         );
-        BorrowerShirts::read(team, &chart, climate, date, Some(&candidate.roles))
-            .project(candidate, brief, days, reserved, temporary)
+        BorrowerShirts::read(team, &chart, climate, date, Some(&candidate.roles)).project(
+            candidate,
+            brief,
+            days,
+            reserved,
+            temporary,
+            team.staffs.keeper_plan(),
+        )
     }
 }
 
 /// Incumbent assessments during an immutable pass over one club's candidates.
 /// A changed roster, coach or date gets a new reading. Terms and incoming offers
 /// can vary between projections.
-pub(crate) struct BorrowerShirts<'a> {
+pub(crate) struct BorrowerShirts {
     shirts: Vec<ProjectedShirt>,
     profile: CoachProfile,
-    keepers: Option<&'a KeeperRoomPlan>,
     ladder: SquadLadder,
     climate: ShareClimate,
 }
 
-impl<'a> BorrowerShirts<'a> {
+impl BorrowerShirts {
     pub(crate) fn read(
-        team: &'a Team,
+        team: &Team,
         chart: &SquadDepthChart,
         climate: &ShareClimate,
         date: NaiveDate,
@@ -167,7 +174,6 @@ impl<'a> BorrowerShirts<'a> {
         Self {
             shirts,
             profile: CoachProfile::from_staff(team.staffs.head_coach()),
-            keepers: team.staffs.keeper_plan(),
             ladder: SquadLadder::on(team, date),
             climate: *climate,
         }
@@ -180,6 +186,7 @@ impl<'a> BorrowerShirts<'a> {
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
         temporary: bool,
+        keepers: Option<&KeeperRoomPlan>,
     ) -> Option<BorrowerPlayingTime> {
         let (position, position_slot, share) = self
             .shirts
@@ -192,7 +199,7 @@ impl<'a> BorrowerShirts<'a> {
                     &self.climate,
                     &days,
                     reserved,
-                    self.keepers,
+                    keepers,
                 );
                 (share > 0.0).then_some((shirt.position, shirt.slot, share))
             })
@@ -631,6 +638,7 @@ mod tests {
         let sheet = ProjectedShirt::read(&team, &depth, 0, &climate, date);
         let recruit = ArrivalCandidate {
             id: 99,
+            registration: 0,
             evidence: None,
             roles: RoleLevels::natural(position),
             level: 143,

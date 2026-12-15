@@ -276,8 +276,8 @@ impl LoanAssetGuard {
         date: NaiveDate,
         country_code: &str,
     ) -> bool {
-        if player.future_purchase.is_some()
-            || player.is_on_loan()
+        if !player.open_to_placement(date)
+            || club.transfer_plan.keeps_in_the_side(player, date)
             || player
                 .plan
                 .as_ref()
@@ -440,6 +440,7 @@ impl LoanAssetGuard {
                 .iter()
                 .rev()
                 .find(|spell| spell.parent_club_id == club.id)
+                .filter(|spell| (0..365).contains(&(date - spell.ended).num_days()))
                 .and_then(PreviousPlacement::underused),
             development: self.is_development(),
             group_count,
@@ -625,12 +626,22 @@ impl LoanAssetGuard {
         willingness: f32,
         parent_subsidy: f32,
     ) -> LoanGuardVerdict {
+        self.assess_offer(borrower, willingness, parent_subsidy, None)
+    }
+
+    pub(crate) fn assess_offer(
+        &self,
+        borrower: &LoanBorrowerProfile,
+        willingness: f32,
+        parent_subsidy: f32,
+        wage: Option<u32>,
+    ) -> LoanGuardVerdict {
         let weight = if borrower.income > 0 {
             self.value / borrower.income as f64
         } else {
             0.0
         };
-        let carry = self.carry(borrower, parent_subsidy);
+        let carry = self.carry(borrower, parent_subsidy, wage);
         // The fee belongs to the pair the call site is pricing, not to the
         // asset: what the guard can see is what the borrower earns and
         // what it already pays.
@@ -659,7 +670,7 @@ impl LoanAssetGuard {
     /// stretch, or — for a club with no headroom at all — what it already
     /// pays its best-paid player. Above one, the deal is a wage the
     /// borrower cannot carry however free the loan is.
-    fn carry(&self, borrower: &LoanBorrowerProfile, parent_subsidy: f32) -> f64 {
+    fn carry(&self, borrower: &LoanBorrowerProfile, parent_subsidy: f32, wage: Option<u32>) -> f64 {
         // Neither a wage budget nor a single salary on the books: this
         // club's payroll is unknown, not zero. Stand the term down.
         if borrower.wage_headroom <= 0 && borrower.top_earner == 0 {
@@ -673,7 +684,7 @@ impl LoanAssetGuard {
         let ceiling = (borrower.wage_headroom.max(0) as f64 * 1.30)
             .max(borrower.top_earner as f64 * 1.50)
             .max(1.0);
-        borrower_wage as f64 / ceiling
+        f64::from(wage.unwrap_or(borrower_wage)) / ceiling
     }
 
     /// Total wage bill is carried for the diagnostics line only — the

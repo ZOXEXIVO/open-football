@@ -613,6 +613,7 @@ impl Player {
             settling: self.current_loan_adjustment(date),
             spell: self.loan_spell_record(date),
         };
+        self.mind.career.history.returned(&record);
         self.statistics_history.completed_loans.push(record);
         Some(record.spell)
     }

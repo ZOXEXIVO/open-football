@@ -133,6 +133,18 @@ impl TeamBehaviour {
         today: Option<NaiveDate>,
         talk_candidates: &mut Vec<(u32, ManagerTalkType, u8)>,
     ) {
+        if let Some(date) = today
+            && !player.statuses.has(PlayerStatusType::Req)
+            && PrivateTalkInbox::pending_concern(player, date).is_none()
+            && player.career_discussion_due(date)
+        {
+            talk_candidates.push((
+                player.id,
+                ManagerTalkType::Objective(PrivateTalkReason::TransferStatus),
+                89,
+            ));
+            return;
+        }
         // Highest priority: transfer request.
         if player.statuses.has(PlayerStatusType::Req) {
             talk_candidates.push((player.id, ManagerTalkType::TransferDiscussion, 100));
@@ -532,6 +544,14 @@ impl TeamBehaviour {
         if player.statuses.has(PlayerStatusType::Req)
             || player.statuses.has(PlayerStatusType::Loa)
             || player.waits_on_the_window()
+            || player.career_discussion_due(current_date)
+            || player.mind.career.trial_in_progress(current_date)
+            || player
+                .mind
+                .career
+                .history
+                .answer
+                .is_some_and(|(_, _, next)| current_date < next)
         {
             return None;
         }

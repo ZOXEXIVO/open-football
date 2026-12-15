@@ -18,6 +18,7 @@
 //! the minutes his role implies, and quietly satisfies wants the caller
 //! knew nothing about.
 
+use super::access::CareerAccess;
 use super::organs::memory::ActorRef;
 use crate::PlayerFieldPositionGroup;
 use crate::club::CareerRunway;
@@ -69,6 +70,7 @@ impl NationalStanding {
 /// The player's objective circumstances this tick.
 #[derive(Debug, Clone, Copy)]
 pub struct MindSituation {
+    pub access: CareerAccess,
     pub age: u8,
     /// Personality, 0–20.
     pub ambition: f32,
@@ -228,6 +230,7 @@ impl MindSituation {
     /// bad news.
     pub fn neutral() -> Self {
         MindSituation {
+            access: CareerAccess::default(),
             age: 26,
             ambition: 10.0,
             pressure: 10.0,

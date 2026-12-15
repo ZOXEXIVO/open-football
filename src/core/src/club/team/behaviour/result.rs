@@ -281,7 +281,18 @@ impl TeamBehaviourResult {
             let club = data
                 .indexes()
                 .and_then(|i| i.get_player_location(talk.player_id))
-                .map(|(_, _, id, _)| id);
+                .map(|(_, _, id, _)| id)
+                .or_else(|| {
+                    self.training_team
+                        .and_then(|team| data.team(team))
+                        .map(|t| t.club_id)
+                });
+            if talk.talk_type == ManagerTalkType::Objective(PrivateTalkReason::TransferStatus) {
+                if let Some(owner) = club.and_then(|id| data.club_mut(id)) {
+                    owner.answer_career_request(talk, sim_date);
+                }
+                continue;
+            }
             let work = self.training_team.and_then(|team_id| {
                 if !talk.talk_type.concerns_work() {
                     return None;
@@ -320,7 +331,7 @@ impl TeamBehaviourResult {
 }
 
 impl Player {
-    fn apply_manager_talk(
+    pub(super) fn apply_manager_talk(
         &mut self,
         talk: &ManagerTalkResult,
         sim_date: NaiveDate,

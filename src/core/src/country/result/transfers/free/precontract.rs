@@ -1708,6 +1708,7 @@ mod tests {
         LeavingPlayer {
             experience: Default::default(),
             arrival: ArrivalCandidate {
+                registration: 0,
                 evidence: None,
                 id: 1,
                 position: PlayerPositionType::Goalkeeper,

@@ -328,6 +328,12 @@ impl MoveInputs {
             squad_status: seller.squad_status.clone(),
             contract_months_remaining: target.contract_months_remaining,
             current_salary: target.salary,
+            loan_support: target.loan_support,
+            parent_may_pay: terms.is_loan
+                && target.loan_support.possible(
+                    suitor.club.id,
+                    terms.fee.or(target.listed_loan_fee).unwrap_or_default(),
+                ),
             estimated_value: terms.fee.unwrap_or(target.estimated_value),
             // Borrower starts describe his form, not his importance to the owner.
             player_appearances: if authority.is_some() {

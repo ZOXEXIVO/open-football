@@ -1,5 +1,6 @@
 use super::cohorts::{ArrivalCase, Snapshot};
 use super::market::Markets;
+use super::pathways::Pathways;
 use super::{Run, SimulatorData};
 use chrono::NaiveDate;
 use flate2::{Compression, write::GzEncoder};
@@ -13,7 +14,11 @@ use std::path::Path;
 use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System, get_current_pid};
 
-type GoalState = (u32, Option<GoalKind>, Option<(Action, NaiveDate)>);
+type GoalState = (
+    u32,
+    Option<GoalKind>,
+    Option<(Action, NaiveDate, NaiveDate)>,
+);
 #[derive(Default)]
 pub(super) struct Rate {
     pub count: u64,
@@ -49,6 +54,7 @@ pub(super) struct Report {
     pub arrivals: HashMap<u32, ArrivalCase>,
     pub flagged: HashSet<u32>,
     pub market: Markets,
+    pub paths: Pathways,
     pub rates: BTreeMap<(&'static str, String), Rate>,
     pub annual: Vec<String>,
     pub residents: Vec<u64>,
@@ -57,6 +63,44 @@ pub(super) struct Report {
     pub followups: HashSet<(u32, u32)>,
 }
 impl Report {
+    /// Compare the simulated decisions in separate seeded processes. Do not
+    /// include observer IDs, wall time or iteration order of market maps.
+    pub fn decision_signature(world: &SimulatorData) -> u64 {
+        let mut state = DefaultHasher::new();
+        for country in world.continents.iter().flat_map(|area| &area.countries) {
+            let market = &country.transfer_market;
+            let mut talks = market.negotiations.values().collect::<Vec<_>>();
+            talks.sort_unstable_by_key(|n| n.id);
+            for n in talks {
+                (
+                    n.id,
+                    n.player_id,
+                    n.buying_club_id,
+                    n.selling_club_id,
+                    n.is_loan,
+                )
+                    .hash(&mut state);
+                format!("{:?} {:?}", n.status, n.current_offer).hash(&mut state);
+            }
+            for club in &country.clubs {
+                for team in club.teams.iter() {
+                    for p in team.players.iter() {
+                        (
+                            team.id,
+                            p.id,
+                            p.statuses.get(),
+                            p.contract.as_ref().map(|c| (c.expiration, c.salary)),
+                        )
+                            .hash(&mut state);
+                        format!("{:?} {:?}", p.mind.career.objective, p.mind.career.plan)
+                            .hash(&mut state);
+                    }
+                }
+            }
+        }
+        state.finish()
+    }
+
     pub fn open(run: &Run) -> Self {
         create_dir_all(&run.output).unwrap();
         let file = |name: &str| {
@@ -65,6 +109,7 @@ impl Report {
         let mut result = Self {
             trail: Some(GzEncoder::new(file("events.tsv.gz"), Compression::fast())),
             issues: Some(file("issues.tsv")),
+            paths: Pathways::open(file("pathways.tsv")),
             ..Self::default()
         };
         writeln!(result.trail.as_mut().unwrap(), "date\tplayer\ttype\tfacts").unwrap();
@@ -83,6 +128,7 @@ impl Report {
     pub fn opening(&mut self, world: &SimulatorData) {
         let mut hash = DefaultHasher::new();
         let mut clubs = 0;
+        let mut players = 0;
         for country in world.continents.iter().flat_map(|c| &c.countries) {
             country.id.hash(&mut hash);
             country.code.hash(&mut hash);
@@ -94,6 +140,7 @@ impl Report {
                     team.id.hash(&mut hash);
                     team.reputation.world.hash(&mut hash);
                     for p in team.players.iter() {
+                        players += 1;
                         p.id.hash(&mut hash);
                         p.birth_date.hash(&mut hash);
                         p.player_attributes.current_ability.hash(&mut hash);
@@ -103,10 +150,11 @@ impl Report {
         }
         self.fingerprint = hash.finish();
         println!(
-            "opened {} continents {} clubs data={:016x}",
+            "opened {} continents {} clubs data={:016x} registered={players} free={}",
             world.continents.len(),
             clubs,
-            self.fingerprint
+            self.fingerprint,
+            world.free_agents.len()
         );
         self.memory();
     }
@@ -238,6 +286,7 @@ impl Report {
     pub fn finish(&mut self, run: &Run, world: &SimulatorData, elapsed: Duration) {
         self.memory();
         self.reconcile(world);
+        self.paths.finish(world.date.date());
         self.trail
             .take()
             .unwrap()

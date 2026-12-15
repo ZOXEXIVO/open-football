@@ -31,10 +31,10 @@ pub(super) struct Snapshot {
 }
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
-    club: u32,
-    nation: u32,
-    division: u8,
-    stature: u16,
+    pub club: u32,
+    pub nation: u32,
+    pub division: u8,
+    pub stature: u16,
 }
 #[derive(Default)]
 struct Season {
@@ -223,6 +223,7 @@ impl Report {
                             continue;
                         }
                         let s = Snapshot::take(p, side, date);
+                        self.observe_path(p, Some(team), s, date);
                         self.observe_player(p, s, date, day, annual);
                         if day == 7
                             && let Some(cohort) = s.cohort(p, date)
@@ -264,11 +265,13 @@ impl Report {
                 continue;
             }
             let s = Snapshot::take(p, Place::default(), date);
+            self.observe_path(p, None, s, date);
             self.observe_player(p, s, date, day, annual);
             if day == 7 && p.id.is_multiple_of(127) {
                 self.cohort.insert(p.id, "free");
             }
         }
+        self.paths.checkpoint(world, date, &seen);
         if census {
             if self.annual.is_empty() {
                 self.annual.push("date\tband\tplayers\tseniors\tloans\tminutes_since_join\twage\tskill_total\tgoals\trated\tmax_wage\tfree_pool".into());

@@ -146,6 +146,15 @@ impl LoanLook {
 /// Independent from the compact mask of repeated candidate checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outreach {
+    Screen {
+        position: PlayerPositionType,
+        league: u32,
+        tier: u8,
+    },
+    Visit {
+        observer: u32,
+        assessed: bool,
+    },
     Review {
         keeper: bool,
         jobs: usize,
@@ -170,6 +179,23 @@ pub enum Outreach {
 static OUTREACH: OnceLock<fn(LoanLook, Outreach)> = OnceLock::new();
 
 impl LoanLook {
+    pub(crate) fn screen(self, position: PlayerPositionType, division: impl FnOnce() -> (u32, u8)) {
+        #[cfg(any(feature = "career-census", test))]
+        if let Some(record) = OUTREACH.get() {
+            let (league, tier) = division();
+            record(
+                self,
+                Outreach::Screen {
+                    position,
+                    league,
+                    tier,
+                },
+            );
+        }
+        #[cfg(not(any(feature = "career-census", test)))]
+        let _ = (self, position, division);
+    }
+
     #[cfg(any(feature = "career-census", test))]
     pub fn install_outreach(observer: fn(Self, Outreach)) -> bool {
         OUTREACH.set(observer).is_ok()

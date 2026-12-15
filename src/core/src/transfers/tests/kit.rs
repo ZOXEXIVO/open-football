@@ -772,6 +772,8 @@ impl TestSummary {
             anchors: AnchorView::default(),
             asks_for_a_bigger_stage: false,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            registration: 0,
             player_name: format!("Player {}", self.player_id),
             club_name: format!("Club {}", self.club_id),
             position: PlayerPositionType::MidfielderCenter,

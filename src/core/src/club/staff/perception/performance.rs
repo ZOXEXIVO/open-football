@@ -184,6 +184,52 @@ struct RoleSamples {
 }
 
 impl RoleAssessment {
+    pub(crate) fn relevant_drill(duty: TacticalDuty, drill: &TrainingType) -> bool {
+        match duty {
+            TacticalDuty::Defend => matches!(
+                drill,
+                TrainingType::Defending
+                    | TrainingType::Positioning
+                    | TrainingType::GoalkeeperTraining
+            ),
+            TacticalDuty::Support => matches!(
+                drill,
+                TrainingType::Passing | TrainingType::BallControl | TrainingType::TeamShape
+            ),
+            TacticalDuty::Attack => matches!(
+                drill,
+                TrainingType::Crossing | TrainingType::Shooting | TrainingType::TransitionPlay
+            ),
+        }
+    }
+
+    fn drill_level(score: f32) -> f32 {
+        (96.0 + (score - 10.0) * 5.5).clamp(1.0, 200.0)
+    }
+
+    pub(crate) fn witnessed(
+        execution: f32,
+        player: u32,
+        position: PlayerPositionType,
+        duty: TacticalDuty,
+        scout: &CoachProfile,
+    ) -> Option<RoleReading> {
+        if !(1.0..=20.0).contains(&execution) {
+            return None;
+        }
+        let mut sample = Samples::default();
+        sample.add(Self::drill_level(execution), 0.10);
+        Self {
+            group: Some(position.position_group()),
+            played_duty: Some(duty),
+            duty: sample.reading(),
+            development_share: 1.0,
+            ..Default::default()
+        }
+        .observed_by(FootballObserver::External(scout), player)
+        .for_shirt()
+    }
+
     // Live statistics precede historical copies at rollover. Distinct sides
     // and tournaments may reuse the same local fixture number.
     fn distinct<'a>(
@@ -583,25 +629,10 @@ impl RoleSamples {
         }
         self.role = Some((slot.position_group(), duty));
         self.training_weight += weight;
-        let level = (96.0 + (session.grade - 10.0) * 5.5).clamp(1.0, 200.0);
+        let level = RoleAssessment::drill_level(session.grade);
         self.development_weight += weight;
 
-        let relevant = match duty {
-            TacticalDuty::Defend => matches!(
-                session.session,
-                TrainingType::Defending
-                    | TrainingType::Positioning
-                    | TrainingType::GoalkeeperTraining
-            ),
-            TacticalDuty::Support => matches!(
-                session.session,
-                TrainingType::Passing | TrainingType::BallControl | TrainingType::TeamShape
-            ),
-            TacticalDuty::Attack => matches!(
-                session.session,
-                TrainingType::Crossing | TrainingType::Shooting | TrainingType::TransitionPlay
-            ),
-        };
+        let relevant = RoleAssessment::relevant_drill(duty, &session.session);
         let weight = if relevant { weight } else { weight * 0.65 };
         self.established.add(level, weight);
         self.recent.add(level, weight / (1.0 + days / 10.0));

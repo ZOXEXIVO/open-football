@@ -89,7 +89,7 @@ impl Player {
         ordinary
     }
 
-    fn mentoring_role(&self, date: NaiveDate) -> bool {
+    pub(crate) fn mentoring_role(&self, date: NaiveDate) -> bool {
         self.mind
             .career
             .football

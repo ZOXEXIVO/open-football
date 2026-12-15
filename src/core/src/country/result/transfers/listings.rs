@@ -2,6 +2,7 @@ use super::types::{SquadAnalysis, TransferActivitySummary};
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::player::contract::{AffordabilityInput, ContractStalemate};
+use crate::club::player::model::player::TransferRequestReason;
 use crate::club::player::transfer::processing::UNHAPPY_LISTING_MIN_DAYS;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::squad::{SquadAssetClass, SquadAssetProtection, SquadEvidenceContext};
@@ -812,6 +813,9 @@ impl ListingPass {
         current_window: Option<(NaiveDate, NaiveDate)>,
         presence: MarketPresence,
     ) -> ListingDecision {
+        if Self::retains_cover(player, date) {
+            return ListingDecision::Keep;
+        }
         if player.held_for_campaign(date) && player.pathway_stage() != PathwayStage::LoanOut {
             return ListingDecision::Keep;
         }
@@ -1450,10 +1454,16 @@ impl ListingPass {
     ) {
         for team in scope.club.teams.teams.iter().skip(1) {
             for player in &team.players.players {
-                if player.is_on_loan() {
+                if player.is_on_loan() || Self::retains_cover(player, scope.date) {
                     continue;
                 }
-                if player.statuses.has(PlayerStatusType::Loa) && player.contract.is_some() {
+                if player.statuses.has(PlayerStatusType::Loa)
+                    && player.contract.is_some()
+                    && (!Self::requests_football(player)
+                        || MarketPresence::of(&country.transfer_market, player.id)
+                            .loan_listed_since
+                            .is_some())
+                {
                     Self::reserve_loan_listing(
                         country,
                         scope,
@@ -1510,8 +1520,9 @@ impl ListingPass {
                     .map(|contract| contract.is_transfer_listed)
                     .unwrap_or(false);
                 if existing.listing_type == TransferListingType::Loan
-                    && flagged_for_sale
-                    && (date - existing.listed_date).num_days() >= LOAN_UNSOLD_UPGRADE_DAYS
+                    && (Self::requests_football(player)
+                        || flagged_for_sale
+                            && (date - existing.listed_date).num_days() >= LOAN_UNSOLD_UPGRADE_DAYS)
                 {
                     let asking_price = AskingPrice::calculate_asking_price(
                         player,
@@ -1526,6 +1537,27 @@ impl ListingPass {
         }
     }
 
+    fn requests_football(p: &Player) -> bool {
+        p.statuses.has(PlayerStatusType::Req)
+            && p.transfer_request_reasons
+                .contains(&TransferRequestReason::WantsFirstTeamFootball)
+            && p.contract
+                .as_ref()
+                .is_some_and(|c| c.contract_type != ContractType::Youth)
+    }
+
+    fn retains_cover(p: &Player, date: NaiveDate) -> bool {
+        Self::requests_football(p)
+            && (p.move_is_agreed()
+                || p.pending_pre_contract().is_some()
+                || p.mind.career.history.home.cover
+                    && p.mind
+                        .career
+                        .history
+                        .answer
+                        .is_some_and(|(_, _, review)| review > date))
+    }
+
     fn reserve_requested_listing(
         country: &Country,
         scope: &ClubListingScope<'_>,
@@ -1533,7 +1565,7 @@ impl ListingPass {
         player: &Player,
         listings_to_add: &mut Vec<PendingListing>,
     ) -> bool {
-        if !team.team_type.is_senior_reserve() {
+        if !team.team_type.is_senior_reserve() && !Self::requests_football(player) {
             return false;
         }
         let is_youth_contract = player
@@ -1669,6 +1701,11 @@ impl ListingPass {
 
             country.transfer_market.add_listing(listing);
             summary.total_listings += 1;
+            if status_type == PlayerStatusType::Lst
+                && let Some(club) = country.club_mut(listing_data.club_id)
+            {
+                Self::end_loan_search(club, listing_data.player_id);
+            }
 
             // The loan row and the pathway stage are the same decision,
             // so the one producer writes both and the purpose survives to
@@ -1756,6 +1793,23 @@ impl ListingPass {
     /// Upgrade stale loan listings to permanent listings. In-place: same row,
     /// same `listed_date` — only the type, origin and asking price change, so
     /// the listing's age keeps the time already served on the loan list.
+    fn end_loan_search(club: &mut Club, player_id: u32) {
+        let plan = &mut club.transfer_plan;
+        plan.loan_out_candidates
+            .retain(|c| c.player_id != player_id);
+        plan.placement_searches.remove(&player_id);
+        plan.loan_broadcasts.remove(&player_id);
+        if let Some(p) = club
+            .teams
+            .teams
+            .iter_mut()
+            .find_map(|t| t.players.find_mut(player_id))
+        {
+            p.statuses.remove(PlayerStatusType::Loa);
+            p.mind.career.history.pending_window = None;
+        }
+    }
+
     fn upgrade_stale_loan_listings(
         country: &mut Country,
         date: NaiveDate,
@@ -1823,9 +1877,7 @@ impl ListingPass {
                     }
                 }
                 if converted {
-                    club.transfer_plan
-                        .loan_out_candidates
-                        .retain(|c| c.player_id != player_id);
+                    Self::end_loan_search(club, player_id);
                 }
             }
         }

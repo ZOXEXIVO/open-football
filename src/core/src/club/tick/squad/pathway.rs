@@ -1033,6 +1033,7 @@ impl Club {
             return;
         };
         player.review_returned_spell(club_id, decision, spell, date);
+        player.review_return_objective(club_id, keep_on_main, date);
         if let Some(plan) = player.plan()
             && let Some(&revision) = plan.revisions.last().filter(|r| r.date == date)
         {

@@ -328,8 +328,6 @@ impl CareerPlan {
     /// Days a returnee gives the club to give him the look his record
     /// earned.
     pub const CLAIM_REVIEW_DAYS: u16 = 120;
-    /// Loans a man will go out on before the answer is a level drop.
-    pub const MAX_PROVE_ATTEMPTS: u8 = 2;
     /// Days a plan with no deadline of its own runs before he looks at
     /// it again. A season.
     pub const DEFAULT_REVIEW_DAYS: u16 = 365;
@@ -775,7 +773,11 @@ impl CareerPlanner {
         // other than minutes are read without it.
         let playing = match Self::playing(situation) {
             Some(playing) => playing,
-            None if matches!(plan.arc, CareerArc::FinishAtHome | CareerArc::StepUp) => false,
+            None if matches!(plan.arc, CareerArc::FinishAtHome | CareerArc::StepUp)
+                || situation.access.cause.is_some() =>
+            {
+                false
+            }
             None => return Some(plan.defer(today, CareerPlan::WINDOW_REVIEW_DAYS)),
         };
 
@@ -785,11 +787,14 @@ impl CareerPlanner {
             CareerArc::BreakThroughHere => {
                 Self::review_break_through(plan, situation, today, runway, playing)
             }
-            // The loan never happened. He asks again while he is young
-            // enough, and accepts a permanent drop when he is not.
-            CareerArc::ProveOnLoan => {
-                Self::review_prove_on_loan(plan, situation, today, runway, playing)
-            }
+            // Only the personal review knows which main windows he spent
+            // seeking a loan and whether a permanent alternative suits him.
+            CareerArc::ProveOnLoan => (!playing || situation.is_on_loan).then(|| {
+                plan.defer(
+                    today,
+                    Self::review_days_for(CareerArc::ProveOnLoan, situation),
+                )
+            }),
             // The look he came home for. He got it, or he did not — and
             // which way he goes then is whether he has outgrown the
             // place or merely been passed over at it.
@@ -833,36 +838,6 @@ impl CareerPlanner {
                 today,
                 Self::review_days_for(CareerArc::ProveOnLoan, situation),
                 runway,
-            )
-            .already_asked(),
-        )
-    }
-
-    fn review_prove_on_loan(
-        plan: &CareerPlan,
-        situation: &MindSituation,
-        today: EpochDay,
-        runway: f32,
-        playing: bool,
-    ) -> Option<CareerPlan> {
-        if plan.attempts + 1 >= CareerPlan::MAX_PROVE_ATTEMPTS && !playing {
-            return Some(
-                plan.succeed_with(
-                    CareerArc::StepDownToPlay,
-                    today,
-                    CareerPlan::DEFAULT_REVIEW_DAYS,
-                    runway,
-                )
-                .already_asked(),
-            );
-        }
-        if playing {
-            return None;
-        }
-        Some(
-            plan.retry(
-                today,
-                Self::review_days_for(CareerArc::ProveOnLoan, situation),
             )
             .already_asked(),
         )

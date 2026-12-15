@@ -961,6 +961,23 @@ mod tests {
     }
 
     #[test]
+    fn a_free_player_can_wait_for_a_live_starting_job_and_has_no_owner_to_petition() {
+        let world = Offers::applicant(4, 25);
+        let date = world.date.date();
+        let player = &world.free_agents[0];
+        let mut bids = [Offers::offer(100, 16000, BuyerRoleFit::Backup)];
+        let regular = Offers::offer(200, 30000, BuyerRoleFit::Starter)
+            .quote(&world)
+            .unwrap();
+        let (wait, _) = GlobalFreeAgentPool::compare_offers(&world, date, &mut bids, &[regular]);
+        assert_eq!(wait, [100]);
+        let (wait, _) = GlobalFreeAgentPool::compare_offers(&world, date, &mut bids, &[]);
+        assert!(wait.is_empty());
+        assert!(player.contract.is_none() && player.placement().is_none());
+        assert!(player.objective_request(date).is_none());
+    }
+
+    #[test]
     fn free_choice_f02() {
         let world = Offers::applicant(4, 25);
         let date = world.date.date();

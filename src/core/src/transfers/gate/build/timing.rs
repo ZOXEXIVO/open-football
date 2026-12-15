@@ -5,10 +5,21 @@ use crate::club::player::transfer::LevelFloor;
 use crate::transfers::deal::offer::ArrivalTerm;
 use crate::transfers::gate::{TransferMoveStage as Stage, TransferPlausibilityReason as Reason};
 use crate::transfers::market::TransferWindowManager;
+use crate::transfers::pipeline::TransferRequest;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::view::club::ArrivalRoom;
 use crate::transfers::view::player::LoanMarket;
 use chrono::NaiveDate;
+
+impl Suitor<'_> {
+    pub(crate) fn can_wait_for(&self, request: &TransferRequest, target: &PlayerSummary) -> bool {
+        CareerComparison::enabled()
+            && target
+                .loan
+                .as_deref()
+                .is_some_and(|loan| request.can_wait_for(loan, self.country, self.date))
+    }
+}
 
 impl MoveTerms {
     pub fn when_available(mut self, target: &PlayerSummary) -> Self {

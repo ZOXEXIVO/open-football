@@ -1863,6 +1863,7 @@ fn picker_skips_only_unrealistic_candidates_for_depth() {
 
 #[test]
 fn pressure_threshold_separates_blocked_from_passing_step_down() {
+    let _prestige = RegionPrestigeTable::hold_for_test(&MarketMap::default());
     // Same Russian candidate against the same Algerian Strict
     // depth slot, only career pressure changes. Low pressure
     // must fail every gate; very high pressure must clear the

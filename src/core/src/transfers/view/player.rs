@@ -332,6 +332,17 @@ impl<'a> SummaryInputs<'a> {
             .map(|l| l.asking_price.amount)
     }
 
+    fn planned_share(&self) -> Option<f32> {
+        self.club.teams.main().and_then(|team| {
+            team.staffs
+                .head_coach()
+                .squad_plan
+                .entry(self.player.id)
+                .map(|entry| entry.share)
+                .or_else(|| (!team.players.contains(self.player.id)).then_some(0.0))
+        })
+    }
+
     fn summary(
         &self,
         experience: RecruitmentExperience,
@@ -396,6 +407,8 @@ impl<'a> SummaryInputs<'a> {
             anchors: player.anchor_view(date),
             asks_for_a_bigger_stage: player.asks_only_for_a_bigger_stage(),
             parent_subsidy: player.loan_subsidy(),
+            loan_support: player.loan_support(date),
+            registration: player.registration,
             player_name: player.full_name.to_string(),
             club_name: club.name.clone(),
             position: player.position(),
@@ -407,14 +420,7 @@ impl<'a> SummaryInputs<'a> {
             is_listed: player.statuses.has(PlayerStatusType::Lst),
             is_loan_listed: player.statuses.has(PlayerStatusType::Loa),
             skill_ability: level,
-            planned_share: club.teams.main().and_then(|team| {
-                team.staffs
-                    .head_coach()
-                    .squad_plan
-                    .entry(player.id)
-                    .map(|entry| entry.share)
-                    .or_else(|| (!team.players.contains(player.id)).then_some(0.0))
-            }),
+            planned_share: self.planned_share(),
             observed_ceiling: PotentialEstimator::estimate(primary).estimated_potential,
             recent_growth: primary.trend.map_or(0.0, |r| r.level * r.confidence),
             observable_level: level,

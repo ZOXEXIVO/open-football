@@ -3,6 +3,7 @@ use crate::PlayerPositionType;
 use crate::club::player::mind::observation::CareerComparison;
 use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::{MoveTerms, PursuitAction};
 use crate::transfers::pipeline::{ClubTransferPlan, PlayerSummary};
 use crate::transfers::pipeline::{
@@ -184,11 +185,26 @@ impl ScoutingJob {
         best.filter(|_| high >= 30.0 && high - second >= 6.0)
     }
 
-    pub fn terms(self, target: &PlayerSummary) -> MoveTerms {
+    pub(super) fn pursuit(
+        self,
+        suitor: &Suitor<'_>,
+        request_id: u32,
+        target: &PlayerSummary,
+    ) -> (MoveTerms, PursuitAction) {
         let terms = MoveTerms::purchase(true);
-        match self.horizon {
-            RecruitmentHorizon::Immediate => terms,
-            RecruitmentHorizon::Development => terms.when_available(target),
+        let later = self.horizon == RecruitmentHorizon::Development
+            || target.loan.is_some()
+                && suitor
+                    .club
+                    .transfer_plan
+                    .transfer_requests
+                    .iter()
+                    .find(|r| r.id == request_id)
+                    .is_some_and(|request| suitor.can_wait_for(request, target));
+        if later {
+            (terms.when_available(target), PursuitAction::KeepFile)
+        } else {
+            (terms, self.action())
         }
     }
 

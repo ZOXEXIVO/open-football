@@ -795,7 +795,16 @@ impl NegotiationPass {
                 date,
             ));
         let terms = LoanTerms::of(selling_club, player, date, &country.code);
-        Some(guard.assess(&profile, terms.willingness.score, terms.parent_subsidy))
+        let wage = neg_data
+            .personal_terms
+            .as_ref()
+            .and_then(|t| t.borrower_wage);
+        Some(guard.assess_offer(
+            &profile,
+            terms.willingness.score,
+            terms.parent_subsidy,
+            wage,
+        ))
     }
 
     fn resolve_initial_approach(
@@ -6760,7 +6769,42 @@ mod medical_stage_tests {
 #[cfg(test)]
 mod tournament_contacts {
     use super::*;
+    use crate::SimulatorData;
     use crate::country::result::CountryResult;
+
+    impl LoanPipeline {
+        pub(crate) fn settle_loan(
+            world: &mut SimulatorData,
+            market: u32,
+            player: u32,
+            day: NaiveDate,
+        ) -> bool {
+            use crate::country::result::transfers::TransferExecutor;
+            let mut arrived = false;
+            for days in 1..=35 {
+                let date = day + chrono::Duration::days(days);
+                let result = NegotiationPass::resolve_pending_negotiations(
+                    world.country_mut(market).unwrap(),
+                    date,
+                    &MarketMap::default(),
+                    &[],
+                    &mut TransferActivitySummary::new(),
+                );
+                for registration in result
+                    .deferred
+                    .into_iter()
+                    .filter(|r| r.player_id == player)
+                {
+                    assert!(!arrived);
+                    assert!(registration.is_loan);
+                    assert!(TransferExecutor::one(world, &registration, date));
+                    assert!(!TransferExecutor::one(world, &registration, date));
+                    arrived = true;
+                }
+            }
+            arrived
+        }
+    }
 
     impl CountryResult {
         pub(crate) fn resolve_observed_offers(

@@ -71,6 +71,7 @@ impl Club {
         let mut assignments = Vec::new();
         self.collect_age_group_moves(date, main_idx, &mut moved, &mut assignments);
         self.execute_moves(date, main_idx, assignments);
+        self.review_career_access(date);
     }
 
     fn progression_moves(

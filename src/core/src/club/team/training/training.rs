@@ -127,6 +127,44 @@ impl TeamTraining {
             return result;
         }
 
+        let today = date.date();
+        let (sessions, day) = Self::schedule(team, date);
+        if let Some(reader) = TrainingObservation::reader() {
+            for player in team.players.iter() {
+                Self::observe_plan(reader, player, team, &sessions, today, day);
+            }
+        }
+
+        for (ordinal, session) in sessions.iter().enumerate() {
+            let session_results =
+                Self::execute_training_session(team, session, ordinal, date, facility_quality);
+            result.player_results.extend(session_results);
+        }
+
+        Self::apply_team_cohesion_effects(team, &result, today);
+        result
+    }
+
+    pub(crate) fn invited_session(
+        team: &Team,
+        player: &Player,
+        day: NaiveDate,
+        relevant: impl Fn(&TrainingType) -> bool,
+    ) -> Option<(usize, TrainingType)> {
+        let date = day.and_hms_opt(0, 0, 0)?;
+        if !team.training_schedule.is_time(date) || team.fixture_window.plays_on(day) {
+            return None;
+        }
+        Self::schedule(team, date)
+            .0
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, s)| {
+                (s.targets(player) && relevant(&s.session_type)).then_some((i, s.session_type))
+            })
+    }
+
+    fn schedule(team: &Team, date: NaiveDateTime) -> (Vec<TrainingSession>, TrainingDay) {
         let coach = team.staffs.training_coach(&team.team_type);
 
         // Determine periodization phase based on season progress
@@ -160,27 +198,12 @@ impl TeamTraining {
             phase,
             &Self::get_coach_philosophy(coach),
         );
-        if let Some(reader) = TrainingObservation::reader() {
-            let day = TrainingDay {
-                congested: WeeklyTrainingPlan::is_congested(fixtures_this_week),
-                match_day: next_match_date == Some(today) || prev_match_date == Some(today),
-                after_match: prev_match_date == today.pred_opt(),
-            };
-            for player in team.players.iter() {
-                Self::observe_plan(reader, player, team, &sessions, today, day);
-            }
-        }
-
-        for (ordinal, session) in sessions.iter().enumerate() {
-            let session_results =
-                Self::execute_training_session(team, session, ordinal, date, facility_quality);
-            result.player_results.extend(session_results);
-        }
-
-        // Apply team cohesion effects
-        Self::apply_team_cohesion_effects(team, &result, date.date());
-
-        result
+        let day = TrainingDay {
+            congested: WeeklyTrainingPlan::is_congested(fixtures_this_week),
+            match_day: next_match_date == Some(today) || prev_match_date == Some(today),
+            after_match: prev_match_date == today.pred_opt(),
+        };
+        (sessions, day)
     }
 
     /// Run one session. The coach is resolved per participant rather than

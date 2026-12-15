@@ -21,6 +21,9 @@ pub(crate) use placement::PlacementSearch;
 mod refusal;
 pub(crate) use refusal::LoanRefusal;
 mod scan;
+mod support;
+pub(crate) use support::Contribution;
+pub use support::LoanSupport;
 mod term;
 #[cfg(test)]
 mod tests;
@@ -682,6 +685,11 @@ impl UnsolicitedLoanTarget {
             return None;
         }
         match asset_class {
+            SquadAssetClass::FirstTeamUseful | SquadAssetClass::UnknownNeedsEvaluation
+                if player.needs_loan_minutes() =>
+            {
+                Some(false)
+            }
             SquadAssetClass::CorePlayer
             | SquadAssetClass::FirstTeamUseful
             | SquadAssetClass::UnknownNeedsEvaluation => None,

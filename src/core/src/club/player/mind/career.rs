@@ -13,6 +13,7 @@
 
 use crate::transfers::pipeline::trace::MarketSwitches;
 
+use super::access::CareerHistory;
 use super::anchors::{
     AnchorView, CareerAnchors, CareerChapter, CareerDreamReview, CareerSummit, ChapterKind,
     DreamKind,
@@ -95,6 +96,7 @@ pub struct CareerMind {
     pub plan: Option<CareerPlan>,
     pub objective: Option<Objective>,
     pub football: FootballEvidence,
+    pub history: CareerHistory,
     pub international: InternationalEvidence,
     pub invitation: Option<(EpochDay, u32)>,
     /// Arcs he has already tried, kept across an answered plan. A loan
@@ -727,13 +729,16 @@ impl CareerMind {
         let today = view.today();
 
         if !s.is_on_loan {
-            // The other end of it. A young man at his own club, settled
-            // enough to have seen the pecking order, with nothing to
-            // play for.
-            let young = s.age <= 23;
-            let no_route = s.starter_ratio < 0.20
-                && (!s.has_squad_view() || s.pecking_rank >= 3 || s.can_wait_for_the_shirt());
-            if young && no_route && s.is_settled() {
+            let no_route = s.access.cause.is_some()
+                && !s.access.internal
+                && s.access.trial.is_none()
+                || (s.has_playing_view() || s.access.club == 0 && s.in_first_team)
+                    && s.starter_ratio < 0.20
+                    && (!s.has_squad_view() || s.pecking_rank >= 3 || s.can_wait_for_the_shirt());
+            if no_route
+                && (s.access.settled || s.is_settled())
+                && (s.access.club == 0 || s.access.available)
+            {
                 organs.goals.pursue(
                     GoalKind::GoOutOnLoan,
                     GoalOrigin::Survival,
@@ -969,6 +974,7 @@ impl CareerMind {
     /// spell, and its milestone is the verdict rather than the move.
     pub fn on_club_change(&mut self) {
         self.plan = None;
+        self.history = CareerHistory::default();
     }
 
     /// The plan he is carrying, flattened for everything outside the

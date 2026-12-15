@@ -1,6 +1,7 @@
 use super::*;
 use crate::club::player::events::{MatchOutcome, MatchParticipation};
 use crate::club::player::mind::CareerArc;
+use crate::club::player::mind::objective::Action;
 use crate::club::player::statistics::TestDisplay;
 use crate::club::player::training::observation::TrainingPlace;
 use crate::club::player::training::{DrillReport, SessionReport};
@@ -187,6 +188,21 @@ impl Spell {
     fn step(p: &Player) -> Intervention {
         p.placement().unwrap().parent.intervention.unwrap()
     }
+}
+
+#[test]
+fn a_funded_placement_supports_extension_only_while_the_job_is_real() {
+    let mut p = Spell::open(DefenderLeft);
+    p.mind.career.history.unresolved = Some(Spell::day(-180));
+    p.mind.career.history.waiting_days = 180;
+    assert!(p.extension_supported(Spell::day(1)));
+    p.placement_mut().unwrap().opportunities.eligible = 10;
+    assert!(!p.extension_supported(Spell::day(110)));
+    let usage = &mut p.placement_mut().unwrap().opportunities;
+    usage.starts = 6;
+    usage.minutes = 510;
+    assert!(p.extension_supported(Spell::day(110)));
+    assert!(!p.extension_supported(Spell::day(365)));
 }
 
 #[test]
@@ -595,6 +611,11 @@ fn the_owner_follows_signed_minutes_independently_of_an_appearance_clause() {
     assert!(assessment.underused);
     Spell::check_usage(&mut p, 71, true, 0.5);
     assert_eq!(Spell::step(&p), Intervention::AskForMinutes);
+    let objective = p.mind.career.objective.unwrap();
+    assert_eq!(objective.club, 7);
+    assert_eq!(objective.action, Action::DiscussRole);
+    assert_eq!(p.placement().unwrap().id.owner, Some(1));
+    assert!(objective.review > day && !p.recall_after_review());
     for n in [11, 12] {
         Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 90);
     }
@@ -662,6 +683,39 @@ fn a_senior_obligation_survives_youth_and_reserve_games_and_a_season_reset() {
             .unwrap()
             .delivery
             .is_none()
+    );
+}
+
+#[test]
+fn return_review_measures_the_home_shirt_and_keeps_an_unused_search_open() {
+    let date = Spell::day(43);
+    let mut p = Spell::briefed(DefenderRight);
+    Spell::run(&mut p, DefenderRight);
+    Spell::finish(&mut p, 0.6);
+    p.review_return_objective(1, true, date);
+    let aim = p.mind.career.objective.unwrap();
+    assert_eq!(aim.action, Action::Compete);
+    assert_eq!(aim.plan, Some(CareerArc::ClaimMyPlace));
+    assert_eq!(aim.club, 1);
+    assert!(aim.review > date);
+
+    let mut p = Spell::signed();
+    p.mind.career.history.unresolved = Some(Spell::day(-60));
+    for n in 1..=6 {
+        Spell::fixture(&mut p, n * 7, TeamType::Main, true, 0);
+    }
+    Spell::finish(&mut p, 0.05);
+    p.review_return_objective(1, false, date);
+    let history = p.mind.career.history;
+    assert!(history.last_loan.unwrap().unused());
+    assert_eq!(history.unresolved, Some(Spell::day(-60)));
+    let aim = p.mind.career.objective.unwrap();
+    assert_eq!(aim.action, Action::SeekPlacement);
+    assert_eq!(aim.fallback, Some(Action::Move));
+    assert!(aim.review > date);
+    assert_eq!(
+        p.statistics_history.completed_loans[0].spell.average_rating,
+        None
     );
 }
 

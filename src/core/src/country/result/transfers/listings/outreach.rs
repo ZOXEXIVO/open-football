@@ -21,6 +21,46 @@ impl Outreach {
 }
 
 #[test]
+fn a_formal_request_can_replace_a_loan_without_a_second_listing() {
+    use crate::PlayerStatusType;
+    use crate::club::player::model::player::TransferRequestReason;
+    use crate::transfers::TransferListingType;
+    let (mut data, day) = LoanPipeline::blocked_keepers();
+    Outreach::publish(&mut data, day);
+    let c = data.country_mut(1).unwrap();
+    let p = c.club_mut(1).unwrap().teams.teams[1]
+        .players
+        .find_mut(200)
+        .unwrap();
+    assert!(!p.statuses.has(PlayerStatusType::Req));
+    p.statuses.add(day, PlayerStatusType::Req);
+    p.transfer_request_reasons
+        .push(TransferRequestReason::WantsFirstTeamFootball);
+    Outreach::publish(&mut data, day + Duration::days(1));
+    let c = data.country(1).unwrap();
+    let club = c.club(1).unwrap();
+    let p = club.teams.teams[1].players.find(200).unwrap();
+    assert_eq!(
+        c.transfer_market
+            .get_listing_by_player(200)
+            .unwrap()
+            .listing_type,
+        TransferListingType::Transfer
+    );
+    assert_eq!(
+        c.transfer_market
+            .listings
+            .iter()
+            .filter(|l| l.player_id == 200)
+            .count(),
+        1
+    );
+    assert!(!p.statuses.has(PlayerStatusType::Loa));
+    assert!(PlacementRequest::of(club, 200).is_none());
+    assert!(!club.transfer_plan.placement_searches.contains_key(&200));
+}
+
+#[test]
 fn reserve_publication_preserves_both_requests_and_commits_one_shirt() {
     let (mut data, day) = LoanPipeline::blocked_keepers();
     for _ in 0..2 {

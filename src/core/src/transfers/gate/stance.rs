@@ -671,6 +671,8 @@ mod tests {
             anchors: AnchorView::default(),
             asks_for_a_bigger_stage: false,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            registration: 0,
             player_name: "Test".to_string(),
             club_name: "Test Club".to_string(),
             position: PlayerPositionType::Striker,

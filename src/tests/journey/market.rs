@@ -103,6 +103,7 @@ impl Report {
             let start = if *stored <= history.len() { *stored } else { 0 };
             *stored = history.len();
             for record in &history[start..] {
+                self.paths.transfer(record);
                 self.event(
                     record.transfer_date,
                     record.player_id,

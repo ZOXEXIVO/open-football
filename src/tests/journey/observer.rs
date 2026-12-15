@@ -50,6 +50,7 @@ struct Sheet {
     coach: u32,
     stakes: &'static str,
     senior: bool,
+    youth_league: Option<u32>,
     trust: Option<f32>,
     available: Vec<Candidate>,
     wrong_block: Vec<u32>,
@@ -143,6 +144,10 @@ impl SelectionObserver for Witness {
             coach: pool.staff.id,
             stakes,
             senior: pool.team.team_type == TeamType::Main,
+            youth_league: pool
+                .team
+                .league_id
+                .filter(|_| pool.team.team_type.is_youth()),
             trust: ctx
                 .game_model
                 .as_ref()
@@ -248,6 +253,28 @@ impl Report {
                         .player_stats
                         .get(&id)
                         .is_some_and(|s| s.minutes_played > 0);
+                    if !game.friendly || sheet.youth_league == Some(game.league_id) {
+                        let minutes =
+                            raw.player_stats
+                                .get(&id)
+                                .map(|p| p.minutes_played)
+                                .or_else(|| {
+                                    if started || side.substitutes_used.contains(&id) {
+                                        raw.minutes_from_sheet(side.team_id, id, started)
+                                    } else {
+                                        Some(0)
+                                    }
+                                });
+                        self.competitive_use(
+                            day,
+                            id,
+                            sheet.club,
+                            sheet.senior,
+                            candidate.loan,
+                            started,
+                            minutes,
+                        );
+                    }
                     self.rate("starts", sheet.stakes, started);
                     if candidate.young {
                         self.rate("young_starts", sheet.stakes, started);
@@ -306,10 +333,11 @@ impl Report {
             );
         }
         for (id, r) in thinking {
+            self.paths.review(r);
             let key = (
                 r.registration,
                 r.leading,
-                r.objective.map(|a| (a.action, a.chosen)),
+                r.objective.map(|a| (a.action, a.chosen, a.review)),
             );
             if self.goals.insert(id, key) != Some(key) {
                 self.event(

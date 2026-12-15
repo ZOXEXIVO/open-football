@@ -41,6 +41,7 @@ use crate::transfers::scouting::recruitment::{
     RecruitmentMeeting, ScoutMonitoringSource, ScoutMonitoringStatus, ScoutPlayerMonitoring,
 };
 use crate::transfers::scouting::rumours::ScoutTip;
+use crate::transfers::scouting::visit::LoanVisit;
 use crate::transfers::scouting::watch::youth::YouthLead;
 use crate::transfers::squad::ledger::SellListEntry;
 use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
@@ -75,8 +76,8 @@ pub(super) mod processor {
     use crate::club::staff::perception::ability::PublicRoles;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
-    use crate::transfers::loan::PlacementRequest;
     use crate::transfers::loan::guard::ParentLoanView;
+    use crate::transfers::loan::{LoanSupport, PlacementRequest};
     use crate::transfers::squad::standing::CareerRecordSnapshot;
     use crate::transfers::view::player::LoanMarket;
     use crate::{
@@ -354,6 +355,8 @@ pub(super) mod processor {
         /// All his standing request asks for is a bigger stage.
         pub asks_for_a_bigger_stage: bool,
         pub parent_subsidy: f32,
+        pub loan_support: LoanSupport,
+        pub registration: u32,
         /// His parent has posted him to the world as a man who would go
         /// home. Set only for LOAN candidates (see
         /// `LoanPipeline::broadcast_listed_loans`) so this never
@@ -1665,6 +1668,8 @@ impl LoanOutReason {
         matches!(
             self,
             LoanOutReason::DevelopmentPathway
+                | LoanOutReason::LackOfPlayingTime
+                | LoanOutReason::PostInjuryFitness
                 | LoanOutReason::NeedsGameTime
                 | LoanOutReason::NeedsFirstTeamMinutes
                 | LoanOutReason::BlockedByDepth
@@ -1857,6 +1862,7 @@ pub struct ClubTransferPlan {
     pub loan_out_candidates: Vec<LoanOutCandidate>,
     /// Remains with the owner while a window closes and staff reassess the player.
     pub(crate) loan_leads: Vec<LoanLead>,
+    pub(crate) loan_visits: Vec<LoanVisit>,
     pub(crate) placement_searches: FxHashMap<u32, PlacementSearch>,
     /// Last available first-choice standard and active brief for each position group.
     pub(crate) loan_vacancies: [Option<(u8, bool)>; PlayerFieldPositionGroup::COUNT],
@@ -2573,6 +2579,7 @@ impl ClubTransferPlan {
     /// They have signed somewhere: every file the club kept on them closes.
     pub fn forget_players(&mut self, signed: &FxHashSet<u32>) {
         self.loan_leads.retain(|l| !signed.contains(&l.player));
+        self.loan_visits.retain(|v| !signed.contains(&v.player));
         self.placement_searches.retain(|id, _| !signed.contains(id));
         self.close_player_files(signed, false);
     }
@@ -2728,7 +2735,7 @@ impl ClubTransferPlan {
                     reading
                 };
                 for row in rows {
-                    if !self.supports_monitoring(row, player, purchase) {
+                    if !self.supports_monitoring(row, player, purchase, suitor) {
                         review.closed_monitoring.insert(row.id);
                     }
                 }
@@ -2743,6 +2750,7 @@ impl ClubTransferPlan {
         row: &ScoutPlayerMonitoring,
         player: Option<&PlayerSummary>,
         reading: FileReading,
+        suitor: &Suitor<'_>,
     ) -> bool {
         let Some(player) = player.filter(|_| !row.scout_passed) else {
             return false;
@@ -2768,7 +2776,9 @@ impl ClubTransferPlan {
             return false;
         }
         let job = ScoutingJob::requested(request);
-        let action = if row.source == ScoutMonitoringSource::TransferRequest {
+        let action = if row.source == ScoutMonitoringSource::TransferRequest
+            && !suitor.can_wait_for(request, player)
+        {
             job.action()
         } else {
             PursuitAction::KeepFile
@@ -2944,6 +2954,7 @@ impl ClubTransferPlan {
             placement_searches: FxHashMap::default(),
             loan_vacancies: [None; PlayerFieldPositionGroup::COUNT],
             loan_leads: Vec::new(),
+            loan_visits: Vec::new(),
             loan_withdrawals: Vec::new(),
             loan_broadcasts: FxHashMap::default(),
             transfer_broadcasts: FxHashMap::default(),
@@ -3213,6 +3224,7 @@ impl ClubTransferPlan {
 
         self.transfer_requests.clear();
         self.loan_leads.clear();
+        self.loan_visits.clear();
         self.scouting_assignments.clear();
         self.scouting_reports.clear();
         self.shortlists.clear();

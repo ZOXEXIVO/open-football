@@ -1260,8 +1260,15 @@ impl PlayerOfferAppraisal {
             promised
         };
         let importance = stance.importance.clamp(0.0, 1.0);
+        if stance.plan.priority == Some(OfferPriority::RegularFootball)
+            && let Some(shirt) = offer.projected_role
+            && shirt.position_group() != stance.position_group
+        {
+            return -cfg.role_demotion;
+        }
         let weight = match stance.plan.priority {
             Some(OfferPriority::StartingRole(position)) if position.is_goalkeeper() => 2.2,
+            Some(OfferPriority::RegularFootball) if offer.projected_shares.is_some() => 1.7,
             Some(OfferPriority::FirstMinutes) if offer.projected_shares.is_some() => 1.6,
             Some(OfferPriority::BeforeSelection { on, position })
                 if offer
@@ -1276,7 +1283,12 @@ impl PlayerOfferAppraisal {
             }
             _ => 1.0,
         };
-        let value = cfg.role_gain * weight * (promised - home.clamp(0.0, 1.0))
+        let baseline = if stance.plan.priority == Some(OfferPriority::RegularFootball) {
+            home.max(0.25)
+        } else {
+            home
+        };
+        let value = cfg.role_gain * weight * (promised - baseline.clamp(0.0, 1.0))
             - cfg.role_demotion * importance * (importance - promised).max(0.0);
         let meaningful = (offer.projected_shares.is_some() || offer.promised_status.is_some())
             && promised >= 0.35;
@@ -1903,6 +1915,46 @@ mod tests {
 
     /// The plan is what makes a step down readable as a move he meant to
     /// make. The same offer, to the same man, with and without one.
+    #[test]
+    fn a_real_job_at_his_level_can_beat_the_bigger_clubs_bench() {
+        let mut player = PlayerStance::neutral();
+        player.current_wage = 60_000.0;
+        player.fair_wage_at_current = 60_000.0;
+        player.position_group = PlayerFieldPositionGroup::Defender;
+        player.plan.priority = Some(OfferPriority::RegularFootball);
+        player.plan.arc = Some(CareerArc::StepDownToPlay);
+        player.plan.band_target = 0.9;
+        player.plan.band_floor = 0.1;
+        let job = OfferView {
+            offered_wage: 60_000.0,
+            projected_role: Some(PlayerPositionType::DefenderLeft),
+            projected_shares: Some((0.72, 0.03)),
+            band_offered: Some(0.9),
+            sporting_drop: 0.18,
+            contract_years: Some(2),
+            ..OfferView::neutral()
+        };
+        let bench = OfferView {
+            sporting_drop: 0.0,
+            projected_shares: Some((0.06, 0.03)),
+            ..job
+        };
+        let wrong = OfferView {
+            projected_role: Some(PlayerPositionType::Striker),
+            ..job
+        };
+        let cheap = OfferView {
+            offered_wage: 100.0,
+            ..job
+        };
+        let regular = appraise(&player, &job);
+        assert!(regular.utility > appraise(&player, &bench).utility);
+        assert!(appraise(&player, &wrong).role < 0.0);
+        assert!(appraise(&player, &cheap).utility < 0.0);
+        player.borrower_role_trust = -1.0;
+        assert!(appraise(&player, &job).role < regular.role);
+    }
+
     #[test]
     fn a_plan_pays_for_the_drop_it_was_written_for() {
         let drop = OfferView {

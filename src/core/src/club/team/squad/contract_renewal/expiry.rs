@@ -15,6 +15,10 @@ struct ExpiringPlayer<'a> {
 }
 
 impl ContractRenewalManager {
+    fn answer_expiry_offer(player: &mut Player, terms: PlayerContractProposal, date: NaiveDate) {
+        ProcessContractHandler::process(player, terms, date, &mut PlayerResult::new(player.id));
+    }
+
     /// Settle the owner's deals in renewal priority order. Earlier offers
     /// already reserve their raises until the player accepts or declines.
     pub(crate) fn settle_expiries(
@@ -48,6 +52,12 @@ impl ContractRenewalManager {
                 let salary = player.contract.as_ref().map_or(0, |c| c.salary);
                 if due.contains(&player.id) {
                     let pending = player.mailbox.take_expiry_offer();
+                    if player.pending_pre_contract().is_some() {
+                        if let Some(offer) = pending {
+                            Self::answer_expiry_offer(player, offer, date);
+                        }
+                        continue;
+                    }
                     if let Some(candidate) = Self::evaluate_for_expiry(player, date) {
                         let reserved = pending
                             .as_ref()
@@ -106,12 +116,7 @@ impl ContractRenewalManager {
                 terms
             };
             let match_highest = proposal.match_highest_earner;
-            ProcessContractHandler::process(
-                player,
-                proposal,
-                date,
-                &mut PlayerResult::new(player.id),
-            );
+            Self::answer_expiry_offer(player, proposal, date);
             if let Some(contract) = player.contract.as_ref().filter(|c| c.expiration > date) {
                 structure.note_offer(player.id, salary, contract.salary);
                 highest |= match_highest;

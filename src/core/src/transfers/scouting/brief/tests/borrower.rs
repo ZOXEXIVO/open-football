@@ -542,6 +542,62 @@ fn scouting_s20() {
 }
 
 impl TestCountry {
+    pub(crate) fn senior_loan_market(day: NaiveDate) -> Country {
+        let shirt = Shirt::DefenderRight;
+        let mut country = Division::country(shirt);
+        country.transfer_market.transfer_window_open = true;
+        let p = country.player_mut(Division::TARGET).unwrap();
+        p.birth_date = TestDate::on(2001, 1, 1);
+        p.contract.as_mut().unwrap().is_transfer_listed = true;
+        p.skills = PlayerSkills::flat_for_ability(115);
+        let second = p.contract_loan.take();
+        let ended = TestDate::on(2026, 6, 30);
+        p.contract_loan = Some(
+            PlayerClubContract::new_loan(8_000, ended, 1, 10, 3)
+                .starting_on(TestDate::on(2025, 8, 1)),
+        );
+        p.happiness.eligible_official_matches_since_join = 30;
+        p.happiness.starts_since_join = 21;
+        p.happiness.official_minutes_since_join = 1_900;
+        p.close_loan_evidence(3, ended);
+        p.begin_registration();
+        p.contract_loan = second;
+        p.begin_registration();
+        p.happiness.eligible_official_matches_since_join = 10;
+        p.happiness.starts_since_join = 8;
+        p.happiness.official_minutes_since_join = 694;
+        Division::games(p, day - Duration::weeks(6), 7.3);
+
+        let buyer = country.club_mut(4).unwrap();
+        let request = &mut buyer.transfer_plan.transfer_requests[1];
+        request.reason = TransferNeedReason::FormationGap;
+        request.preferred_age_max = 32;
+        let job = &mut buyer.transfer_plan.scouting_assignments[1];
+        job.horizon = request.horizon();
+        job.reason = Some(request.reason.clone());
+        job.preferred_age_max = 32;
+        for i in (1..=4).rev() {
+            Division::visit(&mut country, day - Duration::weeks(i), 90, 7.4, 5400);
+        }
+        let buyer = country.club_mut(4).unwrap();
+        let job = &mut buyer.transfer_plan.scouting_assignments[1];
+        let reading = job
+            .observations
+            .iter_mut()
+            .find(|r| r.player_id == Division::TARGET)
+            .expect("the third party must actually observe the full-back");
+        assert!(reading.fixtures.len() >= 2 && reading.assessed_ability >= 65);
+        reading.assessed_potential = 0;
+        country
+    }
+
+    pub(crate) fn senior_loan_bids(country: &mut Country, day: NaiveDate) {
+        let summaries = ScoutingPass::collect_player_pool(country, day, false);
+        let index = WorldPoolIndex::build(&summaries);
+        let pool = WorldPool::new(&summaries, &index);
+        country.seek_post_loan_signings(pool, &MarketMap::default(), day);
+    }
+
     pub(crate) fn rival_loan_bids(first: NaiveDate) -> (SimulatorData, u32) {
         let mut country = Division::country(Division::WINGER);
         country.transfer_market.transfer_window_open = true;

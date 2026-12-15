@@ -11,6 +11,8 @@ use crate::club::player::calculators::{ContractValuation, PackageInputs, Valuati
 pub use crate::club::player::contract::RENEWAL_REJECTED_LABEL;
 use crate::club::player::mailbox::{PlayerContractAsk, RejectionReason};
 use crate::club::player::mind::GoalKind;
+use crate::club::player::mind::objective::Extension;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::handlers::AcceptContractHandler;
 use crate::utils::DateUtils;
 use crate::utils::FormattingUtils;
@@ -65,7 +67,9 @@ impl ProcessContractHandler {
             _ => 1.0,
         };
         let desired_salary = ((salary_anchor as f32) * greed_multiplier) as u32;
-        let desired_years = if player.keeping_home_route(now) {
+        let desired_years = if reason == RejectionReason::WantsFirstTeamFootball {
+            u8::from(player.extension_choice(now) == Extension::OneYear)
+        } else if player.keeping_home_route(now) {
             1
         } else {
             proposal.years.max(min_years)
@@ -85,7 +89,7 @@ impl ProcessContractHandler {
         let demanded_release_clause = match reason {
             RejectionReason::AmbitionMismatch | RejectionReason::NoReleaseClause => {
                 // Sized off ability and reputation — see build_sweeteners' base.
-                let ability = player.player_attributes.current_ability as u32;
+                let ability = u32::from(AbilityEstimator::level_on(player, now));
                 let rep = player.player_attributes.current_reputation as u32;
                 Some(ability * ability * 4_000 + rep * 8_000)
             }
@@ -169,12 +173,46 @@ impl ProcessContractHandler {
         now: NaiveDate,
         result: &mut PlayerResult,
     ) {
-        if player.future_purchase.is_some() || Self::withdrawn_listing(player) {
+        if player.pending_pre_contract().is_some() {
+            result.contract.contract_rejected = true;
+            Self::log_rejection(player, &proposal, now);
+            return;
+        }
+        if player.future_purchase.is_some()
+            || Self::withdrawn_listing(player)
+            || player.contract.is_some() && !player.extension_supported(now)
+        {
             return;
         }
 
+        let career = player.extension_choice(now);
+        if career == Extension::OneYear
+            && proposal.years == 1
+            && player.contract.as_ref().is_some_and(|c| {
+                PlayerClubContract::transfer_expiry(now, 1).is_none_or(|end| end <= c.expiration)
+            })
+        {
+            return;
+        }
+        if career == Extension::Decline || career == Extension::OneYear && proposal.years > 1 {
+            if player.pending_contract_ask.as_ref().is_none_or(|ask| {
+                ask.rejection_reason != Some(RejectionReason::WantsFirstTeamFootball)
+                    || ask.desired_years != u8::from(career == Extension::OneYear)
+            }) {
+                Self::reject(
+                    player,
+                    &proposal,
+                    now,
+                    result,
+                    1,
+                    RejectionReason::WantsFirstTeamFootball,
+                    false,
+                );
+            }
+            return;
+        }
         let home = player.contract.is_some() && player.keeping_home_route(now);
-        let min_acceptable_years = if home {
+        let min_acceptable_years = if home || career == Extension::OneYear {
             1
         } else {
             Self::player_minimum_years(player, now)
@@ -456,7 +494,11 @@ impl ProcessContractHandler {
             months_remaining,
             has_market_interest: market_interest,
         };
-        ContractValuation::evaluate(player, &valuation_ctx)
+        ContractValuation::from_performance(
+            player,
+            &valuation_ctx,
+            AbilityEstimator::level_on(player, now),
+        )
     }
 
     fn accept_raise(
@@ -1125,6 +1167,42 @@ mod tests {
         let mut result = PlayerResult::new(p.id);
         ProcessContractHandler::process(p, proposal, d(2026, 5, 30), &mut result);
         !result.contract.contract_rejected
+    }
+
+    #[test]
+    fn a_long_raise_cannot_buy_away_the_question_of_football() {
+        use crate::club::player::mind::access::{Blockage, CareerAccess};
+        let day = d(2026, 5, 30);
+        let expires = d(2026, 11, 30);
+        let mut p = build(18.0, 5.0, 5000);
+        p.contract = Some(PlayerClubContract::new(WAGE, expires));
+        let blocked = CareerAccess {
+            club: 3,
+            available: true,
+            settled: true,
+            fixtures: Some(0),
+            cause: Some(Blockage::NoProgramme),
+            ..Default::default()
+        };
+        p.mind.career.history.observe(3, day, blocked);
+        assert_eq!(p.extension_choice(day), Extension::OneYear);
+        assert!(!sign(&mut p, make_proposal(WAGE * 2, 4)));
+        assert_eq!(p.pending_contract_ask.as_ref().unwrap().desired_years, 1);
+        let mut bridge = p.clone();
+        assert!(sign(&mut bridge, make_proposal(WAGE * 2, 1)));
+        assert!(bridge.contract.as_ref().unwrap().expiration > expires);
+        let mut s = p.mind_situation(day, 1, "");
+        s.access = blocked;
+        p.review_objective(&s, day, 3);
+        assert_eq!(p.extension_choice(day), Extension::Decline);
+        assert!(!sign(&mut p, make_proposal(WAGE * 3, 1)));
+        let log = p.decision_history.items.len();
+        sign(&mut p, make_proposal(WAGE * 3, 1));
+        assert_eq!(p.decision_history.items.len(), log);
+        assert_eq!(p.contract.as_ref().unwrap().expiration, expires);
+        p.mind.career.history.waiting_days = 150;
+        sign(&mut p, make_proposal(WAGE * 4, 4));
+        assert_eq!(p.contract.as_ref().unwrap().salary, WAGE);
     }
 
     #[test]

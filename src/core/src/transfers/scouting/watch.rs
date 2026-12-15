@@ -1470,6 +1470,8 @@ mod breakout_watch_tests {
                 anchors: AnchorView::default(),
                 asks_for_a_bigger_stage: false,
                 parent_subsidy: 0.0,
+                loan_support: Default::default(),
+                registration: 0,
                 player_name: "Foreign Star".into(),
                 club_name: "Big Foreign Club".into(),
                 position: PlayerPositionType::MidfielderRight,

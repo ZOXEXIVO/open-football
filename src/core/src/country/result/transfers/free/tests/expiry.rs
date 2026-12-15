@@ -29,6 +29,7 @@ impl ExpiryRenewalFixtures {
         TestPlayer::new(id)
             .age(19)
             .on(expiry)
+            .proven()
             .drive(8.0, 10.0)
             .contract_until(10_000, expiry)
             .squad_status(PlayerSquadStatus::FirstTeamRegular)
@@ -93,6 +94,7 @@ impl ExpiryRenewalFixtures {
             .potential(110)
             .age(28)
             .on(Self::d(2026, 6, 10))
+            .proven()
             .contract_until(salary, expiration)
             .squad_status(squad_status)
             .build()
@@ -391,6 +393,112 @@ fn accepted_expiry_offer_renews_contract_and_keeps_player() {
 }
 
 #[test]
+fn a_contract_quote_uses_the_same_football_on_both_sides_of_an_audit_band() {
+    use crate::utils::random::engine::RandomEngine;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let date = ExpiryRenewalFixtures::d(2026, 6, 10);
+    let player = ExpiryRenewalFixtures::young_striker(1, date);
+    let quote = |level| {
+        RandomEngine::with_country_stream(42, || {
+            let mut p = player.clone();
+            p.player_attributes.current_ability = level;
+            p.player_attributes.potential_ability = level + 10;
+            let team =
+                ExpiryRenewalFixtures::team(10, 100, vec![p, ExpiryRenewalFixtures::anchor(date)]);
+            let p = team.players.find(1).unwrap();
+            let (quote, _) = ContractRenewalManager::try_build_expiry_day_offer(
+                &team,
+                p,
+                date,
+                None,
+                5000,
+                &WageStructureSnapshot::from_team(&team),
+            )
+            .unwrap();
+            (
+                format!("{quote:?}"),
+                p.extension_choice(date),
+                RandomEngine::gen_f64(),
+            )
+        })
+    };
+    let expected = quote(109);
+    for level in [50, 110, 150] {
+        assert_eq!(expected, quote(level));
+    }
+}
+
+#[test]
+fn the_silent_roster_is_not_a_fresh_start_at_the_next_window_or_on_expiry() {
+    use crate::club::player::mind::access::{Blockage, CareerAccess};
+    use crate::club::player::mind::objective::{Action, Extension};
+    use crate::transfers::TransferWindowManager;
+    let first = ExpiryRenewalFixtures::d(2026, 8, 3);
+    let expiry = ExpiryRenewalFixtures::d(2028, 6, 30);
+    let mut p = TestPlayer::new(1)
+        .age(24)
+        .on(first)
+        .position(PlayerPositionType::Goalkeeper)
+        .drive(15.0, 7.0)
+        .contract_until(30_000, expiry)
+        .build();
+    let access = CareerAccess {
+        club: 100,
+        team: 10,
+        available: true,
+        settled: true,
+        cause: Some(Blockage::NoProgramme),
+        fixtures: Some(0),
+        ..Default::default()
+    };
+    let mut sought = false;
+    let mut leaving = false;
+    for week in 0..100 {
+        let day = first + Duration::weeks(week);
+        if day >= expiry {
+            break;
+        }
+        p.mind.career.history.observe(100, day, access);
+        let mut s = p.mind_situation(day, 1, "gb");
+        let calendar = TransferWindowManager::for_country(1, "gb", day);
+        let close = calendar.next_main_window_close(1, day).unwrap();
+        s.days_to_main_window_close = (close - day).num_days() as u16;
+        p.review_objective(&s, day, 100);
+        let aim = p.mind.career.objective.unwrap();
+        assert!(aim.review > day);
+        sought |= aim.action == Action::SeekPlacement;
+        leaving |= aim.action == Action::Move;
+        if week >= 14 {
+            assert!(!p.extension_supported(day));
+        }
+        if week == 18 {
+            p.begin_registration();
+        }
+    }
+    let log = p.mind.career.history;
+    assert_eq!(log.unresolved, Some(first));
+    assert!(
+        sought && leaving && log.failed_windows >= 1,
+        "{sought} {leaving} {log:?}"
+    );
+    assert!(log.waiting_days >= 600);
+    assert_eq!(p.statistics.total_games(), 0);
+    assert_eq!(p.extension_choice(expiry), Extension::Decline);
+    let mut country = ExpiryRenewalFixtures::country(vec![
+        TestClub::new(100)
+            .players(vec![p, ExpiryRenewalFixtures::anchor(expiry)])
+            .build(),
+    ]);
+    assert!(ExpiryRenewalFixtures::run(&mut country, expiry).is_empty());
+    let p = ExpiryRenewalFixtures::find_player(&country, 100, 1);
+    assert!(p.contract.is_none());
+    assert_eq!(
+        ExpiryRenewalFixtures::history_count(p, RENEWAL_OFFERED_LABEL),
+        0
+    );
+}
+
+#[test]
 fn rejected_expiry_offer_falls_through_to_release() {
     let date = ExpiryRenewalFixtures::d(2026, 6, 10);
     // The player is his own top earner, so the wage-structure cap
@@ -561,7 +669,7 @@ fn repeated_rejected_renewal_does_not_spam_expiry_day_offer() {
         );
     }
     // His standing ask is a wage well above anything the club's
-    // valuation produces for a CA-100 player — the only sticking point
+    // valuation produces from the match record — the only sticking point
     // is money, with no clause / role / length demand to grant.
     player.pending_contract_ask = Some(PlayerContractAsk {
         desired_salary: 800_000,

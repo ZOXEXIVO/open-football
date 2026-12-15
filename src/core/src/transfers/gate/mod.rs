@@ -55,10 +55,10 @@ pub use appraisal::*;
 pub use stance::*;
 
 use crate::PathwayStage;
-use crate::club::player::calculators::WageCalculator;
 use crate::club::player::mind::{AnchorView, CareerPlanView};
 use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::DossierTuning;
+use crate::transfers::loan::LoanSupport;
 use crate::transfers::loan::agreement::LoanMoney;
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::{PlayerFieldPositionGroup, PlayerSquadStatus, TeamType};
@@ -547,6 +547,8 @@ pub struct TransferPlausibilityInputs {
     /// money gates below: a subsidised wage is a smaller carry, and a
     /// subsidised loan is a different asset to take custody of.
     pub parent_subsidy: f32,
+    pub loan_support: LoanSupport,
+    pub parent_may_pay: bool,
     /// Where the selling club's own pathway has him. A man it has staged
     /// for a loan is not a key contributor it would be risking — the
     /// decision is already taken — and reading his own mood instead
@@ -598,11 +600,12 @@ impl TransferPlausibilityInputs {
             return 0.0;
         }
         let borrower_score = (self.buyer_world_rep.max(0) as f32 / 10_000.0).clamp(0.0, 1.0);
-        let (borrower_wage, _) = WageCalculator::loan_wage_split_v2(
-            self.current_salary,
-            borrower_score,
-            self.parent_subsidy,
-        );
+        let (borrower_wage, _) =
+            self.loan_support
+                .split(self.current_salary, borrower_score, self.parent_subsidy);
+        if self.parent_may_pay && i64::from(borrower_wage) > wage_headroom {
+            return 0.0;
+        }
         let ceiling = (wage_headroom.max(0) as f64 * 1.30)
             .max(self.buyer_top_earner as f64 * 1.50)
             .max(1.0);
@@ -1792,6 +1795,8 @@ mod tests {
             buyer_annual_income: 0,
             buyer_top_earner: 0,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            parent_may_pay: false,
             pathway_stage: PathwayStage::Rotation,
             international_apps: 0,
             market_affinity: 1.0,
@@ -1855,6 +1860,8 @@ mod tests {
             buyer_annual_income: 0,
             buyer_top_earner: 0,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            parent_may_pay: false,
             pathway_stage: PathwayStage::Rotation,
             international_apps: 0,
             market_affinity: 1.0,
@@ -3059,6 +3066,8 @@ mod tests {
             buyer_annual_income: 0,
             buyer_top_earner: 0,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            parent_may_pay: false,
             pathway_stage: PathwayStage::Rotation,
             international_apps: 0,
             market_affinity: 1.0,
@@ -3366,6 +3375,8 @@ mod agent_channel_tests {
                 buyer_annual_income: 0,
                 buyer_top_earner: 0,
                 parent_subsidy: 0.0,
+                loan_support: Default::default(),
+                parent_may_pay: false,
                 pathway_stage: PathwayStage::Rotation,
                 international_apps: 0,
                 market_affinity: 1.0,
@@ -3419,6 +3430,8 @@ mod agent_channel_tests {
             buyer_annual_income: 0,
             buyer_top_earner: 0,
             parent_subsidy: 0.0,
+            loan_support: Default::default(),
+            parent_may_pay: false,
             pathway_stage: PathwayStage::Rotation,
             international_apps: 0,
             market_affinity: 1.0,
@@ -3494,6 +3507,8 @@ mod standing_fit_tests {
                 buyer_annual_income: 0,
                 buyer_top_earner: 0,
                 parent_subsidy: 0.0,
+                loan_support: Default::default(),
+                parent_may_pay: false,
                 pathway_stage: PathwayStage::Rotation,
                 international_apps: 0,
                 level_floor: Self::floor(8_000.0),

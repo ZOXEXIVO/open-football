@@ -256,6 +256,8 @@ impl Player {
         if let Some((kind, magnitude)) = event {
             self.happiness.add_event_with_cooldown(kind, magnitude, 28);
         }
+        let situation = self.mind_situation(message.date, 0, "");
+        self.review_objective(&situation, message.date, message.id.borrower);
         self.observe_loan_review(
             message.date,
             self.loan_involvement(message.date),

@@ -12,8 +12,8 @@
 //! why they were sequential regions of one function rather than anything
 //! shareable.
 
-use super::LoanRefusal;
 use super::observation::{LoanCheck, LoanLook, LoanRoute};
+use super::{LoanRefusal, LoanSupport};
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
@@ -201,6 +201,7 @@ struct Broadcastable {
     willingness: ParentWillingness,
     plan: CareerPlanView,
     parent_subsidy: f32,
+    support: LoanSupport,
     salary: u32,
 }
 
@@ -419,6 +420,7 @@ impl ListingBroadcast {
                 willingness: terms.willingness,
                 plan: terms.plan,
                 parent_subsidy: terms.parent_subsidy,
+                support: player.loan_support(date),
                 salary: player
                     .contract
                     .as_ref()
@@ -745,17 +747,18 @@ impl ListingBroadcast {
         market: &LoanPushMarket<'_>,
         look: LoanLook,
     ) -> Option<f32> {
-        if !LoanAgreement::needs_projection(&b.willingness, b.player_id, look)
-            || !borrower.football.can_fund(
-                look,
-                b.nationality_country_id,
-                FormattingUtils::round_fee(b.asking * 0.8),
-                b.salary,
-                b.parent_subsidy,
-            )
-        {
+        if !LoanAgreement::needs_projection(&b.willingness, b.player_id, look) {
             return None;
         }
+        let fee = FormattingUtils::round_fee(b.asking * 0.8);
+        let pay = borrower.football.funding(
+            look,
+            b.nationality_country_id,
+            fee,
+            b.salary,
+            b.parent_subsidy,
+            b.support,
+        )?;
         let team = borrower.team;
         let depth = &borrower.depth;
         let borrower_league_rep = borrower.league_rep;
@@ -768,7 +771,7 @@ impl ListingBroadcast {
             .guard
             .as_ref()
             .zip(borrower_profile.as_ref())
-            .map(|(g, p)| g.assess(p, b.willingness.score, b.parent_subsidy));
+            .map(|(g, p)| g.assess_offer(p, b.willingness.score, b.parent_subsidy, Some(pay.wage)));
         let candidate = borrower.football.assess(b.candidate, None, None, look)?;
         let minutes = borrower.football.opportunity(
             candidate,
@@ -777,14 +780,10 @@ impl ListingBroadcast {
             b.placement,
             look,
         )?;
+        pay.check(minutes.away, minutes.home, look)?;
         let mut appeal = 1.0;
         if b.placement.is_some() {
-            let cost = borrower.football.expected_cost(
-                b.asking * 0.8,
-                b.salary,
-                b.parent_subsidy,
-                minutes.away,
-            );
+            let cost = borrower.football.expected_cost(fee, pay, minutes.away);
             let budget = borrower.max_loan_fee.max(1.0);
             appeal = (budget / (budget + cost)) as f32;
         }

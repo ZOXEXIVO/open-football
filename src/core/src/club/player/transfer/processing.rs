@@ -1217,6 +1217,22 @@ impl Player {
     /// The listing pipeline handles players the club already intends to sell.
     fn first_team_football_ask(&self, now: NaiveDate) -> Option<FirstTeamFootballAsk> {
         let contract = self.contract.as_ref()?;
+        if self.mind.career.history.unresolved.is_some()
+            && let Some(aim) = self.mind.career.objective
+            && aim.club == self.mind.career.history.owner
+            && aim.chosen <= now
+            && !self.move_is_agreed()
+            && self.pending_pre_contract().is_none()
+        {
+            match aim.action {
+                Action::Move if aim.reason == GoalKind::PlayFirstTeamFootball => {
+                    return Some(FirstTeamFootballAsk::Transfer);
+                }
+                Action::SeekPlacement => return Some(FirstTeamFootballAsk::Loan(aim.strength)),
+                Action::Settle | Action::Compete | Action::TryRole(_) => return None,
+                _ => {}
+            }
+        }
         if contract.is_transfer_listed {
             return None;
         }
@@ -2179,6 +2195,54 @@ mod career_desire_tests {
             club_reputation: 0.80,
             league_reputation: 8_000,
             ..TransferDesireContext::default()
+        }
+    }
+
+    #[test]
+    fn a_private_loan_enquiry_and_a_permanent_decision_use_different_clocks() {
+        use crate::club::player::mind::access::{Blockage, CareerAccess};
+        use chrono::Duration;
+        let today = d(2026, 6, 1);
+        let mut p = parked_backup(24, 10.0, 10.0, today);
+        p.statuses.add(today, PlayerStatusType::Enq);
+        p.statuses.add(today, PlayerStatusType::Loa);
+        let ctx = elite_ctx();
+        let next = for_a_fortnight(&mut p, today, &ctx);
+        assert!(!p.statuses.has(PlayerStatusType::Req));
+        let mut s = p.mind_situation(next, 1, "");
+        s.access = CareerAccess {
+            club: 1,
+            available: true,
+            settled: true,
+            fixtures: Some(0),
+            cause: Some(Blockage::NoProgramme),
+            ..Default::default()
+        };
+        s.contract_days_left = 95;
+        s.ambition = 16.0;
+        s.loyalty = 6.0;
+        p.mind.career.history.observe(1, next, s.access);
+        p.review_objective(&s, next, 1);
+        assert_eq!(p.mind.career.objective.unwrap().action, Action::Move);
+        for days in 0..=14 {
+            p.process_transfer_desire(next + Duration::days(days), &ctx);
+            assert_eq!(p.statuses.has(PlayerStatusType::Req), days == 14);
+        }
+        assert_eq!(
+            p.transfer_request_reasons
+                .iter()
+                .filter(|r| **r == TransferRequestReason::WantsFirstTeamFootball)
+                .count(),
+            1
+        );
+        s.in_first_team = true;
+        s.starter_ratio = 0.8;
+        s.appearances_tracked = 12;
+        s.access.cause = None;
+        p.review_objective(&s, next + Duration::days(15), 1);
+        for days in 15..=44 {
+            p.process_transfer_desire(next + Duration::days(days), &ctx);
+            assert_eq!(p.statuses.has(PlayerStatusType::Req), days < 44);
         }
     }
 

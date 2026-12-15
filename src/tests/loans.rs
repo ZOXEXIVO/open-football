@@ -66,7 +66,24 @@ impl LoanAudit {
         }
         let build = var("LOAN_BUILD").unwrap_or_else(|_| "unidentified".to_owned());
         println!("run {start} {seed} {workers} match-stub {build} {selection} {mode}");
-        DatabaseGenerator::generate(&data)
+        let world = DatabaseGenerator::generate(&data);
+        let clubs: Vec<_> = world
+            .continents
+            .iter()
+            .flat_map(|area| &area.countries)
+            .flat_map(|country| &country.clubs)
+            .collect();
+        let players: usize = clubs
+            .iter()
+            .flat_map(|club| club.teams.iter())
+            .map(|team| team.players.len())
+            .sum();
+        println!(
+            "population {} {players} {}",
+            clubs.len(),
+            world.free_agents.len()
+        );
+        world
     }
 
     fn kind(row: &CompletedTransfer) -> Option<&'static str> {
@@ -121,6 +138,7 @@ impl LoanAudit {
             );
             if let Some(id) = row.negotiation_id() {
                 self.talks.register((market, id));
+                Self::registration(player, src, dst, (market, id));
             }
             let role = contract.loan_playing_time.as_ref();
             let position = role.map_or(p.position(), |r| r.position);

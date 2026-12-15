@@ -1,5 +1,6 @@
 //! The detailed census is optional even in the shipped-world harness. Cap the
 //! distinct set and retain only a handful of dated examples per decision.
+use super::LoanAudit;
 use simulator_core::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use std::array;
 use std::collections::{BTreeMap, HashMap};
@@ -24,6 +25,9 @@ pub(super) struct Counts {
 
 impl Counts {
     pub fn stage(look: LoanLook, check: LoanCheck) {
+        if look.route == LoanRoute::Invitation {
+            LoanAudit::invitation_check(look, check);
+        }
         if look.deal.is_some() {
             DEALS.lock().unwrap().push((look, check));
         }

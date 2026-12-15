@@ -10,7 +10,7 @@ use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::offer::ArrivalTerm;
-use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline};
+use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline, LoanSupport};
 use crate::transfers::market::ClauseTrigger;
 use crate::transfers::pipeline::{LoanOutReason, RecruitmentHorizon};
 use crate::transfers::pipeline::{LoanOutStatus, TransferNeedReason, TransferRequestStatus};
@@ -22,7 +22,7 @@ use crate::transfers::view::{
 use crate::utils::FormattingUtils;
 use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
-use crate::{PathwayStage, WageCalculator};
+use crate::{PathwayStage, PlayerPositionType};
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -32,6 +32,14 @@ struct Placement {
     borrower: u32,
     registration: LoanRegistration,
     home_shirt: Option<PlannedShirt>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlacementTerms {
+    position: PlayerPositionType,
+    support: LoanSupport,
+    subsidy: f32,
+    fee: f64,
 }
 
 #[derive(Default)]
@@ -62,10 +70,24 @@ struct Borrower {
     floor: [u8; Group::COUNT],
     strongest: [u8; Group::COUNT],
     looking: [bool; Group::COUNT],
+    requested: [u8; PlayerPositionType::ALL.len()],
     loan_budget: f64,
 }
 
 impl Borrower {
+    /// A club with several centre-backs can still need a right-back.
+    /// The receiving coach checks the actual slot before offering terms.
+    fn threshold(&self, group: Group, job: Option<PlacementTerms>, level: u8) -> u8 {
+        let floor = self.floor[group.index()];
+        if floor != u8::MAX
+            && let Some(job) = job
+            && self.requested[job.position as usize] <= level
+        {
+            return floor.min(level);
+        }
+        floor
+    }
+
     fn read(
         country: &Country,
         club: &Club,
@@ -111,6 +133,7 @@ impl Borrower {
                 .unwrap_or(0);
         }
         let mut looking = [false; Group::COUNT];
+        let mut requested = [u8::MAX; PlayerPositionType::ALL.len()];
         for request in &club.transfer_plan.transfer_requests {
             if matches!(
                 request.status,
@@ -120,11 +143,14 @@ impl Borrower {
             ) && request.reason != TransferNeedReason::DevelopmentSigning
             {
                 looking[request.position.position_group().index()] = true;
+                let min = &mut requested[request.position as usize];
+                *min = (*min).min(request.min_ability);
             }
         }
         Some(Self {
             id: club.id,
             looking,
+            requested,
             loan_budget: (club.finance.balance.balance.max(0) as f64 * 0.15).min(500_000.0),
             floor,
             strongest,
@@ -371,6 +397,7 @@ pub(crate) struct DevelopmentCapacity<'a> {
     groups: [ProjectGroup; Group::COUNT],
     staff_places: f32,
     workload: f32,
+    placement: Option<PlacementTerms>,
     pub(crate) fee_room: f64,
     wage_room: f64,
     seen: FxHashSet<u32>,
@@ -473,6 +500,7 @@ impl<'a> DevelopmentCapacity<'a> {
             groups: Default::default(),
             staff_places,
             workload: 0.0,
+            placement: None,
             fee_room: transfer - reserved,
             wage_room: wage,
             seen: Default::default(),
@@ -700,6 +728,18 @@ impl<'a> DevelopmentCapacity<'a> {
     }
 
     pub(crate) fn for_placement(mut self, player: &Player, date: NaiveDate) -> Self {
+        let fee = self
+            .country
+            .and_then(|c| c.transfer_market.get_listing_by_player(player.id))
+            .map_or(0.0, |l| {
+                FormattingUtils::round_fee(l.asking_price.amount * LoanMoney::OFFER_SHARE)
+            });
+        self.placement = Some(PlacementTerms {
+            position: player.position(),
+            support: player.loan_support(date),
+            subsidy: player.loan_subsidy(),
+            fee,
+        });
         let group = player.position().position_group().index();
         self.groups[group].waiting = 0;
         self.workload = 0.0;
@@ -765,7 +805,9 @@ impl<'a> DevelopmentCapacity<'a> {
                 .then_with(|| a.club.cmp(&b.club))
         });
         for place in &mut places {
-            if let Some(quoted) = original.iter().flatten().find(|p| p.club == place.club) {
+            if self.placement.is_none()
+                && let Some(quoted) = original.iter().flatten().find(|p| p.club == place.club)
+            {
                 place.loan_fee = place.loan_fee.min(quoted.loan_fee);
             }
         }
@@ -788,12 +830,18 @@ impl<'a> DevelopmentCapacity<'a> {
         let fee = FormattingUtils::round_fee(
             LoanPipeline::development_loan_fee(value) * LoanMoney::OFFER_SHARE,
         );
+        let (support, subsidy, fee) = self
+            .placement
+            .map_or((LoanSupport::default(), subsidy, fee), |job| {
+                (job.support, job.subsidy, job.fee)
+            });
         self.borrowers
             .iter()
             .filter_map(move |b| {
+                let floor = b.threshold(group, self.placement, level);
                 if self.workload + 1.0 > self.staff_places
                     || project.occupied.contains(&b.id)
-                    || level.saturating_add(5) < b.floor[group.index()]
+                    || level.saturating_add(5) < floor
                     || !BorrowerPositionDepth::suitable_standard(
                         b.strongest[group.index()],
                         level,
@@ -802,7 +850,7 @@ impl<'a> DevelopmentCapacity<'a> {
                 {
                     return None;
                 }
-                let wage = WageCalculator::loan_wage_split_v2(salary, b.reputation, subsidy).0;
+                let mut wage = support.split(salary, b.reputation, subsidy).0;
                 // Domestic offers can consume room after the world snapshot was taken.
                 let room = self
                     .country
@@ -815,10 +863,20 @@ impl<'a> DevelopmentCapacity<'a> {
                     })
                     .unwrap_or(b.room);
                 let through = b.term.end?;
-                let advantage = (f32::from(level) - f32::from(b.floor[group.index()])) / 65.0;
+                let advantage = (f32::from(level) - f32::from(floor)) / 65.0;
                 // The project can recover its investment through first-team service or resale.
                 // A borrower buying a season of football negotiates against its own loan budget.
+                if self.placement.is_some() && fee > b.loan_budget {
+                    return None;
+                }
                 let fee = fee.min(b.loan_budget);
+                let projected_share = (0.50 + advantage).clamp(0.35, 0.85);
+                if !room.admits(passport, fee, wage)
+                    && support.available(b.id, fee, through)
+                    && support.regular(projected_share, 0.0)
+                {
+                    wage = 0;
+                }
                 room.admits(passport, fee, wage)
                     .then(|| ProspectDestination {
                         country: b.country_id,
@@ -826,7 +884,7 @@ impl<'a> DevelopmentCapacity<'a> {
                         group,
                         borrower_wage: wage,
                         loan_fee: fee.round() as u32,
-                        projected_share: (0.50 + advantage).clamp(0.35, 0.85),
+                        projected_share,
                         available_from: b.term.start,
                         through,
                     })
