@@ -402,6 +402,19 @@ impl TransferNegotiation {
         if counter.personal_terms.is_none() {
             counter.personal_terms = self.current_offer.personal_terms.clone();
         }
+        if self.is_loan
+            && let (Some(previous), Some(revised)) = (
+                &self.current_offer.personal_terms,
+                &mut counter.personal_terms,
+            )
+        {
+            revised.loan_match_fee = revised.loan_match_fee.or(previous.loan_match_fee);
+            revised.borrower_wage = revised.borrower_wage.or(previous.borrower_wage);
+            // Neither side can unilaterally increase the owner's commitment.
+            revised.loan_start_bonus = previous
+                .loan_start_bonus
+                .filter(|_| revised.loan_match_fee != Some(0));
+        }
         if let Some(terms) = self.current_offer.personal_terms.as_ref()
             && (terms.pitch_eligible.is_some() || terms.pitch.is_some())
         {
@@ -625,6 +638,46 @@ mod personal_terms_round_tests {
                 .loan_min_appearances,
             Some(6)
         );
+    }
+
+    #[test]
+    fn loan_fee_changes_require_new_consent_without_raising_the_cap() {
+        use crate::transfers::deal::offer::PersonalTermsOffer;
+        use crate::transfers::loan::StartBonus;
+        let date = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let mut talk = negotiation(date);
+        talk.is_loan = true;
+        let bonus = Some(StartBonus {
+            per_start: 125,
+            limit: 500,
+        });
+        talk.current_offer.personal_terms = Some(PersonalTermsOffer {
+            loan_match_fee: Some(500),
+            borrower_wage: Some(10_000),
+            loan_start_bonus: bonus,
+            ..Default::default()
+        });
+        for (fee, wage) in [(500, 11_000), (600, 11_000), (0, 11_000)] {
+            talk.advance_to_medical(date);
+            let mut counter = talk.current_offer.clone();
+            let terms = counter.personal_terms.as_mut().unwrap();
+            terms.loan_match_fee = Some(fee);
+            terms.borrower_wage = Some(wage);
+            terms.loan_start_bonus = Some(StartBonus {
+                per_start: 1_000,
+                limit: 10_000,
+            });
+            talk.counter_offer(counter);
+            assert!(matches!(talk.phase, NegotiationPhase::PersonalTerms { .. }));
+            assert_eq!(
+                talk.current_offer
+                    .personal_terms
+                    .as_ref()
+                    .unwrap()
+                    .loan_start_bonus,
+                bonus.filter(|_| fee != 0)
+            );
+        }
     }
 
     #[test]

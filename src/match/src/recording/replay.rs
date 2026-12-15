@@ -1,3 +1,4 @@
+use super::keeper::KeeperTracks;
 use crate::scene::field::Field;
 use glam::Vec3;
 use log::error;
@@ -232,6 +233,8 @@ pub struct ChunkPayload {
     pub events: Vec<MatchEvent>,
     #[serde(default)]
     pub states: HashMap<u32, Vec<StateEntry>>,
+    #[serde(default, rename = "keeperMotion")]
+    pub keeper: Option<Box<RawValue>>,
 }
 
 impl ChunkPayload {
@@ -661,6 +664,7 @@ pub struct ReplayTracks {
     pub ball: Track,
     pub players: HashMap<u32, Track>,
     pub states: HashMap<u32, StateTrack>,
+    pub keepers: KeeperTracks,
     pub events: Vec<MatchEvent>,
     /// Index of the first event not yet written to the console.
     pub next_event: usize,
@@ -676,7 +680,7 @@ impl ReplayTracks {
     /// handed back is the hundred thousand samples that would otherwise stop
     /// the page.
     pub fn absorb(&mut self, chunk: ChunkPayload) -> HashMap<u32, Box<RawValue>> {
-        self.absorb_envelope(chunk.ball, chunk.events, chunk.states);
+        self.absorb_envelope(chunk.ball, chunk.events, chunk.states, chunk.keeper);
         chunk.players
     }
 
@@ -689,7 +693,9 @@ impl ReplayTracks {
         ball: Vec<Sample>,
         events: Vec<MatchEvent>,
         states: HashMap<u32, Vec<StateEntry>>,
+        keeper: Option<Box<RawValue>>,
     ) {
+        self.keepers.absorb(keeper.as_deref());
         self.ball.merge(ball);
         for (player_id, entries) in states {
             self.states.entry(player_id).or_default().merge(entries);
@@ -758,6 +764,7 @@ impl ReplayTracks {
     /// round again.
     pub fn keep_within(&mut self, spans: &[(f64, f64)]) {
         self.ball.keep_within(spans);
+        self.keepers.keep_within(spans);
         for track in self.players.values_mut() {
             track.keep_within(spans);
         }
@@ -783,7 +790,8 @@ impl ReplayTracks {
     /// [`MemoryBill`](crate::app::bill::MemoryBill).
     pub fn resident_bytes(&self) -> usize {
         let sample = size_of::<Sample>();
-        self.ball.capacity() * sample
+        self.keepers.resident_bytes()
+            + self.ball.capacity() * sample
             + self
                 .players
                 .values()

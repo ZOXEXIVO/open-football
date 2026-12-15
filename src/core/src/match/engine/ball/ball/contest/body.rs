@@ -57,7 +57,7 @@ use crate::r#match::PlayerSide;
 use crate::r#match::engine::ball::ball::boundary::frame::GoalFrame;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::knock_diag::KnockSource;
-use crate::r#match::engine::ball::ball::{Ball, BallRoll};
+use crate::r#match::engine::ball::ball::{Ball, BallRoll, KeeperContact, KeeperResult};
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
@@ -249,6 +249,20 @@ impl KeeperBody {
     /// only his hips move. A keeper down injured, or still on the floor
     /// after a dive, is flat out where he lies.
     fn topple(player: &MatchPlayer) -> f32 {
+        if let Some(m) = player.keeper_motion
+            && let Some(a) = m.action.filter(|a| a.goes_down())
+        {
+            let inclination = if a.flying() {
+                // A drive under the bar needs an almost upright shoulder
+                // until the tip. Roll onto the side on the way down.
+                let high = ((a.target.z - 0.8) / 1.45).clamp(0.0, 1.0);
+                let descending = m.now.saturating_sub(a.meeting) as f32 / 200.0;
+                1.0 - 0.92 * high * (1.0 - descending).max(0.0)
+            } else {
+                1.0
+            };
+            return a.extension(m.now) * inclination;
+        }
         match player.state {
             PlayerState::Goalkeeper(GoalkeeperState::Diving) => {
                 ((player.in_state_time as f32 + Self::TOPPLE_AT_TAKEOFF) / Self::TOPPLE_TICKS)
@@ -267,6 +281,14 @@ impl KeeperBody {
     /// read, and the fallback is the axis a keeper's dive lies along
     /// essentially always: across his goal, which on this pitch is `y`.
     fn lie(player: &MatchPlayer) -> Vector3<f32> {
+        if let Some(m) = player.keeper_motion {
+            if let Some(a) = m.action {
+                return a.axis;
+            }
+            if player.velocity.xy().norm() <= 0.05 {
+                return m.facing;
+            }
+        }
         let speed = player.velocity.x.hypot(player.velocity.y);
         if speed > 0.05 {
             Vector3::new(player.velocity.x / speed, player.velocity.y / speed, 0.0)
@@ -565,6 +587,36 @@ impl KeeperBody {
 /// might advance to. A width he simply HAS does not divide out.
 pub struct KeeperSpread;
 
+impl KeeperBody {
+    /// A set man still has the step modelled by SaveModel. Once he has
+    /// pushed, only the span on the committed side remains. Work in metres
+    /// to test the closest point of this tick's swept ball.
+    pub(crate) fn reaches_shot(
+        player: &MatchPlayer,
+        from: Vector3<f32>,
+        step: Vector3<f32>,
+    ) -> bool {
+        let Some(m) = player.keeper_motion else {
+            return true;
+        };
+        let Some(a) = m.action.filter(|a| a.goes_down()) else {
+            return true;
+        };
+        let d = Self::metric(from - player.position);
+        let v = Self::metric(step);
+        let t = (-d.dot(&v) / v.norm_squared().max(1.0e-6)).clamp(0.0, 1.0);
+        let at = d + v * t;
+        let over = a.extension(m.now);
+        let along = at.dot(&a.axis);
+        let side = at.x * a.axis.y - at.y * a.axis.x;
+        let width = 0.95 + 0.55 * over;
+        let high = (2.45 - 1.6 * Self::topple(player)) + player.height;
+        at.z <= high
+            && along >= -0.95 + over * 0.50
+            && (along / width).powi(2) + (side / 1.05).powi(2) <= 1.0
+    }
+}
+
 impl KeeperSpread {
     /// Half the goal he covers spread, in metres — no dive, no time,
     /// legs and arms out.
@@ -738,6 +790,11 @@ impl Ball {
             return;
         }
 
+        self.keeper_contacts.push(KeeperContact {
+            id: keeper_id,
+            result: KeeperResult::Block,
+            centre: hit.position,
+        });
         KeeperBody::rebound(self, &hit, cushion);
         // A ball that has come off a man who was not gathering it. See
         // [`knock_diag`](crate::r#match::engine::ball::ball::knock_diag) —

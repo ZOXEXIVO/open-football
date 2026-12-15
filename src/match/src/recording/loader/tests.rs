@@ -157,6 +157,7 @@ fn worker_and_fallback_yield_after_a_player_then_resume_without_losing_height() 
                 }],
                 events: Vec::new(),
                 states: HashMap::new(),
+                keeper: None,
                 positions: vec![10., 7., 9., 0., 10., 2., 1., 1.5],
                 spans: vec![(4, 0, 1), (6, 1, 1)],
             },

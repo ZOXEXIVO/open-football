@@ -24,6 +24,9 @@ use build::Variants;
 mod dive;
 pub(crate) mod figure;
 mod garment;
+mod gloves;
+use gloves::ArmPose;
+pub(crate) use gloves::Gloves;
 mod head;
 pub(crate) mod rig;
 pub(crate) use head::Head;
@@ -3239,6 +3242,7 @@ pub struct Gait {
     /// too, and should. What he must not also do is put his hands up in a
     /// goalkeeper's set, which is what [`Joint::armed`] would give him.
     pub keeper: f32,
+    pub(crate) gloves: Option<Gloves>,
     /// **How THIS step differs from the last one**, −1..1 on each axis: `x`
     /// for the arms, `y` for the legs. Zero for a man standing still, and
     /// for every hand-written fixture.
@@ -3347,6 +3351,7 @@ impl Gait {
             hop: 0.0,
             land: 0.0,
             keeper: 0.0,
+            gloves: None,
             jitter: Vec2::ZERO,
             stance: 0.0,
             pivot: 0.0,
@@ -3441,6 +3446,7 @@ impl Gait {
 /// to the bit.
 #[derive(Clone, Copy)]
 pub struct Posture {
+    arms: Option<ArmPose>,
     opened: f32,
     turn: Quat,
     rise: f32,
@@ -3481,6 +3487,7 @@ impl Posture {
         let mut harmonic = *gait;
         harmonic.cadence *= 2.0;
         let mut posture = Posture {
+            arms: None,
             opened,
             turn: Quat::from_rotation_y(opened),
             rise: Joint::rise(gait, reach),
@@ -3498,6 +3505,9 @@ impl Posture {
             arm_drive: 0.12 * Joint::loading(gait),
         };
         posture.roll = (posture.list(1.0) - posture.list(-1.0)) / (2.0 * Physique::HIP_SPREAD);
+        if let Some(gloves) = gait.gloves {
+            posture.arms = Some(gloves.solve(gait, &posture));
+        }
         posture
     }
 
@@ -4662,6 +4672,11 @@ impl Joint {
     /// standing still, which is what lets a player come to a stop without an
     /// idle animation to blend into.
     pub fn pose_in(&self, gait: &Gait, posture: &Posture) -> Quat {
+        if let Some(arms) = &posture.arms
+            && let Some(rotation) = arms.rotation(self)
+        {
+            return rotation;
+        }
         // The left leg is half a cycle behind the right.
         let leg = gait.phase + if self.side < 0.0 { PI } else { 0.0 };
 
@@ -5636,6 +5651,9 @@ impl Joint {
             * free
             * (gait.idle * 1.3 + index as f32 * 0.8 + self.side * 0.6 + gait.phase * gait.run)
                 .sin();
+        if let Some(target) = gait.gloves {
+            grip += (target.closure - grip) * target.weight(self.side);
+        }
         grip = grip.clamp(0.0, 1.0);
         let fan = Self::fan(gait) * (1.0 - pointing);
         // Not every finger does the same thing, and that is most of

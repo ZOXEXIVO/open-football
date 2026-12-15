@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod awards;
 mod career;
+mod competition;
 pub mod contract;
 pub mod events;
 pub mod get;

@@ -14,6 +14,8 @@ use crate::r#match::{
     SubstitutionInfo,
 };
 use crate::shared::indexes::CountryLookupIndex;
+use crate::transfers::deal::offer::PersonalTermsOffer;
+use crate::transfers::loan::StartBonus;
 use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer, TestTeam};
 use crate::world::SimulatorData;
 use crate::{
@@ -341,12 +343,63 @@ fn loan_fees_settle_from_the_contract_on_starts_and_cameos() {
 }
 
 #[test]
+fn a_start_bonus_stays_separate_from_the_contract_fee_and_ends_at_its_limit() {
+    let mut world = Madrid::world();
+    let date = world.date.date();
+    world.player_mut(Madrid::PLAYER).unwrap().contract =
+        Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+    let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 1, 200, 0.0, 0, None);
+    deal.is_loan = true;
+    deal.personal_terms = Some(PersonalTermsOffer {
+        loan_match_fee: Some(1_000),
+        loan_start_bonus: Some(StartBonus {
+            per_start: 300,
+            limit: 600,
+        }),
+        ..Default::default()
+    });
+    assert!(TransferExecutor::one(&mut world, &deal, date));
+    world.reconcile_indexes();
+    for (day, starter, expected) in [
+        (2, true, 1300),
+        (3, false, 1700),
+        (4, true, 3000),
+        (5, true, 4000),
+    ] {
+        let mut result = Madrid::fixture(Madrid::BORROWER, day, CompetitionKind::League, None);
+        if starter {
+            Madrid::start(&mut result, 90);
+        } else {
+            Madrid::cameo(&mut result, 18);
+        }
+        for _ in 0..2 {
+            Madrid::play(&mut world, &mut result.clone());
+            assert_eq!(
+                world.club(100).unwrap().finance.balance.expense_loan_fees,
+                expected
+            );
+            assert_eq!(
+                world.club(200).unwrap().finance.balance.income_loan_fees,
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn a_domestic_league_appearance_settles_both_sides_of_a_foreign_loan_fee_once() {
     let mut world = Madrid::world_with_borrower(true);
     let p = world.player_mut(Madrid::PLAYER).unwrap();
     p.contract = Some(PlayerClubContract::new(77_600, Madrid::date(30)));
     let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 2, 200, 0.0, 0, None);
     deal.is_loan = true;
+    deal.personal_terms = Some(PersonalTermsOffer {
+        loan_start_bonus: Some(StartBonus {
+            per_start: 300,
+            limit: 600,
+        }),
+        ..Default::default()
+    });
     let date = world.date.date();
     assert!(TransferExecutor::one(&mut world, &deal, date));
     world.reconcile_indexes();
@@ -359,34 +412,98 @@ fn a_domestic_league_appearance_settles_both_sides_of_a_foreign_loan_fee_once() 
         .loan_fee_for_appearance(true);
     assert!(fee > 0);
 
-    let mut result = Madrid::fixture(Madrid::BORROWER, 2, CompetitionKind::League, None);
-    Madrid::start(&mut result, 90);
-    world.date = Madrid::date(2).and_time(world.date.time());
-    let mut country_result = CountryResult::new(2, Vec::new(), Vec::new());
-    let country = &mut world.continents[0].countries[1];
-    let lookup = CountryLookupIndex::build(country);
-    let mut ctx = CountryProcessCtx {
-        country,
-        date: world.date,
-        country_info_ref: &world.country_info,
-        indexes_ref: world.indexes.as_ref(),
-        deferred: &mut country_result.deferred_global_ops,
-        lookup: Some(&lookup),
-    };
-    for _ in 0..2 {
-        LeagueResult::with_match_result(1, LeagueTableResult {}, vec![result.clone()])
-            .process_local(&mut ctx, &mut Vec::new());
+    for day in 2..=4 {
+        let mut result = Madrid::fixture(Madrid::BORROWER, day, CompetitionKind::League, None);
+        Madrid::start(&mut result, 90);
+        world.date = Madrid::date(day).and_time(world.date.time());
+        let starts = i64::from(day - 1);
+        let expected = i64::from(fee) * starts + 300 * starts.min(2);
+        // Replay on both sides of the world drain.
+        for _ in 0..2 {
+            let previous = world.club(200).unwrap().finance.balance.income_loan_fees;
+            let mut country_result = CountryResult::new(2, Vec::new(), Vec::new());
+            let country = &mut world.continents[0].countries[1];
+            let lookup = CountryLookupIndex::build(country);
+            let mut ctx = CountryProcessCtx {
+                country,
+                date: world.date,
+                country_info_ref: &world.country_info,
+                indexes_ref: world.indexes.as_ref(),
+                deferred: &mut country_result.deferred_global_ops,
+                lookup: Some(&lookup),
+            };
+            for _ in 0..2 {
+                LeagueResult::with_match_result(1, LeagueTableResult {}, vec![result.clone()])
+                    .process_local(&mut ctx, &mut Vec::new());
+            }
+            assert_eq!(
+                world.club(200).unwrap().finance.balance.income_loan_fees,
+                previous
+            );
+            country_result.process(&mut world, &mut SimulationResult::new());
+            assert_eq!(
+                world.club(100).unwrap().finance.balance.expense_loan_fees,
+                expected
+            );
+            assert_eq!(
+                world.club(200).unwrap().finance.balance.income_loan_fees,
+                expected
+            );
+        }
     }
-    assert_eq!(world.club(200).unwrap().finance.balance.income_loan_fees, 0);
-    country_result.process(&mut world, &mut SimulationResult::new());
-    assert_eq!(
-        world.club(100).unwrap().finance.balance.expense_loan_fees,
-        i64::from(fee)
-    );
-    assert_eq!(
-        world.club(200).unwrap().finance.balance.income_loan_fees,
-        i64::from(fee)
-    );
+}
+
+#[test]
+fn the_start_bonus_follows_the_borrowing_senior_side_only() {
+    let mut world = Madrid::world();
+    let date = world.date.date();
+    world.player_mut(Madrid::PLAYER).unwrap().contract =
+        Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+    let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 1, 200, 0.0, 0, None);
+    deal.is_loan = true;
+    deal.personal_terms = Some(PersonalTermsOffer {
+        loan_match_fee: Some(1_000),
+        loan_start_bonus: Some(StartBonus {
+            per_start: 300,
+            limit: 600,
+        }),
+        ..Default::default()
+    });
+    assert!(TransferExecutor::one(&mut world, &deal, date));
+    world.reconcile_indexes();
+    for (day, team, kind) in [
+        (2, Madrid::YOUTH, CompetitionKind::League),
+        (3, Madrid::CASTILLA, CompetitionKind::League),
+        (4, Madrid::TEAM, CompetitionKind::DomesticCup),
+        (5, Madrid::BORROWER, CompetitionKind::Friendly),
+        (6, Madrid::BORROWER, CompetitionKind::International),
+        (7, Madrid::BORROWER, CompetitionKind::League),
+        (8, Madrid::BORROWER, CompetitionKind::DomesticCup),
+    ] {
+        let mut result = Madrid::fixture(team, day, kind, None);
+        if day == 7 {
+            result
+                .details
+                .as_mut()
+                .unwrap()
+                .left_team_players
+                .substitutes
+                .push(Madrid::PLAYER);
+        } else {
+            Madrid::start(&mut result, 90);
+        }
+        Madrid::play(&mut world, &mut result);
+        let contract = world
+            .player(Madrid::PLAYER)
+            .unwrap()
+            .contract_loan
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            contract.loan_payments.as_ref().unwrap().earned,
+            if day == 8 { 300 } else { 0 }
+        );
+    }
 }
 
 #[test]

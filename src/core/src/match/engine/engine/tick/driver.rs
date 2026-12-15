@@ -60,6 +60,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         tick_ctx: &mut GameTickContext,
         events: &mut EventCollection,
     ) {
+        field.ball.keeper_contacts.clear();
         events.clear();
 
         let prof_t = PhaseProf::enabled().then(Instant::now);
@@ -170,6 +171,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             #[cfg(feature = "match-logs")]
             relocation.at(field, tc::STAGE_L_SET_PIECE2);
         }
+        match_data.capture_keepers(field, context.total_match_time);
         #[cfg(feature = "match-logs")]
         Self::sample_censuses(field, context);
 
@@ -228,6 +230,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         tick_ctx: &mut GameTickContext,
         events: &mut EventCollection,
     ) {
+        field.ball.keeper_contacts.clear();
         let prof_on = PhaseProf::enabled();
 
         let t = prof_on.then(Instant::now);
@@ -371,6 +374,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         Self::apply_pending_set_piece_teleport(field);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_SET_PIECE_POST);
+        match_data.capture_keepers(field, context.total_match_time);
         #[cfg(feature = "match-logs")]
         Self::sample_censuses(field, context);
         if let Some(t) = t {

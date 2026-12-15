@@ -97,10 +97,11 @@ impl MatchdayPhase {
         data.share_scout_tips(today);
         let world_pool = Self::world_player_pool(data, today, window_open_somewhere);
         let world_index = WorldPoolIndex::build(&world_pool).with_development(data);
-        if window_open_somewhere
-            && let Some(market) = WorldPool::new(&world_pool, &world_index).development
-        {
-            LoanPipeline::review_placements(data, market, today);
+        if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
+            market.reconcile_incentives(data);
+            if window_open_somewhere {
+                LoanPipeline::review_placements(data, market, today);
+            }
         }
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);
         let placement_reach = if window_open_somewhere {

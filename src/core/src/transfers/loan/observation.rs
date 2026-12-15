@@ -142,3 +142,45 @@ impl LoanLook {
         true
     }
 }
+
+/// Independent from the compact mask of repeated candidate checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outreach {
+    Review {
+        keeper: bool,
+        jobs: usize,
+        reason: &'static str,
+    },
+    Reply(&'static str),
+    Quote {
+        ordinary: u32,
+        extra: u32,
+        cap: u32,
+        expected: u64,
+        net: u64,
+    },
+    Paid {
+        extra: u32,
+        debit: i64,
+        credit: i64,
+    },
+}
+
+#[cfg(any(feature = "career-census", test))]
+static OUTREACH: OnceLock<fn(LoanLook, Outreach)> = OnceLock::new();
+
+impl LoanLook {
+    #[cfg(any(feature = "career-census", test))]
+    pub fn install_outreach(observer: fn(Self, Outreach)) -> bool {
+        OUTREACH.set(observer).is_ok()
+    }
+
+    pub(crate) fn outreach(self, event: Outreach) {
+        #[cfg(any(feature = "career-census", test))]
+        if let Some(record) = OUTREACH.get() {
+            record(self, event);
+        }
+        #[cfg(not(any(feature = "career-census", test)))]
+        let _ = event;
+    }
+}

@@ -385,3 +385,45 @@ The same dated career facts SHALL produce the same ordered rows and statistics b
 - **WHEN** an established Juventus player plays eight games on loan at Bari, returns without a match and goes to Palermo on loan for twelve games in the same campaign
 - **THEN** Palermo with twelve precedes Bari with eight, both marked as loans
 - **AND** Juventus remains visible in the previous season with no new empty row between the loans
+
+### Requirement: Player statistics distinguish the competitions played
+
+The player’s current-season club statistics SHALL combine contributions only when they belong to the same competition and kind. Competition identity SHALL survive changes of team, country, squad and loan status. Separate leagues SHALL retain separate figures even if they share a display name. Repeated spells in the same competition SHALL contribute to one season total for that competition. Each appearance and its statistics SHALL contribute exactly once, including when a closed spell and the live spell are both present.
+
+#### Scenario: Two senior divisions and a return
+
+- **WHEN** a player starts four games in one division, nine in a second division and two more in the first division in the same season
+- **THEN** the first division records six starts and the second records nine
+- **AND** a previous season’s games in either division contribute nothing
+
+#### Scenario: The same competition for two clubs
+
+- **WHEN** a player starts twice for one club and appears once as a substitute for another in the same league and season, with ratings of 6, 7 and 8
+- **THEN** that league records two starts, one substitute appearance and a display average of 7.00
+- **AND** career history keeps each club’s own games
+
+#### Scenario: Two leagues have the same name
+
+- **WHEN** a player starts in two different competitions both displayed as Premier League, with one clean sheet in the first and two goals conceded in the second
+- **THEN** the player has two competition records, each with one start and only its own goalkeeper figures
+
+### Requirement: Friendly and youth games retain their club and competition
+
+The player’s record SHALL preserve each known friendly or youth competition within the club, campaign, historical division and loan or permanent spell it belongs to. When a squad has no separate career identity, the record SHALL associate its games with the club’s main registration and keep the competition the player appeared in. The breakdown SHALL retain the same contributions before and after transfer, loan return, season rollover or a repeat read. These games SHALL contribute zero official senior appearances and SHALL NOT make an otherwise hidden registration visible.
+
+#### Scenario: A youth appearance has a recorded loan
+
+- **WHEN** match records show two starts in the borrowing club’s U19 league during an active loan
+- **THEN** the loan’s competition breakdown has two U19 starts even with zero senior games
+- **AND** the owner and any permanent spell at the borrower receive none of those starts
+
+#### Scenario: Multiple friendly competitions in one spell
+
+- **WHEN** a player starts one U18 league match, appears once as a substitute in a different youth league and plays an unnamed preseason friendly in the same spell
+- **THEN** the breakdown has a separate line for each youth league and one generic friendly line
+- **AND** closing the spell preserves each line’s appearances and performance figures once
+
+#### Scenario: Older records lack a reliable competition
+
+- **WHEN** an earlier spell has an indivisible friendly total without a reliable competition identity and a later spell has two identified U19 games
+- **THEN** the older total remains available once as unidentified friendly play and the U19 competition receives only the two known games

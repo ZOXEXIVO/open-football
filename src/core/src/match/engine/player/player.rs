@@ -29,6 +29,7 @@ use crate::r#match::midfielders::states::shared::MidfielderCondition;
 use crate::r#match::player::diagnostics::defender_census::BackLine;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::{self, M_PER_UNIT};
+use crate::r#match::player::keeper_motion::KeeperMotion;
 use crate::r#match::player::memory::PlayerMemory;
 use crate::r#match::player::state::{PlayerMatchState, PlayerState};
 use crate::r#match::player::statistics::MatchPlayerStatistics;
@@ -128,6 +129,8 @@ pub struct MatchPlayer {
     /// on a split-step as a man already thrown at the ball. See
     /// [`MatchPlayer::hop`] and `KeeperSplitStep`.
     pub hop_apex: f32,
+    /// Present only on the player currently assigned to goal.
+    pub keeper_motion: Option<KeeperMotion>,
     /// The `y`, on the goal line, a goalkeeper has committed his dive to
     /// — `Some` only while he is in `Diving` and only when the dive was a
     /// GUESS rather than a read. See `KeeperPenaltyStance` and
@@ -762,6 +765,7 @@ impl MatchPlayer {
             vertical_speed: 0.0,
             height: 0.0,
             hop_apex: 0.0,
+            keeper_motion: None,
             dive_aim: None,
             tactical_position: TacticalPositions::new(position, None),
             side: None,
@@ -863,6 +867,7 @@ impl MatchPlayer {
             vertical_speed: 0.0,
             height: 0.0,
             hop_apex: 0.0,
+            keeper_motion: None,
             dive_aim: None,
             tactical_position: TacticalPositions::new(tactical_position, side),
             side,
@@ -1575,6 +1580,7 @@ impl MatchPlayer {
     }
 
     pub fn set_default_state(&mut self, source: TransitionSource) {
+        self.reset_keeper_motion();
         let default = Self::default_state(self.tactical_position.current_position);
         // A restart rebuilds the formation: kickoff, goal reset, half or
         // extra-time restart, a substitute walking on. The player is
@@ -1804,6 +1810,10 @@ impl MatchPlayer {
 
     #[inline]
     pub fn move_to(&mut self) {
+        if let Some(mut motion) = self.keeper_motion {
+            motion.integrate(self);
+            self.keeper_motion = Some(motion);
+        }
         #[cfg(debug_assertions)]
         let old_position = self.position;
 
@@ -1865,6 +1875,10 @@ impl MatchPlayer {
         // earlier tick (before the velocity guard was in place, or from
         // external code paths), reset to the player's tactical start
         // position. The player briefly teleports rather than vanishing.
+        if let Some(mut motion) = self.keeper_motion {
+            motion.finish_step(self);
+            self.keeper_motion = Some(motion);
+        }
         if !self.position.x.is_finite() || !self.position.y.is_finite() {
             // Counted, and it must read ZERO. A salvage is a teleport of
             // arbitrary size, but it only ever fires on a position that is

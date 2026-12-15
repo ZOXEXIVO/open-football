@@ -281,17 +281,6 @@ impl Player {
     /// [`Self::record_match_stats`] through
     /// [`PlayerStatistics::record_match_line`].
     fn record_match_appearance(&mut self, o: &MatchOutcome<'_>) {
-        // Tag the spell with the league_slug of the friendly we just
-        // played, so a later `drain_match_stats` can stamp the canonical
-        // Friendly ledger entry with the real source — youth-league
-        // loanees keep their "U19 League" breakdown label after the
-        // loan ends. Empty slugs (senior pre-season friendlies) are
-        // ignored so the drain falls back to the team's league_slug
-        // and the row renders as the generic "Friendly".
-        if o.is_friendly && !o.competition_slug.is_empty() {
-            self.friendly_source_slug = Some(o.competition_slug.to_string());
-        }
-
         // Senior-debut check runs before the counters bump so "first
         // official appearance" is still readable from the buckets.
         if !o.is_friendly {
@@ -374,18 +363,23 @@ impl Player {
         // every downstream consumer of `effective_rating` saw the
         // dampened value, leaving the user staring at two different
         // numbers for the same match.
-        let s = self.match_stats_bucket_mut(o, home_slug);
-        if let Some(evidence) = &o.appearance {
-            s.add_appearance_evidence(evidence.clone());
+        let record = |stats: &mut PlayerStatistics| {
+            if let Some(evidence) = &o.appearance {
+                stats.add_appearance_evidence(evidence.clone());
+            }
+            stats.record_match_line(
+                o.stats,
+                o.effective_rating,
+                is_starter,
+                o.is_motm,
+                is_goalkeeper,
+                o.team_goals_against,
+            );
+        };
+        if o.is_friendly {
+            record(self.friendly_entry_mut(o));
         }
-        s.record_match_line(
-            o.stats,
-            o.effective_rating,
-            is_starter,
-            o.is_motm,
-            is_goalkeeper,
-            o.team_goals_against,
-        );
+        record(self.match_stats_bucket_mut(o, home_slug));
     }
 
     /// Lay a match event down in memory alongside the mood event it

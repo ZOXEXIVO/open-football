@@ -6,7 +6,6 @@ use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::engine::ball::ball::AerialReach;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::flight_diag::FlightDiag;
-use crate::r#match::engine::flow::goal::GOAL_HEIGHT;
 use crate::r#match::events::EventCollection;
 use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::goalkeepers::states::shared::{KeeperDebug, KeeperSplitStep};
@@ -24,7 +23,8 @@ use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::ChallengeKind;
 use crate::r#match::{
-    ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort, StateProcessingResult,
+    ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort,
+    StateProcessingContext, StateProcessingResult,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperActionDiag;
@@ -586,7 +586,8 @@ impl PlayerMatchState {
 
         Self::apply_split_step(player, player_position_group, tick_context);
 
-        if let Some(velocity) = state_change_result.velocity {
+        if state_change_result.velocity.is_some() || player.keeper_motion.is_some() {
+            let velocity = state_change_result.velocity.unwrap_or_default();
             Self::apply_velocity(
                 player,
                 context,
@@ -806,8 +807,6 @@ impl PlayerMatchState {
         chain_dive: Option<f32>,
         chain_claim: Option<ClaimIntent>,
     ) {
-        #[cfg(not(feature = "match-logs"))]
-        let _ = context;
         Self::change_state(player, state);
         // A committed dive keeps the side it committed to for as long
         // as it lasts, and no longer — see `MatchPlayer::dive_aim`.
@@ -838,7 +837,16 @@ impl PlayerMatchState {
         // and outside everything below — see `MatchPlayer::vertical_speed`
         // for why a metric axis cannot travel inside a vector the
         // horizontal speed limits are going to normalise.
-        let aerial_height = Self::aerial_height(player, tick_context, state);
+        if let Some(mut motion) = player.keeper_motion {
+            motion.commit(&StateProcessingContext {
+                player,
+                context,
+                tick_context,
+                in_state_time: player.in_state_time,
+            });
+            player.keeper_motion = Some(motion);
+        }
+        let aerial_height = tick_context.positions.ball.position.z;
         let apex = Self::leap_apex(player, state, aerial_height);
         #[cfg(feature = "match-logs")]
         if matches!(
@@ -853,31 +861,6 @@ impl PlayerMatchState {
         if let Some(apex) = apex {
             player.leap(apex);
         }
-    }
-
-    fn aerial_height(
-        player: &MatchPlayer,
-        tick_context: &GameTickContext,
-        state: PlayerState,
-    ) -> f32 {
-        // How high the ball will be when he MEETS it. For everybody
-        // else that is where it is now; for a keeper leaving his feet
-        // at a shot in flight it is the projected crossing height,
-        // because that is the whole difference between a dive along
-        // the floor and one into the top corner — and the ball is
-        // typically fifteen metres away and still climbing at the
-        // moment he commits (see `KeeperShotDive`).
-        let mut aerial_height = tick_context.positions.ball.position.z;
-        if state == PlayerState::Goalkeeper(GoalkeeperState::Diving)
-            && let Some(target) = tick_context
-                .ball
-                .cached_shot_target
-                .as_ref()
-                .filter(|t| Some(t.defending_side) == player.side)
-        {
-            aerial_height = target.goal_line_z;
-        }
-        aerial_height
     }
 
     #[cfg(feature = "match-logs")]
@@ -943,7 +926,17 @@ impl PlayerMatchState {
             player_position_group,
             state_change_result,
         );
-        Self::integrate_velocity(player, context, player_position_group, &ceiling, velocity);
+        if let Some(motion) = player.keeper_motion {
+            let ctx = StateProcessingContext {
+                player,
+                context,
+                tick_context,
+                in_state_time: player.in_state_time,
+            };
+            player.keeper_motion = Some(motion.request(&ctx, velocity, ceiling.max_speed));
+        } else {
+            Self::integrate_velocity(player, context, &ceiling, velocity);
+        }
     }
 
     fn speed_ceiling(
@@ -1159,7 +1152,6 @@ impl PlayerMatchState {
     fn integrate_velocity(
         player: &mut MatchPlayer,
         context: &MatchContext,
-        player_position_group: PlayerFieldPositionGroup,
         ceiling: &SpeedCeiling,
         velocity: Vector3<f32>,
     ) {
@@ -1173,9 +1165,7 @@ impl PlayerMatchState {
         let finite = velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite();
         let velocity = if finite { velocity } else { Vector3::zeros() };
 
-        if player_position_group == PlayerFieldPositionGroup::Goalkeeper
-            || MovementEffort::ramp_legacy()
-        {
+        if MovementEffort::ramp_legacy() {
             Self::apply_twitch_limit(player, context, ceiling, velocity);
         } else {
             let minute = sc::minute_from_ms(context.total_match_time);
@@ -1293,33 +1283,8 @@ impl PlayerMatchState {
     ) {
     }
 
-    /// How high a player takes himself, in metres, on entering `state` —
-    /// `None` for every state that keeps both feet on the grass.
-    ///
-    /// Scaled by `jumping`, which is the attribute that means exactly this.
-    /// The numbers are the rise of the player's HIPS, so they can be checked
-    /// against a human being: a poor leaper gets about a third of a metre off
-    /// the ground and a good one three quarters, which puts a keeper's gloves
-    /// comfortably over a 2.44 m crossbar.
-    ///
-    /// # Outfielders used to be in the `None` arm, all of them
-    ///
-    /// Only the two goalkeeper states below ever left the ground. Every
-    /// header in the engine — a centre-back attacking a corner, a striker
-    /// meeting a cross, a midfielder winning a second ball — was played by
-    /// a man standing perfectly still while the ball passed through him,
-    /// because `Heading` resolved as a skill roll and nothing in it ever
-    /// touched the vertical axis. The state machine already had the
-    /// mechanism; the heading states simply were not listed.
-    ///
-    /// A header is a TIMED jump, not a maximal one, so the apex asked for
-    /// here is the one that brings the player's head to the ball
-    /// ([`AerialReach::leap_for`]) rather than the highest he could
-    /// manage. A ball he can already reach standing gets no jump at all,
-    /// which is correct and is why the helper returns zero rather than a
-    /// token hop.
+    /// Headers use the same timed rise as before. Keeper launches have their own load.
     fn leap_apex(player: &MatchPlayer, state: PlayerState, ball_height: f32) -> Option<f32> {
-        let spring = ((player.skills.physical.jumping - 1.0) / 19.0).clamp(0.0, 1.0);
         match state {
             // Every outfield aerial challenge. The apex is measured from
             // the ball, so a low header is a low jump and a ball at the
@@ -1330,27 +1295,6 @@ impl PlayerMatchState {
                 let apex =
                     AerialReach::header_leap_for(ball_height, player.skills.physical.jumping);
                 (apex > 0.0).then_some(apex)
-            }
-            // A standing leap at a cross or a corner — the one moment a
-            // keeper is going straight up.
-            PlayerState::Goalkeeper(GoalkeeperState::Jumping) => Some(0.34 + spring * 0.41),
-            // A dive is leaving your feet, and that is as true of a save
-            // along the floor as of one into the top corner — what the height
-            // of the ball changes is how far he still has to climb, not
-            // whether he takes off at all. Hence a floor and then a term
-            // measured against the crossbar, the highest a shot can be and
-            // still be worth diving for.
-            //
-            // The floor is also load-bearing downstream. `PreparingForSave`
-            // shares this state's speed band and reaches the same 12 m/s
-            // shuffling along the line, so nothing in a position track can
-            // tell the two apart — measured, a speed-and-direction test got
-            // 2 of 10 real dives and fired constantly on the shuffle. Leaving
-            // the ground is the one thing only a dive does, so it has to
-            // actually register.
-            PlayerState::Goalkeeper(GoalkeeperState::Diving) => {
-                let high = (ball_height / GOAL_HEIGHT).clamp(0.0, 1.0);
-                Some(0.16 + spring * 0.14 + high * (0.10 + spring * 0.24))
             }
             _ => None,
         }

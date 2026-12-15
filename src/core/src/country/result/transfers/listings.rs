@@ -8,6 +8,7 @@ use crate::club::team::squad::{SquadAssetClass, SquadAssetProtection, SquadEvide
 use crate::club::{StrandedEffect, StrandedListing, StrandedMarket};
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::TransferWindowManager;
+use crate::transfers::loan::LoanPipeline;
 use crate::transfers::loan::guard::LoanAssetGuard;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::{LoanOutReason, TransferTrace};
@@ -1495,7 +1496,11 @@ impl ListingPass {
                     listing_type: TransferListingType::Loan,
                     reason: "dec_reason_club_listed".to_string(),
                     decided_by: scope.decided_by.clone(),
-                    loan_purpose: Some(LoanOutReason::LackOfPlayingTime),
+                    loan_purpose: Some(
+                        player
+                            .loan_purpose()
+                            .unwrap_or(LoanOutReason::LackOfPlayingTime),
+                    ),
                 });
             }
             Some(existing) => {
@@ -1674,7 +1679,18 @@ impl ListingPass {
                     .iter_mut()
                     .find(|c| c.id == listing_data.club_id)
             {
-                club.on_pathway_loan_staged(listing_data.player_id, purpose, date);
+                let id = listing_data.player_id;
+                // Publication acknowledges the coach's decision. A badge can
+                // also arrive without any prior decision from the pathway.
+                if !club
+                    .transfer_plan
+                    .loan_out_candidates
+                    .iter()
+                    .any(|c| c.player_id == id && c.from_pathway)
+                {
+                    club.on_pathway_loan_staged(id, purpose, date);
+                }
+                LoanPipeline::list_loan_out_candidate(country, listing_data.club_id, id, date);
             }
 
             for club in &mut country.clubs {
@@ -2259,6 +2275,9 @@ impl ListingBars {
         }
     }
 }
+
+#[cfg(test)]
+mod outreach;
 
 #[cfg(test)]
 mod tests {

@@ -1,3 +1,6 @@
+mod keeper_motion;
+
+use keeper_motion::KeeperTrack;
 use nalgebra::Vector3;
 use rustc_hash::FxHashMap;
 use serde::Serializer;
@@ -327,6 +330,7 @@ impl Serialize for PlayerStateEntry {
 
 #[derive(Debug, Clone)]
 pub struct ResultMatchPositionData {
+    keeper_motion: KeeperTrack,
     ball: Vec<ResultPositionDataItem>,
     players: FxHashMap<u32, Vec<ResultPositionDataItem>>,
     passes: Vec<PassEventData>,
@@ -444,11 +448,16 @@ impl Serialize for ResultMatchPositionData {
         // Ball, players, the event log where there is one, and the state
         // lines where there are any. See the note below for the fifth key that
         // used to be here and was never read.
-        let field_count = 2 + usize::from(self.track_events) + usize::from(has_states);
+        let keepers = !self.keeper_motion.is_empty();
+        let field_count =
+            2 + usize::from(self.track_events) + usize::from(has_states) + usize::from(keepers);
         let mut map = serializer.serialize_map(Some(field_count))?;
 
         map.serialize_entry("ball", &self.ball)?;
         map.serialize_entry("players", &self.players)?;
+        if keepers {
+            map.serialize_entry("keeperMotion", &self.keeper_motion)?;
+        }
 
         if self.track_events {
             // ⚠ **`passes` is deliberately not written.**
@@ -490,6 +499,7 @@ impl ResultMatchPositionData {
     fn base(track_events: bool, track_positions: bool) -> Self {
         let capacity = if track_positions { 44 } else { 0 };
         ResultMatchPositionData {
+            keeper_motion: KeeperTrack::new(),
             ball: Vec::new(),
             players: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
             passes: Vec::new(),
@@ -674,6 +684,10 @@ impl ResultMatchPositionData {
                 }
             }
 
+            if !chunk.ball.is_empty() || !chunk.players.is_empty() {
+                let windows = self.keeper_windows(start_time, end_time - 1);
+                chunk.keeper_motion = self.keeper_motion.windows(&windows);
+            }
             chunks.push(chunk);
         }
 
@@ -725,6 +739,9 @@ impl ResultMatchPositionData {
         let Some(last) = last else {
             return true;
         };
+        if timestamp == last.timestamp {
+            return false;
+        }
         let since_last = timestamp.saturating_sub(last.timestamp);
         // **A body off the ground is sampled at full rate.** The weighted
         // tolerance is 3.75 cm of height, and a goalkeeper's split-step
@@ -1024,6 +1041,7 @@ impl ResultMatchPositionData {
                 .iter()
                 .any(|(start, end)| timestamp >= *start && timestamp <= *end)
         };
+        self.keeper_motion = self.keeper_motion.windows(segments);
         self.ball.retain(|item| covered(item.timestamp));
         self.players.retain(|_, samples| {
             samples.retain(|item| covered(item.timestamp));

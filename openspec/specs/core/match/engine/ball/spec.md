@@ -250,9 +250,9 @@ A ball coming to its receiver above the deck SHALL be subject to the same rule: 
 - **AND** the ball moves at the receiver's pace from the contact, at no more than a slow walk relative to him
 
 ### Requirement: A carried ball moves with its carrier
-While a player has the ball under control at his feet, the ball SHALL cross the grass at his pace, and the distance between the ball and his feet SHALL change at no more than a slow walking pace (1.25 m/s) on any axis. A carried ball SHALL NOT be relocated: between any two ticks its position changes only by its own motion.
+While a player has the ball under control at his feet, the ball SHALL cross the grass at his pace, and the distance between the ball and his feet SHALL change at no more than a slow walking pace (1.25 m/s) on any axis. A carried ball SHALL NOT be relocated. Between any two ticks its position changes only by its own motion.
 
-The same rule SHALL carry a ball in a goalkeeper's hands, with his hands as the anchor and a hand's pace as the bound, so a gathered or caught ball comes into his chest rather than appearing there.
+The same rule SHALL carry a ball in a goalkeeper's hands, with his hands as the anchor and a hand's pace as the bound, so a gathered or caught ball comes into his chest continuously. The anchor SHALL follow his actual height and posture through flight, landing and recovery. Hand control SHALL start at the successful handling contact and end at the recorded release or loss of control.
 
 #### Scenario: Moving when he takes it
 - **WHEN** a receiver running at 5 m/s takes a pass
@@ -268,6 +268,15 @@ The same rule SHALL carry a ball in a goalkeeper's hands, with his hands as the 
 - **WHEN** a keeper gathers a ball off the deck or catches one at full stretch
 - **THEN** the ball comes into his chest over a fraction of a second at a hand's pace on every axis
 - **AND** it moves with him from then on
+
+#### Scenario: He holds a diving save on the grass
+- **WHEN** he catches at full extension and lands on his side
+- **THEN** the ball comes down into his protected reach, stays below his lying reach limit once gathered and rises with his torso as he gets up
+- **AND** there is no jump to standing chest height at contact, landing or recovery
+
+#### Scenario: He catches above his head
+- **WHEN** he claims the ball in the air and lands on his feet
+- **THEN** the ball follows his descent as he draws it in, stays under control through landing and leaves his hands once when he distributes
 
 ### Requirement: A won contact cushions the ball
 When a player wins the ball by interception, block or tackle, or is otherwise given a ball at his feet, the ball SHALL leave the contact under his control at his own pace. It SHALL NOT be stopped dead where it was met while he is moving, and it SHALL NOT run on along its old line. The change of pace SHALL happen on the contact tick and only there.
@@ -527,3 +536,23 @@ It SHALL be booked as not completed when the first player to play it is an oppon
 #### Scenario: A claimed cross is not completed
 - **WHEN** the keeper claims or punches a cross before anybody else touches it
 - **THEN** the cross is booked as not completed
+
+### Requirement: A keeper touch is possible from the body position at contact
+
+A successful hand contact SHALL be legal and reachable from the keeper's actual position, orientation, extension and height when the ball arrives. The single shot or aerial decision SHALL distinguish a hand contact, a body contact and no contact. A possible save from a set stance SHALL include the step or push he has time to make. Once committed, he SHALL have only the reach left from that movement. An attempted action alone SHALL NOT confer a touch, possession or save credit.
+
+#### Scenario: The cross is just out of reach
+- **WHEN** the cross arrives above the hands he can raise at that instant, even though he could reach it at the peak of a different jump
+- **THEN** the keeper cannot catch or punch it, and continues his landing without a second attempt on that flight
+
+#### Scenario: He dives the wrong way
+- **WHEN** a shot passes beyond the keeper's committed spread without intersecting his body
+- **THEN** he is beaten and neither a later claim nor an extra reach across goal brings it back
+
+#### Scenario: His body blocks the shot
+- **WHEN** a shot hits the keeper's body outside his legal handling area
+- **THEN** the contact is a body block and the ball remains free of his hands
+
+#### Scenario: He tips or spills the ball
+- **WHEN** the one save decision produces a tip, parry or spill
+- **THEN** the ball separates at that contact with its prescribed rebound, and there is no intervening hold or second adjudication

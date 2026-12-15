@@ -36,6 +36,7 @@ mod keeper_body_tests;
 mod keeper_census_tests;
 mod keeper_law_tests;
 mod keeper_punt_tests;
+mod keeper_motion_tests;
 mod keeper_read_tests;
 mod keeper_release_tests;
 mod keeper_save_contact_tests;

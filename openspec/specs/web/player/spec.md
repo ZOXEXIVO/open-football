@@ -12,11 +12,12 @@ The system SHALL provide, for a player identified by slug, an overview page with
 physical/goalkeeping skill ratings, contract summary, market value, position map, loan status, and a
 per-competition statistics breakdown for the season in progress. The header SHALL always show separate Ability and Potential star ratings using the shared presentation for available and missing assessments.
 
+For the season in progress, the Statistics table SHALL show one Competition row for each distinct club competition played across all clubs and squads. It SHALL show each competition’s own name and figures, including starts, substitute appearances, position-specific statistics and average rating. It SHALL use a localized generic label for an unidentified competition. A known current senior division SHALL appear once even before a first senior appearance. Previous registrations with no games and empty friendly competitions SHALL add no rows.
+
 #### Scenario: Active squad player
 - **WHEN** a user requests the overview page for a player currently on a team's roster
 - **THEN** the system SHALL return contract terms, Ability and Potential star rows based on the team's head coach's evidence when one is present, market value, skills,
-  position coverage, loan direction when on loan, and one statistics row per competition (friendly, cups, league,
-  then any national-team competitions played this season), each with played/goals/assists/cards/rating
+  position coverage, loan direction when on loan, and one statistics row per competition (friendly and youth leagues first, then club cups and continental championships, then local senior leagues, then any national-team competitions played this season), each with appearances, goals and assists or goalkeeper figures, cards and rating
 
 #### Scenario: Retired or free-agent player
 - **WHEN** the resolved player has no current team (retired or unattached)
@@ -31,6 +32,24 @@ per-competition statistics breakdown for the season in progress. The header SHAL
 #### Scenario: Slug redirect
 - **WHEN** the requested player slug does not match the player's canonical current slug
 - **THEN** the system SHALL redirect to the canonical slug
+
+#### Scenario: Two youth leagues in the same season
+
+- **WHEN** a player starts one Serie A U18 game for Juventus and two Premier League U19 games on loan at Spartak Moscow in the same season
+- **THEN** Statistics shows separate Serie A U18 and Premier League U19 rows with one and two starts respectively
+- **AND** neither row includes the other competition’s figures, and there is no additional friendly total
+
+#### Scenario: A loan before the first senior game
+
+- **WHEN** the current borrower is Spartak Moscow, the player has played only for Spartak U19 this season and his former Juventus registration has no games this season
+- **THEN** Statistics shows Premier League U19 with its actual figures followed by Premier League with zero appearances
+- **AND** there is no empty Serie A or Serie A U18 row
+
+#### Scenario: Ordering a full season across countries
+
+- **WHEN** the player has appeared in two friendly leagues, a domestic cup, a continental club championship, two local senior leagues and a national-team competition this season
+- **THEN** both friendly leagues appear first, followed by the domestic cup and continental championship, then both local leagues, then the national-team competition
+- **AND** reopening the page with the same results preserves the order and figures
 
 ### Requirement: Player awards page
 The system SHALL provide, for a player, an awards page summarizing career awards: a lifetime summary (weekly/
@@ -181,6 +200,8 @@ their order, or how each card is rendered.
 The system SHALL provide, for a player, a season-by-season career table (club, loan flag, transfer fee, division,
 per-competition breakdown, and season totals) plus career-aggregate totals. The page SHALL show the historical division and use `YYYY/YY` for every season. The opening year comes from the relevant league's campaign or the documented campaign for an older record. A league playing entirely in 2027 appears as `2027/28` in History.
 
+Each visible row’s expansion SHALL show the senior division even at zero games and one line per other competition played during that spell. The expansion SHALL show each youth or friendly league by its recorded name under the club the player represented, including during an active loan. Friendly and youth appearances SHALL affect only the breakdown and SHALL leave the season and career totals and ratings unchanged.
+
 #### Scenario: Requesting the history page
 - **WHEN** a user requests the history page for a player
 - **THEN** the system SHALL return one row per visible team, campaign, division and loan or permanent status, with the division played in that season, a competition breakdown for that row and aggregate totals across every season
@@ -234,6 +255,24 @@ per-competition breakdown, and season totals) plus career-aggregate totals. The 
 
 - **WHEN** a paid or free loan has no completed permanent purchase at that club
 - **THEN** the loan row shows the localized loan label alone, including when a future purchase price was agreed
+
+#### Scenario: Nava plays only for the borrower’s U19 side
+
+- **WHEN** Sebastiano Nava has two recorded Premier League U19 starts on loan at Spartak Moscow and no senior games in 2026/27 and the reader expands that loan
+- **THEN** the breakdown shows Premier League with zero and Premier League U19 with two starts and the corresponding goalkeeper figures and rating
+- **AND** the loan row stays at zero official appearances, no Juventus row receives those starts and no separate Spartak Moscow U19 season row appears
+- **AND** a third U19 start increases the same breakdown line to three
+
+#### Scenario: Ribak plays for his own club’s U18 side
+
+- **WHEN** Yoav Ribak has one Serie A U18 start and no senior games for Juventus in 2026/27 and the reader expands Juventus
+- **THEN** the breakdown still shows Serie A with zero and Serie A U18 with one start, and the Juventus row contributes zero to career totals
+
+#### Scenario: Each club retains its own games after a move
+
+- **WHEN** a player has one Serie A U18 start at a visible Juventus registration and two Premier League U19 starts on loan at Spartak Moscow in the same season
+- **THEN** expanding Juventus shows only the Italian youth start alongside its senior division and expanding Spartak shows only the two Russian youth starts alongside its senior division
+- **AND** the same breakdowns remain after the loan ends and the season closes while those registrations remain visible
 
 ### Requirement: Career history shows every loan spell and only meaningful parent spells
 

@@ -1516,3 +1516,5 @@ fn returning_to_the_parent_does_not_make_an_u18_a_new_purchase() {
     LoanPipeline::scan_loan_market(&mut country, day);
     assert!(country.transfer_market.has_active_negotiation_for(200, 2));
 }
+
+mod outreach;

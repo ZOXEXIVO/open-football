@@ -33,7 +33,8 @@ use crate::transfers::gate::{
     TransferPlausibilityReason,
 };
 use crate::transfers::loan::interest::LoanApproachMemory;
-use crate::transfers::loan::{LoanRefusal, PlacementRequest};
+use crate::transfers::loan::{LoanRefusal, PlacementRequest, PlacementSearch};
+use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::scouting::recruitment::{
@@ -1846,6 +1847,7 @@ pub struct ClubTransferPlan {
     pub total_budget: f64,
     pub spent: f64,
     pub reserved: f64,
+    pub(crate) loan_commitments: u64,
 
     pub transfer_requests: Vec<TransferRequest>,
     pub scouting_assignments: Vec<ScoutingAssignment>,
@@ -1853,6 +1855,11 @@ pub struct ClubTransferPlan {
     pub shortlists: Vec<TransferShortlist>,
 
     pub loan_out_candidates: Vec<LoanOutCandidate>,
+    /// Remains with the owner while a window closes and staff reassess the player.
+    pub(crate) loan_leads: Vec<LoanLead>,
+    pub(crate) placement_searches: FxHashMap<u32, PlacementSearch>,
+    /// Last available first-choice standard and active brief for each position group.
+    pub(crate) loan_vacancies: [Option<(u8, bool)>; PlayerFieldPositionGroup::COUNT],
 
     /// Players whose loan intent the club has just withdrawn — promoted
     /// into the first team instead. The club can strip the `Loa` badge and
@@ -2565,6 +2572,8 @@ impl ClubTransferPlan {
 
     /// They have signed somewhere: every file the club kept on them closes.
     pub fn forget_players(&mut self, signed: &FxHashSet<u32>) {
+        self.loan_leads.retain(|l| !signed.contains(&l.player));
+        self.placement_searches.retain(|id, _| !signed.contains(id));
         self.close_player_files(signed, false);
     }
 
@@ -2923,6 +2932,7 @@ impl ClubTransferPlan {
             total_budget: 0.0,
             spent: 0.0,
             reserved: 0.0,
+            loan_commitments: 0,
             transfer_requests: Vec::new(),
             unmet_needs: Vec::new(),
             vacancies: Vec::new(),
@@ -2931,6 +2941,9 @@ impl ClubTransferPlan {
             scouting_reports: Vec::new(),
             shortlists: Vec::new(),
             loan_out_candidates: Vec::new(),
+            placement_searches: FxHashMap::default(),
+            loan_vacancies: [None; PlayerFieldPositionGroup::COUNT],
+            loan_leads: Vec::new(),
             loan_withdrawals: Vec::new(),
             loan_broadcasts: FxHashMap::default(),
             transfer_broadcasts: FxHashMap::default(),
@@ -3092,7 +3105,7 @@ impl ClubTransferPlan {
     }
 
     pub fn available_budget(&self) -> f64 {
-        (self.total_budget - self.spent - self.reserved).max(0.0)
+        (self.total_budget - self.spent - self.reserved - self.loan_commitments as f64).max(0.0)
     }
 
     pub fn next_request_id(&mut self) -> u32 {
@@ -3199,6 +3212,7 @@ impl ClubTransferPlan {
         self.archive_reports_to_shadow();
 
         self.transfer_requests.clear();
+        self.loan_leads.clear();
         self.scouting_assignments.clear();
         self.scouting_reports.clear();
         self.shortlists.clear();

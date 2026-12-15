@@ -12,7 +12,7 @@ use crate::r#match::engine::ball::ball::knock_diag::{KnockEnd, KnockSource};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::{GrantPath, StrikeCensus};
 use crate::r#match::engine::ball::ball::{
-    AerialReach, Ball, BallRoll, GRAVITY_PER_TICK, ShotTarget,
+    AerialReach, Ball, BallRoll, GRAVITY_PER_TICK, KeeperResult, ShotTarget,
 };
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
 #[cfg(feature = "match-logs")]
@@ -908,13 +908,12 @@ impl SaveModel {
     /// of [`Self::settle_position`], NOT the position of the mean flight
     /// (the curve is concave, and the two differ).
     ///
-    /// Derived from the strike ranges the engine actually produces, ~9 /
-    /// 14.5 / 22 m weighted by the `arrived` column of `KEEPER BY SHOT
-    /// RANGE`, against the 10.85 m a full stretch is worth at an ordinary
-    /// strike speed. **Re-derive it from there whenever the shot mix or
-    /// `FULL_STRETCH_TICKS` moves** — it is the whole of this term's
-    /// calibration-neutrality, exactly as `ORDINARY_PACE` is for pace.
-    const ORDINARY_SETTLE: f32 = 0.591;
+    /// A committed dive now excludes arrivals outside the actual reach.
+    /// The 200-match keeper census found 948 / 579 / 475 / 18 arrivals
+    /// in the four shot-range bands. Weight d / (d + 10.34 m) at 9,
+    /// 14.5, 22 and 30 m by those counts. The 10.34 m is ORDINARY_STRIKE
+    /// times FULL_STRETCH_TICKS in metres. Re-centre when the mix changes.
+    const ORDINARY_SETTLE: f32 = 0.552;
     /// Width of the flight axis, in units of the geometric ceiling.
     ///
     /// Fitted to the end the reach axis cannot reach: a shot from 22-30 m
@@ -971,8 +970,6 @@ impl SaveModel {
     /// [`KeeperSpread`] exists to undo, and it reappears here in full if
     /// this reads his own position (measured: coming out went from worth
     /// +16 points to worth −34).
-    /// [`Self::settle`] for a strike, off the one reference that is
-    /// allowed: the flight to the goal mouth.
     #[inline]
     pub(crate) fn settle_from_strike(
         struck_from: Vector3<f32>,
@@ -980,6 +977,14 @@ impl SaveModel {
         goal: Vector3<f32>,
     ) -> f32 {
         Self::settle(Self::flight_ratio(struck_from, ball_speed, goal))
+    }
+
+    /// The physical reach test has already charged the keeper for time
+    /// spent reacting before he could push. A shot reaching his stance
+    /// even earlier still catches him unprepared for the remaining share
+    /// of that delay. A long sight of the strike keeps its normal benefit.
+    fn contact_settle(settle: f32, ready: f32) -> f32 {
+        settle - settle.min(0.0) * ready.clamp(0.0, 1.0)
     }
 
     #[inline]
@@ -1161,6 +1166,7 @@ impl SaveSkills {
 /// the roll and the handling split read.
 struct SaveReach {
     minute: u32,
+    ready: f32,
     scaled_handling: f32,
     scaled_reflexes: f32,
     scaled_punching: f32,
@@ -1318,6 +1324,7 @@ impl Ball {
             0.0,
         );
         let turned = (flat + turn).try_normalize(1e-6).unwrap_or(flat) * speed * pace;
+        self.keeper_contact(keeper.id, KeeperResult::Tip);
         self.velocity = Vector3::new(turned.x, turned.y, self.velocity.z * pace);
         let tick = self.current_tick_cached;
         self.record_touch(keeper.id, keeper.team_id, tick, false);
@@ -1350,6 +1357,17 @@ impl Ball {
             return;
         };
         let Some(reach) = self.shot_save_reach(context, &save) else {
+            // A reach test can fail on the approach and succeed as his
+            // shoulder reaches the plane. Only settle a miss once the
+            // ball has passed, before any second attempt can start.
+            if (self.position.x - save.keeper.position.x) * self.velocity.x >= 0.0
+                && save.keeper.keeper_motion.and_then(|m| m.action).is_some()
+            {
+                if let Some(t) = &mut self.cached_shot_target {
+                    t.save_rolled = true;
+                }
+                self.keeper_contact(save.keeper.id, KeeperResult::Miss);
+            }
             return;
         };
         let Some(ball_speed) = self.roll_save(context, &save, &reach) else {
@@ -1411,7 +1429,7 @@ impl Ball {
                 && p.tactical_position.current_position.position_group()
                     == PlayerFieldPositionGroup::Goalkeeper
                 && !p.off_pitch
-                && p.state != PlayerState::Injured
+                && p.can_play_ball()
         })?;
 
         // Reject balls that have already crossed the goal line. Using
@@ -1603,6 +1621,9 @@ impl Ball {
         save: &ShotSave<'_>,
     ) -> Option<SaveReach> {
         let minute = sc::minute_from_ms(context.total_match_time);
+        if !KeeperBody::reaches_shot(save.keeper, self.position, self.velocity) {
+            return None;
+        }
         let skills = SaveSkills::read(save.keeper, minute);
         let base_reach = Self::save_base_reach(&skills);
 
@@ -1622,8 +1643,10 @@ impl Ball {
         );
         // Still moving as it was struck: the reaction he gave away is time
         // he does not have to stretch.
-        let late = KeeperShotReaction::reaction_ticks(&profile)
-            * KeeperShotReaction::moving_penalty(save.keeper);
+        let reaction = KeeperShotReaction::reaction_ticks(&profile);
+        let late = reaction * KeeperShotReaction::moving_penalty(save.keeper);
+        let seen =
+            KeeperShotReaction::seen_ticks(&save.target, self.position, self.velocity.norm());
         let (lateral_error, reach) = SaveModel::contact(
             save.target.seen_from,
             self.velocity.norm(),
@@ -1650,6 +1673,7 @@ impl Ball {
         let gap = lateral_error.hypot(climb);
         let reach = SaveReach {
             minute,
+            ready: seen / (reaction + late),
             scaled_handling: skills.scaled_handling,
             scaled_reflexes: skills.scaled_reflexes,
             scaled_punching: skills.scaled_punching,
@@ -1801,8 +1825,9 @@ impl Ball {
         // the ball; this tests him, and the two differ only for a keeper
         // standing on the edge of his area with the ball inside it.
         let area = context.penalty_area(save.keeper.side == Some(PlayerSide::Left));
-        if !((area.min.x..=area.max.x).contains(&save.keeper.position.x)
-            && (area.min.y..=area.max.y).contains(&save.keeper.position.y))
+        if !self.legal_keeper_contact(save.keeper, context)
+            || !((area.min.x..=area.max.x).contains(&save.keeper.position.x)
+                && (area.min.y..=area.max.y).contains(&save.keeper.position.y))
         {
             if let Some(t) = self.cached_shot_target.as_mut() {
                 t.save_rolled = true;
@@ -1864,10 +1889,13 @@ impl Ball {
             // …and how long he had to read it. The reach term saturates
             // at a full stretch and cannot tell an 11 m strike from a
             // 30 m one; see [`SaveModel::settle`].
-            SaveModel::settle_from_strike(
-                save.target.seen_from,
-                ball_speed,
-                Vector3::new(save.goal_x, save.goal_y, 0.0),
+            SaveModel::contact_settle(
+                SaveModel::settle_from_strike(
+                    save.target.seen_from,
+                    ball_speed,
+                    Vector3::new(save.goal_x, save.goal_y, 0.0),
+                ),
+                reach.ready,
             ),
             skill,
             save.target.shooter_threat,
@@ -1899,6 +1927,7 @@ impl Ball {
             }
             #[cfg(feature = "match-logs")]
             KeeperCensus::note_physics(SaveSettlement::Beaten);
+            self.keeper_contact(save.keeper.id, KeeperResult::Miss);
             return None; // Keeper beaten — shot goes on.
         }
         #[cfg(feature = "match-logs")]
@@ -2021,6 +2050,7 @@ impl Ball {
         if lapsed && howled {
             #[cfg(feature = "match-logs")]
             KeeperCensus::note_physics(SaveSettlement::Howler);
+            self.keeper_contact(save.keeper.id, KeeperResult::Miss);
             events.add_player_event(PlayerEvent::Howler(save.keeper.id));
             return None;
         }
@@ -2263,18 +2293,21 @@ impl Ball {
             .clamp(0.0, 1.0);
 
         if SaveModel::tip_over_armed() && SaveModel::tips_over(plan.contact.z, save.frame_z) {
+            self.keeper_contact(save.keeper.id, KeeperResult::Tip);
             self.save_tip_over(save, plan, exit_x, share);
             return;
         }
 
         let off_centre = self.position.y - goal_y_for_side;
         if share >= (off_centre.abs() / GOAL_WIDTH).clamp(0.0, 1.0) {
+            self.keeper_contact(save.keeper.id, KeeperResult::Parry);
             self.save_parry_kept_in_play(context, players, save, plan, tick, off_centre);
             return;
         }
         #[cfg(feature = "match-logs")]
         KeeperCensus::note_physics(SaveSettlement::Tipped);
 
+        self.keeper_contact(save.keeper.id, KeeperResult::Tip);
         self.save_parry_out(save, plan, tick, to_top, goal_y_for_side, exit_x);
     }
 
@@ -2471,6 +2504,7 @@ impl Ball {
                 plan.hold_difficulty,
             );
         }
+        self.keeper_contact(save.keeper.id, KeeperResult::Spill);
         self.pending_save_site = 0; // parry — spilled
         self.last_rebound_tick = tick;
         // Real goalkeepers under pressure push the ball toward the side
@@ -2747,6 +2781,21 @@ impl Ball {
 mod tests {
     use super::{KeeperSpread, SaveModel};
     use nalgebra::Vector3;
+
+    #[test]
+    fn a_reachable_reflex_save_does_not_pay_the_reaction_delay_twice() {
+        let goal = Vector3::new(0.0, 270.0, 0.0);
+        let close = goal + Vector3::x() * 44.0;
+        let far = goal + Vector3::x() * 200.0;
+        let speed = SaveModel::ORDINARY_STRIKE;
+        let before = |from| SaveModel::settle(SaveModel::flight_ratio(from, speed, goal));
+        assert!(before(close) < 0.0);
+        let at = |from, ready| SaveModel::contact_settle(before(from), ready);
+        assert_eq!(at(close, 0.0), before(close));
+        assert!(at(close, 0.5) > before(close) && at(close, 0.5) < 0.0);
+        assert_eq!(at(close, 1.0), 0.0);
+        assert_eq!(at(far, 1.0), before(far));
+    }
 
     /// **The close-range save rate lives in his STANCE, and nothing else
     /// can move it.**

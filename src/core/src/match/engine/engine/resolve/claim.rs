@@ -6,7 +6,7 @@
 //! claim states to finish: he holds it, throws the punch, or comes down
 //! with nothing.
 
-use crate::r#match::engine::ball::ball::KeeperClaimCall;
+use crate::r#match::engine::ball::ball::{KeeperClaimCall, KeeperResult};
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::psychology::{ActionLapse, LapseFamily};
 use crate::r#match::goalkeepers::states::shared::KeeperAerialClaim;
@@ -63,7 +63,24 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let Some(idx) = keeper else {
             return;
         };
-        if !KeeperAerialClaim::within_reach(&field.players[idx], field.ball.position) {
+        let player = &field.players[idx];
+        let expired = player
+            .keeper_motion
+            .and_then(|m| m.action)
+            .is_some_and(|a| a.landed.is_some() || context.total_match_time > a.meeting + 120);
+        // An approaching delivery may still be outside the penalty area.
+        // Judge the handling location only when the ball is in his reach.
+        if !expired && !KeeperAerialClaim::within_reach(player, field.ball.position) {
+            return;
+        }
+        if expired || !field.ball.legal_keeper_contact(player, context) {
+            let id = player.id;
+            field.players[idx].on_claim_lost();
+            field.ball.keeper_claim = None;
+            if field.ball.aerial_contest_winner == Some(id) {
+                field.ball.aerial_contest_winner = None;
+            }
+            field.ball.keeper_contact(id, KeeperResult::Miss);
             return;
         }
         let outcome = match call {
@@ -141,8 +158,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                     .ball
                     .take_into_hands(keeper_id, team_id, context.current_tick());
             }
-            ClaimOutcome::Punched => field.ball.hold_for_punch(keeper_id),
+            ClaimOutcome::Punched => {
+                field.ball.keeper_contact(keeper_id, KeeperResult::Punch);
+                field.ball.hold_for_punch(keeper_id);
+            }
             ClaimOutcome::Flapped => {
+                field.ball.keeper_contact(keeper_id, KeeperResult::Spill);
                 let out = context.rng.range_f32(Self::FLAP_OUT.0, Self::FLAP_OUT.1);
                 let across = context.rng.range_f32(-Self::FLAP_ACROSS, Self::FLAP_ACROSS);
                 field.ball.flap_off(&field.players[idx], out, across);

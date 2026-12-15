@@ -235,7 +235,15 @@ impl Player {
         let revise = |s: &mut PlayerStatistics| {
             s.revise_performance(fixture, competition, line, performance)
         };
-        if revise(&mut self.statistics) || revise(&mut self.friendly_statistics) {
+        if revise(&mut self.statistics) {
+            return;
+        }
+        if revise(&mut self.friendly_statistics) {
+            for entry in &mut self.statistics_history.current_friendlies {
+                if revise(&mut entry.statistics) {
+                    break;
+                }
+            }
             return;
         }
         if self

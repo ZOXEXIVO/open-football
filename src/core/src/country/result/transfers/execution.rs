@@ -1998,6 +1998,14 @@ impl ExecutionLookup {
         contract.loan_match_fee = (match_fee > 0).then_some(match_fee);
 
         if let Some(terms) = &transfer.personal_terms {
+            if match_fee > 0
+                && let Some(bonus) = terms.loan_start_bonus
+            {
+                contract
+                    .loan_payments
+                    .get_or_insert_with(Default::default)
+                    .bonus = Some(bonus);
+            }
             contract.loan_min_appearances = terms.loan_min_appearances;
             contract.loan_expected_fixtures = terms.loan_expected_fixtures;
             contract.loan_playing_time = terms.playing_time.clone();
@@ -5022,7 +5030,10 @@ mod history {
             loan_min_appearances: Some(7),
             ..PersonalTermsOffer::default()
         };
-        for agreement in [None, Some(terms)] {
+        let mut supported = terms.clone();
+        supported.loan_match_fee = Some(1_234);
+        supported.borrower_wage = Some(35_000);
+        for agreement in [None, Some(terms), Some(supported)] {
             let (mut data, mut transfer) = LoanHistoryFixtures::world(false);
             transfer.personal_terms = agreement.clone();
             assert!(TransferExecutor::one(&mut data, &transfer, date));
@@ -5031,8 +5042,18 @@ mod history {
                 .unwrap();
             assert_eq!(contract.started, Some(date));
             let (wage, fee) = WageCalculator::loan_wage_split_v2(100_000, 0.4, 0.0);
-            assert_eq!(contract.salary, wage);
-            assert_eq!(contract.loan_match_fee, agreement.is_none().then_some(fee));
+            assert_eq!(
+                contract.salary,
+                agreement
+                    .as_ref()
+                    .and_then(|t| t.borrower_wage)
+                    .unwrap_or(wage)
+            );
+            let quoted = agreement
+                .as_ref()
+                .and_then(|t| t.loan_match_fee)
+                .unwrap_or(fee);
+            assert_eq!(contract.loan_match_fee, (quoted > 0).then_some(quoted));
             assert_eq!(
                 contract.loan_recall_available_after,
                 Some(contract.expiration - Duration::days(90))

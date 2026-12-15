@@ -5,6 +5,7 @@ use database::{DatabaseGenerator, DatabaseLoader, WorldStart};
 use rayon::ThreadPoolBuilder;
 use simulator_core::shared::{Currency, CurrencyValue};
 mod counts;
+mod outreach;
 mod talks;
 mod usage;
 use counts::Counts;
@@ -53,6 +54,7 @@ impl LoanAudit {
             } else {
                 Counts::stage
             }));
+            assert!(LoanLook::install_outreach(Self::outreach));
             assert!(SelectionObservation::install(sheets));
         }
         let mut data = DatabaseLoader::load();
@@ -245,6 +247,7 @@ async fn shipped_loan_market() {
         }
     }
     Counts::finish();
+    LoanAudit::finish_outreach();
     audit.talks.finish();
     println!("end {} {}", world.date.date(), RandomEngine::gen_f64());
 }

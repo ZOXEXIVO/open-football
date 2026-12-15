@@ -511,3 +511,25 @@ A search for immediate help SHALL use current ability in the role and confidence
 
 - **WHEN** the revised assessment places a prospect first but the club can only monitor him privately
 - **THEN** the club can keep following him within its coverage and capacity and cannot advance him to a shortlist or negotiation
+
+### Requirement: A coach can introduce an underused player to a borrower's scouts
+
+When the owner has evidence that a player could fill a reachable first-team opening, its staff SHALL be able to send a private loan recommendation naming the player, proposed duty, football sought and supported terms even without a recent senior appearance or a breakout performance. The recipient SHALL judge the lead against its own vacancy, accessible evidence, loan eligibility, coverage and scouting capacity. It SHALL be able to use an existing assessment or seek an observation that could resolve a specific uncertainty. The recommendation alone SHALL supply no independent assessment, viewing, public interest or offer.
+
+#### Scenario: A keeper has one youth appearance
+
+- **WHEN** the owner can support its recommendation, a covered smaller club needs a first-choice keeper, the loan permits private scouting, an available scout has a specific question about his handling and this is the only qualifying lead
+- **THEN** the recipient follows up privately for that role even with one youth appearance, no senior appearances and no previous file
+- **AND** a later independent report supporting the role can lead to negotiations through the ordinary checks
+
+#### Scenario: A player has yet to play publicly
+
+- **WHEN** the owner's coach has relevant local observations, a reachable club has a suitable vacancy and the player lacks a public assessment
+- **THEN** the owner can propose an assessment and the borrower can use its own dated evidence or defer for an observable opportunity
+- **AND** the borrower gains no access to the owner's private training records, hidden abilities or unsupported performance grades
+
+#### Scenario: A recommendation is repeated
+
+- **WHEN** the same recommendation reaches a club twice without new evidence, or its only relevant vacancy has been filled
+- **THEN** the repeated contact adds no viewing or confidence and the club closes any follow-up that has lost its sporting basis
+- **AND** a club outside reach or without available scouting capacity cannot use the referral to bypass those limits

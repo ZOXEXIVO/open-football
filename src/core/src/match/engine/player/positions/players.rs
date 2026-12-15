@@ -25,6 +25,7 @@ pub struct PlayerFieldMetadata {
     pub side: PlayerSide,
     pub position: Vector3<f32>,
     pub velocity: Vector3<f32>,
+    pub(crate) keeper_anchor: Option<Vector3<f32>>,
     /// False while the player is mid-way through a physical action they
     /// cannot abort — see [`PlayerState::is_committed_action`]. The
     /// loose-ball chase table skips these entries, so the "closest
@@ -57,6 +58,7 @@ impl Default for PlayerFieldMetadata {
             side: PlayerSide::Left,
             position: Vector3::zeros(),
             velocity: Vector3::zeros(),
+            keeper_anchor: None,
             chase_eligible: true,
             chase_bias: 1.0,
             max_speed: 0.0,
@@ -272,6 +274,7 @@ impl PlayerFieldData {
                         .unwrap_or_else(|| panic!("unknown player side, player_id = {}", p.id)),
                     position: p.position,
                     velocity: p.velocity,
+                    keeper_anchor: p.keeper_anchor(),
                     chase_eligible: !p.state.is_committed_action(),
                     chase_bias: PlayerFieldMetadata::chase_bias_for(
                         p.tactical_position.current_position.position_group(),
@@ -297,6 +300,7 @@ impl PlayerFieldData {
             {
                 self.items[i].position = p.position;
                 self.items[i].velocity = p.velocity;
+                self.items[i].keeper_anchor = p.keeper_anchor();
                 self.items[i].chase_eligible = !p.state.is_committed_action();
                 self.items[i].max_speed = p.max_speed_with_condition_cached();
                 self.items[i].refresh_read(p, minute);

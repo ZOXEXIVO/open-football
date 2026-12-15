@@ -102,22 +102,6 @@ impl Player {
         }
     }
 
-    /// Freeze the current spell's friendly-bucket statistics into the
-    /// per-season ledger under `team`. `source_slug` is the competition
-    /// slug stamped on the ledger entry — `team.league_slug` for the
-    /// senior path, the youth team's league slug for a U18..U23 aliased
-    /// spell so the breakdown labels the row with the youth league name.
-    fn record_friendly_spell_with_source(
-        &mut self,
-        season_year: u16,
-        team: &TeamInfo,
-        source_slug: String,
-    ) {
-        let friendly = self.friendly_statistics.clone();
-        self.statistics_history
-            .record_friendly(season_year, team, source_slug, friendly);
-    }
-
     /// Drain all competitions into the campaign of the closing spell.
     /// A calendar-year competition can cross August without changing
     /// campaigns. Old records without a calendar use the legacy floor.
@@ -202,16 +186,7 @@ impl Player {
     /// the matching `statistics_history.record_*` method without
     /// re-reaching into `self.statistics`.
     ///
-    /// Source resolution for the canonical Friendly ledger entry, in
-    /// priority order:
-    ///   1. explicit `friendly_source_slug` argument (the non-senior
-    ///      season-end path passes the youth team's league_slug),
-    ///   2. `player.friendly_source_slug` captured at match-record time
-    ///      (the only path that knows the actual youth league a senior
-    ///      loanee played friendlies in),
-    ///   3. the matching active spell's preserved `league_slug`, or
-    ///      `team.league_slug` as a last resort (senior pre-season
-    ///      friendlies — the row then renders as the generic "Friendly").
+    /// The youth squad's league is a fallback for older counters.
     fn drain_match_stats(
         &mut self,
         team: &TeamInfo,
@@ -248,13 +223,8 @@ impl Player {
         self.statistics_history.freeze_secondary_into_ledger();
         self.record_continental_spell(season_year, effective_team);
         self.record_domestic_cup_spell(season_year, effective_team);
-        let recorded_source = self.friendly_source_slug.take();
-        let friendly_slug = friendly_source_slug
-            .or(recorded_source)
-            .unwrap_or_else(|| effective_team.league_slug.clone());
-        self.record_friendly_spell_with_source(season_year, effective_team, friendly_slug);
+        self.drain_friendlies(season_year, effective_team, friendly_source_slug);
         let stats = take(&mut self.statistics);
-        self.friendly_statistics = Default::default();
         self.reset_cup_statistics();
         stats
     }
@@ -686,6 +656,7 @@ impl Player {
     pub fn on_free_agent_signing(&mut self, to: &TeamInfo, date: NaiveDate) {
         debug_assert!(
             self.friendly_statistics.total_games() == 0
+                && self.statistics_history.current_friendlies.is_empty()
                 && self.cup_statistics_by_competition.is_empty(),
             "on_free_agent_signing invariant violated: live non-League buckets must be \
              empty (on_release should have drained them); friendly_games={}, cup_slices={}",
@@ -694,6 +665,8 @@ impl Player {
         );
         let stats = take(&mut self.statistics);
         self.friendly_statistics = Default::default();
+        self.statistics_history.current_friendlies.clear();
+        self.friendly_source_slug = None;
         self.reset_cup_statistics();
         self.statistics_history
             .record_free_agent_signing(stats, to, date);

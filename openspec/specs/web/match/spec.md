@@ -122,3 +122,21 @@ The total SHALL include all viewer modules, bindings, worker and host scripts, v
 #### Scenario: Required files are missing or stale
 - **WHEN** a staged asset is a placeholder, belongs to an earlier build or fails to load for the comparison
 - **THEN** the incomplete download cannot count as a size reduction
+
+### Requirement: Replay chunks carry the keeper action active in each recorded window
+
+A new replay chunk containing keeper motion SHALL include it as optional data alongside the existing position tracks. A reader starting at the first playable instant of a chunk or retained clip SHALL be able to recover the active keeper action, its elapsed time and any current hold from that window. Only actions belonging to recorded play SHALL be exposed. A continuation SHALL NOT cause a second takeoff, contact or release.
+
+#### Scenario: An action crosses five minutes
+- **WHEN** a keeper takes off before a five-minute boundary and touches the ball after it
+- **THEN** the later chunk opens in the correct phase of the same flight and includes the touch once at its match time
+- **AND** loading both chunks produces the same action as following uninterrupted play
+
+#### Scenario: A clipped replay opens during recovery
+- **WHEN** the retained clip begins with the keeper down holding a catch and the preceding play was discarded
+- **THEN** the clip opens with the correct recovery and hold without exposing a discarded contact or requiring the earlier chunk
+- **AND** no motion record creates a chunk for an empty window, extends a clip or changes its start time
+
+#### Scenario: Existing readers and delivery paths
+- **WHEN** a local or worker-produced replay with keeper data is fetched through the existing metadata and chunk endpoints
+- **THEN** a reader that ignores the extra data can still play the existing ball, player and available event tracks, with unchanged chunk indices and coverage

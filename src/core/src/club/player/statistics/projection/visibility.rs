@@ -206,14 +206,7 @@ impl HistoryContext {
                 .into_iter()
                 .filter(|c| c.competition_kind == Kind::Friendly)
             {
-                if let Some(prior) = rows[index].competitions.iter_mut().find(|c| {
-                    c.competition_kind == Kind::Friendly
-                        && c.competition_slug == line.competition_slug
-                }) {
-                    prior.statistics.merge_from(&line.statistics);
-                } else {
-                    rows[index].competitions.push(line);
-                }
+                line.add_to(&mut rows[index].competitions);
             }
         }
     }

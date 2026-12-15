@@ -1,5 +1,6 @@
 use crate::TeamType;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
+use crate::transfers::loan::LoanPayments;
 use crate::transfers::squad::bands::TierBands;
 use crate::{Player, PlayerFieldPositionGroup};
 use chrono::Duration;
@@ -494,6 +495,7 @@ pub struct PlayerClubContract {
     /// Fee the parent club pays the borrowing club per official match played.
     /// Incentivises the borrowing club to give the player minutes.
     pub loan_match_fee: Option<u32>,
+    pub loan_payments: Option<Box<LoanPayments>>,
 
     /// Percentage (0-100) of the player's wage the BORROWING club covers.
     /// The remainder is paid by the parent club. Defaults to 100 (full
@@ -603,6 +605,7 @@ impl PlayerClubContract {
             loan_from_team_id: None,
             loan_to_club_id: None,
             loan_match_fee: None,
+            loan_payments: None,
             loan_wage_contribution_pct: None,
             loan_future_fee: None,
             loan_future_fee_obligation: false,

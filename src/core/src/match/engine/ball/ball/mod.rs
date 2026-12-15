@@ -75,7 +75,7 @@ use crate::r#match::engine::psychology::LapseFamily;
 use crate::r#match::engine::result::{DeadTime, PlayingTime};
 use crate::r#match::engine::set_pieces::CornerRoutine;
 use crate::r#match::player::strategies::passing::CrossType;
-use crate::r#match::{MatchPlayer, PlayerSide};
+use crate::r#match::{MatchContext, MatchPlayer, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{CrossDiag, PassWeightCensus};
 use nalgebra::Vector3;
@@ -141,8 +141,35 @@ pub const KICKABLE_DISTANCE: f32 = MAX_OWNER_TRACK_DISTANCE;
 /// work; this is the backstop for a phase that never changes hands.
 pub const ASSIST_WINDOW_TICKS: u64 = 600;
 
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum KeeperResult {
+    Catch,
+    Scoop,
+    Punch,
+    Parry,
+    Tip,
+    Spill,
+    Block,
+    Miss,
+    Throw,
+    Drop,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeeperContact {
+    pub id: u32,
+    pub result: KeeperResult,
+    pub centre: Vector3<f32>,
+}
+
 #[derive(Default)]
 pub struct Ball {
+    /// Resolutions in physics order. Drained by the position recorder and
+    /// cleared each tick, independently of optional human-readable events.
+    pub keeper_contacts: Vec<KeeperContact>,
     pub start_position: Vector3<f32>,
     pub position: Vector3<f32>,
     pub velocity: Vector3<f32>,
@@ -1027,6 +1054,25 @@ impl Ball {
 
     /// Record that `player_id` has just released the ball into open play
     /// from `position`. See [`Ball::last_release_player_id`].
+    pub fn legal_keeper_contact(&self, keeper: &MatchPlayer, context: &MatchContext) -> bool {
+        let area = context.penalty_area(keeper.side == Some(PlayerSide::Left));
+        keeper.can_play_ball()
+            && !keeper.off_pitch
+            && self.goal_kick_taker != Some(keeper.id)
+            && !self.awaiting_touch_after_release_by(keeper.id)
+            && !self.is_backpass_to(keeper.id, keeper.team_id)
+            && (area.min.x..=area.max.x).contains(&self.position.x)
+            && (area.min.y..=area.max.y).contains(&self.position.y)
+    }
+
+    pub fn keeper_contact(&mut self, id: u32, result: KeeperResult) {
+        self.keeper_contacts.push(KeeperContact {
+            id,
+            result,
+            centre: self.position,
+        });
+    }
+
     pub fn note_release(&mut self, player_id: u32, position: Vector3<f32>, tick: u64) {
         self.record_aerial_contact(player_id);
         self.last_release_player_id = Some(player_id);
@@ -1041,6 +1087,14 @@ impl Ball {
         // Any release puts the ball back in open play — it is no longer in
         // anyone's gloves. `from_hands` is stamped separately by the
         // goalkeeper release paths.
+        if self.held_in_hands
+            && !self
+                .keeper_contacts
+                .last()
+                .is_some_and(|c| c.id == player_id && c.result == KeeperResult::Drop)
+        {
+            self.keeper_contact(player_id, KeeperResult::Throw);
+        }
         self.last_release_from_hands = self.held_in_hands;
         self.held_in_hands = false;
         // A new strike is a new set of encounters. Reset here rather than
@@ -1174,6 +1228,14 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         ownership::reception_diag::GATHERS.fetch_add(1, Ordering::Relaxed);
         self.record_touch(keeper_id, team_id, tick, true);
+        if !self.held_in_hands {
+            let result = if self.position.z < 0.7 {
+                KeeperResult::Scoop
+            } else {
+                KeeperResult::Catch
+            };
+            self.keeper_contact(keeper_id, result);
+        }
         self.held_in_hands = true;
         self.hands_since_tick = tick;
         self.last_release_from_hands = false;

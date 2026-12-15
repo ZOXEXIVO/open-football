@@ -10,11 +10,14 @@ mod broadcast;
 mod foreign;
 pub mod guard;
 pub mod home;
+mod incentive;
 pub mod interest;
+pub use incentive::{LoanPayments, StartBonus};
 pub mod legacy;
 pub mod observation;
 mod placement;
 pub use placement::PlacementRequest;
+pub(crate) use placement::PlacementSearch;
 mod refusal;
 pub(crate) use refusal::LoanRefusal;
 mod scan;
@@ -535,35 +538,43 @@ impl LoanPipeline {
         player_id: u32,
         date: NaiveDate,
     ) -> bool {
-        if country
-            .transfer_market
-            .get_listing_by_player(player_id)
-            .is_some()
+        let existing = country.transfer_market.get_listing_by_player(player_id);
+        if existing.is_some_and(|row| !row.available_loan_from(club_id)) {
+            return false;
+        }
+        let Some(club) = country.club(club_id) else {
+            return false;
+        };
+        let Some(candidate) = club
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .find(|c| c.player_id == player_id && c.status == LoanOutStatus::Identified)
+        else {
+            return false;
+        };
+        let Some(team) = club.teams.find_team_with_player(player_id) else {
+            return false;
+        };
+        let Some(player) = team.players.find(player_id) else {
+            return false;
+        };
+        if player.is_on_loan()
+            || player.move_is_agreed()
+            || player.contract.is_none()
+            || club.transfer_plan.loan_withdrawals.contains(&player_id)
+            || (existing.is_some()
+                && (!LoanAssetGuard::willingness_for(club, player, date).entertains()
+                    || club.transfer_plan.keeps_in_the_side(player, date)))
         {
             return false;
         }
-
-        let (listing, request) = {
-            let Some(club) = country.clubs.iter().find(|c| c.id == club_id) else {
-                return false;
-            };
-            let Some(candidate) = club
-                .transfer_plan
-                .loan_out_candidates
-                .iter()
-                .find(|c| c.player_id == player_id && c.status == LoanOutStatus::Identified)
-            else {
-                return false;
-            };
-            let Some(player) = PlayerView::find_player_in_club(club, player_id) else {
-                return false;
-            };
-            if player.is_on_loan() {
-                return false;
-            }
-
-            let team_id = club.first_team().map(|t| t.id).unwrap_or(0);
-
+        let request = candidate
+            .placement
+            .or_else(|| PlacementRequest::recommend(team, player, candidate.reason, date));
+        let fresh = existing.is_none();
+        if fresh {
+            let team_id = team.id;
             let quoted = player
                 .mandate()
                 .and_then(|m| m.prospect_appraisal)
@@ -592,24 +603,15 @@ impl LoanPipeline {
                 }
             };
 
-            let request = candidate.placement.or_else(|| {
-                let team = club.teams.find_team_with_player(player_id)?;
-                PlacementRequest::recommend(team, player, candidate.reason, date)
-            });
-            (
-                TransferListing::new(
-                    player_id,
-                    club.id,
-                    team_id,
-                    asking_price,
-                    date,
-                    TransferListingType::Loan,
-                ),
-                request,
-            )
-        };
-
-        country.transfer_market.add_listing(listing);
+            country.transfer_market.add_listing(TransferListing::new(
+                player_id,
+                club.id,
+                team_id,
+                asking_price,
+                date,
+                TransferListingType::Loan,
+            ));
+        }
 
         if let Some(club) = country.clubs.iter_mut().find(|c| c.id == club_id) {
             if let Some(candidate) = club
@@ -631,7 +633,7 @@ impl LoanPipeline {
             }
         }
 
-        true
+        fresh
     }
 }
 

@@ -4,7 +4,7 @@ use crate::club::board::mandate::ProspectDestination;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
-use crate::transfers::loan::PlacementRequest;
+use crate::transfers::loan::{PlacementRequest, StartBonus};
 use crate::{PlayerClubContract, PlayerSquadStatus};
 use chrono::{Months, NaiveDate};
 
@@ -125,6 +125,7 @@ pub struct PersonalTermsOffer {
     pub borrower_wage: Option<u32>,
     /// Agreed per-start fee. Zero waives the fee, absence uses the ordinary loan calculation.
     pub loan_match_fee: Option<u32>,
+    pub loan_start_bonus: Option<StartBonus>,
     /// An expressly agreed appearance minimum over the remaining loan term.
     pub loan_min_appearances: Option<u16>,
     /// Expected opportunities over the whole term when the appearance clause was offered.
@@ -292,6 +293,9 @@ impl TransferOffer {
             || old.and_then(|t| t.placement_review_on) != new.and_then(|t| t.placement_review_on)
             || old.and_then(|t| t.loan_back.as_ref()) != new.and_then(|t| t.loan_back.as_ref())
             || old.and_then(|t| t.pitch) != new.and_then(|t| t.pitch)
+            || old.and_then(|t| t.loan_start_bonus) != new.and_then(|t| t.loan_start_bonus)
+            || old.and_then(|t| t.loan_match_fee) != new.and_then(|t| t.loan_match_fee)
+            || old.and_then(|t| t.borrower_wage) != new.and_then(|t| t.borrower_wage)
             || old.and_then(|t| t.loan_end) != new.and_then(|t| t.loan_end)
             || old.and_then(|t| t.playing_time.as_ref())
                 != new.and_then(|t| t.playing_time.as_ref())

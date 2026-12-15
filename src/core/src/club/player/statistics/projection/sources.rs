@@ -77,6 +77,16 @@ impl Slice {
 
     fn normalize(&mut self, context: &HistoryContext) {
         let e = &mut self.entry;
+        // A youth fixture may precede a move to a different senior side
+        // of this club. Resolve its own career identity before grouping.
+        if e.competition_kind == Kind::Friendly
+            && let Some(game) = e.statistics.fielding_side()
+            && let Some(side) = context.sides.get(&game.side.slug)
+            && !side.kind.is_own_team()
+            && e.team_slug != side.main
+        {
+            e.team_slug.clone_from(&game.side.slug);
+        }
         if let Some(side) = context.sides.get(&e.team_slug)
             && !side.kind.is_own_team()
             && let Some(main) = context.sides.get(&side.main)
@@ -106,6 +116,15 @@ impl Slice {
         }
         if e.competition_kind == Kind::League {
             e.competition_slug.clone_from(&e.league_slug);
+        } else if e.competition_kind == Kind::Friendly {
+            // An older drain may have stamped the last squad on a mixed
+            // balance or used the senior division for an unnamed friendly.
+            let slug = e.statistics.friendly_source(&e.competition_slug);
+            if slug == e.league_slug || slug.is_empty() {
+                e.competition_slug.clear();
+            } else if slug != e.competition_slug {
+                e.competition_slug = slug.to_owned();
+            }
         }
     }
 }
@@ -334,7 +353,7 @@ impl Pending<'_> {
                 e.seq_id,
             )
         });
-        Projection::append_live_slice_rows(&mut other, self.live, None, key.as_ref());
+        Projection::append_live_slice_rows(&mut other, self.history, self.live, None, key.as_ref());
         for mut entry in other {
             if let Some(active) = &anchor
                 && entry.statistics.appearance_evidence().is_empty()

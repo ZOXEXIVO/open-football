@@ -80,20 +80,32 @@ impl LoanPromise {
             .get_or_insert_with(PersonalTermsOffer::default);
         terms.home_share = Some(LoanFootballBoard::home(parent.teams.main(), player));
         terms.placement_request = PlacementRequest::of(parent, player.id);
-        terms.borrower_wage = Some(Self::wage_share(
+        Self::quote(
+            terms,
             borrower,
             player.contract.as_ref().map_or(0, |c| c.salary),
             player.loan_subsidy(),
-        ));
+        );
     }
 
-    fn wage_share(team: &Team, salary: u32, subsidy: f32) -> u32 {
+    /// Discount future contingent payments and never value them above the gross cost.
+    pub(crate) fn net_cost(fee: f64, wage: u32, days: u32, expected: u64) -> f64 {
+        let gross = fee + f64::from(wage) * f64::from(days) / 365.0;
+        gross * gross / (gross + expected as f64).max(1.0)
+    }
+
+    fn quote(terms: &mut PersonalTermsOffer, team: &Team, salary: u32, subsidy: f32) {
+        let (wage, fee) = Self::split(team, salary, subsidy);
+        terms.borrower_wage.get_or_insert(wage);
+        terms.loan_match_fee.get_or_insert(fee);
+    }
+
+    pub(crate) fn split(team: &Team, salary: u32, subsidy: f32) -> (u32, u32) {
         WageCalculator::loan_wage_split_v2(
             salary,
             f32::from(team.reputation.world) / 10000.0,
             subsidy,
         )
-        .0
     }
 
     pub(crate) fn domestic(
@@ -210,8 +222,8 @@ impl LoanPromise {
         date: NaiveDate,
     ) -> Option<PersonalTermsOffer> {
         let team = country.clubs.iter().find(|c| c.id == buyer)?.teams.main()?;
-        let share = Self::wage_share(team, salary, subsidy);
-        terms.borrower_wage = Some(share);
+        Self::quote(&mut terms, team, salary, subsidy);
+        let share = terms.borrower_wage?;
         let term = ArrivalTerm {
             start: date,
             end: terms.loan_end,
@@ -413,7 +425,7 @@ impl<'a> LoanFootballBoard<'a> {
                 continue;
             }
             published = true;
-            if game.result.is_none() && start < day && day < end {
+            if game.result.is_none() && start < day && day < end && !dates.contains(&day) {
                 dates.push(day);
             }
         }
@@ -432,6 +444,12 @@ impl<'a> LoanFootballBoard<'a> {
             }
         }
         dates.len() as f32
+    }
+
+    pub(crate) fn expected_cost(&self, fee: f64, salary: u32, subsidy: f32, share: f32) -> f64 {
+        let (wage, base) = LoanPromise::split(self.team, salary, subsidy);
+        let receipts = (self.fixtures * share).floor() as u64 * u64::from(base);
+        LoanPromise::net_cost(fee, wage, u32::from(self.days), receipts)
     }
 
     fn shirts(&self) -> &BorrowerShirts<'a> {
@@ -505,7 +523,7 @@ impl<'a> LoanFootballBoard<'a> {
         let obstacle = room.obstacle(
             passport,
             fee,
-            LoanPromise::wage_share(self.team, salary, subsidy),
+            LoanPromise::split(self.team, salary, subsidy).0,
         );
         look.record(match obstacle {
             Some(ArrivalObstacle::Squad) => LoanCheck::FullSquad,
@@ -1465,7 +1483,8 @@ mod tests {
         ));
         LoanPipeline::scan_loan_market(&mut country, date);
         assert!(!country.transfer_market.has_active_negotiation_for(200, 2));
-        for offset in [6, 13, 20, 27] {
+        // Two listings for the same day can supply only one start.
+        for offset in [6, 13, 13, 20, 27] {
             country.leagues.leagues[1].schedule.tours[0]
                 .items
                 .push(fixture(date + Days::new(offset)));

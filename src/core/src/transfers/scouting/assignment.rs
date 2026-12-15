@@ -242,6 +242,53 @@ impl<'a> ClubScan<'a> {
     /// foreign pool as far as the club's network — or a scout's own patch —
     /// reaches. Read-only, and deliberately generous: the geography enters as
     /// a graded preference in [`Self::prefilter`], not as a wall here.
+    fn screen_candidate(
+        &self,
+        assignment: &ScoutingAssignment,
+        p: &PlayerSummary,
+        referred: bool,
+    ) -> bool {
+        let club = self.club;
+        let date = self.date;
+        let suitor = &self.suitor;
+        let market_map = self.market_map;
+        let job = ScoutingJob::assigned(assignment);
+        let target_group = assignment.target_position.position_group();
+        // Capability, not label: the assignment names a shirt, and
+        // anyone who can wear it is a candidate for it. The pools
+        // are already bucketed the same way, so this only re-states
+        // the contract for callers that pass an unbucketed slice.
+        if p.seller_id()
+            .is_none_or(|id| id == club.id || club.is_rival(id))
+            || !p.coverage.covers_group(target_group)
+        {
+            return false;
+        }
+        if club.transfer_plan.is_rejected(p.player_id, date) {
+            return false;
+        }
+        let role = p.role(assignment.target_position, assignment.duty);
+        if referred {
+            // A referral earns a place in the queue, never a fictional viewing.
+            return role.latest_match.is_some_and(|d| d <= date)
+                && !self
+                    .previous_passes
+                    .get(&p.player_id)
+                    .is_some_and(|rows| rows.contains(&(job, role.latest_match)))
+                && TransferMovePlausibility::read(suitor, p, MoveTerms::loan(false), market_map)
+                    .reaches(PursuitAction::KeepFile.needs());
+        }
+        // An unknown name can receive a first desk check within the scan's capacity.
+        // The scout only revisits it when the public record or the job has changed.
+        !self
+            .previous_passes
+            .get(&p.player_id)
+            .is_some_and(|screens| screens.contains(&(job, role.latest_match)))
+            && (role.for_shirt().is_none() || job.follow_up(role) != FollowUp::Pass)
+            && TransferMovePlausibility::read(suitor, p, job.terms(p), market_map)
+                .reaches(job.action().needs())
+    }
+
     fn candidates<'p>(
         &self,
         assignment: &ScoutingAssignment,
@@ -251,37 +298,18 @@ impl<'a> ClubScan<'a> {
         let club = self.club;
         let date = self.date;
         let suitor = &self.suitor;
-        let market_map = self.market_map;
         let club_scout_reach = &self.club_scout_reach;
 
         // Find matching players from OTHER clubs (domestic + foreign known regions)
         let target_group = assignment.target_position.position_group();
         let job = ScoutingJob::assigned(assignment);
-        let player_filter = |p: &&PlayerSummary| -> bool {
-            // Capability, not label: the assignment names a shirt, and
-            // anyone who can wear it is a candidate for it. The pools
-            // are already bucketed the same way, so this only re-states
-            // the contract for callers that pass an unbucketed slice.
-            if p.seller_id()
-                .is_none_or(|id| id == club.id || club.is_rival(id))
-                || !p.coverage.covers_group(target_group)
-            {
-                return false;
-            }
-            if club.transfer_plan.is_rejected(p.player_id, date) {
-                return false;
-            }
-            let role = p.role(assignment.target_position, assignment.duty);
-            // An unknown name can receive a first desk check within the scan's capacity.
-            // The scout only revisits it when the public record or the job has changed.
-            !self
-                .previous_passes
-                .get(&p.player_id)
-                .is_some_and(|screens| screens.contains(&(job, role.latest_match)))
-                && (role.for_shirt().is_none() || job.follow_up(role) != FollowUp::Pass)
-                && TransferMovePlausibility::read(suitor, p, job.terms(p), market_map)
-                    .reaches(job.action().needs())
+        let lead = |p: &PlayerSummary| {
+            club.transfer_plan
+                .loan_leads
+                .iter()
+                .any(|l| l.matches(p, assignment, date))
         };
+        let player_filter = |p: &&PlayerSummary| self.screen_candidate(assignment, p, lead(p));
 
         let in_reach = |p: &&PlayerSummary| {
             p.country_id == self.country_id
@@ -309,6 +337,19 @@ impl<'a> ClubScan<'a> {
         // the department's existing data-screen capacity is filled. A scarce
         // shirt still examines the whole market when it needs to find a name.
         let capacity = self.config.data_prefilter.pool_size_at_zero_skill;
+        let leads = club
+            .transfer_plan
+            .loan_leads
+            .iter()
+            .filter_map(|l| pool.known.get(&l.player).copied())
+            .filter(|p| lead(p) && !followed.contains(&p.player_id))
+            .filter(in_reach)
+            .filter(player_filter)
+            .take(capacity)
+            .collect::<Vec<_>>();
+        let capacity = capacity.saturating_sub(leads.len());
+        followed.extend(leads.iter().map(|p| p.player_id));
+        matching.extend(leads);
         let tipped = club
             .transfer_plan
             .scout_tips
@@ -441,8 +482,23 @@ impl<'a> ClubScan<'a> {
     ) -> u32 {
         let config = self.config;
         let country_id = self.country_id;
-        let target = ScoutingJob::assigned(assignment)
-            .priority(&self.club.transfer_plan, matching, self.date)
+        let target = matching
+            .iter()
+            .copied()
+            .find(|p| {
+                self.club
+                    .transfer_plan
+                    .loan_leads
+                    .iter()
+                    .any(|l| l.matches(p, assignment, self.date))
+            })
+            .or_else(|| {
+                ScoutingJob::assigned(assignment).priority(
+                    &self.club.transfer_plan,
+                    matching,
+                    self.date,
+                )
+            })
             .unwrap_or_else(|| Self::pick_target(assignment, matching, config));
 
         // Region penalty blends structural knowledge (in known_regions?)
@@ -587,7 +643,16 @@ impl<'a> ClubScan<'a> {
         let assessment = TransferMovePlausibility::read(
             &self.suitor,
             target,
-            ScoutingJob::assigned(assignment).terms(target),
+            if club
+                .transfer_plan
+                .loan_leads
+                .iter()
+                .any(|l| l.matches(target, assignment, self.date))
+            {
+                MoveTerms::loan(false)
+            } else {
+                ScoutingJob::assigned(assignment).terms(target)
+            },
             self.market_map,
         );
 

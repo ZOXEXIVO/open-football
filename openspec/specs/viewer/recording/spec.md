@@ -147,3 +147,26 @@ The viewer SHALL expose the recorded log of in-match events (e.g. ball and playe
 #### Scenario: A seek does not replay old events
 - **WHEN** the viewer seeks to a new position on the timeline
 - **THEN** only events at or after that position are eligible to be announced going forward; events before it are not re-announced
+
+### Requirement: Goalkeeper actions are read at the playhead with the position tracks
+
+Both replay loading paths SHALL expose the same keeper action at a given match time from the available contiguous recording. Keeper information SHALL follow the same coverage, seeking, memory and eviction rules as player positions. Missing, unknown or unusable keeper information SHALL leave valid player and ball tracks playable without waiting for extra data.
+
+#### Scenario: Loading order varies
+- **WHEN** a save spanning chunks is loaded in order, in reverse order or again after eviction, through the background parser or the direct parser
+- **THEN** the same keeper, facing, action phase, contact time and possession are available at corresponding times
+- **AND** a repeated chunk causes no duplicate reaction or event
+
+#### Scenario: Scrubbing into a save
+- **WHEN** the playhead seeks directly into a dive, a catch or recovery
+- **THEN** the first displayed action is evaluated at the destination with its original timing
+- **AND** advancing across a clip gap or placement carries no pose, velocity, contact or hold from the previous location
+
+#### Scenario: The recording predates the keeper information
+- **WHEN** the recording contains positions with or without player state names and no keeper action data
+- **THEN** it plays on the existing timeline using the available position and state evidence without a new request or a fabricated contact
+
+#### Scenario: Only part of the keeper information can be read
+- **WHEN** a valid position track has a missing interval, unknown action kind or malformed entry in the optional keeper information
+- **THEN** the viewer uses the available contiguous evidence for that interval and resumes valid action data without restarting an action already in progress
+- **AND** unrelated players and the ball continue normally

@@ -630,6 +630,8 @@ A borrowing club SHALL consider a candidate against the duties, available minute
 
 When staff identify an owned player who needs first-team football elsewhere and the owner is willing to lend him, the club SHALL carry the coach's intended role and required playing time into a targeted search. Staff SHALL use their market knowledge to recommend the player to reachable borrowers with credible opportunities, including for academy graduates and players already listed in an earlier window. A borrower SHALL also be able to initiate the approach independently. Both routes SHALL compare the player with available alternatives and check the same football, timing, financial, registration and consent constraints. The parent's recommendation alone SHALL convey no interest on the borrower's part.
 
+The owner's approved purpose, requested role, minimum share of competitive first-team minutes and authorised wage contribution SHALL survive publication from every squad and a subsequent review of the same search. When a window closes the owner SHALL reassess the player before renewing the search. If the owner still wants the same placement, staff SHALL resume the search using any surviving genuine loan listing, its original date and the outcomes of earlier contacts. A loan badge, a stale market entry or the possibility of a later sale alone SHALL confer no authority to make a new offer.
+
 #### Scenario: An existing academy keeper needs a club
 
 - **WHEN** an owned U20 keeper remains blocked at home, a covered lower-division club needs a first choice, staff evidence supports him at that level and there is room for contact during the borrower's open window
@@ -652,6 +654,18 @@ When staff identify an owned player who needs first-team football elsewhere and 
 - **WHEN** a borrower has a plausible opening but insufficient evidence to promise the role
 - **THEN** it can seek a relevant scouting observation within its capacity or defer, and a new report can change its answer
 - **AND** an unsuitable role, a refusal, an unaffordable agreement or a closed registration route creates no completed placement
+
+#### Scenario: A reserve listing carries the coach's request
+
+- **WHEN** a coach requests a first-choice loan for a blocked U20 keeper, the board agrees to support his wages and the reserve squad publishes a zero-fee loan
+- **THEN** the next applicable search uses that keeper's first-choice requirement and approved wage split, offers him to an eligible smaller club and retains one genuine listing at the published fee
+- **AND** a repeated listing pass creates no second decision, advertisement or financial commitment
+
+#### Scenario: Another window opens
+
+- **WHEN** a search ends without a deal, the player remains blocked, his club renews its intention and an earlier loan listing is still available
+- **THEN** staff resume targeted outreach at the next applicable search even if the club has recreated its candidate record
+- **AND** a credible role at home, a withdrawal, a completed departure or a conflicting agreed move ends uncommitted outreach
 
 ### Requirement: A development loan for first-team minutes carries a feasible target
 
@@ -694,3 +708,82 @@ For a loan with an agreed first-team minutes share the owner SHALL compare compe
 - **WHEN** the borrower still falls short after further eligible opportunities, the parent can offer a better role, the player wants to return and the recall is permitted
 - **THEN** the parent can recall him once through the normal return process, preserving his football record and reassessing the home role
 - **AND** if a recall is unavailable, the clubs retain the spell and a dated follow-up or plan for expiry without promising a conflicting placement
+
+### Requirement: Unanswered recommendations reach new borrowers
+
+At each due review without live talks, staff SHALL use their available contacts to reach additional suitable borrowers before repeating unchanged unsuccessful proposals. They SHALL consider lower divisions within the player's reach, identify a real first-team job in his position, and compare the football on offer with his options at home. They SHALL reconsider changed openings, evidence or terms on the existing review cadence and respect outstanding refusals. Each borrower SHALL make its own assessment. A lack of viable borrowers SHALL leave the player available for eligible football at home with a dated review.
+
+For a stalled player abroad, staff SHALL prioritise reachable jobs in his home country when its football is strong enough for his development and a return suits him. For a player comfortable in his current country, or where home opportunities yield no interest, staff SHALL search the owner's league, equivalent groups and then lower domestic divisions in order before other reachable markets. Every opening remains subject to the same sporting and registration checks.
+
+#### Scenario: A return home could restart development
+
+- **WHEN** an unsettled foreign prospect has stalled and both his well-established home competition and the owner's league offer credible first-team vacancies
+- **THEN** staff approach a suitable club back home first and stop if talks open
+- **AND** if the home clubs decline or cannot take him, staff use remaining contacts on viable domestic openings
+
+#### Scenario: Staying in the country suits him
+
+- **WHEN** he is settled locally or his home league is too weak or outside the club's reach
+- **THEN** staff look in the parent's first-team league and work down the domestic pyramid through divisions with a real role for him
+- **AND** a player in a youth squad is assessed against senior divisions, including parallel regional groups at the same level
+
+#### Scenario: The fourth club has a starting job
+
+- **WHEN** three initially preferred clubs are unable to take a keeper because of a standing refusal, a covered starting job and an unavailable registration period, and a fourth reachable club can start him immediately
+- **THEN** the fourth club receives the proposal in the same review if contact capacity is available
+
+#### Scenario: An unanswered round uses all available contacts
+
+- **WHEN** three genuine proposals use the review's capacity without opening talks and a fourth suitable borrower remains available
+- **THEN** the next due review reaches the fourth club before returning to the same three on unchanged facts
+
+#### Scenario: Two keepers need the same opening
+
+- **WHEN** two owned keepers need regular starts and only one suitable first-choice role is available
+- **THEN** the borrower can commit that role once and the other keeper's search continues for a different opening
+- **AND** a later vacancy in a covered foreign market can lead to contact through the same review process
+
+#### Scenario: A future sale depends on playing time
+
+- **WHEN** a player earmarked for resale has an approved loan for playing time and a smaller club can meet his sporting and financial terms
+- **THEN** staff pursue that opportunity even without a current buyer, public sale listing or purchase option
+- **AND** actual appearances can inform later scouting and sale decisions under the existing rights, with no automatic sale, price increase or purchase obligation
+
+### Requirement: A borrower values a funded offer for first-team starts
+
+A parent seeking development or resale through competitive football SHALL quote the appearance payments the borrower could earn before the borrower decides. After an unsuccessful round of outreach the parent SHALL be able to improve the offer with an affordable, capped extra amount per competitive first-team start. The borrower SHALL weigh expected receipts once against the cost of the loan and feasible alternatives, using the role and fixtures it can actually offer. Raising a funded bonus SHALL increase the chance of a positive response in a close, otherwise viable decision. The club SHALL remain free to decline.
+
+Expected receipts SHALL supply no cash, fee or wage headroom, sporting evidence, extra promised minutes or player consent. A richer offer SHALL preserve the existing requirements for parent release, eligibility, first-choice goalkeeper status where required, financial capacity, contract duration, timing, registration and agreement.
+
+#### Scenario: A smaller club changes its decision
+
+- **WHEN** a smaller club with a genuine starting vacancy can afford two comparable alternatives and the expected extra payment makes a previously second-ranked development loan the better deal
+- **THEN** the borrower can choose that player and open talks on the improved terms
+- **AND** across matched close decisions with the same football and random inputs more borrowers take up the improved offer than the ordinary offer
+
+#### Scenario: The money cannot create an opportunity
+
+- **WHEN** the only proposed role is deputy to a settled keeper, there are no eligible fixtures, the borrower cannot cover the required wage share or the player refuses
+- **THEN** even the highest supported payment cannot complete the loan on those facts
+
+#### Scenario: The parent can fund only one incentive
+
+- **WHEN** two placements compete for the same remaining funds and the first offer commits them
+- **THEN** the second cannot promise the same money and can proceed on affordable terms only
+- **AND** failure of the first deal releases its unused commitment once without booking income for the borrower
+
+### Requirement: Only delivered first-team starts earn the extra payment
+
+The agreed extra amount per start and maximum total SHALL follow the offer through negotiation, registration and settlement at home and abroad. Only an actual competitive start for the borrowing club's first team during the spell SHALL earn the extra payment, once per fixture up to the agreed total. Ordinary appearance fees and their substitute rate SHALL keep their existing meaning. The extra payment SHALL confer no additional selection entitlement. Existing spells, fee waivers and deals without the new incentive SHALL keep their original terms.
+
+#### Scenario: A start and a substitute appearance
+
+- **WHEN** the ordinary fee is 1,000, the extra amount is 300 per first-team start with 600 available, and the player starts once and enters once as a substitute in two eligible matches
+- **THEN** the parent pays and the borrower receives 1,300 and 400 respectively, leaving 300 of the extra amount available
+- **AND** an unused bench place, a friendly, a reserve or youth start and an international appearance earn zero extra payment
+
+#### Scenario: A foreign spell ends
+
+- **WHEN** a cross-border borrower gives a player three eligible starts with an extra 300 per start and a maximum total of 600
+- **THEN** each club records its side of exactly 600 in extra payments even if a result is processed twice
+- **AND** recall or expiry releases any unearned balance without paying it or changing the ordinary appearance terms

@@ -10,6 +10,7 @@ use crate::players::body::skeleton::still;
 use crate::players::body::skeleton::tossing;
 use crate::players::body::{Carriage, Gait, Grain, Hold, Joint, Physique, Posture};
 use crate::players::kit::Complexion;
+use crate::recording::keeper::{Intent, KeeperFrame, Kind, Outcome};
 use crate::recording::loader::Recording;
 use crate::recording::playback::{Playback, RecordedSpans};
 use crate::recording::replay::{MatchEvent, ReplayTracks, Track};
@@ -44,6 +45,7 @@ use strike::Claims;
 /// A player on the pitch: the root of one footballer's rig, carrying where they
 /// are, which way they are facing and where they have got to in their stride.
 /// The name plate that tracks them is drawn as a UI node (see [`PlayerLabel`]).
+#[derive(Clone)]
 pub struct PlayerActor {
     pub id: u32,
     #[cfg(test)]
@@ -90,6 +92,8 @@ pub struct PlayerActor {
     /// hands or leaves his feet, so only a keeper is a candidate for the
     /// cradle, the dive and the leap.
     is_goalkeeper: bool,
+    initial_keeper: bool,
+    recorded: Option<KeeperFrame>,
     /// How far into the hold he is, 0..1. See [`Gait::carry`].
     carry: f32,
     /// How far into a dive, 0..1 — a body off its feet and committed rather
@@ -991,6 +995,7 @@ impl Siege {
 #[derive(Default)]
 struct Cast {
     holder: Option<(u32, Vec3, f32)>,
+    keeper_touch: bool,
     nearest: Option<(u32, f32)>,
     striker: Option<(u32, f32, f32)>,
     receiver: Option<(u32, f32, f32)>,
@@ -1621,24 +1626,6 @@ impl Actors {
     /// somewhere and no amount of choreography is worth dragging a sprawled
     /// body along behind him.
     const SPRAWL_URGENCY: f32 = 3.2;
-    /// How much longer a BEATEN keeper stays on the grass, as a multiple of
-    /// the hold above.
-    ///
-    /// A keeper who has dived and saved it is up almost at once — he has the
-    /// ball and there is a game to restart. One who has dived and watched it
-    /// go in does not get up: he lies there, and that is the single most
-    /// recognisable image in the sport. The engine holds him still for four
-    /// seconds after a goal (`GoalCelebration`), so nothing is fighting this;
-    /// without it the sprawl expired 0.3 s after he landed and he stood
-    /// calmly up out of the dive that had just cost his team a goal.
-    const BEATEN_HOLD: f32 = 9.0;
-    /// …and how much of that hold is this particular keeper's, either way.
-    ///
-    /// Two keepers do not take a goal for the same length of time, and a
-    /// fixed hold is one more thing that makes the two men in the picture
-    /// the same man. Off the same salted hash everything else about him
-    /// comes from, so it is the same keeper's reaction every time.
-    const BEATEN_SPREAD: f32 = 0.45;
     /// Seconds of match time to get back up. There is no attack time on the
     /// way out: the engine's own arc is the take-off, and going up is
     /// already as fast as gravity says. Landing is where a keeper takes his
@@ -1679,20 +1666,6 @@ impl Actors {
     /// thrown at a top corner is still thrown, and still lands on his
     /// shoulder, but he is not laid flat by it.
     const DIVE_UPRIGHT: f32 = 0.5;
-    /// **Where a beaten keeper's recovery STOPS**, as a share of the dive
-    /// still owed.
-    ///
-    /// He does not lie on the turf and then stand up. He comes up as far as
-    /// his knees and stays there, head down, and gets to his feet when he
-    /// has to go and fetch the ball — which is the picture, and which the
-    /// rig drew as one smooth rotation from flat to vertical because the
-    /// recovery was a single exponential with nothing in the middle of it.
-    ///
-    /// A floor rather than a pause: the decay simply runs to this instead of
-    /// to zero, so it is one expression and nothing has to know it is in a
-    /// second phase. Lifted by any ground he covers, so the moment the
-    /// recording sets him off toward his own net he stands up on his own.
-    const KNEELING: f32 = 0.42;
     /// **How far round onto his front he turns getting up**, as a share of
     /// the way there.
     ///
@@ -2052,7 +2025,10 @@ impl Actors {
                 actor.height = world.y;
                 // The take-off he is loading for, read while he is on
                 // the grass and held through the flight it starts.
-                if actor.is_goalkeeper && (world.y <= Self::AIRBORNE_FEET || playback.seeked) {
+                if actor.is_goalkeeper
+                    && actor.recorded.is_none()
+                    && (world.y <= Self::AIRBORNE_FEET || playback.seeked)
+                {
                     actor.takeoff = tracks
                         .players
                         .get_mut(&actor.id)
@@ -2071,7 +2047,9 @@ impl Actors {
                     .get_mut(&actor.id)
                     .and_then(|track| track.name_at(now));
                 actor.hear(Attitude::of(named), delta, playback.seeked);
-                if actor.is_goalkeeper {
+                if let Some(frame) = actor.recorded {
+                    actor.read_action(frame);
+                } else if actor.is_goalkeeper {
                     actor.declared = Self::declared(named, world.y, actor.declared);
                     actor.punching = named == Some("Punching");
                     actor.getting_up = named == Some("Getting Up");
@@ -2098,7 +2076,9 @@ impl Actors {
         // playhead — see [`Save`]. Only ever a keeper's: nobody else on
         // the pitch puts his hands out at a ball, and the reach is the
         // one thing that would look absurd on an outfielder.
-        actor.arrival = if actor.is_goalkeeper && !playback.seeked {
+        actor.arrival = if let Some(frame) = actor.recorded {
+            Self::recorded_save(frame)
+        } else if actor.is_goalkeeper && !playback.seeked {
             Self::next_arrival(&mut tracks.ball, now, transform.translation)
         } else {
             None
@@ -2196,7 +2176,8 @@ impl Actors {
             // Not a ball over his head, however slowly it is climbing
             // past him: a header looping up above a man was drawn pulled
             // a metre down toward his boots.
-            let dribbling = ball_state.held_by.is_none()
+            let dribbling = !actor.protects_ball()
+                && ball_state.held_by.is_none()
                 && ball_state.velocity.length() < Self::LOOSE
                 && ball.y < Self::HEADED
                 && reach < Self::AT_HIS_FEET
@@ -2208,7 +2189,9 @@ impl Actors {
                     transform.transform_point(actor.ball_at_his_feet()),
                 ));
             }
-            if let Some(meeting) = actor.meeting() {
+            if !actor.protects_ball()
+                && let Some(meeting) = actor.meeting()
+            {
                 claims.offer(meeting.placed(transform));
             }
         }
@@ -2240,8 +2223,20 @@ impl Actors {
             ball.z - transform.translation.z,
         )
         .length();
+        if let Some(frame) = actor.recorded {
+            cast.keeper_touch |= frame.held.is_some()
+                || frame
+                    .contact
+                    .is_some_and(|(t, _)| (frame.time - t as f64).abs() <= 60.);
+            if let Some(since) = frame.held {
+                let at = actor.held_centre(frame, since, ball);
+                cast.holder = Some((actor.id, at, 0.0));
+            }
+            return;
+        }
         let hold = if actor.is_goalkeeper {
-            let gathered = Self::in_his_hands(reach, ball.y, true);
+            let gathered = Self::in_his_hands(reach, ball.y, true)
+                && Self::sustained_hold(tracks, actor.id, now);
             // In the throwing hand once he has started the throw, and
             // otherwise at his chest if he is on his feet or out at the
             // end of the stretch if he is not — the same blend the arms
@@ -2337,6 +2332,10 @@ impl Actors {
         let holder = cast.holder;
         let dribbler = cast.dribbler;
         let claims = &cast.claims;
+        if cast.keeper_touch {
+            ball_state.cradle = f32::from(holder.is_some());
+            ball_state.lead = 0.;
+        }
         ball_state.on_pitch = ball_position.is_some();
         ball_state.nearest = nearest;
         // Only if somebody is actually close enough to have hit it — across
@@ -3382,6 +3381,7 @@ impl Actors {
         Self::animate_strike(context, actor, position, gathering, heedless);
         let (landed, airborne) =
             Self::animate_air(context, actor, step, match_delta, reset, observed);
+        actor.recorded_flight();
         let bounds = spans
             .as_ref()
             .and_then(|spans| {
@@ -3422,7 +3422,9 @@ impl Actors {
         Self::animate_react(context, actor, position, gathering, heedless);
         Self::animate_save(context, actor, position, heedless);
         Self::animate_carry(context, actor, landed);
+        actor.recorded_response();
         actor.pose = actor.gait();
+        actor.reach_ball(transform, ball);
         actor.posture = Posture::of(&actor.pose);
         actor.plant_feet(transform, 0.0, false);
     }
@@ -3448,6 +3450,9 @@ impl Actors {
         // metre into his gloves inside one frame is a huge upward velocity
         // pointing straight away from his boots, which is a strike by
         // every test here and by none in reality.
+        if actor.recorded_strike() {
+            return;
+        }
         if ball.on_pitch && !playback.seeked && !gathering {
             let from_him = ball.position - position;
             let reach = Vec3::new(from_him.x, 0.0, from_him.z).length();
@@ -4196,6 +4201,8 @@ impl PlayerActor {
             #[cfg(test)]
             reset_phase: None,
             is_goalkeeper,
+            initial_keeper: is_goalkeeper,
+            recorded: None,
             is_home,
             despair: 0.0,
             elation: 0.0,
@@ -4728,7 +4735,11 @@ impl PlayerActor {
         // from three systems, one of which runs before the frame's update,
         // and it is a handful of calls a frame rather than the fifty-odd
         // per player the cache exists for.
-        self.lift_in(self.gait())
+        self.lift_in(if self.recorded.is_some() {
+            self.pose
+        } else {
+            self.gait()
+        })
     }
 
     /// …off a gait already worked for this frame.
@@ -4739,6 +4750,21 @@ impl PlayerActor {
         let hips = standing + (Carriage::KNEELING - standing) * gait.kneeling();
         let lift = self.height + hips - settled;
         if self.dive <= 1e-3 {
+            if self.recorded.is_some() {
+                let legs = Physique::legs(&gait, &Posture::of(&gait));
+                let lowest = legs[0].sole.y.min(legs[1].sole.y);
+                if let Some(takeoff) = self.takeoff {
+                    let weight = Actors::ease((0.125 - takeoff.delay) / 0.07);
+                    return (lift - lowest.min(0.)) * (1. - weight) - lowest * weight;
+                }
+                // A shuffle and a controlled retreat have no flight phase.
+                let shuffle = self.recorded.is_some_and(|f| {
+                    f.held.is_none()
+                        && matches!(f.intent, Intent::Retreat | Intent::Set | Intent::Backing)
+                });
+                let supported = f32::from(shuffle) * (1. - Actors::ease((self.speed - 1.6) / 1.0));
+                return lift - lowest.min(0.) - supported * lowest.max(0.);
+            }
             return lift;
         }
 
@@ -4965,13 +4991,7 @@ impl PlayerActor {
         // that, the hold expired instantly on every save in the match and
         // nobody ever stayed down.
         let hurry = (ground / Actors::SPRAWL_URGENCY).clamp(0.0, 1.0);
-        // …and a beaten keeper stays down, for a length of time that is
-        // his own. See [`Actors::BEATEN_HOLD`].
-        let beaten = self.despair
-            * self.keeper_grief()
-            * (1.0 + Actors::BEATEN_SPREAD * Complexion::carriage(self.id))
-            * (Actors::BEATEN_HOLD - 1.0);
-        let hold = Actors::SPRAWL_HOLD * (1.0 - hurry) * (1.0 + beaten);
+        let hold = Actors::SPRAWL_HOLD * (1.0 - hurry);
         let hold = if self.getting_up {
             hold.max(Actors::LONGEST_GET_UP)
         } else {
@@ -4985,22 +5005,9 @@ impl PlayerActor {
                 period: Actors::RECOVERY_SPRING.period * (1.0 - Actors::SPRAWL_HASTE * hurry),
                 ..Actors::RECOVERY_SPRING
             };
-            // **He comes up as far as his knees and stops there.**
-            //
-            // The recovery used to run to zero in one exponential, which
-            // is a body rotating from flat to upright at a constant rate
-            // with every limb frozen — reported, exactly, as getting up
-            // like a robot. The floor is what puts a beat in the middle
-            // of it: he kneels, and stays kneeling until the recording
-            // gives him somewhere to be. See [`Actors::KNEELING`].
-            let kneel = Actors::KNEELING * self.despair * self.keeper_grief() * (1.0 - hurry);
-            let floor = kneel.min(self.dive);
-            recovery.settle(&mut self.dive, &mut self.dive_rate, floor, match_delta);
-            self.dive = self.dive.max(floor);
-            // The EXTENSION goes all the way back regardless: a man on
-            // his knees is not still at full stretch, whatever else he
-            // is doing — it follows the dive down to the floor.
-            let left = ((self.dive - floor) / (1.0 - floor).max(1e-3)).clamp(0.0, 1.0);
+            recovery.settle(&mut self.dive, &mut self.dive_rate, 0., match_delta);
+            self.dive = self.dive.max(0.);
+            let left = self.dive.min(1.);
             self.stretch = self.stretch.min(left);
             self.turned = self.turned.min(left);
             self.stretch_rate = 0.0;
@@ -5407,10 +5414,13 @@ impl PlayerActor {
     /// Keepers still lean heavily toward the head, and should: he is the man
     /// the camera cuts to, and hands on the head is the picture.
     fn taking_it(&self) -> (f32, f32, f32) {
-        match (self.is_goalkeeper, Complexion::reaction(self.id)) {
-            (true, 0..46) | (false, 0..28) => (1.0, 0.0, 0.0),
-            (true, 46..76) | (false, 28..54) => (0.0, 1.0, 0.0),
-            (true, 76..91) | (false, 54..76) => (0.0, 0.0, 1.0),
+        if self.is_goalkeeper {
+            return (0., 0., 0.);
+        }
+        match Complexion::reaction(self.id) {
+            0..28 => (1.0, 0.0, 0.0),
+            28..54 => (0.0, 1.0, 0.0),
+            54..76 => (0.0, 0.0, 1.0),
             // …and the rest simply hang their arms, which is what all three
             // being zero means.
             _ => (0.0, 0.0, 0.0),
@@ -5696,6 +5706,10 @@ impl PlayerActor {
         // it deliberately survives the run — a man wheeling away with
         // his arms up is the picture.
         gait.elation = self.elation * (1.0 - self.carry) * (1.0 - self.dive);
+        if self.is_goalkeeper {
+            gait.despair *= 0.30;
+            gait.elation *= 0.32;
+        }
         // Which of the four reactions is his. Whole weights, mood
         // included — see [`Gait::hands_to_head`].
         gait.hands_to_head = taking * on_head * reaction_gesture;
@@ -6344,10 +6358,7 @@ mod flight {
 
         let mut sheet = vec![0u8; WIDE * STEPS * TALL * 2 * 4];
         // Frames of match time between columns, at the recording's own 30 ms.
-        // The beaten row is spaced wider because it is a longer movement —
-        // he holds the floor nine times as long (`BEATEN_HOLD`), and at the
-        // saved row's spacing the whole sheet is the hold.
-        for (row, (despair, every)) in [(0.0f32, 12usize), (1.0, 26)].into_iter().enumerate() {
+        for (row, (despair, every)) in [(0.0f32, 12usize), (1.0, 12)].into_iter().enumerate() {
             let mut actor = PlayerActor::new(1, true, true);
             actor.despair = despair;
             let mut column = 0;
@@ -6405,8 +6416,7 @@ mod flight {
 
     /// **A keeper on the grass is lying ON it.**
     ///
-    /// The pose the camera holds on for four seconds after a goal
-    /// (`BEATEN_HOLD`), and the one nothing checked. [`Actors::SPRAWL_ANGLE`]
+    /// [`Actors::SPRAWL_ANGLE`]
     /// is the angle of a body in flight and a real launch leaves him 11–26°
     /// short of it, so a landed keeper lay on an invisible slope with his
     /// hips a third of a metre up and his head held clear of the turf —
@@ -6617,15 +6627,8 @@ mod flight {
         );
     }
 
-    /// **A beaten keeper does not lie down and then stand up.** He comes as
-    /// far as his knees and stops there, which is the picture, and which the
-    /// recovery — one exponential running to zero — had no way to draw.
-    ///
-    /// Asserted as the hips: on the floor they are at a half hip-breadth,
-    /// kneeling they are at half a metre, standing at 0.95. He holds the
-    /// middle one, and holds it for seconds rather than passing through it.
     #[test]
-    fn a_beaten_keeper_stops_on_his_knees() {
+    fn conceding_does_not_interrupt_support_or_delay_getting_up() {
         let hips = |tail: usize, despair: f32| {
             let mut actor = PlayerActor::new(1, true, true);
             actor.despair = despair;
@@ -6645,21 +6648,10 @@ mod flight {
         };
         // Two seconds down — still flat out, where a keeper who saved it is
         // already standing.
-        assert!(
-            hips(60, 1.0) < 0.30,
-            "he did not stay down: {:.2}",
-            hips(60, 1.0)
-        );
-        assert!(hips(60, 0.0) > 0.85, "a keeper who saved it is still down");
-        // Then on his knees, and there four seconds later.
-        for tail in [100, 160, 220] {
-            let kneeling = hips(tail, 1.0);
-            assert!(
-                (0.40..0.65).contains(&kneeling),
-                "he is not on his knees {:.1} s after landing: hips at {kneeling:.2} m",
-                (tail - FULL_LENGTH.len()) as f32 * 0.03
-            );
+        for tail in [8, 24, 60, 100, 160] {
+            assert!((hips(tail, 1.) - hips(tail, 0.)).abs() < 0.01);
         }
+        assert!(hips(60, 1.) > 0.85);
     }
 
     /// **"Getting Up" holds the sprawl, for as long as a get-up lasts.** The
@@ -6926,7 +6918,7 @@ mod flight {
     /// the one reading of that which is definitely wrong. Outside it, the
     /// recording is saying something and this must not argue with it.
     #[test]
-    fn only_an_idle_keeper_organises_anybody() {
+    fn a_quiet_keeper_breathes_without_sending_the_same_command() {
         let idle = |set: &dyn Fn(&mut PlayerActor)| {
             let mut actor = PlayerActor::new(4, true, true);
             actor.clock = 2.0;
@@ -6934,15 +6926,26 @@ mod flight {
             let idle = actor.gesturing();
             idle.urging + idle.pointing.abs() + idle.hands_on_hips + idle.doubled_over
         };
-        // Somewhere in his own cycle he is doing something.
-        let busy: f32 = (0..60)
-            .map(|step| {
-                idle(&|actor: &mut PlayerActor| {
-                    actor.clock = step as f32 * Actors::GESTURE_CYCLE / 60.0;
-                })
-            })
-            .sum();
-        assert!(busy > 1.0, "a keeper with a whole match off never moves");
+        use crate::players::body::Limb;
+        use crate::players::body::skeleton::step;
+        let mut keeper = PlayerActor::new(4, true, true);
+        let chest = |pose| step(Limb::Torso, 0., Vec3::Y * Physique::HIP, pose).rotation;
+        let start = chest(keeper.gait());
+        let mut breath = 0_f32;
+        for frame in 0..=1800 {
+            keeper.clock = frame as f32 / 60.;
+            keeper.idle = keeper.clock;
+            keeper.set = Actors::ease((keeper.clock - 26.) / 3.);
+            let idle = keeper.gesturing();
+            assert_eq!(
+                idle.urging + idle.pointing.abs() + idle.doubled_over + idle.hands_on_hips,
+                0.
+            );
+            if frame < 1500 {
+                breath = breath.max(start.angle_between(chest(keeper.gait())));
+            }
+        }
+        assert!(breath > 0.001 && keeper.gait().set > 0.9);
 
         type Gate<'a> = (&'a str, &'a dyn Fn(&mut PlayerActor));
         let gates: [Gate<'_>; 6] = [

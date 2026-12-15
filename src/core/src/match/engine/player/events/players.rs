@@ -6,6 +6,7 @@ use crate::club::player::PlayerTrait;
 use crate::lane_diag::LaneCensus;
 use crate::r#match::engine::ball::ball::AwaitedRestart;
 use crate::r#match::engine::ball::ball::FoulWalk;
+use crate::r#match::engine::ball::ball::KeeperResult;
 use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
 use crate::r#match::engine::ball::ball::RestartQuiet;
 #[cfg(feature = "match-logs")]
@@ -8992,6 +8993,15 @@ impl PlayerEventDispatcher {
         // term every week regardless of how he played — the volume-pays
         // failure the keeper rating model exists to avoid.
         let from_the_gloves = field.ball.held_in_hands;
+        if from_the_gloves {
+            field.ball.keeper_contact(clearer_id, KeeperResult::Drop);
+        } else if field.get_player(clearer_id).is_some_and(|p| {
+            p.keeper_motion
+                .and_then(|m| m.action)
+                .is_some_and(|a| a.goes_down())
+        }) {
+            field.ball.keeper_contact(clearer_id, KeeperResult::Block);
+        }
 
         // A clearance is a release: it ends any hold and, for a keeper,
         // arms Law 12's second-touch bar until somebody else plays it.

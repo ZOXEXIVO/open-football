@@ -235,6 +235,7 @@ impl Club {
                 .loan_out_candidates
                 .retain(|c| c.player_id != player.id);
             self.transfer_plan.loan_broadcasts.remove(&player.id);
+            self.transfer_plan.placement_searches.remove(&player.id);
             if !self.transfer_plan.loan_withdrawals.contains(&player.id) {
                 self.transfer_plan.loan_withdrawals.push(player.id);
             }

@@ -1,7 +1,7 @@
-//! Read-only competition projections. Overview keeps its current-season
-//! adapter. History resolves club registrations before folding competitions.
+//! History and Overview share registration and competition attribution.
 
 mod context;
+mod overview;
 mod report;
 mod sources;
 mod visibility;
@@ -16,191 +16,7 @@ use super::ledger::{
 use super::types::PlayerStatistics;
 use crate::league::Season;
 use chrono::NaiveDate;
-use rustc_hash::{FxHashMap, FxHashSet};
-
-/// Tracks which competition the ledger entries merged into an
-/// aggregated Overview row (League, Friendly) came from, so the row can
-/// carry a real league's slug/name and the web layer labels it with the
-/// actual competition ("First League", "Premier League U19") — every
-/// friendly-bucket match is played inside a real (youth) league from
-/// the leagues data, so a genuine name always exists. When sources mix
-/// — borrowed-team slices in another division, a mid-season move
-/// between leagues — the DOMINANT source (most games, first-seen on
-/// ties so an all-zero registration keeps the anchor spell's league)
-/// names the row rather than degrading to a generic kind label.
-#[derive(Default)]
-struct DominantCompetitionSource {
-    /// `(slug, name, games)` per distinct source, first-seen order.
-    sources: Vec<(String, String, u16)>,
-}
-
-impl DominantCompetitionSource {
-    fn note(&mut self, slug: &str, name: &str, games: u16) {
-        if slug.is_empty() {
-            return;
-        }
-        if let Some(row) = self.sources.iter_mut().find(|(s, _, _)| s == slug) {
-            row.2 = row.2.saturating_add(games);
-        } else {
-            self.sources
-                .push((slug.to_string(), name.to_string(), games));
-        }
-    }
-
-    /// The dominant `(slug, name)` source — most games, first-seen
-    /// tiebreak — or empty strings when no entry carried a slug.
-    fn resolved(&self) -> (String, String) {
-        let mut best: Option<&(String, String, u16)> = None;
-        for src in &self.sources {
-            if best.is_none_or(|b| src.2 > b.2) {
-                best = Some(src);
-            }
-        }
-        best.map(|(slug, name, _)| (slug.clone(), name.clone()))
-            .unwrap_or_default()
-    }
-}
-
-/// Accumulated current-season Overview rows: League / Friendly totals
-/// plus one row per cup competition, in first-seen order.
-struct OverviewAccumulator {
-    league_total: PlayerStatistics,
-    league_seen: bool,
-    friendly_total: PlayerStatistics,
-    friendly_seen: bool,
-    league_source: DominantCompetitionSource,
-    friendly_source: DominantCompetitionSource,
-    per_cup: FxHashMap<(PlayerStatCompetitionKind, String), PlayerCompetitionStatsRow>,
-    cup_order: Vec<(PlayerStatCompetitionKind, String)>,
-}
-
-impl OverviewAccumulator {
-    fn collect(
-        ledger: Vec<PlayerStatLedgerEntry>,
-        current_year: u16,
-        live: &PlayerLiveStatsInput<'_>,
-        domestic_cup: Option<&DomesticCupOverride>,
-    ) -> Self {
-        let mut acc = OverviewAccumulator {
-            league_total: PlayerStatistics::default(),
-            league_seen: false,
-            friendly_total: PlayerStatistics::default(),
-            friendly_seen: false,
-            league_source: DominantCompetitionSource::default(),
-            friendly_source: DominantCompetitionSource::default(),
-            per_cup: FxHashMap::default(),
-            cup_order: Vec::new(),
-        };
-
-        for entry in ledger
-            .into_iter()
-            .filter(|e| e.season_start_year == current_year)
-        {
-            match entry.competition_kind {
-                PlayerStatCompetitionKind::League => {
-                    acc.league_source.note(
-                        &entry.league_slug,
-                        &entry.league_name,
-                        entry.statistics.total_games(),
-                    );
-                    acc.league_total.merge_from(&entry.statistics);
-                    acc.league_seen = true;
-                }
-                PlayerStatCompetitionKind::Friendly => {
-                    acc.friendly_source.note(
-                        &entry.competition_slug,
-                        "",
-                        entry.statistics.total_games(),
-                    );
-                    acc.friendly_total.merge_from(&entry.statistics);
-                    acc.friendly_seen = true;
-                }
-                kind @ (PlayerStatCompetitionKind::DomesticCup
-                | PlayerStatCompetitionKind::UnspecifiedCup
-                | PlayerStatCompetitionKind::ContinentalCup) => {
-                    let key = (kind, entry.competition_slug.clone());
-                    let row = acc.per_cup.entry(key.clone()).or_insert_with(|| {
-                        acc.cup_order.push(key.clone());
-                        PlayerCompetitionStatsRow {
-                            competition_kind: kind,
-                            competition_slug: entry.competition_slug.clone(),
-                            competition_name: PlayerStatisticsProjection::resolve_cup_name(
-                                &entry.competition_slug,
-                                live,
-                                domestic_cup,
-                            ),
-                            statistics: PlayerStatistics::default(),
-                        }
-                    });
-                    row.statistics.merge_from(&entry.statistics);
-                }
-            }
-        }
-        acc
-    }
-
-    fn into_rows(
-        self,
-        history: &PlayerStatisticsHistory,
-        current_date: NaiveDate,
-    ) -> Vec<PlayerCompetitionStatsRow> {
-        let mut rows: Vec<PlayerCompetitionStatsRow> = Vec::new();
-        if self.league_seen {
-            let (league_slug, league_name) = self.league_source.resolved();
-            rows.push(PlayerCompetitionStatsRow {
-                competition_kind: PlayerStatCompetitionKind::League,
-                competition_slug: league_slug,
-                competition_name: league_name,
-                statistics: self.league_total,
-            });
-        }
-        if self.friendly_seen && self.friendly_total.total_games() > 0 {
-            // A friendly slice whose source slug is just the anchor
-            // spell's own league is the recorder's "no specific source"
-            // fallback — a senior pre-season friendly. Strip it so the
-            // web layer renders the generic "Friendly" label; only a
-            // genuinely different source league earns the real name.
-            let anchor_league_slug =
-                PlayerStatisticsProjection::live_anchor_index(history, current_date)
-                    .map(|idx| history.current[idx].league_slug.as_str());
-            let (friendly_slug, _) = self.friendly_source.resolved();
-            let friendly_slug = if anchor_league_slug == Some(friendly_slug.as_str()) {
-                String::new()
-            } else {
-                friendly_slug
-            };
-            rows.push(PlayerCompetitionStatsRow {
-                competition_kind: PlayerStatCompetitionKind::Friendly,
-                competition_slug: friendly_slug,
-                competition_name: String::new(),
-                statistics: self.friendly_total,
-            });
-        }
-        // Domestic cups before continental ones, in stable insertion
-        // order within each block.
-        let mut per_cup = self.per_cup;
-        for key in self.cup_order.iter().filter(|(k, _)| {
-            matches!(
-                k,
-                PlayerStatCompetitionKind::DomesticCup | PlayerStatCompetitionKind::UnspecifiedCup
-            )
-        }) {
-            if let Some(row) = per_cup.remove(key) {
-                rows.push(row);
-            }
-        }
-        for key in self
-            .cup_order
-            .iter()
-            .filter(|(k, _)| *k == PlayerStatCompetitionKind::ContinentalCup)
-        {
-            if let Some(row) = per_cup.remove(key) {
-                rows.push(row);
-            }
-        }
-        rows
-    }
-}
+use rustc_hash::FxHashSet;
 
 /// Pure-projection facade. All methods are read-only and side-effect
 /// free: handing the same `PlayerStatisticsHistory` + live inputs in
@@ -220,7 +36,7 @@ impl PlayerStatisticsProjection {
     /// the live counter for the still-active spell, the snapshot stats
     /// for departed spells. Live per-competition cup slices become
     /// per-kind entries attributed to the active spell's
-    /// `(season, team)`; the friendly bucket adds a Friendly entry.
+    /// `(season, team)`. Friendly entries retain their own competition.
     pub fn build_ledger(
         history: &PlayerStatisticsHistory,
         live: &PlayerLiveStatsInput<'_>,
@@ -256,9 +72,8 @@ impl PlayerStatisticsProjection {
         // applies: with no active entry the latest spell anchors them,
         // so a youth-squad player's live friendly (youth-league) games
         // stay visible under the Main alias mid-season.
-        // No `is_loan` here: cup / friendly entries don't carry the
-        // loan flag because grouping ignores it (a match is a match,
-        // regardless of contract type).
+        // Recorded appearances supply the loan flag. History fills it
+        // from the registration for older counters without appearances.
         let active_anchor: Option<(String, String, String, u16, u32)> =
             anchor_idx.map(|idx| &history.current[idx]).map(|e| {
                 (
@@ -269,7 +84,13 @@ impl PlayerStatisticsProjection {
                     e.seq_id,
                 )
             });
-        Self::append_live_slice_rows(&mut ledger, live, domestic_cup, active_anchor.as_ref());
+        Self::append_live_slice_rows(
+            &mut ledger,
+            history,
+            live,
+            domestic_cup,
+            active_anchor.as_ref(),
+        );
         ledger
     }
 
@@ -604,6 +425,7 @@ impl PlayerStatisticsProjection {
     /// to the anchor spell.
     fn append_live_slice_rows(
         ledger: &mut Vec<PlayerStatLedgerEntry>,
+        history: &PlayerStatisticsHistory,
         live: &PlayerLiveStatsInput<'_>,
         domestic_cup: Option<&DomesticCupOverride>,
         active_anchor: Option<&(String, String, String, u16, u32)>,
@@ -674,28 +496,28 @@ impl PlayerStatisticsProjection {
             });
         }
 
-        // Live friendly slice.
-        if live.friendly.total_games() > 0 {
-            let friendly_slug = if live.friendly_source_slug.is_empty() {
-                league_slug.clone()
-            } else {
-                live.friendly_source_slug.to_string()
-            };
+        for (slug, statistics, year, is_loan) in
+            history.friendly_lines(live.friendly, live.friendly_source_slug)
+        {
+            let side = statistics
+                .fielding_side()
+                .filter(|c| c.team_type.is_some_and(|kind| kind.is_own_team()))
+                .map(|c| &c.side);
             ledger.push(PlayerStatLedgerEntry {
                 seq_id: *active_seq,
-                season_start_year: *season_year,
-                team_slug: team_slug.clone(),
-                team_name: team_slug.clone(),
+                season_start_year: if year == 0 { *season_year } else { year },
+                team_slug: side.map_or(team_slug, |t| &t.slug).clone(),
+                team_name: side.map_or(team_slug, |t| &t.name).clone(),
                 team_reputation: 0,
-                league_slug: league_slug.clone(),
-                league_name: league_name.clone(),
+                league_slug: side.map_or(league_slug, |t| &t.league_slug).clone(),
+                league_name: side.map_or(league_name, |t| &t.league_name).clone(),
                 competition_kind: PlayerStatCompetitionKind::Friendly,
-                competition_slug: friendly_slug,
-                is_loan: false,
+                competition_slug: slug.to_owned(),
+                is_loan,
                 transfer_fee: None,
                 coverage_days: None,
                 spell_end: None,
-                statistics: live.friendly.clone(),
+                statistics: statistics.clone(),
             });
         }
     }
@@ -833,24 +655,6 @@ impl PlayerStatisticsProjection {
         })
     }
 
-    /// Project the current season's stats into per-competition Overview
-    /// rows. Filters the ledger to `Season::from_date(current_date)` and
-    /// groups remaining entries by `(competition_kind, competition_slug)`
-    /// so the same cup can never appear twice.
-    ///
-    /// Output order is: League → Friendly → DomesticCup(s) → ContinentalCup(s).
-    pub fn player_overview_statistics(
-        history: &PlayerStatisticsHistory,
-        live: &PlayerLiveStatsInput<'_>,
-        domestic_cup: Option<&DomesticCupOverride>,
-        current_date: NaiveDate,
-    ) -> Vec<PlayerCompetitionStatsRow> {
-        let ledger = Self::build_ledger(history, live, domestic_cup, current_date);
-        let current_year = Self::current_season_year(history, current_date);
-        OverviewAccumulator::collect(ledger, current_year, live, domestic_cup)
-            .into_rows(history, current_date)
-    }
-
     pub fn player_history_totals(rows: &[PlayerHistoryRow]) -> PlayerStatistics {
         let mut total = PlayerStatistics::default();
         for row in rows {
@@ -935,6 +739,7 @@ impl PlayerStatisticsHistory {
 
 #[cfg(test)]
 mod tests {
+    mod competitions;
     mod tables;
     use super::*;
     use crate::club::player::statistics::history::{
@@ -1102,6 +907,20 @@ mod tests {
         let mut hist = PlayerStatisticsHistory::new();
         hist.current
             .push(current_entry("juventus", d(2026, 8, 1), None));
+        hist.append_competition_to_ledger(
+            2026,
+            &_team("bari"),
+            PlayerStatCompetitionKind::DomesticCup,
+            "coppa-italia".into(),
+            stats(3, 1),
+        );
+        hist.append_competition_to_ledger(
+            2026,
+            &_team("lille"),
+            PlayerStatCompetitionKind::DomesticCup,
+            "coupe-de-france".into(),
+            stats(1, 0),
+        );
 
         let live_league = PlayerStatistics::default();
         let live_friendly = PlayerStatistics::default();
@@ -1134,8 +953,12 @@ mod tests {
 
         let cup_row = rows
             .iter()
-            .find(|r| r.competition_kind == PlayerStatCompetitionKind::DomesticCup)
+            .find(|r| r.competition_slug == "coppa-italia")
             .expect("expected a domestic cup row");
+        assert!(
+            rows.iter()
+                .any(|r| r.competition_slug == "coupe-de-france" && r.statistics.played == 1)
+        );
         assert_eq!(
             cup_row.statistics.played, 5,
             "override (records source) must beat the live per-spell slice"
@@ -5434,11 +5257,7 @@ mod projection_invariants_tests {
     }
 
     #[test]
-    fn overview_league_row_uses_dominant_league_when_sources_mix() {
-        // Borrowed-team appearances in another division merge into the
-        // Overview League aggregate; the row is named after the DOMINANT
-        // source (most games) — the page always shows a real league from
-        // the leagues data, never a generic "League" label.
+    fn overview_keeps_secondary_divisions_separate() {
         let mut hist = PlayerStatisticsHistory::new();
         hist.current.push(CurrentSeasonEntry {
             team_name: "zenit".to_string(),
@@ -5480,17 +5299,13 @@ mod projection_invariants_tests {
             None,
             d(2030, 12, 8),
         );
-        let league_row = overview
+        let leagues: Vec<_> = overview
             .iter()
-            .find(|r| r.competition_kind == PlayerStatCompetitionKind::League)
-            .expect("Overview League row must exist");
+            .map(|r| (r.competition_slug.as_str(), r.statistics.played))
+            .collect();
         assert_eq!(
-            league_row.statistics.played, 13,
-            "both leagues' games merge"
-        );
-        assert_eq!(
-            league_row.competition_slug, "russian-premier-league",
-            "the row is named after the dominant source (9 RPL games vs 4 borrowed)"
+            leagues,
+            [("russian-premier-league", 9), ("russian-first-league", 4)]
         );
     }
 }

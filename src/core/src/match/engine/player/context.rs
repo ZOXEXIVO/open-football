@@ -759,6 +759,8 @@ pub struct BallMetadata {
     pub is_in_flight_state: usize,
 
     pub current_owner: Option<u32>,
+    /// A receiver may be assigned the ball before he makes his first touch.
+    pub controlled_by: Option<u32>,
     pub last_owner: Option<u32>,
 
     notified_buf: [u32; 4],
@@ -968,6 +970,7 @@ impl BallMetadata {
         self.is_owned = field.ball.current_owner.is_some();
         self.is_in_flight_state = field.ball.flags.in_flight_state;
         self.current_owner = field.ball.current_owner;
+        self.controlled_by = field.ball.controlled_by;
         self.last_owner = field.ball.previous_owner;
         self.ownership_duration = field.ball.ownership_duration;
         self.reception = field.ball.reception;
@@ -1060,6 +1063,7 @@ impl From<&MatchField> for BallMetadata {
             is_owned: false,
             is_in_flight_state: 0,
             current_owner: None,
+            controlled_by: None,
             last_owner: None,
             notified_buf: [0; 4],
             notified_len: 0,

@@ -4175,6 +4175,50 @@ mod tests {
     }
 
     #[test]
+    fn recall_expiry_and_buyout_release_the_unearned_start_bonus_once() {
+        use crate::transfers::loan::StartBonus;
+        use crate::transfers::squad::development::DevelopmentMarket;
+        for (recall, purchase) in [(true, false), (false, false), (false, true)] {
+            let mut data = if recall {
+                recall_world(Some(d(2026, 4, 1)))
+            } else {
+                option_world(2, 3_500)
+            };
+            let loan = data.player_mut(55).unwrap().contract_loan.as_mut().unwrap();
+            loan.loan_future_fee_obligation = purchase;
+            if !purchase {
+                loan.loan_future_fee = None;
+            }
+            let payments = loan.loan_payments.get_or_insert_with(Default::default);
+            payments.bonus = Some(StartBonus {
+                per_start: 300,
+                limit: 600,
+            });
+            payments.earned = 300;
+            DevelopmentMarket::world(&data).reconcile_incentives(&mut data);
+            assert_eq!(data.club(100).unwrap().transfer_plan.loan_commitments, 300);
+            if recall {
+                CountryResult::process_loan_recalls(&mut data, 1, d(2026, 6, 1));
+            } else {
+                CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 28));
+            }
+            assert!(
+                holds_player(&data, if purchase { 200 } else { 100 })
+                    .unwrap()
+                    .contract_loan
+                    .is_none()
+            );
+            for _ in 0..2 {
+                DevelopmentMarket::world(&data).reconcile_incentives(&mut data);
+                let owner = data.club(100).unwrap();
+                assert_eq!(owner.transfer_plan.loan_commitments, 0);
+                assert_eq!(owner.finance.balance.expense_loan_fees, 0);
+                assert_eq!(data.club(200).unwrap().finance.balance.income_loan_fees, 0);
+            }
+        }
+    }
+
+    #[test]
     fn depth_emergency_recalls_fit_loanee() {
         let mut data = recall_world(Some(d(2026, 4, 1)));
         CountryResult::process_loan_recalls(&mut data, 1, d(2026, 6, 1));

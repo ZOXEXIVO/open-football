@@ -1186,6 +1186,43 @@ fn an_opponent_in_the_area_holds_the_goal_kick_until_he_leaves() {
 }
 
 #[test]
+fn the_keeper_backs_to_his_mark_and_runs_in_watching_the_kick() {
+    let (mut field, mut context) = kickoff();
+    let gk = keeper_at(&mut field, Vector3::new(20.0, 272.0, 0.0));
+    long_kicker(&mut field, gk);
+    shoot_wide(&mut field, &context, 240.0);
+    let mut backing = 0;
+    let mut running = 0;
+    let mut settled = false;
+    for _ in 0..4000 {
+        tick(&mut field, &mut context);
+        assert!(!field.ball.held_in_hands);
+        let Some(run) = field.ball.goal_kick_run_up else {
+            if field.ball.last_release_player_id == Some(gk) {
+                break;
+            }
+            continue;
+        };
+        let p = field.get_player(gk).unwrap();
+        let facing = p.keeper_motion.unwrap().facing;
+        match run.phase {
+            RunUpPhase::Backing if p.velocity.dot(&facing) < -0.06 => backing += 1,
+            RunUpPhase::Running if p.velocity.dot(&facing) > 0.1 => running += 1,
+            RunUpPhase::Set if p.velocity.norm() < 0.01 => {
+                settled = true;
+                assert!((p.position - run.mark).norm() < 6.0);
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        settled && backing > 10 && running > 10,
+        "{settled}, {backing}, {running}"
+    );
+    assert_eq!(field.ball.last_release_player_id, Some(gk));
+}
+
+#[test]
 fn the_run_up_starts_when_the_picture_is_set() {
     let (mut field, mut context) = kickoff();
     let gk = keeper_at(&mut field, Vector3::new(20.0, 272.0, 0.0));

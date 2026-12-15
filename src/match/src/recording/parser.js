@@ -45,6 +45,7 @@ onmessage = async (event) => {
         const meta = JSON.stringify({
             events: doc.events || [],
             states: doc.states || {},
+            keeperMotion: doc.keeperMotion,
         });
         postMessage(
             {

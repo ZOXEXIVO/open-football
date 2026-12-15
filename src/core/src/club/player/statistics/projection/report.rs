@@ -136,18 +136,7 @@ impl Candidate {
         if kind.counts_toward_career_history() {
             self.row.statistics.merge_from(&e.statistics);
         }
-        if let Some(line) = self.competitions.iter_mut().find(|line| {
-            line.competition_kind == kind && line.competition_slug == e.competition_slug
-        }) {
-            line.statistics.merge_from(&e.statistics);
-        } else {
-            self.competitions.push(PlayerCompetitionStatsRow {
-                competition_kind: kind,
-                competition_slug: e.competition_slug,
-                competition_name: String::new(),
-                statistics: e.statistics,
-            });
-        }
+        PlayerCompetitionStatsRow::from_entry(e).add_to(&mut self.competitions);
     }
 
     pub fn blank(&self, year: u16) -> Self {

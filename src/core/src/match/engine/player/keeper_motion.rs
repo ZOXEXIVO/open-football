@@ -1,0 +1,481 @@
+//! Horizontal units are eighths of a metre per 10 ms tick. A request survives
+//! a light tick, but steering and braking advance on the physics clock.
+mod flight;
+use crate::club::player::skills::GoalkeeperSpeedContext;
+use crate::r#match::engine::ball::ball::BallRoll;
+use crate::r#match::goalkeepers::states::shared::{
+    KeeperAerialClaim, KeeperOneOnOne, KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition,
+    KeeperSweepLimit,
+};
+use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
+use crate::r#match::{MatchPlayer, PlayerSide, StateProcessingContext};
+pub use flight::{KeeperAction, KeeperActionKind};
+use nalgebra::Vector3;
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum KeeperIntent {
+    #[default]
+    Set,
+    Retreat,
+    Approach,
+    Backing,
+    Distribute,
+    Recover,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeeperMotion {
+    pub facing: Vector3<f32>,
+    pub support: i8,
+    pub intent: KeeperIntent,
+    pub now: u64,
+    pub action: Option<KeeperAction>,
+    request: Option<Footwork>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Footwork {
+    target: Option<Vector3<f32>>,
+    velocity: Vector3<f32>,
+    watch: Vector3<f32>,
+    limit: f32,
+    grip: f32,
+    shot_step: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Stride {
+    turn: f32,
+    drive: f32,
+    brake: f32,
+}
+
+impl Stride {
+    fn of(player: &MatchPlayer) -> Self {
+        let physical = &player.skills.physical;
+        let fresh =
+            0.65 + 0.35 * (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
+        let agility = physical.agility.clamp(1.0, 20.0) * fresh;
+        let power = physical.acceleration.clamp(1.0, 20.0) * fresh;
+        Self {
+            turn: 0.040 + 0.0028 * agility,
+            drive: 0.005 + 0.00052 * power,
+            brake: 0.008 + 0.00065 * agility,
+        }
+    }
+
+    /// Time to turn, build speed and plant. The peak comes from the sum of
+    /// the acceleration and stopping distances, capped by the running speed.
+    fn arrival(&self, player: &MatchPlayer, delta: Vector3<f32>, reach: f32, cap: f32) -> f32 {
+        let gap = (delta.norm() - reach).max(0.0);
+        if gap < 0.01 {
+            return 0.0;
+        }
+        let axis = delta.normalize();
+        let facing = player.keeper_motion.map_or(axis, |m| m.facing);
+        let turn = facing.dot(&axis).clamp(-1.0, 1.0).acos() / self.turn;
+        let speed = player.velocity.dot(&axis);
+        let loss = (-speed).max(0.0) / self.brake;
+        let initial = speed.max(0.0).min(cap);
+        let gap = gap + 0.5 * loss * (-speed).max(0.0);
+        let peak = ((2.0 * gap + initial * initial / self.drive)
+            / (self.drive.recip() + self.brake.recip()))
+        .sqrt()
+        .min(cap)
+        .max(initial);
+        let build = (peak - initial) / self.drive;
+        let brake = peak / self.brake;
+        let cruise =
+            (gap - 0.5 * ((initial + peak) * build + peak * brake)).max(0.0) / peak.max(0.01);
+        turn.max(loss) + build + cruise + brake
+    }
+}
+
+impl KeeperMotion {
+    const RUN: f32 = 2.0 / 12.5;
+    const SET: f32 = 4.0 / 12.5;
+
+    pub fn new(side: PlayerSide) -> Self {
+        Self {
+            facing: Vector3::x() * side.forward_dir_x(),
+            support: 1,
+            intent: KeeperIntent::Set,
+            now: 0,
+            action: None,
+            request: None,
+        }
+    }
+
+    pub(crate) fn launch_span(player: &MatchPlayer, ticks: f32) -> f32 {
+        let cap = player.skills.goalkeeper_max_speed(
+            player.player_attributes.condition,
+            GoalkeeperSpeedContext::Explosive,
+        );
+        (ticks - 1.).clamp(0., 29.) * cap + 1.
+    }
+
+    pub(crate) fn arrival(player: &MatchPlayer, point: Vector3<f32>, reach: f32) -> f32 {
+        let cap = player.skills.goalkeeper_max_speed(
+            player.player_attributes.condition,
+            GoalkeeperSpeedContext::Active,
+        );
+        Stride::of(player).arrival(player, Self::flat(point - player.position), reach, cap)
+    }
+
+    fn flat(mut v: Vector3<f32>) -> Vector3<f32> {
+        v.z = 0.0;
+        v
+    }
+
+    /// Intersect the actual decaying roll with the turn and plant time.
+    pub(crate) fn meeting(ctx: &StateProcessingContext) -> Vector3<f32> {
+        let ball = &ctx.tick_context.positions.ball;
+        let start = Self::flat(ball.position);
+        let velocity = Self::flat(ball.velocity);
+        let speed = velocity.norm();
+        let Some(axis) = velocity.try_normalize(BallRoll::STOPPED) else {
+            return start;
+        };
+        let at = |t| start + axis * BallRoll::distance(speed, t);
+        let mut lo = 0.0;
+        // A fast pass may be within a stride for only a few ticks. Search up to
+        // its closest point before considering a chase beyond the keeper.
+        let along = (ctx.player.position - start).dot(&axis);
+        let mut hi = if along > 0.0 {
+            BallRoll::ticks_to(speed, along)
+        } else {
+            BallRoll::rest_ticks(speed)
+        }
+        .min(240.0);
+        // Crossing deliveries can enter and leave reach before stopping.
+        for n in 1..=8 {
+            let when = hi * n as f32 / 8.0;
+            if Self::arrival(ctx.player, at(when), 5.0) <= when {
+                hi = when;
+                break;
+            }
+            lo = when;
+        }
+        for _ in 0..5 {
+            let mid = (lo + hi) * 0.5;
+            if Self::arrival(ctx.player, at(mid), 5.0) <= mid {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        at(hi)
+    }
+
+    /// A keeper stranded beyond the near post needs to recover the
+    /// shooting angle before he can set. Finish with the normal shuffle.
+    fn recover_angle(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let ball = &ctx.tick_context.positions.ball;
+        let goal = ctx.ball().direction_to_own_goal();
+        let p = ctx.player;
+        let returning = p.keeper_motion.is_some_and(|m| {
+            m.intent == KeeperIntent::Retreat && m.request.is_some_and(|r| r.target.is_some())
+        });
+        if (!returning && (p.position.y - goal.y).abs() < 32.0)
+            || KeeperSetPieceStance::pending(ctx).is_some()
+        {
+            return None;
+        }
+        let read = GoalkeeperSkillProfile::from_ctx(ctx).positioning;
+        let point = KeeperSetPosition::guard_point(
+            goal,
+            KeeperRestPosition::anticipated(ball.position, ball.velocity, read),
+            ctx.context.field_size.width as f32,
+            read,
+        );
+        let threshold = if returning { 12.0 } else { 28.0 };
+        ((p.position.y - point.y).abs() > threshold).then_some(point)
+    }
+
+    fn destination(
+        ctx: &StateProcessingContext,
+        velocity: Vector3<f32>,
+    ) -> (KeeperIntent, Option<Vector3<f32>>) {
+        let player = ctx.player;
+        let ball = &ctx.tick_context.ball;
+        if ball.restart_carrier == Some(player.id) {
+            return (KeeperIntent::Approach, player.set_piece_station);
+        }
+        if ball.restart_taker == Some(player.id) {
+            return if let Some(mark) = ball.restart_mark {
+                (KeeperIntent::Backing, Some(mark))
+            } else {
+                (
+                    KeeperIntent::Approach,
+                    Some(ctx.tick_context.positions.ball.position),
+                )
+            };
+        }
+        let PlayerState::Goalkeeper(state) = player.state else {
+            return (KeeperIntent::Set, None);
+        };
+        // A live strike supersedes the stand-off point of a duel. The
+        // handler has already applied the reaction delay and step speed.
+        if ball.cached_shot_target.is_some() && state != GoalkeeperState::GettingUp {
+            return (KeeperIntent::Set, None);
+        }
+        if ball.current_owner == Some(player.id)
+            && ball.controlled_by != Some(player.id)
+            && !ball.held_in_hands
+            && state != GoalkeeperState::GettingUp
+        {
+            // His feet still need to meet the pass. A short shuffle puts
+            // him in its lane even when he cannot turn and run in time.
+            let point = Self::meeting(ctx);
+            let intent = if (point - player.position).norm() < 10.0 {
+                KeeperIntent::Set
+            } else {
+                KeeperIntent::Approach
+            };
+            return (intent, Some(point));
+        }
+        if player.claim_intent.is_some()
+            && let Some(a) = player.keeper_motion.and_then(|m| m.action)
+            && !a.launched
+            && !a.goes_down()
+        {
+            return (KeeperIntent::Approach, Some(Self::flat(a.target)));
+        }
+        if state == GoalkeeperState::PreparingForSave
+            && let Some(point) = Self::recover_angle(ctx)
+        {
+            return (KeeperIntent::Retreat, Some(point));
+        }
+        match state {
+            GoalkeeperState::OneOnOne => {
+                let point = KeeperOneOnOne::point(ctx, &GoalkeeperSkillProfile::from_ctx(ctx));
+                let watch = ctx.tick_context.positions.ball.position - player.position;
+                // Short corrections across a dribbler's path are a set
+                // shuffle. Keep watching him while he changes direction.
+                let correction = point - player.position;
+                let intent = if correction.norm_squared() <= 8.0 * 8.0 {
+                    KeeperIntent::Set
+                } else if correction.dot(&watch) < 0.0 {
+                    KeeperIntent::Retreat
+                } else {
+                    KeeperIntent::Approach
+                };
+                (intent, Some(point))
+            }
+            GoalkeeperState::TakeBall
+            | GoalkeeperState::ComingOut
+            | GoalkeeperState::PickingUpBall
+                if !ball.is_owned && ball.cached_shot_target.is_none() =>
+            {
+                let profile = GoalkeeperSkillProfile::from_ctx(ctx);
+                let target = KeeperAerialClaim::assess(ctx)
+                    .map_or_else(|| Self::meeting(ctx), |c| c.meeting_point);
+                (
+                    KeeperIntent::Approach,
+                    Some(KeeperSweepLimit::contain(ctx, target, &profile)),
+                )
+            }
+            GoalkeeperState::PickingUpBall if ball.current_owner == Some(player.id) => {
+                (KeeperIntent::Approach, Some(player.position))
+            }
+            GoalkeeperState::GettingUp => (KeeperIntent::Recover, None),
+            GoalkeeperState::HoldingBall
+            | GoalkeeperState::Throwing
+            | GoalkeeperState::Distributing
+            | GoalkeeperState::Kicking
+            | GoalkeeperState::Clearing => (KeeperIntent::Distribute, None),
+            _ if velocity.dot(&(ctx.tick_context.positions.ball.position - player.position))
+                < 0.0 =>
+            {
+                (KeeperIntent::Retreat, None)
+            }
+            _ => (KeeperIntent::Set, None),
+        }
+    }
+
+    pub(crate) fn request(
+        mut self,
+        ctx: &StateProcessingContext,
+        velocity: Vector3<f32>,
+        limit: f32,
+    ) -> Self {
+        self.now = ctx.context.total_match_time;
+        if self.action.is_some_and(|a| a.flying()) {
+            return self;
+        }
+        let velocity = if velocity.iter().all(|n| n.is_finite()) {
+            Self::flat(velocity)
+        } else {
+            Vector3::zeros()
+        };
+        let (intent, mut target) = Self::destination(ctx, velocity);
+        if self.intent == intent
+            && intent == KeeperIntent::Approach
+            && let Some(old) = self.request.and_then(|r| r.target)
+            && target.is_some_and(|p| (p - old).norm_squared() < 1.0)
+        {
+            target = Some(old);
+        }
+        self.intent = intent;
+        let watch = Self::flat(ctx.tick_context.positions.ball.position - ctx.player.position);
+        let limit = match intent {
+            KeeperIntent::Backing => limit.min(0.22),
+            KeeperIntent::Retreat
+                if target.is_some()
+                    && ctx.player.state
+                        == PlayerState::Goalkeeper(GoalkeeperState::PreparingForSave) =>
+            {
+                ctx.player.skills.goalkeeper_max_speed(
+                    ctx.player.player_attributes.condition,
+                    GoalkeeperSpeedContext::Active,
+                )
+            }
+            KeeperIntent::Set | KeeperIntent::Retreat
+                if ctx.tick_context.ball.cached_shot_target.is_none()
+                    && ctx.player.state
+                        != PlayerState::Goalkeeper(GoalkeeperState::ReturningToGoal) =>
+            {
+                limit.min(Self::SET)
+            }
+            _ => limit,
+        };
+        self.request = Some(Footwork {
+            target,
+            velocity,
+            watch,
+            limit,
+            grip: (1.0 + ctx.context.conditions.acceleration).clamp(0.5, 1.5),
+            shot_step: intent == KeeperIntent::Set
+                && ctx
+                    .tick_context
+                    .ball
+                    .cached_shot_target
+                    .is_some_and(|t| Some(t.defending_side) == ctx.player.side),
+        });
+        self
+    }
+
+    fn turn(&mut self, axis: Vector3<f32>, rate: f32) {
+        let Some(axis) = axis.try_normalize(0.001) else {
+            return;
+        };
+        let cross = self.facing.x * axis.y - self.facing.y * axis.x;
+        let dot = self.facing.dot(&axis);
+        let angle = if cross.abs() < 1e-4 && dot < 0.0 {
+            rate * self.support as f32
+        } else {
+            cross.atan2(dot).clamp(-rate, rate)
+        };
+        if angle.abs() > 0.01 {
+            self.support = if angle > 0.0 { 1 } else { -1 };
+        }
+        let (s, c) = angle.sin_cos();
+        self.facing = Vector3::new(
+            c * self.facing.x - s * self.facing.y,
+            s * self.facing.x + c * self.facing.y,
+            0.0,
+        )
+        .normalize();
+    }
+
+    pub(super) fn advance(&mut self, player: &MatchPlayer) -> Vector3<f32> {
+        let Some(r) = self.request else {
+            return player.velocity;
+        };
+        let stride = Stride::of(player);
+        let current = player.velocity;
+        let mut goal = r.velocity;
+        if let Some(target) = r.target {
+            let delta = Self::flat(target - player.position);
+            let d = delta.norm();
+            let speed = (2.0 * stride.brake * r.grip * (d - 0.35).max(0.0))
+                .sqrt()
+                .min(r.limit);
+            goal = delta.try_normalize(0.001).unwrap_or_default() * speed;
+            if self.intent == KeeperIntent::Backing && r.velocity.norm_squared() < 1e-6 {
+                goal = Vector3::zeros();
+            }
+        }
+        let approach = self.intent == KeeperIntent::Approach;
+        let face = match self.intent {
+            KeeperIntent::Approach => goal,
+            KeeperIntent::Distribute => player
+                .side
+                .map_or(self.facing, |s| Vector3::x() * s.forward_dir_x()),
+            KeeperIntent::Recover => self.facing,
+            KeeperIntent::Retreat if goal.norm() > Self::SET => {
+                goal + r.watch.try_normalize(0.01).unwrap_or_default() * 0.22
+            }
+            _ => r.watch,
+        };
+        let braking = current.dot(&goal) < 0.0 && current.norm() > Self::RUN;
+        if !braking || !approach {
+            self.turn(face, stride.turn);
+        }
+        if approach {
+            let forward = goal
+                .try_normalize(0.001)
+                .map_or(0.0, |v| v.dot(&self.facing));
+            if braking || forward <= 0.0 {
+                goal = Vector3::zeros();
+            } else {
+                goal *= forward;
+            }
+        }
+        let delta = goal.cap_magnitude(r.limit) - current;
+        let accel = if r.shot_step {
+            // A set keeper pushes off the support foot for a single
+            // reactive step. Still brake any contrary run before reversing.
+            if current.dot(&goal) < 0. && current.norm() > Self::RUN {
+                stride.brake
+            } else {
+                r.limit * 0.25
+            }
+        } else if current.dot(&delta) < 0.0 {
+            stride.brake
+        } else {
+            stride.drive
+        };
+        (current + delta.cap_magnitude(accel * r.grip)).cap_magnitude(r.limit)
+    }
+}
+
+impl MatchPlayer {
+    pub(crate) fn keeper_anchor(&self) -> Option<Vector3<f32>> {
+        let motion = self.keeper_motion?;
+        let (axis, over) = if let Some(action) = motion.action.filter(|a| a.goes_down()) {
+            (action.axis, action.extension(motion.now))
+        } else {
+            (
+                motion.facing,
+                if self.state == PlayerState::Goalkeeper(GoalkeeperState::GettingUp) {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+        };
+        // Position is in pitch units. Only height is in metres.
+        let mut centre = self.position + motion.facing * (1.65 * over) + axis * (4.4 * over);
+        centre.z = self.height + 1.15 - 0.85 * over;
+        Some(centre)
+    }
+
+    pub(crate) fn reset_keeper_motion(&mut self) {
+        let active = !self.off_pitch && self.tactical_position.current_position.is_goalkeeper();
+        if active || self.keeper_motion.is_some() {
+            self.keeper_motion = self.side.filter(|_| active).map(KeeperMotion::new);
+            self.height = 0.0;
+            self.vertical_speed = 0.0;
+            self.hop_apex = 0.0;
+            self.dive_aim = None;
+            self.claim_intent = None;
+            self.pending_save = None;
+            self.pending_claim = None;
+        }
+    }
+}

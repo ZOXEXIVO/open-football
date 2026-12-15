@@ -289,6 +289,17 @@ impl TransferListingStatus {
 }
 
 impl TransferListing {
+    /// Only a live advertisement by this owner can carry a renewed search.
+    pub(crate) fn available_loan_from(&self, owner: u32) -> bool {
+        self.club_id == owner
+            && self.status == TransferListingStatus::Available
+            && self.listing_type == TransferListingType::Loan
+            && matches!(
+                self.origin,
+                TransferListingOrigin::LoanOutListed | TransferListingOrigin::SellerListed
+            )
+    }
+
     /// Share of its anchor an unbid listing decays to and no further.
     pub const DECAY_FLOOR: f64 = 0.6;
 

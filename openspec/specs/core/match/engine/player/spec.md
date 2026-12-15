@@ -1575,3 +1575,66 @@ A composed player who plays out from the back SHALL ride pressure that makes a l
 #### Scenario: The limited player puts it out more readily
 - **WHEN** a composed player who plays out from the back and a limited one are each pinned at the touchline under the same pressure with the same outs
 - **THEN** the limited player puts the ball out more often than the composed one
+
+### Requirement: The keeper turns into a collection and brakes on his feet
+
+The simulated goalkeeper SHALL have a facing direction independent of his velocity. His facing, momentum, footing and physical ability SHALL constrain the distance and direction he can cover before contact. On a committed approach to a loose ball, cross or one-on-one stand-off point he SHALL turn into the approach, drive toward the reachable meeting point and brake for the next action. These constraints SHALL apply with replay recording disabled.
+
+#### Scenario: He changes from retreating to collecting
+- **WHEN** a keeper dropping toward his line becomes favourite for an uncontested ball behind one shoulder and has room for a run
+- **THEN** he opens toward the interception, accelerates into forward steps and arrives under control
+- **AND** during the approach from rest or after braking, every running step above 2 m/s has a positive forward component relative to his body
+- **AND** the same approach works at both goals, including after the sides change ends
+
+#### Scenario: A turn costs time
+- **WHEN** the same keeper starts from rest facing first toward and then directly away from an uncontested stationary ball six metres away
+- **THEN** he reaches it in both trials and takes longer in the second
+- **AND** he neither rotates through a half turn in one tick nor reaches running speed backwards while turning
+
+#### Scenario: The target changes while he is running
+- **WHEN** a deflection places a new reachable target behind a keeper running toward the old target
+- **THEN** he brakes or rounds the turn across successive ticks before accelerating back
+- **AND** a steady target thereafter produces one approach without repeated overshoots or oscillation between pursuit and return
+
+#### Scenario: He protects his goal
+- **WHEN** the keeper is adjusting his angle or giving ground with a live threat in front of him
+- **THEN** he can shuffle or backpedal while facing play, open sideways for a faster recovery and settle on the defensive target without chasing the ball
+- **AND** he respects the 4 m/s set limit, the one-on-one stand-off and his sweep limit
+
+#### Scenario: He meets an exposed runner before the box
+- **WHEN** an uncovered attacker is running straight at goal and will reach the area within the keeper's approach time
+- **THEN** the keeper starts closing the angle before the attacker enters the area, brakes at his stand-off point and stays inside his sweep limit
+- **AND** he holds his defensive position if a teammate covers the run or the attacker turns away
+
+#### Scenario: A backpass has yet to reach his feet
+- **WHEN** a rolling pass is assigned to the keeper while it is still outside his control radius
+- **THEN** he keeps moving into the path of the pass until his first touch
+- **AND** he uses his feet when the backpass cannot be handled
+
+#### Scenario: He prepares a goal kick
+- **WHEN** the keeper backs away from the stationary ball to his run-up mark
+- **THEN** he may step backwards watching the ball, stop at the mark and approach facing the kick without entering a gather
+
+### Requirement: A keeper commits his body to a reachable interception at takeoff
+
+The keeper SHALL select a standing action, low smother, lateral dive or upright jump according to the incoming path, the time available after reaction, his momentum and the reach he can achieve. For a leap he SHALL use the expected place, height and time of the encounter and his own spring to set takeoff and flight. A split-step SHALL remain a readiness movement. The keeper SHALL receive no extra time, reach or knowledge of a later deflection.
+
+#### Scenario: Two crosses at different heights
+- **WHEN** the same keeper can claim one cross standing and a higher one only by jumping
+- **THEN** he stays grounded for the first and pushes off in time to reach the second during a single rise and descent
+- **AND** a later arrival of the same high ball delays his push-off when he has time to wait
+
+#### Scenario: A shot across the keeper
+- **WHEN** a low drive and a high shot call for dives to the same side
+- **THEN** he pushes across toward their predicted crossings at his depth, with a lower trajectory for the drive
+- **AND** a keeper caught moving takes the existing reaction penalty, and a penalty dive respects his committed guess
+
+#### Scenario: The ball passes him in flight
+- **WHEN** a cross passes over him, a shot is parried or a catch changes his possession while airborne
+- **THEN** absent an external collision his horizontal velocity remains the takeoff velocity until landing, with one continuous vertical arc
+- **AND** he can adjust his reach but cannot stop, reverse, chase the deflection or launch a second time in the air
+
+#### Scenario: Landing depends on the action
+- **WHEN** a keeper lands after a missed high claim, a diving parry or a smother with the ball
+- **THEN** he lands on his feet after the high claim and goes to ground after the dive or smother
+- **AND** a grounded keeper retains any legal hold, moves at most 1.5 m/s and regains his feet before he can dive again, with recovery time governed by agility and balance

@@ -235,6 +235,7 @@ fn a_january_loan_retains_only_borrower_evidence_across_the_season_rollover() {
     assert_eq!(record.average_rating, None);
 }
 
+mod friendlies;
 mod objectives;
 
 mod recruitment_pledge {

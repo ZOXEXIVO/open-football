@@ -3,8 +3,8 @@ mod route_tests;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
+use crate::player::competition::PlayerCompetitionLabel;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
-use crate::shared::friendly_source::FriendlySourceSlug;
 use crate::shared::slug::{PlayerPage, PlayerSlug};
 use crate::views::{MenuSection, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
@@ -242,15 +242,11 @@ impl HistoryView {
                 statistics: &c.statistics,
             })
             .collect();
-        // Source slug for the live Friendly entry — shared with the Overview
-        // page so both label the Friendly row from the same league (see
-        // `FriendlySourceSlug` for the lookup order).
-        let friendly_source_slug = FriendlySourceSlug::resolve(player, team_opt, data);
         let live_input = PlayerLiveStatsInput {
             league: live_league,
             friendly: &player.friendly_statistics,
             cups: &live_cups,
-            friendly_source_slug: &friendly_source_slug,
+            friendly_source_slug: player.friendly_source_slug.as_deref().unwrap_or_default(),
         };
         let report =
             PlayerStatisticsProjection::history_for_player(player, team_opt, data, &live_input);
@@ -268,46 +264,6 @@ impl HistoryView {
             totals: PlayerHistoryStats::from(&report.totals),
             is_goalkeeper: player.position().is_goalkeeper(),
         }
-    }
-
-    /// Resolve a breakdown row's slug into the league / cup display name.
-    /// For League and Friendly the slug is a league_slug (the senior
-    /// league, or for youth-aliased Friendly the youth league), which the
-    /// simulator's slug index can resolve. For Continental Cup the slug
-    /// is one of the four well-known continental constants — those
-    /// aren't in the slug index, so we fall back to an i18n key derived
-    /// by replacing hyphens with underscores. Domestic cups land in the
-    /// slug index too because cups register a league slug at startup.
-    fn resolve_label(
-        data: &SimulatorData,
-        i18n: &I18n,
-        slug: &str,
-        kind: PlayerStatCompetitionKind,
-    ) -> String {
-        let kind_key = match kind {
-            PlayerStatCompetitionKind::League => "league",
-            PlayerStatCompetitionKind::ContinentalCup => "continental_cup",
-            PlayerStatCompetitionKind::DomesticCup => "domestic_cup",
-            PlayerStatCompetitionKind::UnspecifiedCup => "cup",
-            PlayerStatCompetitionKind::Friendly => "friendly",
-        };
-        if !slug.is_empty() {
-            if let Some(name) = data
-                .indexes
-                .as_ref()
-                .and_then(|idx| idx.slug_indexes.get_league_by_slug(slug))
-                .and_then(|id| data.league(id))
-                .map(|l| l.name.clone())
-            {
-                return name;
-            }
-            let key = slug.replace('-', "_");
-            let translated = i18n.t(&key);
-            if translated != key.as_str() {
-                return translated.to_string();
-            }
-        }
-        i18n.t(kind_key).to_string()
     }
 
     fn season_label(year: u16) -> String {
@@ -339,21 +295,13 @@ impl HistoryView {
             .competitions
             .into_iter()
             .map(|line| {
-                let kind = line.competition_kind;
-                // An aggregate with the league slug has no named competition.
-                let slug = if kind != PlayerStatCompetitionKind::League
-                    && line.competition_slug == item.league_slug
+                let label = if line.competition_kind == PlayerStatCompetitionKind::League
+                    && !item.league_name.is_empty()
                 {
-                    ""
+                    item.league_name.clone()
                 } else {
-                    &line.competition_slug
+                    PlayerCompetitionLabel::resolve(data, i18n, &line)
                 };
-                let label =
-                    if kind == PlayerStatCompetitionKind::League && !item.league_name.is_empty() {
-                        item.league_name.clone()
-                    } else {
-                        Self::resolve_label(data, i18n, slug, kind)
-                    };
                 PlayerHistoryCompetitionStats {
                     label,
                     stats: PlayerHistoryStats::from(&line.statistics),

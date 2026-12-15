@@ -24,8 +24,7 @@ use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
 use crate::{PathwayStage, WageCalculator};
 use chrono::NaiveDate;
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
-use std::hash::{Hash, Hasher};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug)]
 struct Placement {
@@ -141,12 +140,27 @@ impl Borrower {
 /// are indexed by their owner, including men omitted from the transfer pool.
 #[derive(Default, Debug)]
 pub(crate) struct DevelopmentMarket {
+    commitments: FxHashMap<u32, u64>,
     placements: FxHashMap<u32, Vec<Placement>>,
     borrowers: FxHashMap<u32, Vec<Borrower>>,
-    demand: FxHashMap<u32, [u64; Group::COUNT]>,
+    unavailable: FxHashSet<u32>,
 }
 
 impl DevelopmentMarket {
+    /// Rebuild from live obligations, including the other country's offers.
+    /// No refund event can run twice and a season reset cannot erase a spell.
+    pub(crate) fn reconcile_incentives(&self, data: &mut SimulatorData) {
+        for club in data
+            .continents
+            .iter_mut()
+            .flat_map(|c| &mut c.countries)
+            .flat_map(|c| &mut c.clubs)
+        {
+            club.transfer_plan.loan_commitments =
+                self.commitments.get(&club.id).copied().unwrap_or_default();
+        }
+    }
+
     pub(super) fn returning_shirts(&self, owner: u32) -> impl Iterator<Item = PlannedShirt> + '_ {
         self.placements
             .get(&owner)
@@ -163,8 +177,42 @@ impl DevelopmentMarket {
             .map(|p| p.registration)
     }
 
-    pub(crate) fn demand(&self, country: u32, group: Group) -> u64 {
-        self.demand.get(&country).map_or(0, |d| d[group.index()])
+    /// Only a club with new room, a new brief or a weaker incumbent can
+    /// bring a search forward. Each borrower stores its own last reading.
+    pub(crate) fn new_openings(
+        &self,
+        country: &mut Country,
+        day: NaiveDate,
+    ) -> [FxHashSet<u32>; Group::COUNT] {
+        let mut fresh: [FxHashSet<u32>; Group::COUNT] = Default::default();
+        let borrowers: FxHashMap<_, _> = self
+            .borrowers
+            .get(&country.id)
+            .into_iter()
+            .flatten()
+            .filter(|b| b.term.start <= day && !self.unavailable.contains(&b.id))
+            .map(|b| (b.id, b))
+            .collect();
+        for club in &mut country.clubs {
+            let previous = &mut club.transfer_plan.loan_vacancies;
+            let Some(b) = borrowers.get(&club.id) else {
+                *previous = [None; Group::COUNT];
+                continue;
+            };
+            for (i, old) in previous.iter_mut().enumerate() {
+                let floor = b.floor[i];
+                let looking = b.looking[i];
+                if floor != u8::MAX
+                    && old.is_none_or(|(level, wanted)| {
+                        level.saturating_sub(floor) >= 5 || looking && !wanted
+                    })
+                {
+                    fresh[i].insert(b.id);
+                }
+                *old = Some((floor, looking));
+            }
+        }
+        fresh
     }
 
     pub(crate) fn world(data: &SimulatorData) -> Self {
@@ -176,6 +224,75 @@ impl DevelopmentMarket {
         )
     }
 
+    fn read_commitments(
+        &mut self,
+        country: &Country,
+        date: NaiveDate,
+        bookings: &mut FxHashMap<u32, BorrowerBookings>,
+    ) {
+        for negotiation in country
+            .transfer_market
+            .negotiations
+            .values()
+            .filter(|n| n.reserves_arrival())
+        {
+            if negotiation.is_loan
+                && let Some(bonus) = negotiation
+                    .current_offer
+                    .personal_terms
+                    .as_ref()
+                    .and_then(|t| t.loan_start_bonus)
+            {
+                *self
+                    .commitments
+                    .entry(negotiation.selling_club_id)
+                    .or_default() += u64::from(bonus.limit);
+            }
+            let role = negotiation
+                .current_offer
+                .personal_terms
+                .as_ref()
+                .and_then(|t| t.playing_time.as_ref());
+            bookings
+                .entry(negotiation.buying_club_id)
+                .or_default()
+                .reserve(negotiation.player_id, role);
+        }
+        for (&(buyer, id), arrival) in &country.transfer_market.pool_arrivals {
+            bookings
+                .entry(buyer)
+                .or_default()
+                .reserve(id, arrival.playing_time.as_ref());
+        }
+        for club in &country.clubs {
+            for player in club.teams.iter().flat_map(|team| team.players.iter()) {
+                if let Some(agreement) = player.pending_pre_contract() {
+                    bookings
+                        .entry(agreement.to_club_id)
+                        .or_default()
+                        .reserve(player.id, agreement.playing_time.as_ref());
+                }
+                let Some(loan) = &player.contract_loan else {
+                    continue;
+                };
+                let Some(parent) = loan.loan_from_club_id else {
+                    continue;
+                };
+                if let Some(payments) = &loan.loan_payments
+                    && loan.expiration >= date
+                {
+                    *self.commitments.entry(parent).or_default() += u64::from(payments.remaining());
+                }
+                self.placements.entry(parent).or_default().push(Placement {
+                    group: player.position().position_group(),
+                    borrower: club.id,
+                    registration: LoanRegistration::new(player, loan),
+                    home_shirt: PlannedShirt::promised(player, date),
+                });
+            }
+        }
+    }
+
     pub(crate) fn countries<'a>(
         countries: impl IntoIterator<Item = &'a Country>,
         date: NaiveDate,
@@ -184,54 +301,7 @@ impl DevelopmentMarket {
         let countries: Vec<_> = countries.into_iter().collect();
         let mut bookings = FxHashMap::<u32, BorrowerBookings>::default();
         for country in &countries {
-            for negotiation in country
-                .transfer_market
-                .negotiations
-                .values()
-                .filter(|n| n.reserves_arrival())
-            {
-                let role = negotiation
-                    .current_offer
-                    .personal_terms
-                    .as_ref()
-                    .and_then(|t| t.playing_time.as_ref());
-                bookings
-                    .entry(negotiation.buying_club_id)
-                    .or_default()
-                    .reserve(negotiation.player_id, role);
-            }
-            for (&(buyer, id), arrival) in &country.transfer_market.pool_arrivals {
-                bookings
-                    .entry(buyer)
-                    .or_default()
-                    .reserve(id, arrival.playing_time.as_ref());
-            }
-            for club in &country.clubs {
-                for player in club.teams.iter().flat_map(|team| team.players.iter()) {
-                    if let Some(agreement) = player.pending_pre_contract() {
-                        bookings
-                            .entry(agreement.to_club_id)
-                            .or_default()
-                            .reserve(player.id, agreement.playing_time.as_ref());
-                    }
-                    let Some(loan) = &player.contract_loan else {
-                        continue;
-                    };
-                    let Some(parent) = loan.loan_from_club_id else {
-                        continue;
-                    };
-                    market
-                        .placements
-                        .entry(parent)
-                        .or_default()
-                        .push(Placement {
-                            group: player.position().position_group(),
-                            borrower: club.id,
-                            registration: LoanRegistration::new(player, loan),
-                            home_shirt: PlannedShirt::promised(player, date),
-                        });
-                }
-            }
+            market.read_commitments(country, date, &mut bookings);
         }
         for country in countries {
             let Some(registration_from) =
@@ -254,15 +324,17 @@ impl DevelopmentMarket {
                     )
                 })
                 .collect();
-            // The loss of a starter can change the floor even when a deputy remains.
-            let demand = from_fn(|i| {
-                let mut signal = FxHasher::default();
-                for b in &borrowers {
-                    (b.id, b.floor[i] / 5, b.looking[i], b.term.start <= date).hash(&mut signal);
-                }
-                signal.finish()
-            });
-            market.demand.insert(country.id, demand);
+            let active = country.transfer_market.active_negotiation_counts();
+            market.unavailable.extend(
+                country
+                    .clubs
+                    .iter()
+                    .filter(|club| {
+                        active.get(&club.id).copied().unwrap_or(0)
+                            >= club.transfer_plan.max_concurrent_negotiations
+                    })
+                    .map(|club| club.id),
+            );
             market.borrowers.insert(country.id, borrowers);
         }
         market
@@ -612,6 +684,21 @@ impl<'a> DevelopmentCapacity<'a> {
 
     /// An existing player needs supervision at the destination. The parent's
     /// queue of prospective signings cannot take his place on the list.
+    /// The batch is prepared from the current world snapshot. Every
+    /// invitation then checks live reservations again before opening talks.
+    pub(crate) fn contactable(
+        mut self,
+        market: &DevelopmentMarket,
+        new_only: Option<&FxHashSet<u32>>,
+    ) -> Self {
+        self.country = None;
+        self.borrowers.retain(|b| {
+            !market.unavailable.contains(&b.id)
+                && new_only.is_none_or(|clubs| clubs.contains(&b.id))
+        });
+        self
+    }
+
     pub(crate) fn for_placement(mut self, player: &Player, date: NaiveDate) -> Self {
         let group = player.position().position_group().index();
         self.groups[group].waiting = 0;
@@ -635,6 +722,23 @@ impl<'a> DevelopmentCapacity<'a> {
         value: f64,
         original: &[Option<ProspectDestination>],
     ) -> [Option<ProspectDestination>; 3] {
+        let mut places = self
+            .ranked_destinations(group, level, passport, salary, value, original)
+            .into_iter();
+        from_fn(|_| places.next())
+    }
+
+    /// The acquisition appraisal only records three examples. A player we
+    /// already own can be offered elsewhere when the first choices say no.
+    pub(crate) fn ranked_destinations(
+        &self,
+        group: Group,
+        level: u8,
+        passport: u32,
+        salary: u32,
+        value: f64,
+        original: &[Option<ProspectDestination>],
+    ) -> Vec<ProspectDestination> {
         let interest: FxHashSet<_> = self
             .borrowers
             .iter()
@@ -660,14 +764,12 @@ impl<'a> DevelopmentCapacity<'a> {
                 .then_with(|| b.borrower_wage.cmp(&a.borrower_wage))
                 .then_with(|| a.club.cmp(&b.club))
         });
-        let mut places = places.into_iter();
-        from_fn(|_| {
-            let mut place = places.next()?;
+        for place in &mut places {
             if let Some(quoted) = original.iter().flatten().find(|p| p.club == place.club) {
                 place.loan_fee = place.loan_fee.min(quoted.loan_fee);
             }
-            Some(place)
-        })
+        }
+        places
     }
 
     pub(crate) fn destinations(

@@ -182,7 +182,7 @@ impl KeeperRead {
                 KeeperOneOnOne::duel(ctx).and_then(|_| to(GoalkeeperState::OneOnOne))
             }
             ReadLevel::Aerial => KeeperAerialClaim::assess(ctx).and_then(|claim| {
-                to(if !claim.at_contact(ctx.player.position) {
+                to(if !claim.ready(ctx.player) {
                     GoalkeeperState::ComingOut
                 } else if claim.standing {
                     GoalkeeperState::Catching

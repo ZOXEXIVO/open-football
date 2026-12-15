@@ -321,6 +321,12 @@ impl MarketSwitches {
         *OFF.get_or_init(|| Self::read("OF_LOAN_PLACEMENT_OFF"))
     }
 
+    /// Experimental spending on new offers. Existing contracts keep their terms.
+    pub(crate) fn start_bonus_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| Self::read("OF_LOAN_START_BONUS"))
+    }
+
     /// The player's FAMILIARITY arm: disarmed, a man asked to spend a year
     /// in a country whose language he does not speak, with no compatriots
     /// and no corridor, scores it exactly as he scores the one next door.

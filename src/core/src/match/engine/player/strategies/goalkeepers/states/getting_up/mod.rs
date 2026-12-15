@@ -35,6 +35,18 @@ impl GoalkeeperGettingUpState {
     }
 
     /// A loose ball he can reach from where he lies: his spread.
+    fn down(ctx: &StateProcessingContext) -> bool {
+        ctx.player
+            .keeper_motion
+            .and_then(|m| m.action)
+            .filter(|a| a.goes_down())
+            .and_then(|a| a.recovered)
+            .map_or_else(
+                || ctx.in_state_time < Self::time_down(ctx),
+                |end| ctx.context.total_match_time < end,
+            )
+    }
+
     fn in_lying_reach(ctx: &StateProcessingContext) -> bool {
         let prof = GoalkeeperSkillProfile::from_ctx(ctx);
         !ctx.ball().is_owned()
@@ -45,12 +57,21 @@ impl GoalkeeperGettingUpState {
 
 impl StateProcessingHandler for GoalkeeperGettingUpState {
     fn process(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
-        let down = ctx.in_state_time < Self::time_down(ctx);
+        let down = Self::down(ctx);
         if ctx.player.has_ball(ctx) {
             // At his feet rather than in his gloves he is lying beside a
             // ball anyone can take off him: he gathers it now, the rule a
             // dive follows.
             if !ctx.tick_context.ball.held_in_hands {
+                if down
+                    && ctx
+                        .player
+                        .keeper_motion
+                        .and_then(|m| m.action)
+                        .is_some_and(|a| a.goes_down())
+                {
+                    return None;
+                }
                 return Some(StateChangeResult::with_goalkeeper_state(
                     match ctx.ball().handling_verdict() {
                         HandlingVerdict::Legal => GoalkeeperState::PickingUpBall,
@@ -80,7 +101,7 @@ impl StateProcessingHandler for GoalkeeperGettingUpState {
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        if ctx.in_state_time >= Self::time_down(ctx) || !Self::in_lying_reach(ctx) {
+        if !Self::down(ctx) || !Self::in_lying_reach(ctx) {
             return Some(Vector3::zeros());
         }
         // A scramble at the ball: `GoalkeeperSpeedContext::Grounded` is what

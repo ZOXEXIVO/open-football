@@ -71,3 +71,19 @@ The report SHALL identify the real source, season, scope, simulated dates, build
 
 - **WHEN** a completed spell ends with no appearance and a second spell has yet to finish
 - **THEN** the report counts both new registrations and separates closed usage, zero eligible opportunities, missing observations and open spells when reporting starts, appearances and minutes
+
+### Requirement: The loan report explains what happened to a blocked player
+
+The opt-in loan report SHALL follow each owner and player from an approved search through distinct borrower contacts, responses, negotiations, registrations and eligible first-team use. It SHALL identify the date and known reason for no contact, deferral or refusal, distinguish repeated reviews from new borrowers and separate quoted payments, expected receipts and amounts earned. A borrower's decision to open talks SHALL be distinct from the player's decision, a signed deal and registration. Observation SHALL preserve simulation choices and random draws.
+
+#### Scenario: The search spans two windows
+
+- **WHEN** no reachable job exists in the first window and two clubs consider the renewed request in the next, one seeking evidence and one opening talks
+- **THEN** the report shows the unsuccessful review, two distinct borrowers, one decision to open talks and the actual outcome of those talks
+- **AND** a repeated evaluation, a pending negotiation or a missing observation adds no registration or inferred rejection
+
+#### Scenario: Comparing offers and results
+
+- **WHEN** matched runs use ordinary terms and improved start payments for the same eligible opportunities
+- **THEN** the report gives counts and denominators for borrowers opening talks, registered loans, first-team starts and minutes, and spells with eligible games but no use
+- **AND** it separates incomplete spells and cases with no opportunity, reconciles earned extras with both clubs' accounts and reports keepers separately from outfield players

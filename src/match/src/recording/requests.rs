@@ -9,6 +9,7 @@ use crate::app::perf::FrameCost;
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
 use log::error;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -28,6 +29,8 @@ struct Residue {
     events: Vec<MatchEvent>,
     #[serde(default)]
     states: HashMap<u32, Vec<StateEntry>>,
+    #[serde(default, rename = "keeperMotion")]
+    keeper: Option<Box<RawValue>>,
 }
 
 #[derive(Default)]
@@ -340,6 +343,7 @@ impl Workshop {
                 ball,
                 events: residue.events,
                 states: residue.states,
+                keeper: residue.keeper,
                 positions,
                 spans,
             },
@@ -358,6 +362,52 @@ impl Drop for Workshop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_parsers_deliver_the_same_keeper_timeline() {
+        use crate::recording::playback::Playback;
+        let source = include_str!("fixtures/overhead.json");
+        let residue: Residue = serde_json::from_str(source).unwrap();
+        let fallback = Requests::decode(Request::Chunk(0), Some(source.as_bytes()), false);
+        let woven = Delivery::Woven(
+            0,
+            Weave {
+                ball: Vec::new(),
+                events: residue.events,
+                states: residue.states,
+                keeper: residue.keeper,
+                positions: Vec::new(),
+                spans: Vec::new(),
+            },
+        );
+        let play = |reply| {
+            let mut r = Recording::new(Playback::new(270570.));
+            r.pump(
+                0.,
+                [Delivery::Metadata(RecordingMetadata {
+                    chunk_count: 1,
+                    chunk_duration_ms: 300000,
+                    total_duration_ms: 273000,
+                    segments: None,
+                })],
+                |_| {},
+            );
+            r.pump(0., [reply], |_| {});
+            (270570..272000)
+                .step_by(10)
+                .map(|t| {
+                    r.tracks
+                        .keepers
+                        .at(200, t as f64, 270570., 272000.)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let direct = play(fallback);
+        assert_eq!(play(woven), direct);
+        assert_eq!(direct[62].held, Some(271190));
+        assert_eq!(direct[62].contact.unwrap().0, 271190);
+    }
 
     #[test]
     fn worker_failure_moves_only_outstanding_requests_to_retry_once() {

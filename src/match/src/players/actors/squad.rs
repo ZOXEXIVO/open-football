@@ -126,6 +126,7 @@ impl Sampling {
 
 pub struct PlayerSlot {
     pub actor: PlayerActor,
+    keeper_step: Option<Box<PlayerActor>>,
     pub root: Transform,
     pub shown: bool,
     pub dressed: bool,
@@ -134,6 +135,29 @@ pub struct PlayerSlot {
 }
 
 impl PlayerSlot {
+    fn animate(&mut self, context: &Animate<'_>) {
+        let player = &mut self.actor;
+        if !self.shown
+            || player.recorded.is_none()
+            || player.at_attention.is_some()
+            || context.match_delta > 1. / 15. + 1e-5
+        {
+            self.keeper_step = None;
+            Actors::animate_tick(context, player, &mut self.root, self.shown);
+            return;
+        }
+        let checkpoint = self
+            .keeper_step
+            .get_or_insert_with(|| Box::new(player.clone()));
+        if context.playback.seeked
+            || player.previous.is_none()
+            || !player.advance_keeper(context, &mut self.root, checkpoint)
+        {
+            Actors::animate_tick(context, player, &mut self.root, true);
+            checkpoint.as_mut().clone_from(player);
+        }
+    }
+
     pub fn dress(&mut self) {
         self.rig
             .get_or_insert_with(|| Rig::new(self.actor.is_goalkeeper));
@@ -168,6 +192,7 @@ impl Squad {
                 let scale = Vec3::new(width, Complexion::height(id), width);
                 PlayerSlot {
                     actor: PlayerActor::new(id, keeper, home),
+                    keeper_step: None,
                     root: Transform::from_scale(scale),
                     shown: false,
                     dressed: false,
@@ -184,7 +209,24 @@ impl Squad {
 
     pub fn follow(&mut self, recording: &mut Recording) {
         let mut sample = Sampling::read(recording);
+        let bounds = recording
+            .spans
+            .spans()
+            .iter()
+            .copied()
+            .find(|&(lo, hi)| sample.now >= lo && sample.now <= hi)
+            .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
         for slot in &mut self.players {
+            let frame = recording
+                .tracks
+                .keepers
+                .at(slot.actor.id, sample.now, bounds.0, bounds.1);
+            slot.actor.read_role(frame, recording.playback.seeked);
+            if let Some(rig) = &mut slot.rig
+                && rig.keeper() != slot.actor.is_goalkeeper
+            {
+                *rig = Rig::new(slot.actor.is_goalkeeper);
+            }
             sample.watch(
                 recording,
                 &mut self.ball,
@@ -209,7 +251,7 @@ impl Squad {
             return;
         };
         for slot in &mut self.players {
-            Actors::animate_tick(&context, &mut slot.actor, &mut slot.root, slot.shown);
+            slot.animate(&context);
         }
     }
 
@@ -238,6 +280,7 @@ impl Squad {
 }
 
 struct Dressed {
+    keeper: bool,
     outfit: Outfit<Appearance>,
     figure: Figure,
     revision: u64,
@@ -299,6 +342,7 @@ impl Players {
         let rig = slot.rig.as_ref().unwrap();
         let figure = Figure::dress(&self.cuts[0], rig, &outfit);
         self.wearing[index] = Some(Dressed {
+            keeper: rig.keeper(),
             outfit,
             figure,
             revision: rig.revision,
@@ -405,7 +449,8 @@ impl Players {
             let wanted = dressed.figure.grain.at_height(pixels, finest);
             let cut = &self.cuts[wanted.available(finest, self.cuts.len())];
             count[cut.grain.rank()] += 1;
-            if dressed.figure.grain != cut.grain {
+            if dressed.figure.grain != cut.grain || dressed.keeper != rig.keeper() {
+                dressed.keeper = rig.keeper();
                 dressed.figure = Figure::dress(cut, rig, &dressed.outfit);
                 dressed.revision = rig.revision;
             }
@@ -424,6 +469,12 @@ impl Players {
             }
             let Some(dressed) = wearing else { continue };
             let rig = slot.rig.as_ref().unwrap();
+            if dressed.keeper != rig.keeper() {
+                let cut = &self.cuts[dressed.figure.grain.rank() - self.cuts[0].grain.rank()];
+                dressed.figure = Figure::dress(cut, rig, &dressed.outfit);
+                dressed.keeper = rig.keeper();
+                dressed.revision = rig.revision;
+            }
             if dressed.revision != rig.revision {
                 dressed.figure.update(rig);
                 dressed.revision = rig.revision;

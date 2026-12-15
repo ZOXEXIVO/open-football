@@ -1,3 +1,4 @@
+use super::friendly::FriendlyEntry;
 use super::ledger::{
     LoanReturn, LoanReturnCause, PlayerStatCompetitionKind, PlayerStatLedgerEntry,
 };
@@ -43,6 +44,9 @@ pub struct PlayerStatisticsHistory {
     /// `Player::statistics` as before, so this never double-counts. Empty
     /// for the overwhelming common case (one team).
     pub current_secondary: Vec<SecondaryTeamStatistics>,
+    /// Full friendly lines for the open spell. Only the aggregate is
+    /// exposed to simulation readers until the spell is filed.
+    pub(super) current_friendlies: Vec<FriendlyEntry>,
     /// One observation per completed loan, independent of season and competition rows.
     pub completed_loans: Vec<CompletedLoanSpell>,
     /// One event per returned parent spell, keyed by the spell's sequence
@@ -281,6 +285,7 @@ impl PlayerStatisticsHistory {
             continental: AppendLog::new(),
             season_ledger: AppendLog::new(),
             current_secondary: Vec::new(),
+            current_friendlies: Vec::new(),
             completed_loans: Vec::new(),
             loan_returns: Vec::new(),
             registrations: Registrations::default(),
@@ -310,6 +315,7 @@ impl PlayerStatisticsHistory {
             continental: AppendLog::new(),
             season_ledger,
             current_secondary: Vec::new(),
+            current_friendlies: Vec::new(),
             completed_loans: Vec::new(),
             loan_returns: Vec::new(),
             registrations: Registrations::default(),
@@ -365,10 +371,8 @@ impl PlayerStatisticsHistory {
     /// League Cup) stay distinct instead of folding into one aggregate.
     /// Zero-game inputs are ignored.
     ///
-    /// Non-League entries are always stored with `is_loan: false`. The
-    /// projection's grouping IGNORES the loan flag for non-League
-    /// entries — a match is a match regardless of contract structure,
-    /// and the row's "Loan" label is derived from the League entry.
+    /// Preserve the fielding spell's loan flag. Older counters without a
+    /// team sheet inherit the active registration when available.
     pub fn append_competition_to_ledger(
         &mut self,
         season_start_year: u16,

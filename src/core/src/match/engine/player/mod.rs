@@ -5,6 +5,7 @@ pub mod context;
 pub mod diagnostics;
 pub mod events;
 pub mod injury;
+pub mod keeper_motion;
 pub mod memory;
 pub mod player;
 pub mod positions;

@@ -26,8 +26,7 @@ pub enum PlayerStatCompetitionKind {
     /// Senior league appearances (Serie A, Premier League, …). The
     /// History page rolls continental-cup apps into these rows.
     League,
-    /// Domestic cup appearances (FA Cup, Coppa Italia, …). Overview
-    /// shows them as a separate row; History does not fold them in.
+    /// Domestic cup appearances (FA Cup, Coppa Italia, …).
     DomesticCup,
     /// Continental club-competition appearances (UCL / UEL / UECL /
     /// Copa Libertadores). Overview shows them per cup; History folds
@@ -35,8 +34,8 @@ pub enum PlayerStatCompetitionKind {
     ContinentalCup,
     /// Historical senior cup appearances with no documented tournament.
     UnspecifiedCup,
-    /// Pre-season / friendly / youth-league appearances. Never counts
-    /// toward career history; renders only as a separate Overview row.
+    /// Pre-season / friendly / youth-league appearances. Visible in
+    /// Statistics and the History breakdown, excluded from official totals.
     Friendly,
 }
 
@@ -60,7 +59,7 @@ impl PlayerStatCompetitionKind {
 
     /// True when entries of this kind contribute to career history rows.
     /// League stints are the spine of a player's career; competitive cups
-    /// fold into the season's League row. Friendlies stay overview-only.
+    /// fold into the season's League row. Friendlies stay separate.
     pub fn counts_toward_career_history(self) -> bool {
         !matches!(self, Self::Friendly)
     }
@@ -82,9 +81,7 @@ pub struct PlayerStatLedgerEntry {
     pub league_slug: String,
     pub league_name: String,
     pub competition_kind: PlayerStatCompetitionKind,
-    /// Stable competition identifier — empty for the aggregated League
-    /// slice (no single league slug), populated for per-cup slices
-    /// (`"copa-libertadores"`, `"fa-cup"`, …).
+    /// Stable competition identifier, empty for an unidentified competition.
     pub competition_slug: String,
     pub is_loan: bool,
     pub transfer_fee: Option<f64>,
@@ -139,13 +136,51 @@ pub struct LoanReturn {
 #[derive(Debug, Clone)]
 pub struct PlayerCompetitionStatsRow {
     pub competition_kind: PlayerStatCompetitionKind,
-    /// Stable slug identifying the competition. Empty for the aggregated
-    /// League / Friendly rows where no single slug applies.
+    /// Stable slug identifying the competition. Unnamed friendlies use an empty slug.
     pub competition_slug: String,
-    /// Display name resolved at construction time; the renderer takes
-    /// it as-is.
+    /// Recorded display name if the league index and translations lack one.
     pub competition_name: String,
     pub statistics: PlayerStatistics,
+}
+
+impl PlayerCompetitionStatsRow {
+    pub(super) fn from_entry(entry: PlayerStatLedgerEntry) -> Self {
+        let name = match entry.competition_kind {
+            PlayerStatCompetitionKind::League => entry.league_name,
+            PlayerStatCompetitionKind::Friendly => entry
+                .statistics
+                .fielding_side()
+                .filter(|s| {
+                    !entry.competition_slug.is_empty()
+                        && s.side.league_slug == entry.competition_slug
+                })
+                .map(|s| s.side.league_name.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        Self {
+            competition_kind: entry.competition_kind,
+            competition_slug: entry.competition_slug,
+            competition_name: name,
+            statistics: entry.statistics,
+        }
+    }
+
+    /// The caller selects the season or spell. Inside it, merge by kind
+    /// and slug in first-seen order, independent of the displayed label.
+    pub(super) fn add_to(self, rows: &mut Vec<Self>) {
+        if let Some(row) = rows.iter_mut().find(|row| {
+            row.competition_kind == self.competition_kind
+                && row.competition_slug == self.competition_slug
+        }) {
+            row.statistics.merge_from(&self.statistics);
+            if row.competition_name.is_empty() {
+                row.competition_name = self.competition_name;
+            }
+        } else {
+            rows.push(self);
+        }
+    }
 }
 
 /// One row on the player History, after the projection has grouped
@@ -187,14 +222,8 @@ pub struct PlayerLiveStatsInput<'a> {
     /// Per-competition cup slices the engine has booked this spell
     /// (`Player::cup_statistics_by_competition`).
     pub cups: &'a [LiveCupSlice<'a>],
-    /// Optional override for the live Friendly entry's competition
-    /// slug. Empty (`""`) means the projection falls back to the
-    /// active spell's league_slug. Set this to the player's actual
-    /// (non-aliased) team's league_slug — e.g. `"russian-premier-league-u19"`
-    /// for a U21 player — so the History tooltip can label the Friendly
-    /// row with the youth league name rather than the senior team's
-    /// league. Senior callers leave it empty; the row then renders as
-    /// the generic "Friendly" label.
+    /// Legacy source hint for a counter without recorded competitions or
+    /// team sheets. Empty when the source is unknown.
     pub friendly_source_slug: &'a str,
 }
 

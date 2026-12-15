@@ -434,9 +434,15 @@ impl PlayerStatistics {
     }
 
     /// Merge another stat set into this one (combine stints at same club in one season).
-    /// Weighted-averages the rating, sums everything else.
+    /// Combine the rating ledgers and weight pass percentages by appearances.
     pub fn merge_from(&mut self, other: &PlayerStatistics) {
         self.merge_appearances(other);
+        // Pass completion is already a percentage in each competition.
+        // Use the same game weighting as record_match_line, before summing Apps.
+        let left = u32::from(self.total_games());
+        let right = u32::from(other.total_games());
+        let completed = left * u32::from(self.passes) + right * u32::from(other.passes);
+        self.passes = completed.checked_div(left + right).unwrap_or(0).min(100) as u8;
         // Snapshot BOTH ledgers for both sides before writing anything.
         // The legacy-synthesis branches read `average_rating`, `played`
         // and `played_subs`, all of which this method overwrites — so
@@ -476,7 +482,6 @@ impl PlayerStatistics {
         self.red_cards += other.red_cards;
         self.shots_on_target += other.shots_on_target;
         self.tackling += other.tackling;
-        self.passes += other.passes;
         self.conceded += other.conceded;
         self.clean_sheets += other.clean_sheets;
     }

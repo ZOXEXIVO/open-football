@@ -710,7 +710,7 @@ impl<'a> BorrowerScan<'a> {
         &self,
         l: &LoanListing,
         request: Option<&TransferRequest>,
-    ) -> Option<(f32, u8)> {
+    ) -> Option<(f32, u8, f32)> {
         let look = LoanLook::new(
             self.date,
             if l.direct {
@@ -746,7 +746,9 @@ impl<'a> BorrowerScan<'a> {
                 .opportunity(candidate, development, l.home_share, l.placement, look)?;
         let preference = self.request_preference(l, level, request, minutes.away)?;
         if LoanAgreement::disarmed() {
-            return self.legacy_allows(l).then_some((preference, level));
+            return self
+                .legacy_allows(l)
+                .then_some((preference, level, minutes.away));
         }
         let group = request.map_or(l.position_group, |r| r.position.position_group());
         let borrower = self.borrower_for(group);
@@ -807,7 +809,7 @@ impl<'a> BorrowerScan<'a> {
                 ),
             );
         }
-        LoanAgreement::price(&inputs, look).map(|score| (score * preference, level))
+        LoanAgreement::price(&inputs, look).map(|score| (score * preference, level, minutes.away))
     }
 
     /// How badly this club wants a body in that shirt, for one
@@ -1018,9 +1020,16 @@ impl<'a> BorrowerScan<'a> {
     /// pair: the score IS the filter, and running the agreement twice emitted
     /// the trace line twice for every candidate a club looked at.
     fn scored(&self, l: &LoanListing, request: Option<&TransferRequest>) -> Option<f32> {
-        let (agreement, level) = self.agreement_for(l, request)?;
+        let (agreement, level, share) = self.agreement_for(l, request)?;
+        let fee = l.asking_price * 0.8;
+        let cost = if l.placement.is_some() {
+            self.football
+                .expected_cost(fee, l.salary, l.parent_subsidy, share)
+        } else {
+            fee
+        };
         self.taste
-            .interest_in(&self.profile_of(l, level, l.asking_price * 0.8))
+            .interest_in(&self.profile_of(l, level, cost))
             .map(|score| score * agreement)
     }
 }

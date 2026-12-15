@@ -212,6 +212,18 @@ impl PlayerActor {
     /// **How deep he has sunk into his legs for the take-off**, 0..1 — down
     /// from [`Actors::LOAD_FROM`] before it and handed over to the push.
     pub(super) fn loading(&self) -> f32 {
+        if let Some(f) = self.recorded {
+            return f
+                .action
+                .or(f.preparation)
+                .filter(|a| !a.launched && a.kind != Kind::Stand)
+                .map_or(0., |a| {
+                    let remaining = (a.push as f64 - f.time) as f32;
+                    Actors::LOAD_DEPTH
+                        * Actors::ease((125. - remaining) / 80.)
+                        * Actors::ease(remaining / 45.)
+                });
+        }
         let Some(takeoff) = self.takeoff.filter(|_| self.air <= 0.0) else {
             return 0.0;
         };
@@ -224,6 +236,11 @@ impl PlayerActor {
     /// **How much of the push is in his legs**: driving up to the frame he
     /// leaves the ground, and gone by [`Actors::PUSH_TIME`] after it.
     pub(super) fn pushing(&self) -> f32 {
+        if let Some(f) = self.recorded {
+            return f.action.filter(|a| a.launched).map_or(0., |a| {
+                1. - Actors::ease((f.time - a.push as f64) as f32 / 170.)
+            });
+        }
         if self.air > 0.0 {
             if self.bounce {
                 return 0.0;

@@ -1,3 +1,5 @@
+mod competitions;
+
 use super::routes::PlayerHistoryRoutes;
 use super::*;
 use crate::shared::performance_fixture::PerformanceFixture;
@@ -29,17 +31,29 @@ fn d(y: i32, m: u32, day: u32) -> NaiveDate {
 struct Side(u32, u32, &'static str, &'static str, TeamType, u32);
 
 const JUVE: Side = Side(10, 1, "Juventus", "juventus", TeamType::Main, 1);
-const U18: Side = Side(11, 1, "Juventus U18", "juventus-u18", TeamType::U18, 1);
+const U18: Side = Side(11, 1, "Juventus U18", "juventus-u18", TeamType::U18, 6);
 const SWE: Side = Side(20, 2, "Östersund", "ostersund", TeamType::Main, 2);
 const B: Side = Side(21, 2, "Östersund B", "ostersund-b", TeamType::B, 4);
 const U20: Side = Side(22, 2, "Östersund U20", "ostersund-u20", TeamType::U20, 2);
 const BARI: Side = Side(30, 3, "Bari", "bari", TeamType::Main, 3);
-const DIVISIONS: [(&str, &str); 5] = [
+const SPARTAK: Side = Side(40, 4, "Spartak Moscow", "spartak-moscow", TeamType::Main, 7);
+const U19: Side = Side(
+    41,
+    4,
+    "Spartak Moscow U19",
+    "spartak-moscow-u19",
+    TeamType::U19,
+    8,
+);
+const DIVISIONS: [(&str, &str); 8] = [
     ("Serie A", "serie-a"),
     ("Superettan", "superettan"),
     ("Serie B", "serie-b"),
     ("Division 2", "division-two"),
     ("Svenska Cupen", "svenska-cupen"),
+    ("Serie A U18", "serie-a-u18"),
+    ("Premier League", "russian-premier-league"),
+    ("Premier League U19", "russian-premier-league-u19"),
 ];
 
 impl Side {
@@ -84,7 +98,7 @@ fn league(index: usize, (name, slug): (&str, &str)) -> League {
         index as u32 + 1,
         name.into(),
         slug.into(),
-        1,
+        if index >= 6 { 2 } else { 1 },
         5000,
         LeagueSettings {
             season_starting_half: DayMonthPeriod::new(a, b, 31, 12),
@@ -95,16 +109,16 @@ fn league(index: usize, (name, slug): (&str, &str)) -> League {
             league_group: None,
             split_season: false,
         },
-        false,
+        matches!(index, 5 | 7),
     )
 }
 
 fn world(player: Player, at: Option<Side>, date: NaiveDate, retired: bool) -> SimulatorData {
     let mut player = Some(player);
-    let clubs = [JUVE, SWE, BARI]
+    let (clubs, russian_clubs): (Vec<_>, Vec<_>) = [JUVE, SWE, BARI, SPARTAK]
         .into_iter()
         .map(|main| {
-            let teams = [JUVE, U18, SWE, B, U20, BARI]
+            let teams = [JUVE, U18, SWE, B, U20, BARI, SPARTAK, U19]
                 .into_iter()
                 .filter(|s| s.1 == main.1)
                 .map(|s| {
@@ -119,7 +133,7 @@ fn world(player: Player, at: Option<Side>, date: NaiveDate, retired: bool) -> Si
             Club::new(
                 main.1,
                 main.2.into(),
-                Location::new(1),
+                Location::new(if main.1 == SPARTAK.1 { 2 } else { 1 }),
                 ClubFinances::new(1_000_000, Vec::new()),
                 ClubAcademy::new(3),
                 ClubStatus::Professional,
@@ -128,21 +142,30 @@ fn world(player: Player, at: Option<Side>, date: NaiveDate, retired: bool) -> Si
                 ClubFacilities::default(),
             )
         })
-        .collect();
+        .partition(|club| club.id != SPARTAK.1);
+    let (leagues, russian_leagues): (Vec<_>, Vec<_>) = DIVISIONS
+        .into_iter()
+        .enumerate()
+        .map(|(i, d)| league(i, d))
+        .partition(|league| league.country_id == 1);
     let mut country = Country::builder()
         .id(1)
         .code("it".into())
         .slug("italy".into())
         .name("Italy".into())
         .continent_id(1)
-        .leagues(LeagueCollection::new(
-            DIVISIONS
-                .into_iter()
-                .enumerate()
-                .map(|(i, d)| league(i, d))
-                .collect(),
-        ))
+        .leagues(LeagueCollection::new(leagues))
         .clubs(clubs)
+        .build()
+        .unwrap();
+    let russia = Country::builder()
+        .id(2)
+        .code("ru".into())
+        .slug("russia".into())
+        .name("Russia".into())
+        .continent_id(1)
+        .leagues(LeagueCollection::new(russian_leagues))
+        .clubs(russian_clubs)
         .build()
         .unwrap();
     if retired {
@@ -155,7 +178,7 @@ fn world(player: Player, at: Option<Side>, date: NaiveDate, retired: bool) -> Si
         vec![Continent::new(
             1,
             "Europe".into(),
-            vec![country],
+            vec![country, russia],
             Vec::new(),
         )],
         GlobalCompetitions::new(Vec::new()),

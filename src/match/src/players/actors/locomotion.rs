@@ -156,6 +156,18 @@ impl Walk<'_> {
                 (velocity - actor.travel) * (1.0 - (-dt / Actors::TRAVEL_RESPONSE).exp());
         }
 
+        if let Some(frame) = actor.recorded.filter(|_| actor.at_attention.is_none()) {
+            // The engine has already limited this turn on the supporting foot.
+            // Spread it over the remaining substeps without a second yaw spring.
+            let swing = (FRAC_PI_2 - frame.yaw - actor.heading + PI).rem_euclid(TAU) - PI;
+            let turn = swing / (self.steps - index) as f32;
+            actor.heading += turn;
+            actor.heading_rate = 0.;
+            if frame.intent == Intent::Approach && frame.action.is_none() {
+                actor.travel = velocity;
+            }
+            return (dt, position, if self.reset { 0. } else { turn });
+        }
         let wanted = Actors::facing(actor, self.ball, position, velocity * dt, self.unwatched);
         let mut yaw = 0.0;
         if let Some(direction) = Vec3::new(wanted.x, 0.0, wanted.z).try_normalize() {
@@ -207,7 +219,15 @@ impl Walk<'_> {
         if self.reset {
             actor.course = course;
         } else {
-            actor.course += (course - actor.course) * (1.0 - (-dt / Actors::COURSE_RESPONSE).exp());
+            let response = if actor
+                .recorded
+                .is_some_and(|f| f.intent == Intent::Approach && f.action.is_none())
+            {
+                0.035
+            } else {
+                Actors::COURSE_RESPONSE
+            };
+            actor.course += (course - actor.course) * (1.0 - (-dt / response).exp());
         }
         actor.course = actor.course.clamp_length_max(1.0);
         actor.open_legs(dt, self.reset && index == 0);

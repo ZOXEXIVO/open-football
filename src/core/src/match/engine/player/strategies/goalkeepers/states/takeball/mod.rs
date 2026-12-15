@@ -1,7 +1,7 @@
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::goalkeepers::states::shared::{
-    ActivityIntensity, GoalkeeperCondition, KeeperDelivery, KeeperGoalKick, KeeperRead,
-    KeeperSweepLimit, ReadLevel, Reading,
+    ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperGoalKick,
+    KeeperRead, KeeperSweepLimit, ReadLevel, Reading,
 };
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::shared::states::{LooseBallChase, LooseBallSeparation};
@@ -52,6 +52,12 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
         // walking to his own goal kick is untouched by this.
         if ctx.ball().is_owned() {
             Self::note_exit(ctx, 1);
+            return KeeperRead::from(ctx, ReadLevel::Threat).go();
+        }
+        if ctx.tick_context.ball.restart_taker.is_none()
+            && ctx.tick_context.ball.pass_target != Some(ctx.player.id)
+            && !KeeperBallClaim::is_favourite(ctx)
+        {
             return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
         if KeeperDelivery::is_his(ctx) {

@@ -1,0 +1,1166 @@
+//! Small, mirrored passages of play. Watch the real tick drivers before
+//! quantization, independently of event logging and position sampling.
+use super::goal_celebration_tests::squad;
+use super::recording_globals::RecordingGlobals;
+use crate::r#match::engine::ball::ball::contest::body::KeeperBody;
+use crate::r#match::engine::ball::ball::{KeeperClaimCall, KeeperResult};
+use crate::r#match::engine::engine::FootballEngine;
+use crate::r#match::engine::field::ResetReason;
+use crate::r#match::engine::result::Score;
+use crate::r#match::events::EventCollection;
+use crate::r#match::goalkeepers::states::shared::KeeperAerialClaim;
+use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+use crate::r#match::player::keeper_motion::{KeeperAction, KeeperActionKind, KeeperIntent};
+use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::passing::CrossType;
+use crate::r#match::player::transition::TransitionSource;
+use crate::r#match::result::{RecordingScope, ResultPositionDataItem};
+use crate::r#match::{
+    ClaimIntent, ClaimOutcome, GameTickContext, MatchContext, MatchField, MatchPlayerCollection,
+    MatchRng, PlayerSide, ResultMatchPositionData, ShotTarget, StateProcessingContext,
+};
+use crate::{MatchRuntime, PlayerPositionType};
+use nalgebra::Vector3;
+use std::env::var;
+use std::fs::write;
+use std::path::PathBuf;
+
+type Engine = FootballEngine<840, 545>;
+const START: u64 = 270_540;
+const Y: f32 = 279.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Play {
+    Open,
+    Turn,
+    Retreat,
+    Deflection,
+    Cross,
+    Overhead,
+    Shot,
+    Quiet,
+    Scoop,
+    Punch,
+    Miss,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Frame {
+    ms: u64,
+    at: Vector3<f32>,
+    velocity: Vector3<f32>,
+    facing: Vector3<f32>,
+    rise: f32,
+    action: Option<KeeperAction>,
+    state: PlayerState,
+    ball: Vector3<f32>,
+    held: bool,
+    touched: bool,
+    result: Option<KeeperResult>,
+    saves: u16,
+}
+
+impl Play {
+    const ALL: [Self; 9] = [
+        Self::Retreat,
+        Self::Deflection,
+        Self::Cross,
+        Self::Overhead,
+        Self::Shot,
+        Self::Quiet,
+        Self::Scoop,
+        Self::Punch,
+        Self::Miss,
+    ];
+
+    fn trace(self, side: PlayerSide, data: &mut ResultMatchPositionData) -> Vec<Frame> {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut context = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        context.total_match_time = if self == Self::Overhead {
+            270_570
+        } else {
+            START
+        };
+        context.rng = MatchRng::from_seed(1703);
+        let keeper = if side == PlayerSide::Right { 200 } else { 100 };
+        let direction = side.forward_dir_x();
+        let point = |depth, y, z| Vector3::new(side.own_goal_x(840.0) + direction * depth, y, z);
+        for (i, p) in field.players.iter_mut().enumerate() {
+            p.velocity = Vector3::zeros();
+            if p.id == keeper {
+                p.position = point(62.0, Y, 0.0);
+                p.transition_to(
+                    PlayerState::Goalkeeper(GoalkeeperState::Standing),
+                    TransitionSource::Reset,
+                );
+                if self == Self::Turn {
+                    p.keeper_motion.as_mut().unwrap().facing *= -1.0;
+                }
+                if self == Self::Overhead {
+                    // With less spring the ball descends into reach after his apex.
+                    p.skills.physical.jumping = 1.0;
+                }
+                if self == Self::Retreat {
+                    p.velocity.x = -direction * 0.22;
+                }
+            } else {
+                p.position = point(370.0 + (i % 5) as f32 * 25.0, 40.0 + i as f32 * 20.0, 0.0);
+            }
+        }
+        let ball = &mut field.ball;
+        ball.current_owner = None;
+        ball.previous_owner = Some(if keeper == 200 { 101 } else { 201 });
+        ball.kickoff_taker = None;
+        ball.pass_target_player_id = None;
+        ball.velocity = Vector3::zeros();
+        match self {
+            Self::Open | Self::Turn => ball.position = point(110.0, Y, 0.11),
+            Self::Retreat => ball.position = point(20.0, Y + 22.0, 0.11),
+            Self::Deflection => ball.position = point(115.0, Y, 0.11),
+            Self::Quiet => ball.position = point(440.0, Y, 0.11),
+            Self::Scoop => {
+                ball.position = point(84.0, Y, 0.11);
+                ball.velocity.x = -direction * 0.25;
+            }
+            Self::Cross | Self::Overhead | Self::Punch | Self::Miss => {
+                ball.position = point(86.0, Y + 19.2, 4.25);
+                ball.velocity = Vector3::new(-direction * 0.64, -0.512, 0.0);
+                ball.pending_cross_type = Some(CrossType::FloatedFarPost);
+                ball.pending_pass_was_cross = true;
+                ball.flags.in_flight_state = 95;
+            }
+            Self::Shot => {
+                let from = point(155.0, Y - 17.0, 0.3);
+                ball.position = from;
+                ball.velocity = Vector3::new(-direction * 2.45, 0.0, 0.021);
+                ball.flags.in_flight_state = 140;
+                ball.cached_shot_target = Some(ShotTarget {
+                    goal_line_y: Y - 17.0,
+                    goal_line_z: 0.6,
+                    defending_side: side,
+                    save_rolled: false,
+                    block_rolled: true,
+                    blocked_by: None,
+                    deflected: false,
+                    shooter_threat: 0.45,
+                    struck_from: from,
+                    seen_from: from,
+                });
+            }
+        }
+        let mut ticks = GameTickContext::new(&field, &context.players);
+        let mut events = EventCollection::with_capacity(10);
+        let mut frames = Vec::new();
+        let mut last_touch = false;
+        let mut reserved = false;
+        for i in 0..if self == Self::Deflection { 320 } else { 240 } {
+            let ms = context.total_match_time;
+            if self == Self::Deflection && i == 52 {
+                field.ball.position = point(35.0, Y + 12.0, 0.11);
+                field.ball.velocity = Vector3::new(-direction * 0.04, 0.0, 0.0);
+            }
+            if self == Self::Punch || self == Self::Miss {
+                let p = field.players.iter_mut().find(|p| p.id == keeper).unwrap();
+                if p.claim_intent.is_some() {
+                    p.claim_intent = Some(ClaimIntent::Punch);
+                    if self == Self::Punch && !reserved {
+                        // Start with an awarded contest. The keeper still has to reach it.
+                        field.ball.keeper_claim = Some(KeeperClaimCall {
+                            keeper_id: keeper,
+                            outcome: ClaimOutcome::Punched,
+                        });
+                        field.ball.aerial_contest_winner = Some(keeper);
+                        reserved = true;
+                    }
+                }
+                if self == Self::Miss && !reserved && p.height > 0.12 {
+                    reserved = true;
+                    field.ball.velocity.y = -1.6;
+                }
+            }
+            if i % 2 == 0 {
+                Engine::game_tick_inner(&mut field, &mut context, data, &mut ticks, &mut events);
+            } else {
+                Engine::game_tick_light(&mut field, &mut context, data, &mut ticks, &mut events);
+            }
+            let p = field.get_player(keeper).unwrap();
+            let held = field.ball.held_in_hands && field.ball.current_owner == Some(keeper);
+            let touching = held || field.ball.last_touch_player_id == Some(keeper);
+            frames.push(Frame {
+                ms,
+                at: p.recorded_position(),
+                velocity: p.velocity,
+                facing: p.keeper_motion.unwrap().facing,
+                rise: p.vertical_speed,
+                action: p.keeper_motion.unwrap().action,
+                state: p.state,
+                ball: field.ball.position,
+                held,
+                touched: touching && !last_touch,
+                result: field
+                    .ball
+                    .keeper_contacts
+                    .iter()
+                    .find(|t| t.id == keeper)
+                    .map(|t| t.result),
+                saves: p.statistics.saves,
+            });
+            last_touch = touching;
+            Engine::write_match_positions(&mut field, ms, data);
+            context.increment_time();
+        }
+        frames
+    }
+}
+
+#[test]
+fn keeper_orientation_follows_the_assignment_and_the_end() {
+    let mut field = MatchField::new(840, 545, squad(1, 100), squad(2, 200));
+    let check = |field: &MatchField, id, dir| {
+        let p = field.get_player(id).unwrap();
+        let m = p.keeper_motion.unwrap();
+        assert_eq!(m.facing, Vector3::x() * dir);
+        assert_eq!(m.support.abs(), 1);
+        assert_eq!(m.intent, KeeperIntent::Set);
+    };
+    check(&field, 100, 1.0);
+    check(&field, 200, -1.0);
+    let p = field.get_player_mut(100).unwrap();
+    p.velocity = Vector3::zeros();
+    p.keeper_motion.as_mut().unwrap().facing = Vector3::y();
+    p.move_to();
+    assert_eq!(p.keeper_motion.unwrap().facing, Vector3::y());
+    field.reset_players_positions(ResetReason::Restart { keep: None });
+    check(&field, 100, 1.0);
+    field.swap_squads();
+    check(&field, 100, -1.0);
+    check(&field, 200, 1.0);
+    let mut sub = field.get_player(102).unwrap().clone();
+    sub.id = 150;
+    field.substitutes.push(sub);
+    assert!(field.substitute_player(100, 150, None));
+    check(&field, 150, -1.0);
+    field
+        .get_player_mut(150)
+        .unwrap()
+        .take_position(PlayerPositionType::DefenderLeft);
+    let p = field.get_player_mut(101).unwrap();
+    assert!(p.keeper_motion.is_none());
+    let start = p.position;
+    p.velocity = Vector3::new(0.1, 0.2, 0.0);
+    p.move_to();
+    assert_eq!(p.position, start + p.velocity);
+    p.take_position(PlayerPositionType::Goalkeeper);
+    check(&field, 101, -1.0);
+    assert!(field.get_player(150).unwrap().keeper_motion.is_none());
+}
+
+#[test]
+fn mirrored_keeper_traces_repeat_without_recording() {
+    for play in Play::ALL {
+        for side in [PlayerSide::Left, PlayerSide::Right] {
+            let trace = || play.trace(side, &mut ResultMatchPositionData::empty());
+            let frames = trace();
+            let again = trace();
+            for (a, b) in frames.iter().zip(&again) {
+                assert_eq!(a, b, "{play:?} {side:?}");
+            }
+            let mut states: Vec<_> = frames.iter().map(|f| f.state).collect();
+            states.dedup();
+            let acted = |state| states.contains(&PlayerState::Goalkeeper(state));
+            match play {
+                Play::Shot => {
+                    assert!(acted(GoalkeeperState::Diving));
+                    assert_eq!(frames.last().unwrap().saves, 1);
+                }
+                Play::Cross | Play::Overhead => {
+                    assert!(acted(GoalkeeperState::Jumping));
+                    assert!(frames.iter().any(|f| f.held));
+                }
+                Play::Open | Play::Turn | Play::Retreat | Play::Deflection | Play::Scoop => {
+                    assert!(
+                        frames.iter().any(|f| f.held),
+                        "{play:?} {side:?} {states:?}"
+                    )
+                }
+                Play::Punch => assert!(acted(GoalkeeperState::Punching), "{states:?}"),
+                Play::Miss => {
+                    assert!(acted(GoalkeeperState::Jumping) && !frames.iter().any(|f| f.touched))
+                }
+                Play::Quiet => assert!(!frames.iter().any(|f| f.touched)),
+            }
+            println!(
+                "{play:?} {side:?}: {states:?} touched {:?} apex {:.3} saves {}",
+                frames
+                    .iter()
+                    .filter(|f| f.touched)
+                    .map(|f| f.ms)
+                    .collect::<Vec<_>>(),
+                frames.iter().map(|f| f.at.z).fold(0.0, f32::max),
+                frames.last().unwrap().saves
+            );
+        }
+    }
+}
+
+#[test]
+fn keeper_200_cross_over_the_apex() {
+    let frames = Play::Overhead.trace(PlayerSide::Right, &mut ResultMatchPositionData::empty());
+    let apex = frames
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.at.z.total_cmp(&b.1.at.z))
+        .unwrap()
+        .0;
+    for frame in frames.iter().take(85).step_by(3) {
+        println!(
+            "{} {:?} {:?} {:?} {:?}",
+            frame.ms, frame.at, frame.velocity, frame.ball, frame.state
+        );
+    }
+    assert!(frames[apex].at.z > 0.1);
+    let contact = frames.iter().position(|f| f.held).expect("caught");
+    assert!(contact > apex + 1, "contact {contact}, apex {apex}");
+    let span = (contact - apex - 1).min(6);
+    let before = frames[apex].at.xy() - frames[apex - span].at.xy();
+    let after = frames[apex + span].at.xy() - frames[apex].at.xy();
+    assert!(before.norm() > 0.001 && (after - before).norm() < 0.001);
+    println!(
+        "apex {}: {before:?} -> {after:?}, catch {}",
+        frames[apex].ms, frames[contact].ms
+    );
+}
+
+#[test]
+#[ignore = "writes replay inputs and raw traces to MATCH_KEEPER_REVIEW"]
+fn export_keeper_review() {
+    let dir = PathBuf::from(var("MATCH_KEEPER_REVIEW").unwrap());
+    for play in Play::ALL {
+        let mut data = ResultMatchPositionData::new_with_tracking();
+        let frames = play.trace(PlayerSide::Right, &mut data);
+        write(
+            dir.join(format!("{play:?}.json")),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+        write(dir.join(format!("{play:?}.txt")), format!("{frames:#?}")).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "plays seeded matches and exports replays under MATCH_KEEPER_REVIEW"]
+fn keeper_match_review() {
+    let dir = PathBuf::from(var("MATCH_KEEPER_REVIEW").unwrap());
+    let _guard = RecordingGlobals::lock();
+    let previous = (MatchRuntime::recording_scope(), MatchRuntime::events_mode());
+    let home = squad(1, 100);
+    let away = squad(2, 200);
+    let mut baseline = None;
+    let mut full: Option<ResultMatchPositionData> = None;
+    let check = |original: &[ResultPositionDataItem], captured: &[ResultPositionDataItem]| {
+        for point in captured {
+            let at = original
+                .binary_search_by_key(&point.timestamp, |p| p.timestamp)
+                .unwrap();
+            assert_eq!(
+                point.position, original[at].position,
+                "at {}",
+                point.timestamp
+            );
+        }
+    };
+    for (record, scope) in [
+        (true, RecordingScope::Full),
+        (true, RecordingScope::Goals),
+        (false, RecordingScope::Full),
+    ] {
+        for events in [false, true] {
+            MatchRuntime::set_recording_scope(scope);
+            MatchRuntime::set_events_mode(events);
+            let result =
+                Engine::play_seeded(home.clone(), away.clone(), record, false, false, Some(1703));
+            MatchRuntime::set_recording_scope(previous.0);
+            MatchRuntime::set_events_mode(previous.1);
+            let mut stats: Vec<_> = result
+                .player_stats
+                .iter()
+                .map(|(id, line)| (*id, format!("{line:?}")))
+                .collect();
+            stats.sort_by_key(|s| s.0);
+            let outcome = (format!("{:?}", result.score), stats);
+            let data = &result.position_data;
+            println!(
+                "{scope:?} capture={record}, events={events}: {} ball samples, {} events",
+                data.ball_track().len(),
+                data.match_events().len()
+            );
+            assert_eq!(data.ball_track().is_empty(), !record);
+            assert_eq!(data.is_tracking_events(), record && events);
+            if record && let Some(ref reference) = full {
+                check(reference.ball_track(), data.ball_track());
+                for id in result.player_stats.keys() {
+                    if let Some(track) = data.player_track(*id) {
+                        check(reference.player_track(*id).unwrap(), track);
+                    }
+                }
+            }
+            assert_eq!(baseline.get_or_insert_with(|| outcome.clone()), &outcome);
+            if events || !record {
+                continue;
+            }
+            for (i, chunk) in result
+                .position_data
+                .split_into_chunks(300_000)
+                .into_iter()
+                .enumerate()
+            {
+                if chunk.max_timestamp() > 0 {
+                    write(
+                        dir.join(format!("{scope:?}-{i}.json")),
+                        serde_json::to_vec(&chunk).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+            if scope == RecordingScope::Full {
+                full = Some(result.position_data);
+            }
+        }
+    }
+}
+
+#[test]
+fn keeper_brakes_once_after_a_deflection_behind_the_shoulder() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let frames = Play::Deflection.trace(side, &mut ResultMatchPositionData::empty());
+        let signed = |f: &Frame| f.velocity.x * side.forward_dir_x();
+        assert!(signed(&frames[51]) > 0.16);
+        assert!(signed(&frames[52]) > 0.0);
+        let mut returning = false;
+        for f in frames[52..].iter().take_while(|f| !f.held) {
+            returning |= signed(f) < -0.16;
+            if returning {
+                assert!(signed(f) < 0.16, "{f:?}");
+            }
+            if f.velocity.norm() > 0.16 {
+                assert!(f.facing.dot(&f.velocity) > 0.0, "{f:?}");
+            }
+            assert!((f.at.x - side.own_goal_x(840.0)).abs() <= 120.0);
+        }
+        assert!(returning && frames.iter().any(|f| f.held));
+    }
+}
+
+#[test]
+fn six_metres_cost_more_when_the_keeper_has_to_turn() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let run = |play: Play| {
+            let frames = play.trace(side, &mut ResultMatchPositionData::empty());
+            let mut running = 0;
+            for (i, f) in frames.iter().enumerate() {
+                if f.held {
+                    assert!(running > 20);
+                    return i;
+                }
+                if i > 0 {
+                    assert!(frames[i - 1].facing.dot(&f.facing) > 0.98);
+                }
+                if f.velocity.norm() > 0.16 {
+                    assert!(f.velocity.dot(&f.facing) > 0.0, "{f:?}");
+                    running += 1;
+                }
+            }
+            panic!("no interception: {play:?} {:?}", frames.last());
+        };
+        let open = run(Play::Open);
+        let turn = run(Play::Turn);
+        assert!(turn > open, "{turn} <= {open}");
+    }
+}
+
+#[test]
+fn the_push_survives_possession_and_a_change_of_state() {
+    for play in [
+        Play::Overhead,
+        Play::Cross,
+        Play::Punch,
+        Play::Miss,
+        Play::Shot,
+    ] {
+        let frames = play.trace(PlayerSide::Right, &mut ResultMatchPositionData::empty());
+        let push = frames
+            .iter()
+            .position(|f| f.action.is_some_and(KeeperAction::flying))
+            .unwrap_or_else(|| panic!("{play:?} never launched"));
+        let first = frames[push];
+        let plan = first.action.unwrap();
+        assert_eq!(first.ms, plan.push);
+        assert!(
+            plan.push > plan.start && plan.push < plan.meeting,
+            "{play:?} {plan:?}"
+        );
+        let flight: Vec<_> = frames[push..]
+            .iter()
+            .take_while(|f| f.action.is_some_and(KeeperAction::flying))
+            .collect();
+        assert!(first.velocity.norm() > 0.001, "{play:?} {first:?}");
+        assert!(first.rise > 0.0 && flight.last().unwrap().rise < 0.0);
+        for pair in flight.windows(2) {
+            assert_eq!(pair[1].velocity, first.velocity, "{play:?} {pair:?}");
+            assert!(pair[1].rise < pair[0].rise);
+            assert_eq!(pair[1].action.unwrap().axis, plan.axis);
+        }
+        let landed = &frames[push + flight.len()];
+        assert_eq!(landed.action.unwrap().landed, Some(landed.ms));
+        assert_eq!(landed.at.z, 0.0);
+        let down = PlayerState::Goalkeeper(GoalkeeperState::GettingUp);
+        if play == Play::Shot {
+            assert_eq!(landed.state, down);
+            assert!(landed.velocity.norm() <= 0.12001);
+            let end = landed.action.unwrap().recovered.unwrap();
+            for frame in frames.iter().filter(|f| f.ms >= landed.ms && f.ms < end) {
+                assert_eq!(frame.state, down, "{frame:?}");
+                assert!(frame.velocity.norm() <= 0.12001, "{frame:?}");
+            }
+        } else {
+            assert_ne!(landed.state, down);
+            assert_eq!(plan.kind, KeeperActionKind::Jump);
+            assert_eq!(flight.iter().any(|f| f.touched), play != Play::Miss);
+        }
+    }
+}
+
+#[test]
+fn committed_push_uses_match_time_at_either_decision_rate() {
+    let run = |kind: KeeperActionKind, height, ticks, light, shot, agility| {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.rng = MatchRng::from_seed(1703);
+        ctx.total_match_time = START;
+        field.ball.position = Vector3::new(390.0, Y, 0.11);
+        field.ball.current_owner = None;
+        field.ball.kickoff_taker = None;
+        if shot {
+            field.ball.velocity.x = -0.7;
+            field.ball.cached_shot_target = Some(ShotTarget {
+                goal_line_y: Y,
+                goal_line_z: 0.2,
+                defending_side: PlayerSide::Left,
+                save_rolled: false,
+                block_rolled: true,
+                blocked_by: None,
+                deflected: false,
+                shooter_threat: 0.4,
+                struck_from: field.ball.position,
+                seen_from: field.ball.position,
+            });
+        }
+        let p = field.get_player_mut(100).unwrap();
+        p.position = Vector3::new(30.0, Y, 0.0);
+        p.skills.physical.agility = agility;
+        p.skills.physical.balance = agility;
+        p.velocity = Vector3::zeros();
+        let mut cache = GameTickContext::new(&field, &ctx.players);
+        let p = field.get_player_mut(100).unwrap();
+        let target = p.position + Vector3::new(0.0, 13.0, height);
+        let plan = KeeperAction::plan(
+            &StateProcessingContext {
+                player: p,
+                context: &ctx,
+                tick_context: &cache,
+                in_state_time: 0,
+            },
+            kind,
+            target,
+            ticks,
+        );
+        if plan.goes_down() {
+            p.transition_to(
+                PlayerState::Goalkeeper(GoalkeeperState::Diving),
+                TransitionSource::Handler,
+            );
+            if shot {
+                let mut m = p.keeper_motion.unwrap();
+                p.dive_aim = Some(Y - 25.0);
+                let read = |player| StateProcessingContext {
+                    player,
+                    context: &ctx,
+                    tick_context: &cache,
+                    in_state_time: 0,
+                };
+                m.commit(&read(p));
+                let guess = m.action.unwrap();
+                assert!(guess.axis.y < 0.0 && guess.target.y < Y - 20.0);
+                p.dive_aim = Some(Y + 25.0);
+                m.commit(&StateProcessingContext {
+                    player: p,
+                    context: &ctx,
+                    tick_context: &cache,
+                    in_state_time: 0,
+                });
+                assert_eq!(m.action, Some(guess));
+                p.dive_aim = None;
+            }
+            p.hop(0.04);
+        }
+        let m = p.keeper_motion.as_mut().unwrap();
+        m.action = Some(plan);
+        m.now = START;
+        if kind == KeeperActionKind::Smother {
+            field.ball.position = Vector3::new(30.0, Y + 4.0, 0.11);
+            field.ball.current_owner = Some(100);
+            field.ball.held_in_hands = true;
+        }
+        let mut events = EventCollection::with_capacity(8);
+        let mut data = ResultMatchPositionData::empty();
+        let mut path = Vec::new();
+        let mut landing = None;
+        for _ in 0..180 {
+            if light {
+                Engine::game_tick_light(&mut field, &mut ctx, &mut data, &mut cache, &mut events);
+            } else {
+                Engine::game_tick_inner(&mut field, &mut ctx, &mut data, &mut cache, &mut events);
+            }
+            let p = field.get_player(100).unwrap();
+            let motion = p.keeper_motion.unwrap();
+            assert_eq!(motion.now, ctx.total_match_time + 10);
+            if let Some(action) = motion.action {
+                if action.flying() {
+                    assert_eq!(p.hop_apex, 0.0);
+                    assert!(landing.is_none());
+                    path.push((p.height, p.position.y, p.vertical_speed));
+                }
+                if let Some(at) = action.landed {
+                    landing = Some(action.recovered.unwrap() - at);
+                    if kind != KeeperActionKind::Smother {
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+            if kind == KeeperActionKind::Smother {
+                assert!(field.ball.held_in_hands && field.ball.current_owner == Some(100));
+            }
+            ctx.increment_time();
+        }
+        (plan, path, landing)
+    };
+    use KeeperActionKind::{Dive, Jump, Smother, Stand};
+    let upright = run(Stand, 2.0, 26.0, true, false, 10.0);
+    assert!(upright.1.is_empty() && upright.2.is_none());
+    let early = run(Jump, 2.65, 40.0, true, false, 10.0);
+    let late = run(Jump, 2.65, 60.0, true, false, 10.0);
+    assert_eq!(late.0.push, early.0.push + 200);
+    assert!(!early.1.is_empty());
+    let high = run(Dive, 2.3, 20.0, false, false, 10.0);
+    let low = run(Dive, 0.2, 20.0, false, false, 10.0);
+    assert!(high.1.len() > low.1.len());
+    for shot in [false, true] {
+        let light = run(Dive, 2.3, 20.0, true, shot, 10.0);
+        assert_eq!(light.1, high.1);
+    }
+    let slow = run(Smother, 0.11, 1.0, false, false, 1.0);
+    let quick = run(Smother, 0.11, 1.0, false, false, 20.0);
+    assert!(slow.2.unwrap() > quick.2.unwrap());
+}
+
+#[test]
+fn the_keeper_closes_a_breakaway_before_the_runner_reaches_the_box() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let run = |covered: bool| {
+            let home = squad(1, 100);
+            let away = squad(2, 200);
+            let players = MatchPlayerCollection::from_squads(&home, &away);
+            let mut field = MatchField::new(840, 545, home, away);
+            let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+            ctx.rng = MatchRng::from_seed(1703);
+            let (keeper, runner) = if side == PlayerSide::Left {
+                (100, 201)
+            } else {
+                (200, 101)
+            };
+            let goal = side.own_goal_x(840.0);
+            let dir = side.forward_dir_x();
+            let at = |depth: f32| Vector3::new(goal + dir * depth, 272.0, 0.0);
+            for p in &mut field.players {
+                p.position = at(if p.id == keeper {
+                    6.0
+                } else if covered && p.id == keeper + 1 {
+                    95.0
+                } else {
+                    320.0
+                });
+                p.velocity = Vector3::zeros();
+            }
+            field.ball.kickoff_taker = None;
+            field.ball.current_owner = Some(runner);
+            field.ball.previous_owner = Some(runner);
+            field.ball.velocity.x = -dir * 0.52;
+            let mut events = EventCollection::with_capacity(8);
+            let mut tick = GameTickContext::new(&field, &ctx.players);
+            let mut stepped = None;
+            let mut peak = 0.0_f32;
+            for step in 0..200 {
+                let depth = 200.0 - step as f32 * 0.52;
+                let p = field.get_player_mut(runner).unwrap();
+                p.position = at(depth);
+                p.velocity.x = -dir * 0.52;
+                field.ball.position = at(depth - 2.0);
+                if step % 2 == 0 {
+                    tick.update(&field, &ctx.players);
+                    Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+                } else {
+                    field.get_player_mut(keeper).unwrap().move_to();
+                }
+                let p = field.get_player(keeper).unwrap();
+                if p.state == PlayerState::Goalkeeper(GoalkeeperState::OneOnOne) {
+                    stepped.get_or_insert(depth);
+                }
+                peak = peak.max((p.position.x - goal).abs());
+                assert!(peak < 120.0);
+                ctx.increment_time();
+            }
+            (stepped, peak)
+        };
+        let open = run(false);
+        let covered = run(true);
+        assert!(open.0.is_some_and(|depth| depth > 160.0), "{open:?}");
+        assert!(covered.0.is_none(), "{covered:?}");
+        assert!(
+            open.1 > 45.0 && open.1 > covered.1 + 10.0,
+            "{side:?}: {open:?} {covered:?}"
+        );
+    }
+}
+
+#[test]
+fn hands_and_body_use_the_pose_at_contact() {
+    let home = squad(1, 100);
+    let away = squad(2, 200);
+    let players = MatchPlayerCollection::from_squads(&home, &away);
+    let mut field = MatchField::new(840, 545, home, away);
+    let ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+    let cache = GameTickContext::new(&field, &ctx.players);
+    let p = field.get_player_mut(100).unwrap();
+    let mut a = KeeperAction::plan(
+        &StateProcessingContext {
+            player: p,
+            context: &ctx,
+            tick_context: &cache,
+            in_state_time: 0,
+        },
+        KeeperActionKind::Jump,
+        p.position + Vector3::new(0.0, 2.0, 2.48),
+        30.0,
+    );
+    a.launched = true;
+    let m = p.keeper_motion.as_mut().unwrap();
+    m.now = a.meeting;
+    m.action = Some(a);
+    p.height = 0.1;
+    assert!(!KeeperAerialClaim::within_reach(p, a.target));
+    p.height = 0.45;
+    assert!(KeeperAerialClaim::within_reach(p, a.target));
+    a.kind = KeeperActionKind::Dive;
+    a.target.z = 0.34;
+    p.keeper_motion.as_mut().unwrap().action = Some(a);
+    let next = Vector3::new(-3.0, 0.0, 0.0);
+    let from = |y| p.position + Vector3::new(3.0, y, 0.5);
+    assert!(KeeperBody::reaches_shot(p, from(8.0), next));
+    assert!(!KeeperBody::reaches_shot(p, from(-8.0), next));
+    let body = KeeperBody::of(p);
+    assert!(body.sweep(from(4.0), from(4.0) + next).is_some());
+}
+
+#[test]
+fn the_two_owner_paths_follow_the_same_bounded_hold() {
+    let run = |cached: bool| {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut cache = GameTickContext::new(&field, &players);
+        let p = field.get_player_mut(100).unwrap();
+        p.velocity = Vector3::zeros();
+        let start = p.position + Vector3::new(0.0, 8.0, 2.95);
+        field.ball.position = start;
+        field.ball.take_into_hands(100, 1, 1);
+        assert_eq!(field.ball.position, start);
+        let mut path = Vec::new();
+        for i in 0..110 {
+            let p = field.get_player_mut(100).unwrap();
+            p.height = (0.6 - 0.02 * i as f32).max(0.0);
+            if i == 40 {
+                p.transition_to(
+                    PlayerState::Goalkeeper(GoalkeeperState::GettingUp),
+                    TransitionSource::Handler,
+                );
+            }
+            if i == 80 {
+                p.transition_to(
+                    PlayerState::Goalkeeper(GoalkeeperState::HoldingBall),
+                    TransitionSource::Handler,
+                );
+            }
+            let before = field.ball.position;
+            if cached {
+                cache.positions.players.update(&field);
+                field.ball.move_to(&cache);
+            } else {
+                field.ball.move_to_with_players(&field.players);
+            }
+            let step = field.ball.position - before;
+            assert!(step.xy().abs().max() <= 0.4001 && step.z.abs() <= 0.1001);
+            assert!(field.ball.held_in_hands && field.ball.current_owner == Some(100));
+            path.push(field.ball.position);
+        }
+        assert!(path[15].z > 1.3 && path[60].z < 0.6 && path[109].z == 1.15);
+        field.ball.note_release(100, field.ball.position, 110);
+        assert_eq!(
+            field
+                .ball
+                .keeper_contacts
+                .iter()
+                .filter(|c| c.result == KeeperResult::Throw)
+                .count(),
+            1
+        );
+        assert!(!field.ball.held_in_hands && field.ball.awaiting_touch_after_release_by(100));
+        path
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn one_resolution_per_attempt() {
+    for play in [Play::Shot, Play::Overhead, Play::Punch, Play::Miss] {
+        let frames = play.trace(PlayerSide::Right, &mut ResultMatchPositionData::empty());
+        let decisions: Vec<_> = frames
+            .iter()
+            .filter_map(|f| f.result)
+            .filter(|r| {
+                !matches!(
+                    r,
+                    KeeperResult::Throw | KeeperResult::Drop | KeeperResult::Lost
+                )
+            })
+            .collect();
+        if play == Play::Shot {
+            // The spill stays live. Only after getting up can he pick the
+            // loose ball up off the turf. That pickup is not a second save.
+            assert_eq!(decisions, [KeeperResult::Spill, KeeperResult::Scoop]);
+            let spill = frames
+                .iter()
+                .find(|f| f.result == Some(KeeperResult::Spill))
+                .unwrap();
+            let pickup = frames
+                .iter()
+                .find(|f| f.result == Some(KeeperResult::Scoop))
+                .unwrap();
+            let end = frames.iter().find_map(|f| f.action?.recovered).unwrap();
+            assert!(spill.ms < end && end <= pickup.ms);
+            assert!(pickup.held && !spill.held && pickup.action.is_none());
+            assert_eq!(pickup.saves, 1);
+            continue;
+        }
+        assert_eq!(decisions.len(), 1, "{play:?} {decisions:?}");
+        match play {
+            Play::Overhead => assert_eq!(decisions[0], KeeperResult::Catch),
+            Play::Punch => assert_eq!(decisions[0], KeeperResult::Punch),
+            Play::Miss => assert_eq!(decisions[0], KeeperResult::Miss),
+            _ => assert_ne!(decisions[0], KeeperResult::Miss),
+        }
+    }
+}
+
+#[test]
+fn recorded_ticks_and_decisions_match_without_events() {
+    for play in Play::ALL {
+        let run = |data: &mut ResultMatchPositionData| play.trace(PlayerSide::Right, data);
+        let reference = run(&mut ResultMatchPositionData::empty());
+        for mut data in [
+            ResultMatchPositionData::new(),
+            ResultMatchPositionData::new_with_tracking(),
+            ResultMatchPositionData::new().with_scope(RecordingScope::Goals),
+        ] {
+            if !data.is_tracking_events() {
+                data.mark_goal(START + 1500);
+            }
+            let frames = run(&mut data);
+            assert_eq!(frames, reference, "{play:?}");
+            data.finish(START + 3300);
+            let doc = serde_json::to_value(&data).unwrap();
+            let rows = doc["keeperMotion"]["players"]["200"].as_array().unwrap();
+            assert_eq!(doc["keeperMotion"]["version"], 1);
+            let contacts: Vec<_> = rows
+                .iter()
+                .filter(|row| row["contact"].is_object())
+                .collect();
+            for frame in &frames {
+                if let Some(result) = frame.result {
+                    let matched: Vec<_> = contacts
+                        .iter()
+                        .filter(|row| {
+                            row["t"] == frame.ms
+                                && row["contact"]["result"] == format!("{result:?}")
+                        })
+                        .collect();
+                    assert_eq!(matched.len(), 1, "{play:?} {result:?}");
+                    if result != KeeperResult::Miss {
+                        assert!(data.ball_track().iter().any(|s| s.timestamp == frame.ms));
+                        assert!(
+                            data.player_track(200)
+                                .unwrap()
+                                .iter()
+                                .any(|s| s.timestamp == frame.ms)
+                        );
+                    }
+                }
+            }
+            for samples in [data.ball_track(), data.player_track(200).unwrap()] {
+                assert!(samples.windows(2).all(|s| s[0].timestamp < s[1].timestamp));
+            }
+        }
+    }
+}
+
+#[test]
+fn keeper_openings_carry_phase_but_never_a_discarded_touch() {
+    let mut field = MatchField::new(840, 545, squad(1, 100), squad(2, 200));
+    let flight = Play::Overhead.trace(PlayerSide::Right, &mut ResultMatchPositionData::empty());
+    let f = flight
+        .iter()
+        .find(|f| f.action.is_some_and(KeeperAction::flying))
+        .unwrap();
+    let mut a = f.action.unwrap();
+    a.start = 199_850;
+    a.push = 199_880;
+    a.meeting = 200_050;
+    let mut data = ResultMatchPositionData::new().with_scope(RecordingScope::Goals);
+    let at = |field: &MatchField, t, data: &mut ResultMatchPositionData| {
+        data.capture_keepers(field, t);
+        data.add_ball_positions(t, field.ball.position);
+        data.add_player_positions(200, t, field.get_player(200).unwrap().recorded_position());
+    };
+    at(&field, 0, &mut data);
+    data.mark_chance(50_000);
+    field.ball.keeper_contact(200, KeeperResult::Spill);
+    at(&field, 50_010, &mut data);
+    field.ball.keeper_contacts.clear();
+    field
+        .get_player_mut(200)
+        .unwrap()
+        .keeper_motion
+        .as_mut()
+        .unwrap()
+        .action = Some(a);
+    at(&field, 199_880, &mut data);
+    at(&field, 200_000, &mut data);
+    field.ball.take_into_hands(200, 2, 20005);
+    at(&field, 200_050, &mut data);
+    field.ball.keeper_contacts.clear();
+    a.landed = Some(200_220);
+    a.recovered = Some(200_340);
+    field
+        .get_player_mut(200)
+        .unwrap()
+        .keeper_motion
+        .as_mut()
+        .unwrap()
+        .action = Some(a);
+    at(&field, 200_220, &mut data);
+    field
+        .get_player_mut(200)
+        .unwrap()
+        .keeper_motion
+        .as_mut()
+        .unwrap()
+        .action = None;
+    at(&field, 200_350, &mut data);
+    for t in (201_000..=205_000).step_by(1000) {
+        at(&field, t, &mut data);
+    }
+    data.mark_goal(205_000);
+    field.ball.note_release(200, field.ball.position, 20501);
+    at(&field, 205_010, &mut data);
+    field.ball.keeper_contacts.clear();
+    at(&field, 400_010, &mut data);
+    data.finish_retaining(400_010, &[]);
+    let doc = serde_json::to_value(&data).unwrap();
+    let rows = doc["keeperMotion"]["players"]["200"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["contact"]["result"] != "Spill"));
+    assert!(rows.iter().any(|r| r["t"] == 200_000
+        && r["action"]["start"] == 199_850
+        && r["action"]["launched"] == true));
+    let chunks = data.split_into_chunks(100_100);
+    assert!(
+        chunks[1]
+            .ball_track()
+            .iter()
+            .all(|s| s.timestamp >= 200_000)
+    );
+    let doc = serde_json::to_value(&chunks[2]).unwrap();
+    let rows = doc["keeperMotion"]["players"]["200"].as_array().unwrap();
+    assert_eq!(rows[0]["t"], 200_200);
+    assert_eq!(rows[0]["held"], 200_050);
+    assert!(rows[0].get("contact").is_none());
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["contact"]["result"] == "Throw")
+            .count(),
+        1
+    );
+    assert!(
+        chunks[3]
+            .ball_track()
+            .iter()
+            .all(|s| s.timestamp >= 390_010)
+    );
+    let empty = data.split_into_chunks(50_000);
+    assert!(empty[2].is_empty());
+    assert!(
+        serde_json::to_value(&empty[2])
+            .unwrap()
+            .get("keeperMotion")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_contact_between_samples_and_an_immediate_release_are_ordered() {
+    let mut field = MatchField::new(840, 545, squad(1, 100), squad(2, 200));
+    let mut data = ResultMatchPositionData::new();
+    data.capture_keepers(&field, 0);
+    field.ball.take_into_hands(100, 1, 1);
+    field.ball.note_release(100, field.ball.position, 1);
+    data.capture_keepers(&field, 10);
+    let doc = serde_json::to_value(&data).unwrap();
+    let rows = doc["keeperMotion"]["players"]["100"].as_array().unwrap();
+    assert_eq!(rows[1]["held"], 10);
+    assert_eq!(rows[2]["contact"]["result"], "Throw");
+    assert_eq!(rows[2]["order"], 2);
+    assert!(rows[2].get("held").is_none());
+    assert_eq!(data.ball_track().last().unwrap().timestamp, 10);
+    assert_eq!(
+        data.player_track(100).unwrap().last().unwrap().timestamp,
+        10
+    );
+    assert!(doc.get("events").is_none());
+    assert!(
+        serde_json::to_value(ResultMatchPositionData::empty())
+            .unwrap()
+            .get("keeperMotion")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_assigned_backpass_still_needs_a_first_touch() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.rng = MatchRng::from_seed(1703);
+        let id = if side == PlayerSide::Left { 100 } else { 200 };
+        let dir = side.forward_dir_x();
+        let goal = side.own_goal_x(840.0);
+        let p = field.get_player_mut(id).unwrap();
+        p.position = Vector3::new(goal + dir * 55.6, 257.8, 0.0);
+        p.velocity = Vector3::zeros();
+        p.skills.physical.acceleration = 16.0;
+        p.transition_to(
+            PlayerState::Goalkeeper(GoalkeeperState::TakeBall),
+            TransitionSource::Handler,
+        );
+        // A diagonal pass across his toes. Standing still leaves it just
+        // outside his control radius, with the goal directly behind him.
+        field.ball.position = Vector3::new(goal + dir * 67.0, 249.8, 0.0);
+        field.ball.velocity = Vector3::new(-dir * 0.78, 0.16, 0.0);
+        field.ball.kickoff_taker = None;
+        field.ball.previous_owner = Some(id + 1);
+        field.ball.current_owner = Some(id);
+        field.ball.controlled_by = None;
+        let mut events = EventCollection::with_capacity(8);
+        let mut cache = GameTickContext::new(&field, &ctx.players);
+        for _ in 0..24 {
+            cache.update(&field, &ctx.players);
+            Engine::play_goalkeepers(&mut field, &mut ctx, &cache, &mut events);
+            field.ball.move_to_with_players(&field.players);
+            if field.ball.controlled_by == Some(id) {
+                break;
+            }
+            ctx.increment_time();
+        }
+        assert_eq!(field.ball.controlled_by, Some(id), "{side:?}");
+        assert!(!field.ball.held_in_hands);
+    }
+}
+
+#[test]
+fn a_keeper_stranded_wide_recovers_the_angle_before_setting() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.rng = MatchRng::from_seed(1703);
+        ctx.total_match_time = START;
+        let (keeper, attacker) = if side == PlayerSide::Left {
+            (100, 201)
+        } else {
+            (200, 101)
+        };
+        let goal = side.own_goal_x(840.0);
+        let at = |depth: f32, across: f32| {
+            Vector3::new(goal + side.forward_dir_x() * depth, 272.0 + across, 0.0)
+        };
+        for p in &mut field.players {
+            p.position = if p.id == keeper {
+                at(56.0, -80.0)
+            } else if p.id == attacker {
+                at(104.0, 0.0)
+            } else if p.id == keeper + 1 {
+                at(68.0, 0.0)
+            } else {
+                at(320.0, 0.0)
+            };
+            p.velocity = Vector3::zeros();
+        }
+        field.ball.position = at(104.0, 0.0);
+        field.ball.current_owner = Some(attacker);
+        field.ball.kickoff_taker = None;
+        let mut tick = GameTickContext::new(&field, &ctx.players);
+        let mut events = EventCollection::with_capacity(8);
+        let mut fast_steps = 0;
+        for _ in 0..235 {
+            tick.update(&field, &ctx.players);
+            Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+            let player = field.get_player(keeper).unwrap();
+            let motion = player.keeper_motion.unwrap();
+            if player.velocity.norm() * 12.5 > 4.001 {
+                assert_eq!(motion.intent, KeeperIntent::Retreat);
+                assert!(motion.facing.dot(&player.velocity) > 0.0);
+                fast_steps += 1;
+            }
+            ctx.increment_time();
+        }
+        let player = field.get_player(keeper).unwrap();
+        assert!(fast_steps > 30, "{fast_steps} fast steps");
+        assert!(
+            (player.position.y - 272.0).abs() < 8.0,
+            "{:?}",
+            player.position
+        );
+        assert!(player.velocity.norm() * 12.5 <= 4.0);
+    }
+}

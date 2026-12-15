@@ -57,6 +57,14 @@ impl Plant {
 
     /// How high a step has the foot, 0..1: up and down again across the
     /// letting go, and nothing for a hold.
+    fn twist_limit(support: bool) -> f32 {
+        if support {
+            Self::TWIST * 1.18
+        } else {
+            Self::TWIST
+        }
+    }
+
     fn lift(&self) -> f32 {
         if self.stepping {
             (PI * (1.0 - self.weight)).sin()
@@ -126,7 +134,10 @@ impl PlayerActor {
                 let twist = (self.heading - plant.yaw + PI).rem_euclid(TAU) - PI;
                 let strayed =
                     Vec2::new(plant.at.x - sole.x, plant.at.z - sole.z).length() > Plant::STRAY;
-                twist.abs() < Plant::TWIST && !strayed && misses < Plant::SLACK
+                let support = self
+                    .recorded
+                    .is_some_and(|f| f.support == side && f.held.is_none());
+                twist.abs() < Plant::twist_limit(support) && !strayed && misses < Plant::SLACK
             };
             let plant = if refreshing {
                 self.plants[index]

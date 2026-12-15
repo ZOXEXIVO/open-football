@@ -111,3 +111,25 @@ Everything that decides how a side is managed SHALL reach a match played on a re
 #### Scenario: An old worker is not used
 - **WHEN** a remote worker speaks an earlier protocol that cannot carry the coach
 - **THEN** it is not given matches, and the matches are played elsewhere
+
+### Requirement: A position recording identifies the goalkeeper's movement and contacts
+
+For each active keeper, position recordings SHALL preserve facing, movement intent, the timing and direction of a committed action, the actual contact or miss, hand possession, release, landing and recovery. The timing SHALL distinguish actions that fall between ordinary position samples. The recorded facts SHALL match the simulated action and use the same match clock as the ball and player tracks. Capture SHALL be independent of optional event logging.
+
+#### Scenario: A catch occurs between two position samples
+- **WHEN** a keeper catches a cross between consecutive position samples and lands holding it
+- **THEN** the recording identifies the keeper, the takeoff, the contact time and location, the start of hand control and the landing in their original order
+- **AND** a later release retains its own time and kind even with event logging disabled
+
+#### Scenario: A similar movement has a different result
+- **WHEN** two attempts with similar flight paths end in a punch and a miss
+- **THEN** the recording distinguishes the committed attempts and identifies contact only for the punch
+
+#### Scenario: An outfielder replaces a sent-off keeper
+- **WHEN** the player assigned to goal changes during a match
+- **THEN** subsequent keeper motion belongs to the new keeper from the time he takes over, with no inherited action or hold
+
+#### Scenario: Recording is switched off
+- **WHEN** the same seeded match is run with position recording disabled, clipped and full
+- **THEN** keeper movements, contacts, scores and player statistics agree across runs
+- **AND** with positions disabled no keeper motion track is produced

@@ -42,7 +42,7 @@ use crate::r#match::engine::result::MatchResultRaw;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligibility};
-use crate::r#match::{FieldSquad, MatchResult};
+use crate::r#match::{CompetitionKind, FieldSquad, MatchResult};
 use crate::transfers::pipeline::KnownPlayerMemory;
 use crate::transfers::value::scouting::ScoutingFees;
 use crate::{MatchSelectionContext, SelectionOmissionReason};
@@ -603,7 +603,7 @@ impl LeagueResult {
         }
 
         if !facts.is_friendly {
-            Self::process_loan_match_fees(details, data);
+            Self::process_loan_match_fees(result, details, data);
             Self::process_contract_bonuses(result, details, data);
         }
 
@@ -1932,52 +1932,57 @@ impl LeagueResult {
         }
     }
 
-    fn process_loan_match_fees<D: LeagueProcessAccess>(details: &MatchResultRaw, data: &mut D) {
-        // The parent-funded fee is earned only by putting the loanee on the
-        // pitch — and it's weighted toward *starting* him: a start banks the
-        // full fee, a substitute cameo only the reduced share (see
-        // `PlayerClubContract::loan_fee_for_appearance`). Tying the money to a
-        // start is precisely what gives the borrowing club a reason to name the
-        // player in its XI rather than stash him on the bench.
-        // `main` is the starting XI; `substitutes_used` are the bench players
-        // who actually came on. Pair each id with whether it started so the fee
-        // can be sized accordingly.
-        let appearances = details
-            .left_team_players
-            .main
-            .iter()
-            .map(|id| (*id, true))
-            .chain(
-                details
-                    .left_team_players
-                    .substitutes_used
-                    .iter()
-                    .map(|id| (*id, false)),
+    fn process_loan_match_fees<D: LeagueProcessAccess>(
+        result: &MatchResult,
+        details: &MatchResultRaw,
+        data: &mut D,
+    ) {
+        let date = details
+            .fixture
+            .map_or_else(|| data.date().date(), |f| f.date);
+        let competitive = details.fixture.is_some_and(|f| {
+            matches!(
+                f.competition,
+                CompetitionKind::League
+                    | CompetitionKind::DomesticCup
+                    | CompetitionKind::Continental
             )
-            .chain(details.right_team_players.main.iter().map(|id| (*id, true)))
-            .chain(
-                details
-                    .right_team_players
-                    .substitutes_used
-                    .iter()
-                    .map(|id| (*id, false)),
-            );
-
-        for (player_id, started) in appearances {
-            if let Some(player) = data.player(player_id)
-                && let Some(ref loan) = player.contract_loan
-            {
-                let fee = loan.loan_fee_for_appearance(started);
-                if fee > 0
-                    && let (Some(parent_id), Some(borrowing_id)) =
-                        (loan.loan_from_club_id, loan.loan_to_club_id)
-                {
-                    data.settle_loan_appearance_fee(LoanAppearanceFee {
-                        parent_club_id: parent_id,
-                        borrowing_club_id: borrowing_id,
-                        amount: fee,
-                    });
+        });
+        for side in [&details.left_team_players, &details.right_team_players] {
+            let main = data
+                .team(side.team_id)
+                .filter(|t| competitive && t.team_type == TeamType::Main)
+                .map(|t| t.club_id);
+            let appearances = side
+                .main
+                .iter()
+                .map(|id| (*id, true))
+                .chain(side.substitutes_used.iter().map(|id| (*id, false)));
+            for (id, started) in appearances {
+                let Some(loan) = data.player_mut(id).and_then(|p| p.contract_loan.as_mut()) else {
+                    continue;
+                };
+                let (Some(parent), Some(borrower)) = (loan.loan_from_club_id, loan.loan_to_club_id)
+                else {
+                    continue;
+                };
+                let amount = loan.loan_fee_for_appearance(started);
+                if amount == 0 || loan.started.is_some_and(|d| d > date) || date > loan.expiration {
+                    continue;
                 }
+                let earned = started && main == Some(borrower);
+                let ledger = loan.loan_payments.get_or_insert_with(Default::default);
+                let Some(extra) = ledger.record(&result.id, earned) else {
+                    continue;
+                };
+                data.settle_loan_appearance_fee(LoanAppearanceFee {
+                    date,
+                    player: id,
+                    parent_club_id: parent,
+                    borrowing_club_id: borrower,
+                    amount,
+                    extra,
+                });
             }
         }
     }

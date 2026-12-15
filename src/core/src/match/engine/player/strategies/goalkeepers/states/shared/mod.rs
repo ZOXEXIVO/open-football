@@ -16,6 +16,7 @@ use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::diagnostics::keeper_census::{ClaimAction, KeeperCensus};
 use crate::r#match::player::events::gk_claim::{ClaimSituation, GkClaimContest};
 use crate::r#match::player::events::{FoulCommitted, FoulSeverity, FoulSource, PlayerEvent};
+use crate::r#match::player::keeper_motion::KeeperMotion;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{
@@ -1229,12 +1230,21 @@ impl KeeperBallClaim {
         let edge = (Self::HANDS_ADVANTAGE + Self::AERIAL_ADVANTAGE * aerial)
             * voice
             * KeeperAppetite::claim_reach(KeeperAppetite::of(ctx));
-        let mine = (ball - ctx.player.position).magnitude() - edge;
-        let favourite = !ctx
-            .players()
-            .opponents()
-            .all()
-            .any(|opp| (ball - opp.position).magnitude() < mine);
+        let point = if ball.z <= KeeperAerialClaim::MIN_HEIGHT {
+            KeeperMotion::meeting(ctx)
+        } else {
+            ball
+        };
+        let mine = KeeperMotion::arrival(ctx.player, point, edge.max(0.0));
+        let favourite = !ctx.players().opponents().all().any(|opp| {
+            let speed = ctx
+                .tick_context
+                .positions
+                .players
+                .max_speed(opp.id)
+                .max(0.1);
+            (point - opp.position).magnitude() < mine * speed
+        });
         // Only counted with the ball somewhere he could plausibly claim it
         // — the question is asked every tick from three different doors,
         // and a ball on the halfway line says nothing about his voice.
@@ -1425,6 +1435,13 @@ impl AerialClaim {
     pub const CONTACT_RANGE: f32 = 12.0;
 
     /// Is he at the meeting point with the ball arriving now?
+    pub fn ready(&self, keeper: &MatchPlayer) -> bool {
+        self.at_contact(keeper.position)
+            || (!self.standing
+                && self.ticks <= Self::TAKEOFF_TICKS
+                && (self.meeting_point - keeper.position).xy().norm()
+                    <= KeeperMotion::launch_span(keeper, self.ticks))
+    }
     pub fn at_contact(&self, keeper: Vector3<f32>) -> bool {
         self.ticks <= Self::TAKEOFF_TICKS
             && (self.meeting_point - keeper).magnitude() <= Self::CONTACT_RANGE
@@ -1475,6 +1492,12 @@ impl KeeperAerialClaim {
     /// How much higher than an outfielder a keeper plays the ball — he
     /// has his hands above his head and is allowed to use them.
     const ARMS: f32 = 0.45;
+    // The contest ceiling includes space to challenge. Actual support
+    // starts at the hips and must still reach the near surface of the ball.
+    pub const UPRIGHT_CONTACT: f32 = 2.14;
+    pub fn spring(jumping: f32) -> f32 {
+        0.34 + 0.41 * ((jumping - 1.) / 19.).clamp(0., 1.)
+    }
     /// How far he comes for one at all (6 m), before `command_of_area`.
     const RANGE_BASE: f32 = 48.0;
     /// …and how much of the box `command_of_area` adds (up to ~20 m).
@@ -1484,7 +1507,7 @@ impl KeeperAerialClaim {
     /// keepers, and the answer only has to be good enough to start
     /// running — he re-reads it on the way.
     const LOOKAHEAD_TICKS: f32 = 150.0;
-    const STEP_TICKS: f32 = 10.0;
+    const STEP_TICKS: f32 = 2.0;
     /// Radius around the meeting point that counts as traffic (3.5 m).
     const TRAFFIC_RADIUS: f32 = 28.0;
 
@@ -1536,12 +1559,28 @@ impl KeeperAerialClaim {
     /// the envelope he committed to coming for it, and the one the aerial
     /// contest lets him play it in.
     pub fn within_reach(keeper: &MatchPlayer, ball: Vector3<f32>) -> bool {
-        let ceiling = if keeper.is_airborne() {
-            Self::leap_ceiling(keeper.skills.physical.jumping)
-        } else {
-            Self::standing_ceiling()
-        };
-        (ball - keeper.position).xy().norm() <= AerialClaim::CONTACT_RANGE && ball.z <= ceiling
+        let delta = ball - keeper.position;
+        let ceiling = (Self::standing_ceiling() + keeper.height)
+            .min(Self::leap_ceiling(keeper.skills.physical.jumping));
+        if let Some(m) = keeper.keeper_motion
+            && let Some(a) = m.action
+        {
+            if a.goes_down() || a.landed.is_some() || m.loading() {
+                return false;
+            }
+            let lift = ((m.now.saturating_sub(a.push) as f32 + 10.0) / 130.0).min(1.0);
+            let across = delta.x * a.axis.y - delta.y * a.axis.x;
+            let along = delta.dot(&a.axis);
+            let radius = 8.0 + lift * 4.0;
+            let from_hips = (ball.z - keeper.height - 0.95)
+                .max(0.0)
+                .hypot(delta.xy().norm() * 0.125);
+            return from_hips <= Self::UPRIGHT_CONTACT - 0.95
+                && ball.z <= ceiling - 0.25 * (1.0 - lift)
+                && along >= -6.0
+                && (along / radius).powi(2) + (across / 8.5).powi(2) <= 1.0;
+        }
+        delta.xy().norm() <= AerialClaim::CONTACT_RANGE && ball.z <= ceiling
     }
 
     /// Book a claim the keeper has just decided to go for, and what he means
@@ -1615,20 +1654,8 @@ impl KeeperAerialClaim {
         let penalty_area = ctx
             .context
             .penalty_area(ctx.player.side == Some(PlayerSide::Left));
-        let leap_ceiling = Self::leap_ceiling(ctx.player.skills.physical.jumping);
-        let standing_ceiling = Self::standing_ceiling();
-        // His travel speed for the race. `Explosive` is the band the
-        // engine gives him in `Jumping` / `ComingOut`, so the race he
-        // thinks he can win is the one he actually runs.
-        let speed = ctx
-            .player
-            .skills
-            .goalkeeper_max_speed(
-                ctx.player.player_attributes.condition,
-                GoalkeeperSpeedContext::Explosive,
-            )
-            .max(0.1);
-
+        let standing_ceiling = Self::UPRIGHT_CONTACT;
+        let leap_ceiling = standing_ceiling + Self::spring(ctx.player.skills.physical.jumping);
         // ── Project the flight ────────────────────────────────────────
         let mut t = Self::STEP_TICKS;
         while t <= Self::LOOKAHEAD_TICKS {
@@ -1638,9 +1665,11 @@ impl KeeperAerialClaim {
             if z <= 0.0 {
                 break; // it has landed; anything after this is a bounce
             }
+            // Midpoint estimate of the horizontal drag over this flight.
+            let travel_ticks = at * (1.0 - 0.0006 * at);
             let point = Vector3::new(
-                ball.position.x + ball.velocity.x * at,
-                ball.position.y + ball.velocity.y * at,
+                ball.position.x + ball.velocity.x * travel_ticks,
+                ball.position.y + ball.velocity.y * travel_ticks,
                 0.0,
             );
 
@@ -1659,12 +1688,21 @@ impl KeeperAerialClaim {
             if travel > range {
                 continue;
             }
-            // Can he be there? `at` is measured from now, and he is
-            // already moving, so this is deliberately a plain foot-race
-            // rather than a full arrival model. He wants to be set half a
-            // take-off before the ball arrives.
-            let arrive = travel / speed;
-            if arrive > at - AerialClaim::TAKEOFF_TICKS * 0.5 {
+            // The final push can cover part of the gap after planting.
+            let reach = if z > standing_ceiling {
+                KeeperMotion::launch_span(ctx.player, at).max(AerialClaim::CONTACT_RANGE)
+            } else {
+                AerialClaim::CONTACT_RANGE
+            };
+            let arrive = KeeperMotion::arrival(ctx.player, point, reach);
+            // A ball already passing through his standing reach needs no
+            // takeoff. Keep the plant time for a jump or a running approach.
+            let plant = if z <= standing_ceiling && arrive == 0.0 {
+                0.0
+            } else {
+                AerialClaim::TAKEOFF_TICKS * 0.5
+            };
+            if arrive + plant > at {
                 continue;
             }
 
@@ -2257,9 +2295,22 @@ impl KeeperOneOnOne {
             .clamp(0.0, 1.0)
             - 0.5
             + KeeperAppetite::rush_risk(KeeperAppetite::of(ctx));
+        // A runner can eat the whole approach while the keeper turns,
+        // accelerates and plants. Read the run before he enters the area.
+        let toward = Self::run_at_goal(ctx, &carrier);
+        let speed = ctx
+            .tick_context
+            .positions
+            .players
+            .velocity(carrier.id)
+            .xy()
+            .norm();
+        let closing = (toward * speed).clamp(0.0, 0.65);
+        let lead = closing * (145.0 + 40.0 * risk);
         let in_range = (ball.x - goal.x).abs() <= Self::DANGER_DEPTH
-            || ctx.ball().distance() < Self::MEETING_RANGE * (1.0 + risk * 0.4);
-        if !in_range || Self::run_at_goal(ctx, &carrier) <= 0.0 {
+            || ctx.ball().distance() < Self::MEETING_RANGE * (1.0 + risk * 0.4)
+            || (ball - goal).xy().norm() < Self::DANGER_DEPTH + lead;
+        if !in_range || toward <= 0.0 {
             return None;
         }
         // …and nobody between the two of them. The same question the sweep
@@ -2676,13 +2727,16 @@ impl KeeperShotReaction {
         let Some(target) = ctx.tick_context.ball.cached_shot_target.as_ref() else {
             return f32::MAX;
         };
-        let speed = ball.velocity.norm();
+        Self::seen_ticks(target, ball.position, ball.velocity.norm())
+    }
+
+    pub(crate) fn seen_ticks(target: &ShotTarget, ball: Vector3<f32>, speed: f32) -> f32 {
         if speed < 1e-3 {
             return f32::MAX;
         }
         // Seen from where he first sees it: a free kick is behind its wall
         // for the first of its flight.
-        ((ball.position - target.struck_from).magnitude() - target.screened()).max(0.0) / speed
+        ((ball - target.struck_from).magnitude() - target.screened()).max(0.0) / speed
     }
 
     /// His own reaction time, in engine ticks. Two thirds reflexes, one
@@ -2828,6 +2882,15 @@ impl KeeperShotReaction {
     const SHARP_READ: f32 = 0.30;
     const SLOW_READ: f32 = 0.58;
 
+    pub(crate) fn confidence(elapsed: f32, positioning: f32) -> f32 {
+        if Self::servo() {
+            return 1.0;
+        }
+        let read_by =
+            Self::SLOW_READ - (Self::SLOW_READ - Self::SHARP_READ) * positioning.clamp(0.0, 1.0);
+        (elapsed / read_by).clamp(0.0, 1.0)
+    }
+
     /// **Where he currently believes the shot will cross the goal line.**
     ///
     /// This is the second half of why the keeper never dived, and it is the
@@ -2871,13 +2934,7 @@ impl KeeperShotReaction {
         let flown = (ball - target.struck_from).magnitude();
         let left = (ball - arrives_at).magnitude();
         let elapsed = flown / (flown + left).max(1e-3);
-        let read_by = Self::SLOW_READ
-            - (Self::SLOW_READ - Self::SHARP_READ) * prof.positioning.clamp(0.0, 1.0);
-        let confidence = if Self::servo() {
-            1.0
-        } else {
-            (elapsed / read_by.max(1e-3)).clamp(0.0, 1.0)
-        };
+        let confidence = Self::confidence(elapsed, prof.positioning);
         let held = ctx.player.position.y;
         let belief = held + (target.goal_line_y - held) * confidence;
         // Which way that pulls him, against which way the ball is really
@@ -3593,6 +3650,13 @@ mod tests {
         // of a second.
         const { assert!(KeeperShotReaction::FAST_REACTION < KeeperShotReaction::SLOW_REACTION) };
         const { assert!(KeeperShotReaction::FAST_REACTION > 0.0) };
+        if !KeeperShotReaction::servo() {
+            let sharp = KeeperShotReaction::confidence(0.25, 0.8);
+            let slow = KeeperShotReaction::confidence(0.25, 0.3);
+            assert!(sharp > slow && sharp < 1.0);
+            assert_eq!(KeeperShotReaction::confidence(0.0, 0.8), 0.0);
+            assert_eq!(KeeperShotReaction::confidence(0.75, 0.3), 1.0);
+        }
     }
 
     /// Degenerate geometry must not produce a dive into the corner flag. A

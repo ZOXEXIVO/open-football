@@ -569,8 +569,12 @@ impl Ball {
         if falling {
             self.take_control_of_the_flight();
         } else {
-            self.velocity.z =
-                (self.carry_height() - self.position.z).clamp(-Self::CARRY_RATE, Self::CARRY_RATE);
+            let z = if self.held_in_hands && carrier.position.z > 0.0 {
+                carrier.position.z
+            } else {
+                self.carry_height()
+            };
+            self.velocity.z = (z - self.position.z).clamp(-Self::CARRY_RATE, Self::CARRY_RATE);
         }
         self.apply_movement();
         if falling {
@@ -729,6 +733,16 @@ impl Ball {
         match self.current_owner {
             Some(owner) => {
                 let (position, velocity) = tick_context.positions.players.pos_vel(owner);
+                let position = if self.held_in_hands {
+                    tick_context
+                        .positions
+                        .players
+                        .get(owner)
+                        .and_then(|p| p.keeper_anchor)
+                        .unwrap_or(position)
+                } else {
+                    position
+                };
                 self.follow_owner(owner, Carrier { position, velocity });
             }
             None => self.apply_movement(),
@@ -751,7 +765,15 @@ impl Ball {
             .current_owner
             .and_then(|id| players.iter().find(|p| p.id == id))
         {
-            Some(owner) => self.follow_owner(owner.id, Carrier::of(owner)),
+            Some(owner) => {
+                let mut carrier = Carrier::of(owner);
+                if self.held_in_hands
+                    && let Some(anchor) = owner.keeper_anchor()
+                {
+                    carrier.position = anchor;
+                }
+                self.follow_owner(owner.id, carrier);
+            }
             None => self.apply_movement(),
         }
     }

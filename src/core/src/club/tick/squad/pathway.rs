@@ -1123,8 +1123,10 @@ impl Club {
             match player.plan.as_mut() {
                 Some(plan) => {
                     plan.move_to(PathwayStage::LoanOut, date, PlayerPlan::REVIEW_DAYS);
-                    plan.loan_purpose = Some(purpose);
-                    plan.loan_subsidy = None;
+                    if plan.loan_purpose != Some(purpose) {
+                        plan.loan_purpose = Some(purpose);
+                        plan.loan_subsidy = None;
+                    }
                 }
                 None => {
                     fresh.loan_purpose = Some(purpose);
@@ -1150,7 +1152,11 @@ impl Club {
             if existing.status == LoanOutStatus::Completed {
                 existing.status = LoanOutStatus::Identified;
             }
-            existing.placement = existing.placement.or(request);
+            existing.placement = if existing.reason == purpose {
+                existing.placement.or(request)
+            } else {
+                request
+            };
             existing.reason = purpose;
             existing.band_target = band_target;
             return;

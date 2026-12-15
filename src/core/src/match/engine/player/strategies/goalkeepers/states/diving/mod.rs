@@ -1,15 +1,15 @@
-use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::HandlingVerdict;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE;
 use crate::r#match::events::Event;
 use crate::r#match::goalkeepers::states::shared::{
-    ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperFeetDecision, KeeperShotDive,
+    ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperFeetDecision,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::keeper_census::{ClaimSite, KeeperCensus};
 use crate::r#match::player::events::PlayerEvent;
+use crate::r#match::player::keeper_motion::KeeperActionKind;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ConditionContext, MAX_OWNER_TRACK_DISTANCE, StateChangeResult, StateProcessingContext,
@@ -37,6 +37,15 @@ impl GoalkeeperDivingState {
 
 impl StateProcessingHandler for GoalkeeperDivingState {
     fn process(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
+        // Physics owns a committed shot through landing, including a spill.
+        // A loose rebound must not turn into a second midair gather.
+        if ctx.player.keeper_motion.is_some_and(|m| {
+            m.loading()
+                || m.action
+                    .is_some_and(|a| a.kind == KeeperActionKind::Dive && a.flying())
+        }) {
+            return None;
+        }
         let landed = ctx.in_state_time >= Self::TAKE_OFF_TICKS && !ctx.player.is_airborne();
         if ctx.player.has_ball(ctx) {
             // …but only if he actually has it in his GLOVES. Ownership is
@@ -81,57 +90,8 @@ impl StateProcessingHandler for GoalkeeperDivingState {
             .then(|| Self::gather_in_the_dive(ctx))
     }
 
-    fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let dive_direction = self.calculate_dive_direction(ctx);
-        let mut dive_speed = self.calculate_dive_speed(ctx);
-
-        // **A DIVE STOPS AT THE BALL.**
-        //
-        // It has no `Arrive` and no braking — a body in the air cannot have
-        // either — so a keeper aimed at a point 1.5 m away and travelling at
-        // his own top speed for the 0.4 s the dive lasts goes THROUGH it and
-        // comes down two metres the wrong side. Measured when
-        // [`KeeperShotDive`] first launched him during the flight: shots
-        // arriving beyond his reach went 29% → 34% and saves/on-target fell
-        // two points, because he was now missing them on the far side
-        // instead of the near one.
-        //
-        // What a real keeper does is judge the dive: he leaves the ground
-        // with the pace the distance needs and no more. Recomputing the
-        // target every tick and capping the step at the distance left makes
-        // him decelerate into it — the same trick `SteeringBehavior::Arrive`
-        // and `GoalCelebration::steer` use.
-        //
-        // ⚠ THE CAP HAS TO BE AGAINST A REAL PER-TICK STEP. `calculate_dive_speed`
-        // returns a raw magnitude built out of 1-20 attributes — 8 to 50 — which
-        // the engine's own limiter clamps to `goalkeeper_max_speed` later on. So
-        // capping THAT against the distance did nothing at all until the last
-        // centimetre: 20 against a gap of 15 units is still 15, which is still
-        // twenty times his real step. It has to be brought onto the same scale
-        // first.
-        if let Some(target) = ctx
-            .tick_context
-            .ball
-            .cached_shot_target
-            .as_ref()
-            .filter(|t| Some(t.defending_side) == ctx.player.side)
-        {
-            let crossing = KeeperShotDive::crossing_at(
-                ctx.player.position.x,
-                target.struck_from,
-                ctx.ball().direction_to_own_goal().x,
-                KeeperShotDive::aim_y(ctx, target),
-            );
-            let step = ctx.player.skills.goalkeeper_max_speed(
-                ctx.player.player_attributes.condition,
-                GoalkeeperSpeedContext::Dive,
-            );
-            dive_speed = dive_speed
-                .min(step)
-                .min((crossing - ctx.player.position).magnitude());
-        }
-
-        Some(dive_direction * dive_speed)
+    fn velocity(&self, _ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        Some(Vector3::zeros())
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {
@@ -172,96 +132,6 @@ impl GoalkeeperDivingState {
                 PlayerEvent::CaughtBall(ctx.player.id)
             }),
         )
-    }
-
-    fn calculate_dive_direction(&self, ctx: &StateProcessingContext) -> Vector3<f32> {
-        let ball_position = ctx.tick_context.positions.ball.position;
-        let ball_velocity = ctx.tick_context.positions.ball.velocity;
-        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-
-        // A shot in flight: go where it is CROSSING HIS OWN DEPTH, not
-        // where it is now. A ball struck from eighteen metres is still
-        // fifteen away when he leaves the ground, so aiming at it puts him
-        // on a heading up the pitch instead of across his goal — and
-        // aiming at the goal line instead would send a keeper who had come
-        // out to narrow the angle diving backwards into his own net. Same
-        // crossing point the launch decision was made on, so the dive
-        // finishes where it was aimed.
-        if let Some(target) = ctx
-            .tick_context
-            .ball
-            .cached_shot_target
-            .as_ref()
-            .filter(|t| Some(t.defending_side) == ctx.player.side)
-        {
-            // …or the side he GUESSED, at a penalty. See `KeeperShotDive::aim_y`.
-            let crossing = KeeperShotDive::crossing_at(
-                ctx.player.position.x,
-                target.struck_from,
-                ctx.ball().direction_to_own_goal().x,
-                KeeperShotDive::aim_y(ctx, target),
-            );
-            if let Some(across) = (crossing - ctx.player.position).try_normalize(1e-3) {
-                return across;
-            }
-        }
-        // Prediction time scales with positioning + reaction quality.
-        let prediction_time =
-            (0.12 + prof.positioning * 0.26 + prof.shot_stopping * 0.22).clamp(0.10, 0.52);
-        let future_ball_position = ball_position + ball_velocity * prediction_time;
-
-        let to_future_ball = future_ball_position - ctx.player.position;
-        // **NO SKILL-SCALED ANGULAR ERROR HERE.**
-        //
-        // This used to finish with a random rotation about `z` whose
-        // amplitude was a function of the keeper: `0.05 + poor_skill_penalty
-        // * 0.34 + (1 − condition) * 0.16 − positioning * 0.10`, clamped at
-        // 0.55, halved by the draw — **±15.8° for the worst keeper in the
-        // game and exactly 0° for an elite one**. The one thing it decided
-        // was WHICH WAY HE WENT, which is not what being a poor goalkeeper
-        // means: a bad keeper is slow to read it, slow off his line and
-        // short of the corner, and every one of those is already modelled.
-        // `dive_reach` scales how far he gets, `explosive_mult` and
-        // `calculate_dive_speed` how fast, `KeeperShotReaction::reaction_ticks`
-        // how late he starts, and `KeeperShotReaction::crossing_y` how long
-        // he takes to read the flight — that last one is where "he guessed
-        // wrong" belongs, because it moves his BODY and the ball then beats
-        // him honestly.
-        //
-        // Reached on the fallback branch only (no live shot of his own on
-        // the ball) — a loose ball, a rebound, a smother — which is still
-        // 48% of all dives, so it was visible.
-        if to_future_ball.norm() > f32::EPSILON {
-            to_future_ball.normalize()
-        } else {
-            Vector3::x()
-        }
-    }
-
-    fn calculate_dive_speed(&self, ctx: &StateProcessingContext) -> f32 {
-        let urgency = self.calculate_urgency(ctx);
-        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-        let base_speed =
-            (ctx.player.skills.physical.acceleration + ctx.player.skills.physical.agility) * 0.5;
-        // Elite: 0.70 + 0.95 = 1.65x, weak: ~0.75x. `explosive_mult` is
-        // already folded into `dive_reach` so don't double-apply it.
-        let skill_boost = 0.70 + prof.dive_reach * 0.95;
-        base_speed * urgency * skill_boost
-    }
-
-    fn calculate_urgency(&self, ctx: &StateProcessingContext) -> f32 {
-        let ball_position = ctx.tick_context.positions.ball.position;
-        let ball_velocity = ctx.tick_context.positions.ball.velocity;
-
-        let own_goal = ctx.ball().direction_to_own_goal();
-        let distance_to_goal = (ball_position - own_goal).magnitude();
-        let velocity_towards_goal = ball_velocity
-            .dot(&(own_goal - ball_position).normalize())
-            .max(0.0);
-
-        // Scale for actual ball speeds (~1.0-2.0/tick)
-        let urgency: f32 = (1.0 - distance_to_goal / 100.0) * (1.0 + velocity_towards_goal / 2.0);
-        urgency.clamp(1.0, 2.5)
     }
 
     fn is_ball_caught(&self, ctx: &StateProcessingContext) -> bool {

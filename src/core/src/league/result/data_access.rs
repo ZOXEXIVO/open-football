@@ -35,6 +35,7 @@ use crate::league::LeagueCollection;
 use crate::shared::indexes::{CountryLookupIndex, SimulatorDataIndexes};
 use crate::transfers::MarketMap;
 use crate::transfers::TransferListing;
+use crate::transfers::loan::observation::{LoanLook, LoanRoute, Outreach};
 use crate::transfers::market::knowledge::PlacementReachIndex;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::view::world::WorldPool;
@@ -42,7 +43,7 @@ use crate::utils::random::engine::RandomEngine;
 use crate::world::CountryInfo;
 use crate::world::SimulatorData;
 use crate::{Club, Country, Player, Team};
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use rustc_hash::FxHashMap;
 
 /// Read/mutate surface needed by `process_match_results` and friends.
@@ -122,6 +123,9 @@ pub trait LeagueProcessAccess {
 
 #[derive(Clone, Copy)]
 pub struct LoanAppearanceFee {
+    pub date: NaiveDate,
+    pub player: u32,
+    pub extra: u32,
     pub parent_club_id: u32,
     pub borrowing_club_id: u32,
     pub amount: u32,
@@ -137,13 +141,34 @@ impl LoanAppearanceFee {
         let Some(parent) = data.club_mut(self.parent_club_id) else {
             return false;
         };
-        let amount = i64::from(self.amount);
+        let amount = i64::from(self.amount) + i64::from(self.extra);
+        let before = parent.finance.balance.expense_loan_fees;
         parent.finance.balance.push_expense_loan_fees(amount);
-        data.club_mut(self.borrowing_club_id)
+        let debit = parent.finance.balance.expense_loan_fees - before;
+        parent.transfer_plan.loan_commitments = parent
+            .transfer_plan
+            .loan_commitments
+            .saturating_sub(u64::from(self.extra));
+        let balance = &mut data
+            .club_mut(self.borrowing_club_id)
             .expect("borrower was resolved before debiting the parent")
             .finance
-            .balance
-            .push_income_loan_fees(amount);
+            .balance;
+        let before = balance.income_loan_fees;
+        balance.push_income_loan_fees(amount);
+        let credit = balance.income_loan_fees - before;
+        LoanLook::new(
+            self.date,
+            LoanRoute::Settlement,
+            self.player,
+            self.parent_club_id,
+            self.borrowing_club_id,
+        )
+        .outreach(Outreach::Paid {
+            extra: self.extra,
+            debit,
+            credit,
+        });
         true
     }
 }

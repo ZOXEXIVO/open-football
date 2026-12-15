@@ -546,3 +546,43 @@ fn ordinary_reserve_and_cup_displays_have_different_buyers_than_an_evidenced_str
 }
 
 mod borrower;
+
+#[test]
+fn one_youth_game_can_prompt_a_single_private_loan_visit() {
+    use crate::transfers::LoanOutReason;
+    use crate::transfers::loan::LoanPipeline;
+    let date = KeeperSearch::august();
+    let mut c = KeeperSearch::country();
+    let mut p = TestPlayer::new(495)
+        .position(KeeperSearch::GK)
+        .on(date)
+        .age(18)
+        .contract_until(9_000, TestDate::on(2030, 6, 30))
+        .build();
+    KeeperSearch::appearance(&mut p, date, TeamType::U18, false);
+    let seller = c.club_mut(9).unwrap();
+    seller.teams.teams[0].players.add(p);
+    seller.on_pathway_loan_staged(495, LoanOutReason::NeedsGameTime, date);
+    LoanPipeline::process_loan_out_listings(&mut c, date);
+    let pool = ScoutingPass::collect_player_pool(&c, date, false);
+    let target = pool.iter().find(|p| p.player_id == 495).unwrap();
+    let buyer = c.club_mut(3).unwrap();
+    let job = &mut buyer.transfer_plan.scouting_assignments[0];
+    job.duty = target.placement.unwrap().duty;
+    job.min_ability = 1;
+    let lead = LoanLead::consider(buyer, target, date).unwrap();
+    buyer.transfer_plan.loan_leads.push(lead);
+    assert!(buyer.transfer_plan.known_player(495).is_none());
+    KeeperSearch::scan(&mut c, 495, date);
+    let visits = |c: &Country| {
+        c.club(3).unwrap().transfer_plan.scouting_assignments[0]
+            .observations
+            .iter()
+            .filter(|o| o.player_id == 495)
+            .map(|o| o.observation_count)
+            .sum::<u32>()
+    };
+    assert_eq!(visits(&c), 1);
+    KeeperSearch::scan(&mut c, 495, date + Duration::days(1));
+    assert_eq!(visits(&c), 1);
+}

@@ -21,6 +21,7 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
+use crate::r#match::engine::ball::ball::KeeperResult;
 use crate::r#match::engine::result::Score;
 use crate::r#match::goalkeepers::states::GoalkeeperKickingState;
 use crate::r#match::goalkeepers::states::shared::KeeperPunt;
@@ -242,6 +243,14 @@ fn the_ball_leaves_his_gloves_and_arms_the_second_touch_bar() {
     land_it(&mut field, &mut context, events);
 
     assert!(!field.ball.held_in_hands, "the punt empties the gloves");
+    let releases: Vec<_> = field
+        .ball
+        .keeper_contacts
+        .iter()
+        .map(|c| c.result)
+        .filter(|r| matches!(r, KeeperResult::Throw | KeeperResult::Drop))
+        .collect();
+    assert_eq!(releases, [KeeperResult::Drop]);
     assert!(
         field.ball.current_owner.is_none(),
         "and it is a loose ball once it is gone"

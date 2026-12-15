@@ -340,6 +340,7 @@ impl MatchField {
                     PlayerSide::Right => PlayerSide::Left,
                 };
                 p.side = Some(new_side);
+                p.reset_keeper_motion();
                 p.tactical_position.regenerate_waypoints(Some(new_side));
                 p.rebuild_waypoint_cache();
 
@@ -655,6 +656,7 @@ impl MatchField {
                 {
                     player.position = position;
                     player.start_position = position;
+                    player.reset_keeper_motion();
                     players.push(player);
                 }
             }

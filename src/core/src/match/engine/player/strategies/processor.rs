@@ -8,7 +8,7 @@ use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::forwarders::states::shared::ForwardRead;
 use crate::r#match::forwarders::states::{ForwardState, ForwardStrategies};
 use crate::r#match::goalkeepers::states::shared::{
-    KeeperAerialClaim, KeeperDelivery, KeeperSweepLimit,
+    KeeperAerialClaim, KeeperBallClaim, KeeperDelivery, KeeperSweepLimit,
 };
 use crate::r#match::goalkeepers::states::state::{GoalkeeperState, GoalkeeperStrategies};
 use crate::r#match::midfielders::states::shared::MidfielderRead;
@@ -357,6 +357,19 @@ impl PlayerFieldPositionGroup {
         player.state.is_committed_action()
     }
 
+    fn keeper_wins(
+        player: &MatchPlayer,
+        context: &MatchContext,
+        tick_context: &GameTickContext,
+    ) -> bool {
+        KeeperBallClaim::is_favourite(&StateProcessingContext {
+            player,
+            context,
+            tick_context,
+            in_state_time: player.in_state_time,
+        })
+    }
+
     /// A decided aerial contest is delivering the ball to a man on his side
     /// who goes up for it himself.
     fn spoken_for_by_his_side(player: &MatchPlayer, tick_context: &GameTickContext) -> bool {
@@ -513,7 +526,6 @@ impl PlayerFieldPositionGroup {
     ///     table's time (we want exactly one claimant, not the tolerance
     ///     band of `is_best_player_to_chase_ball`),
     ///   - Not already in TakeBall (don't re-trigger and reset timers).
-    // `pub(crate)` for the same reason as `should_yield_takeball`.
     pub(crate) fn should_force_takeball(
         group: PlayerFieldPositionGroup,
         player: &MatchPlayer,
@@ -528,7 +540,11 @@ impl PlayerFieldPositionGroup {
         // is also absent from the chase table while committed, so the
         // claim passes to the next-closest teammate rather than being
         // dropped.
-        if Self::is_committed(player) {
+        if Self::is_committed(player)
+            || (player.state == PlayerState::Goalkeeper(GoalkeeperState::PickingUpBall)
+                && tick_context.ball.restart_taker.is_none()
+                && (tick_context.positions.ball.position - player.position).norm() < 14.0)
+        {
             return false;
         }
 
@@ -690,8 +706,9 @@ impl PlayerFieldPositionGroup {
             if tick_context.positions.ball.position.z > KeeperAerialClaim::MIN_HEIGHT {
                 return false;
             }
-            let gk_dist_sq = (ball_pos - player.position).norm_squared();
-            if gk_dist_sq > 60.0 * 60.0 {
+            if (ball_pos - player.position).norm_squared() > 60.0 * 60.0
+                || !Self::keeper_wins(player, context, tick_context)
+            {
                 return false;
             }
             // **…AND ONLY FOR A BALL INSIDE THE GROUND A KEEPER DEFENDS.**

@@ -28,6 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod keeper_review;
 mod locomotion_review;
 mod review_capture;
 

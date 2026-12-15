@@ -356,13 +356,18 @@ impl LeagueMatchWire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::r#match::stores::MatchStore;
     use crate::shared::performance_fixture::PerformanceFixture;
     use crate::worker::transport::Frame;
     use core::club::staff::CoachMemory;
     use core::club::staff::perception::RoleReading;
+    use core::r#match::engine::field::MatchField;
     use core::r#match::{FootballEngine, MatchEngineConfig, MatchResultRaw};
+    use core::r#match::{RecordingArtifacts, RecordingScope, ResultMatchPositionData};
     use core::{MatchTacticType, PlayerPositionType, PlayerSkills};
+    use flate2::read::GzDecoder;
     use std::fmt::Write as _;
+    use std::io::Read;
 
     fn player(id: u32, team_id: u32, position: PlayerPositionType) -> MatchPlayer {
         let mut player = PerformanceFixture::player(id, "Player", position);
@@ -412,6 +417,62 @@ mod tests {
             coach_card,
             familiarity: None,
         }
+    }
+
+    #[test]
+    fn keeper_recordings_bake_the_same_local_and_worker_chunks() {
+        let field = MatchField::new(840, 545, squad(1, None), squad(2, None));
+        for scope in [RecordingScope::Full, RecordingScope::Goals] {
+            for capture in [false, true] {
+                let mut data = ResultMatchPositionData::new().with_scope(scope);
+                for t in (0..=1_200_010).step_by(1000).chain([1_200_010]) {
+                    if t == 660_000 {
+                        data.mark_goal(t);
+                    }
+                    data.add_ball_positions(t, field.ball.position);
+                    if capture {
+                        data.capture_keepers(&field, t);
+                    }
+                }
+                data.finish(1_200_010);
+                let original = data.split_into_chunks(300_000);
+                let local = MatchStore::bake(&data);
+                let wire: RecordingArtifacts =
+                    Frame::decode(&Frame::encode(&local).unwrap()).unwrap();
+                assert_eq!(local.chunks, wire.chunks);
+                assert_eq!(local.metadata, wire.metadata);
+                let meta: serde_json::Value = serde_json::from_slice(&wire.metadata).unwrap();
+                assert_eq!(meta["total_duration_ms"], data.max_timestamp());
+                assert_eq!(meta["chunk_count"], original.len());
+                assert_eq!(
+                    meta["segments"],
+                    serde_json::to_value(data.recorded_segments()).unwrap()
+                );
+                let indices: Vec<_> = original
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.is_empty())
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(
+                    indices,
+                    wire.chunks.iter().map(|(i, _)| *i).collect::<Vec<_>>()
+                );
+                for (i, bytes) in wire.chunks {
+                    let mut raw = Vec::new();
+                    GzDecoder::new(bytes.as_slice())
+                        .read_to_end(&mut raw)
+                        .unwrap();
+                    let payload: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                    assert_eq!(payload.get("keeperMotion").is_some(), capture);
+                    assert_eq!(raw, serde_json::to_vec(&original[i]).unwrap());
+                }
+            }
+        }
+        let empty = MatchStore::bake(&ResultMatchPositionData::empty());
+        let back: RecordingArtifacts = Frame::decode(&Frame::encode(&empty).unwrap()).unwrap();
+        assert_eq!(back.metadata, empty.metadata);
+        assert!(back.chunks.is_empty());
     }
 
     fn across_the_wire(squad: &MatchSquad) -> MatchSquad {

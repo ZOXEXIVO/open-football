@@ -2681,6 +2681,7 @@ impl<'a> ContractHydrator<'a> {
             loan_from_team_id,
             loan_to_club_id: Some(loan.to_club_id),
             loan_match_fee: loan.match_fee,
+            loan_payments: None,
             loan_wage_contribution_pct: loan.wage_contribution_pct,
             loan_future_fee: loan.future_fee,
             loan_future_fee_obligation: loan.future_fee_obligation,

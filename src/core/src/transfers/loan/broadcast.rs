@@ -29,6 +29,7 @@ use crate::transfers::view::player::PlayerView;
 use chrono::{Duration, NaiveDate};
 use log::debug;
 
+use super::StartBonus;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::mind::CareerPlanView;
 use crate::club::player::transfer::MarketResignation;
@@ -224,6 +225,7 @@ struct Sellable {
 
 /// A loan a parent club is offering around, and to whom.
 struct LoanPushAction {
+    bonus: Option<StartBonus>,
     evidence: Option<RecruitmentObservation>,
     borrower_id: u32,
     player_id: u32,
@@ -264,12 +266,14 @@ impl ListingBroadcast {
         borrower_id: u32,
         player: &PlayerSummary,
         fee: f64,
+        bonus: Option<StartBonus>,
     ) {
         Self::loan_open(
             country,
             date,
             LoanRoute::Invitation,
             vec![LoanPushAction {
+                bonus,
                 evidence: player.experience.sample().cloned(),
                 borrower_id,
                 player_id: player.player_id,
@@ -547,6 +551,7 @@ impl ListingBroadcast {
                 .collect();
             if let Some(borrower_id) = InterestDraw::pick(&destinations) {
                 actions.push(LoanPushAction {
+                    bonus: None,
                     evidence: b.experience.sample().cloned(),
                     borrower_id,
                     player_id: b.player_id,
@@ -765,15 +770,27 @@ impl ListingBroadcast {
             .zip(borrower_profile.as_ref())
             .map(|(g, p)| g.assess(p, b.willingness.score, b.parent_subsidy));
         let candidate = borrower.football.assess(b.candidate, None, None, look)?;
+        let minutes = borrower.football.opportunity(
+            candidate,
+            b.is_development,
+            b.home_share,
+            b.placement,
+            look,
+        )?;
+        let mut appeal = 1.0;
+        if b.placement.is_some() {
+            let cost = borrower.football.expected_cost(
+                b.asking * 0.8,
+                b.salary,
+                b.parent_subsidy,
+                minutes.away,
+            );
+            let budget = borrower.max_loan_fee.max(1.0);
+            appeal = (budget / (budget + cost)) as f32;
+        }
         LoanAgreement::price(
             &AgreementInputs {
-                minutes: borrower.football.opportunity(
-                    candidate,
-                    b.is_development,
-                    b.home_share,
-                    b.placement,
-                    look,
-                )?,
+                minutes,
                 parent: b.willingness,
                 parent_rep: b.parent_rep,
                 parent_league_rep: b.parent_league_rep,
@@ -812,6 +829,7 @@ impl ListingBroadcast {
             },
             look,
         )
+        .map(|agreement| agreement * appeal)
     }
 
     /// How much this destination appeals to the parent beyond the agreement
@@ -971,7 +989,10 @@ impl ListingBroadcast {
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
 
-            let offer = Self::loan_offer(country, date, &action);
+            let mut offer = Self::loan_offer(country, date, &action);
+            if let Some(terms) = &mut offer.personal_terms {
+                terms.loan_start_bonus = action.bonus;
+            }
             let look = LoanLook::new(
                 date,
                 route,

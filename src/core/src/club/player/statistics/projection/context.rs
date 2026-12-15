@@ -1,4 +1,4 @@
-use super::PlayerStatisticsHistory;
+use super::{PlayerStatCompetitionKind as Kind, PlayerStatisticsHistory};
 use crate::league::{League, Season, SeasonCalendar};
 use crate::{Player, SimulatorData, Team, TeamInfo, TeamType};
 use chrono::NaiveDate;
@@ -128,13 +128,27 @@ impl HistoryContext {
                     (&l.borrower.slug, &l.borrower.league_slug),
                 ]
             }))
-            .chain(player.cup_statistics_by_competition.iter().filter_map(|s| {
-                s.statistics
-                    .fielding_side()
-                    .map(|a| (&a.side.slug, &a.side.league_slug))
-            }))
         {
             context.lookup(data, slug, league);
+        }
+        // A squad change can leave the closing registration and the
+        // fielding side different, including after the spell is filed.
+        for game in player
+            .cup_statistics_by_competition
+            .iter()
+            .map(|s| &s.statistics)
+            .chain(history.current_friendlies.iter().map(|s| &s.statistics))
+            .chain([&player.friendly_statistics])
+            .chain(
+                history
+                    .season_ledger
+                    .iter()
+                    .filter(|s| s.competition_kind == Kind::Friendly)
+                    .map(|s| &s.statistics),
+            )
+            .filter_map(|stats| stats.fielding_side())
+        {
+            context.lookup(data, &game.side.slug, &game.side.league_slug);
         }
         context
     }

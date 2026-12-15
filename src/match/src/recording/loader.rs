@@ -41,6 +41,7 @@ pub(super) struct Weave {
     pub(super) ball: Vec<Sample>,
     pub(super) events: Vec<MatchEvent>,
     pub(super) states: HashMap<u32, Vec<StateEntry>>,
+    pub(super) keeper: Option<Box<RawValue>>,
     /// Every player's samples, back to back, four floats per sample.
     pub(super) positions: Vec<f32>,
     /// `(player id, first sample, sample count)` into `positions`, taken from
@@ -167,8 +168,12 @@ impl Recording {
             }
             Delivery::Woven(index, chunk) => {
                 if loader.in_flight.remove(&index) {
-                    self.tracks
-                        .absorb_envelope(chunk.ball, chunk.events, chunk.states);
+                    self.tracks.absorb_envelope(
+                        chunk.ball,
+                        chunk.events,
+                        chunk.states,
+                        chunk.keeper,
+                    );
                     let players = Backlog::Quads {
                         positions: chunk.positions,
                         spans: chunk.spans,

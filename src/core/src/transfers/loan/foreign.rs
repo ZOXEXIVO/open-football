@@ -11,8 +11,10 @@
 //! market visibility, scout regions, and the compatriot sweep have no domestic
 //! counterpart.
 
-use super::LoanRefusal;
-use super::observation::{LoanCheck, LoanLook, LoanRoute};
+use super::incentive::Quote;
+use super::observation::{LoanCheck, LoanLook, LoanRoute, Outreach};
+use super::placement::Reply;
+use super::{LoanRefusal, StartBonus};
 use crate::SimulatorData;
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::staff::perception::AbilityEstimator;
@@ -21,6 +23,7 @@ use crate::transfers::market::knowledge::PlacementReach;
 use crate::transfers::market::window::MarketCadence;
 use crate::transfers::pipeline::InterestStage;
 use crate::transfers::pipeline::ShortlistCandidateStatus;
+use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
@@ -223,6 +226,81 @@ impl ForeignBorrower<'_> {
                 })
     }
 
+    fn answer(
+        &self,
+        country: &Country,
+        board: &ForeignLoanBoard<'_>,
+        summary: &PlayerSummary,
+        quoted_fee: Option<u32>,
+        funds: u32,
+    ) -> Result<(f64, Option<StartBonus>), Reply> {
+        let day = self.date;
+        let borrower = self.club.id;
+        let ordinary_fee = ForeignBorrower::asking(summary) * LoanMoney::OFFER_SHARE;
+        let fee = quoted_fee.map_or(ordinary_fee, |quoted| ordinary_fee.min(f64::from(quoted)));
+        let minimum = summary.placement.map_or(0.50, |r| r.minimum);
+        let home_share = summary.planned_share.unwrap_or(summary.starter_share);
+        if fee > self.max_loan_fee {
+            return Err(Reply::Skipped("fee"));
+        }
+        let assessment = self.minutes(summary, None);
+        if let Some(lead) = LoanLead::consider(self.club, summary, day)
+            && TransferMovePlausibility::read(
+                &self.buyer_loan_ctx,
+                summary,
+                MoveTerms::loan(false),
+                self.market_map,
+            )
+            .reaches(PursuitAction::KeepFile.needs())
+        {
+            return Err(Reply::Referred(lead));
+        }
+        let Some((minutes, _)) = assessment else {
+            return Err(if summary.observable_level == 0 {
+                Reply::Deferred
+            } else {
+                Reply::Skipped("role")
+            });
+        };
+        if minutes.away < minimum || minutes.away <= home_share {
+            return Err(Reply::Skipped("minutes"));
+        }
+        let end = LoanPipeline::season_end(country, borrower, day);
+        let terms = if country.id == summary.country_id {
+            LoanPromise::domestic(
+                country,
+                borrower,
+                summary.club_id,
+                summary.player_id,
+                true,
+                end,
+                day,
+            )
+        } else {
+            LoanPromise::foreign(country, borrower, summary, true, end, day, None)
+        };
+        let Some(terms) = terms else {
+            return Err(Reply::Skipped("terms"));
+        };
+        let quote = Quote::read(&terms, day, summary.salary, fee, funds);
+        let Some((_, level, _)) = self.agreement_for(board, summary, None) else {
+            return Err(Reply::Declined);
+        };
+        self.look(summary, None).outreach(Outreach::Quote {
+            ordinary: quote.ordinary,
+            extra: quote.bonus.map_or(0, |b| b.per_start),
+            cap: quote.bonus.map_or(0, |b| b.limit),
+            expected: quote.expected,
+            net: quote.net as u64,
+        });
+        if self.prefers_alternative(summary, quote.net)
+            || ForeignLoanScan::foreign_interest(self, board, summary, level, quote.net).is_none()
+        {
+            return Err(Reply::Alternative);
+        }
+        Ok((fee, quote.bonus))
+    }
+
     fn asking(p: &PlayerSummary) -> f64 {
         p.listed_loan_fee.unwrap_or(p.estimated_value * 0.1)
     }
@@ -237,6 +315,7 @@ impl ForeignBorrower<'_> {
     ) -> ForeignLoanAction {
         let staged = ForeignLoanStance::read(&self.buyer_loan_ctx, best, self.market_map);
         ForeignLoanAction {
+            bonus: None,
             club_id: self.club.id,
             player: best.clone(),
             offer_amount: FormattingUtils::round_fee(Self::asking(best) * LoanMoney::OFFER_SHARE),
@@ -351,7 +430,7 @@ impl ForeignBorrower<'_> {
         board: &ForeignLoanBoard<'_>,
         p: &PlayerSummary,
         request: Option<&TransferRequest>,
-    ) -> Option<(f32, u8)> {
+    ) -> Option<(f32, u8, f32)> {
         let look = self.look(p, request);
         look.record(LoanCheck::Evaluated);
         if p.parent_loan.is_some_and(|parent| {
@@ -394,7 +473,7 @@ impl ForeignBorrower<'_> {
         else {
             return self
                 .legacy_allows(p)
-                .map(|score| (score * preference, level));
+                .map(|score| (score * preference, level, minutes.away));
         };
         if TransferTrace::is(p.player_id) {
             TransferTrace::line(
@@ -408,7 +487,7 @@ impl ForeignBorrower<'_> {
                 ),
             );
         }
-        LoanAgreement::price(&inputs, look).map(|score| (score * preference, level))
+        LoanAgreement::price(&inputs, look).map(|score| (score * preference, level, minutes.away))
     }
 
     fn minutes(
@@ -584,7 +663,7 @@ impl ForeignBorrower<'_> {
 
 /// What one club's turn needs from the rest of the market: who already has a
 /// pursuit in flight, and how many negotiations each club is carrying.
-struct MarketLoad {
+pub(super) struct MarketLoad {
     pending_loans: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>>,
     /// Incoming loan approaches already spending a foreign registration
     /// slot, per borrowing club.
@@ -725,88 +804,167 @@ impl LoanPipeline {
         quoted_fee: Option<u32>,
         day: NaiveDate,
     ) -> bool {
-        let Some((summary, reach)) = Self::invitation_summary(data, owner, player, quoted_fee, day)
-        else {
+        let Some(mut invitation) = Invitation::new(data, owner, player, day) else {
             return false;
         };
-        let reach = PlacementReachIndex::from_clubs([(owner, reach)]);
+        matches!(
+            invitation.send(
+                data,
+                country_id,
+                borrower,
+                quoted_fee,
+                0,
+                &mut FxHashMap::default()
+            ),
+            Reply::Opened(_)
+        )
+    }
+}
+
+/// One outward assessment per player and review. A private discount only
+/// changes the fee seen by its recipient.
+pub(super) struct Invitation {
+    summary: PlayerSummary,
+    published: Option<f64>,
+    reach: PlacementReachIndex,
+    day: NaiveDate,
+}
+
+impl Invitation {
+    pub(super) fn send(
+        &mut self,
+        data: &mut SimulatorData,
+        country_id: u32,
+        borrower: u32,
+        quoted_fee: Option<u32>,
+        funds: u32,
+        loads: &mut FxHashMap<u32, MarketLoad>,
+    ) -> Reply {
+        self.summary.listed_loan_fee = self.published;
+        if let Some(fee) = quoted_fee {
+            let public_asking = ForeignBorrower::asking(&self.summary);
+            self.summary.listed_loan_fee =
+                Some(public_asking.min(f64::from(fee) / LoanMoney::OFFER_SHARE));
+        }
+        let day = self.day;
+        let player = self.summary.player_id;
+        let owner = self.summary.club_id;
         let map = data.market_map.clone();
         let Some(country) = data.country_mut(country_id) else {
-            return false;
+            return Reply::Skipped("market");
         };
+        let load = loads
+            .entry(country_id)
+            .or_insert_with(|| MarketLoad::read(country, day));
+        let reply = self.answer(country, borrower, quoted_fee, funds, load, &map);
+        if matches!(reply, Reply::Opened(_)) {
+            loads.remove(&country_id);
+        }
+        LoanLook::new(day, LoanRoute::Invitation, player, owner, borrower).outreach(
+            Outreach::Reply(match reply {
+                Reply::Skipped(reason) => reason,
+                Reply::Referred(_) => "scouting",
+                Reply::Deferred => "no_evidence",
+                Reply::Declined => "declined",
+                Reply::Alternative => "alternative",
+                Reply::Opened(_) => "opened",
+            }),
+        );
+        reply
+    }
+
+    fn answer(
+        &self,
+        country: &mut Country,
+        borrower: u32,
+        quoted_fee: Option<u32>,
+        funds: u32,
+        load: &MarketLoad,
+        map: &MarketMap,
+    ) -> Reply {
+        let summary = &self.summary;
+        let owner = summary.club_id;
+        let player = summary.player_id;
+        let day = self.day;
+        let country_id = country.id;
         if !TransferWindowManager::for_country(country_id, &country.code, day)
             .is_window_open(country_id, day)
             || TransferRoutePolicy::is_blocked(&summary.country_code, &country.code, day)
         {
-            return false;
+            return Reply::Skipped("closed_route");
         }
         let Some(idx) = country.clubs.iter().position(|c| c.id == borrower) else {
-            return false;
+            return Reply::Skipped("club");
         };
         let club = &country.clubs[idx];
-        if club.id == owner
-            || club.is_rival(owner)
-            || LoanRefusal::stands(club, player, owner, day, Some(country))
-            || country
-                .transfer_market
-                .has_active_negotiation_for(player, borrower)
+        if club.id == owner || club.is_rival(owner) {
+            return Reply::Skipped("excluded");
+        }
+        if LoanRefusal::stands(club, player, owner, day, Some(country)) {
+            return Reply::Skipped("refusal");
+        }
+        if country
+            .transfer_market
+            .has_active_negotiation_for(player, borrower)
         {
-            return false;
+            return Reply::Skipped("already_talking");
         }
         let board = ForeignLoanBoard {
-            loans: vec![&summary],
+            loans: vec![summary],
             compatriots: vec![],
             by_group: Default::default(),
             visibility: Default::default(),
             mid_season_window: MarketCadence::is_mid_season_window_for(&country.code, day),
         };
-        let load = MarketLoad::read(country, day);
         let Some(suitor) =
-            ForeignLoanScan::borrower(country, idx, &board, day, &load, &map, &reach, true)
+            ForeignLoanScan::borrower(country, idx, &board, day, load, map, &self.reach, true)
         else {
-            return false;
+            return Reply::Skipped("capacity");
         };
-        let ordinary_fee = ForeignBorrower::asking(&summary) * LoanMoney::OFFER_SHARE;
-        let fee = quoted_fee.map_or(ordinary_fee, |quoted| ordinary_fee.min(f64::from(quoted)));
-        let minimum = summary.placement.map_or(0.50, |r| r.minimum);
-        let home_share = summary.planned_share.unwrap_or(summary.starter_share);
-        if suitor.prefers_alternative(&summary, fee)
-            || fee > suitor.max_loan_fee
-            || suitor
-                .minutes(&summary, None)
-                .is_none_or(|(m, _)| m.away < minimum || m.away <= home_share)
-            || ForeignLoanScan::scored(&suitor, &board, &summary, None).is_none()
-        {
-            return false;
-        }
+        let (fee, bonus) = match suitor.answer(country, &board, summary, quoted_fee, funds) {
+            Ok(terms) => terms,
+            Err(Reply::Referred(lead)) => {
+                let leads = &mut country.clubs[idx].transfer_plan.loan_leads;
+                if leads.iter().any(|l| l.player == player) {
+                    return Reply::Skipped("existing_lead");
+                }
+                leads.push(lead);
+                return Reply::Referred(lead);
+            }
+            Err(other) => return other,
+        };
         if country_id == summary.country_id {
-            ListingBroadcast::open_invitation(country, day, borrower, &summary, fee);
+            ListingBroadcast::open_invitation(country, day, borrower, summary, fee, bonus);
         } else {
             let mut action = suitor.approach(
                 &board,
-                &summary,
+                summary,
                 TransferReason::key("signing_reason_loan_broadcast"),
                 None,
                 false,
             );
+            action.bonus = bonus;
             if let Some(quoted) = quoted_fee {
                 action.offer_amount = action.offer_amount.min(f64::from(quoted));
             }
             ForeignLoanScan::open(country, day, action);
         }
-        country
+        if country
             .transfer_market
             .has_active_negotiation_for(player, borrower)
+        {
+            Reply::Opened(bonus.map_or(0, |b| b.limit))
+        } else {
+            Reply::Declined
+        }
     }
 
-    /// The parent's invitation, priced against the fee it quoted the borrower.
-    fn invitation_summary(
+    pub(super) fn new(
         data: &SimulatorData,
         owner: u32,
         player: u32,
-        quoted_fee: Option<u32>,
         day: NaiveDate,
-    ) -> Option<(PlayerSummary, PlacementReach)> {
+    ) -> Option<Self> {
         let (ci, co, cl, _) = data.find_club_main_team(owner)?;
         let home = &data.continents[ci].countries[co];
         let parent = &home.clubs[cl];
@@ -823,15 +981,13 @@ impl LoanPipeline {
             man,
             day,
         );
-        // The parent sized this private invitation against the borrower's fee budget.
-        // Price its reply, the parties' willingness and the opening offer on that same quote.
-        if let Some(fee) = quoted_fee {
-            let public_asking = ForeignBorrower::asking(&summary);
-            summary.listed_loan_fee =
-                Some(public_asking.min(f64::from(fee) / LoanMoney::OFFER_SHARE));
-        }
         summary.planned_share = Some(ArrivalProjection::home_share(home, owner, man, day));
-        Some((summary, PlacementReach::of(parent, home.id)))
+        Some(Self {
+            published: summary.listed_loan_fee,
+            summary,
+            day,
+            reach: PlacementReachIndex::from_clubs([(owner, PlacementReach::of(parent, home.id))]),
+        })
     }
 }
 
@@ -840,6 +996,7 @@ pub(super) struct ForeignLoanScan;
 
 /// A cross-border loan approach one club decided to make.
 struct ForeignLoanAction {
+    bonus: Option<StartBonus>,
     club_id: u32,
     player: PlayerSummary,
     offer_amount: f64,
@@ -1577,15 +1734,16 @@ impl ForeignLoanScan {
         p: &'p PlayerSummary,
         request: Option<&TransferRequest>,
     ) -> Option<(&'p PlayerSummary, f32)> {
-        let (agreed, level) = borrower.agreement_for(board, p, request)?;
-        Self::foreign_interest(
-            borrower,
-            board,
-            p,
-            level,
-            ForeignBorrower::asking(p) * LoanMoney::OFFER_SHARE,
-        )
-        .map(|score| (p, score * agreed))
+        let (agreed, level, share) = borrower.agreement_for(board, p, request)?;
+        let fee = ForeignBorrower::asking(p) * LoanMoney::OFFER_SHARE;
+        let cost = if p.placement.is_some() {
+            borrower
+                .football
+                .expected_cost(fee, p.salary, p.parent_subsidy, share)
+        } else {
+            fee
+        };
+        Self::foreign_interest(borrower, board, p, level, cost).map(|score| (p, score * agreed))
     }
 
     /// The single writer: open a negotiation for every approach the clubs made.
@@ -1625,7 +1783,10 @@ impl ForeignLoanScan {
         let coming_home = action.player.home_return_wanted
             && action.player.nationality_country_id != 0
             && action.player.nationality_country_id == country.id;
-        let offer = Self::offer(country, &action, date, coming_home);
+        let mut offer = Self::offer(country, &action, date, coming_home);
+        if let Some(terms) = &mut offer.personal_terms {
+            terms.loan_start_bonus = action.bonus;
+        }
         let route = if action.reason.key == "signing_reason_loan_broadcast" {
             LoanRoute::Invitation
         } else {

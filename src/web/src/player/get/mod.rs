@@ -2,8 +2,8 @@ pub mod routes;
 #[cfg(test)]
 mod tests;
 
+use crate::player::competition::PlayerCompetitionLabel;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
-use crate::shared::friendly_source::FriendlySourceSlug;
 use crate::shared::potential_stars::{PotentialStarsView, StarRating};
 use crate::shared::slug::{PlayerPage, PlayerSlug};
 use crate::views::{MenuSection, SubTitleFlag};
@@ -186,9 +186,7 @@ pub struct PlayerStatistics {
     pub clean_sheets: u16,
 }
 
-/// A single row of the player overview's Statistics panel: the resolved,
-/// localized competition label plus that competition's stats. Covers the
-/// aggregated League and Friendly lines as well as each cup.
+/// One competition's localized label and current-season statistics.
 pub struct CompetitionStatisticsRow {
     pub competition_name: String,
     pub stats: PlayerStatistics,
@@ -623,11 +621,7 @@ impl PlayerSkillsDto {
     }
 }
 
-/// One-shot Overview-stats builder. Wraps the projection call plus the
-/// SimulatorData / i18n lookups needed to resolve cup-row display names
-/// so the three view-model fields (league, friendly, cup list) come out
-/// of a single source. Lives here rather than in `core` so the i18n /
-/// `find_*` plumbing stays out of the projection layer.
+/// Current-season competition rows for the player profile.
 struct PlayerOverviewStatsBuilder<'a> {
     data: &'a SimulatorData,
     i18n: &'a I18n,
@@ -638,23 +632,8 @@ impl<'a> PlayerOverviewStatsBuilder<'a> {
         Self { data, i18n }
     }
 
-    /// Project the active spell's per-competition Overview rows from the
-    /// central [`PlayerStatisticsProjection`] and order them the way the
-    /// panel reads: the Friendly bucket (youth/U18 leagues) first, then
-    /// the cups in the projection's domestic-before-continental order,
-    /// and the League aggregate last.
-    ///
-    /// Each row carries its display label: the real league / competition
-    /// name when the projection pinned a single source, the generic kind
-    /// label otherwise.
-    ///
-    /// The rating column is the plain arithmetic mean over rated
-    /// appearances — FM's `Av Rat` — via
-    /// [`PlayerStatistics::display_average_rating`]. Sample-size
-    /// regression is a sort key and a decision currency, never a printed
-    /// number: this panel sits on the same page as the player's match
-    /// list, so an average that doesn't reconcile against it is a bug no
-    /// matter how well-calibrated the shrinkage is.
+    /// Youth and friendly competitions come first, followed by domestic
+    /// and continental cups, senior leagues and finally international games.
     fn build(&self, player: &Player, team: Option<&Team>) -> Vec<CompetitionStatisticsRow> {
         let domestic_override = self.domestic_cup_override(player);
         let live_cups: Vec<LiveCupSlice<'_>> = player
@@ -662,89 +641,43 @@ impl<'a> PlayerOverviewStatsBuilder<'a> {
             .iter()
             .map(|c| LiveCupSlice {
                 competition_slug: c.competition_slug.as_str(),
-                competition_name: self.resolve_competition_name(&c.competition_slug),
+                competition_name: String::new(),
                 statistics: &c.statistics,
             })
             .collect();
-        // Same source resolution as the History page, so a youth-squad
-        // player's live friendly slice carries its real league slug
-        // ("premier-league-u19") and the row below can wear that name.
-        let friendly_source_slug = FriendlySourceSlug::resolve(player, team, self.data);
         let live_input = PlayerLiveStatsInput {
             league: &player.statistics,
             friendly: &player.friendly_statistics,
             cups: &live_cups,
-            friendly_source_slug: &friendly_source_slug,
+            friendly_source_slug: player.friendly_source_slug.as_deref().unwrap_or_default(),
         };
-        let rows = PlayerStatisticsProjection::player_overview_statistics(
-            &player.statistics_history,
+        let rows = PlayerStatisticsProjection::overview_for_player(
+            player,
+            team,
+            self.data,
             &live_input,
             domestic_override.as_ref(),
-            self.data.date.date(),
         );
-
-        let mut league: Option<CompetitionStatisticsRow> = None;
-        let mut friendly: Option<CompetitionStatisticsRow> = None;
-        let mut cups: Vec<CompetitionStatisticsRow> = Vec::new();
-
+        let mut ordered = Vec::with_capacity(rows.len());
+        let mut leagues = Vec::new();
         for row in rows {
-            match row.competition_kind {
-                PlayerStatCompetitionKind::League => {
-                    league = Some(CompetitionStatisticsRow {
-                        competition_name: self.league_row_label(
-                            &row.competition_slug,
-                            &row.competition_name,
-                            "league",
-                        ),
-                        stats: Self::to_dto(&row.statistics),
-                    });
-                }
-                PlayerStatCompetitionKind::Friendly => {
-                    friendly = Some(CompetitionStatisticsRow {
-                        competition_name: self.league_row_label(
-                            &row.competition_slug,
-                            "",
-                            "friendly",
-                        ),
-                        stats: Self::to_dto(&row.statistics),
-                    });
-                }
-                PlayerStatCompetitionKind::UnspecifiedCup => {
-                    cups.push(CompetitionStatisticsRow {
-                        competition_name: self.i18n.t("cup").to_string(),
-                        stats: Self::to_dto(&row.statistics),
-                    });
-                }
-                PlayerStatCompetitionKind::DomesticCup
-                | PlayerStatCompetitionKind::ContinentalCup => {
-                    cups.push(CompetitionStatisticsRow {
-                        competition_name: row.competition_name,
-                        stats: Self::to_dto(&row.statistics),
-                    });
-                }
+            let item = CompetitionStatisticsRow {
+                competition_name: PlayerCompetitionLabel::resolve(self.data, self.i18n, &row),
+                stats: Self::to_dto(&row.statistics),
+            };
+            if row.competition_kind == PlayerStatCompetitionKind::League {
+                leagues.push(item);
+            } else {
+                ordered.push(item);
             }
         }
-
-        let mut ordered = Vec::with_capacity(cups.len() + 2);
-        // No games in the friendly bucket → no Friendly row at all. The
-        // legacy 0-app placeholder rendered a generic "Friendly" line
-        // that told the reader nothing (user: "Remove friendly as is") —
-        // when the bucket has games the projection emits the row and it
-        // wears its real source league's name instead.
-        ordered.extend(friendly);
-        ordered.append(&mut cups);
-        // The League line always shows, at 0 apps when the projection has
-        // no current-season entry — an empty league row still tells the
-        // reader which competition the player is registered for.
-        ordered.push(league.unwrap_or_else(|| CompetitionStatisticsRow {
-            competition_name: self.i18n.t("league").to_string(),
-            stats: Self::empty_dto(),
-        }));
-        // National-team football goes last, after the club lines it sits
-        // outside of. A cap is earned for a country, so it is never
-        // folded into the League row the way a continental club tie is —
-        // it gets its own line or none at all. Scoped to the season in
-        // progress like every row above it; see `international_rows`.
+        if leagues.is_empty() {
+            ordered.push(CompetitionStatisticsRow {
+                competition_name: self.i18n.t("league").to_string(),
+                stats: Self::empty_dto(),
+            });
+        }
+        ordered.extend(leagues);
         ordered.extend(self.international_rows(player));
         ordered
     }
@@ -846,37 +779,6 @@ impl<'a> PlayerOverviewStatsBuilder<'a> {
         }
     }
 
-    /// Display label for an aggregated League / Friendly row. The
-    /// projection stamps the row's `competition_slug` when every merged
-    /// entry came from ONE league ("first-league",
-    /// "premier-league-u19"); resolve it to the live league name, an
-    /// i18n entry, or the ledger-frozen name. An empty slug — mixed
-    /// sources, or a friendly with no specific source league — falls
-    /// back to the generic kind label.
-    fn league_row_label(&self, slug: &str, ledger_name: &str, generic_key: &str) -> String {
-        if !slug.is_empty() {
-            if let Some(name) = self
-                .data
-                .indexes
-                .as_ref()
-                .and_then(|idx| idx.slug_indexes.get_league_by_slug(slug))
-                .and_then(|id| self.data.league(id))
-                .map(|l| l.name.clone())
-            {
-                return name;
-            }
-            let key = slug.replace('-', "_");
-            let translated = self.i18n.t(&key);
-            if translated != key.as_str() {
-                return translated.to_string();
-            }
-            if !ledger_name.is_empty() {
-                return ledger_name.to_string();
-            }
-        }
-        self.i18n.t(generic_key).to_string()
-    }
-
     /// Records-sourced domestic-cup row, used by the projection as the
     /// authoritative cup tally. Returning `None` lets the projection
     /// fall back to the live per-spell slice — fine for players whose
@@ -894,28 +796,6 @@ impl<'a> PlayerOverviewStatsBuilder<'a> {
             competition_name: cup.league.name.clone(),
             statistics: stats,
         })
-    }
-
-    fn resolve_competition_name(&self, slug: &str) -> String {
-        if let Some(name) = self
-            .data
-            .indexes
-            .as_ref()
-            .and_then(|idx| idx.slug_indexes.get_league_by_slug(slug))
-            .and_then(|id| self.data.league(id))
-            .map(|l| l.name.clone())
-        {
-            return name;
-        }
-        // Slugs are hyphenated (`"copa-libertadores"`) while i18n keys
-        // use underscores; `I18n::t` returns the key unchanged on miss.
-        let key = slug.replace('-', "_");
-        let translated = self.i18n.t(&key);
-        if translated == key.as_str() {
-            self.i18n.t("cup").to_string()
-        } else {
-            translated.to_string()
-        }
     }
 
     fn to_dto(s: &SeasonStatistics) -> PlayerStatistics {
