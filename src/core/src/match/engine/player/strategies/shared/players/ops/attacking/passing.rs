@@ -1,3 +1,4 @@
+use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::{MatchPlayerLite, PassEvaluator, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -24,6 +25,36 @@ impl<'p> PassingOperationsImpl<'p> {
     /// Check if passing to teammate would be a forward pass
     pub fn is_forward_pass_to(&self, teammate: &MatchPlayerLite) -> bool {
         self.is_forward_pass(&self.ctx.player.position, &teammate.position)
+    }
+
+    /// What the passer saw as the runner started. A quick player may
+    /// cross the line between that look and the kick. The referee still
+    /// uses the positions at contact, including the ball itself.
+    pub fn looks_onside(&self, runner: &MatchPlayerLite) -> bool {
+        let ctx = self.ctx;
+        if ctx
+            .tick_context
+            .ball
+            .pass_origin_restart
+            .is_offside_exempt()
+        {
+            return true;
+        }
+        let Some(side) = ctx.player.side else {
+            return false;
+        };
+        let Some(line) = OffsideLine::for_run(
+            ctx.players().opponents().all().map(|p| p.position.x),
+            side,
+            ctx.context.field_size.width as f32 * 0.5,
+        ) else {
+            return true;
+        };
+        let vision = (ctx.player.skills.mental.vision / 20.0).clamp(0.0, 1.0);
+        let run = ctx.tick_context.positions.players.velocity(runner.id).x;
+        let advance = (run * side.forward_dir_x()).max(0.0) * (8.0 + 20.0 * (1.0 - vision));
+        let seen = runner.position.x - advance * side.forward_dir_x();
+        !OffsideLine::is_beyond(side, seen, ctx.tick_context.positions.ball.position.x, line)
     }
 
     /// Find a safe pass option when under pressure

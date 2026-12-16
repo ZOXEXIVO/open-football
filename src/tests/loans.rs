@@ -9,6 +9,7 @@ mod outreach;
 mod talks;
 mod usage;
 use counts::Counts;
+use outreach::Reviews;
 use simulator_core::Person;
 use simulator_core::r#match::squad::selection::observation::SelectionObservation;
 use simulator_core::transfers::loan::observation::LoanLook;
@@ -26,6 +27,7 @@ use usage::{Sheets, Spell};
 
 #[derive(Default)]
 struct LoanAudit {
+    reviews: Option<Reviews>,
     talks: Talks,
     offsets: HashMap<u32, usize>,
     arrivals: HashSet<(NaiveDate, u32, u32, u32)>,
@@ -173,6 +175,9 @@ impl LoanAudit {
     }
 
     fn market(&mut self, world: &SimulatorData, country: &Country, day: NaiveDate, opening: bool) {
+        if let Some(reviews) = &mut self.reviews {
+            reviews.observe(country, day, opening);
+        }
         let market = &country.transfer_market;
         for club in &country.clubs {
             let Some(team) = club.teams.main() else {
@@ -243,7 +248,10 @@ async fn shipped_loan_market() {
     assert!(days > 0);
     let sheets = Arc::new(Sheets::default());
     let mut world = LoanAudit::generation(sheets.clone());
-    let mut audit = LoanAudit::default();
+    let mut audit = LoanAudit {
+        reviews: (var("LOAN_CHECKS").as_deref() != Ok("off")).then(Reviews::default),
+        ..Default::default()
+    };
     let start = Instant::now();
     for index in 1..=days {
         let day = world.date.date();
@@ -267,6 +275,12 @@ async fn shipped_loan_market() {
     Counts::finish();
     LoanAudit::finish_outreach();
     audit.talks.finish();
+    println!(
+        "draws {} {} {}",
+        RandomEngine::gen_f64(),
+        RandomEngine::gen_f64(),
+        RandomEngine::gen_f64()
+    );
     println!("end {} {}", world.date.date(), RandomEngine::gen_f64());
 }
 

@@ -37,10 +37,12 @@ When a player accepts a contract renewal, three rules SHALL apply:
 
 The player's own verdict on signing a renewal SHALL weigh his dream as well as his current wants.
 
-A player who has arrived SHALL have a reason to sign, whatever else he currently wants. A want to be paid more SHALL
-stay a matter of terms for him and SHALL NOT become a refusal to sign at any price. A player whose dream is still above
-where he plays SHALL have a reason not to tie himself down, in proportion to his conviction and his remaining career,
+A player living his dream at the renewing club SHALL have a reason to sign, whatever else he currently wants. A want to be paid more SHALL
+stay a matter of terms for him and SHALL NOT become a refusal to sign at any price. A player who dreams of reaching the top
+at a level above the renewing club SHALL have a reason not to tie himself down, in proportion to his conviction and his remaining career,
 and SHALL still sign when the terms answer it, such as a shorter deal or a release clause.
+
+Only the dreams of reaching the top and playing for a particular club SHALL contribute a reason to keep open a move to a higher level or a named club. This requires a known shortfall in the renewing club's standing or a known mismatch with the club named by the dream, respectively. If the destination qualifies and the player still needs regular starts there, the dream alone SHALL count as neutral. Other wants, promises and terms SHALL retain their independent effects.
 
 #### Scenario: A star at his dream club hears a fair offer
 - **WHEN** a player who has arrived, and who wants to be paid more, is offered terms at or above what he is worth
@@ -53,3 +55,18 @@ and SHALL still sign when the terms answer it, such as a shorter deal or a relea
 #### Scenario: A man with no dream left to chase
 - **WHEN** a 31-year-old whose dream has settled into making a career is offered a fair renewal
 - **THEN** his dream gives him no reason to refuse
+
+#### Scenario: An understudy is already at the required level
+- **WHEN** a young player with a strong conviction in a level dream considers renewing at a club above that level after a season of substitute appearances
+- **THEN** the dream contributes no reason to seek a bigger club and no reward for being a regular
+- **AND** he can still decline for a lack of first-team opportunities
+
+#### Scenario: A named club offers a new deal
+- **WHEN** a player wants to play for a particular club and is offered a renewal there before he has won a regular place
+- **THEN** that dream alone supplies no reason to keep his options open for a move to that same club
+- **AND** an otherwise identical offer from a different club still has to compete with his ambition to reach the named club
+
+#### Scenario: An owner offers a renewal during a loan
+- **WHEN** a player on loan at a smaller club receives an offer to extend his contract at a parent that meets his target level
+- **THEN** the borrower’s lower standing supplies no reason to resist that renewal
+- **AND** starts at the borrower cannot earn the reward for a regular place at the parent

@@ -208,7 +208,7 @@ impl MovementEffort {
         trailing: bool,
     ) -> f32 {
         let mut mult = 1.0;
-        if !Self::wr_effort_off() && !matches!(intensity, ActivityIntensity::VeryHigh) {
+        if !matches!(intensity, ActivityIntensity::VeryHigh) && !Self::wr_effort_off() {
             let wr01 = (player.skills.mental.work_rate / 20.0).clamp(0.0, 1.0);
             // 0.84..1.12. The first dose (0.88..1.08, ±10%) moved the
             // 6:18 pin from +0.28 to −0.15 — right direction, still
@@ -218,7 +218,7 @@ impl MovementEffort {
             // sweep memory for the re-run). Mean (~11.8) still ×1.005.
             mult *= 0.84 + wr01 * 0.28;
         }
-        if !Self::det_late_off() && (minute >= 70 || (trailing && minute >= 55)) {
+        if (minute >= 70 || (trailing && minute >= 55)) && !Self::det_late_off() {
             let det01 = (player.skills.mental.determination / 20.0).clamp(0.0, 1.0);
             mult *= 0.90 + det01 * 0.17;
         }
@@ -349,26 +349,37 @@ impl MovementEffort {
         athletic_ceiling: f32,
         grip: f32,
     ) -> Vector3<f32> {
-        let desired = Self::cap(desired, effort_ceiling);
+        // A cap changes the vector through rounded arithmetic. Reuse its
+        // squared speed only when no scaling was necessary.
+        let requested_sq = desired.norm_squared();
+        let (desired, desired_sq) = if requested_sq > effort_ceiling * effort_ceiling {
+            let capped = desired * (effort_ceiling / requested_sq.sqrt());
+            (capped, capped.norm_squared())
+        } else {
+            (desired, requested_sq)
+        };
         let current = player.velocity;
         let delta = desired - current;
         let delta_sq = delta.norm_squared();
-        if delta_sq <= 1e-12 {
-            return Self::cap(desired, athletic_ceiling);
+        // Even the slowest start can make this correction in one tick.
+        // Braking has a larger floor and is independent of pitch grip.
+        let floor = ACCEL_PEAK_FLOOR_MS2 * MS2_TO_DV * grip.clamp(0.0, 1.0);
+        if delta_sq <= floor * floor || delta_sq <= 1e-12 {
+            return Self::cap(desired, desired_sq, athletic_ceiling);
         }
 
-        let speeding_up = desired.norm_squared() > current.norm_squared();
+        let speeding_up = desired_sq > current.norm_squared();
         // Mud and snow take the bite out of a start; braking is the
         // man's, not the surface's.
         let budget =
             Self::accel_budget(player, minute, speeding_up) * if speeding_up { grip } else { 1.0 };
 
-        let ramped = if delta_sq > budget * budget {
-            current + delta * (budget / delta_sq.sqrt())
+        if delta_sq > budget * budget {
+            let ramped = current + delta * (budget / delta_sq.sqrt());
+            Self::cap(ramped, ramped.norm_squared(), athletic_ceiling)
         } else {
-            desired
-        };
-        Self::cap(ramped, athletic_ceiling)
+            Self::cap(desired, desired_sq, athletic_ceiling)
+        }
     }
 
     /// The per-AI-tick velocity-change budget behind [`Self::sprint_ramp`],
@@ -402,9 +413,8 @@ impl MovementEffort {
     }
 
     #[inline]
-    fn cap(v: Vector3<f32>, max: f32) -> Vector3<f32> {
-        let n_sq = v.norm_squared();
-        if n_sq > max * max && n_sq > 0.0 {
+    fn cap(v: Vector3<f32>, n_sq: f32, max: f32) -> Vector3<f32> {
+        if n_sq > max * max {
             v * (max / n_sq.sqrt())
         } else {
             v

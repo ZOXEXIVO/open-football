@@ -7,6 +7,7 @@
 use super::goal_celebration_tests::squad;
 use crate::PlayerPositionType;
 use crate::r#match::defenders::states::DefenderRunningState;
+use crate::r#match::engine::ball::ball::motion::Reception;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::Event;
 use crate::r#match::player::events::PlayerEvent;
@@ -179,6 +180,34 @@ fn a_protecting_carrier_with_an_open_team_mate_passes_on_the_first_tick() {
                 .any(|event| matches!(event, Event::PlayerEvent(PlayerEvent::PassTo(_))))
         });
     assert!(passed, "he plays it on the first tick");
+
+    // Same players and outlet, but this time he is bringing down a
+    // driven pass. Protecting a lead cannot bypass first-touch control.
+    field.ball.reception = Some(Reception {
+        by: carrier,
+        velocity: Vector3::new(1.6, 0.0, 0.0),
+    });
+    field.ball.controlled_by = Some(carrier);
+    field.ball.carry_owner = Some(carrier);
+    field.ball.carry_start_tick = 500;
+    field.ball.current_tick_cached = 501;
+    tick.refresh_ball(&field);
+    let ctx = context_for(&player, &context, &tick);
+    assert!(ctx.ball().preparing_to_pass());
+    assert!(DefenderRunningState::default().process(&ctx).is_none());
+    field.ball.current_tick_cached = 660;
+    tick.refresh_ball(&field);
+    let ctx = context_for(&player, &context, &tick);
+    assert!(
+        DefenderRunningState::default()
+            .process(&ctx)
+            .is_some_and(|mut result| {
+                result
+                    .events
+                    .drain()
+                    .any(|event| matches!(event, Event::PlayerEvent(PlayerEvent::PassTo(_))))
+            })
+    );
 }
 
 #[test]

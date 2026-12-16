@@ -334,6 +334,17 @@ pub(crate) struct Motion {
 }
 
 impl Track {
+    /// Recorded samples bracketing the interval, including one on each
+    /// side for velocity changes. Keep both playback cursors undisturbed.
+    pub(crate) fn around(&self, from: f64, until: f64) -> &[Sample] {
+        if self.samples.is_empty() || until < from {
+            return &[];
+        }
+        let first = self.locate(from, self.cursor);
+        let last = self.locate(until, first);
+        &self.samples[first.saturating_sub(1)..(last + 2).min(self.samples.len())]
+    }
+
     /// Read the recorder's placement decisions between drawn frames. A high
     /// playback rate can make a cut look slow when averaged over the frame.
     pub(crate) fn placed_between(&self, from_ms: f64, to_ms: f64) -> bool {
@@ -542,12 +553,9 @@ impl Track {
         position
     }
 
-    /// The window this track covers, in milliseconds. Only the measurement
-    /// harnesses ask — playback is driven by the playhead and never needs to
-    /// know — but they have to walk a whole recording rather than a minute of
-    /// one guessed at by hand.
-    #[cfg(test)]
-    pub fn span(&self) -> Option<(f64, f64)> {
+    /// Loaded time range, excluding the presence tolerance used for drawing.
+    /// The next step can anticipate a turn only inside this window.
+    pub(crate) fn span(&self) -> Option<(f64, f64)> {
         let first = self.samples.first()?;
         let last = self.samples.last()?;
         Some((first.t as f64, last.t as f64))

@@ -18,7 +18,7 @@ use core::transfers::deal::offer::PromisedSquadStatus;
 use core::transfers::deal::reason::TransferReason;
 use core::transfers::pipeline::approach::ApproachPass;
 use core::transfers::{CompletedTransfer, TransferType};
-use core::{Person, PlayerSquadStatus, SimulatorData};
+use core::{Person, Player, PlayerSquadStatus, SimulatorData, Team};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -576,6 +576,51 @@ impl PlayerEditor {
 
         player.on_contract_terms_changed();
         StatusCode::OK
+    }
+}
+
+// ── Player value ────────────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct PlayerValueDto {
+    pub value: u32,
+}
+
+impl PlayerActions {
+    pub async fn value_action(
+        State(state): State<GameAppData>,
+        Path(params): Path<PlayerPathParam>,
+    ) -> impl IntoResponse {
+        let world = state.world.snapshot();
+        let Some(sim) = world.as_deref() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if sim.player(params.player_id).is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+
+        let value = sim
+            .player_with_team(params.player_id)
+            .map(|(player, team)| Self::market_value(sim, player, team))
+            .unwrap_or(0);
+        Json(PlayerValueDto { value }).into_response()
+    }
+
+    fn market_value(sim: &SimulatorData, player: &Player, team: &Team) -> u32 {
+        let league_reputation = team
+            .league_id
+            .and_then(|lid| sim.league(lid))
+            .map(|l| l.reputation)
+            .unwrap_or(0);
+
+        player
+            .value(
+                sim.date.date(),
+                league_reputation,
+                team.reputation.market_value_score(),
+            )
+            .max(0.0)
+            .round() as u32
     }
 }
 
@@ -1388,6 +1433,87 @@ mod tests {
                 .iter()
                 .find(|t| t.player_id == player_id)
         }
+
+        fn get_value(
+            sim: SimulatorData,
+            player_id: u32,
+        ) -> (StatusCode, Option<serde_json::Value>) {
+            use crate::{
+                AiConfig, EventI18nManager, GameAppData, I18nManager, NewsI18nManager,
+                WorkerRegistry, World,
+            };
+            use axum::body::to_bytes;
+            use database::DatabaseLoader;
+            use std::sync::Arc;
+
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            let _runtime_guard = runtime.enter();
+            let i18n = Arc::new(I18nManager::new());
+            let state = GameAppData {
+                database: Arc::new(DatabaseLoader::load()),
+                world: World::start(Some(sim), Arc::clone(&i18n)),
+                events_i18n: Arc::new(EventI18nManager::new(&i18n)),
+                news_i18n: Arc::new(NewsI18nManager::new()),
+                i18n,
+                workers: WorkerRegistry::empty(),
+                ai: AiConfig::new(),
+            };
+            runtime.block_on(async {
+                let app = routes::PlayerActionsRoutes::create().with_state(state);
+                let request = Request::get(format!("/api/players/{player_id}/value"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let json = serde_json::from_slice(&body).ok();
+                (status, json)
+            })
+        }
+    }
+
+    #[test]
+    fn player_value_route_returns_rounded_market_value() {
+        let sim = TransferFixture::sim();
+        let today = sim.date.date();
+        let expected = {
+            let (player, team) = sim.player_with_team(1).unwrap();
+            let league_reputation = team
+                .league_id
+                .and_then(|lid| sim.league(lid))
+                .map(|l| l.reputation)
+                .unwrap_or(0);
+            player
+                .value(
+                    today,
+                    league_reputation,
+                    team.reputation.market_value_score(),
+                )
+                .max(0.0)
+                .round() as u32
+        };
+        assert!(expected > 0);
+
+        let (status, json) = TransferFixture::get_value(sim, 1);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json.unwrap()["value"].as_u64(), Some(u64::from(expected)));
+    }
+
+    #[test]
+    fn player_value_route_rejects_unknown_player() {
+        let (status, json) = TransferFixture::get_value(TransferFixture::sim(), 999);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(json.is_none());
+    }
+
+    #[test]
+    fn player_value_route_returns_zero_for_unattached_player() {
+        let mut sim = TransferFixture::sim();
+        assert!(PlayerEditor::move_on_free(&mut sim, 1));
+
+        let (status, json) = TransferFixture::get_value(sim, 1);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json.unwrap()["value"].as_u64(), Some(0));
     }
 
     #[test]

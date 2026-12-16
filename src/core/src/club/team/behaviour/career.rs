@@ -3,6 +3,7 @@ use super::ManagerTalkResult;
 use crate::club::player::mind::access::CareerAnswer;
 use crate::club::player::mind::objective::{Action, Measure};
 use crate::transfers::loan::guard::LoanAssetGuard;
+use crate::transfers::loan::observation::LoanLook;
 use crate::transfers::pipeline::{LoanOutReason, LoanOutStatus};
 use crate::{Club, Person, Player, PlayerStatusType, PrivateTalkReason};
 use chrono::{Duration, NaiveDate};
@@ -40,7 +41,7 @@ impl Club {
         let contract = player.contract.as_ref()?;
         let until = date + Duration::days(42);
         if history.missed_trial.is_none()
-            && !player.statuses.has(PlayerStatusType::Loa)
+            && !player.insists_on_sale(self.id, date)
             && let Some(team) = self.teams.main().filter(|t| t.players.contains(player.id))
             && let Some(entry) = team.staffs.head_coach().squad_plan.entry(player.id)
             && entry.share >= 0.35
@@ -60,15 +61,18 @@ impl Club {
         {
             return Some(CareerAnswer::NeedCover);
         }
-        if aim.action == Action::Move {
+        if aim.action == Action::Move && !aim.accepts_placement() {
             return Some(CareerAnswer::ConsiderSale);
         }
         if contract.expiration <= date + Duration::days(90)
-            || contract.is_transfer_listed
-            || player.statuses.has(PlayerStatusType::Lst)
+            || !player.open_to_placement(date)
             || !LoanAssetGuard::willingness_for(self, player, date).entertains()
         {
-            return Some(CareerAnswer::Retain);
+            return Some(if aim.action == Action::Move {
+                CareerAnswer::ConsiderSale
+            } else {
+                CareerAnswer::Retain
+            });
         }
         Some(CareerAnswer::FindLoan)
     }
@@ -83,6 +87,9 @@ impl Club {
         else {
             return;
         };
+        if matches!(answer, CareerAnswer::Trial(_)) {
+            self.transfer_plan.withdraw_placement(id);
+        }
         if answer == CareerAnswer::FindLoan
             && !self
                 .transfer_plan
@@ -92,12 +99,10 @@ impl Club {
         {
             self.on_pathway_loan_staged(id, LoanOutReason::NeedsFirstTeamMinutes, date);
         }
-        let Some(p) = self
-            .teams
-            .teams
-            .iter_mut()
-            .find_map(|t| t.players.find_mut(id))
-        else {
+        let Some(team) = self.teams.teams.iter_mut().find(|t| t.players.contains(id)) else {
+            return;
+        };
+        let Some(p) = team.players.find_mut(id) else {
             return;
         };
         let next = date
@@ -120,6 +125,7 @@ impl Club {
             aim.review = next;
             match answer {
                 CareerAnswer::Trial(position) => {
+                    p.statuses.remove(PlayerStatusType::Loa);
                     mind.football.role_trial = Some((position, next));
                     mind.history.pending_window = None;
                     aim.action = Action::TryRole(position);
@@ -134,6 +140,22 @@ impl Club {
                 _ => {}
             }
         }
+        let (decision, grounds) = match answer {
+            CareerAnswer::NeedCover => ("retain", "cover"),
+            CareerAnswer::Retain => ("retain", "manager"),
+            CareerAnswer::Trial(_) => ("trial", "home_role"),
+            CareerAnswer::FindLoan => ("approve", "manager"),
+            CareerAnswer::ConsiderSale => ("consider_sale", "manager"),
+        };
+        LoanLook::review(
+            date,
+            self.id,
+            team.team_type,
+            p,
+            decision,
+            grounds,
+            Some(next),
+        );
         p.apply_manager_talk(&reply, date, Some(self.id));
     }
 }

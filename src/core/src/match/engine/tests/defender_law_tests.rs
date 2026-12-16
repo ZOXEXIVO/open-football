@@ -622,6 +622,15 @@ fn a_wet_pitch_changes_the_slides_odds_and_not_the_blocks() {
     );
 }
 
+#[test]
+fn a_clean_block_distinguishes_good_and_elite_tacklers() {
+    let even = BlockChallenge::success_chance(0.5, 0.5);
+    let good = BlockChallenge::success_chance(0.7, 0.5);
+    let elite = BlockChallenge::success_chance(0.9, 0.5);
+    assert!(even < good && good < elite && elite < 1.0);
+    assert!(BlockChallenge::success_chance(0.9, 0.85) < elite);
+}
+
 // ── 3.10, 3.11: the ball's own physics ──────────────────────────────────
 
 #[test]

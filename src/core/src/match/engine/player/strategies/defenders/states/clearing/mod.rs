@@ -210,6 +210,15 @@ impl DefenderClearingState {
         let field_height = ctx.context.field_size.height as f32;
         let forward = if is_left_side { 1.0 } else { -1.0 };
         let probe = reach.max(30.0);
+        // A throw gives the line time to recover. When the clearance
+        // is forced, that can be safer than playing straight to a
+        // waiting opponent, even if the ball travels less far.
+        let relief = ctx
+            .players()
+            .opponents()
+            .nearby(40.0)
+            .map(|p| 1.0 - (p.position - ball).xy().norm() / 40.0)
+            .fold(0.0, f32::max);
 
         // Arrival as a SHARE of the slowest man's time to the far end of
         // the kick, so the fan is scored on who is nearer the landing spot.
@@ -242,8 +251,8 @@ impl DefenderClearingState {
                 let line = if dir.y < 0.0 { 0.0 } else { field_height };
                 let out = ball + dir * ((line - ball.y) / dir.y);
                 let from_danger = ((out - own_goal).magnitude() / field_width).clamp(0.0, 1.0);
-                let score =
-                    0.40 * from_danger + 0.10 - 0.35 * Self::block_risk(ctx, ball, dir, probe);
+                let score = 0.40 * from_danger + 0.10 + 0.20 * relief
+                    - 0.35 * Self::block_risk(ctx, ball, dir, (out - ball).xy().norm());
                 if score > best_score {
                     best_score = score;
                     best = dir;

@@ -1,86 +1,48 @@
 use crate::r#match::ball::events::{BallEvent, BallEventDispatcher};
 use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::{MatchContext, MatchField, ResultMatchPositionData};
-use std::array::from_fn;
-use std::vec::IntoIter;
+use std::vec::Drain;
 
 pub enum Event {
     BallEvent(BallEvent),
     PlayerEvent(PlayerEvent),
 }
 
-/// Inline capacity for the per-state EventCollection. One slot: a
-/// `StateProcessingResult` + `StateChangeResult` (each embedding one of
-/// these) is constructed and moved by value on the ~6M-updates/match hot
-/// path, and 0-1 events is the overwhelmingly dominant case — at cap 4
-/// the inline array alone was ~224 bytes of per-update construction and
-/// move traffic. Multi-event bursts (tackle + foul, claim + clear) spill
-/// to the overflow Vec — a handful of heap allocations per match, with
-/// iteration order (inline first, then overflow) unchanged.
-pub const INLINE_EVENT_CAP: usize = 1;
-/// Inline capacity for the dispatcher's `remaining_events` collection
-/// — slightly larger since downstream handlers can fan out before any
-/// spill occurs.
-pub const DISPATCH_REMAINING_INLINE_CAP: usize = 8;
+/// The event payload is stored out of line, including during dispatch.
+pub const INLINE_EVENT_CAP: usize = 0;
+pub const DISPATCH_REMAINING_INLINE_CAP: usize = 0;
 
+/// State results are returned by value millions of times per match.
+/// Keep the empty case to a Vec header and retain the tick buffer on drain.
+#[derive(Default)]
 pub struct EventCollection {
-    inline: [Option<Event>; INLINE_EVENT_CAP],
-    inline_len: u8,
-    /// Boxed so an empty spill costs one pointer rather than a whole `Vec`
-    /// header: that keeps `StateProcessingResult` inside the 128 bytes
-    /// the compiler still moves inline, instead of a `memcpy` call on
-    /// every player update.
-    #[allow(clippy::box_collection)]
-    overflow: Option<Box<Vec<Event>>>,
+    events: Vec<Event>,
 }
 
-impl Default for EventCollection {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub type EventDrain<'a> = Drain<'a, Event>;
 
 impl EventCollection {
-    /// Allocation-free constructor: the inline buffer covers 0..=4
-    /// events, the overflow Vec stays empty until it's actually needed.
     #[inline]
     pub fn new() -> Self {
-        EventCollection {
-            inline: from_fn(|_| None),
-            inline_len: 0,
-            overflow: None,
-        }
+        Self::default()
     }
 
-    /// Pre-size the overflow Vec for callers that know they'll spill
-    /// past INLINE_EVENT_CAP. Smaller capacities stay allocation-free.
-    #[inline]
     pub fn with_capacity(cap: usize) -> Self {
-        let extra = cap.saturating_sub(INLINE_EVENT_CAP);
-        EventCollection {
-            inline: from_fn(|_| None),
-            inline_len: 0,
-            overflow: (extra > 0).then(|| Box::new(Vec::with_capacity(extra))),
+        Self {
+            events: Vec::with_capacity(cap),
         }
     }
 
-    /// Single-event constructor — allocation-free.
     #[inline]
     pub fn with_event(event: Event) -> Self {
-        let mut c = Self::new();
-        c.add(event);
-        c
+        Self {
+            events: vec![event],
+        }
     }
 
     #[inline]
     pub fn add(&mut self, event: Event) {
-        let n = self.inline_len as usize;
-        if n < INLINE_EVENT_CAP {
-            self.inline[n] = Some(event);
-            self.inline_len = (n + 1) as u8;
-        } else {
-            self.overflow.get_or_insert_default().push(event);
-        }
+        self.events.push(event);
     }
 
     #[inline]
@@ -93,94 +55,31 @@ impl EventCollection {
         self.add(Event::PlayerEvent(event))
     }
 
-    /// Generic over any iterator of `Event` — accepts `Vec<Event>`,
-    /// `vec::Drain`, or any other producer without forcing the caller
-    /// to materialise a Vec first.
     pub fn add_range<I: IntoIterator<Item = Event>>(&mut self, events: I) {
-        for e in events {
-            self.add(e);
-        }
+        self.events.extend(events);
     }
 
-    pub fn add_from_collection(&mut self, mut events: EventCollection) {
-        let total = events.inline_len as usize;
-        for slot in events.inline.iter_mut().take(total) {
-            if let Some(ev) = slot.take() {
-                self.add(ev);
-            }
-        }
-        events.inline_len = 0;
-        if let Some(overflow) = events.overflow {
-            for e in *overflow {
-                self.add(e);
-            }
+    pub fn add_from_collection(&mut self, events: EventCollection) {
+        if self.events.capacity() == 0 {
+            self.events = events.events;
+        } else {
+            self.events.extend(events.events);
         }
     }
 
     #[inline]
     pub fn has_events(&self) -> bool {
-        self.inline_len > 0 || self.overflow.as_ref().is_some_and(|o| !o.is_empty())
+        !self.events.is_empty()
     }
 
     #[inline]
     pub fn clear(&mut self) {
-        let n = self.inline_len as usize;
-        for slot in self.inline.iter_mut().take(n) {
-            *slot = None;
-        }
-        self.inline_len = 0;
-        if let Some(overflow) = self.overflow.as_mut() {
-            overflow.clear();
-        }
+        self.events.clear();
     }
 
-    /// Move every event out of the collection, leaving it empty once
-    /// the returned iterator is fully consumed (or dropped).
+    #[inline]
     pub fn drain(&mut self) -> EventDrain<'_> {
-        let inline_total = self.inline_len as usize;
-        // Reset length up front: drain semantically empties the
-        // collection, and the iterator's own Drop guarantees any
-        // un-consumed inline slots get cleared.
-        self.inline_len = 0;
-        let overflow = self.overflow.take().map(|o| *o).unwrap_or_default();
-        EventDrain {
-            coll: self,
-            inline_idx: 0,
-            inline_total,
-            overflow_iter: overflow.into_iter(),
-        }
-    }
-}
-
-pub struct EventDrain<'a> {
-    coll: &'a mut EventCollection,
-    inline_idx: usize,
-    inline_total: usize,
-    overflow_iter: IntoIter<Event>,
-}
-
-impl<'a> Iterator for EventDrain<'a> {
-    type Item = Event;
-
-    fn next(&mut self) -> Option<Event> {
-        while self.inline_idx < self.inline_total {
-            let i = self.inline_idx;
-            self.inline_idx += 1;
-            if let Some(e) = self.coll.inline[i].take() {
-                return Some(e);
-            }
-        }
-        self.overflow_iter.next()
-    }
-}
-
-impl<'a> Drop for EventDrain<'a> {
-    fn drop(&mut self) {
-        while self.inline_idx < self.inline_total {
-            let i = self.inline_idx;
-            self.inline_idx += 1;
-            self.coll.inline[i] = None;
-        }
+        self.events.drain(..)
     }
 }
 
@@ -210,12 +109,6 @@ impl EventDispatcher {
         match_data: &mut ResultMatchPositionData,
         process_remaining_events: bool,
     ) {
-        // Inline storage for the recursion buffer — most chained
-        // events fan out to 0-2 follow-ups; only a goal-reset cascade
-        // ever fills more than the inline cap. `new()` keeps the same
-        // 4-slot inline buffer but leaves the overflow Vec unallocated
-        // until something actually spills (the dominant path never does),
-        // avoiding a heap alloc+free on every dispatch.
         let mut remaining_events: EventCollection = EventCollection::new();
 
         for event in events {
@@ -243,7 +136,7 @@ impl EventDispatcher {
                         // Depth-2 dispatch intentionally DROPS follow-up
                         // events (matching the old "compute the Vec, don't
                         // add it" behaviour) — hand the dispatcher a
-                        // throwaway inline-buffered sink.
+                        // throwaway sink.
                         let mut sink = EventCollection::new();
                         BallEventDispatcher::dispatch(ball_event, field, context, &mut sink);
                     }
@@ -275,5 +168,43 @@ impl EventDispatcher {
         if process_remaining_events && remaining_events.has_events() {
             Self::dispatch_iter(remaining_events.drain(), field, context, match_data, false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BallEvent, Event, EventCollection};
+
+    #[test]
+    fn merging_and_draining_preserve_event_order_and_tick_storage() {
+        let claimed = |id| Event::BallEvent(BallEvent::Claimed(id));
+        let mut tick = EventCollection::with_capacity(8);
+        let capacity = tick.events.capacity();
+        tick.add(claimed(1));
+        let mut changes = EventCollection::with_event(claimed(2));
+        changes.add_range([claimed(3), claimed(4)]);
+        tick.add_from_collection(changes);
+        let ids: Vec<_> = tick
+            .drain()
+            .map(|event| match event {
+                Event::BallEvent(BallEvent::Claimed(id)) => id,
+                _ => panic!("unexpected event"),
+            })
+            .collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        assert!(!tick.has_events());
+        tick.add_range([claimed(5), claimed(6)]);
+        assert!(matches!(
+            tick.drain().next(),
+            Some(Event::BallEvent(BallEvent::Claimed(5)))
+        ));
+        assert!(!tick.has_events());
+        assert_eq!(tick.events.capacity(), capacity);
+
+        let mut empty = EventCollection::new();
+        empty.add_from_collection(EventCollection::with_event(claimed(7)));
+        assert!(empty.has_events());
+        empty.clear();
+        assert!(!empty.has_events());
     }
 }

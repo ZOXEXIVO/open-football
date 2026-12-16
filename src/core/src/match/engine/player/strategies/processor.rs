@@ -7,9 +7,7 @@ use crate::r#match::engine::environment::EnvModifiers;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::forwarders::states::shared::ForwardRead;
 use crate::r#match::forwarders::states::{ForwardState, ForwardStrategies};
-use crate::r#match::goalkeepers::states::shared::{
-    KeeperAerialClaim, KeeperBallClaim, KeeperDelivery, KeeperSweepLimit,
-};
+use crate::r#match::goalkeepers::states::shared::KeeperRead;
 use crate::r#match::goalkeepers::states::state::{GoalkeeperState, GoalkeeperStrategies};
 use crate::r#match::midfielders::states::shared::MidfielderRead;
 use crate::r#match::midfielders::states::{MidfielderState, MidfielderStrategies};
@@ -29,7 +27,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::player::strategies::shared::PlayerOperationsImpl;
 use crate::r#match::player::strategies::shared::PlayersOperationsImpl;
 use crate::r#match::player::strategies::shared::states::{
-    KeeperReleaseSpace, KickoffDelivery, RestartCarry, SetPieceHold, SetPieceKick, ThrowInDelivery,
+    Interception, KeeperReleaseSpace, KickoffDelivery, RestartCarry, SetPieceHold, SetPieceKick,
+    ThrowInDelivery,
 };
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::{ChallengeKind, CommonInjuredState, CommonRecoveringState};
@@ -175,13 +174,24 @@ impl PlayerFieldPositionGroup {
         // That is what made a goalkeeper redirected into `TakeBall` trip
         // its own `in_state_time > 200` give-up guard on tick two and
         // flap straight back to `Standing`.
+        let yielding = Self::should_yield_takeball(*self, player, tick_context);
+        let elected =
+            !yielding && Self::should_force_takeball(*self, player, context, tick_context);
+        let redirect = if yielding {
+            Some(Self::yield_state_for(*self, player, context, tick_context))
+        } else if elected || player.state.is_take_ball() {
+            let next = Self::chase_state_for(*self, player, context, tick_context);
+            (next != player.state).then_some(next)
+        } else {
+            None
+        };
         #[cfg(feature = "match-logs")]
         let (census_before, census_redirect) = {
             use std::sync::atomic::Ordering;
             let redirect = if let Some(why) = Self::takeball_yield(*self, player, tick_context) {
                 chase_diag::YIELD.fetch_add(1, Ordering::Relaxed);
                 DispatchRedirect::Yield(DefenderCensus::chase_yield(why, tick_context))
-            } else if Self::should_force_takeball(*self, player, context, tick_context) {
+            } else if redirect.is_some() {
                 chase_diag::FORCE.fetch_add(1, Ordering::Relaxed);
                 if tick_context.ball.is_in_flight_state > 0 {
                     chase_diag::FORCE_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
@@ -192,22 +202,22 @@ impl PlayerFieldPositionGroup {
             };
             (player.state, redirect)
         };
-        let override_state_time = if Self::should_yield_takeball(*self, player, tick_context) {
-            let destination = Self::yield_state_for(*self, player, context, tick_context);
+        let (override_state_time, chase_checked) = if let Some(destination) = redirect {
             player.redirect_to_fresh(destination, TransitionSource::LooseBallOverride);
-            0
-        } else if Self::should_force_takeball(*self, player, context, tick_context) {
-            player.redirect_to_fresh(
-                Self::takeball_state_for(*self),
-                TransitionSource::LooseBallOverride,
-            );
-            0
+            (0, false)
         } else if player.react_to_dispossession(context, tick_context) {
-            0
+            (0, false)
         } else {
-            in_state_time
+            (in_state_time, !elected)
         };
 
+        // Include the role's pre-dispatch positioning (e.g. defensive tempo)
+        // as well as the handler that steers towards the same point.
+        let _decision = tick_context.decision.begin(player.id);
+        // Only cache a negative election if the state didn't change.
+        if chase_checked && *self != Self::Goalkeeper {
+            tick_context.decision.outfield_chase.set(Some(false));
+        }
         let player_state = player.state;
         let state_processor =
             StateProcessor::new(override_state_time, player, context, tick_context);
@@ -289,8 +299,25 @@ impl PlayerFieldPositionGroup {
     /// to claiming a loose ball the same way; goalkeepers get their own
     /// TakeBall which handles the "only if near my box" rules internally.
     #[inline]
-    fn takeball_state_for(group: PlayerFieldPositionGroup) -> PlayerState {
+    fn chase_state_for(
+        group: PlayerFieldPositionGroup,
+        player: &MatchPlayer,
+        context: &MatchContext,
+        tick_context: &GameTickContext,
+    ) -> PlayerState {
+        // The election chooses the runner. A pass crossing his path needs
+        // the same interception movement as a local read by that role.
+        let intercept = group != Self::Goalkeeper
+            && Interception::is_available(&StateProcessingContext {
+                in_state_time: player.in_state_time,
+                player,
+                context,
+                tick_context,
+            });
         match group {
+            Self::Defender if intercept => Defender(DefenderState::Intercepting),
+            Self::Midfielder if intercept => Midfielder(MidfielderState::Intercepting),
+            Self::Forward if intercept => Forward(ForwardState::Intercepting),
             PlayerFieldPositionGroup::Goalkeeper => {
                 PlayerState::Goalkeeper(GoalkeeperState::TakeBall)
             }
@@ -345,9 +372,6 @@ impl PlayerFieldPositionGroup {
         }
     }
 
-    /// True when this player is in TakeBall but another teammate is
-    /// strictly-closer to the ball. Releases the chase so the pack doesn't
-    /// accumulate ex-chasers who overshot or got passed by the ball.
     /// True when this player is mid-way through an action a real
     /// footballer cannot abort. Committed players are skipped by BOTH
     /// loose-ball redirects and are absent from the chase table, so the
@@ -362,7 +386,7 @@ impl PlayerFieldPositionGroup {
         context: &MatchContext,
         tick_context: &GameTickContext,
     ) -> bool {
-        KeeperBallClaim::is_favourite(&StateProcessingContext {
+        KeeperRead::can_sweep(&StateProcessingContext {
             player,
             context,
             tick_context,
@@ -397,13 +421,7 @@ impl PlayerFieldPositionGroup {
         player: &MatchPlayer,
         tick_context: &GameTickContext,
     ) -> Option<TakeBallYield> {
-        if !matches!(
-            player.state,
-            PlayerState::Goalkeeper(GoalkeeperState::TakeBall)
-                | PlayerState::Defender(DefenderState::TakeBall)
-                | PlayerState::Midfielder(MidfielderState::TakeBall)
-                | PlayerState::Forward(ForwardState::TakeBall)
-        ) {
+        if !player.state.is_take_ball() {
             return None;
         }
         // If the ball has been claimed, TakeBall's own `process` will
@@ -532,6 +550,9 @@ impl PlayerFieldPositionGroup {
         context: &MatchContext,
         tick_context: &GameTickContext,
     ) -> bool {
+        if tick_context.ball.is_owned && tick_context.ball.current_owner != Some(player.id) {
+            return false;
+        }
         // Mid-action — a keeper already committed to a dive, a header
         // already launched, a clearance being struck. Real footballers
         // cannot abandon these, and the observed transition graph carried
@@ -541,6 +562,8 @@ impl PlayerFieldPositionGroup {
         // claim passes to the next-closest teammate rather than being
         // dropped.
         if Self::is_committed(player)
+            || (player.state == Goalkeeper(GoalkeeperState::ComingOut)
+                && tick_context.ball.restart_taker.is_none())
             || (player.state == PlayerState::Goalkeeper(GoalkeeperState::PickingUpBall)
                 && tick_context.ball.restart_taker.is_none()
                 && (tick_context.positions.ball.position - player.position).norm() < 14.0)
@@ -549,13 +572,7 @@ impl PlayerFieldPositionGroup {
         }
 
         // Already chasing — leave the state alone.
-        if matches!(
-            player.state,
-            PlayerState::Goalkeeper(GoalkeeperState::TakeBall)
-                | PlayerState::Defender(DefenderState::TakeBall)
-                | PlayerState::Midfielder(MidfielderState::TakeBall)
-                | PlayerState::Forward(ForwardState::TakeBall)
-        ) {
+        if player.state.is_take_ball() {
             return false;
         }
 
@@ -622,139 +639,14 @@ impl PlayerFieldPositionGroup {
             }
         }
 
-        // The keeper's territory tests below are against where the ball
-        // comes down: a lofted clearance is his to sweep at the bounce,
-        // not at the apex. `landing_position == position` for ground
-        // balls. The election itself no longer reads this — it prices
-        // the chase in time along the ball's path (`ChasePath`).
-        let ball_pos = tick_context.positions.ball.landing_position;
-
-        // Goalkeepers only claim balls near their box — the outfield
-        // claimants handle anything further. Prevents the GK sprinting
-        // 80m for a loose ball when a defender is 2m from it. GK will
-        // transition to TakeBall via their own Standing/Walking guard
-        // when the ball actually threatens their area.
-        if group == PlayerFieldPositionGroup::Goalkeeper {
-            // **A SHOT AT HIS OWN GOAL IS NOT A LOOSE BALL TO CHASE.**
-            //
-            // A struck shot is unowned and carries no `pass_target`, so
-            // every guard above waves it through, and it lands inside the
-            // 60 u radius below by definition — it is aimed at his goal. So
-            // the override pulled the keeper out of `PreparingForSave` and
-            // into `TakeBall` on the tick a shot came within 7.5 m, and
-            // `TakeBall` does not set him: he ran AT the ball like an
-            // outfielder going for a loose one, at the `Active` band, with
-            // none of `KeeperShotReaction::on_foot`'s set-keeper cap on him.
-            // (`Catching` and `Diving` were safe by being committed actions;
-            // the set stance deliberately is not, and that was the hole.)
-            //
-            // ⚠ **This chase was carrying part of the population save
-            // rate.** Removing it costs 0.25 goals/match on its own, because
-            // the ground it covered in the last 7.5 m of a flight is ground
-            // the geometry never credited him with. That is re-derived where
-            // it belongs — in `SaveModel::FULL_STRETCH_TICKS`, see the note
-            // there — and NOT bought back by letting him sprint at shots.
-            //
-            // What he does about a shot belongs to the save states, all of
-            // it: `KeeperShotReaction` for the set and the read,
-            // `KeeperShotDive` for the dive, `KeeperShotSave` for the roll.
-            if tick_context
-                .ball
-                .cached_shot_target
-                .as_ref()
-                .is_some_and(|t| Some(t.defending_side) == player.side)
-            {
-                return false;
-            }
-            // **…AND NOT THE BALL HE HAS JUST PLAYED HIMSELF.**
-            //
-            // An untouched throw is unowned and carries no `pass_target`
-            // once its window lapses, so every guard above waves it
-            // through, and it is inside 60 u of him for the first second
-            // of its travel by construction — he threw it. Measured off a
-            // recording, this is one of eight doors that between them had
-            // the keeper chasing 73% of his own deliveries a mean 12 m up
-            // the pitch. See `KeeperDelivery`.
-            if tick_context.ball.delivered_by == Some(player.id)
-                && !KeeperDelivery::follow_allowed()
-            {
-                return false;
-            }
-
-            // **…AND NOT A BALL IN THE AIR, which is a different question
-            // with a different model.**
-            //
-            // `GoalkeeperTakeBallState` is a GROUND chase: it steers to
-            // `LooseBallChase::meeting_point`, which flattens the ball to
-            // the turf and rolls it forward under `BallRoll` — an answer
-            // that means nothing about a cross thirty metres up. What a
-            // keeper does about a ball in the air is `KeeperAerialClaim`,
-            // which projects the flight, finds the first point inside his
-            // own area and inside his reach, and asks whether he is
-            // favourite for it; it is wired into `Standing`,
-            // `PreparingForSave` and `ComingOut`, so declining here does
-            // not leave the ball unclaimed, it hands it to the model built
-            // for it.
-            //
-            // Measured: with the give-up below aligned on the landing
-            // point and this gate absent, gathers went from **31.7-32.6
-            // over five runs to 33.2-34.7 over six** — cleanly separated,
-            // and the wrong way against a real 8-12 that the engine
-            // already overshoots four times over. With it back they read
-            // 32.4-34.1, which overlaps both, so this recovers the move
-            // but the sample is too small to say how much of it.
-            if tick_context.positions.ball.position.z > KeeperAerialClaim::MIN_HEIGHT {
-                return false;
-            }
-            if (ball_pos - player.position).norm_squared() > 60.0 * 60.0
-                || !Self::keeper_wins(player, context, tick_context)
-            {
-                return false;
-            }
-            // **…AND ONLY FOR A BALL INSIDE THE GROUND A KEEPER DEFENDS.**
-            //
-            // The test above is purely relative to HIM: 60 u of anywhere on
-            // the pitch. So a keeper who had correctly pushed up to sweep
-            // was forced onto a loose ball seven metres away and thirty
-            // metres from his own goal out by the touchline — and
-            // `GoalkeeperTakeBallState` is a bare `Seek` at the ball with a
-            // four-second timeout and no territory of its own, so from there
-            // he simply followed it. Measured over 200 matches, states other
-            // than the sweep and the recovery accounted for 17% of every
-            // tick he spent beyond 25 m from his goal.
-            //
-            // The bound here is the NARROWEST territory any keeper has, so
-            // that the state he is forced into — which applies his own,
-            // wider one — never hands him straight back. See
-            // [`KeeperSweepLimit::innermost`].
-            let goal = match player.side {
-                Some(PlayerSide::Right) => context.goal_positions.right,
-                Some(PlayerSide::Left) | None => context.goal_positions.left,
-            };
-            if KeeperSweepLimit::ball_has_left(
-                player.id,
-                tick_context,
-                goal,
-                KeeperSweepLimit::innermost(),
-            ) {
-                return false;
-            }
+        // A keeper who wins the team election still has to get there
+        // before the ball goes by. Use the same decision as ComingOut.
+        if group == PlayerFieldPositionGroup::Goalkeeper
+            && !Self::keeper_wins(player, context, tick_context)
+        {
+            return false;
         }
 
-        // Am I the strictly-first teammate to it? Tie-break by player id
-        // so two players at exactly equal cost don't both trigger.
-        //
-        // CRITICAL: use the live position store (via the chase table)
-        // rather than `context.players` (a static snapshot taken at
-        // match start, frozen thereafter). With the snapshot, every
-        // player compared their *current* position against every
-        // teammate's *match-start* position — all of them thought they
-        // were closest, all of them flipped to TakeBall at once.
-        //
-        // Team membership is derived from `side` because the live store
-        // doesn't carry team_id. Sent-off players are stashed at
-        // (-500, -500), so they naturally lose any race — no explicit
-        // filter needed.
         let my_side = match player.side {
             Some(s) => s,
             None => return false,
@@ -1281,6 +1173,20 @@ pub struct StateProcessingContext<'sp> {
 }
 
 impl<'sp> StateProcessingContext<'sp> {
+    #[inline]
+    pub(crate) fn should_chase(&self, group: PlayerFieldPositionGroup) -> bool {
+        debug_assert_ne!(group, PlayerFieldPositionGroup::Goalkeeper);
+        let reads = &self.tick_context.decision;
+        reads.read(self.player.id, &reads.outfield_chase, || {
+            PlayerFieldPositionGroup::should_force_takeball(
+                group,
+                self.player,
+                self.context,
+                self.tick_context,
+            )
+        })
+    }
+
     #[inline]
     pub fn ball(&'sp self) -> BallOperationsImpl<'sp> {
         BallOperationsImpl::new(self)

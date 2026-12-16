@@ -1,5 +1,6 @@
 use crate::r#match::DefensiveDuty;
 use crate::r#match::MatchContext;
+use crate::r#match::PlayerSide;
 use crate::r#match::StateProcessingContext;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::engine::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
@@ -12,7 +13,7 @@ use crate::r#match::player::strategies::RestartHold;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::DefenceDiag;
 use crate::r#match::player::strategies::shared::team::ShapeDiscipline;
-use crate::r#match::shared_states::{LooseBallChase, ShapeTempo};
+use crate::r#match::shared_states::ShapeTempo;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperVoiceShapeDiag;
 use nalgebra::Vector3;
@@ -62,36 +63,6 @@ pub use slot::DefensiveSlot;
 /// Naturally inert whenever the ball is upfield of the defender, which
 /// is every possession spent in the opposition half.
 pub struct DefensiveRecovery;
-
-/// Is there a ball here that could actually be intercepted?
-///
-/// `DefenderInterceptingState` splits a ball nobody is carrying into a
-/// claim (`TakeBall`) or a chase, and hands anything else straight to
-/// `Tackling` or `Pressing`. Eleven separate entry points each drew
-/// their own condition for going in, most of them without asking whether
-/// anybody had the ball at all — so the state was routinely entered for
-/// one it would refuse on the next line, and spent its life as a
-/// one-tick pass-through: 11,328 exits across three matches at a mean
-/// dwell of 1.4 AI ticks, 95.5% of visits lasting a single tick.
-///
-/// One predicate mirroring the state's own contract is the only version
-/// that cannot drift out of step with it. Same fix as the midfielder and
-/// forward trees.
-pub struct Interception;
-
-impl Interception {
-    /// `Intercepting` gives up a moving ball beyond this, so a door further
-    /// out sends him to a state that refuses him on arrival.
-    pub const GIVE_UP: f32 = 130.0;
-
-    pub fn is_available(ctx: &StateProcessingContext) -> bool {
-        !ctx.player.has_ball(ctx)
-            && !ctx.ball().is_owned()
-            && ctx.tick_context.chase.may_go(ctx.player.id)
-            && !ctx.team().is_control_ball()
-            && LooseBallChase::can_contest(ctx)
-    }
-}
 
 impl DefensiveRecovery {
     /// Base recovery speed, before the pace and recovery multipliers.
@@ -213,6 +184,9 @@ impl DefensiveRecovery {
         let field_w = ctx.context.field_size.width as f32;
         let zone_cover_x = ball_x + to_goal * Self::COVER_MARGIN;
         let cover_x = match duty_anchor_x {
+            // Once the winger reaches the byline, the ball-relative target
+            // lies on the goal line. Stay goal-side of the cutback runner.
+            Some(x) if ctx.team().has_box_mark() => x,
             // An assignment must never leave a defender LESS goal-side
             // than the shared rule would have: marking a man who has
             // drifted high cannot be allowed to undo the goal-side
@@ -459,6 +433,11 @@ impl DefensiveLine {
     /// `defensive_line_x` rather than overwriting it, so one recovering
     /// defender can't teleport the whole line's reference point.
     pub fn position_x(ctx: &StateProcessingContext) -> f32 {
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.line_x, || Self::line_depth(ctx))
+    }
+
+    fn line_depth(ctx: &StateProcessingContext) -> f32 {
         // Average only the defenders who are actually IN the line.
         //
         // This averaged every defender on the team, and a centre-half who
@@ -474,10 +453,7 @@ impl DefensiveLine {
         // that matters is the same for all of them: he is nowhere near
         // it. 0.60 of the pitch is past halfway, so a genuinely high line
         // still counts in full; only men who have gone up are excluded.
-        let field_len = ctx.context.field_size.width as f32;
-        let forward = ctx.player.side.map_or(1.0, |s| s.forward_dir_x());
-        let upfield = |x: f32| if forward > 0.0 { x } else { field_len - x };
-        let line_limit = field_len * 0.60;
+        //
         // ⚠ THE BACK LINE IS THE BACK FOUR, and `defenders()` is not.
         //
         // `is_defender()` is the POSITION GROUP, and that group holds
@@ -494,20 +470,15 @@ impl DefensiveLine {
         // for exactly this reason (`tick.rs`); this is the same exclusion
         // on the side that does the constraining, so the measurement and
         // the mechanism finally describe the same four players.
-        let (sum_x, count) = ctx
-            .players()
-            .teammates()
-            .defenders()
-            .filter(|p| !p.tactical_positions.is_defensive_midfielder())
-            .filter(|p| upfield(p.position.x) <= line_limit)
-            .map(|p| p.position.x)
-            .fold((0.0f32, 0u32), |(s, c), x| (s + x, c + 1));
-
-        let avg_x = if count > 0 {
-            sum_x / count as f32
-        } else {
-            ctx.player.position.x
-        };
+        let avg_x = ctx
+            .tick_context
+            .roster
+            .back_line_x(
+                ctx.player.team_id,
+                ctx.player.side.unwrap_or(PlayerSide::Left),
+                ctx.context.field_size.width,
+            )
+            .unwrap_or(ctx.player.position.x);
 
         let target_line_x = ctx
             .context
@@ -636,6 +607,13 @@ impl DefensiveLine {
     /// this returns — the kickoff slot pulled toward the middle by how
     /// deep the danger is and how compact the side wants to be.
     pub fn compact_slot_y(ctx: &StateProcessingContext) -> f32 {
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.compact_y, || {
+            Self::squeezed_slot_y(ctx)
+        })
+    }
+
+    fn squeezed_slot_y(ctx: &StateProcessingContext) -> f32 {
         let pitch_centre_y = ctx.context.field_size.height as f32 / 2.0;
         // ⚠ THE LINE SLIDES. ITS REFERENCE IS THE BLOCK, NOT THE HALFWAY
         // STRIPE.
@@ -688,11 +666,9 @@ impl DefensiveLine {
     /// 0.125 m/unit: 16.5 m deep (132u) and 20.16 m either side of the
     /// centre (161u).
     fn target_in_own_box(ctx: &StateProcessingContext, target: Vector3<f32>) -> bool {
-        const BOX_DEPTH: f32 = 132.0;
-        const BOX_HALF_WIDTH: f32 = 161.0;
-        let own_goal = ctx.ball().direction_to_own_goal();
-        let centre_y = ctx.context.field_size.height as f32 / 2.0;
-        (target.x - own_goal.x).abs() <= BOX_DEPTH && (target.y - centre_y).abs() <= BOX_HALF_WIDTH
+        ctx.context
+            .penalty_area(ctx.player.side == Some(PlayerSide::Left))
+            .contains(&target)
     }
 
     /// Constrain a target a state chose for its own reasons so that the

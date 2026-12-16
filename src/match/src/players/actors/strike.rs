@@ -4,6 +4,26 @@
 //! that is striking it rather than wherever the engine let him reach it from.
 use super::*;
 
+impl Contact {
+    /// The optional log identifies the player even when several defenders
+    /// can reach the same cross. Keep the timing from the ball samples.
+    pub(super) fn named(&self, events: &[MatchEvent], now: f64) -> Option<u32> {
+        let at = now + f64::from(self.delay) * 1000.;
+        let start = events.partition_point(|e| (e.timestamp as f64) < at - Actors::PROBE);
+        events[start..]
+            .iter()
+            .take_while(|e| e.timestamp as f64 <= at + Actors::PROBE)
+            .filter(|e| e.category == "ball")
+            .find_map(|e| {
+                let args = e
+                    .description
+                    .strip_prefix("HeadedClear(")
+                    .or_else(|| e.description.strip_prefix("Blocked("))?;
+                args.split_once(',')?.0.trim().parse().ok()
+            })
+    }
+}
+
 /// **A boot or a head on the ball**: where, how far the ball has been brought
 /// onto it, and when the contact is — seconds ahead, negative once made.
 #[derive(Clone, Copy)]
@@ -12,19 +32,8 @@ pub(super) struct Claim {
     pub point: Vec3,
     pub approach: f32,
     pub due: f32,
-    /// A strike meets the ball wherever it is, a man's feet included, and
-    /// at whatever height it is drawn at; a trap takes one that is
-    /// travelling to it, onto the boot.
+    /// A receiving boot waits until the previous player has released it.
     pub strikes: bool,
-}
-
-impl Claim {
-    pub fn placed(self, transform: &Transform) -> Claim {
-        Claim {
-            point: transform.transform_point(self.point),
-            ..self
-        }
-    }
 }
 
 /// **The contacts the ball is between**: the latest one made, which it is
@@ -70,19 +79,10 @@ impl Claims {
             .map_or(0.0, |left| left.approach.min(1.0 - travelled));
         let to = pull.min(1.0 - from);
         let onto = |claim: Option<Claim>, weight: f32| {
-            claim.map_or(Vec3::ZERO, |claim| {
-                // A ball the engine carries at chest height through a
-                // dribble is drawn at his feet, and a boot meets it there
-                // rather than lifting it a metre onto the swing.
-                let point = if claim.strikes {
-                    Vec3::new(claim.point.x, loose.y, claim.point.z)
-                } else {
-                    claim.point
-                };
-                (point - loose) * weight
-            })
+            claim.map_or(Vec3::ZERO, |claim| (claim.point - loose) * weight)
         };
-        loose + (onto(self.left, from) + onto(self.next, to)) * (1.0 - held)
+        let drawn = loose + (onto(self.left, from) + onto(self.next, to)) * (1.0 - held);
+        drawn.with_y(drawn.y.max(0.0))
     }
 }
 
@@ -156,14 +156,15 @@ impl PlayerActor {
     /// leaving the boot, or the engine setting it down past the end of a
     /// carry and taking it back, and the swing stays on the first.
     pub(super) fn same_strike(&self, impact: &Impact) -> bool {
-        let Some(kick) = self.kick.filter(|kick| kick.kind != Strike::Trap) else {
+        let Some(kick) = self.kick else { return false };
+        // A deceleration can span several samples too. Preserve one
+        // cushioning movement, but let a quick pass follow the trap.
+        if (kick.kind == Strike::Trap) != (impact.contact.kind == Strike::Trap) {
             return false;
-        };
+        }
         let gap = self.strike_clock + impact.contact.delay - kick.contact;
         let met = kick.swing >= 0.0 || kick.contact <= self.strike_clock;
-        impact.contact.kind != Strike::Trap
-            && gap < Actors::REARM
-            && (met || gap > Actors::SAME_CONTACT)
+        gap < Actors::REARM && (met || gap > Actors::SAME_CONTACT)
     }
 
     /// **A swing already under way, re-timed onto a fresh read of its
@@ -239,30 +240,44 @@ impl PlayerActor {
             .is_some_and(|kick| kick.kind != Strike::Trap && kick.swing >= 0.0)
     }
 
-    /// **Where a struck ball meets him**, in his own frame: under the
-    /// striking boot, or his head, as the swing puts them at contact. The
-    /// height is the ball's own — see [`Claim::strikes`].
-    fn striking_point(&self, kick: Kick) -> Vec3 {
-        let mut at_contact = self.pose;
-        at_contact.swing = 0.0;
-        let under = Physique::underside(at_contact);
-        let part = match kick.kind {
-            Strike::Head => under[8],
-            _ if kick.foot < 0.0 => under[2],
-            _ => under[3],
-        };
-        Vec3::new(part.x, 0.0, part.z)
+    /// Project this frame's gait to the contact key. Walk the same joints
+    /// and carriage as the rig, including a player's individual scale.
+    /// Football::place adds the radius, so the returned point is the bottom.
+    fn striking_point(&self, kick: Kick, root: &Transform) -> Vec3 {
+        let mut pose = self.pose;
+        if kick.kind != Strike::Trap || kick.swing < 0. {
+            pose.swing = 0.;
+        }
+        let posture = Posture::of(&pose);
+        let (pitch, roll) = self.topple();
+        let body = Carriage::placed(pitch, roll, self.lift_in(pose));
+        let world = |p| root.transform_point(body.transform_point(p));
+        let radius = Actors::BALL_RADIUS;
+        if kick.kind == Strike::Head {
+            let head = Physique::head(&pose, &posture);
+            // Upper forehead, with the ball just outside the skull.
+            let brow = world(head.transform_point(Vec3::new(0., 0.195, 0.079)));
+            let normal = (brow - world(head.transform_point(Vec3::Y * 0.135))).normalize_or_zero();
+            return brow + (normal - Vec3::Y) * radius;
+        }
+        let [_, _, boot] = Physique::leg_joints(&pose, &posture, kick.foot);
+        let toe = world(boot.transform_point(Vec3::new(0., 0.012, 0.14)));
+        let across = (toe - world(boot.translation))
+            .with_y(0.)
+            .normalize_or_zero();
+        let rise = (radius - toe.y).clamp(0.04, radius);
+        toe + across * (radius * radius - rise * rise).sqrt() + Vec3::Y * (rise - radius)
     }
 
-    /// **His claim on the ball**, in his own frame: an arriving pass brought
+    /// **His claim on the ball**, in world space: an arriving pass brought
     /// onto the boot taking it, and a struck ball onto the boot or the head
     /// striking it — through the backswing to contact, and back off it onto
     /// its own flight after. `None` for a man not taking one or striking one.
-    pub(super) fn meeting(&self) -> Option<Claim> {
+    pub(super) fn meeting(&self, root: &Transform, recorded: Vec3) -> Option<Claim> {
         let kick = self.kick?;
-        let (point, leaves) = match kick.kind {
-            Strike::Trap => (Vec3::new(kick.at.x, 0.0, kick.at.y), 1.0),
-            Strike::Boot | Strike::Head => (self.striking_point(kick), Actors::LEAVES_BOOT),
+        let leaves = match kick.kind {
+            Strike::Trap => 1.0,
+            Strike::Boot | Strike::Head => Actors::LEAVES_BOOT,
             Strike::Throw | Strike::ThrowIn => return None,
         };
         let approach = if kick.swing < 0.0 {
@@ -270,11 +285,24 @@ impl PlayerActor {
         } else {
             1.0 - Actors::ease(kick.swing / leaves)
         } * kick.blend;
-        (approach > 1e-3).then_some(Claim {
+        if approach <= 1e-3 {
+            return None;
+        }
+        let mut point = self.striking_point(kick, root);
+        // Carry the correction along the recorded flight. Pinning the ball
+        // to the foot during follow-through delays a shot by several frames.
+        let due = kick.contact - self.strike_clock;
+        if kick.kind == Strike::Head
+            || (kick.kind == Strike::Boot && due <= 0.)
+            || (kick.kind == Strike::Trap && due > 0.)
+        {
+            point += recorded - kick.origin;
+        }
+        Some(Claim {
             by: self.id,
             point,
             approach,
-            due: kick.contact - self.strike_clock,
+            due,
             strikes: kick.kind != Strike::Trap,
         })
     }
@@ -375,6 +403,18 @@ mod tests {
                 kind,
             },
         }
+    }
+
+    #[test]
+    fn a_pass_slowing_over_two_samples_is_cushioned_once() {
+        let mut actor = PlayerActor::new(7, false, true);
+        for i in (0..=6).rev() {
+            actor.swing_leg(Some(touch(i as f32 * 0.02, Strike::Trap)), 0.02, false);
+        }
+        actor.swing_leg(Some(touch(0.01, Strike::Trap)), 0.02, false);
+        let kick = actor.kick.expect("settling the same ball");
+        assert_eq!(kick.blend, 1.);
+        assert!(kick.swing > 0.);
     }
 
     /// A strike the lookahead finds on alternate frames is one swing, not

@@ -71,65 +71,95 @@ the seller rejected for price, for the life of the listing.
 
 ### Requirement: A listing made because he asked ends when he stops asking
 
-A permanent listing SHALL record whether it exists because the player asked to go, through a formal request or a long
-unhappiness, or because the club decided to sell him. His asking SHALL NOT set the club's own decision to sell.
+A permanent listing SHALL record whether it exists because the player asked to go, through a standing request for a permanent exit, or because the club decided to sell him. His asking SHALL NOT set the club's own decision to sell.
 
-When a player's request ends without a move, a listing that exists because he asked SHALL be withdrawn that day, and his
-record SHALL show it. A live negotiation SHALL hold the withdrawal until it resolves. A listing the club decided on for
-its own reasons SHALL NOT be withdrawn by this rule. If the club decides to sell a man already listed at his own request,
+When the player stops insisting on a permanent exit without a move, a listing that exists because he asked SHALL be withdrawn that day, and his
+record SHALL show it. A live negotiation on that sale SHALL hold the withdrawal until it resolves. A listing the club decided on for
+its own reasons SHALL NOT be withdrawn by this rule. If the club independently authorises a public sale for a player already listed at his own request,
 the listing SHALL become the club's, with the club's reason.
 
-Once withdrawn he SHALL read as not available: no listing, no listed badge, no standing sale decision, and no push on
-his appraisal for having been listed.
+Withdrawal SHALL remove the sale advertisement, sale badge, standing sale instruction and its influence on his appraisal. A continuing request for football and an independently authorised loan SHALL retain their own status and history.
 
 #### Scenario: He stopped asking
 - **WHEN** a regular who asked to leave has withdrawn his request and has no live negotiation
-- **THEN** his listing is withdrawn that day, and no buyer can pick him up from a broadcast afterwards
+- **THEN** his listing is withdrawn that day, and that sale broadcast can no longer reach buyers
 
 #### Scenario: A bid is on the table
-- **WHEN** his request ends while a club's bid for him is pending
+- **WHEN** his request ends while a purchase bid for him is pending
 - **THEN** the listing stands until that negotiation resolves, and is then withdrawn if no move happened
 
 #### Scenario: The club wants him gone for its own reasons
-- **WHEN** his request ends while the club has decided to sell him over his wage
+- **WHEN** his request ends while the club has independently justified a public sale to resolve an urgent wage shortfall
 - **THEN** he stays listed, under the club's reason
 
 #### Scenario: No badge is left behind
 - **WHEN** a listing is withdrawn this way
-- **THEN** he carries no listed badge and no sale flag, and the renewal pass may offer him terms again
+- **THEN** he carries no sale badge and no sale flag, and the renewal pass may offer him terms again
+
+#### Scenario: He would now accept a loan
+
+- **WHEN** he withdraws his demand to leave permanently, the club has no independent reason to advertise a sale and there is a separate approved loan with a live borrower
+- **THEN** the public sale comes down that day and the loan talks remain valid
 
 ### Requirement: A club's decision to sell reaches the market from any of its squads
 
-A player the club has decided to sell SHALL get a permanent listing at the next open window whichever of the club's
-squads he is registered with. The listing pass SHALL read the market's own listings, never the listed badge, to decide
-that he has none.
+A club SHALL make public sale advertising a last resort. It SHALL require a current, recorded reason specific to the player. A standing insistence on a permanent exit or a binding board demand naming him qualifies. A voluntary public sale SHALL require evidence that keeping, renewing, lending and private sale efforts cannot meet a concrete need in time, such as a critical wage shortfall or impending loss of the registration after renewal failed. An ordinary willingness to sell, unhappiness or a request for more football alone SHALL remain insufficient.
 
-His own request to leave and a grievance that has hardened SHALL reach the market the same way, and so SHALL the
-club's decision whatever the checks that guard the listing pass's own reading of him say: a signing still inside his
-club's patience, a man home from a loan in the open window, a loan candidacy the club no longer entertains, or an
-unhappiness that has not hardened. Only a just-appointed head coach's review of the old regime's listings SHALL hold
-the club's decision back.
+Once authorised, a public sale SHALL reach buyers at the next open listing opportunity from any squad. The market SHALL check for an existing genuine sale for the current owner. A badge, a loan or a private negotiation alone SHALL NOT count. The club's authorised decision survives ordinary signing patience, a return from loan, a withdrawn loan candidacy or an unresolved grievance. A new coach's review of inherited discretionary listings can defer the club's own decision. The owner SHALL revisit its grounds at window close and on a material change, withdrawing an unsupported sale at the next review subject to existing talks and commitments.
 
 #### Scenario: A reserve the club listed
 - **WHEN** the club has listed a player registered with its reserve squad, who carries the listed badge and the club's sale decision but has no listing
 - **THEN** the next open window gives him a listing a buyer can act on
 
 #### Scenario: A loan candidacy the club no longer means
-- **WHEN** a man back in the side carries an old loan candidacy the club no longer entertains, and the club has decided to sell him or he has asked to go
+- **WHEN** a man back in the side carries an old loan candidacy the club no longer entertains, and a public sale has independent approval or he insists on leaving permanently
 - **THEN** the next open window gives him a listing
 
 #### Scenario: A loan the club still means goes first
-- **WHEN** the club would still lend a man it has also decided to sell
-- **THEN** he is offered on loan first, and the loan listing becomes a sale listing if nobody takes him for half a year
+
+- **WHEN** a club approves a season away for a reserve it would also sell privately and has no independent reason to advertise a sale
+- **THEN** it offers him on loan immediately and a buyer can approach the owner privately while that search continues
+
+#### Scenario: A loan remains the only public offer
+
+- **WHEN** an owner renews a search for a willing reserve through successive windows, including days 179, 180 and 181 of availability, with no independent grounds for a public sale
+- **THEN** only the loan is advertised, even if the club would accept a private bid
+- **AND** elapsed time produces no sale decision, exposure, markdown, sale broadcast or review as an unsold asset
+
+#### Scenario: A last resort becomes necessary
+
+- **WHEN** renewal has failed for a player near expiry, his club cannot afford to lose him for nothing, a loan would exhaust its remaining rights and private approaches have failed
+- **THEN** a recorded decision can make him publicly available for sale at the next open opportunity
+- **AND** if he subsequently renews and the reason ends, the club withdraws the sale at review unless an independent reason or active sale negotiation remains
 
 #### Scenario: Home from a loan and listed
 - **WHEN** a club lists a man on the day he comes home from a loan, with the window open
 - **THEN** he is listed in that window
 
 #### Scenario: A signing the club has decided to sell
-- **WHEN** the club decides to sell a man it signed this season before it has seen him play
+- **WHEN** a binding board demand requires the sale of a man the club signed this season before it has seen him play
 - **THEN** he gets a listing, while the pass's own reading of him still waits out the club's patience
 
 #### Scenario: A grumbling regular the club has listed
-- **WHEN** the club lists a useful man who has been unhappy for a few weeks
+- **WHEN** the club has independent grounds to list a useful man who has been unhappy for a few weeks
 - **THEN** he gets a listing
+
+### Requirement: Sale and loan availability are independent
+
+When both actions have current authority the market SHALL allow one genuine loan advertisement and one genuine sale advertisement per owner and player until an incompatible move is agreed or the relevant authority ends. Each SHALL retain its own terms, date, origin, negotiations and publicity. A private bid SHALL create no public advertisement. Each route SHALL be usable regardless of which opened first and SHALL count the player's possible departure once for squad cover.
+
+#### Scenario: An existing public sale and a supported loan
+
+- **WHEN** a board mandates a sale, the club also approves a subsidised loan and the player is willing to consider both
+- **THEN** the sale remains available at its own asking price and the loan at its own fee and wage share in either publication order
+- **AND** repeated publication, squad reassignment and six months of exposure create no duplicate and convert neither listing into the other
+
+#### Scenario: Only one authority ends
+
+- **WHEN** a loan is withdrawn while a valid sale remains open, or the sale is withdrawn while the loan remains approved
+- **THEN** only the affected route stops and the other keeps its original date, terms and valid contacts
+
+#### Scenario: An old sale has no current justification
+
+- **WHEN** a player listed under a previous policy reaches review with no continuing grounds for public sale, no sale talks and a renewed placement request
+- **THEN** his club retires the sale, preserves historical decisions and pursues the authorised loan without carrying over sale exposure or price

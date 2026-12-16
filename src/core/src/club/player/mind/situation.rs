@@ -99,6 +99,8 @@ pub struct MindSituation {
     pub contract_days_left: u16,
     /// Days since he joined. 0 when unknown.
     pub days_at_club: u16,
+    /// Service at the borrower excludes time on the parent's contract.
+    pub days_on_loan: u16,
     /// Share of matches his squad role implies he should start, 0..1.
     ///
     /// Carried as the derived number rather than the status itself, for
@@ -125,6 +127,10 @@ pub struct MindSituation {
     pub manager: ActorRef,
     /// Club reputation, 0..1.
     pub club_reputation: f32,
+    /// False when the reputation is a neutral or squad-level fallback.
+    pub has_club_standing: bool,
+    /// Both the player's nationality and his club's country are known.
+    pub knows_countries: bool,
     /// Is he playing outside his own country?
     ///
     /// A PASSPORT test — `player.country_id != club country id` — and
@@ -243,10 +249,13 @@ impl MindSituation {
             apps_since_goal: 0,
             contract_days_left: 0,
             days_at_club: 0,
+            days_on_loan: 0,
             expected_start_share: 0.50,
             own_expected_start_share: 0.0,
             manager: ActorRef::NONE,
             club_reputation: 0.5,
+            has_club_standing: false,
+            knows_countries: false,
             is_abroad: false,
             speaks_local_language: true,
             familiar_teammates: 0,
@@ -277,6 +286,22 @@ impl MindSituation {
             heart_club: 0,
             player_id: 0,
         }
+    }
+
+    /// The main team's market value score, even for a youth or reserve player.
+    pub fn set_senior_reputation(&mut self, reputation: u16) {
+        self.has_club_standing = reputation > 0;
+        if self.has_club_standing {
+            self.club_reputation = reputation.min(10_000) as f32 / 10_000.0;
+        }
+    }
+
+    pub fn senior_standing(&self) -> Option<f32> {
+        self.has_club_standing.then_some(self.club_reputation)
+    }
+
+    pub fn at_home(&self) -> Option<bool> {
+        self.knows_countries.then_some(!self.is_abroad)
     }
 
     /// Has he been here long enough to have formed a view? Below this

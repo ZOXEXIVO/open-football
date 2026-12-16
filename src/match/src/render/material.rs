@@ -6,7 +6,15 @@ pub enum Alpha {
     Opaque,
     Mask(f32),
     Coverage,
+    /// Blend the fraction of each pixel covered by a painted line on the ground.
+    Stroke,
     Blend,
+}
+
+impl Alpha {
+    pub fn blended(self) -> bool {
+        matches!(self, Self::Blend | Self::Stroke)
+    }
 }
 
 /// Linear material parameters are independent of texture storage. The same
@@ -24,6 +32,8 @@ pub struct Material<T = Texture> {
     pub albedo: Option<Handle<T>>,
     pub normal: Option<Handle<T>>,
     pub fabric: Option<Handle<T>>,
+    /// World-space tuft breakup and soil. Only the opaque pitch carries cover.
+    pub turf_detail: Option<Handle<T>>,
     pub alpha: Alpha,
     pub unlit: bool,
     pub fog: bool,
@@ -46,6 +56,7 @@ impl<T> Default for Material<T> {
             albedo: None,
             normal: None,
             fabric: None,
+            turf_detail: None,
             alpha: Alpha::Opaque,
             unlit: false,
             fog: true,

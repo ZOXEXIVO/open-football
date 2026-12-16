@@ -1,3 +1,4 @@
+use crate::r#match::MatchPlayer;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::assist_diag::CREDITED;
 #[cfg(feature = "match-logs")]
@@ -389,7 +390,10 @@ impl Ball {
     /// dispatcher classifies the carry and credits the carrier's stats.
     /// A new carry starts the moment ownership lands on a player.
     pub fn tick_carry_tracker(&mut self, events: &mut EventCollection) {
-        match (self.carry_owner, self.current_owner) {
+        let controlled = self
+            .current_owner
+            .filter(|id| self.controlled_by == Some(*id));
+        match (self.carry_owner, controlled) {
             (Some(prev), Some(curr)) if prev == curr => {
                 // Same carrier — nothing to emit.
             }
@@ -399,16 +403,65 @@ impl Ball {
                     prev,
                     self.carry_start_position,
                     self.position,
+                    self.carry_opponents.map(|duel| duel.map(|(_, pos)| pos)),
                 ));
-                self.carry_owner = self.current_owner;
+                self.carry_owner = controlled;
+                self.carry_start_tick = self.current_tick_cached;
+                self.carry_opponents = [None; 3];
                 self.carry_start_position = self.position;
             }
             (None, Some(curr)) => {
                 // Carry begins.
                 self.carry_owner = Some(curr);
+                self.carry_start_tick = self.current_tick_cached;
+                self.carry_opponents = [None; 3];
                 self.carry_start_position = self.position;
             }
             (None, None) => {}
+        }
+    }
+
+    pub(crate) fn challenged_by(&self, player_id: u32) -> bool {
+        self.carry_opponents
+            .iter()
+            .flatten()
+            .any(|(id, _)| *id == player_id)
+    }
+
+    /// Remember a take-on while the two players are actually contesting
+    /// the ball. A marker arriving behind the runner later cannot qualify.
+    pub(crate) fn track_take_on(&mut self, players: &[MatchPlayer]) {
+        let Some(id) = self.carry_owner else {
+            return;
+        };
+        let Some(runner) = players.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let speed = runner.velocity.xy().norm();
+        if speed < 0.16
+            || self.held_in_hands
+            || self.carry_opponents.last().is_some_and(Option::is_some)
+        {
+            return;
+        }
+        for marker in players {
+            if marker.team_id == runner.team_id
+                || marker.off_pitch
+                || !marker.state.is_challenging()
+            {
+                continue;
+            }
+            let gap = (marker.position - runner.position).xy();
+            if gap.norm_squared() > 12.0 * 12.0
+                || gap.dot(&runner.velocity.xy()) < 4.0 * speed
+                || self.challenged_by(marker.id)
+            {
+                continue;
+            }
+            let Some(slot) = self.carry_opponents.iter_mut().find(|id| id.is_none()) else {
+                return;
+            };
+            *slot = Some((marker.id, marker.position));
         }
     }
 }
@@ -417,6 +470,26 @@ impl Ball {
 mod completed_pass_tests {
     use super::*;
     use nalgebra::Vector3;
+
+    #[test]
+    fn a_reserved_pass_only_becomes_a_carry_on_control() {
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        let mut events = EventCollection::new();
+        ball.current_owner = Some(7);
+        ball.tick_carry_tracker(&mut events);
+        assert_eq!(ball.carry_owner, None);
+        ball.position.x += 36.0;
+        ball.current_tick_cached = 82;
+        ball.controlled_by = Some(7);
+        ball.tick_carry_tracker(&mut events);
+        assert_eq!(ball.carry_start_tick, 82);
+        assert_eq!(ball.carry_start_position, ball.position);
+        ball.carry_opponents[0] = Some((11, ball.position));
+        ball.current_owner = None;
+        ball.tick_carry_tracker(&mut events);
+        assert!(events.has_events());
+        assert_eq!(ball.carry_opponents, [None; 3]);
+    }
 
     #[test]
     fn record_completed_pass_populates_snapshot() {

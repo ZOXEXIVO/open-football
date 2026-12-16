@@ -825,13 +825,16 @@ impl PassEvaluator {
 
         // Calculate individual factors
         let distance_factor = Self::calculate_distance_factor(pass_distance, passer);
-        let angle_factor = Self::calculate_angle_factor(ctx, passer, receiver);
+        let direction = pass_vector / pass_distance;
+        let angle_factor = Self::calculate_angle_factor(ctx, passer, direction);
         let pressure_factor = Self::calculate_pressure_factor(ctx, passer);
         let receiver_positioning = Self::calculate_receiver_positioning(ctx, receiver);
-        let passer_ability = Self::calculate_passer_ability(ctx, passer, pass_distance);
+        let (short, long) = Self::passing_composites(ctx, passer);
+        let passer_ability = Self::calculate_passer_ability(short, long, pass_distance);
         let receiver_ability = Self::calculate_receiver_ability(ctx, receiver);
         let tactical_value = Self::calculate_tactical_value(ctx, receiver);
-        let interception_risk = Self::calculate_interception_risk(ctx, passer, receiver);
+        let interception_risk =
+            Self::calculate_interception_risk(ctx, passer, direction, pass_distance, short);
 
         let factors = PassFactors {
             distance_factor,
@@ -978,18 +981,18 @@ impl PassEvaluator {
     fn calculate_angle_factor(
         ctx: &StateProcessingContext,
         passer: &MatchPlayer,
-        receiver: &MatchPlayerLite,
+        pass_direction: Vector3<f32>,
     ) -> f32 {
         let cfg = PassEvaluatorConfig::default();
-        let pass_direction = (receiver.position - passer.position).normalize();
         let passer_velocity = ctx.tick_context.positions.players.velocity(passer.id);
 
-        if passer_velocity.norm() < cfg.stationary_velocity_threshold {
+        let speed = passer_velocity.norm();
+        if speed < cfg.stationary_velocity_threshold {
             // Standing still - can pass in any direction easily
             return cfg.stationary_angle_factor;
         }
 
-        let facing_direction = passer_velocity.normalize();
+        let facing_direction = passer_velocity / speed;
         let dot_product = pass_direction.dot(&facing_direction);
         cfg.angle_factor_from_dot(dot_product)
     }
@@ -1152,18 +1155,13 @@ impl PassEvaluator {
     /// mitigation are applied consistently. The composite already
     /// accounts for condition via `effective_skill`, so we no longer
     /// multiply by a raw condition factor.
-    fn calculate_passer_ability(
-        ctx: &StateProcessingContext,
-        passer: &MatchPlayer,
-        distance: f32,
-    ) -> f32 {
+    fn calculate_passer_ability(short: f32, long: f32, distance: f32) -> f32 {
         // Distance blend: short passes weighted toward `passing_execution`
         // (technique-led), long passes weighted toward `long_passing`
         // (vision-led). Crossover at ~80u so the weighting transitions
         // smoothly across the field. Only the blend depends on the
         // candidate — the two composites are memoized per (passer, tick).
         let long_weight = (distance / 80.0).clamp(0.0, 1.0);
-        let (short, long) = Self::passing_composites(ctx, passer);
         let composite = short * (1.0 - long_weight) + long * long_weight;
         // Floor lowered 0.30 → 0.05 so a sub-5 passer is meaningfully
         // worse than a 10/20 passer — the downstream success formula
@@ -1389,28 +1387,6 @@ impl PassEvaluator {
         risk.clamp(0.0, 1.0)
     }
 
-    /// **The chance the ball is cut out on the way**, priced with the
-    /// contest the ball will actually run — [`InterceptionContest`], one
-    /// roll per man it draws level with, at his reach, at the pace this
-    /// pass will be struck at, with the time he has to read it — and with
-    /// the ground he can make toward the line in that time, since the
-    /// defender who cuts a pass out was rarely standing on its line when
-    /// it was struck. So the passer's picture of a lane is what the
-    /// defenders can reach, not a narrower one of his own.
-    ///
-    /// It used to count opponents inside 3-7u of the line, ignore the
-    /// first 20u of it, and map the count to a band (1 → 0.55). Booked
-    /// over 100 fixtures at L14 once the defenders could take a ball,
-    /// 797 passes a match drew level with an opponent 0.47 m off their
-    /// line, 4.6 m short of a receiver this evaluator scored as free.
-    fn calculate_interception_risk(
-        ctx: &StateProcessingContext,
-        passer: &MatchPlayer,
-        receiver: &MatchPlayerLite,
-    ) -> f32 {
-        Self::lane_risk(ctx, passer, receiver.position)
-    }
-
     /// The chance a ground ball from `passer` to `target` is cut out or
     /// blocked on the way — the price every pass decision reads, through
     /// `PlayerOps::has_clear_pass` or this evaluator's own scoring. Both
@@ -1428,12 +1404,41 @@ impl PassEvaluator {
     ) -> f32 {
         let pass_vector = target - passer.position;
         let pass_distance = pass_vector.norm();
-        let Some(direction) = pass_vector.try_normalize(1.0e-4) else {
+        if pass_distance <= 1.0e-4 {
             return 0.0;
-        };
-        let pace = Ball::pass_pace(pass_distance, &ctx.context.conditions);
+        }
+        let direction = pass_vector / pass_distance;
         let minute = sc::minute_from_ms(ctx.context.total_match_time);
         let delivery = sc::passing_execution(passer, minute);
+        Self::calculate_interception_risk(ctx, passer, direction, pass_distance, delivery)
+    }
+
+    /// **The chance the ball is cut out on the way**, priced with the
+    /// contest the ball will actually run — [`InterceptionContest`], one
+    /// roll per man it draws level with, at his reach, at the pace this
+    /// pass will be struck at, with the time he has to read it — and with
+    /// the ground he can make toward the line in that time, since the
+    /// defender who cuts a pass out was rarely standing on its line when
+    /// it was struck. So the passer's picture of a lane is what the
+    /// defenders can reach, not a narrower one of his own.
+    ///
+    /// It used to count opponents inside 3-7u of the line, ignore the
+    /// first 20u of it, and map the count to a band (1 → 0.55). Booked
+    /// over 100 fixtures at L14 once the defenders could take a ball,
+    /// 797 passes a match drew level with an opponent 0.47 m off their
+    /// line, 4.6 m short of a receiver this evaluator scored as free.
+    fn calculate_interception_risk(
+        ctx: &StateProcessingContext,
+        passer: &MatchPlayer,
+        direction: Vector3<f32>,
+        pass_distance: f32,
+        delivery: f32,
+    ) -> f32 {
+        if pass_distance <= 1.0e-4 {
+            return 0.0;
+        }
+        let pace = Ball::pass_pace(pass_distance, &ctx.context.conditions);
+        let minute = sc::minute_from_ms(ctx.context.total_match_time);
 
         let field_width = ctx.context.field_size.width as f32;
         let line = passer.side.map(|side| StrikeLine {
@@ -1459,6 +1464,14 @@ impl PassEvaluator {
             // He was priced from where he stands NOW, which is where he
             // stood at the strike — the passer is deciding before it.
             let perp = (to_opponent - direction * along).norm();
+            // A ground pass and its blocker share this perpendicular.
+            // For a lifted line the block uses only XY, so keep its own
+            // projection. An interception can close at most STEP_IN.
+            let can_block =
+                direction.z != 0.0 || to_opponent.z != 0.0 || perp <= PassBlock::MAX_OFFSET;
+            if !can_block && perp >= InterceptionContest::STEP_IN + InterceptionContest::REACH {
+                continue;
+            }
             let arrives = along / pace;
             let take = store.get(opponent.id).map_or(0.0, |man| {
                 let miss =
@@ -1470,7 +1483,7 @@ impl PassEvaluator {
                     miss,
                     pace,
                     arrives,
-                    1.0,
+                    0.0,
                     man.read,
                     delivery,
                     InterceptionContest::is_set_for_it(perp),
@@ -1478,11 +1491,13 @@ impl PassEvaluator {
             });
             // The same man can get a leg to it instead of taking it, and
             // the ball runs both contests: he is worth whichever stops it.
-            let block = match (&line, ctx.context.players.by_id(opponent.id)) {
-                (Some(line), Some(record)) => {
-                    PassBlock::priced(line, &opponent, record, minute, field_width)
-                }
-                _ => 0.0,
+            let block = if can_block
+                && let Some(line) = &line
+                && let Some(record) = ctx.context.players.by_id(opponent.id)
+            {
+                PassBlock::priced(line, &opponent, record, minute, field_width)
+            } else {
+                0.0
             };
             risk = risk.max(1.0 - (1.0 - take) * (1.0 - block));
         }
@@ -1596,32 +1611,9 @@ impl PassEvaluator {
 
     /// The personality rolls that colour every candidate in one scan.
     fn congestion_penalty(ctx: &StateProcessingContext, teammate: &MatchPlayerLite) -> f32 {
-        // CONGESTION PENALTY: Heavily penalize passing into crowded areas.
-        // Opponents near the receiver are weighted more heavily than teammates,
-        // and close opponents are weighted much more than distant ones.
-        let nearby_teammates_count = ctx
-            .tick_context
-            .grid
-            .teammates(teammate.id, 0.0, 50.0)
-            .count();
-        // One opponent walk instead of two: grid membership is
-        // decided on `dist_sq <= r²` and the yielded distance is the
-        // correctly-rounded sqrt, so `dist <= 30.0` splits the r=60
-        // result set exactly like a separate r=30 query (30² = 900
-        // is exact in f32).
-        let mut close_opponents_count: usize = 0;
-        let mut medium_opponents_count: usize = 0;
-        for (_, dist) in ctx.tick_context.grid.opponents(teammate.id, 60.0) {
-            if dist <= 30.0 {
-                close_opponents_count += 1;
-            } else {
-                medium_opponents_count += 1;
-            }
-        }
-
-        // Close opponents count triple — passing into tight marking is very risky
-        let weighted_nearby =
-            nearby_teammates_count + close_opponents_count * 3 + medium_opponents_count;
+        let (teammates, opponents, close) = ctx.tick_context.grid.congestion_counts(teammate.id);
+        // Close opponents already appear in the total and count three times.
+        let weighted_nearby = teammates + opponents + 2 * close;
 
         match weighted_nearby {
             0 => 1.8,  // Completely isolated — excellent target

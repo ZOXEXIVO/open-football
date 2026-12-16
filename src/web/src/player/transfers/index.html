@@ -32,17 +32,11 @@
                         {% endif %}
                     </span>
                 </div>
-                {% if !transfer_status.reason.is_empty() %}
-                <div class="fm-pt-info-row">
-                    <span class="fm-pt-label">{{ i18n.t("reason") }}</span>
-                    <span class="fm-pt-value">{{ transfer_status.reason }}</span>
-                </div>
-                {% endif %}
             </div>
         </div>
     </section>
 
-    {% if let Some(listing) = listing %}
+    {% if !listings.is_empty() %}
     <section class="fm-panel fm-pt-section">
         <div class="fm-panel-head">
             <h3>{{ i18n.t("transfer_listings") }}</h3>
@@ -54,15 +48,19 @@
                     <th class="pt-price">{{ i18n.t("asking_price") }}</th>
                     <th class="pt-date">{{ i18n.t("date") }}</th>
                     <th class="pt-lstatus">{{ i18n.t("status") }}</th>
+                    <th>{{ i18n.t("reason") }}</th>
                 </tr>
             </thead>
             <tbody>
+                {% for listing in listings %}
                 <tr>
                     <td class="pt-type">{{ i18n.t(&listing.listing_type_key) }}</td>
                     <td class="pt-price">{{ listing.asking_price }}</td>
                     <td class="pt-date">{{ listing.listed_date }}</td>
                     <td class="pt-lstatus"><span class="fm-pt-badge{% if listing.status_key == "listing_status_available" %} fm-pt-badge-listed{% else if listing.status_key == "listing_status_negotiating" %} fm-pt-badge-interest{% else if listing.status_key == "listing_status_completed" %} fm-pt-badge-agreed{% else %} fm-pt-badge-none{% endif %}">{{ i18n.t(&listing.status_key) }}</span></td>
+                    <td>{{ listing.reason }}</td>
                 </tr>
+                {% endfor %}
             </tbody>
         </table>
     </section>

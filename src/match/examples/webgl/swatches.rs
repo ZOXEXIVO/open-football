@@ -66,11 +66,11 @@ impl Swatches {
         let mut targets = Targets::default();
         let quality = surface.quality(Footprint::Roomy);
         targets.fit(surface, &mut Stage::new(&quality, None), &quality, 0., 0.)?;
-        targets.begin()?;
+        let size = targets.begin()?;
         let eye = Vec3::Y * 4.;
         let projection = perspective(2. * 0.25f32.atan(), 3., 0.24, 1000.)
             * look_at_mat4(eye, Vec3::ZERO, Vec3::NEG_Z);
-        daylight.begin(surface, projection, eye, Some(sun))?;
+        daylight.begin(surface, size, projection, eye, Some(sun))?;
         tiles.draw(surface, Held::Ground, |m| {
             daylight.material(gl, m, quality.samples())
         })?;

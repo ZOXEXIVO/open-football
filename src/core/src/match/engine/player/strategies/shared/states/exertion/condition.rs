@@ -14,12 +14,10 @@ use std::marker::PhantomData;
 /// re-derived — five divisions — for every player on every tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FatigueLoad {
-    key: (u32, u32, i16, u32, i16),
+    key: (u32, u32, u32, i16, i16),
     stamina_factor: f32,
     fitness_factor: f32,
-    chronic_mult: f32,
-    debt_mult: f32,
-    jaded_mult: f32,
+    exertion_mult: f32,
 }
 
 impl FatigueLoad {
@@ -38,12 +36,12 @@ impl FatigueLoad {
     }
 
     #[inline]
-    fn key(player: &MatchPlayer) -> (u32, u32, i16, u32, i16) {
+    fn key(player: &MatchPlayer) -> (u32, u32, u32, i16, i16) {
         (
             player.skills.physical.stamina.to_bits(),
             player.skills.physical.natural_fitness.to_bits(),
-            player.player_attributes.fitness,
             player.starting_recovery_debt.to_bits(),
+            player.player_attributes.fitness,
             player.player_attributes.jadedness,
         )
     }
@@ -68,6 +66,10 @@ impl FatigueLoad {
         // bookkeeping.
         let debt01 = (recovery_debt / 1_500.0).clamp(0.0, 1.0);
 
+        let chronic_mult = 1.15 - chronic_fitness01 * 0.25;
+        let debt_mult = 1.0 + debt01 * 0.35;
+        let jaded_mult = 1.0 + (jadedness as f32 / 10_000.0).clamp(0.0, 1.0) * 0.20;
+
         FatigueLoad {
             key: Self::key(player),
             // Stamina affects how tired the player gets (better stamina =
@@ -76,9 +78,7 @@ impl FatigueLoad {
             stamina_factor: 1.5 - (stamina_skill / 20.0),
             // Natural fitness affects recovery and fatigue resistance
             fitness_factor: 1.3 - (natural_fitness / 20.0) * 0.6,
-            chronic_mult: 1.15 - chronic_fitness01 * 0.25,
-            debt_mult: 1.0 + debt01 * 0.35,
-            jaded_mult: 1.0 + (jadedness as f32 / 10_000.0).clamp(0.0, 1.0) * 0.20,
+            exertion_mult: chronic_mult * debt_mult * jaded_mult,
         }
     }
 }
@@ -149,9 +149,7 @@ impl<T: ActivityIntensityConfig> ConditionProcessor<T> {
         let FatigueLoad {
             stamina_factor,
             fitness_factor,
-            chronic_mult,
-            debt_mult,
-            jaded_mult,
+            exertion_mult,
             ..
         } = *load;
 
@@ -269,7 +267,7 @@ impl<T: ActivityIntensityConfig> ConditionProcessor<T> {
         // any extra credit). Applying them to negative changes would
         // also cancel each other out in odd ways.
         let load_mult = if combined_fatigue > 0.0 {
-            chronic_mult * debt_mult * jaded_mult
+            exertion_mult
         } else {
             1.0
         };
@@ -287,8 +285,8 @@ impl<T: ActivityIntensityConfig> ConditionProcessor<T> {
         ctx.player.fatigue_accumulator += condition_change_f;
 
         // Only apply when accumulator reaches a full integer point
-        let condition_change = ctx.player.fatigue_accumulator as i16;
-        if condition_change != 0 {
+        if ctx.player.fatigue_accumulator.abs() >= 1.0 {
+            let condition_change = ctx.player.fatigue_accumulator as i16;
             ctx.player.fatigue_accumulator -= condition_change as f32;
 
             let old_condition = ctx.player.player_attributes.condition;

@@ -186,6 +186,7 @@ fn a_january_loan_retains_only_borrower_evidence_across_the_season_rollover() {
         date: arrival,
         loan_contract,
         borrowing_club_id: 7,
+        borrowing_country_id: 1,
         parent_league_reputation: 3_000,
     });
     let mut league = starter;

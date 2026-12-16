@@ -27,7 +27,6 @@ impl Player {
                 Some(LoanOutReason::FinancialRelief | LoanOutReason::Surplus)
             )
             && limit.is_none_or(|s| s >= 1.0)
-            && !contract.is_transfer_listed
             && self.open_to_placement(date);
         LoanSupport {
             minimum: limit.map_or(0, |share| {

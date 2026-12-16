@@ -426,3 +426,238 @@ fn purchase_d17() {
 
 mod handover;
 mod recruitment;
+
+#[test]
+fn appreciation_compares_the_guaranteed_fee_once_in_the_same_spell() {
+    use crate::transfers::deal::TransferClause;
+    use crate::transfers::loan::LoanValuation;
+    let c = January::country();
+    let mut loan = (*January::loan(&c)).clone();
+    let value = LoanValuation {
+        spell: loan.spell,
+        opening: 200_000.0,
+        current: 300_000.0,
+    };
+    let owner = loan.authority.as_mut().unwrap();
+    owner.protected = true;
+    owner.valuation = Some(value);
+    owner.price = 1_500_000.0;
+    for (fee, split, accept) in [
+        (300_000.0, true, true),
+        (299_999.0, false, false),
+        (250_000.0, true, false),
+        (345_000.0, false, true),
+    ] {
+        let amount = CurrencyValue::new(50_000.0, Currency::Usd);
+        let mut n = January::talk(2);
+        n.current_offer = January::offer(2, fee).with_clause(if split {
+            TransferClause::Installments(amount, 2)
+        } else {
+            TransferClause::PromotionBonus(amount)
+        });
+        let proposal = LoanPurchase::propose(&n, &c, &loan, January::end());
+        assert_eq!(proposal.is_ok(), accept);
+        if let Ok(p) = proposal {
+            n.after_loan = Some(Box::new(p));
+            n.review_loan_fee(Some(value), January::today());
+            assert!(n.must_accept_fee());
+            n.review_loan_fee(
+                Some(LoanValuation {
+                    current: fee + 1.0,
+                    ..value
+                }),
+                January::today() + Duration::days(1),
+            );
+            assert!(!n.must_accept_fee());
+        }
+    }
+}
+
+impl January {
+    fn two_pending_bids() -> SimulatorData {
+        use crate::country::result::transfers::{NegotiationPass, types::TransferActivitySummary};
+        use crate::transfers::deal::NegotiationPhase;
+        use crate::transfers::loan::LoanOpening;
+        let day = January::today();
+        let mut c = January::country();
+        let start = TestDate::on(2026, 7, 1);
+        let at_departure = TestPlayer::new(44)
+            .on(start)
+            .age(19)
+            .contract_until(45_000, TestDate::on(2029, 6, 30))
+            .build();
+        let opening = LoanOpening::read(&c, &c.clubs[0], &at_departure, start);
+        opening.register(c.player_mut(44).unwrap(), 2);
+        let mut target =
+            PlayerSummaryBuilder::one(&c, c.club(2).unwrap(), c.player(44).unwrap(), day).unwrap();
+        let loan = Arc::make_mut(target.loan.as_mut().unwrap());
+        let owner = loan.authority.as_mut().unwrap();
+        let value = owner.valuation.unwrap();
+        assert!(value.current > value.opening, "{value:?}");
+        assert!(!owner.listed);
+        owner.protected = true;
+        owner.price = value.current * 3.0;
+        let rival = c.clubs.pop().unwrap();
+        let mut abroad = TestCountry::new(3)
+            .name("France")
+            .code("fr")
+            .clubs(vec![rival])
+            .build();
+        abroad.transfer_market.transfer_window_open = true;
+        for (c, buyer) in [(&mut c, 2), (&mut abroad, 3)] {
+            let id = c
+                .bid_after_loan(
+                    &target,
+                    January::offer(buyer, value.current),
+                    TransferReason::default(),
+                    &MarketMap::default(),
+                    day,
+                )
+                .unwrap();
+            let n = c.transfer_market.negotiations.get_mut(&id).unwrap();
+            n.phase_expiry = day;
+            assert!(n.must_accept_fee() && n.is_unsolicited);
+        }
+        let mut world = January::world(vec![c, abroad]);
+        NegotiationPass::decide_seller_fees(&mut world, day);
+        for c in &mut world.continents[0].countries {
+            NegotiationPass::resolve_pending_negotiations(
+                c,
+                day,
+                &MarketMap::default(),
+                &[],
+                &mut TransferActivitySummary::new(),
+            );
+            assert_eq!(c.transfer_market.negotiations.len(), 1);
+            for n in c.transfer_market.negotiations.values_mut() {
+                assert!(matches!(n.phase, NegotiationPhase::ClubNegotiation { .. }));
+                n.phase_expiry = day;
+            }
+        }
+        world
+    }
+
+    fn two_qualifying_bids() -> SimulatorData {
+        use crate::country::result::transfers::NegotiationPass;
+        use crate::transfers::deal::NegotiationPhase;
+        let mut world = Self::two_pending_bids();
+        let before = world.club(1).unwrap().finance.balance.balance;
+        NegotiationPass::decide_seller_fees(&mut world, Self::today());
+        for c in &world.continents[0].countries {
+            let n = c.transfer_market.negotiations.values().next().unwrap();
+            assert!(matches!(n.phase, NegotiationPhase::PersonalTerms { .. }));
+            assert_eq!(n.seller_agreement, Some(SellerAgreement::AppreciatedLoan));
+            assert_eq!(
+                n.current_offer.base_fee.amount,
+                n.loan_fee_review.as_ref().unwrap().value.current
+            );
+            assert!(c.transfer_market.listings.is_empty());
+            assert!(c.transfer_market.transfer_history.is_empty());
+        }
+        assert_eq!(before, world.club(1).unwrap().finance.balance.balance);
+        assert!(world.player(44).unwrap().is_on_loan());
+        world
+    }
+}
+
+#[test]
+fn both_qualifying_fees_leave_the_choice_to_the_player_and_only_the_signed_price_is_paid() {
+    use crate::club::player::statistics::TestDisplay;
+    use crate::country::result::CountryResult;
+    use crate::transfers::deal::NegotiationRejectionReason;
+    use crate::transfers::loan::LoanValuation;
+    let day = January::today();
+    for choice in [None, Some(2), Some(3)] {
+        let mut data = January::two_qualifying_bids();
+        for talk in data.continents[0]
+            .countries
+            .iter_mut()
+            .flat_map(|c| c.transfer_market.negotiations.values_mut())
+        {
+            if choice.is_none() {
+                talk.reject_with_reason(NegotiationRejectionReason::PlayerRejectedPersonalTerms);
+            } else {
+                let deal = talk.after_loan.as_mut().unwrap();
+                deal.preference = Some(if choice == Some(talk.buying_club_id) {
+                    0.8
+                } else {
+                    0.4
+                });
+                deal.state = PurchaseState::Cleared;
+                talk.advance_to_medical(day);
+            }
+        }
+        data.confirm_future_purchases(day);
+        let player = data.player(44).unwrap();
+        assert_eq!(player.future_purchase.map(|p| p.buyer), choice);
+        assert!(player.is_on_loan());
+        for c in &data.continents[0].countries {
+            assert!(c.transfer_market.transfer_history.is_empty());
+            let n = c.transfer_market.negotiations.values().next().unwrap();
+            assert_eq!(n.delivery_pending(), Some(n.buying_club_id) == choice);
+            if Some(n.buying_club_id) != choice {
+                assert!(!n.reserves_arrival());
+            }
+        }
+        let Some(signed) = player.future_purchase else {
+            continue;
+        };
+        let fee = data
+            .country(signed.id.country)
+            .unwrap()
+            .transfer_market
+            .negotiations[&signed.id.negotiation]
+            .current_offer
+            .base_fee
+            .amount;
+        let later = day + Duration::days(30);
+        let player = data.player_mut(44).unwrap();
+        TestDisplay::at_level(player, later, 160);
+        let updated = LoanValuation::read(player, signed.id.spell, later).unwrap();
+        assert_ne!(updated.current, fee);
+        data.settle_future_purchases(later);
+        assert!(data.player(44).unwrap().is_on_loan());
+        assert!(
+            data.country(1)
+                .unwrap()
+                .transfer_market
+                .transfer_history
+                .is_empty()
+        );
+        CountryResult::process_loan_returns(&mut data, 1, signed.arrival);
+        for _ in 0..2 {
+            data.settle_future_purchases(signed.arrival);
+        }
+        assert_eq!(data.player_with_team(44).unwrap().1.club_id, signed.buyer);
+        let history: Vec<_> = data.continents[0]
+            .countries
+            .iter()
+            .flat_map(|c| &c.transfer_market.transfer_history)
+            .collect();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].fee.amount, fee);
+        assert_eq!(history[0].transfer_date, signed.arrival);
+    }
+}
+
+#[test]
+fn the_live_fee_decision_rechecks_the_players_value_for_each_country() {
+    use crate::club::player::statistics::TestDisplay;
+    use crate::country::result::transfers::NegotiationPass;
+    use crate::transfers::loan::LoanValuation;
+    let mut world = January::two_pending_bids();
+    let day = January::today() + Duration::days(1);
+    let player = world.player_mut(44).unwrap();
+    TestDisplay::at_level(player, day, 160);
+    let live = LoanValuation::read(player, player.loan_spell_id(2).unwrap(), day).unwrap();
+    NegotiationPass::decide_seller_fees(&mut world, day);
+    for c in &world.continents[0].countries {
+        let n = c.transfer_market.negotiations.values().next().unwrap();
+        let decision = n.loan_fee_review.as_ref().unwrap();
+        assert_eq!(decision.date, day);
+        assert_eq!(decision.value, live);
+        assert!(decision.fee < live.current);
+        assert!(!decision.mandatory);
+        assert_ne!(n.seller_agreement, Some(SellerAgreement::AppreciatedLoan));
+    }
+}

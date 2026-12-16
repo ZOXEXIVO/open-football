@@ -66,7 +66,13 @@ The netting behind each goal SHALL be textured as a grid of cords rather than a 
 - **THEN** the cord pattern on the net's surface shows the deformation moving, rather than an unchanging flat translucent plane
 
 ### Requirement: Turf is painted as a mown lawn with visible mowing stripes
-The pitch surface SHALL be rendered as a dense sward of individually oriented grass blades — mostly laid flat by mowing with a minority standing upright and a speckle of pale cut tips — and SHALL show alternating light/dark banding where the mow direction reverses from strip to strip. A plain field SHALL retain directional grass texture without imposed bands. Blade relief, cut tips, worn areas and paint edges SHALL remain fixed to the turf and resolve smoothly with distance.
+Healthy turf SHALL show dense, individually oriented grass blades, most laid flat by mowing, with some upright blades and scattered pale cut tips. Where mowing reverses between passes, the pitch SHALL show alternating light and dark bands. A plain field SHALL retain directional grass texture without imposed bands. Blade relief, cut tips, worn areas and paint edges SHALL remain fixed to the turf and resolve smoothly with distance.
+
+Within each pass, groups of flattened blades SHALL follow the cut with small, irregular differences between tufts. The dominant direction SHALL reverse on the next pass. Changes in color, relief and lighting SHALL preserve that direction without visible waves across the grass or ripples traveling with the camera.
+
+At normal broadcast distance, healthy turf SHALL show subtle, irregular changes in green tone, density and reflected light over areas several metres across. These variations SHALL extend through the mowing passes. Fine blade detail SHALL soften with distance without covering the field in uniform speckle or a glossy sheen.
+
+Worn patches SHALL change both the visible grass cover and the way the ground catches light. Compressed grass SHALL have less raised blade detail, thinning areas SHALL show broken tufts and dry stems, and exposed earth SHALL have a matte, granular appearance free of grass tips and mowing stripes.
 
 #### Scenario: A wide shot of the pitch is shown
 - **WHEN** the camera frames the whole playing surface of a well-kept striped field
@@ -76,6 +82,27 @@ The pitch surface SHALL be rendered as a dense sward of individually oriented gr
 - **WHEN** a low shot crosses the painted goal area, worn patches and adjacent grass before returning to the gantry
 - **THEN** blade clumps, flattened or exposed patches and paint over the grass are distinguishable nearby
 - **AND** the wide view has no visible tile boundaries, crawling grain, harsh repeating scratches or flashing markings
+
+#### Scenario: Following the cut at grass level
+- **WHEN** the camera travels down a mowing pass and crosses into the next one
+- **THEN** nearby tufts have a coherent direction within the pass and lie the other way across the soft transition
+- **AND** the grain has no visible swirls, periodic bends or repeated grid of clumps
+
+#### Scenario: Panning and zooming over the same patch
+- **WHEN** a broadcast pan and a low oblique camera move across a striped field and a plain field, including while playback is paused
+- **THEN** the same tufts and worn areas stay in place as finer detail fades smoothly with distance
+- **AND** there are no traveling light bands, rippling shadows in the grass, shimmering edges or artificial stripes on the plain field
+
+#### Scenario: The broadcast follows a pass across open grass
+- **WHEN** a sideline camera frames play between the penalty area and halfway, with open grass in the foreground, on a plain and a striped field
+- **THEN** broader patches of denser and thinner growth remain visible as the fine texture softens toward the far touchline
+- **AND** no repeated flecks, regular weave or uniform yellow-green grain dominates the open grass
+- **AND** the ball, boots, contact shadows and white lines remain distinct in both sun and shade
+
+#### Scenario: The camera looks across a heavily worn patch
+- **WHEN** a low camera moves from healthy grass across the edge of a worn goalmouth to exposed ground and back
+- **THEN** the raised tips and directional highlights diminish through flattened tufts and dry stubble to dull earth
+- **AND** small clumps of surviving grass break up the transition without a hard outline, a smooth colour wash or a mowing stripe continuing across bare soil
 
 ### Requirement: The crowd is painted as individually distinguishable spectators
 When the crowd is enabled, stand seating SHALL show spectators wearing mostly neutral, desaturated coats, with the home club's colors worn only in blocks tied to allegiance and the visiting club's colors worn only in the away end. Each spectator's head SHALL be textured as a full wrapped head (front, sides, and back) with the more detailed painting concentrated on the front-facing quarter, so faces remain legible at typical broadcast distance. Clothing SHALL show distinct collars, folds and combinations of outerwear, hats and scarves. These features SHALL stay with their wearers throughout the replay.

@@ -154,13 +154,23 @@ impl<'b> TeamOperationsImpl<'b> {
     /// What THIS player is responsible for defensively. `HoldZone` when
     /// nothing has been assigned, which is the pre-plan behaviour.
     pub fn my_duty(&self) -> DefensiveDuty {
+        self.duty_from(|| self.defensive_plan())
+    }
+
+    #[inline]
+    fn duty_from<'a>(&self, plan: impl FnOnce() -> &'a DefensivePlan) -> DefensiveDuty {
         // The plan refreshes four times a second and possession does not wait
         // for it: a side that has just won the ball still holds its marks for
         // up to 250 ms, and every one of them is a door `Marking` refuses.
-        if self.is_control_ball() {
-            return DefensiveDuty::HoldZone;
-        }
-        self.defensive_plan().duty_of(self.ctx.player.id)
+        let id = self.ctx.player.id;
+        let reads = &self.ctx.tick_context.decision;
+        reads.read(id, &reads.duty, || {
+            if self.is_control_ball() {
+                DefensiveDuty::HoldZone
+            } else {
+                plan().duty_of(id)
+            }
+        })
     }
 
     /// The opponent this player is man-marking, resolved to a live
@@ -170,14 +180,23 @@ impl<'b> TeamOperationsImpl<'b> {
         self.opponent(self.my_duty().target()?)
     }
 
+    /// Keep a runner available for a cutback covered even when the ball
+    /// goes beyond him. Possession can change between plan refreshes.
+    pub fn has_box_mark(&self) -> bool {
+        self.my_mark().is_some_and(|man| {
+            !man.has_ball(self.ctx)
+                && self
+                    .ctx
+                    .context
+                    .penalty_area(self.ctx.player.side == Some(PlayerSide::Left))
+                    .contains(&man.position)
+        })
+    }
+
     /// The opponent with this id, resolved to a live position. `None`
     /// once he has left the pitch.
     fn opponent(&self, id: u32) -> Option<MatchPlayerLite> {
-        self.ctx
-            .players()
-            .opponents()
-            .all()
-            .find(|opp| opp.id == id)
+        self.ctx.players().opponents().by_id(id)
     }
 
     /// Where this player should be standing to do his duty: goal-side of
@@ -188,6 +207,10 @@ impl<'b> TeamOperationsImpl<'b> {
     /// This is the single geometry that replaces the shared `ball_x ± 24`
     /// every defender used to steer at — see `teamplay::defence`.
     pub fn my_duty_anchor(&self) -> Option<Vector3<f32>> {
+        self.duty_anchor(self.my_duty())
+    }
+
+    fn duty_anchor(&self, duty: DefensiveDuty) -> Option<Vector3<f32>> {
         let own_goal = self.ctx.ball().direction_to_own_goal();
         // The point of attack, in the same terms `DutyAssigner` nominated
         // over: the man on the ball, or — while the ball is travelling
@@ -207,7 +230,7 @@ impl<'b> TeamOperationsImpl<'b> {
                         .then_some(self.ctx.tick_context.positions.ball.position)
                 })
         };
-        match self.my_duty() {
+        match duty {
             DefensiveDuty::HoldZone => None,
             DefensiveDuty::Press => point_of_attack(),
             DefensiveDuty::Cover => {
@@ -239,10 +262,13 @@ impl<'b> TeamOperationsImpl<'b> {
     /// FINISH early instead, and put a forward inside 16.5 m of goal for
     /// 39% of a match. See `BoxMovement`.
     pub fn my_box_slot_target(&self) -> Option<Vector3<f32>> {
-        let slot = self.my_box_slot()?;
+        self.my_box_slot().map(|slot| self.box_slot_target(slot))
+    }
+
+    fn box_slot_target(&self, slot: BoxSlot) -> Vector3<f32> {
         #[cfg(feature = "match-logs")]
         PlanDiag::note_slot_tick();
-        Some(BoxMovement::hold(self.ctx, slot))
+        BoxMovement::hold(self.ctx, slot)
     }
 
     /// This side's live positional block.
@@ -279,22 +305,31 @@ impl<'b> TeamOperationsImpl<'b> {
     /// answer from the same global geometry and running to the same patch
     /// of grass.
     pub fn my_anchor(&self) -> Vector3<f32> {
-        if let Some(slot) = self.my_box_slot_target() {
-            return slot;
+        let reads = &self.ctx.tick_context.decision;
+        reads.read(self.ctx.player.id, &reads.anchor, || self.resolve_anchor())
+    }
+
+    fn resolve_anchor(&self) -> Vector3<f32> {
+        // All four assignments use the same snapshot of the plans. Resolve
+        // the player's delay and the history slot just once.
+        let id = self.ctx.player.id;
+        let (attack, defence) = self.plans_as_read();
+        if let Some(slot) = attack.slot_of(id) {
+            return self.box_slot_target(slot);
         }
         if !self.tactical().in_possession
-            && let Some(duty) = self.my_duty_anchor()
+            && let Some(duty) = self.duty_anchor(self.duty_from(|| defence))
         {
             return duty;
         }
-        if let Some(wide) = self.my_width_anchor() {
+        if let Some(wide) = self.width_anchor(&attack.wide) {
             return wide;
         }
         let place = self
             .shape()
-            .anchor_of(self.ctx.player.id)
+            .anchor_of(id)
             .unwrap_or(self.ctx.player.start_position);
-        if self.attack_plan().is_rest_defence(self.ctx.player.id) {
+        if attack.is_rest_defence(id) {
             return self.behind_the_ball(place);
         }
         place
@@ -352,8 +387,15 @@ impl<'b> TeamOperationsImpl<'b> {
     /// gets beyond him. Being outside is what makes the pass a simple
     /// one and the defender's decision a hard one.
     pub fn my_width_anchor(&self) -> Option<Vector3<f32>> {
-        let plan = self.attack_plan();
-        if !plan.wide.active {
+        self.width_anchor(self.wide_plan())
+    }
+
+    fn width_anchor(&self, wide: &WidePlan) -> Option<Vector3<f32>> {
+        if !wide.active {
+            return None;
+        }
+        let flank = wide.flank_of(self.ctx.player.id);
+        if flank.is_none() && !wide.is_overlap_runner(self.ctx.player.id) {
             return None;
         }
         let field_height = self.ctx.context.field_size.height as f32;
@@ -366,7 +408,7 @@ impl<'b> TeamOperationsImpl<'b> {
         // decorative.
         let hug = 0.35 + 0.65 * self.team_width_target().clamp(0.0, 1.0);
 
-        if let Some(flank) = plan.wide.flank_of(self.ctx.player.id) {
+        if let Some(flank) = flank {
             // Where on that flank is his own: on the paint, or a stride
             // inside it looking to come in.
             let anchor = WidePlan::width_anchor(block, flank, field_height, hug);
@@ -378,18 +420,15 @@ impl<'b> TeamOperationsImpl<'b> {
                 0.0,
             ));
         }
-        if plan.wide.is_overlap_runner(self.ctx.player.id) {
-            let flank = plan.wide.ball_flank;
-            let base = WidePlan::width_anchor(block, flank, field_height, hug);
-            let forward = self.ctx.player.side.map_or(1.0, |s| s.forward_dir_x());
-            let field_width = self.ctx.context.field_size.width as f32;
-            return Some(Vector3::new(
-                (base.x + forward * Self::OVERLAP_LEAD).clamp(14.0, field_width - 14.0),
-                (base.y + flank.sign() * Self::OVERLAP_OUTSIDE).clamp(10.0, field_height - 10.0),
-                0.0,
-            ));
-        }
-        None
+        let flank = wide.ball_flank;
+        let base = WidePlan::width_anchor(block, flank, field_height, hug);
+        let forward = self.ctx.player.side.map_or(1.0, |s| s.forward_dir_x());
+        let field_width = self.ctx.context.field_size.width as f32;
+        Some(Vector3::new(
+            (base.x + forward * Self::OVERLAP_LEAD).clamp(14.0, field_width - 14.0),
+            (base.y + flank.sign() * Self::OVERLAP_OUTSIDE).clamp(10.0, field_height - 10.0),
+            0.0,
+        ))
     }
 
     /// The depth a width assignment is held at — see
@@ -548,8 +587,8 @@ impl<'b> TeamOperationsImpl<'b> {
     }
 
     /// True when a genuine counter-attack window is open: we won the
-    /// ball within the last ~4 s AND the opponent is overcommitted
-    /// upfield (5+ of their players in OUR half — the same commitment
+    /// ball within the last six seconds and the opponent is overcommitted
+    /// upfield (4+ of their players in our half — the same commitment
     /// signal the defender counter-outlet pass uses). While open, the
     /// possession-stabilize window, the coach's prefer-possession mode
     /// and the minimum-hold gates all stand down: real teams break at
@@ -829,9 +868,8 @@ impl<'b> TeamOperationsImpl<'b> {
     // Determine if this player is the best positioned to chase the ball.
     // Memoized per (player, tick): `should_follow_waypoints` asks this on
     // nearly every off-ball velocity evaluation and the state decision
-    // trees ask again in the same tick — the full teammate scan below is
-    // deterministic over the frozen tick snapshot, so one compute per
-    // player per tick is bit-identical.
+    // trees ask again in the same tick. The chase table is frozen for
+    // all these readers.
     pub fn is_best_player_to_chase_ball(&self) -> bool {
         let player_id = self.ctx.player.id;
         let tick = self.ctx.current_tick();
@@ -872,10 +910,7 @@ impl<'b> TeamOperationsImpl<'b> {
             return false;
         };
         let chase = &self.ctx.tick_context.chase;
-        if !chase.may_go(self.ctx.player.id) {
-            return false;
-        }
-        let Some(my_cost) = chase.cost_of(self.ctx.player.id) else {
+        let Some(mine) = chase.row(self.ctx.player.id).filter(|r| r.eligible) else {
             return false;
         };
 
@@ -885,9 +920,8 @@ impl<'b> TeamOperationsImpl<'b> {
         // trees keep their own hysteresis. The dispatcher's election is
         // the strict one; this is the band around it.
         const TOLERANCE: f32 = 0.8;
-        let my_id = self.ctx.player.id;
-        !chase.rows().iter().any(|row| {
-            row.id != my_id && row.side == side && row.eligible && row.cost < my_cost * TOLERANCE
-        })
+        !chase
+            .best_other(side, mine.id)
+            .is_some_and(|other| other.cost < mine.cost * TOLERANCE)
     }
 }

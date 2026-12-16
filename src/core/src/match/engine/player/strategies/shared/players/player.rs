@@ -855,15 +855,11 @@ impl<'p> PlayerOperationsImpl<'p> {
         /// backwards out of the play.
         const SEPARATION_AUTHORITY: f32 = 0.6;
 
-        // Early exit: check if anyone is nearby before iterating
-        let players = self.ctx.players();
-        let teammates = players.teammates();
-        let opponents = players.opponents();
-
-        if !teammates.exists(SEPARATION_RADIUS) && !opponents.exists(OPP_SEPARATION_RADIUS) {
-            return Vector3::zeros();
-        }
-
+        let (teammates, opponents) = self.ctx.tick_context.grid.separation_neighbours(
+            self.ctx.player,
+            SEPARATION_RADIUS,
+            OPP_SEPARATION_RADIUS,
+        );
         let mut separation = Vector3::zeros();
         let player_pos = self.ctx.player.position;
 
@@ -871,20 +867,7 @@ impl<'p> PlayerOperationsImpl<'p> {
         // than cubic — at d=20 (half of radius) strength is 11.25 vs
         // 1.4 under cubic. Keeps the force meaningful across the whole
         // "could bunch here" band, not just at the very-close edge.
-        //
-        // The raw grid iterator already yields each neighbour's distance
-        // (same center / operand order as the `magnitude()` this loop
-        // used to recompute; player z is always 0 so the 2D and 3D norms
-        // are bit-equal). Same query the `nearby(SEPARATION_RADIUS)`
-        // wrapper issued — min distance 1.0 mirrors `nearby_range`.
-        let grid = &self.ctx.tick_context.grid;
-        for (other_player, distance) in grid.teammates_full(
-            self.ctx.player.id,
-            self.ctx.player.team_id,
-            player_pos,
-            1.0,
-            SEPARATION_RADIUS,
-        ) {
+        for (other_player, distance) in teammates {
             let to_other = other_player.position - player_pos;
 
             if distance > 0.0 {
@@ -909,23 +892,15 @@ impl<'p> PlayerOperationsImpl<'p> {
         // motion the user saw. Ball carriers get zero opponent
         // separation so state velocity (aim at goal / find a pass)
         // controls their movement cleanly.
-        let i_have_ball = self.ctx.ball().owner_id() == Some(self.ctx.player.id);
-        if !i_have_ball {
+        let carrier = self.ctx.ball().owner_id();
+        if carrier != Some(self.ctx.player.id) {
             // The carrier is the one opponent we never avoid. Marking,
             // Pressing, Tackling, Covering and Guarding all exist to get
             // TIGHT to the man on the ball — real defenders engage inside
             // a metre. Repelling them from that same man set the state's
             // intent directly against the avoidance term, which is how
             // those five states came to dominate the twitch table.
-            let carrier = self.ctx.ball().owner_id();
-            // Same raw-iterator distance reuse as the teammate loop; the
-            // opponents `nearby` wrapper had no minimum distance.
-            for (other_player, distance) in grid.opponents_full(
-                self.ctx.player.id,
-                self.ctx.player.team_id,
-                player_pos,
-                OPP_SEPARATION_RADIUS,
-            ) {
+            for (other_player, distance) in opponents {
                 if Some(other_player.id) == carrier {
                     continue;
                 }

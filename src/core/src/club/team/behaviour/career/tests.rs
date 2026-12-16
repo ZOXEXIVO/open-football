@@ -1,6 +1,8 @@
 use super::*;
 use crate::club::player::interaction::InteractionTone;
+use crate::club::player::mind::GoalKind;
 use crate::club::player::mind::access::{Blockage, CareerAccess};
+use crate::club::player::model::player::TransferRequestReason;
 use crate::club::team::behaviour::ManagerTalkType;
 use crate::transfers::loan::LoanPipeline;
 
@@ -42,6 +44,40 @@ impl FollowUp {
         };
         (club, talk, day)
     }
+}
+
+#[test]
+fn a_move_with_a_loan_alternative_has_one_reply_after_a_squad_change() {
+    let (mut club, talk, day) = FollowUp::owner(false);
+    let p = club.teams.teams[1].players.find_mut(200).unwrap();
+    let aim = p.mind.career.objective.as_mut().unwrap();
+    aim.action = Action::Move;
+    aim.reason = GoalKind::PlayFirstTeamFootball;
+    aim.fallback = Some(Action::SeekPlacement);
+    p.statuses.add(day, PlayerStatusType::Req);
+    p.transfer_request_reasons
+        .push(TransferRequestReason::WantsFirstTeamFootball);
+    assert!(p.open_to_placement(day));
+    assert!(!p.insists_on_sale(1, day));
+    club.answer_career_request(&talk, day);
+    let mut p = club.teams.teams[1].players.take_player(&200).unwrap();
+    let (_, reply, next) = p.mind.career.history.answer.unwrap();
+    assert_eq!(reply, CareerAnswer::FindLoan);
+    assert!(!p.career_discussion_due(next - Duration::days(1)));
+    p.mind.career.history.home.team = club.teams.teams[0].id;
+    club.teams.teams[0].players.add(p);
+    club.answer_career_request(&talk, next);
+    club.answer_career_request(&talk, next);
+    let p = club.teams.teams[0].players.find_mut(200).unwrap();
+    assert_eq!(p.interactions.entries.len(), 2);
+    assert_eq!(p.transfer_request_reasons.len(), 1);
+    assert_eq!(p.mind.career.history.answer.unwrap().0, next);
+    p.mind.career.objective.as_mut().unwrap().fallback = Some(Action::DiscussRole);
+    assert!(!p.open_to_placement(next));
+    assert!(p.insists_on_sale(1, next));
+    assert!(!p.insists_on_sale(2, next));
+    p.statuses.remove(PlayerStatusType::Req);
+    assert!(!p.insists_on_sale(1, next));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use super::{
-    ContractRenewalManager, ProcessContractHandler, RenewalCandidate, WageStructureSnapshot,
+    ContractRenewalManager, ProcessContractHandler, RenewalCandidate, RenewingClub,
+    WageStructureSnapshot,
 };
 use crate::{Club, Player, PlayerContractProposal, PlayerResult};
 use chrono::NaiveDate;
@@ -34,6 +35,7 @@ impl ContractRenewalManager {
         };
         let (coach, skill, judgement) = Self::resolve_staff(main);
         let reputation = main.reputation.overall_score();
+        let owner = RenewingClub::of(club.id, Some(main));
         let budget = club
             .finance
             .wage_budget
@@ -53,7 +55,8 @@ impl ContractRenewalManager {
                 if due.contains(&player.id) {
                     let pending = player.mailbox.take_expiry_offer();
                     if player.pending_pre_contract().is_some() {
-                        if let Some(offer) = pending {
+                        if let Some(mut offer) = pending {
+                            offer.renewing_club = Some(owner);
                             Self::answer_expiry_offer(player, offer, date);
                         }
                         continue;
@@ -89,7 +92,8 @@ impl ContractRenewalManager {
         } in expiring
         {
             outstanding = outstanding.saturating_sub(u64::from(reserved));
-            let proposal = if let Some(terms) = pending {
+            let proposal = if let Some(mut terms) = pending {
+                terms.renewing_club = Some(owner);
                 terms
             } else {
                 let pricing = WageStructureSnapshot {
@@ -100,6 +104,7 @@ impl ContractRenewalManager {
                 };
                 let Some(terms) = Self::offer_for(
                     player,
+                    owner,
                     &candidate,
                     date,
                     skill,

@@ -113,6 +113,7 @@ fn a_clipped_recording_holds_the_goals_and_nothing_else() {
     // or a missing clip for one that did — is a leak in the same wiring the
     // goals go through.
     let chances = &result.chances;
+    assert!(chances.len() <= HighlightSelector::PER_MATCH);
     for team in [
         result.left_team_players.team_id,
         result.right_team_players.team_id,

@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
+use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::DefensiveSlot;
 use crate::r#match::engine::result::Score;
@@ -19,7 +20,7 @@ use crate::r#match::player::strategies::forwarders::states::creating_space::Forw
 use crate::r#match::player::strategies::midfielders::states::intercepting::MidfielderInterceptingState;
 use crate::r#match::player::strategies::midfielders::states::returning::MidfielderReturningState;
 use crate::r#match::player::transition::TransitionSource;
-use crate::r#match::shared_states::{LooseBallChase, TackleEngagement};
+use crate::r#match::shared_states::{Interception, LooseBallChase, TackleEngagement};
 use crate::r#match::{
     DefenceRefreshInputs, DefensivePlan, GameTickContext, MatchContext, MatchField,
     MatchPlayerCollection, PlayerSide, StateProcessingContext, StateProcessingHandler,
@@ -153,8 +154,73 @@ impl<'a> Decision<'a> {
 
 // ── A player commits to an interception only for a ball he can contest ──
 
-/// Whether his side sends him after it is the election's, as the
-/// dispatcher's; what he does not do is commit to cutting it out.
+#[test]
+fn all_outfield_roles_step_across_an_incoming_pass_only_while_it_is_reachable() {
+    let (field, _) = empty_pitch();
+    for (id, group, intercept) in [
+        (
+            defender(&field),
+            PlayerFieldPositionGroup::Defender,
+            PlayerState::Defender(DefenderState::Intercepting),
+        ),
+        (
+            midfielder(&field),
+            PlayerFieldPositionGroup::Midfielder,
+            PlayerState::Midfielder(MidfielderState::Intercepting),
+        ),
+        (
+            forward(&field),
+            PlayerFieldPositionGroup::Forward,
+            PlayerState::Forward(ForwardState::Intercepting),
+        ),
+    ] {
+        let (mut field, context) = empty_pitch();
+        let target = away_man(&field, 9);
+        stand(&mut field, id, 390.0, 274.0);
+        stand(&mut field, target, 280.0, 270.0);
+        away_pass(&mut field, target, (400.0, 270.0), (280.0, 270.0));
+        let tick = GameTickContext::new(&field, &context.players);
+        let player = field.get_player_mut(id).unwrap();
+        let result = group.process(40, player, &context, &tick);
+        assert_eq!(player.state, intercept);
+        assert!(result.velocity.is_some_and(|v| v.y < 0.0), "{group:?}");
+        player.in_state_time = 3;
+        group.process(3, player, &context, &tick);
+        assert_eq!(player.in_state_time, 3);
+        field.ball.position.x = 385.0;
+        let decision = Decision::new(&field, &context);
+        assert!(!Interception::is_available(&decision.ctx(id, 4)));
+        field.ball.position.x = 400.0;
+        field.ball.pass_target_player_id = Some(id);
+        let decision = Decision::new(&field, &context);
+        assert!(!Interception::is_available(&decision.ctx(id, 4)));
+    }
+}
+
+#[test]
+fn reading_the_pass_sooner_changes_when_a_player_can_move() {
+    let (mut field, context) = empty_pitch();
+    let id = midfielder(&field);
+    let target = away_man(&field, 9);
+    stand(&mut field, id, 390.0, 270.0);
+    stand(&mut field, target, 280.0, 270.0);
+    away_pass(&mut field, target, (400.0, 270.0), (280.0, 270.0));
+    field.ball.last_release_position = Vector3::new(450.0, 270.0, 0.0);
+    field.ball.last_release_tick = field.ball.current_tick_cached - 25;
+    for (rating, ready) in [(4.0, false), (19.0, true)] {
+        let s = &mut field.get_player_mut(id).unwrap().skills;
+        s.mental.anticipation = rating;
+        s.mental.positioning = rating;
+        s.mental.concentration = rating;
+        s.mental.decisions = rating;
+        s.technical.marking = rating;
+        let decision = Decision::new(&field, &context);
+        assert_eq!(decision.tick.chase.may_go(id), ready, "rating {rating}");
+        assert_eq!(Interception::is_available(&decision.ctx(id, 40)), ready);
+    }
+}
+
+/// The elected player may still run toward the receiver to press.
 #[test]
 fn a_pass_he_cannot_reach_first_is_not_an_interception() {
     let (mut field, context) = empty_pitch();

@@ -9,11 +9,13 @@
 
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::DefenderState;
-use crate::r#match::defenders::states::shared::{DefensiveLine, Interception};
+use crate::r#match::defenders::states::shared::DefensiveLine;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::RestartHold;
 use crate::r#match::player::strategies::shared::team::WideChannel;
-use crate::r#match::shared_states::{MarkEngagement, RecoveryChallenge, TackleEngagement};
+use crate::r#match::shared_states::{
+    Interception, MarkEngagement, RecoveryChallenge, TackleEngagement,
+};
 use crate::r#match::{DefensiveDuty, MatchPlayerLite, StateChangeResult, StateProcessingContext};
 
 /// The rungs of the read, highest door first.
@@ -55,6 +57,30 @@ impl ReadLevel {
 pub struct DefenderRead;
 
 impl DefenderRead {
+    /// A counter follows a team regain. Receiving the ball again from
+    /// a team-mate during settled possession cannot start another one.
+    pub fn counter_target(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
+        if !ctx.team().counter_window()
+            || ctx.tick_context.ball.control_ticks > 100
+            || ctx.ball().preparing_to_pass()
+        {
+            return None;
+        }
+        let side = ctx.player.side?;
+        let width = ctx.context.field_size.width as f32;
+        let target = ctx.players().teammates().nearby_to_opponent_goal()?;
+        let distance = (target.position - ctx.player.position).xy().norm();
+        if side.attacking_progress_x(target.position.x, width) <= 0.5
+            || side.forward_delta(ctx.player.position.x, target.position.x) < 50.0
+            || distance > 350.0
+            || !ctx.player().passing().looks_onside(&target)
+            || !ctx.player().has_clear_pass(target.id)
+        {
+            return None;
+        }
+        Some(target)
+    }
+
     /// Check if nearby teammates are tired (average condition below 40).
     /// Both the passing and running states ask this before choosing a
     /// safe short option.
@@ -185,16 +211,11 @@ impl DefenderRead {
     /// the next tick — so a state never starts a chase it will refuse —
     /// and the contest test for a ball in flight that is coming to him.
     fn loose_ball(ctx: &StateProcessingContext) -> Option<DefenderState> {
-        if PlayerFieldPositionGroup::should_force_takeball(
-            PlayerFieldPositionGroup::Defender,
-            ctx.player,
-            ctx.context,
-            ctx.tick_context,
-        ) {
-            return Some(DefenderState::TakeBall);
+        if Interception::is_available(ctx) {
+            return Some(DefenderState::Intercepting);
         }
-        (Interception::is_available(ctx) && ctx.ball().is_towards_player_with_angle(0.8))
-            .then_some(DefenderState::Intercepting)
+        ctx.should_chase(PlayerFieldPositionGroup::Defender)
+            .then_some(DefenderState::TakeBall)
     }
 
     /// He is the man for the carrier: the engagement licence, or the
@@ -259,6 +280,11 @@ impl DefenderRead {
     /// dangerous opponent in his zone that the plan has given to nobody.
     /// Nobody while his own side has the ball.
     pub fn man(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.defender_mark, || Self::pick(ctx))
+    }
+
+    fn pick(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
         if ctx.team().is_control_ball() {
             return None;
         }
@@ -279,8 +305,8 @@ impl DefenderRead {
             .opponents()
             .nearby(MarkEngagement::RELEASE)
             .filter(|o| !o.has_ball(ctx) && !o.tactical_positions.is_goalkeeper())
-            .filter(|o| !plan.is_marked(o.id))
             .filter(|o| (o.position.y - slot_y).abs() <= zone)
+            .filter(|o| !plan.is_marked(o.id))
             .min_by(|a, b| {
                 let threat = |o: &MatchPlayerLite| {
                     (o.position - own_goal).norm() + (o.position - ctx.player.position).norm()

@@ -864,3 +864,39 @@ At the end of a spell or a permitted earlier review the owner SHALL compare the 
 - **WHEN** a player has no willing suitor or declines all offers
 - **THEN** the owner retains the lawful registration and the next decision has a date and a reason, including a decision to revisit sale or expiry
 - **AND** the elapsed time alone never mandates a transfer, contract termination or number of loans
+
+### Requirement: A search for playing time survives an unsuccessful market
+
+At each due review the owner SHALL consider a loan from any squad independently of willingness to discuss a sale. The decision SHALL reflect actual opportunities at home, contract control, the player's current choices, previous delivery, club cover and plausible senior roles elsewhere. Staff SHALL be able to start or renew the search without any sale listing, recorded buyer, public scout or acquisition mandate. Each unsuccessful window SHALL lead to a dated reassessment. Continued need and renewed approval SHALL permit another search without an elapsed-time or spell-count limit.
+
+An authorised placement SHALL retain its purpose, role, terms, valid assessments, refusal history and outstanding visits when a sale is discussed or advertised. Staff SHALL continue seeking additional suitable borrowers within their ordinary coverage and capacity. Loss of one club's interest SHALL close only work that no longer has a sporting basis. An actual withdrawal, loss of eligibility or binding incompatible move SHALL stop the affected work. Each borrower SHALL assess the cost and benefit of the loan on its own terms.
+
+#### Scenario: An overseas lead fades
+
+- **WHEN** a foreign U20 keeper's home-country lead closes, he still wants starts, the owner can spare him and a reachable lower domestic division has an affordable first-choice vacancy
+- **THEN** the next eligible review with available capacity reaches the new borrower even with zero active watches and no senior games
+- **AND** if evidence supports the role and all parties agree, the borrower can register him for a season through its league's season close without a public sale
+
+#### Scenario: A scout has a visit booked
+
+- **WHEN** a smaller club has arranged a private assessment, the owner also receives an unrelated permanent bid or authorises a public sale, and the opening and loan remain available
+- **THEN** the visit and the borrower's next decision can proceed at the agreed loan fee and wage share even if it cannot afford to buy
+- **AND** the sale adds no observation, extra subsidy, public interest or exemption from a refusal
+
+#### Scenario: Two blocked keepers compete
+
+- **WHEN** two owned reserves seek regular starts, one borrower can support only one first-choice keeper and another can offer only a place on the bench
+- **THEN** at most one keeper secures that starting opportunity and staff keep seeking a different suitable role for the other
+- **AND** if none exists he remains eligible at home with a reason and a next review, without a forced sale or artificial interest
+
+#### Scenario: A further season is useful
+
+- **WHEN** an outfielder earns regular starts in two successive spells, remains blocked after returning, has enough contract left and wants a third season in a suitable more demanding role
+- **THEN** the owner can approve a third loan without first offering him for sale and without a public buyer
+- **AND** each spell has its own role, actual minutes and return decision, and a later acceptable purchase can end the sequence
+
+#### Scenario: Repeating a poor loan would waste a season
+
+- **WHEN** a borrower has repeatedly omitted an eligible loanee and proposes the same job again
+- **THEN** the owner can decline and seek different football, integrate him at home or consider a private sale
+- **AND** neither an unavailable registration period nor an injury is counted as a season of eligible omissions

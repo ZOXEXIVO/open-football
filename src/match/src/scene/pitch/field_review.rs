@@ -49,10 +49,10 @@ fn chalk_stays_on_the_recorded_pitch() {
         [centre.x, Pitch::LINE_HEIGHT, centre.y]
     );
     assert!((lines.positions[0][0].abs() * 2. - Pitch::LINE_WIDTH).abs() < 1e-6);
-    for ([x, height, z], uv) in lines.positions.into_iter().zip(lines.uvs) {
-        assert_eq!(height, Pitch::LINE_HEIGHT);
-        assert!(Vec2::from_array(uv).distance(Vec2::new(x, z) / 0.72) < 1e-5);
-    }
+    let mesh = lines.build();
+    mesh.validate().unwrap();
+    assert!(mesh.positions.iter().all(|p| p[1] == Pitch::LINE_HEIGHT));
+    assert!(mesh.colors[hub..].iter().all(|edge| *edge == [0.; 4]));
     for kept in [0., 1.] {
         let paint = Textures::chalk(kept);
         assert!(paint.levels().len() > 1);
@@ -68,6 +68,26 @@ fn chalk_stays_on_the_recorded_pitch() {
 }
 
 #[test]
+fn each_touchline_interpolates_across_the_full_paint_width() {
+    for sign in [-1., 1.] {
+        let x = sign * Field::HALF_LENGTH;
+        let z = sign * Field::HALF_WIDTH;
+        let mut line = LineMesh::new(Pitch::LINE_HEIGHT, Pitch::LINE_WIDTH);
+        line.segment(Vec2::new(x, z), Vec2::new(-x, z));
+        let mesh = line.build();
+        assert_eq!(mesh.colors.len(), 4);
+        mesh.validate().unwrap();
+        for (i, edge) in mesh.colors.iter().enumerate() {
+            let side = if i % 2 == 0 { -1. } else { 1. };
+            assert_eq!(edge[2], -sign * side);
+            assert_eq!(edge[3], side * 2. / Pitch::LINE_WIDTH);
+            assert!(edge[1] > 0.);
+            assert_eq!(mesh.positions[i][2], z + edge[2] * Pitch::LINE_WIDTH * 0.5);
+        }
+    }
+}
+
+#[test]
 fn blade_mips_keep_their_mean_and_flatten_at_distance() {
     let grass = Textures::grass(Pitch::MOWN);
     let color = grass.albedo;
@@ -75,28 +95,27 @@ fn blade_mips_keep_their_mean_and_flatten_at_distance() {
     assert_eq!(color.levels().len(), relief.levels().len());
     assert_eq!((color.anisotropy, relief.anisotropy), (16, 4));
     let mut offset = 0;
-    let mut previous = None;
+    let target = [Pitch::MOWN.red, Pitch::MOWN.green, Pitch::MOWN.blue];
     for (level, ((base, rgb), (map, normal))) in color.levels().zip(relief.levels()).enumerate() {
         assert_eq!(base, map);
         assert_eq!(base.width, base.height);
         assert_eq!(base.bytes.start, offset);
         let side = base.width;
         let end = base.bytes.end;
-        let mean = rgb
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| u64::from(p[1]))
-            .sum::<u64>() as f32
-            / (side * side) as f32;
-        assert!((mean - previous.unwrap_or(mean)).abs() < 3.0);
+        let pixels = rgb.as_chunks::<4>().0;
+        let mut mean = [0.; 3];
+        for channel in 0..3 {
+            mean[channel] = pixels.iter().map(|p| u64::from(p[channel])).sum::<u64>() as f32
+                / (side * side) as f32;
+            assert!((mean[channel] - target[channel] * 255.).abs() < 0.6);
+        }
         if level == 4 {
             // At a broadcast distance the blade clusters still need to read.
             let variance = rgb
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|p| (f32::from(p[1]) - mean).powi(2))
+                .map(|p| (f32::from(p[1]) - mean[1]).powi(2))
                 .sum::<f32>()
                 / (side * side) as f32;
             assert!(
@@ -105,7 +124,6 @@ fn blade_mips_keep_their_mean_and_flatten_at_distance() {
                 variance.sqrt()
             );
         }
-        previous = Some(mean);
         for texel in normal.as_chunks::<4>().0 {
             let v =
                 Vec3::new(texel[0] as f32, texel[1] as f32, texel[2] as f32) / 127.5 - Vec3::ONE;
@@ -134,32 +152,127 @@ fn replay_style_ids_round_trip_and_old_documents_keep_the_original_field() {
     }
     let old: VenueInfo = serde_json::from_str("{}").unwrap();
     assert_eq!(old.field_style, 0);
-    let original = Sward::mow(Upkeep::at(1.0), Pitch::TURF_TILE, Sward::CELL);
-    for id in [old.field_style, 21, 255] {
-        let fallback = Surface::from_id(id);
-        assert_eq!(fallback.colour(), Vec3::ONE);
-        assert_eq!(fallback.tile(), Pitch::TURF_TILE);
-        let mesh = fallback.mesh(Upkeep::at(1.0));
-        assert_eq!(mesh.positions, original.positions);
-        assert_eq!(mesh.colors, original.colors);
-        assert_eq!(mesh.uv, original.uv);
+    for tier in [Tier::PostProcessed, Tier::Multisampled] {
+        let original = Surface::from_id(0).for_tier(tier).mesh(Upkeep::at(1.));
+        for id in [old.field_style, 21, 255] {
+            let fallback = Surface::from_id(id).for_tier(tier);
+            assert_eq!(fallback.colour(), Vec3::ONE);
+            assert_eq!(fallback.tile(), Pitch::TURF_TILE);
+            let mesh = fallback.mesh(Upkeep::at(1.0));
+            assert_eq!(mesh.positions, original.positions);
+            assert_eq!(mesh.colors, original.colors);
+            assert_eq!(mesh.uv, original.uv);
+        }
+    }
+}
+
+#[test]
+fn passes_share_straight_edges_from_touchline_to_touchline() {
+    for id in 0..=20 {
+        let count = if id == 0 {
+            15
+        } else {
+            Style::catalogue()[id as usize - 1].bands.max(1)
+        };
+        let lengthwise = (7..=10).contains(&id);
+        let (width, length) = if lengthwise {
+            (Field::WIDTH, Field::LENGTH)
+        } else {
+            (Field::LENGTH, Field::WIDTH)
+        };
+        let across = |p: [f32; 3]| if lengthwise { -p[2] } else { p[0] };
+        let along = |p: [f32; 3]| if lengthwise { p[0] } else { p[2] };
+        for (tier, condition) in [(Tier::PostProcessed, 0.), (Tier::Multisampled, 1.)] {
+            let mesh = Surface::from_id(id)
+                .for_tier(tier)
+                .mesh(Upkeep::at(condition));
+            let points = &mesh.positions;
+            let size = points.len() / count;
+            assert_eq!(size * count, points.len());
+            let columns = points
+                .iter()
+                .take_while(|p| across(**p) == across(points[0]))
+                .count();
+            assert!(columns > 100 && size.is_multiple_of(columns));
+            for (band, pass) in points.chunks_exact(size).enumerate() {
+                let left = across(pass[0]);
+                let right = across(pass[size - 1]);
+                let nominal = width / count as f32;
+                assert!((left + width * 0.5 - nominal * band as f32).abs() < 0.00002);
+                assert!((right - left - nominal).abs() < 0.00002);
+                if band > 0 {
+                    let start = band * size;
+                    assert_eq!(&pass[..columns], &points[start - columns..start]);
+                    assert_eq!(
+                        &mesh.colors[start..start + columns],
+                        &mesh.colors[start - columns..start]
+                    );
+                }
+                let mut last = f32::NEG_INFINITY;
+                for (i, row) in pass.chunks_exact(columns).enumerate() {
+                    let x = across(row[0]);
+                    assert!(x > last && row.iter().all(|p| across(*p) == x));
+                    assert_eq!(along(row[0]), -length * 0.5);
+                    assert_eq!(along(row[columns - 1]), length * 0.5);
+                    let begin = band * size + i * columns;
+                    let sign = if band % 2 == 0 { 1. } else { -1. };
+                    for j in begin + 1..begin + columns {
+                        assert_eq!(mesh.tangents[j][3], -sign);
+                        assert!((mesh.uv[j][1] - mesh.uv[j - 1][1]) * sign > 0.);
+                    }
+                    last = x;
+                }
+            }
+        }
     }
 }
 
 #[test]
 fn upkeep_changes_condition_without_changing_style_or_geometry() {
-    for id in 1..=20 {
-        let surface = Surface::from_id(id);
-        let kept = surface.mesh(Upkeep::at(1.0));
-        for condition in [0.0, 0.5] {
-            let worn = surface.mesh(Upkeep::at(condition));
-            assert_eq!(kept.positions, worn.positions);
-            assert_eq!(kept.uv, worn.uv);
-            assert_ne!(kept.colors, worn.colors);
-            let colours = &worn.colors;
-            assert!(colours.iter().flatten().all(|c| c.is_finite() && *c > 0.0));
+    for tier in [Tier::PostProcessed, Tier::Multisampled] {
+        for id in 0..=20 {
+            let surface = Surface::from_id(id).for_tier(tier);
+            let cover = |mesh: &SurfaceMesh| {
+                let mut least = [1.0_f32; 2];
+                for ([x, _, _], c) in mesh.positions.iter().zip(&mesh.colors) {
+                    assert!(c[..3].iter().all(|v| v.is_finite() && *v > 0.));
+                    assert!((0.0..=1.0).contains(&c[3]));
+                    let end = usize::from(*x > 0.);
+                    least[end] = least[end].min(c[3]);
+                }
+                least
+            };
+            let mut last = surface.mesh(Upkeep::at(1.));
+            assert!(
+                cover(&last).iter().all(|&v| v > 0. && v < 0.8),
+                "field {id}"
+            );
+            for condition in [0.5, 0.] {
+                let mesh = surface.mesh(Upkeep::at(condition));
+                assert_eq!(last.positions, mesh.positions);
+                assert_eq!(last.normals, mesh.normals);
+                assert_eq!(last.tangents, mesh.tangents);
+                assert_eq!(last.uv, mesh.uv);
+                assert_eq!(
+                    last.indices.as_ref().unwrap().to_vec(),
+                    mesh.indices.as_ref().unwrap().to_vec()
+                );
+                let least = cover(&mesh);
+                assert!(
+                    mesh.colors
+                        .iter()
+                        .zip(&last.colors)
+                        .all(|(c, old)| c[3] <= old[3])
+                );
+                if condition == 0. {
+                    assert_eq!(least, [0., 0.], "field {id}");
+                }
+                last = mesh;
+            }
         }
     }
+    let apron = Sward::rough(Upkeep::at(0.), Vec2::new(320., 260.), Pitch::TURF_TILE);
+    assert!(apron.colors.iter().all(|c| c[3] == 1.));
 }
 
 #[test]
@@ -238,7 +351,7 @@ fn dump_field_candidates() {
     create_dir_all(&directory).unwrap();
     let grass = Textures::grass(Pitch::MOWN);
     let render = |id: &str, mesh: &SurfaceMesh| {
-        let (width, height, pixels) = super::tests::overhead(
+        let (width, height, pixels, cover) = super::tests::overhead(
             mesh,
             &grass,
             Vec2::new(-Field::HALF_LENGTH, -Field::HALF_WIDTH),
@@ -251,6 +364,11 @@ fn dump_field_candidates() {
             "{id}: uncovered pixels"
         );
         write(directory.join(format!("{id}.rgba")), pixels).unwrap();
+        // Full white is intact turf. Interpolate the actual vertex channel
+        // so this image also shows what survives the mesh spacing.
+        let mut mask = format!("P5\n{width} {height}\n255\n").into_bytes();
+        mask.extend(cover);
+        write(directory.join(format!("{id}-cover.pgm")), mask).unwrap();
         println!("{id}: {width}x{height}");
     };
     render(
@@ -262,6 +380,12 @@ fn dump_field_candidates() {
             &format!("{:02}", candidate.id),
             &candidate.mesh(Upkeep::at(1.0), Sward::CELL),
         );
+    }
+    for (name, kept) in [("medium", 0.5), ("low", 0.)] {
+        for id in [0, 11] {
+            let surface = Surface::from_id(id).for_tier(Tier::Multisampled);
+            render(&format!("{id:02}-{name}"), &surface.mesh(Upkeep::at(kept)));
+        }
     }
 }
 

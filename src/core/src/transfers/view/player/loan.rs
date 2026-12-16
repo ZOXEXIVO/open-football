@@ -4,6 +4,8 @@ use super::{PlayerSummary, SellerPlausibilityContext, SummaryClubContext, Summar
 use crate::club::player::model::registration::LoanSpellId;
 use crate::club::player::squad::plan::OwnershipObjective;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::TransferListingType;
+use crate::transfers::loan::LoanValuation;
 use crate::{Club, Country, Player, SimulatorData, Team};
 use chrono::NaiveDate;
 use rayon::prelude::*;
@@ -38,6 +40,7 @@ pub struct SaleAuthority {
     pub name: String,
     pub price: f64,
     pub listed: bool,
+    pub valuation: Option<LoanValuation>,
     pub protected: bool,
     pub world_reputation: i16,
     pub best_in_group: u8,
@@ -45,7 +48,13 @@ pub struct SaleAuthority {
 }
 
 impl SaleAuthority {
-    fn read(country: &Country, club: &Club, player: &Player, date: NaiveDate) -> Option<Self> {
+    fn read(
+        country: &Country,
+        club: &Club,
+        player: &Player,
+        spell: LoanSpellId,
+        date: NaiveDate,
+    ) -> Option<Self> {
         let team = club.teams.main()?;
         let ctx = SummaryClubContext::of(country, club, date, false);
         let mut seller = SummaryInputs::of(country, club, &ctx, team, player, date).seller_ctx;
@@ -63,12 +72,10 @@ impl SaleAuthority {
             .plan
             .as_ref()
             .filter(|plan| plan.owner == Some(club.id));
-        let listed = seller.is_marketed
-            || player
-                .contract
-                .as_ref()
-                .is_some_and(|c| c.is_transfer_listed)
-            || owner_plan.is_some_and(|plan| plan.intention.objective == OwnershipObjective::Sell);
+        let listed = country
+            .transfer_market
+            .public_listing(club.id, player.id, TransferListingType::Transfer)
+            .is_some();
         let protected = owner_plan.is_some_and(|p| {
             matches!(
                 p.intention.objective,
@@ -84,6 +91,7 @@ impl SaleAuthority {
             name: club.name.clone(),
             price: ctx.fees.fee(player, date, observed),
             listed,
+            valuation: LoanValuation::read(player, spell, date),
             protected,
             world_reputation: ctx.club_world_rep,
             best_in_group: ctx.group_ranks.best(group),
@@ -104,7 +112,7 @@ impl LoanMarket {
         let spell = p.loan_spell_id(team.club_id)?;
         let authority = spell.owner.filter(|id| *id != team.club_id).and_then(|id| {
             let source = owner?;
-            SaleAuthority::read(source, source.club(id)?, p, date)
+            SaleAuthority::read(source, source.club(id)?, p, spell, date)
         });
         Some(Self {
             date,

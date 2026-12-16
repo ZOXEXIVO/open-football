@@ -141,6 +141,14 @@ impl MatchPlayerCollection {
         self.lookup_index(player_id).map(|i| &self.players[i])
     }
 
+    /// Opponent and receiver evaluations use these roster snapshots. The
+    /// live players on the pitch refresh their own skill bands separately.
+    pub(crate) fn refresh_skill_reads(&mut self, minute: u32) {
+        for player in &mut self.players {
+            player.refresh_skill_reads(minute);
+        }
+    }
+
     pub fn raw_players(&self) -> impl Iterator<Item = &MatchPlayer> {
         self.players.iter()
     }

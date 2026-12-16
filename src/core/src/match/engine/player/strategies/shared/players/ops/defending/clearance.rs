@@ -127,7 +127,7 @@ impl ClearanceCall {
     /// and usually never reached at all.
     pub fn decide(ctx: &StateProcessingContext) -> Option<DefensiveRelease> {
         if !ctx.ball().in_own_penalty_area() {
-            return None;
+            return Self::trapped_in_front_of_box(ctx);
         }
         let squeeze = Self::squeeze(ctx);
         if squeeze <= 0.0 {
@@ -148,6 +148,32 @@ impl ClearanceCall {
             Some(mate) => DefensiveRelease::Outlet(mate.id),
             None => DefensiveRelease::Clear,
         })
+    }
+
+    /// Just outside the area, a defender turned towards goal can be
+    /// trapped before he can turn upfield. Look for a short escape
+    /// first. A sprint away from the press still belongs to the carrier.
+    fn trapped_in_front_of_box(ctx: &StateProcessingContext) -> Option<DefensiveRelease> {
+        let goal = ctx.ball().direction_to_own_goal();
+        let from = ctx.player.position;
+        let away = ctx.player.side?.forward_dir_x();
+        if (from - goal).xy().norm() > 224.0
+            || ctx.player.velocity.x * away > 0.16
+            || !ctx.players().opponents().exists(12.0)
+        {
+            return None;
+        }
+        let outlet = ctx.players().teammates().nearby(144.0).any(|mate| {
+            (mate.position.x - from.x) * away >= 0.0
+                && ctx
+                    .tick_context
+                    .grid
+                    .opponents(mate.id, 32.0)
+                    .next()
+                    .is_none()
+                && ctx.player().has_clear_pass(mate.id)
+        });
+        (!outlet).then_some(DefensiveRelease::Clear)
     }
 
     /// Should this defender clear it?
@@ -270,8 +296,8 @@ impl ClearanceCall {
 pub struct TouchlineCall;
 
 impl TouchlineCall {
-    /// Within this of his own touchline he is pinned against it (4 m)…
-    const PINNED: f32 = 32.0;
+    /// Within this of his own touchline he can clear across it (7 m)…
+    const PINNED: f32 = 56.0;
     /// …by an opponent within a stride (2 m).
     const STRIDE: f32 = 16.0;
     /// Running room up the line that is an out on its own: the lane ahead
@@ -344,12 +370,29 @@ impl TouchlineCall {
     /// A safe pass by the lane price every pass decision reads, or room to
     /// carry it on up the line.
     fn has_out(ctx: &StateProcessingContext) -> bool {
-        if ctx.player().passing().find_safe_pass_option().is_some() {
+        // A ball back into the middle towards his own goal is a risky
+        // escape when he has a man on him. Look for an unmarked outlet
+        // up the line or square with space to take a touch.
+        if ctx.players().teammates().nearby(120.0).any(|mate| {
+            ctx.player.side.is_some_and(|side| {
+                side.forward_delta(ctx.player.position.x, mate.position.x) >= -8.0
+            }) && ctx
+                .tick_context
+                .grid
+                .opponents(mate.id, 32.0)
+                .next()
+                .is_none()
+                && ctx.player().has_clear_pass(mate.id)
+        }) {
             return true;
         }
         let up_the_line =
             Vector3::new(ctx.player.side.map_or(1.0, |s| s.forward_dir_x()), 0.0, 0.0);
-        LaneAhead::read_along(ctx, up_the_line).openness >= Self::ROOM
+        // With contact already on him he cannot turn and accelerate
+        // up the line unless he was moving that way to begin with.
+        let moving = ctx.player.velocity.dot(&up_the_line) > 0.16;
+        (moving || !ctx.players().opponents().exists(12.0))
+            && LaneAhead::read_along(ctx, up_the_line).openness >= Self::ROOM
     }
 
     /// The ball over his own touchline, up the line, so the throw is taken

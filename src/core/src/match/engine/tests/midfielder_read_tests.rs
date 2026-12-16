@@ -8,6 +8,7 @@
 
 use super::goal_celebration_tests::squad;
 use crate::r#match::defenders::states::DefenderMarkingState;
+use crate::r#match::engine::ball::ball::motion::Reception;
 use crate::r#match::engine::ball::ball::{
     AwaitedRestart, OffsideLine, PassOriginRestart, RestartQuiet,
 };
@@ -15,16 +16,16 @@ use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::teamplay::possession::TeamPossession;
 use crate::r#match::events::Event;
-use crate::r#match::midfielders::states::shared::MidfielderRead;
+use crate::r#match::midfielders::states::shared::{CarryHeading, LaneAhead, MidfielderRead};
 use crate::r#match::midfielders::states::{
     MidfielderAttackSupportingState, MidfielderCreatingSpaceState, MidfielderGuardingState,
     MidfielderHeadingState, MidfielderHoldingShapeState, MidfielderHoldingWidthState,
     MidfielderJockeyingState, MidfielderPressingState, MidfielderReturningState,
-    MidfielderRunningState, MidfielderStandingState, MidfielderState, MidfielderTacklingState,
-    MidfielderTrackingBackState, MidfielderWalkingState,
+    MidfielderRunningState, MidfielderStandingState, MidfielderState, MidfielderSwitchingPlayState,
+    MidfielderTacklingState, MidfielderTrackingBackState, MidfielderWalkingState,
 };
 use crate::r#match::player::events::{FoulSource, PlayerEvent};
-use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::state::{PlayerMatchState, PlayerState};
 use crate::r#match::player::strategies::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::player::strategies::players::ops::support::SupportOffer;
 use crate::r#match::player::transition::TransitionSource;
@@ -258,6 +259,45 @@ impl Pitch {
     }
 }
 
+#[test]
+fn shared_carry_scan_picks_the_same_heading_as_thirteen_lane_reads() {
+    let mut pitch = Pitch::new();
+    for (id, forward) in [(MCL, 1.0), (AWAY_MCL, -1.0)] {
+        for (x, y) in [
+            (420.0, 272.0),
+            (110.0, 16.0),
+            (685.5, 335.0),
+            (740.0, 528.0),
+        ] {
+            pitch.blocks(180.0, 660.0).stand(id, x, y).on_the_ball(id);
+            pitch.with_ctx(id, |ctx| {
+                let from = ctx.player.position;
+                let delta = ctx.player().opponent_goal_position() - from;
+                let to_goal = delta.normalize();
+                let turn_in = (1.0 - delta.norm() / 240.0).clamp(0.0, 1.0);
+                let mut best = to_goal;
+                let mut best_score = f32::MIN;
+                for step in -6..=6 {
+                    let angle = 1.2 * step as f32 / 6.0;
+                    let heading = Vector3::new(forward * angle.cos(), angle.sin(), 0.0);
+                    let reach = y + heading.y * 80.0;
+                    if !(16.0..=529.0).contains(&reach) {
+                        continue;
+                    }
+                    let gain =
+                        (1.0 - turn_in) * heading.x * forward + turn_in * heading.dot(&to_goal);
+                    let score = gain.max(0.0) * LaneAhead::read_along(ctx, heading).openness;
+                    if score > best_score {
+                        best = heading;
+                        best_score = score;
+                    }
+                }
+                assert_eq!(CarryHeading::aim(ctx), from + best * 40.0);
+            });
+        }
+    }
+}
+
 // ── One answer from every state ─────────────────────────────────────────
 
 #[test]
@@ -343,6 +383,146 @@ fn the_marker_of_a_walking_man_walks() {
 }
 
 // ── The pace the play asks for ───────────────────────────────────────────
+
+#[test]
+fn a_reserved_pass_cannot_pay_for_the_next_pass_before_it_arrives() {
+    let mut pitch = Pitch::new();
+    pitch.stand(MCL, 350.0, 272.0).on_the_ball(MCL);
+    let ball = &mut pitch.field.ball;
+    ball.pass_target_player_id = Some(MCL);
+    ball.controlled_by = None;
+    ball.ownership_duration = 180;
+    let read = |p: &Pitch| {
+        p.with_ctx(MCL, |ctx| {
+            (
+                ctx.ball().has_stable_possession(),
+                ctx.ball().preparing_to_pass(),
+            )
+        })
+    };
+    assert_eq!(read(&pitch), (false, true));
+
+    let ball = &mut pitch.field.ball;
+    ball.pass_target_player_id = None;
+    ball.controlled_by = Some(MCL);
+    ball.carry_owner = Some(MCL);
+    ball.carry_start_tick = 1_000;
+    ball.current_tick_cached = 1_001;
+    ball.reception = Some(Reception {
+        by: MCL,
+        velocity: Vector3::new(1.0, 0.0, 0.0),
+    });
+    assert_eq!(read(&pitch), (false, true));
+    pitch.field.ball.current_tick_cached = 1_005;
+    assert_eq!(read(&pitch), (true, true));
+    pitch.field.ball.current_tick_cached = 1_160;
+    assert_eq!(read(&pitch), (true, false));
+}
+
+#[test]
+fn a_pass_in_stride_preserves_speed_and_first_touch_shortens_recovery() {
+    let mut pitch = Pitch::new();
+    pitch.stand(MCL, 350.0, 272.0).on_the_ball(MCL);
+    let ball = &mut pitch.field.ball;
+    ball.carry_owner = Some(MCL);
+    ball.controlled_by = Some(MCL);
+    ball.carry_start_tick = 1_000;
+    ball.current_tick_cached = 1_050;
+    ball.reception = Some(Reception {
+        by: MCL,
+        velocity: Vector3::new(1.6, 0.0, 0.0),
+    });
+
+    let speed = |p: &Pitch| {
+        p.with_ctx(MCL, |ctx| {
+            PlayerMatchState::reception_speed(ctx.player, ctx.tick_context, 0.5)
+        })
+    };
+    let runner = pitch.field.get_player_mut(MCL).unwrap();
+    runner.velocity = Vector3::new(0.5, 0.0, 0.0);
+    runner.skills.physical.agility = 10.0;
+    runner.skills.technical.first_touch = 5.0;
+    assert_eq!(speed(&pitch), 0.5);
+
+    pitch.field.get_player_mut(MCL).unwrap().velocity = Vector3::new(0.0, 0.5, 0.0);
+    let across = speed(&pitch);
+    assert!(across < 0.5);
+    let skills = &mut pitch.field.get_player_mut(MCL).unwrap().skills;
+    skills.technical.first_touch = 18.0;
+    assert!(
+        speed(&pitch) > across,
+        "quicker recovery with agility unchanged"
+    );
+
+    pitch.field.ball.current_tick_cached = 1_120;
+    assert_eq!(
+        speed(&pitch),
+        0.5,
+        "a past reception no longer slows the carrier"
+    );
+}
+
+#[test]
+fn a_clean_first_touch_buys_time_against_a_fast_delivery() {
+    let mut pitch = Pitch::new();
+    pitch.stand(MCL, 350.0, 272.0).on_the_ball(MCL);
+    let ball = &mut pitch.field.ball;
+    ball.carry_owner = Some(MCL);
+    ball.controlled_by = Some(MCL);
+    ball.carry_start_tick = 1_000;
+    ball.current_tick_cached = 1_080;
+    ball.reception = Some(Reception {
+        by: MCL,
+        velocity: Vector3::new(1.6, 0.0, 0.0),
+    });
+    let preparing = |p: &Pitch| p.with_ctx(MCL, |ctx| ctx.ball().preparing_to_pass());
+    let skills = &mut pitch.field.get_player_mut(MCL).unwrap().skills;
+    skills.mental.vision = 16.0;
+    skills.mental.decisions = 16.0;
+    skills.technical.first_touch = 19.0;
+    skills.technical.technique = 19.0;
+    assert!(!preparing(&pitch), "already able to distribute");
+    let skills = &mut pitch.field.get_player_mut(MCL).unwrap().skills;
+    skills.technical.first_touch = 6.0;
+    skills.technical.technique = 6.0;
+    assert!(preparing(&pitch), "still bringing the ball under control");
+    pitch.field.ball.reception.as_mut().unwrap().velocity.x = 0.3;
+    assert!(!preparing(&pitch), "a gentle ball takes less time");
+}
+
+#[test]
+fn time_to_settle_is_only_taken_when_there_is_room() {
+    let mut pitch = Pitch::new();
+    let settling = |p: &Pitch| p.with_ctx(MCL, |ctx| ctx.ball().settling_in_space());
+    pitch.stand(MCL, 350.0, 272.0).on_the_ball(MCL);
+    pitch.field.ball.ownership_duration = 400;
+    pitch.field.ball.carry_owner = Some(MCL);
+    pitch.field.ball.carry_start_tick = 395;
+    pitch.field.ball.current_tick_cached = 400;
+    assert!(settling(&pitch));
+    pitch.field.ball.current_tick_cached = 700;
+    assert!(!settling(&pitch));
+    pitch.field.ball.carry_start_tick = 695;
+    pitch.stand(AWAY_MCL, 365.0, 272.0);
+    assert!(!settling(&pitch), "under pressure");
+    pitch.stand(MCL, 750.0, 272.0).on_the_ball(MCL);
+    assert!(!settling(&pitch), "in shooting range");
+}
+
+#[test]
+fn an_adjustment_to_hold_a_lane_is_never_accelerated_to_a_sprint() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(MCL, 400.0, 272.0)
+        .stand(AWAY_FL, 320.0, 272.0)
+        .on_the_ball(AWAY_FL);
+    let place = Vector3::new(300.0, 272.0, 0.0);
+    let requested = Vector3::new(-0.035, 0.0, 0.0);
+    let movement = pitch.with_ctx(MCL, |ctx| {
+        ShapeTempo::midfielder(ctx, place).steer(ctx.player.position, place, requested)
+    });
+    assert_eq!(movement, requested);
+}
 
 #[test]
 fn far_from_the_play_he_walks() {
@@ -984,6 +1164,62 @@ fn winning_the_ball_does_not_send_everybody() {
         "the transition commits runners"
     );
     runs_only_when_given(&mut pitch);
+}
+
+#[test]
+fn a_switch_needs_a_free_opposite_flank_and_must_keep_the_attack_alive() {
+    let mut pitch = Pitch::new();
+    pitch.stand(MCL, 390.0, 98.0).on_the_ball(MCL);
+    let available = |p: &Pitch| {
+        p.with_ctx(MCL, |ctx| {
+            let target = ctx
+                .players()
+                .teammates()
+                .all()
+                .find(|t| t.id == MR)
+                .unwrap();
+            MidfielderSwitchingPlayState::free_flank(ctx, &target)
+        })
+    };
+    pitch.stand(MR, 410.0, 414.0);
+    assert!(available(&pitch));
+    pitch.stand(AWAY_MR, 415.0, 422.0);
+    assert!(!available(&pitch));
+    pitch.stand(MR, 205.0, 414.0);
+    assert!(!available(&pitch));
+    pitch.stand(MR, 430.0, 165.0);
+    assert!(!available(&pitch));
+}
+
+#[test]
+fn the_passer_reads_the_line_the_ball_and_the_restart() {
+    let mut pitch = Pitch::new();
+    for p in &mut pitch.field.players {
+        if p.team_id == AWAY {
+            p.position.x = 510.0;
+        }
+    }
+    pitch.stand(MCL, 440.0, 270.0).on_the_ball(MCL);
+    let onside = |p: &Pitch| {
+        p.with_ctx(MCL, |ctx| {
+            let target = ctx
+                .players()
+                .teammates()
+                .all()
+                .find(|t| t.id == MR)
+                .unwrap();
+            ctx.player().passing().looks_onside(&target)
+        })
+    };
+    pitch.stand(MR, 510.0, 350.0);
+    assert!(onside(&pitch));
+    pitch.stand(MR, 530.0, 350.0);
+    assert!(!onside(&pitch));
+    pitch.field.ball.pass_origin_restart = PassOriginRestart::ThrowIn;
+    assert!(onside(&pitch));
+    pitch.field.ball.pass_origin_restart = PassOriginRestart::OpenPlay;
+    pitch.stand(MCL, 540.0, 270.0).on_the_ball(MCL);
+    assert!(onside(&pitch));
 }
 
 #[test]

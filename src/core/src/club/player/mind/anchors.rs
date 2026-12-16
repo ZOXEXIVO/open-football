@@ -2,11 +2,11 @@
 //! and the dated turns of it.
 //!
 //! Anchors last a career, plans last seasons, wants last weeks. Anchors feed
-//! plans and plans feed wants; a want never writes an anchor, and nothing about
-//! a change of club touches one.
+//! plans and plans feed wants. Moving can end a spell of fulfilment while
+//! leaving the dream itself intact.
 
-use super::organs::MindOrgans;
 use super::organs::memory::{ActorRef, EpochDay, FactClaim, FixedStore, MindClock};
+use super::organs::{MindOrgans, SpellChange};
 use super::situation::MindSituation;
 use crate::{ClubLevelAnchor, PlayerFieldPositionGroup};
 
@@ -152,6 +152,23 @@ impl DreamState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DreamDestination {
+    Unknown,
+    Unmet,
+    Met,
+}
+
+/// A read of today's circumstances. Only the weekly assessment records
+/// an arrival, and a dip in starts need not have cost him his place yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DreamAssessment {
+    pub destination: DreamDestination,
+    pub needs_starts: bool,
+    pub needs_service: bool,
+    pub state: DreamState,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CareerDream {
     pub kind: DreamKind,
@@ -200,24 +217,71 @@ impl CareerDream {
         }
     }
 
-    fn is_where_he_is(&self, s: &MindSituation, club_id: u32, slack: f32) -> bool {
-        match self.kind {
-            DreamKind::ReachTheTop | DreamKind::MakeACareer => {
-                s.club_reputation >= self.target_standing.min(Self::TOP_OF_THE_GAME) - slack
-            }
-            DreamKind::PlayForHisClub => club_id == self.target_club,
-            DreamKind::BelongHere => {
-                club_id == self.target_club && s.days_at_club >= Self::BELONGS_AFTER_DAYS
-            }
-            DreamKind::FinishAtHome => club_id != 0 && !s.is_abroad,
+    fn level(target: f32, standing: Option<f32>, retaining: bool) -> DreamDestination {
+        let Some(standing) = standing.filter(|v| *v > 0.0 && v.is_finite()) else {
+            return DreamDestination::Unknown;
+        };
+        let slack = if retaining {
+            Self::STAYING_SLACK
+        } else {
+            Self::ARRIVAL_SLACK
+        };
+        // The standing is rounded to a ten-thousandth. Keep exact boundary
+        // values inclusive even when the subtraction rounds up by one ULP.
+        if standing + f32::EPSILON >= target.min(Self::TOP_OF_THE_GAME) - slack {
+            DreamDestination::Met
+        } else {
+            DreamDestination::Unmet
         }
     }
 
-    fn is_living_it(&self, s: &MindSituation) -> bool {
-        match self.kind {
-            // He is home. Nobody asks a man how often he starts there.
-            DreamKind::FinishAtHome => true,
-            _ => s.is_regular_here(),
+    pub(super) fn destination(
+        &self,
+        club_id: u32,
+        standing: Option<f32>,
+        at_home: Option<bool>,
+        retaining: bool,
+    ) -> DreamDestination {
+        if club_id == 0 {
+            return DreamDestination::Unknown;
+        }
+        let qualifies = match self.kind {
+            DreamKind::ReachTheTop | DreamKind::MakeACareer => {
+                return Self::level(self.target_standing, standing, retaining);
+            }
+            DreamKind::PlayForHisClub | DreamKind::BelongHere => {
+                (self.target_club != 0).then_some(club_id == self.target_club)
+            }
+            DreamKind::FinishAtHome => at_home,
+        };
+        match qualifies {
+            Some(true) => DreamDestination::Met,
+            Some(false) => DreamDestination::Unmet,
+            None => DreamDestination::Unknown,
+        }
+    }
+
+    pub fn assess(&self, s: &MindSituation, club_id: u32, today: EpochDay) -> DreamAssessment {
+        let destination = self.destination(club_id, s.senior_standing(), s.at_home(), self.arrived);
+        let needs_starts = self.kind != DreamKind::FinishAtHome && !s.is_regular_here();
+        let service = if s.is_on_loan {
+            s.days_on_loan
+        } else {
+            s.days_at_club
+        };
+        let needs_service =
+            self.kind == DreamKind::BelongHere && service < Self::BELONGS_AFTER_DAYS;
+        let holds_place = self.arrived
+            && (!s.has_playing_view()
+                || MindClock::elapsed(self.last_there_on, today) < Self::PLACE_LOST_AFTER_DAYS);
+        let arrived = destination == DreamDestination::Met
+            && !needs_service
+            && (!needs_starts || holds_place);
+        DreamAssessment {
+            destination,
+            needs_starts,
+            needs_service,
+            state: Self { arrived, ..*self }.state(),
         }
     }
 }
@@ -331,17 +395,13 @@ impl ChapterKind {
         )
     }
 
-    fn is_about_his_dream(self) -> bool {
-        matches!(
-            self,
-            ChapterKind::DreamFormed
-                | ChapterKind::DreamRaised
-                | ChapterKind::DreamLowered
-                | ChapterKind::DreamLetGo
-                | ChapterKind::Arrived
-                | ChapterKind::Regained
-                | ChapterKind::LostIt
-        )
+    fn dream_turn_priority(self) -> Option<u8> {
+        match self {
+            Self::DreamFormed => Some(0),
+            Self::DreamRaised | Self::DreamLowered => Some(1),
+            Self::Arrived | Self::Regained | Self::LostIt => Some(2),
+            _ => None,
+        }
     }
 }
 
@@ -353,12 +413,6 @@ pub struct CareerChapter {
     pub on: EpochDay,
     pub club_id: u32,
     pub league_reputation: u16,
-}
-
-impl CareerChapter {
-    fn rank(&self) -> f32 {
-        self.kind.significance() as f32 * 100_000.0 + self.on as f32
-    }
 }
 
 /// The long-term facts a player's decisions rest on.
@@ -377,6 +431,12 @@ pub struct CareerAnchors {
     /// A dream he let go, and how far he could reach when he did. He does
     /// not talk himself back into it unless something has changed.
     given_up: Option<(DreamKind, f32)>,
+    /// Current registration, updated at a move even before the next think.
+    /// The weekly trajectory still needs the old club for comparison.
+    pub(super) playing_club: u32,
+    pub(super) playing_standing: Option<f32>,
+    pub(crate) playing_on_loan: bool,
+    playing_division: u16,
     last_club: u32,
     /// The level he last read himself as playing at: see [`Self::level_of`].
     last_level: f32,
@@ -410,20 +470,31 @@ impl CareerAnchors {
         (s.division_reputation as f32 / 10_000.0 + s.club_reputation) / 2.0
     }
 
-    /// When his dream last turned.
-    pub fn dream_last_turned(&self) -> Option<EpochDay> {
+    /// What last changed for this dream. On a review day the final
+    /// transition reflects the result of playing against the revised target.
+    pub fn dream_last_turned(&self, through: EpochDay) -> Option<CareerChapter> {
+        let dream = self.dream.filter(|d| d.formed_on <= through)?;
         self.chapters
             .iter()
-            .filter(|chapter| chapter.kind.is_about_his_dream())
-            .map(|chapter| chapter.on)
-            .max()
+            .filter(|c| c.dream == dream.kind && (dream.formed_on..=through).contains(&c.on))
+            .filter_map(|c| Some((c.kind.dream_turn_priority()?, c)))
+            .max_by_key(|(priority, c)| (c.on, *priority))
+            .map(|(_, c)| *c)
+            .or_else(|| {
+                (dream.formed_on != 0).then_some(CareerChapter {
+                    kind: ChapterKind::DreamFormed,
+                    dream: dream.kind,
+                    on: dream.formed_on,
+                    ..CareerChapter::default()
+                })
+            })
     }
 
     /// The last dream he gave up on.
-    pub fn last_given_up(&self) -> Option<CareerChapter> {
+    pub fn last_given_up(&self, through: EpochDay) -> Option<CareerChapter> {
         self.chapters
             .iter()
-            .filter(|chapter| chapter.kind == ChapterKind::DreamLetGo)
+            .filter(|chapter| chapter.kind == ChapterKind::DreamLetGo && chapter.on <= through)
             .max_by_key(|chapter| chapter.on)
             .copied()
     }
@@ -431,16 +502,21 @@ impl CareerAnchors {
     /// Writes a turn. A new one that matters less than all he holds gives
     /// way itself, and otherwise the least of them does.
     pub fn tell(&mut self, chapter: CareerChapter) {
-        if self.chapters.is_full()
-            && self
-                .chapters
-                .iter()
-                .all(|held| held.kind.significance() > chapter.kind.significance())
-        {
+        if self.chapters.push(chapter) {
             return;
         }
-        self.chapters
-            .push_evicting(chapter, CareerChapter::rank, |_| true);
+        // Keep insertion order even on eviction so the last of two
+        // transitions on the same day still wins the tie.
+        let held = self.chapters.as_mut_slice();
+        if let Some((index, victim)) = held
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, c)| (c.kind.significance(), c.on))
+            && victim.kind.significance() <= chapter.kind.significance()
+        {
+            held[index] = chapter;
+            held[index..].rotate_left(1);
+        }
     }
 
     fn tell_on(
@@ -512,35 +588,79 @@ impl CareerAnchors {
         }
     }
 
+    /// A role ends on departure. Moving within his home country can
+    /// leave a homecoming uninterrupted.
+    pub(crate) fn change_playing_club(&mut self, change: SpellChange, home: u32, today: EpochDay) {
+        let from = if change.leaving_club != 0 {
+            change.leaving_club
+        } else {
+            self.playing_club
+        };
+        let division = if change.leaving_division != 0 {
+            change.leaving_division
+        } else if from != 0 && from == self.playing_club {
+            self.playing_division
+        } else {
+            0
+        };
+        self.playing_club = change.playing_club;
+        self.playing_standing = None;
+        self.playing_on_loan = false;
+        self.playing_division = 0;
+        let Some(dream) = self.dream.as_mut().filter(|d| d.arrived) else {
+            return;
+        };
+        if dream.kind == DreamKind::FinishAtHome
+            && home != 0
+            && change.playing_club != 0
+            && change.playing_country == home
+        {
+            return;
+        }
+        dream.arrived = false;
+        let kind = dream.kind;
+        self.tell(CareerChapter {
+            kind: ChapterKind::LostIt,
+            dream: kind,
+            on: today,
+            club_id: from,
+            league_reputation: division,
+        });
+    }
+
+    pub(super) fn read_club(&mut self, s: &MindSituation, club_id: u32) {
+        self.playing_club = club_id;
+        self.playing_standing = s.senior_standing();
+        self.playing_on_loan = s.is_on_loan;
+        self.playing_division = s.division_reputation;
+    }
+
     /// Is he living it? Recorded once, and lost when he stops being a
     /// regular there or leaves.
     pub(super) fn read_arrival(&mut self, s: &MindSituation, club_id: u32, today: EpochDay) {
+        self.read_club(s, club_id);
         let Some(mut dream) = self.dream else {
             return;
         };
-        if !dream.arrived {
-            if dream.is_where_he_is(s, club_id, CareerDream::ARRIVAL_SLACK) && dream.is_living_it(s)
-            {
-                let kind = if dream.arrived_on == 0 {
-                    dream.arrived_on = today;
-                    ChapterKind::Arrived
-                } else {
-                    ChapterKind::Regained
-                };
-                dream.arrived = true;
-                dream.last_there_on = today;
-                self.tell_on(kind, dream.kind, s, club_id, today);
-            }
-        } else if !dream.is_where_he_is(s, club_id, CareerDream::STAYING_SLACK) {
-            dream.arrived = false;
-            self.tell_on(ChapterKind::LostIt, dream.kind, s, club_id, today);
-        } else if dream.is_living_it(s) {
+        let assessment = dream.assess(s, club_id, today);
+        if assessment.destination == DreamDestination::Unknown {
+            return;
+        }
+        let arrived = assessment.state == DreamState::Arrived;
+        if arrived && !assessment.needs_starts {
             dream.last_there_on = today;
-        } else if s.has_playing_view()
-            && MindClock::elapsed(dream.last_there_on, today) >= CareerDream::PLACE_LOST_AFTER_DAYS
-        {
-            dream.arrived = false;
-            self.tell_on(ChapterKind::LostIt, dream.kind, s, club_id, today);
+        }
+        if arrived != dream.arrived {
+            let kind = if !arrived {
+                ChapterKind::LostIt
+            } else if dream.arrived_on == 0 {
+                dream.arrived_on = today;
+                ChapterKind::Arrived
+            } else {
+                ChapterKind::Regained
+            };
+            dream.arrived = arrived;
+            self.tell_on(kind, dream.kind, s, club_id, today);
         }
         self.dream = Some(dream);
     }
@@ -574,7 +694,7 @@ impl CareerAnchors {
                 self.tell_on(ChapterKind::Fell, DreamKind::default(), s, club_id, today);
             }
         }
-        if moved && self.was_abroad && !s.is_abroad {
+        if moved && self.was_abroad && s.at_home() == Some(true) {
             self.tell_on(
                 ChapterKind::Homecoming,
                 DreamKind::default(),
@@ -609,7 +729,7 @@ impl CareerAnchors {
             self.last_club = club_id;
             self.last_level = level;
             self.was_regular = s.is_regular_here();
-            self.was_abroad = s.is_abroad;
+            self.was_abroad = s.at_home() == Some(false);
             self.was_on_loan = s.is_on_loan;
         }
         if s.manager != ActorRef::NONE {
@@ -717,12 +837,17 @@ impl AnchorView {
         }
     }
 
+    pub(super) fn step_up_destination(&self, standing: Option<f32>) -> DreamDestination {
+        if self.dream == Some(DreamKind::ReachTheTop) && !self.arrived {
+            CareerDream::level(self.target_standing, standing, false)
+        } else {
+            DreamDestination::Met
+        }
+    }
+
     /// Is he reaching for a level above the club at this standing?
-    pub fn reaches_above(&self, club_standing: f32) -> bool {
-        self.dream == Some(DreamKind::ReachTheTop)
-            && !self.arrived
-            && self.target_standing.min(CareerDream::TOP_OF_THE_GAME)
-                > club_standing + CareerDream::ARRIVAL_SLACK
+    pub fn reaches_above(&self, club_standing: Option<f32>) -> bool {
+        self.step_up_destination(club_standing) == DreamDestination::Unmet
     }
 
     /// Is the club he is at the one he means to belong to?
@@ -1007,6 +1132,7 @@ mod tests {
             appearances_tracked: 30,
             division_reputation: division,
             club_reputation: club_standing,
+            has_club_standing: true,
             own_level: 130,
             ceiling: 130,
             days_at_club: 400,
@@ -1434,6 +1560,79 @@ mod tests {
     }
 
     #[test]
+    fn destination_depends_on_the_dream_and_known_facts() {
+        use DreamDestination::{Met, Unknown, Unmet};
+        for kind in [DreamKind::ReachTheTop, DreamKind::MakeACareer] {
+            for (target, standing, retaining, expected) in [
+                (0.8, None, false, Unknown),
+                (0.8, Some(0.0), false, Unknown),
+                (0.8, Some(0.7799), false, Unmet),
+                (0.8, Some(0.78), false, Met),
+                (0.8, Some(0.7499), true, Unmet),
+                (0.8, Some(0.75), true, Met),
+                (1.0, Some(0.86), false, Met),
+                (1.0, Some(0.8599), false, Unmet),
+                (1.0, Some(0.83), true, Met),
+            ] {
+                let dream = at_the_top(kind, target).dream.unwrap();
+                assert_eq!(dream.destination(7, standing, None, retaining), expected);
+                assert_eq!(dream.destination(0, standing, None, retaining), Unknown);
+            }
+        }
+        for kind in [DreamKind::PlayForHisClub, DreamKind::BelongHere] {
+            let mut dream = at_the_top(kind, 0.0).dream.unwrap();
+            for (club, expected) in [(7, Met), (8, Unmet), (0, Unknown)] {
+                assert_eq!(dream.destination(club, None, None, false), expected);
+            }
+            dream.target_club = 0;
+            assert_eq!(dream.destination(7, Some(0.99), None, false), Unknown);
+        }
+        let dream = at_the_top(DreamKind::FinishAtHome, 0.0).dream.unwrap();
+        for (club, known, abroad, expected) in [
+            (7, true, false, Met),
+            (7, true, true, Unmet),
+            (7, false, false, Unknown),
+            (0, true, false, Unknown),
+        ] {
+            let s = MindSituation {
+                knows_countries: known,
+                is_abroad: abroad,
+                ..MindSituation::neutral()
+            };
+            let view = dream.assess(&s, club, day(1));
+            assert_eq!(view.destination, expected);
+            assert_eq!(view.state == DreamState::Arrived, expected == Met);
+            assert!(!view.needs_starts && !view.needs_service);
+        }
+    }
+
+    #[test]
+    fn service_and_starts_are_separate_requirements_at_the_chosen_club() {
+        for kind in [DreamKind::PlayForHisClub, DreamKind::BelongHere] {
+            let dream = at_the_top(kind, 0.0).dream.unwrap();
+            for (days_at_club, starter_ratio) in [(1094, 0.9), (1095, 0.9), (1095, 0.0), (1, 0.0)] {
+                let s = MindSituation {
+                    days_at_club,
+                    starter_ratio,
+                    ..regular(4000, 0.2)
+                };
+                let view = dream.assess(&s, 7, day(1));
+                assert_eq!(view.destination, DreamDestination::Met);
+                assert_eq!(
+                    view.needs_service,
+                    kind == DreamKind::BelongHere && days_at_club < 1095
+                );
+                assert_eq!(view.needs_starts, starter_ratio == 0.0);
+                assert_eq!(
+                    view.state == DreamState::Arrived,
+                    !view.needs_service && !view.needs_starts
+                );
+                assert_eq!(dream.assess(&s, 8, day(1)).state, DreamState::Alive);
+            }
+        }
+    }
+
+    #[test]
     fn a_star_at_real_madrid() {
         let mut anchors = at_the_top(DreamKind::ReachTheTop, 1.0);
         anchors.read_arrival(&regular(9300, 0.96), 7, day(7));
@@ -1485,6 +1684,65 @@ mod tests {
     }
 
     #[test]
+    fn a_place_lasts_until_day_120_with_evidence_and_only_real_turns_are_recorded() {
+        let starter = regular(8700, 0.8);
+        let bench = MindSituation {
+            starter_ratio: 0.1,
+            ..starter
+        };
+        let mut anchors = at_the_top(DreamKind::ReachTheTop, 0.8);
+        for (on, situation, arrived) in [
+            (1, starter, true),
+            (8, starter, true),
+            (127, bench, true),
+            (
+                128,
+                MindSituation {
+                    appearances_tracked: 5,
+                    ..bench
+                },
+                true,
+            ),
+            (
+                128,
+                MindSituation {
+                    in_first_team: false,
+                    ..bench
+                },
+                true,
+            ),
+            (
+                128,
+                MindSituation {
+                    has_club_standing: false,
+                    ..bench
+                },
+                true,
+            ),
+            (128, bench, false),
+            (135, bench, false),
+            (142, starter, true),
+            (149, starter, true),
+        ] {
+            for _ in 0..2 {
+                anchors.read_arrival(&situation, 7, day(on));
+                let dream = anchors.dream.unwrap();
+                assert_eq!(dream.arrived, arrived, "day {on}");
+                assert_eq!(dream.arrived_on, day(1));
+            }
+        }
+        let turns: Vec<_> = anchors.chapters.iter().map(|c| (c.kind, c.on)).collect();
+        assert_eq!(
+            turns,
+            [
+                (ChapterKind::Arrived, day(1)),
+                (ChapterKind::LostIt, day(128)),
+                (ChapterKind::Regained, day(142)),
+            ]
+        );
+    }
+
+    #[test]
     fn leaving_loses_it_at_once_and_coming_back_regains_it() {
         let mut anchors = at_the_top(DreamKind::PlayForHisClub, 0.0);
         anchors.read_arrival(&regular(9300, 0.6), 7, day(7));
@@ -1513,6 +1771,56 @@ mod tests {
         assert_eq!(chapter.on, day(7));
         assert_eq!(chapter.club_id, 7);
         assert_eq!(chapter.league_reputation, 9300);
+    }
+
+    #[test]
+    fn the_latest_turn_belongs_to_the_active_dream_as_of_the_game_date() {
+        let mut anchors = CareerAnchors::default();
+        let top = DreamKind::ReachTheTop;
+        let old = DreamKind::MakeACareer;
+        let chapter = |kind, dream, n| CareerChapter {
+            kind,
+            dream,
+            on: day(n),
+            ..CareerChapter::default()
+        };
+        assert_eq!(anchors.dream_last_turned(day(10)), None);
+        anchors.dream = Some(CareerDream {
+            kind: top,
+            ..CareerDream::default_on(day(10))
+        });
+        anchors.tell(chapter(ChapterKind::Arrived, top, 1));
+        anchors.tell(chapter(ChapterKind::DreamLetGo, top, 2));
+        anchors.tell(chapter(ChapterKind::LostIt, old, 10));
+        let abandoned = chapter(ChapterKind::DreamLetGo, old, 10);
+        anchors.tell(abandoned);
+        let formation = chapter(ChapterKind::DreamFormed, top, 10);
+        assert_eq!(anchors.dream_last_turned(day(9)), None);
+        assert_eq!(anchors.dream_last_turned(day(10)), Some(formation));
+        anchors.tell(formation);
+        anchors.tell(chapter(ChapterKind::DreamRaised, old, 17));
+        anchors.tell(chapter(ChapterKind::NewSummit, top, 18));
+        anchors.tell(chapter(ChapterKind::DreamLetGo, top, 99));
+        assert_eq!(anchors.last_given_up(day(18)), Some(abandoned));
+        assert_eq!(anchors.dream_last_turned(day(18)), Some(formation));
+        let revision = chapter(ChapterKind::DreamLowered, top, 20);
+        anchors.tell(revision);
+        assert_eq!(anchors.dream_last_turned(day(19)), Some(formation));
+        assert_eq!(anchors.dream_last_turned(day(20)), Some(revision));
+        let arrived = chapter(ChapterKind::Arrived, top, 20);
+        anchors.tell(arrived);
+        anchors.tell(chapter(ChapterKind::DreamRaised, top, 20));
+        assert_eq!(anchors.dream_last_turned(day(20)), Some(arrived));
+        while !anchors.chapters.is_full() {
+            anchors.tell(chapter(ChapterKind::Fell, old, 22));
+        }
+        let loss = chapter(ChapterKind::LostIt, top, 20);
+        anchors.tell(loss);
+        assert_eq!(anchors.dream_last_turned(day(24)), Some(loss));
+        let regain = chapter(ChapterKind::Regained, top, 20);
+        anchors.tell(regain);
+        assert_eq!(anchors.dream_last_turned(day(24)), Some(regain));
+        assert_eq!(anchors.chapters.len(), 14);
     }
 
     #[test]
@@ -1614,10 +1922,23 @@ mod tests {
         let mut anchors = CareerAnchors::default();
         let abroad = MindSituation {
             is_abroad: true,
+            knows_countries: true,
             ..regular(7000, 0.6)
         };
         anchors.read_the_move(&abroad, 3, &organs, day(0));
-        anchors.read_the_move(&regular(6000, 0.5), 7, &organs, day(7));
+        let mut unknown = anchors;
+        unknown.read_the_move(&regular(6000, 0.5), 7, &organs, day(7));
+        assert!(
+            !unknown
+                .chapters
+                .iter()
+                .any(|c| c.kind == ChapterKind::Homecoming)
+        );
+        let home = MindSituation {
+            knows_countries: true,
+            ..regular(6000, 0.5)
+        };
+        anchors.read_the_move(&home, 7, &organs, day(7));
         assert!(
             anchors
                 .chapters

@@ -29,7 +29,7 @@ pub(super) struct Sampling {
 }
 
 impl Sampling {
-    pub(super) fn read(recording: &mut Recording) -> Self {
+    pub(super) fn read(recording: &mut Recording, clip_end: f64) -> Self {
         let Recording {
             playback,
             loader,
@@ -72,14 +72,20 @@ impl Sampling {
             Actors::next_reception(&mut tracks.ball, now)
         };
 
+        let inside = |c: &Contact| now + f64::from(c.delay) * 1000. <= clip_end;
+        let coming = coming.filter(inside);
+        let named = coming.and_then(|contact| contact.named(&tracks.events, now));
         Self {
             now,
             delta,
             covered,
             ball_position,
             coming,
-            arriving,
-            cast: Cast::default(),
+            arriving: arriving.filter(inside),
+            cast: Cast {
+                named,
+                ..Cast::default()
+            },
         }
     }
 
@@ -208,14 +214,15 @@ impl Squad {
     }
 
     pub fn follow(&mut self, recording: &mut Recording) {
-        let mut sample = Sampling::read(recording);
+        let now = recording.playback.time_ms;
         let bounds = recording
             .spans
             .spans()
             .iter()
             .copied()
-            .find(|&(lo, hi)| sample.now >= lo && sample.now <= hi)
+            .find(|&(lo, hi)| now >= lo && now <= hi)
             .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        let mut sample = Sampling::read(recording, bounds.1);
         for slot in &mut self.players {
             let frame = recording
                 .tracks
@@ -247,11 +254,49 @@ impl Squad {
         for slot in self.players.iter().filter(|slot| slot.shown) {
             siege.observe(slot.actor.is_home, slot.root.translation);
         }
-        let Some(context) = Actors::context(recording, &self.ball, &self.aftermath, siege) else {
-            return;
-        };
+        let context = Actors::context(recording, &self.ball, &self.aftermath, siege);
+        let mut claims = Claims::default();
+        let mut dribbler = None;
+        let mut held = self.ball.cradle;
         for slot in &mut self.players {
-            slot.animate(&context);
+            if let Some(context) = &context {
+                slot.animate(context);
+            }
+            if !slot.shown || !self.ball.on_pitch {
+                continue;
+            }
+            let actor = &slot.actor;
+            let punt = actor.punting();
+            if actor.protects_ball() && !punt {
+                continue;
+            }
+            if let Some(claim) = actor.meeting(&slot.root, self.ball.position) {
+                // A drop kick leaves this keeper's hands during his wind-up.
+                if punt && self.ball.held_by == Some(actor.id) {
+                    held = 0.;
+                }
+                claims.offer(claim);
+            }
+            if self.ball.held_by.is_none()
+                && self.ball.velocity.length() < Actors::LOOSE
+                && self.ball.position.y < Actors::HEADED
+                && self
+                    .ball
+                    .nearest
+                    .is_some_and(|(id, range)| id == actor.id && range < Actors::AT_HIS_FEET)
+                && !actor.playing_it_away()
+            {
+                dribbler = Some((
+                    actor.id,
+                    slot.root.transform_point(actor.ball_at_his_feet()),
+                ));
+            }
+        }
+        if self.ball.on_pitch {
+            let ball = &mut self.ball;
+            ball.dribble(dribbler, &recording.playback);
+            ball.drawn =
+                Some(claims.drawn(ball.carried(), ball.led_by.map(|by| (by, ball.lead)), held));
         }
     }
 

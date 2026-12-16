@@ -6,7 +6,7 @@ Prices what a player, a signing, and a wage are worth: the seller's asking figur
 ## Requirements
 
 ### Requirement: An asking price defaults to a market-value calculation adjusted for listing and request status
-The system SHALL price a player's asking figure from the club's own set ledger price when present, and otherwise from his computed market value discounted for being publicly listed or having requested a transfer, and adjusted by the seller's financial distress.
+The system SHALL price a player's asking figure from the club's own set ledger price when present, and otherwise from his computed market value discounted for a public permanent sale listing or a formal transfer request, and adjusted by the seller's financial distress. Seeking, advertising or withdrawing a loan, inviting a private purchase bid and creating a negotiation record SHALL each leave the player's underlying value and permanent asking price unchanged on identical evidence. The public sale discount SHALL apply only to an actual public sale. The request discount SHALL apply only to a formal transfer request.
 
 #### Scenario: Listed and transfer-requested discounts stack
 - **WHEN** a player is both transfer-listed and has formally requested a move, and his club's ledger has not set an explicit asking price
@@ -14,7 +14,13 @@ The system SHALL price a player's asking figure from the club's own set ledger p
 
 #### Scenario: A distressed seller asks under value, a solvent seller asks over
 - **WHEN** the selling club's balance is negative
-- **THEN** the asking price is discounted by the distress multiplier (0.9×) rather than inflated by the solvent-club premium (1.1×)
+- **THEN** the asking price is discounted by the distress multiplier (0.9×). A solvent seller applies the existing premium (1.1×)
+
+#### Scenario: An owner lends a prospect at no fee
+
+- **WHEN** a player with no transfer request is valued before and after his club advertises him for loan at zero fee and then withdraws that offer, with every other input fixed
+- **THEN** his underlying value, scouting estimate and permanent asking price stay the same throughout
+- **AND** a later independent sale listing receives the ordinary listing adjustment once
 
 ### Requirement: A signing's sporting value is judged against who it actually displaces
 The system SHALL compute the sporting benefit of a signing relative to whichever player he actually takes minutes from — the promised incumbent at full commitment, or a blended deputy level scaled by the promised playing-time share for a partial role — rather than against the best player already in that position group.
@@ -64,3 +70,18 @@ played and how well, with no step between one count of appearances and the next.
 #### Scenario: A year on the bench
 - **WHEN** two players of the same level and age differ only in that one played thirty matches and the other none
 - **THEN** the one who played is valued higher
+
+### Requirement: A loan has comparable opening and current valuations
+
+The owner SHALL compare the player's value at the start of the active spell with his current value at the fee decision. Both valuations SHALL use the same currency, precision, owner market basis and valuation method, using the contract and observed football available at each date. Public sale discounts, loan terms, requests, bids, asking prices and changes of playing squad alone SHALL contribute no gain. Only a strictly higher current valuation with two known positive values for the same spell SHALL count as appreciation. An unknown opening value SHALL remain unknown for that spell.
+
+#### Scenario: An improved keeper
+
+- **WHEN** an owner values a keeper at 200,000 at registration and at 300,000 after sustained competitive starts on loan
+- **THEN** the gain is 100,000 and the threshold for qualifying offers is 300,000, irrespective of the loan fee or the borrower's share of wages
+
+#### Scenario: A new spell and an older record
+
+- **WHEN** a returning player starts another spell at 300,000 and remains worth 300,000
+- **THEN** appreciation in the first spell gives the next buyer no automatic acceptance
+- **AND** a historical spell with no comparable starting value uses ordinary sale rules even when the current estimate is available

@@ -3,7 +3,6 @@
 
 use chrono::NaiveDate;
 
-use crate::transfers::pipeline::TransferTrace;
 use crate::transfers::pipeline::{LoanOutReason, LoanOutStatus};
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::utils::FormattingUtils;
@@ -101,6 +100,13 @@ impl Club {
         for decision in loan_players {
             let (team_idx, player_id) = (decision.team_idx, decision.player_id);
 
+            if !self.teams.teams[team_idx]
+                .players
+                .find(player_id)
+                .is_some_and(|p| p.placement_term_available(date))
+            {
+                continue;
+            }
             let loan_fee = if rep_multiplier > 0.0 {
                 let player_value = self.teams.teams[team_idx]
                     .players
@@ -150,36 +156,18 @@ impl Club {
                 .iter_mut()
                 .find(|c| c.player_id == player_id)
             {
-                candidate.status = LoanOutStatus::Listed;
+                candidate.status = LoanOutStatus::Identified;
                 candidate.loan_fee = loan_fee;
             }
         }
 
-        // Process transfer recommendations
         for decision in transfer_players {
-            let (team_idx, player_id) = (decision.team_idx, decision.player_id);
-            let team_name = self.teams.teams[team_idx].name.clone();
-
-            let player = match self.teams.teams[team_idx].players.find_mut(player_id) {
-                Some(p) => p,
-                None => continue,
-            };
-
-            player.on_listed_by_club(decision.reason, date);
-            // The board's own listing pass — including the wage-relief sale,
-            // which arrives here tagged `dec_reason_wage_relief`. Every other
-            // listing entry point reports itself to the funnel trace; without
-            // this one, a marquee signing listed for money looked to the
-            // trace like a player nobody had listed at all.
-            TransferTrace::list(player, date, "board_utilization", decision.reason);
-
-            debug!(
-                "Board transfer-listed: {} (age {}, CA={}) from {}",
-                player.full_name,
-                player.age(date),
-                player.player_attributes.current_ability,
-                team_name
-            );
+            if let Some(player) = self.teams.teams[decision.team_idx]
+                .players
+                .find_mut(decision.player_id)
+            {
+                player.consider_sale(date);
+            }
         }
     }
 }

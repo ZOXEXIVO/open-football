@@ -79,6 +79,9 @@ impl StateProcessingHandler for MidfielderPassingState {
             }
         }
 
+        if ctx.ball().settling_in_space() || ctx.ball().preparing_to_pass() {
+            return None;
+        }
         // Brief scanning delay before executing pass (unless under pressure)
         let min_scan_time: u64 = if under_pressure { 2 } else { 5 };
 

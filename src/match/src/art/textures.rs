@@ -1925,70 +1925,21 @@ impl Textures {
         /// across — the floor for anything that has to survive minification,
         /// and the reason the tile is not any larger than it is.
         const SIZE: u32 = Blades::SIZE;
-        /// Blades on the tile — about a fifth of the real count, a square
-        /// metre of sward carrying tens of thousands of shoots.
-        ///
-        /// Set by COVERAGE and nothing else. A mown pitch is a mat: from any
-        /// distance a camera stands at it is leaf over leaf with nothing
-        /// between, and this is the smallest count that closes the floor
-        /// nearly everywhere. Two sheets were drawn before it and both failed
-        /// the same way from opposite sides. 46,000 straight blades left the
-        /// floor showing between them and read as scratches on dark card;
-        /// drawing the same blades as TUFTS closed the floor and read as an
-        /// old carpet, because a clump is a thing and a pitch is not made of
-        /// things. Twice the blades, scattered evenly, is the sward that is
-        /// simply THERE — a uniform nap with nothing in it for the eye to pick
-        /// out.
+        // Scatter the roots evenly so the floor stays covered. Neighbours
+        // share a lean and colour without being planted in regular bunches.
         const BLADES: u32 = Blades::COUNT;
-        /// One mown blade in texels: 31 mm long at the mean, 6.6 mm across at
-        /// the root — a shade broader than a leaf really is, because a blade
-        /// has to be wide enough to survive one more level of the mip chain
-        /// before it is seen from the gantry at all. A pitch is cut to around
-        /// 25 mm and it is cut OFTEN, which is why this is short.
+
         const LENGTH: f32 = 14.5;
         const BREADTH: f32 = 2.25;
-        /// How far off the mow line a blade may lie, in radians. Nothing is a
-        /// carpet and a half-turn is a meadow.
-        const SCATTER: f32 = 1.06;
-        /// What fraction of blades lie BACK toward the roller.
-        ///
-        /// **This is the mow.** A band mown the other way is drawn from this
-        /// same sheet MIRRORED down the mow line — see
-        /// [`crate::scene::pitch::Pass`] — so a seven-in-ten bias one way
-        /// becomes a seven-in-ten bias the other, and the two bands comb
-        /// visibly against each other at any range a leaf survives to. The
-        /// note here used to claim the grain carried the stripe while the two
-        /// bands in fact shared one sheet sampled identically, which made the
-        /// tint the whole of it; that is what a painted stripe is.
-        ///
-        /// Not further than this, though. A roller leaves a bias, not a
-        /// parting, and blades that all point one way comb into corduroy at
-        /// arm's length.
-        const LAID_BACK: f32 = 0.30;
-        /// How far a blade curls off its own line by the tip, as a fraction of
-        /// its length. A leaf bends; a straight leaf is a scratch.
-        const CURL: f32 = 0.30;
-        /// What fraction of blades the cylinder went over rather than through.
-        ///
-        /// Every mow misses some. They stand half again as long as the cut,
-        /// lie much further off the mow line because nothing pressed them
-        /// down, and keep a live tip — and a sward with none of them is a
-        /// sward that was cut with scissors, which is a surface and not a
-        /// plant. One in twenty is enough to break the uniformity and few
-        /// enough that no clump of them ever forms, which is the failure
-        /// TUFTS ran into (see above: a clump is a thing, and a pitch is not
-        /// made of things).
+        /// Individual leaf angles vary around the lean of the local tuft.
+        const SCATTER: f32 = 0.53;
+        /// Keep a minority lying back against the roller.
+        const LAID_BACK: f32 = 0.16;
+        /// Lateral bend at the tip as a fraction of length.
+        const CURL: f32 = 0.24;
+        // The occasional missed blade stands taller and keeps its green tip.
         const STANDING: f32 = 0.05;
-        /// How much of a cut blade is the cut itself, as a fraction of its
-        /// length.
-        ///
-        /// A cylinder shears a leaf and leaves pale, dry tissue at the end of
-        /// it. Spread over ninety thousand blades that is a fine light
-        /// speckle over the whole surface, and it is most of what says MOWN
-        /// rather than simply short: grass that grew to twenty-five
-        /// millimetres has green tips, and no pitch anywhere has ever looked
-        /// like that.
-        const CUT: f32 = 0.14;
+        const CUT: f32 = 0.105;
 
         let Blades {
             lit,
@@ -2004,31 +1955,27 @@ impl Textures {
                 Self::hash01(seed) * SIZE as f32,
                 Self::hash01(seed + 1) * SIZE as f32,
             );
-            // `v` runs across the pitch, which is the way the mower went —
-            // see `Sward::mow`, whose stripes are bands ACROSS it. A band
-            // mown the other way samples this same sheet with `v` mirrored,
-            // so the comb below is what turns round in it.
+            // V follows each pass and reverses with the roller.
             let laid_back = f32::from(Self::hash01(seed + 3) < LAID_BACK) * PI;
             // Whether the cylinder went over this one — see `STANDING`. One
             // number rather than three tests, because everything a missed
             // blade does differently is the same fact about it: nothing cut
             // it and nothing pressed it down.
             let standing = f32::from(Self::hash01(seed + 8) < STANDING);
-            let angle =
-                (Self::hash01(seed + 2) - 0.5) * 2.0 * SCATTER * (1.0 + 1.4 * standing) + laid_back;
+            let angle = (Self::hash01(seed + 2) - 0.5) * 2.0 * SCATTER * (1.0 + 1.4 * standing)
+                + RootZone::lean(root / SIZE as f32)
+                + laid_back;
             let (sin, cos) = angle.sin_cos();
             let along = Vec2::new(sin, cos);
             let across = Vec2::new(cos, -sin);
 
             let length = LENGTH * (0.7 + 0.6 * Self::hash01(seed + 4)) * (1.0 + 0.7 * standing);
             let curl = (Self::hash01(seed + 5) - 0.5) * 2.0 * CURL;
-            // Leaf to leaf: one catches the light, the next is in the shadow
-            // of the one above it. A WIDE spread, and over a pale floor that
-            // is what reads as grass rather than as scratches — the first
-            // sheet had this spread over a dark floor and was line art; a
-            // narrower one over a pale floor was a felt with no grain in it.
-            let leaf = 0.66 + 0.70 * Self::hash01(seed + 6);
-            let sear = 0.25 + 0.50 * Self::hash01(seed + 7);
+            // The strongest colour differences belong to the tuft. Vary
+            // the cut itself so only scattered tips catch the light.
+            let leaf = 0.76 + 0.48 * Self::hash01(seed + 6);
+            let sear = 0.35 + 0.30 * Self::hash01(seed + 7);
+            let tip = (1.0 - standing) * (0.25 + 0.75 * Self::hash01(seed + 9));
 
             let steps = length.ceil().max(1.0) as u32;
             for step in 0..=steps {
@@ -2039,14 +1986,11 @@ impl Textures {
                 // A blade tapers, and its tip is the part the light finds —
                 // gently, for the same reason the spread above is narrow.
                 let half = BREADTH * 0.5 * (1.0 - 0.5 * t);
-                // …and the last seventh of a CUT blade is the cut: brighter
-                // than the leaf under it and much drier, because it is a
-                // severed end rather than a surface. A blade the cylinder
-                // missed has a live tip and none of this.
-                let slope = along * (0.32 - 0.19 * t) + across * (curl * t);
-                let cut = Self::smooth((t - (1.0 - CUT)) / CUT) * (1.0 - standing);
-                let bright = leaf * (0.84 + 0.26 * t) + 0.22 * cut;
-                let dried = sear + (0.95 - sear) * 0.55 * cut;
+                let slope = along * (0.29 - 0.17 * t) + across * (curl * t);
+                let cut = Self::smooth((t - (1.0 - CUT)) / CUT) * tip;
+                let bright = leaf * (0.87 + 0.23 * t) + 0.16 * cut;
+                let dried = sear + (0.95 - sear) * 0.43 * cut;
+
                 let reach = half.ceil() as i32 + 1;
                 for offset in -reach..=reach {
                     // Soft at the edge. A blade two texels wide with hard sides
@@ -2114,12 +2058,8 @@ impl Textures {
         let mut data = Vec::with_capacity(count * 4);
         for index in 0..count {
             let colour = base * cast(dry[index]) * lit[index] * gain;
-            data.extend_from_slice(&[
-                (colour.x.clamp(0.0, 1.0) * 255.0) as u8,
-                (colour.y.clamp(0.0, 1.0) * 255.0) as u8,
-                (colour.z.clamp(0.0, 1.0) * 255.0) as u8,
-                255,
-            ]);
+            data.extend_from_slice(&colour.to_array().map(|c| (c * 255.).round() as u8));
+            data.push(255);
         }
 
         /// How far down the pitch the blades are asked to survive.
@@ -2180,7 +2120,7 @@ impl Textures {
         drop(lit);
 
         Turf {
-            albedo: Self::tiled(Self::mipped_grainy(SIZE, SIZE, data), ALONG_THE_PITCH),
+            albedo: Self::tiled(Self::blade_mips(SIZE, data, base), ALONG_THE_PITCH),
             relief: Self::tiled(Self::normal_mips(SIZE, relief), ACROSS_A_LEAF),
         }
     }
@@ -2254,80 +2194,27 @@ impl Textures {
         Self::mipped_as(width, height, base, Encoding::Srgb)
     }
 
-    /// Modest near-field contrast recovery, faded before individual leaves
-    /// become sub-pixel. Distant variation belongs to the world-space sward,
-    /// because amplifying coarse mip noise exposes the repeating tile.
-    fn mipped_grainy(width: u32, height: u32, base: Vec<u8>) -> Texture {
-        /// Levels that keep the full-resolution spread outright.
-        const HOLD: u32 = 0;
-        /// …and the level by which the restoration has faded to nothing.
-        const GONE: u32 = 7;
-        /// The most a level may be amplified. A level whose spread has
-        /// collapsed to nearly nothing is one with nothing left to restore,
-        /// and multiplying quantisation noise by a hundred is not grass.
-        const GAIN_CAP: f32 = 1.32;
-
-        let mut image = Self::mipped(width, height, base);
-        let levels = image.levels().len() as u32;
-        let data = image.pixels();
-
-        // Per-channel mean and spread of one level.
-        let spread = |bytes: &[u8]| -> ([f32; 4], [f32; 4]) {
-            let n = (bytes.len() / 4) as f32;
-            let mut mean = [0.0f32; 4];
-            for texel in bytes.as_chunks::<4>().0 {
-                for channel in 0..4 {
-                    mean[channel] += texel[channel] as f32;
-                }
+    /// Keep a little extra definition on nearby leaves only. Re-centre each
+    /// box-filtered level on the original shade so integer rounding cannot
+    /// darken the far touchline. Coarser growth comes from the pitch mesh.
+    fn blade_mips(size: u32, base: Vec<u8>, shade: Vec3) -> Texture {
+        let mut image = Self::mipped(size, size, base);
+        let mut rest = &mut image.pixels()[(size * size * 4) as usize..];
+        let mut side = size;
+        let mut level = 0;
+        while side > 1 {
+            side /= 2;
+            level += 1;
+            let (mip, tail) = rest.split_at_mut((side * side * 4) as usize);
+            let pixels = mip.as_chunks_mut::<4>().0;
+            let rgb = |p: &[u8; 4]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+            let mean = pixels.iter().map(rgb).sum::<Vec3>() / pixels.len() as f32;
+            let contrast = 1.08 - 0.04 * level as f32;
+            for pixel in pixels {
+                let colour = shade * 255. + (rgb(pixel) - mean) * contrast;
+                pixel[..3].copy_from_slice(&colour.to_array().map(|c| c.round() as u8));
             }
-            for value in &mut mean {
-                *value /= n;
-            }
-            let mut deviation = [0.0f32; 4];
-            for texel in bytes.as_chunks::<4>().0 {
-                for channel in 0..4 {
-                    let off = texel[channel] as f32 - mean[channel];
-                    deviation[channel] += off * off;
-                }
-            }
-            for value in &mut deviation {
-                *value = (*value / n).sqrt();
-            }
-            (mean, deviation)
-        };
-        let (_, target) = spread(&data[..(width * height * 4) as usize]);
-
-        let (mut across, mut down) = (width, height);
-        let mut start = (width * height * 4) as usize;
-        for level in 1..levels {
-            across = (across / 2).max(1);
-            down = (down / 2).max(1);
-            let end = start + (across * down * 4) as usize;
-            // `HOLD` is a tuning knob; at zero no level is held outright.
-            #[allow(clippy::absurd_extreme_comparisons)]
-            let keep = if level <= HOLD {
-                1.0
-            } else if level >= GONE {
-                0.0
-            } else {
-                1.0 - (level - HOLD) as f32 / (GONE - HOLD) as f32
-            };
-            if keep > 0.0 {
-                let (mean, have) = spread(&data[start..end]);
-                for texel in data[start..end].as_chunks_mut::<4>().0 {
-                    for channel in 0..3 {
-                        if have[channel] <= 0.0 {
-                            continue;
-                        }
-                        let gain = (target[channel] / have[channel]).min(GAIN_CAP);
-                        let gain = 1.0 + (gain - 1.0) * keep;
-                        let restored =
-                            mean[channel] + (texel[channel] as f32 - mean[channel]) * gain;
-                        texel[channel] = restored.round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-            }
-            start = end;
+            rest = tail;
         }
         image
     }

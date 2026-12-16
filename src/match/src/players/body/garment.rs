@@ -59,9 +59,9 @@ impl Pattern {
             BodyParts::sleeve(&[
                 Ring::oval(-0.018, 0.065, 0.061),
                 Ring::oval(-0.050, 0.063, 0.059),
-                Ring::oval(-0.085, 0.061, 0.057),
-                Ring::oval(-0.112, 0.0592, 0.055),
-                Ring::oval(-0.132, 0.056, 0.053),
+                Ring::oval(-0.085, 0.064, 0.061),
+                Ring::oval(-0.112, 0.062, 0.059),
+                Ring::oval(-0.132, 0.060, 0.057),
             ])
         };
         if keeper {

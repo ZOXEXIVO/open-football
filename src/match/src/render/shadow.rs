@@ -105,7 +105,7 @@ impl Shadow {
         draws.draw_if(
             surface,
             kind,
-            |m| m.casts_shadow && m.alpha != Alpha::Blend,
+            |m| m.casts_shadow && !m.alpha.blended(),
             |m| Self::material(&surface.gl, program, m),
         )
     }

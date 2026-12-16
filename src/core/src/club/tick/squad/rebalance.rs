@@ -327,27 +327,10 @@ impl Club {
         if p.is_on_loan() {
             return;
         }
-        // The country listing pass owns the badge and market row.
         if age >= 30 && no_place {
-            if let Some(contract) = &mut p.contract
-                && !contract.is_transfer_listed
-            {
-                contract.is_transfer_listed = true;
-                TransferTrace::list(p, date, "rebalance_squads", "surplus_squad");
-                p.decision_history.add(
-                    date,
-                    "dec_transfer_listed".into(),
-                    "dec_reason_surplus_squad".into(),
-                    "dec_decided_board".into(),
-                );
-            }
+            p.consider_sale(date);
         } else if !p.statuses.has(PlayerStatusType::Loa)
-            && !p.statuses.has(PlayerStatusType::Lst)
-            && !p.statuses.has(PlayerStatusType::Req)
-            && !p
-                .contract
-                .as_ref()
-                .is_some_and(|contract| contract.is_transfer_listed)
+            && p.open_to_placement(date)
             && !self
                 .transfer_plan
                 .loan_out_candidates
@@ -1900,6 +1883,7 @@ mod squad_balance_tests {
     use crate::club::player::contract::ContractType;
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::player::plan::PlayerPlan;
+    use crate::club::player::squad::plan::OwnershipObjective;
     use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -2186,7 +2170,7 @@ mod squad_balance_tests {
     }
 
     #[test]
-    fn a_single_team_club_can_list_a_genuine_surplus_veteran_once() {
+    fn a_surplus_veteran_can_be_marketed_privately() {
         let mut club = Fx::keeper_review(false);
         club.teams.teams.truncate(1);
         club.teams.teams[0]
@@ -2198,14 +2182,12 @@ mod squad_balance_tests {
         for week in 0..2 {
             club.rebalance_squads(Fx::date() + chrono::Duration::weeks(week));
             let main = &club.teams.teams[0];
+            let surplus = main.players.find(553).unwrap();
+            assert!(!surplus.contract.as_ref().unwrap().is_transfer_listed);
             assert!(
-                main.players
-                    .find(553)
-                    .unwrap()
-                    .contract
-                    .as_ref()
-                    .unwrap()
-                    .is_transfer_listed
+                surplus
+                    .plan()
+                    .is_some_and(|p| p.intention.objective == OwnershipObjective::Sell)
             );
             assert!(
                 !main

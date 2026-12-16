@@ -16,7 +16,7 @@ use crate::transfers::pipeline::trace::MarketSwitches;
 use super::access::CareerHistory;
 use super::anchors::{
     AnchorView, CareerAnchors, CareerChapter, CareerDreamReview, CareerSummit, ChapterKind,
-    DreamKind,
+    DreamDestination, DreamKind,
 };
 use super::objective::{FootballEvidence, InternationalEvidence, Measure, Objective};
 use super::observation::CareerComparison;
@@ -27,6 +27,7 @@ use super::plan::{CareerArc, CareerPlan, CareerPlanView, CareerPlanner, PlanStag
 use super::situation::MindSituation;
 use super::submind::{MindOption, MindView, MoodContribution, ReasonSet, SubMind};
 use crate::club::player::happiness::LoanSpellVerdict;
+use crate::club::player::mailbox::RenewingClub;
 
 /// Where a player is in his working life. Held rather than derived, so
 /// it can lag the calendar — which is how people actually experience
@@ -376,6 +377,7 @@ impl CareerMind {
         self.anchors.summit = summit;
         self.anchors.runway = s.career_runway();
         self.anchors.told_first_club = has_senior_record;
+        self.anchors.read_club(s, club_id);
         self.anchors.form_dream(s, club_id, today);
     }
 
@@ -973,6 +975,7 @@ impl CareerMind {
     /// owns him, the plan is the thing that carried him through the
     /// spell, and its milestone is the verdict rather than the move.
     pub fn on_club_change(&mut self) {
+        self.anchors.playing_on_loan = false;
         self.plan = None;
         self.history = CareerHistory::default();
     }
@@ -1002,21 +1005,32 @@ impl CareerMind {
         self.anchors.dream.is_some_and(|dream| dream.arrived)
     }
 
-    /// How hard a long deal cuts across what he is reaching for, 0..1: he
-    /// believes it, and has the years left to go and get it.
-    fn dream_against_signing(&self) -> f32 {
-        self.anchors
-            .dream
-            .filter(|dream| {
-                !dream.arrived
-                    && matches!(
-                        dream.kind,
-                        DreamKind::ReachTheTop | DreamKind::PlayForHisClub
-                    )
-            })
-            .map_or(0.0, |dream| {
-                dream.conviction * self.anchors.runway * Self::TIED_DOWN
-            })
+    /// The dream's objection to being tied down, and whether he is living
+    /// it with this employer. A borrower can supply neither fact for its parent.
+    fn renewal_dream(&self, owner: Option<RenewingClub>, on_loan: bool) -> (f32, bool) {
+        let Some(dream) = self.anchors.dream else {
+            return (0.0, false);
+        };
+        let playing = self.anchors.playing_club;
+        let here = !on_loan
+            && owner.is_none_or(|club| club.id != 0 && (playing == 0 || playing == club.id));
+        let club = owner.unwrap_or(RenewingClub {
+            id: if on_loan { 0 } else { playing },
+            standing: self.anchors.playing_standing,
+        });
+        let arrived = here && dream.arrived;
+        let destination = dream.destination(club.id, club.standing, None, arrived);
+        if destination == DreamDestination::Unmet {
+            let against = match dream.kind {
+                DreamKind::ReachTheTop | DreamKind::PlayForHisClub => {
+                    dream.conviction * self.anchors.runway * Self::TIED_DOWN
+                }
+                _ => 0.0,
+            };
+            (against, false)
+        } else {
+            (0.0, arrived)
+        }
     }
 
     /// What a career has left him with, flat, for anybody weighing him.
@@ -1035,7 +1049,10 @@ impl CareerMind {
             MindOption::JoinClub(club_id) => self.weigh_join_club(club_id, organs),
             MindOption::RequestTransfer => self.weigh_request_transfer(organs),
             MindOption::StayAndFight => self.weigh_stay_and_fight(organs),
-            MindOption::SignContract => self.weigh_sign_contract(organs),
+            MindOption::SignContract => {
+                self.weigh_sign_contract(organs, None, self.anchors.playing_on_loan)
+                    .0
+            }
             MindOption::Retire => self.weigh_retire(organs),
             _ => ReasonSet::new(),
         }
@@ -1123,8 +1140,14 @@ impl CareerMind {
         reasons
     }
 
-    fn weigh_sign_contract(&self, organs: &MindOrgans) -> ReasonSet {
+    pub(super) fn weigh_sign_contract(
+        &self,
+        organs: &MindOrgans,
+        owner: Option<RenewingClub>,
+        on_loan: bool,
+    ) -> (ReasonSet, bool) {
         let mut reasons = ReasonSet::new();
+        let (against, arrived) = self.renewal_dream(owner, on_loan);
 
         // A man who has decided to go does not sign on. The loan
         // want is left out on purpose: a club re-signs a boy and
@@ -1145,14 +1168,14 @@ impl CareerMind {
         let climbing = organs
             .goals
             .pressure_of(GoalKind::StepUpToABiggerClub)
-            .max(self.dream_against_signing());
+            .max(against);
         if climbing > 0.1 {
             reasons.push(GoalKind::StepUpToABiggerClub, -climbing);
         }
-        if self.has_arrived() {
+        if arrived {
             reasons.push(GoalKind::StayAtThisClub, Self::ARRIVED_SIGNS);
         }
-        reasons
+        (reasons, arrived)
     }
 
     fn weigh_retire(&self, organs: &MindOrgans) -> ReasonSet {
@@ -1229,6 +1252,7 @@ mod tests {
             own_level: 170,
             ceiling: 180,
             club_reputation,
+            has_club_standing: true,
             division_reputation: 9000,
             starter_ratio: 0.95,
             appearances_tracked: 30,
@@ -1239,6 +1263,122 @@ mod tests {
 
     fn today() -> EpochDay {
         MindClock::day(NaiveDate::from_ymd_opt(2030, 6, 1).unwrap())
+    }
+
+    #[test]
+    fn a_senior_place_needs_a_sample_at_the_right_level() {
+        for (in_first_team, appearances_tracked, starter_ratio, standing, regular, qualifies) in [
+            (false, 30, 1.0, 9000, false, true),
+            (true, 10, 0.0, 9000, false, true),
+            (true, 5, 1.0, 9000, false, true),
+            (true, 6, 0.449, 9000, false, true),
+            (true, 6, 0.45, 7800, true, true),
+            (true, 6, 0.45, 7799, true, false),
+            (true, 10, 0.9, 0, true, false),
+        ] {
+            let mut s = MindSituation {
+                in_first_team,
+                appearances_tracked,
+                starter_ratio,
+                ..star_at(0.3)
+            };
+            s.set_senior_reputation(standing);
+            let mut mind = CareerMind::default();
+            mind.anchors.dream = Some(CareerDream {
+                kind: DreamKind::ReachTheTop,
+                target_standing: 0.8,
+                ..CareerDream::default_on(today())
+            });
+            reflect(&mut mind, &s, &mut MindOrgans::new());
+            assert_eq!(mind.has_arrived(), regular && qualifies);
+            assert_eq!(mind.anchors.summit.is_some(), regular);
+            assert_eq!(
+                mind.anchors.dream.unwrap().arrived_on > 0,
+                regular && qualifies
+            );
+            let anchors = mind.anchor_view(today(), s.age, s.own_level);
+            assert_eq!(
+                anchors.reaches_above(s.senior_standing()),
+                standing > 0 && !qualifies
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_rises_after_the_radomiak_loan_only_at_the_due_review() {
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let formed = date(2026, 8, 1);
+        let due = date(2027, 8, 2);
+        let young = MindSituation {
+            age: 18,
+            own_level: 80,
+            ceiling: 90,
+            days_at_club: 0,
+            starter_ratio: 0.0,
+            appearances_tracked: 0,
+            ..star_at(0.91)
+        };
+        let improved = MindSituation {
+            own_level: 120,
+            ceiling: 125,
+            appearances_tracked: 10,
+            ..young
+        };
+        let away = MindSituation {
+            is_on_loan: true,
+            club_reputation: 0.3,
+            ..improved
+        };
+        let assess = |mind: &mut CareerMind, on, club, situation: &MindSituation| {
+            let tick = MindTickContext::new(on, club, &attrs(), 50.0);
+            mind.keep_his_anchors(
+                &MindView {
+                    tick: &tick,
+                    situation,
+                },
+                &mut MindOrgans::new(),
+            );
+            mind.anchors.dream.unwrap()
+        };
+        for delayed in [false, true] {
+            let mut mind = CareerMind::default();
+            let original = assess(&mut mind, formed, 7, &young);
+            assert_eq!(original.kind, DreamKind::ReachTheTop);
+            assert_eq!(assess(&mut mind, date(2026, 9, 1), 9, &away), original);
+            let review = if delayed {
+                assert_eq!(assess(&mut mind, due, 9, &away), original);
+                date(2027, 9, 6)
+            } else {
+                assert_eq!(assess(&mut mind, date(2027, 1, 28), 7, &improved), original);
+                due
+            };
+            let raised = assess(&mut mind, review, 7, &improved);
+            assert!(raised.target_standing > original.target_standing);
+            assert_eq!(raised.formed_on, MindClock::day(formed));
+            assert_eq!(raised.reviewed_on, MindClock::day(review));
+            assert_eq!(assess(&mut mind, review, 7, &improved), raised);
+            let later = date(2028, 9, 11);
+            let unchanged = assess(&mut mind, later, 7, &improved);
+            assert_eq!(unchanged.reviewed_on, MindClock::day(later));
+            assert_eq!(unchanged.target_standing, raised.target_standing);
+            assert_eq!(unchanged.formed_on, original.formed_on);
+            assert_eq!(unchanged.arrived_on, 0);
+            assert!(mind.anchors.summit.is_none());
+            let turns: Vec<_> = mind
+                .anchors
+                .chapters
+                .iter()
+                .filter(|c| c.dream == DreamKind::ReachTheTop)
+                .map(|c| (c.kind, c.on, c.club_id))
+                .collect();
+            assert_eq!(
+                turns,
+                [
+                    (ChapterKind::DreamFormed, MindClock::day(formed), 7),
+                    (ChapterKind::DreamRaised, MindClock::day(review), 7),
+                ]
+            );
+        }
     }
 
     #[test]
@@ -1473,6 +1613,50 @@ mod tests {
     }
 
     #[test]
+    fn the_renewing_club_decides_whether_a_move_is_still_needed() {
+        let verdict = |kind, arrived, id, standing, away| {
+            let mut mind = CareerMind::default();
+            let s = star_at(0.35);
+            mind.anchors.read_club(&s, 7);
+            mind.anchors.runway = 1.0;
+            mind.anchors.dream = Some(CareerDream {
+                kind,
+                target_standing: 0.8,
+                target_club: 7,
+                conviction: 1.0,
+                standing_at_review: 0.2,
+                arrived,
+                ..CareerDream::default_on(today())
+            });
+            let owner = RenewingClub { id, standing };
+            mind.weigh_sign_contract(&MindOrgans::new(), Some(owner), away)
+                .0
+                .net()
+        };
+        let top = DreamKind::ReachTheTop;
+        assert!(verdict(top, false, 7, Some(0.77), false) < 0.0);
+        assert_eq!(verdict(top, false, 7, Some(0.78), false), 0.0);
+        assert_eq!(verdict(top, false, 7, None, false), 0.0);
+        assert!(verdict(top, true, 7, Some(0.9), false) > 0.0);
+        assert!(verdict(top, true, 7, Some(0.75), false) > 0.0);
+        assert_eq!(verdict(top, true, 9, Some(0.9), true), 0.0);
+        assert_eq!(verdict(top, false, 9, Some(0.9), true), 0.0);
+        assert!(verdict(top, true, 9, Some(0.6), true) < 0.0);
+        let named = DreamKind::PlayForHisClub;
+        assert_eq!(verdict(named, false, 7, None, false), 0.0);
+        assert!(verdict(named, true, 7, None, false) > 0.0);
+        assert!(verdict(named, false, 9, Some(1.0), false) < 0.0);
+        assert_eq!(verdict(named, false, 0, Some(0.5), false), 0.0);
+        for kind in [
+            DreamKind::BelongHere,
+            DreamKind::MakeACareer,
+            DreamKind::FinishAtHome,
+        ] {
+            assert_eq!(verdict(kind, false, 9, Some(0.3), false), 0.0);
+        }
+    }
+
+    #[test]
     fn a_climber_is_slow_to_commit() {
         let at = |ambition: f32, loyalty: f32| MindSituation {
             age: 23,
@@ -1481,6 +1665,7 @@ mod tests {
             own_level: 150,
             ceiling: 175,
             club_reputation: 0.55,
+            has_club_standing: true,
             division_reputation: 8000,
             starter_ratio: 0.9,
             appearances_tracked: 30,

@@ -275,7 +275,7 @@ impl PlayerFieldData {
                     position: p.position,
                     velocity: p.velocity,
                     keeper_anchor: p.keeper_anchor(),
-                    chase_eligible: !p.state.is_committed_action(),
+                    chase_eligible: !p.off_pitch && !p.state.is_committed_action(),
                     chase_bias: PlayerFieldMetadata::chase_bias_for(
                         p.tactical_position.current_position.position_group(),
                     ),
@@ -301,7 +301,7 @@ impl PlayerFieldData {
                 self.items[i].position = p.position;
                 self.items[i].velocity = p.velocity;
                 self.items[i].keeper_anchor = p.keeper_anchor();
-                self.items[i].chase_eligible = !p.state.is_committed_action();
+                self.items[i].chase_eligible = !p.off_pitch && !p.state.is_committed_action();
                 self.items[i].max_speed = p.max_speed_with_condition_cached();
                 self.items[i].refresh_read(p, minute);
             }

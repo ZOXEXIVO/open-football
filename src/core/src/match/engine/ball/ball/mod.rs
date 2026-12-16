@@ -65,6 +65,7 @@ pub use diagnostics::{
     knock_diag, lane_diag, strike_diag, teleport,
 };
 
+use crate::r#match::engine::ball::ball::flight::ballistics::LandingForecast;
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::net::BallInNet;
 use crate::r#match::engine::corner_shape::{CornerShapeHold, CornerStation};
@@ -294,6 +295,9 @@ pub struct Ball {
     /// him. Without the latch a man running alongside the ball would
     /// roll every tick. Reset when the ball is next struck.
     pub intercept_rolled: u64,
+    /// Players already in the pass lane on the first flight tick. Uses
+    /// the same on-pitch slots as `intercept_rolled`.
+    pub(crate) intercept_set: Option<u64>,
     /// The same latch for the pass-BLOCK contest — see
     /// [`contest::pass_block`].
     ///
@@ -348,6 +352,7 @@ pub struct Ball {
     pub in_net: Option<BallInNet>,
     pub kickoff_team_side: Option<PlayerSide>,
     pub cached_landing_position: Vector3<f32>,
+    pub(crate) landing_forecast: Option<LandingForecast>,
     /// When a set-piece (corner, goal kick) rewrites ownership to a
     /// specific player, the ball can only mutate itself here — player
     /// teleport requires &mut field.players which lives one layer up.
@@ -779,6 +784,10 @@ pub struct Ball {
     /// to credit progressive carries and box entries.
     pub carry_owner: Option<u32>,
     pub carry_start_position: Vector3<f32>,
+    /// First tick in control. A reserved pass can have an owner earlier.
+    pub carry_start_tick: u64,
+    /// Challengers the carrier actually ran at during this spell of control.
+    pub carry_opponents: [Option<(u32, Vector3<f32>)>; 3],
 
     /// Who last put the ball into play out of their own control — a pass,
     /// a goal kick, a clearance — with where and when they did it.
@@ -1103,6 +1112,7 @@ impl Ball {
         // spent latches of the delivery before it — which for the block
         // channel's single `bool` meant it could never fire at all.
         self.intercept_rolled = 0;
+        self.intercept_set = None;
         self.pass_block_rolled = 0;
         self.pass_blocked_by = None;
         self.aerial_decided = false;
@@ -1943,9 +1953,14 @@ impl Ball {
             return self.position;
         }
 
-        let landing = Self::ballistic_landing(self.position, self.velocity, self.spin);
-        let (landing_x, landing_y) = (landing.x, landing.y);
+        self.bounded_landing(Self::ballistic_landing(
+            self.position,
+            self.velocity,
+            self.spin,
+        ))
+    }
 
+    fn bounded_landing(&self, landing: Vector3<f32>) -> Vector3<f32> {
         // Clamped to the RUN-OFF, not to the pitch. Every chaser steers at
         // this point (it is copied into each player's tick view and read by
         // `LooseBallChase::aim`), so a pitch-bounded answer told them a
@@ -1953,8 +1968,8 @@ impl Ball {
         // man fetching it stopped there, a couple of metres short of where
         // it actually came down. See [`RunOff`].
         let (min_x, max_x, min_y, max_y) = RunOff::ball_bounds(self.field_width, self.field_height);
-        let clamped_x = landing_x.clamp(min_x, max_x);
-        let clamped_y = landing_y.clamp(min_y, max_y);
+        let clamped_x = landing.x.clamp(min_x, max_x);
+        let clamped_y = landing.y.clamp(min_y, max_y);
 
         Vector3::new(clamped_x, clamped_y, 0.0)
     }
@@ -1991,16 +2006,18 @@ impl Ball {
         self.position.z > PLAYER_REACH_HEIGHT && self.velocity.z.abs() > MOVING_VERTICALLY
     }
 
+    /// Only a ball resting on the turf needs a fallback fetch. A slow
+    /// roll still has a path and an airborne ball can pause at its apex.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.position.z <= 0.15 && self.velocity.norm_squared() <= BallRoll::STOPPED.powi(2)
+    }
+
     pub fn is_stands_outside(&self) -> bool {
-        self.is_ball_outside()
-            && self.velocity.norm_squared() < 0.25 // 0.5^2, allow tiny velocities from physics
-            && self.current_owner.is_none()
+        self.is_ball_outside() && self.at_rest() && self.current_owner.is_none()
     }
 
     pub fn is_ball_stopped_on_field(&self) -> bool {
-        !self.is_ball_outside()
-            && self.velocity.norm_squared() < 6.25 // 2.5^2, catch slow rolling balls that need claiming
-            && self.current_owner.is_none()
+        !self.is_ball_outside() && self.at_rest() && self.current_owner.is_none()
     }
 
     pub fn is_ball_outside(&self) -> bool {
@@ -2054,6 +2071,7 @@ impl Ball {
         self.possession_source = PossessionSource::Unknown;
         self.possession_source_for = None;
         self.intercept_rolled = 0;
+        self.intercept_set = None;
         self.pass_block_rolled = 0;
         self.pass_blocked_by = None;
         self.aerial_decided = false;
@@ -2072,6 +2090,7 @@ impl Ball {
             }
         }
         self.cached_landing_position = self.position;
+        self.landing_forecast = None;
         self.pending_set_piece_teleport = None;
         self.awaiting_restart = None;
         self.phase_origin = None;

@@ -83,25 +83,20 @@ impl PassOriginRestart {
     /// How long the taker stands over this restart once it is where it is
     /// taken from, in engine ticks.
     ///
-    /// The part of a real restart nobody simulates: the ball dried and
-    /// placed, the wall paced out, the side pushing out of its own area,
-    /// the protests at a penalty. Real restarts run about 10 s for a
-    /// throw-in, 22 for a goal kick, 27 for a corner, 25 for a direct free
-    /// kick and a minute for a penalty; the fetch and the walk into the
-    /// shape are simulated and measured 4-14 s of that.
-    ///
-    /// A goal kick's is only the placing: he puts it down and looks up.
-    /// The rest of its wait is the side getting into shape, which is
-    /// simulated — see [`AwaitedRestart::GOAL_KICK_SETUP_CEILING`]. A fixed
-    /// 20 s here left everybody standing for the last 7 of them.
+    /// Opta's Premier League timing study puts a throw near 16 seconds
+    /// and free kicks, corners and goal kicks near 30. Fetching the ball
+    /// and the run-up already take several seconds. The remaining time
+    /// covers choosing a target, organising the wall and setting up.
+    /// Shape changes overlap preparation and the chasing side can hurry.
     pub fn set_routine_ticks(self) -> u64 {
         match self {
-            PassOriginRestart::ThrowIn => 400,
+            PassOriginRestart::ThrowIn => 1_150,
+            // Goal kicks wait separately for the shape and a clear area.
             PassOriginRestart::GoalKick => 250,
-            PassOriginRestart::Corner => 1500,
-            PassOriginRestart::DirectFreeKick => 1800,
-            PassOriginRestart::IndirectFreeKick => 1100,
-            PassOriginRestart::Penalty => 4000,
+            PassOriginRestart::Corner => 2_100,
+            PassOriginRestart::DirectFreeKick => 2_400,
+            PassOriginRestart::IndirectFreeKick => 1_500,
+            PassOriginRestart::Penalty => 6_000,
             PassOriginRestart::OpenPlay | PassOriginRestart::DropBall => 0,
         }
     }
@@ -423,6 +418,9 @@ impl RestartQuiet {
     /// Quiet is the side averaging under 0.5 m/s, the census's "standing
     /// still" — so the kick comes as the picture goes still.
     pub const PACE: f32 = 0.04;
+    /// A player still jogging out (over 1.5 m/s) has not taken his
+    /// station even if nine stationary team-mates mask his movement.
+    const WALK: f32 = 0.12;
     /// …held for a second.
     pub const HOLD_TICKS: u64 = 100;
 
@@ -436,6 +434,7 @@ impl RestartQuiet {
         let mut marks = [(0, 0.0, 0.0); Self::MARKS];
         let mut marked = 0;
         let (mut covered, mut seen) = (0.0, 0);
+        let mut still_running = false;
         for p in players
             .iter()
             .filter(|p| {
@@ -447,7 +446,9 @@ impl RestartQuiet {
             .take(Self::MARKS)
         {
             if let Some(&(_, x, y)) = self.marks[..self.marked].iter().find(|m| m.0 == p.id) {
-                covered += (p.position.x - x).hypot(p.position.y - y) / window;
+                let speed = (p.position.x - x).hypot(p.position.y - y) / window;
+                covered += speed;
+                still_running |= speed > Self::WALK;
                 seen += 1;
             }
             marks[marked] = (p.id, p.position.x, p.position.y);
@@ -460,7 +461,7 @@ impl RestartQuiet {
         if first_look {
             return;
         }
-        if seen == 0 || covered / (seen as f32) < Self::PACE {
+        if !still_running && (seen == 0 || covered / (seen as f32) < Self::PACE) {
             self.since.get_or_insert(now);
         } else {
             self.since = None;

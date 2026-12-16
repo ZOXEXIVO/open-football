@@ -67,14 +67,7 @@ impl<'p> ShootingOperationsImpl<'p> {
         let condition_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
 
         // Pressure counts (5u and 10u).
-        let mut pressure_5u: u32 = 0;
-        let mut pressure_10u: u32 = 0;
-        for (_id, dist) in self.ctx.tick_context.grid.opponents(player.id, 10.0) {
-            if dist <= 5.0 {
-                pressure_5u += 1;
-            }
-            pressure_10u += 1;
-        }
+        let (pressure_5u, pressure_10u) = self.ctx.tick_context.grid.pressure_counts(player.id);
 
         let gk_distance = self
             .ctx

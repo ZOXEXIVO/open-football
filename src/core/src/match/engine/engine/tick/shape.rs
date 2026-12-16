@@ -211,6 +211,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
 
         let minute_now = sc::minute_from_ms(context.total_match_time);
+        // Skill reads validate the minute and player inputs on use, including
+        // substitutions and the ticks before the next aggregate refresh.
+        context.players.refresh_skill_reads(minute_now);
         let mut home_skills = SkillAccumulator::new();
         let mut away_skills = SkillAccumulator::new();
         for p in field.players.iter().filter(|p| !p.off_pitch) {

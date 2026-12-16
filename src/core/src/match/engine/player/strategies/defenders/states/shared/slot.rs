@@ -57,8 +57,9 @@ impl DefensiveSlot {
             .teammates()
             .all()
             .chain(once(ctx.player.into()))
-            .map(|mate| (mate.position - carrier.position).xy().norm())
-            .fold(f32::MAX, f32::min);
+            .map(|mate| (mate.position - carrier.position).xy().norm_squared())
+            .fold(f32::INFINITY, f32::min)
+            .sqrt();
         let time = ((pressure - Self::PRESSED) / (Self::UNPRESSED - Self::PRESSED)).clamp(0.0, 1.0);
         let to_line = (carrier.position.x - DefensiveLine::position_x(ctx)).abs();
         let range = (1.0 - to_line / Self::PASS_RANGE).clamp(0.0, 1.0);
@@ -66,6 +67,11 @@ impl DefensiveSlot {
     }
 
     pub fn point(ctx: &StateProcessingContext) -> Vector3<f32> {
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.defensive_slot, || Self::resolve(ctx))
+    }
+
+    fn resolve(ctx: &StateProcessingContext) -> Vector3<f32> {
         let field_centre_y = ctx.context.field_size.height as f32 / 2.0;
         let ball = ctx.tick_context.positions.ball.position;
         let forward = ctx.player.side.map_or(1.0, |s| s.forward_dir_x());

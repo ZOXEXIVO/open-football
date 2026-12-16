@@ -1,11 +1,8 @@
 //! The instrument: an audio graph that can make the sound of a struck ball.
 //!
-//! Everything is synthesised — see [`crate::sound`] for why nothing is
-//! fetched. The whole soundtrack comes out of one buffer of pink noise and a
-//! handful of the browser's own filters, which is more than enough for the one
-//! thing it has to make: pink noise IS the slap of a boot on a leather panel,
-//! and a sine dropped an octave in fifty milliseconds is the ball's own mass
-//! moving.
+//! A low pulse settles as the ball rebounds. Filtered pink noise adds
+//! the thud of the panel, the boot contact and a faint, diffuse tail.
+//! See [`crate::sound`] for why everything is synthesised.
 
 use crate::app::browser::Browser;
 use crate::players::actors::Strike;
@@ -41,23 +38,14 @@ pub enum Meeting {
 
 /// What one contact with the ball sounds like.
 ///
-/// Two layers, because a real one has two: a low **body** — the ball's own
-/// mass moving, which is what you feel from the back of a stand — and a bright
-/// **edge**, the slap of the striking surface on the panel, which is what
-/// tells a shot from a pass. Held as data rather than as four near-identical
-/// methods so the one interesting claim in here — that a shot is louder,
-/// brighter and longer than a touch — is a table somebody can read and a test
-/// can pin.
-#[derive(Serialize)]
+/// The page and the render worker use the same tuning. Frequencies are
+/// in hertz and decay times in seconds.
 struct Knock {
-    /// The body: a sine swept from `from` down to `to` hertz over `fall`
-    /// seconds. A ball being hit is a pitch DROP, not a note; the drop is
-    /// most of what makes it read as an impact rather than a beep.
-    from: f32,
-    to: f32,
+    /// The low pulse dies away first, leaving the panel to resonate.
+    body: f32,
+    panel: f32,
     fall: f32,
-    /// The edge: noise through a bandpass at `edge` hertz, gone in `snap`
-    /// seconds. A wider `q` for the duller surfaces — a head is not a crack.
+    /// A short, brighter band carries the texture of the striking surface.
     edge: f32,
     q: f32,
     snap: f32,
@@ -65,6 +53,28 @@ struct Knock {
     edge_mix: f32,
     /// How loud the whole thing is.
     level: f32,
+}
+
+/// Both Web Audio paths play the same pulse and noise envelopes. Keep the
+/// tuning here so the worker host only has to schedule the nodes.
+#[derive(Serialize)]
+struct ContactSound {
+    body: f32,
+    settled: f32,
+    settle_time: f32,
+    level: f32,
+    attack: f32,
+    pulse: f32,
+    bands: [NoiseBand; 3],
+}
+
+#[derive(Serialize)]
+struct NoiseBand {
+    hz: f32,
+    q: f32,
+    level: f32,
+    attack: f32,
+    decay: f32,
 }
 
 impl Knock {
@@ -85,42 +95,30 @@ impl Knock {
         // How much of this was a strike at goal rather than a ball played
         // somewhere, 0..1.
         let driven = Self::driven(weight);
-        let kind = match meeting {
-            Meeting::Struck(kind) => kind,
-            // Cushioned: lower, longer and well down on anything struck. A
-            // first touch takes the pace OFF the ball, and a reception that
-            // cracks like a pass is the thing that would make a move sound
-            // like it happened twice. No `driven` term at all — receiving a
-            // rocket is not a hard contact, it is a man absorbing one.
-            Meeting::Received => {
-                return Knock {
-                    from: 108.0,
-                    to: 46.0,
-                    fall: 0.075,
-                    edge: 700.0,
-                    q: 0.7,
-                    snap: 0.030,
-                    edge_mix: 0.9,
-                    level: 0.16 + 0.10 * weight,
-                };
-            }
-        };
-        match kind {
-            // The full range: a ball rolled five metres and a shot struck at
-            // forty are both this, and they sound nothing alike. A trap is
-            // never handed here — an arrival is `Meeting::Received` — but a
-            // boot is what it would be.
-            Strike::Boot | Strike::Trap => {
+        match meeting {
+            // Even a fast arrival has very little boot slap. Let the panel
+            // carry most of the change in pace as the player absorbs it.
+            Meeting::Received | Meeting::Struck(Strike::Trap) => Knock {
+                body: 86.0 + 17.0 * weight,
+                panel: 144.0 + 58.0 * weight,
+                fall: 0.148 + 0.050 * weight,
+                edge: 315.0 + 220.0 * weight,
+                q: 0.70,
+                snap: 0.033 + 0.025 * weight,
+                edge_mix: 0.20 + 0.14 * weight,
+                level: 0.13 + 0.10 * weight,
+            },
+            Meeting::Struck(Strike::Boot) => {
                 let pass = (weight / Self::DRIVEN).clamp(0.0, 1.0);
                 let pass = pass * pass * (3.0 - 2.0 * pass);
                 Knock {
-                    from: 115.0 + 77.25 * pass + 42.75 * driven,
-                    to: 65.0 - 13.0 * pass,
-                    fall: 0.028 + 0.0385 * pass + 0.0135 * driven,
-                    edge: 600.0 + 1910.0 * pass + 990.0 * driven,
-                    q: 0.7 + 0.2 * pass,
-                    snap: 0.014 + 0.0316 * pass + 0.0144 * driven,
-                    edge_mix: 0.35 + 0.55 * pass,
+                    body: 96.0 + 39.0 * pass + 16.0 * driven,
+                    panel: 166.0 + 80.0 * pass + 52.0 * driven,
+                    fall: 0.110 + 0.070 * pass + 0.055 * driven,
+                    edge: 490.0 + 935.0 * pass + 445.0 * driven,
+                    q: 0.68 + 0.16 * pass,
+                    snap: 0.032 + 0.042 * pass + 0.026 * driven,
+                    edge_mix: 0.34 + 0.25 * pass,
                     level: 0.21 + 0.15 * pass + 0.26 * driven,
                 }
             }
@@ -128,14 +126,14 @@ impl Knock {
             // it, and the sound is mostly the ball rather than the contact.
             // It gets a share of the drive — a header at goal is struck — but
             // a smaller one, because a neck cannot do what a leg does.
-            Strike::Head => Knock {
-                from: 122.0,
-                to: 60.0,
-                fall: 0.08,
-                edge: 640.0,
-                q: 0.6,
-                snap: 0.048,
-                edge_mix: 0.9,
+            Meeting::Struck(Strike::Head) => Knock {
+                body: 97.0,
+                panel: 158.0,
+                fall: 0.200,
+                edge: 395.0,
+                q: 0.5,
+                snap: 0.060,
+                edge_mix: 0.28,
                 level: 0.20 + 0.12 * weight + 0.10 * driven,
             },
             // A goalkeeper's throw and a throw-in: hands, not boots. Well
@@ -143,31 +141,68 @@ impl Knock {
             // it and every one of them cracking like a shot is a match that
             // sounds wrong in a way nobody can name. Nobody shoots with a
             // throw, so there is no drive in it either.
-            Strike::Throw | Strike::ThrowIn => Knock {
-                from: 100.0,
-                to: 64.0,
-                fall: 0.06,
-                edge: 940.0,
+            Meeting::Struck(Strike::Throw | Strike::ThrowIn) => Knock {
+                body: 81.0,
+                panel: 125.0,
+                fall: 0.150,
+                edge: 540.0,
                 q: 0.5,
-                snap: 0.038,
-                edge_mix: 0.9,
+                snap: 0.052,
+                edge_mix: 0.25,
                 level: 0.11 + 0.06 * weight,
             },
         }
     }
 
-    /// Small differences in boot contact, independent of power. Keep gain
-    /// fixed so variation cannot turn a gentle pass into a hard strike.
-    /// Both inputs are uniform 0..1 draws, separate from the noise offset.
+    /// Vary the resonance and contact texture independently on every touch.
+    /// The overall level still comes from the pace of the ball.
     fn varied(mut self, tone: f32, texture: f32) -> Self {
         let tone = tone * 2.0 - 1.0;
         let texture = texture * 2.0 - 1.0;
-        self.from *= 1.0 + 0.05 * tone;
-        self.to *= 1.0 + 0.05 * tone;
-        self.fall *= 1.0 + 0.08 * texture;
-        self.edge *= 1.0 + 0.10 * texture;
-        self.snap *= 1.0 - 0.08 * tone;
+        self.body *= 1.0 + 0.07 * tone;
+        self.panel *= 1.0 + 0.20 * tone;
+        self.fall *= 1.0 - 0.12 * tone;
+        self.edge *= 1.0 + 0.18 * texture;
+        self.edge_mix *= 1.0 + 0.20 * texture;
+        self.snap *= 1.0 + 0.15 * texture;
         self
+    }
+
+    fn sound(self) -> ContactSound {
+        // The brief pitch drop and the broader, lower panel resonance give
+        // a pass some weight even after the initial boot slap has faded.
+        let panel = NoiseBand {
+            hz: self.panel,
+            q: 1.05,
+            level: self.level * 1.24,
+            attack: 0.005,
+            decay: self.fall,
+        };
+        let contact = NoiseBand {
+            hz: self.edge,
+            q: self.q,
+            level: self.level * self.edge_mix,
+            attack: 0.002,
+            decay: self.snap,
+        };
+        // A slow rise blends the return from the stands into the original
+        // contact without a second onset. Cushioned touches carry less of it.
+        let tail = NoiseBand {
+            hz: self.panel * 2.0,
+            q: 0.72,
+            level: self.level * (0.12 + 0.40 * self.edge_mix),
+            attack: 0.040,
+            decay: self.fall + 0.210,
+        };
+        ContactSound {
+            body: self.body,
+            settled: self.body * 0.70,
+            settle_time: 0.022,
+            level: self.level * 0.69,
+            attack: 0.003,
+            pulse: self.fall * 0.65,
+            bands: [panel, contact, tail],
+        }
     }
 
     /// Where the pace of a strike stops being a ball played somewhere and
@@ -228,7 +263,7 @@ enum AudioCommand {
         level: f32,
     },
     Touch {
-        knock: Knock,
+        knock: ContactSound,
         pan: f32,
         delay: f32,
         offset: f64,
@@ -282,15 +317,9 @@ impl Mixer {
     }
 
     pub fn touch(&self, meeting: Meeting, weight: f32, pan: f32, delay: f32) {
-        let knock = Knock::of(meeting, weight.clamp(0.0, 1.0));
-        let knock = match meeting {
-            Meeting::Struck(Strike::Boot | Strike::Trap) => {
-                knock.varied(self.random(), self.random())
-            }
-            _ => knock,
-        };
+        let knock = Knock::of(meeting, weight.clamp(0.0, 1.0)).varied(self.random(), self.random());
         self.play(AudioCommand::Touch {
-            knock,
+            knock: knock.sound(),
             pan,
             delay,
             offset: self.somewhere(),
@@ -326,7 +355,7 @@ impl Mixer {
 
     /// Seconds into the noise buffer, leaving room for the longest grain.
     fn somewhere(&self) -> f64 {
-        self.random() as f64 * (AudioGraph::NOISE_SECONDS as f64 - 0.5)
+        self.random() as f64 * (AudioGraph::NOISE_SECONDS - AudioGraph::GRAIN_SECONDS) as f64
     }
 
     fn random(&self) -> f32 {
@@ -357,6 +386,8 @@ impl AudioGraph {
     /// library rather than a loop: long enough that two touches in a row never
     /// draw the same slice, small enough to stay well under a megabyte.
     const NOISE_SECONDS: f32 = 2.5;
+    /// Reserve enough noise for a full shot's tail even at the last offset.
+    const GRAIN_SECONDS: f32 = 0.5;
 
     /// How far ahead of the audio clock a sound may be scheduled at the
     /// earliest.
@@ -479,64 +510,53 @@ impl AudioGraph {
 
     /// One contact with the ball: a touch, a pass, a header, a shot.
     ///
-    /// `weight` is 0..1 off the speed it leaves at, `pan` is -1..1 across the
-    /// picture and `delay` is seconds from now — the caller often knows a
-    /// strike is coming before it lands (the recording is all in memory; see
+    /// `pan` is -1..1 across the picture and `delay` is seconds from now.
+    /// The caller often knows a strike is coming before it lands (see
     /// [`Contact`](crate::players::actors::Contact)), so the sound is
     /// SCHEDULED on the audio clock rather than fired on a frame. That is
     /// worth the trouble: an impact placed by the renderer lands up to a frame
     /// late and, worse, jitters, and the ear reads jitter on a percussive
     /// sound as a different sound.
-    fn touch(&self, knock: Knock, pan: f32, delay: f32, offset: f64) {
+    fn touch(&self, knock: ContactSound, pan: f32, delay: f32, offset: f64) {
         let at = self.context.current_time() + (delay.max(0.0) as f64).max(Self::LOOKAHEAD);
         let Some(panner) = self.aim(pan) else {
             return;
         };
 
-        // The body. A sine rather than anything richer: the harmonics of a
-        // struck ball live in the edge layer below, and a sine sweep is the
-        // cleanest thump there is at this length.
-        if let (Ok(thump), Ok(gain)) =
-            (self.context.create_oscillator(), self.context.create_gain())
-        {
+        let pulse = knock.pulse as f64;
+        if let (Ok(thump), Some(gain)) = (
+            self.context.create_oscillator(),
+            self.envelope(&panner, at, knock.level, knock.attack as f64, pulse),
+        ) {
             thump.set_type(OscillatorType::Sine);
-            let hz = thump.frequency();
-            let _ = hz.set_value_at_time(knock.from, at);
-            let _ = hz.exponential_ramp_to_value_at_time(knock.to, at + knock.fall as f64);
-            let param = gain.gain();
-            let _ = param.set_value_at_time(0.0001, at);
-            let _ = param.linear_ramp_to_value_at_time(knock.level, at + 0.003);
-            let _ = param.exponential_ramp_to_value_at_time(0.0001, at + knock.fall as f64 * 1.8);
-            if thump.connect_with_audio_node(&gain).is_ok()
-                && gain.connect_with_audio_node(&panner).is_ok()
-            {
+            let frequency = thump.frequency();
+            let _ = frequency.set_value_at_time(knock.body, at);
+            let _ = frequency
+                .exponential_ramp_to_value_at_time(knock.settled, at + knock.settle_time as f64);
+            if thump.connect_with_audio_node(&gain).is_ok() {
                 let _ = thump.start_with_when(at);
-                let _ = thump.stop_with_when(at + knock.fall as f64 * 2.0 + 0.02);
+                let _ = thump.stop_with_when(at + pulse);
             }
         }
 
-        // The edge: the slap off the panel, and the layer that carries which
-        // kind of contact this was.
-        if let (Some((source, gain)), Ok(edge)) = (self.cut(), self.context.create_biquad_filter())
-        {
-            edge.set_type(BiquadFilterType::Bandpass);
-            edge.frequency().set_value(knock.edge);
-            edge.q().set_value(knock.q);
-            let param = gain.gain();
-            let _ = param.set_value_at_time(0.0001, at);
-            let _ = param.linear_ramp_to_value_at_time(knock.level * knock.edge_mix, at + 0.0015);
-            let _ = param.exponential_ramp_to_value_at_time(0.0001, at + knock.snap as f64);
-            if source.connect_with_audio_node(&edge).is_ok()
-                && edge.connect_with_audio_node(&gain).is_ok()
-                && gain.connect_with_audio_node(&panner).is_ok()
-            {
-                let _ = source.start_with_when_and_grain_offset(at, offset);
-                let _ = AudioScheduledSourceNode::stop_with_when(
-                    &source,
-                    at + knock.snap as f64 + 0.06,
-                );
+        let Some(source) = self.cut() else {
+            return;
+        };
+        let mut duration = 0.0_f32;
+        for band in knock.bands {
+            duration = duration.max(band.decay);
+            if let Some(gain) = self.envelope(
+                &panner,
+                at,
+                band.level,
+                band.attack as f64,
+                band.decay as f64,
+            ) {
+                self.band(&source, &gain, band.hz, band.q);
             }
         }
+        let _ = source.start_with_when_and_grain_offset(at, offset);
+        let _ = AudioScheduledSourceNode::stop_with_when(&source, at + duration as f64);
     }
 
     /// The ball going into the netting: a soft, spread-out rustle rather than
@@ -547,39 +567,49 @@ impl AudioGraph {
         let Some(panner) = self.aim(pan) else {
             return;
         };
-        let Some((source, gain)) = self.cut() else {
+        let Some(source) = self.cut() else {
             return;
         };
-        let Ok(mesh) = self.context.create_biquad_filter() else {
+        let Some(gain) = self.envelope(&panner, now, 0.45, 0.012, 0.34) else {
             return;
         };
-        mesh.set_type(BiquadFilterType::Bandpass);
-        mesh.frequency().set_value(3000.0);
-        mesh.q().set_value(0.5);
-
-        let param = gain.gain();
-        let _ = param.set_value_at_time(0.0001, now);
-        let _ = param.linear_ramp_to_value_at_time(0.45, now + 0.012);
-        let _ = param.exponential_ramp_to_value_at_time(0.0001, now + 0.34);
-        if source.connect_with_audio_node(&mesh).is_ok()
-            && mesh.connect_with_audio_node(&gain).is_ok()
-            && gain.connect_with_audio_node(&panner).is_ok()
-        {
-            let _ = source.start_with_when_and_grain_offset(now, offset);
-            let _ = AudioScheduledSourceNode::stop_with_when(&source, now + 0.40);
-        }
+        self.band(&source, &gain, 3000.0, 0.5);
+        let _ = source.start_with_when_and_grain_offset(now, offset);
+        let _ = AudioScheduledSourceNode::stop_with_when(&source, now + 0.40);
     }
 
-    /// A one-shot tap off the noise buffer, and the gain it plays into.
-    ///
-    /// Neither end is connected to anything: every caller has its own filter
-    /// to put between them and its own idea of where the result goes.
-    fn cut(&self) -> Option<(AudioBufferSourceNode, GainNode)> {
+    fn envelope(
+        &self,
+        output: &StereoPannerNode,
+        at: f64,
+        level: f32,
+        attack: f64,
+        decay: f64,
+    ) -> Option<GainNode> {
+        let gain = self.context.create_gain().ok()?;
+        let param = gain.gain();
+        let _ = param.set_value_at_time(0.0001, at);
+        let _ = param.linear_ramp_to_value_at_time(level, at + attack);
+        let _ = param.exponential_ramp_to_value_at_time(0.0001, at + decay);
+        gain.connect_with_audio_node(output).ok()?;
+        Some(gain)
+    }
+
+    fn band(&self, source: &AudioBufferSourceNode, gain: &GainNode, hz: f32, q: f32) {
+        let Ok(filter) = self.context.create_biquad_filter() else {
+            return;
+        };
+        filter.set_type(BiquadFilterType::Bandpass);
+        filter.frequency().set_value(hz);
+        filter.q().set_value(q);
+        let _ = source.connect_with_audio_node(&filter);
+        let _ = filter.connect_with_audio_node(gain);
+    }
+
+    fn cut(&self) -> Option<AudioBufferSourceNode> {
         let source = self.context.create_buffer_source().ok()?;
         source.set_buffer(Some(&self.noise));
-        let gain = self.context.create_gain().ok()?;
-        gain.gain().set_value(0.0001);
-        Some((source, gain))
+        Some(source)
     }
 
     /// A panner already wired into the master.
@@ -605,6 +635,43 @@ impl AudioGraph {
 mod knocks {
     use super::*;
     use crate::players::actors::Actors;
+
+    #[test]
+    fn a_kick_keeps_its_low_thud_after_the_boot_slap() {
+        for weight in [0.0, 0.35, Knock::DRIVEN, 1.0] {
+            for tone in [0.0, 1.0] {
+                let sound = Knock::of(Meeting::Struck(Strike::Boot), weight)
+                    .varied(tone, 1.0)
+                    .sound();
+                let [panel, slap, tail] = sound.bands;
+                assert!(sound.attack < sound.settle_time && sound.settle_time < sound.pulse);
+                assert!(sound.settled < sound.body && sound.settled < 120.0);
+                assert!(panel.hz < 360.0 && panel.q < 1.2, "avoid a hollow ring");
+                assert!(slap.level < panel.level * 0.6 && slap.decay < sound.pulse);
+                assert!(tail.attack > sound.settle_time && tail.level < sound.level);
+            }
+        }
+    }
+
+    #[test]
+    fn every_contact_fits_the_last_grain_of_noise() {
+        for meeting in [
+            Meeting::Received,
+            Meeting::Struck(Strike::Boot),
+            Meeting::Struck(Strike::Head),
+            Meeting::Struck(Strike::Throw),
+            Meeting::Struck(Strike::ThrowIn),
+            Meeting::Struck(Strike::Trap),
+        ] {
+            for weight in [0.0, 1.0] {
+                let sound = Knock::of(meeting, weight).varied(0.0, 1.0).sound();
+                for band in sound.bands {
+                    assert!(band.attack < band.decay);
+                    assert!(band.decay <= AudioGraph::GRAIN_SECONDS);
+                }
+            }
+        }
+    }
 
     #[test]
     fn passing_speeds_have_audibly_different_impacts() {
@@ -634,9 +701,10 @@ mod knocks {
         let first = pass(12.0, 0.0, 0.0);
         let next = pass(12.0, 1.0, 1.0);
         assert_eq!(first.level, next.level, "power still controls the level");
-        assert_ne!(first.from, next.from);
-        assert_ne!(first.to, next.to);
+        assert_ne!(first.body, next.body);
+        assert_ne!(first.panel, next.panel);
         assert_ne!(first.edge, next.edge);
+        assert_ne!(first.edge_mix, next.edge_mix);
         assert_ne!(first.fall, next.fall);
         assert_ne!(first.snap, next.snap);
 
@@ -645,12 +713,29 @@ mod knocks {
                 let soft = pass(6.0, tone, texture);
                 let firm = pass(18.0, 1.0 - tone, 1.0 - texture);
                 assert!(firm.level > soft.level);
-                assert!(firm.from > soft.from);
+                assert!(firm.body > soft.body);
                 assert!(firm.edge > soft.edge);
                 assert!(firm.snap > soft.snap);
                 assert!(firm.fall > soft.fall);
             }
         }
+    }
+
+    #[test]
+    fn a_first_touch_changes_with_pace_and_contact() {
+        let soft = Knock::of(Meeting::Received, 5.0 / Actors::HAMMERED);
+        let fast = Knock::of(Meeting::Received, 20.0 / Actors::HAMMERED);
+        assert!(fast.level > soft.level);
+        assert!(fast.panel > soft.panel);
+        assert!(fast.edge > soft.edge);
+        assert!(fast.snap > soft.snap);
+
+        let first = Knock::of(Meeting::Received, 0.35).varied(0.0, 0.0);
+        let next = Knock::of(Meeting::Received, 0.35).varied(1.0, 1.0);
+        assert_eq!(first.level, next.level);
+        assert!(next.panel > first.panel * 1.4);
+        assert!(next.edge_mix > first.edge_mix * 1.3);
+        assert!(next.fall < first.fall);
     }
 
     #[test]
@@ -719,7 +804,7 @@ mod knocks {
     /// …and it has to stay under the limiter, or the limiter takes the six
     /// decibels straight back off again — which is what it was doing.
     ///
-    /// The two layers of a contact overlap at the front, so the peak that
+    /// The layers of a contact overlap at the front, so the peak that
     /// reaches the bus is worth about half again the table's figure. The
     /// ceiling is at -1 dBFS.
     #[test]

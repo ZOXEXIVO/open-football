@@ -56,9 +56,15 @@ impl Adherence {
     /// Ticks a newly assigned run, cover or tracking job takes to reach
     /// him: none at the population's reading or above, growing as his
     /// place reading falls, up to [`JOB_LATENCY`](Self::JOB_LATENCY).
+    #[inline]
     pub fn job_latency(&self) -> u64 {
-        (((1.0 - self.place) / Self::JOB_LATENCY_SPAN).clamp(0.0, 1.0) * Self::JOB_LATENCY as f32)
-            as u64
+        if self.place >= 1.0 {
+            return 0;
+        }
+        // The delay is at most 50 ticks. Widen it after the conversion
+        // to avoid a saturating float-to-u64 conversion on every read.
+        let fraction = ((1.0 - self.place) / Self::JOB_LATENCY_SPAN).clamp(0.0, 1.0);
+        u64::from((fraction * Self::JOB_LATENCY as f32) as u32)
     }
 
     /// The uncentred readings, for re-deriving the references.

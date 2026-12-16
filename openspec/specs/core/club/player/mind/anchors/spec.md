@@ -122,6 +122,8 @@ he is getting closer. The target SHALL be lowered when his level and remaining c
 when his level has passed it. Ambition SHALL make him slower to lower it. When a dream can no longer be held it SHALL be
 replaced by the one his situation now argues for. Each change SHALL be recorded with its date and its reason.
 
+The annual review SHALL wait while the player is on loan. When due it SHALL use the player's circumstances at the first eligible review. A change in the player's progress towards a dream SHALL NOT restart the review interval, replace the dream or change its formation date.
+
 #### Scenario: Nobody came
 
 - **WHEN** an ambitious 27-year-old has wanted the top for years, has not improved and no big club has come
@@ -137,12 +139,33 @@ replaced by the one his situation now argues for. Each change SHALL be recorded 
 - **WHEN** a player reaching for the top is sold to a smaller club
 - **THEN** his dream is unchanged and is further away
 
+#### Scenario: A target rises after a loan
+
+- **WHEN** a dream formed on 1 August 2026, the player went on loan on 1 September 2026, returned on 28 January 2027 and raised the target at the review on 2 August 2027
+- **THEN** the dream retains its original formation date and records the raise on 2 August 2027
+- **AND** neither loan boundary generates a new dream or a target revision
+
+#### Scenario: The review falls during a loan
+
+- **WHEN** a player is still with the borrower when his review falls due
+- **THEN** the borrower’s standing and his service there do not revise his dream
+- **AND** the first eligible assessment after his return reviews it once, recording any change on that assessment date
+
 ### Requirement: A player knows when he has arrived
 
-A player SHALL read as having arrived when he is a regular at the level or the club his dream names. Arriving SHALL be
+A player SHALL read as having arrived when he meets the conditions of his dream. His first arrival SHALL be
 recorded once, with its date. While he has arrived, he SHALL have no bigger stage to want. He SHALL stop reading as
-having arrived when he stops being a regular there or leaves, and the dream SHALL then be alive again, as something he
+having arrived when those conditions cease to hold, and the dream SHALL then be alive again, as something he
 has had and wants back.
+
+The player SHALL distinguish the destination his dream requires from the part he still has to play there. The club whose squad he represents SHALL supply the current setting, including the borrower during a loan and the parent after his return. Youth and reserve squads share the club's senior standing. Regular status SHALL require the established first-team sample and share of starts in that playing spell.
+
+- For reaching the top or making a career, a club at or above the required standing satisfies the level. The player SHALL still need regular starts to fulfil the dream.
+- For playing for his chosen club, he SHALL need regular starts at that exact club, regardless of other clubs' standing.
+- For belonging, he SHALL need regular starts and three years of service at the club the dream names. A move SHALL NOT silently change that club.
+- For finishing at home, playing for a club in his own country SHALL suffice regardless of start share. Unknown country or club information SHALL NOT establish that he is home.
+
+When the player changes playing clubs, the previous club's starting record SHALL cease to qualify him at the new club. A purchase that leaves the player at the same playing club SHALL preserve that evidence. The existing grace period for a dip in starts SHALL apply within the same playing spell.
 
 #### Scenario: A star at Real Madrid
 
@@ -159,6 +182,33 @@ has had and wants back.
 
 - **WHEN** a player who had arrived loses his place for a season
 - **THEN** he no longer reads as having arrived, and his dream is alive again
+
+#### Scenario: A returning prospect has the level but needs starts
+
+- **WHEN** a player returns to a parent above his target, plays ten times as a senior substitute and starts only for its youth side
+- **THEN** the level is satisfied and he is still seeking a regular first-team place
+- **AND** he has no first fulfilment or new regular career high from those appearances
+
+#### Scenario: A regular on loan returns to another qualifying club
+
+- **WHEN** the player fulfilled his level dream at the borrower and returns to a parent that also meets the target
+- **THEN** he has to earn a regular place again at the parent and retains his original achievement date
+- **AND** establishing himself there records one regain, even across repeated assessments
+
+#### Scenario: An unchanged playing club buys its loanee
+
+- **WHEN** a regular's loan becomes permanent at the same playing club with the same target
+- **THEN** his fulfilment continues without a loss or second arrival
+
+#### Scenario: The right club has a separate service requirement
+
+- **WHEN** a regular has two years of service at the named club
+- **THEN** he fulfils a dream to play for that club but would still need another year to fulfil a dream to belong there
+
+#### Scenario: The home country is enough
+
+- **WHEN** a player who wants to finish at home joins a club in his own country as a backup
+- **THEN** he is living that dream even with no starts, and moving abroad makes the dream active again
 
 ### Requirement: Anchors are seeded from the career he already has
 
@@ -186,6 +236,8 @@ made him, and a first major honour. Chapters SHALL survive every move. When the 
 SHALL give way, and the dream's own turns and his summit SHALL outlast ordinary entries. Nothing in the simulation SHALL
 decide anything by reading a chapter.
 
+The date of a dream event SHALL be the simulated day the change occurred. A recorded departure that ends fulfilment SHALL identify the place the player lost and the move date. A loss through diminished playing time SHALL use the date the evidence first satisfies the loss rule. Moves that leave fulfilment unchanged, routine assessments and changes of conviction alone SHALL NOT create a dated change of target or fulfilment.
+
 #### Scenario: A long career does not lose its best moments
 
 - **WHEN** a 36-year-old with a long career has more turning points than the list holds
@@ -195,3 +247,14 @@ decide anything by reading a chapter.
 
 - **WHEN** a player arrives at his dream level
 - **THEN** a chapter records the day, the club and the division
+
+#### Scenario: Leaving the club where he belonged
+
+- **WHEN** a player who fulfilled his dream at Napoli leaves for Juventus on 16 June 2028 and his next weekly assessment is on 19 June
+- **THEN** the loss of his place belongs to Napoli on 16 June
+- **AND** the assessment on 19 June adds no duplicate loss
+
+#### Scenario: A later review replaces a dream
+
+- **WHEN** a player gives up a dream and forms another on the same day
+- **THEN** the record distinguishes giving up the old dream from forming the new one and preserves the date of each

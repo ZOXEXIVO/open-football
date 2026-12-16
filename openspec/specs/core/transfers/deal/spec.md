@@ -6,10 +6,10 @@ Prices and sequences one transaction once a move is plausible: what a bidding wa
 ## Requirements
 
 ### Requirement: Competing bidders raise the price and the seller's willingness to engage
-The system SHALL require any bid for a player under multi-club interest to exceed the current highest rival offer by a minimum raise before it counts as a real improvement, and SHALL increase the seller's willingness to negotiate as the number of rival bidders grows, with diminishing returns.
+The system SHALL require any bid for a player under multi-club interest to exceed the current highest rival offer by a minimum raise before it counts as a real improvement, and SHALL increase the seller's willingness to negotiate as the number of rival bidders grows, with diminishing returns. Only comparable bids for the same type of move and delivery SHALL compete on price. The minimum raise determines whether a bid improves the price. It SHALL NOT prevent acceptance of another qualifying fee for a player who has gained value on loan.
 
 #### Scenario: Minimum raise enforced against a rival's offer
-- **WHEN** a club bids on a player who already has a live rival offer
+- **WHEN** a club bids on a player who already has a comparable live rival offer
 - **THEN** the new bid must exceed the rival offer by at least 4% to be treated as a genuine raise
 
 #### Scenario: Seller willingness saturates with rival count
@@ -48,6 +48,8 @@ The system SHALL fix the buyer's opening wage offer at the value used in the fir
 ### Requirement: A seller answers knowing how ready it is to replace the player
 
 For a permanent offer the owner SHALL read its current intention for the player. It SHALL assess readiness to replace him on a scale from not at all to fully, using the level of available players behind him in his shirt, attainable targets the desk knows about, and the time left in the seller's window to complete a signing.
+
+For a qualifying bid at or above the increased value of an active loanee, the mandatory fee acceptance rule SHALL take precedence over discretionary pricing, protection, readiness, net return and retention judgements. The club SHALL record the effect on its plans and honour existing rights. The following discretionary rules govern other offers.
 
 The fee the seller seeks in negotiation SHALL rise continuously as readiness falls and as the player's importance to the club rises, for
 buyers at home and abroad alike. When readiness is low, the player is a first choice and too few days remain to sign
@@ -130,7 +132,7 @@ At the seller's fee decision the club SHALL use its own current facts, including
 ### Requirement: A buyer that has just banked a fee is asked for more
 A selling club SHALL raise its asking price to a buyer in proportion to how large the fees that buyer has received
 this window are against the price asked, with diminishing effect, and more so when the buyer is replacing a player
-it has just sold. A buyer with no fresh income SHALL be asked the ordinary price.
+it has just sold. A buyer with no fresh income SHALL be asked the ordinary price. A premium for the buyer's receipts SHALL NOT raise the mandatory acceptance threshold for an appreciating loanee.
 
 #### Scenario: Flush with a record sale
 - **WHEN** a club that received 100M last week asks about a 30M player
@@ -260,3 +262,40 @@ Each decision SHALL assess the proposed loan as a temporary move with its term, 
 
 - **WHEN** an independent arrival leaves insufficient football or capacity before the loan is completed
 - **THEN** the club can withdraw, the change in circumstances is distinguishable from the original assessment and the failed loan releases its reservations
+
+### Requirement: The owner accepts a qualifying offer for a player who gained value on loan
+
+For a player whose current valuation exceeds his valuation at the start of the active loan, the owner SHALL accept every admissible permanent offer whose guaranteed transfer fee equals or exceeds that current valuation. The comparison SHALL use the valuation at the seller's fee decision and include guaranteed instalments exactly once. Contingent payments, possible sell-on income, loan fees and wage savings SHALL add nothing to the qualifying amount. The owner SHALL neither demand more nor withhold acceptance on discretionary grounds. Other bids SHALL retain ordinary evaluation.
+
+The buyer and player SHALL still agree terms. Registration SHALL follow the spell and respect prior options, obligations, binding agreements and the ordinary completion checks. A fee acceptance alone SHALL transfer no registration, create no public listing and settle no money. A signed agreement SHALL retain its terms through subsequent valuation changes.
+
+#### Scenario: The borrower meets the new value exactly
+
+- **WHEN** a keeper valued at 200,000 at departure is now worth 300,000, his owner wants him back and his borrower offers 250,000 up front and 50,000 guaranteed later without an option
+- **THEN** the owner accepts the fee and the borrower can negotiate personal terms while the loan continues
+- **AND** if the player agrees and all checks pass, the permanent registration and settlement occur once at the permitted date under the signed terms
+
+#### Scenario: A bonus would be needed
+
+- **WHEN** the current valuation is 300,000 and the highest guaranteed amount is 299,999 plus a possible 50,000 bonus
+- **THEN** the offer has no mandatory acceptance and the owner can negotiate or decline
+- **AND** an unchanged or lower valuation also leaves the decision to ordinary rules
+
+#### Scenario: Two clubs meet the fee
+
+- **WHEN** a borrower and a foreign club each submit eligible offers meeting the increased value before any agreement binds the player
+- **THEN** the owner accepts both fees even if neither beats the other by four percent
+- **AND** the player can choose either eligible role or reject both, with at most one signed acquisition and release of losing commitments
+
+#### Scenario: A right already exists
+
+- **WHEN** appreciation occurs under a binding purchase obligation or a borrower exercises a valid option
+- **THEN** the existing terms and priority stand, even at a lower price, and no conflicting sale can be completed
+- **AND** a rival offer while an option is unresolved can proceed only on the existing conditional terms
+
+#### Scenario: Parallel offers for a player still at home
+
+- **WHEN** an interested buyer and a different prospective borrower open talks for the same available reserve
+- **THEN** neither fee is compared with the other and a pending bid or fee decision alone leaves the other route open
+- **AND** the first binding outcome under the ordinary agreement rules stops incompatible work and releases losing reservations once, including across countries
+- **AND** a failed move before delivery restores only currently approved availability without creating a registration or duplicating a charge

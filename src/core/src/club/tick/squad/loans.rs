@@ -54,7 +54,7 @@ impl LoanSweep {
                     p.position().position_group() == group
                         && !p.is_on_loan()
                         && p.contract.is_some()
-                        && !p.statuses.has(PlayerStatusType::Lst)
+                        && p.open_to_placement(date)
                         && !p.statuses.has(PlayerStatusType::Loa)
                 })
                 .map(|p| {
@@ -109,6 +109,7 @@ impl LoanSweep {
         team: &Team,
         team_idx: usize,
         keepers: &KeeperLoanView,
+        date: NaiveDate,
         out: &mut Vec<SquadDecision>,
     ) {
         for player in team.players.iter() {
@@ -117,7 +118,7 @@ impl LoanSweep {
             }
             if player.is_on_loan()
                 || player.contract.is_none()
-                || player.statuses.has(PlayerStatusType::Lst)
+                || !player.open_to_placement(date)
                 || player.statuses.has(PlayerStatusType::Loa)
                 || out.iter().any(|d| d.player_id == player.id)
             {
@@ -182,7 +183,7 @@ impl LoanSweep {
                     p.position().position_group() == group
                         && !p.is_on_loan()
                         && p.contract.is_some()
-                        && !p.statuses.has(PlayerStatusType::Lst)
+                        && p.open_to_placement(date)
                         && !p.statuses.has(PlayerStatusType::Loa)
                         && !out.iter().any(|d| d.player_id == p.id)
                         // The keeper the first team has started travelling

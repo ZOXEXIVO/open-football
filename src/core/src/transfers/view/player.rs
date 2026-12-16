@@ -321,14 +321,7 @@ impl<'a> SummaryInputs<'a> {
         }
         self.country
             .transfer_market
-            .listings
-            .iter()
-            .find(|l| {
-                l.player_id == self.player.id
-                    && l.club_id == self.club.id
-                    && l.listing_type == TransferListingType::Loan
-                    && l.status.is_open()
-            })
+            .public_listing(self.club.id, self.player.id, TransferListingType::Loan)
             .map(|l| l.asking_price.amount)
     }
 

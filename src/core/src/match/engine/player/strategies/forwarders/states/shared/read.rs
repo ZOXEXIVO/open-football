@@ -15,7 +15,7 @@ use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::RestartHold;
 use crate::r#match::player::strategies::shared::players::ops::box_movement::BoxMovement;
 use crate::r#match::player::strategies::shared::team::{ShapeStation, WideChannel};
-use crate::r#match::shared_states::{LooseBallChase, RecoveryChallenge, TackleEngagement};
+use crate::r#match::shared_states::{Interception, RecoveryChallenge, TackleEngagement};
 use crate::r#match::{
     DefensiveDuty, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
 };
@@ -140,22 +140,18 @@ impl ForwardRead {
     /// the next tick — so a state never starts a chase it will refuse — and
     /// a ball in flight that is not his side's and that he can contest.
     fn loose_ball(ctx: &StateProcessingContext) -> Option<ForwardState> {
-        if PlayerFieldPositionGroup::should_force_takeball(
-            PlayerFieldPositionGroup::Forward,
-            ctx.player,
-            ctx.context,
-            ctx.tick_context,
-        ) {
-            return Some(ForwardState::TakeBall);
+        if Self::can_intercept(ctx) {
+            return Some(ForwardState::Intercepting);
         }
-        Self::can_intercept(ctx).then_some(ForwardState::Intercepting)
+        ctx.should_chase(PlayerFieldPositionGroup::Forward)
+            .then_some(ForwardState::TakeBall)
     }
 
     /// A ball nobody has, not his own side's, that he can reach no later
     /// than the opposition. `Intercepting` gives the chase up on the same
     /// question.
     pub fn can_intercept(ctx: &StateProcessingContext) -> bool {
-        !ctx.ball().is_owned() && !ctx.team().is_control_ball() && LooseBallChase::can_contest(ctx)
+        Interception::is_available(ctx)
     }
 
     /// He is the man for the carrier: closing, or containing once he is in

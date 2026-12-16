@@ -107,7 +107,8 @@ impl PlayerActor {
             * if self.is_goalkeeper {
                 1.0 - self.set
             } else {
-                Actors::ease((self.still - Actors::IDLE_ONSET.0) / Actors::IDLE_ONSET.1)
+                let idle = Actors::ease((self.still - Actors::IDLE_ONSET.0) / Actors::IDLE_ONSET.1);
+                idle * (1. - Actors::ease(self.ready / 0.26)) * (1. - self.pivot.abs())
             };
         if spare <= 1e-3 {
             return Idle::default();

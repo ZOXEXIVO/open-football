@@ -234,16 +234,8 @@ impl PlayerValueCalculator {
             factor *= 0.75;
         }
 
-        // Lst and Req discounts are intentionally NOT applied here.
-        // They represent *market leverage* (buyer knows the player is available),
-        // not a change in the player's intrinsic worth.
-        // The transfer-specific discount is applied in PlayerValuationCalculator
-        // (window.rs) where it belongs.
-
-        if player.statuses.has(PlayerStatusType::Loa) {
-            factor *= 0.9;
-        }
-
+        // Advertising a loan does not change underlying value. The market
+        // applies any sale and request leverage separately.
         factor
     }
 

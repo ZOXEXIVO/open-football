@@ -1,15 +1,17 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::events::Event;
-use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::midfielders::states::shared::onball_diag::{Exit, OnBallDiag};
 use crate::r#match::midfielders::states::shared::{
     ActivityIntensity, CarryHeading, LaneAhead, MidfieldPlay, MidfieldRole, MidfielderCondition,
     MidfielderRead, Opportunity, TakeOn, U_PER_M,
 };
+use crate::r#match::midfielders::states::{MidfielderState, MidfielderSwitchingPlayState};
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::midfielder_census::MidfielderCensus;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
-use crate::r#match::player::strategies::shared::passing::{FlankAction, FlankPlay, ThroughBall};
+use crate::r#match::player::strategies::shared::passing::{
+    CrossModel, FlankAction, FlankPlay, ThroughBall,
+};
 use crate::r#match::player::strategies::shared::players::ops::clearance::TouchlineCall;
 use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::ShotDecision;
 #[cfg(feature = "match-logs")]
@@ -398,17 +400,32 @@ impl StateProcessingHandler for MidfielderRunningState {
 
         let lane = LaneAhead::read(ctx);
         let mid_profile = MidfielderSkillProfile::from_ctx(ctx);
+        let goal_dist = ctx.ball().distance_to_opponent_goal();
+        let field_width = ctx.context.field_size.width as f32;
+        let ownership_ticks = ctx.tick_context.ball.ownership_duration;
+        let settled = ctx.tick_context.ball.control_ticks > 5;
+        // The space for a take-on is in front of a closing defender.
+        // Waiting for him to be within tackling reach misses that window.
+        if ctx.ball().settling_in_space() {
+            return self.take_on(ctx, &lane, &mid_profile, goal_dist, field_width, settled);
+        }
+        // A return to a runner or a cutback can be played first time.
+        // A new through ball or switch requires the same look up as in
+        // Passing. Entering Running cannot skip that part of receiving.
+        if ctx.ball().preparing_to_pass() {
+            return self
+                .one_two(ctx, settled)
+                .or_else(|| self.cutback(ctx, settled))
+                .or_else(|| {
+                    self.take_on(ctx, &lane, &mid_profile, goal_dist, field_width, settled)
+                });
+        }
         if let Some(result) = self.patient(ctx, distance_to_goal, &lane) {
             return Some(result);
         }
         if let Some(result) = self.clear_congestion(ctx, &lane) {
             return Some(result);
         }
-
-        let goal_dist = ctx.ball().distance_to_opponent_goal();
-        let field_width = ctx.context.field_size.width as f32;
-        let ownership_ticks = ctx.tick_context.ball.ownership_duration;
-        let settled = ownership_ticks > 5;
 
         if let Some(result) = self.through_ball(ctx, role) {
             return Some(result);
@@ -437,7 +454,7 @@ impl StateProcessingHandler for MidfielderRunningState {
         if carry.stop {
             return None;
         }
-        if let Some(result) = self.head_up_release(ctx, carry.outlet) {
+        if let Some(result) = self.head_up_release(ctx, carry.outlet, &mid_profile) {
             return Some(result);
         }
         if let Some(result) = self.switch(ctx, settled, goal_dist, &mid_profile) {
@@ -495,7 +512,7 @@ impl StateProcessingHandler for MidfielderRunningState {
 
 struct CarryOutcome {
     stop: bool,
-    outlet: f32,
+    outlet: Option<(u32, f32)>,
 }
 
 impl MidfielderRunningState {
@@ -1483,7 +1500,7 @@ impl MidfielderRunningState {
         let progress = 1.0 - (goal_dist / field_width).clamp(0.0, 1.0);
         let bar = CARRY_BAR + progress.powf(1.6) * CARRY_BAR_FINAL_THIRD;
         let outlet = if MidfieldPlay::legacy() {
-            0.0
+            None
         } else {
             self.better_placed_gain(ctx)
         };
@@ -1492,7 +1509,8 @@ impl MidfielderRunningState {
         } else {
             (
                 lane.openness * (0.72 + role.carry * 0.52)
-                    - outlet * (0.34 + mid_profile.progressive_selection * 0.62),
+                    - outlet.map_or(0.0, |(_, gain)| gain)
+                        * (0.34 + mid_profile.progressive_selection * 0.62),
                 bar,
             )
         };
@@ -1506,58 +1524,47 @@ impl MidfielderRunningState {
         }
     }
 
-    /// A refused carry is a pass, not a pause.
+    /// If he stopped carrying for a clear forward outlet, play that
+    /// specific pass. Running a second search often chose a different
+    /// player behind him and gave up the opening he had just seen.
     fn head_up_release(
         &self,
         ctx: &StateProcessingContext,
-        outlet: f32,
+        outlet: Option<(u32, f32)>,
+        profile: &MidfielderSkillProfile,
     ) -> Option<StateChangeResult> {
-        // …and a refused carry is a PASS, not a pause.
-        //
-        // ⚠ THIS IS THE HALF THAT MAKES THE GATE ABOVE MEAN
-        // ANYTHING. `Exit::Carry` and `Exit::NoDecision` both end in
-        // `return None`, and `velocity()` drives the carrier at the
-        // goal either way — so a refused carry that falls through to
-        // the bottom of the tree is **still a carry**, just an
-        // unlabelled one. The first cut of this gate proved it:
-        // `CARRY` fell from 92.4% of on-ball ticks to 79.8%,
-        // `no-decision` rose from 5.5% to 16.8%, and progressive
-        // carries moved 73.5 → 71.6. Nothing had changed on the
-        // pitch; only the census row.
-        //
-        // So the refusal has to move the ball. Every branch below
-        // this one carries its own clock (`ownership_ticks > 15`) and
-        // its own bar, and none of them is the sentence a footballer
-        // is actually saying here: *I am not running with this, so
-        // it goes.*
-        //
-        // ⚠ …TO SOMEBODY. Made unconditional this becomes "release
-        // on every tick the run is not on", which is not a decision
-        // either: passes went **1053 → 1276 a team** against a real
-        // ~500 and the midfield stopped being a scoring line at all
-        // (26.8% of goals against a 32% target, with the forwards on
-        // 72.7% against 58%). A carrier with nobody better placed and
-        // no run on keeps it and looks again — that is what the rest
-        // of the tree is for.
-        const RELEASE_OUTLET: f32 = 0.20;
-        if !MidfieldPlay::legacy()
-            && outlet > RELEASE_OUTLET
-            && ctx.ball().has_stable_possession()
-            && let Some((target, _)) = self.find_best_pass_option(ctx)
-        {
-            OnBallDiag::record(Exit::ShouldPass);
-            return Some(StateChangeResult::with_midfielder_state_and_event(
-                MidfielderRead::released(ctx),
-                Event::PlayerEvent(PlayerEvent::PassTo(
-                    PassingEventContext::builder()
-                        .with_from_player_id(ctx.player.id)
-                        .with_to_player_id(target.id)
-                        .with_reason("MID_HEAD_UP_RELEASE")
-                        .build(ctx),
-                )),
-            ));
+        let (target, gain) = outlet?;
+        if gain <= 0.20 || !ctx.ball().has_stable_possession() {
+            return None;
         }
-        None
+        // The lane may be open, but the receiver still needs space to
+        // turn. A marker a couple of metres away can arrive during the
+        // flight. Keep a single read of each runner for this possession.
+        const READ_RUN: u64 = 0xC185_B531;
+        let to = ctx.tick_context.positions.players.position(target);
+        let distance = (to - ctx.player.position).xy().norm();
+        let room = (distance * 0.22).clamp(24.0, 56.0);
+        if ctx
+            .tick_context
+            .grid
+            .opponents(target, room)
+            .next()
+            .is_some()
+            || Opportunity::draw_vs(ctx, READ_RUN, target) > profile.progressive_selection
+        {
+            return None;
+        }
+        OnBallDiag::record(Exit::ShouldPass);
+        Some(StateChangeResult::with_midfielder_state_and_event(
+            MidfielderRead::released(ctx),
+            Event::PlayerEvent(PlayerEvent::PassTo(
+                PassingEventContext::builder()
+                    .with_from_player_id(ctx.player.id)
+                    .with_to_player_id(target)
+                    .with_reason("MID_HEAD_UP_RELEASE")
+                    .build(ctx),
+            )),
+        ))
     }
 
     fn switch(
@@ -1630,18 +1637,14 @@ impl MidfielderRunningState {
 
             // …and somebody to switch it TO: a team-mate on the far
             // flank with room around him.
-            let far_man_free = ctx.players().teammates().all().any(|t| {
-                (t.position.y < field_center_y) != ball_top
-                    && (t.position.y - field_center_y).abs() > field_height * 0.20
-                    && ctx
-                        .tick_context
-                        .grid
-                        .opponents(t.id, 6.0 * U_PER_M)
-                        .next()
-                        .is_none()
-            });
+            let far_man_free = overloaded
+                && ctx
+                    .players()
+                    .teammates()
+                    .all()
+                    .any(|t| MidfielderSwitchingPlayState::free_flank(ctx, &t));
 
-            if overloaded && far_man_free && mid_profile.allows_switch_play() {
+            if far_man_free && mid_profile.allows_switch_play() {
                 OnBallDiag::record(Exit::Switch);
                 return Some(StateChangeResult::with_midfielder_state(
                     MidfielderState::SwitchingPlay,
@@ -1916,7 +1919,7 @@ impl MidfielderRunningState {
 
         // A team-mate in a better position is a reason in proportion to
         // how much better he is and how well this player sees it.
-        let outlet = self.better_placed_gain(ctx);
+        let outlet = self.better_placed_gain(ctx).map_or(0.0, |(_, gain)| gain);
         let vision = profile.progressive_selection;
 
         // Standing on it stops being a carry and starts being a dwell.
@@ -2019,16 +2022,20 @@ impl MidfielderRunningState {
 
     /// How much better placed the best outlet is, 0..1 — the continuous
     /// form of `has_better_positioned_teammate`'s yes/no.
-    fn better_placed_gain(&self, ctx: &StateProcessingContext) -> f32 {
+    fn better_placed_gain(&self, ctx: &StateProcessingContext) -> Option<(u32, f32)> {
         // Measured in depth, not distance to the goal mouth: a team-mate
         // twenty metres further up the touchline is better placed, even
         // though the straight line from him to goal is no shorter.
         let goal_line = ctx.player().opponent_goal_position().x;
         let current_depth = (goal_line - ctx.player.position.x).abs();
-        let mut best = 0.0f32;
+        let mut best = None;
+        let side = ctx.player.side?;
         for teammate in ctx.players().teammates().nearby(300.0) {
             let their_depth = (goal_line - teammate.position.x).abs();
-            if their_depth >= current_depth {
+            if their_depth >= current_depth
+                || !ctx.player().passing().looks_onside(&teammate)
+                || CrossModel::is_cross(ctx.player.position, teammate.position, side, ctx.context)
+            {
                 continue;
             }
             let Some(odds) = ctx.player().clear_pass(teammate.id) else {
@@ -2043,7 +2050,10 @@ impl MidfielderRunningState {
                 .count() as f32;
             let freedom = 1.0 / (1.0 + crowding);
             let gain = ((current_depth - their_depth) / current_depth.max(1.0)).min(1.0);
-            best = best.max(odds.price(gain * freedom));
+            let value = odds.price(gain * freedom);
+            if best.is_none_or(|(_, previous)| value > previous) {
+                best = Some((teammate.id, value));
+            }
         }
         best
     }
@@ -2120,7 +2130,9 @@ impl MidfielderRunningState {
         }
 
         // Must have clear passing lane back to passer
-        if !ctx.player().has_clear_pass(passer_id) {
+        if !ctx.player().has_clear_pass(passer_id)
+            || !ctx.player().passing().looks_onside(&passer_lite)
+        {
             return None;
         }
 

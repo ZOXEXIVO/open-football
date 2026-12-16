@@ -138,12 +138,6 @@ impl TickTrace {
 }
 
 impl Ball {
-    /// Update cached landing position. Call after physics changes position/velocity.
-    #[inline]
-    pub fn update_landing_cache(&mut self) {
-        self.cached_landing_position = self.calculate_landing_position();
-    }
-
     /// Hand the woodwork trace the ball as tick `tick` left it.
     ///
     /// Sampled at the TOP of the update rather than the bottom because the
@@ -441,6 +435,7 @@ impl Ball {
             0.0,
         );
         self.tick_carry_tracker(events);
+        self.track_take_on(players);
         // **The keeper's own body**, last of everything that can touch the
         // ball and immediately before the step it would otherwise travel
         // through him on. After ownership because a ball he is entitled to

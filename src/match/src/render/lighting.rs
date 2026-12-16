@@ -4,7 +4,7 @@ use super::shadow::{SUN, Shadow};
 use super::surface::Surface;
 use super::tone::Tone;
 use super::upload::Map;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, UVec2, Vec3};
 use wasm_bindgen::JsValue;
 use web_sys::WebGl2RenderingContext as Gl;
 
@@ -30,6 +30,7 @@ impl Lighting {
     pub fn begin(
         &self,
         surface: &Surface,
+        size: UVec2,
         projection: Mat4,
         eye: Vec3,
         shadow: Option<&Shadow>,
@@ -43,6 +44,7 @@ impl Lighting {
             ("fabric", 2),
             ("tone", 3),
             ("sunDepth", 4),
+            ("turfDetail", 5),
             ("skinned", 0),
         ] {
             gl.uniform1i(Some(&p.uniform(name)?), value);
@@ -50,6 +52,9 @@ impl Lighting {
         self.tone.bind(3);
         gl.uniform3fv_with_f32_array(Some(&p.uniform("sun")?), &(-SUN.normalize()).to_array());
         gl.uniform3fv_with_f32_array(Some(&p.uniform("eye")?), &eye.to_array());
+        // The length of the vertical projection row is cot(vertical FOV / 2).
+        let pixel_scale = 2. / (size.y as f32 * projection.row(1).truncate().length());
+        gl.uniform1f(Some(&p.uniform("pixelScale")?), pixel_scale);
         gl.uniform_matrix4fv_with_f32_array(
             Some(&p.uniform("viewProjection")?),
             false,
@@ -73,6 +78,10 @@ impl Lighting {
                 map.bind(i as u32);
                 flags |= 1 << i;
             }
+        }
+        if let Some(detail) = &m.turf_detail {
+            detail.bind(5);
+            flags |= 1024;
         }
         if m.unlit {
             flags |= 8;
@@ -99,13 +108,19 @@ impl Lighting {
         } else {
             gl.disable(Gl::SAMPLE_ALPHA_TO_COVERAGE);
         }
-        if m.alpha == Alpha::Blend {
+        let stroke = m.alpha == Alpha::Stroke;
+        if stroke {
+            flags |= 2048;
+        }
+        if m.alpha.blended() {
             flags |= 16;
             gl.enable(Gl::BLEND);
+            // Leave the uncovered fraction in scene alpha so FXAA can
+            // skip pixels already filtered by the stroke shader.
             gl.blend_func_separate(
                 Gl::SRC_ALPHA,
                 Gl::ONE_MINUS_SRC_ALPHA,
-                Gl::ONE,
+                if stroke { Gl::ZERO } else { Gl::ONE },
                 Gl::ONE_MINUS_SRC_ALPHA,
             );
             gl.depth_mask(false);
@@ -116,6 +131,7 @@ impl Lighting {
         let cutoff = match m.alpha {
             Alpha::Mask(value) => value,
             Alpha::Coverage if !coverage => 0.5,
+            Alpha::Stroke => 0.5 / 255.,
             _ => -1.,
         };
         gl.uniform1f(Some(&p.uniform("cutoff")?), cutoff);

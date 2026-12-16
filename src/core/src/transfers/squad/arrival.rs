@@ -18,6 +18,7 @@ use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{
     AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
 };
+use crate::transfers::TransferListingType;
 use crate::transfers::deal::offer::{
     ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus, TransferClause, TransferOffer,
 };
@@ -68,6 +69,35 @@ impl PlacementRequest {
 }
 
 impl LoanPromise {
+    /// A direct offer can predate the parent's decision to require starts.
+    /// Check the current requirement as well as the terms of the original offer.
+    pub(crate) fn matches_parent(
+        parent: &Club,
+        player: u32,
+        terms: &PersonalTermsOffer,
+        date: NaiveDate,
+    ) -> bool {
+        if let Some(request) = PlacementRequest::of(parent, player) {
+            return PlacementRequest::check(Some(request), terms).is_some();
+        }
+        let Some(p) = PlayerView::find_player_in_club(parent, player) else {
+            return false;
+        };
+        let seeking_starts = p.positions.is_goalkeeper()
+            && p.needs_loan_minutes()
+            && p.mind.career.objective.is_some_and(|aim| {
+                aim.club == parent.id
+                    && aim.chosen <= date
+                    && date <= aim.review
+                    && aim.accepts_placement()
+            });
+        !seeking_starts
+            || terms
+                .playing_time
+                .as_ref()
+                .is_some_and(|role| role.share >= 0.50)
+    }
+
     /// Carry the parent's playing-time plan and the borrower's share of the existing contract.
     pub(crate) fn attach_parent_terms(
         offer: &mut TransferOffer,
@@ -181,7 +211,7 @@ impl LoanPromise {
             player.loan_support(date),
             country
                 .transfer_market
-                .get_listing_by_player(player.id)
+                .public_listing(parent.id, player.id, TransferListingType::Loan)
                 .map_or(0.0, |l| l.asking_price.amount),
             terms,
             date,

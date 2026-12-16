@@ -3,7 +3,9 @@ use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
 use crate::club::player::model::LoanDelivery;
 use crate::club::player::model::placement::{LoanAssessment, LoanChallenge};
+use crate::club::player::model::registration::LoanSpellId;
 use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
+use crate::transfers::loan::LoanOpening;
 use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
 
@@ -277,6 +279,7 @@ impl LoanSpellRecord {
 #[derive(Debug, Clone, Default)]
 pub struct LoanPerformance {
     pub challenge: Option<LoanChallenge>,
+    pub(crate) opening: Option<(LoanSpellId, LoanOpening)>,
     pub statistics: PlayerStatistics,
     pub standard_minutes: f32,
     /// Football already played for the borrower before signing a loan-back.

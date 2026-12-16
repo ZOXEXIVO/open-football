@@ -2,17 +2,24 @@
 //! it scales with whatever pitch dimensions the match was built with.
 
 use super::match_context::MatchContext;
+use crate::r#match::engine::MatchFieldSize;
 use nalgebra::Vector3;
 
 impl MatchContext {
     pub fn penalty_area(&self, is_home_team: bool) -> PenaltyArea {
-        let field_width = self.field_size.width as f32;
-        let field_height = self.field_size.height as f32;
+        PenaltyArea::on_pitch(&self.field_size, is_home_team)
+    }
+}
+
+impl PenaltyArea {
+    pub(crate) fn on_pitch(size: &MatchFieldSize, left: bool) -> Self {
+        let field_width = size.width as f32;
+        let field_height = size.height as f32;
         let scale = field_width / 105.0; // Field units per real meter
         let penalty_area_width = 40.32 * scale; // 40.32m wide (centered on goal)
         let penalty_area_depth = 16.5 * scale; // 16.5m deep from goal line
 
-        if is_home_team {
+        if left {
             PenaltyArea::new(
                 Vector3::new(0.0, (field_height - penalty_area_width) / 2.0, 0.0),
                 Vector3::new(

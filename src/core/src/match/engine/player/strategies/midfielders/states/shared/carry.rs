@@ -2,6 +2,8 @@ use crate::r#match::StateProcessingContext;
 use crate::r#match::midfielders::states::shared::Opportunity;
 use crate::r#match::player::strategies::shared::players::ops::midfielder_skill::MidfielderSkillProfile;
 use nalgebra::Vector3;
+use std::array;
+use std::sync::OnceLock;
 
 /// Engine units per metre. The pitch is 840u × 545u, i.e. 105 m × 68 m,
 /// so 1u = 0.125 m. Everything below is written in metres and converted
@@ -309,6 +311,7 @@ impl CarryHeading {
     /// how many headings he weighs either side of it.
     const FAN: f32 = 1.2;
     const FAN_STEPS: i32 = 6;
+    const DIRECTIONS: usize = (2 * Self::FAN_STEPS + 1) as usize;
     /// A heading that reaches the touchline within this look is not
     /// open grass, it is the ball going out.
     const LOOK: f32 = 10.0 * U_PER_M;
@@ -316,27 +319,66 @@ impl CarryHeading {
     const TURN_IN: f32 = 30.0 * U_PER_M;
     const STRIDE: f32 = 5.0 * U_PER_M;
 
+    fn headings(forward: f32) -> &'static [Vector3<f32>; Self::DIRECTIONS] {
+        static FANS: OnceLock<[[Vector3<f32>; CarryHeading::DIRECTIONS]; 2]> = OnceLock::new();
+        let fans = FANS.get_or_init(|| {
+            [1.0, -1.0].map(|sign| {
+                array::from_fn(|i| {
+                    let step = i as i32 - Self::FAN_STEPS;
+                    let angle = Self::FAN * step as f32 / Self::FAN_STEPS as f32;
+                    Vector3::new(sign * angle.cos(), angle.sin(), 0.0)
+                })
+            })
+        });
+        &fans[usize::from(forward < 0.0)]
+    }
+
+    /// All headings see the same opponents. Only the nearest depth
+    /// affects openness, and it saturates at RUNNING_ROOM.
+    fn running_room(
+        ctx: &StateProcessingContext,
+        headings: &[Vector3<f32>; Self::DIRECTIONS],
+    ) -> [f32; Self::DIRECTIONS] {
+        let mut room = [RUNNING_ROOM; Self::DIRECTIONS];
+        for opponent in ctx.players().opponents().nearby(LANE_SCAN) {
+            let offset = opponent.position - ctx.player.position;
+            for (&heading, depth) in headings.iter().zip(&mut room) {
+                if let Some((along, across, width)) = LaneAhead::place_in_channel(offset, heading)
+                    && along < *depth
+                    && across <= width
+                {
+                    *depth = along;
+                }
+            }
+        }
+        room
+    }
+
     pub fn aim(ctx: &StateProcessingContext) -> Vector3<f32> {
         let from = ctx.player.position;
         let goal = ctx.player().opponent_goal_position();
         let height = ctx.context.field_size.height as f32;
         let forward = ctx.player.side.map_or(1.0, |side| side.forward_dir_x());
-        let to_goal = (goal - from)
-            .try_normalize(f32::EPSILON)
-            .unwrap_or(Vector3::new(forward, 0.0, 0.0));
-        let turn_in = (1.0 - (goal - from).norm() / Self::TURN_IN).clamp(0.0, 1.0);
+        let delta = goal - from;
+        let distance = delta.norm();
+        let to_goal = if distance > f32::EPSILON {
+            delta / distance
+        } else {
+            Vector3::new(forward, 0.0, 0.0)
+        };
+        let turn_in = (1.0 - distance / Self::TURN_IN).clamp(0.0, 1.0);
 
         let mut best = to_goal;
         let mut best_score = f32::MIN;
-        for step in -Self::FAN_STEPS..=Self::FAN_STEPS {
-            let angle = Self::FAN * step as f32 / Self::FAN_STEPS as f32;
-            let heading = Vector3::new(forward * angle.cos(), angle.sin(), 0.0);
+        let headings = Self::headings(forward);
+        let room = Self::running_room(ctx, headings);
+        for (&heading, depth) in headings.iter().zip(room) {
             let reach = from.y + heading.y * Self::LOOK;
             if reach < Self::TOUCHLINE || reach > height - Self::TOUCHLINE {
                 continue;
             }
             let gain = (1.0 - turn_in) * heading.x * forward + turn_in * heading.dot(&to_goal);
-            let score = gain.max(0.0) * LaneAhead::read_along(ctx, heading).openness;
+            let score = gain.max(0.0) * (depth / RUNNING_ROOM);
             if score > best_score {
                 best_score = score;
                 best = heading;

@@ -134,7 +134,7 @@ impl DribbleDuelResolver {
         bonus
     }
 
-    fn attacker_score(attacker: &MatchPlayer, ctx: DuelContext) -> f32 {
+    pub(crate) fn attacker_score(attacker: &MatchPlayer, ctx: DuelContext) -> f32 {
         let tech_ctx = ActionContext::technical(ctx.minute);
         let mental_ctx = ActionContext::mental(ctx.minute);
         let expl_ctx = ActionContext::explosive(ctx.minute);

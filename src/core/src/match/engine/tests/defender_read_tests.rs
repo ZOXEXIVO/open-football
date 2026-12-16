@@ -6,6 +6,7 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
+use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     DefenderRead, DefensiveLine, DefensiveRecovery, DefensiveSlot, LineStep,
@@ -13,6 +14,7 @@ use crate::r#match::defenders::states::shared::{
 use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, RestartQuiet};
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::Event;
+use crate::r#match::midfielders::states::shared::MidfielderRead;
 use crate::r#match::passing::FlankPlay;
 use crate::r#match::player::events::{FoulSource, PlayerEvent};
 use crate::r#match::player::state::PlayerState;
@@ -204,6 +206,138 @@ impl Pitch {
 }
 
 // ── One answer from every state ─────────────────────────────────────────
+
+#[test]
+fn a_second_decision_in_the_same_tick_reads_the_new_possession() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(AWAY_FL, 450.0, 272.0)
+        .on_the_ball(AWAY_FL)
+        .stand(DCL, 400.0, 240.0)
+        .plan(AWAY);
+    pitch.field.get_player_mut(DCL).unwrap().adherence.place = 1.0;
+    let mut tick = GameTickContext::new(&pitch.field, &pitch.context.players);
+    let read = |pitch: &Pitch, tick: &GameTickContext, id| {
+        let ctx = StateProcessingContext {
+            in_state_time: 0,
+            player: pitch.field.get_player(id).unwrap(),
+            context: &pitch.context,
+            tick_context: tick,
+        };
+        (
+            ctx.team().my_duty(),
+            ctx.team().my_anchor(),
+            DefensiveSlot::point(&ctx),
+        )
+    };
+    let first = read(&pitch, &tick, DCL);
+    let other = read(&pitch, &tick, DCR);
+    assert_eq!(first.0, DefensiveDuty::Press);
+    {
+        let _decision = tick.decision.begin(DCL);
+        assert_eq!(read(&pitch, &tick, DCL), first);
+        assert_eq!(read(&pitch, &tick, DCR), other);
+        assert_eq!(read(&pitch, &tick, DCL), first);
+    }
+    pitch.on_the_ball(MCL);
+    tick.refresh_ball(&pitch.field);
+    let next = read(&pitch, &tick, DCL);
+    assert_eq!(next.0, DefensiveDuty::HoldZone);
+    assert_ne!(next.1, first.1);
+    let _decision = tick.decision.begin(DCL);
+    assert_eq!(read(&pitch, &tick, DCL), next);
+    assert_eq!(read(&pitch, &tick, DCL), next);
+}
+
+#[test]
+fn a_new_decision_rechecks_marking_and_chasing_after_a_change_of_owner() {
+    let mut pitch = Pitch::new();
+    let y = pitch.with_ctx(DCL, DefensiveLine::compact_slot_y);
+    pitch
+        .stand(DCL, LINE_X, y)
+        .stand(MCL, LINE_X + 25.0, y)
+        .stand(AWAY_FR, LINE_X + 10.0, y)
+        .stand(AWAY_FL, 420.0, 272.0)
+        .on_the_ball(AWAY_FL);
+    pitch.put_in(DCL, DefenderState::Standing);
+
+    let mut tick = GameTickContext::new(&pitch.field, &pitch.context.players);
+    let read = |pitch: &Pitch, tick: &GameTickContext, id| {
+        let _decision = tick.decision.begin(id);
+        let ctx = StateProcessingContext {
+            in_state_time: 0,
+            player: pitch.field.get_player(id).unwrap(),
+            context: &pitch.context,
+            tick_context: tick,
+        };
+        let mark = || {
+            if id == DCL {
+                DefenderRead::man(&ctx)
+            } else {
+                MidfielderRead::man(&ctx)
+            }
+        };
+        let group = if id == DCL {
+            PlayerFieldPositionGroup::Defender
+        } else {
+            PlayerFieldPositionGroup::Midfielder
+        };
+        let first = (mark(), ctx.should_chase(group));
+        assert!((mark(), ctx.should_chase(group)) == first);
+        (first.0.map(|man| man.id), first.1)
+    };
+    assert_eq!(read(&pitch, &tick, DCL), (Some(AWAY_FR), false));
+    assert_eq!(read(&pitch, &tick, MCL), (Some(AWAY_FR), false));
+
+    pitch.on_the_ball(DCL);
+    // He owns the ball but it has rolled beyond his control.
+    pitch.field.ball.position.x += 50.0;
+    tick.refresh_ball(&pitch.field);
+    assert_eq!(read(&pitch, &tick, DCL), (None, true));
+    assert_eq!(read(&pitch, &tick, MCL), (None, false));
+}
+
+#[test]
+fn one_stops_the_cross_and_the_other_stays_with_the_cutback() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DL, 350.0, 40.0)
+        .stand(DR, 350.0, 500.0)
+        .stand(DCL, 22.0, 207.0)
+        .stand(DCR, 60.0, 265.0)
+        .stand(AWAY_FL, 10.0, 204.0)
+        .stand(AWAY_FR, 74.0, 267.0)
+        .on_the_ball(AWAY_FL)
+        .plan(AWAY);
+    assert_eq!(pitch.context.defence_home.presser(), Some(DCL));
+    assert_eq!(pitch.context.defence_home.mark_of(DCR), Some(AWAY_FR));
+    assert_eq!(pitch.one_answer(DCR), DefenderState::Marking);
+    pitch.put_in(DCR, DefenderState::Marking);
+    assert!(
+        pitch
+            .with_ctx(DCR, DefensiveRecovery::depth_override)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_midfielder_pressing_in_the_area_leaves_both_backs_on_their_men() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(MCL, 48.0, 246.0)
+        .stand(DCL, 36.0, 196.0)
+        .stand(DCR, 38.0, 307.0)
+        .stand(AWAY_MR, 54.0, 246.0)
+        .stand(AWAY_FL, 48.0, 196.0)
+        .stand(AWAY_FR, 50.0, 307.0)
+        .on_the_ball(AWAY_MR)
+        .plan(AWAY);
+    assert_eq!(pitch.context.defence_home.presser(), Some(MCL));
+    for (back, runner) in [(DCL, AWAY_FL), (DCR, AWAY_FR)] {
+        assert_eq!(pitch.context.defence_home.mark_of(back), Some(runner));
+        assert_eq!(pitch.one_answer(back), DefenderState::Marking);
+    }
+}
 
 #[test]
 fn a_carrier_in_the_area_is_engaged_from_every_state() {

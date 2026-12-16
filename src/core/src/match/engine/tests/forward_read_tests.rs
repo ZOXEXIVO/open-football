@@ -1457,6 +1457,16 @@ fn with_the_ball_dead_he_walks_into_his_place() {
 /// Two equally fresh forwards without the ball, one four seconds into
 /// `Running` and one just in it, move at the same speed.
 #[test]
+fn a_forward_in_the_final_third_finishes_his_scan_before_rejecting_the_pass() {
+    let mut pitch = Pitch::new();
+    pitch.stand(FL, 715.0, 272.0).on_the_ball(FL).refresh();
+    pitch.in_state_time = 1;
+    assert!(pitch.process(FL, ForwardState::Passing).is_none());
+    pitch.field.ball.current_owner = None;
+    assert!(pitch.process(FL, ForwardState::Passing).is_some());
+}
+
+#[test]
 fn time_in_a_state_is_not_tiredness() {
     let mut pitch = Pitch::new();
     pitch

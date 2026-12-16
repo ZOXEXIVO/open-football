@@ -80,7 +80,11 @@ impl Head {
             + 7. * ridge(12., 10., 97., 9.);
         let cheeks = (7. + self.cheek * 0.45) * ridge(44., 31., 107., 25.);
         let orbit = self.brow * ridge(29., 35., 155., 17.) - 8. * ridge(32., 24., 130., 14.);
-        0.001 * (chin + nose + cheeks + orbit)
+        let mouth = 2.5 * ridge(9., 18., 77., 7.) - 2. * ridge(0., 25., 70., 5.)
+            + 3.5 * ridge(0., 21., 62., 7.);
+        let lid = 3.0 * ridge(32., 19., 139., 8.) + 2.0 * ridge(32., 16., 120., 6.);
+        let hollow = 3.0 * ridge(54., 21., 81., 21.);
+        0.001 * (chin + mouth + nose + cheeks - hollow + orbit + lid)
     }
 
     pub(super) fn mesh(self, grain: Grain) -> Mesh {

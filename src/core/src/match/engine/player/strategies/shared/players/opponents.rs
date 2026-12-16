@@ -14,15 +14,39 @@ impl<'b> PlayerOpponentsOperationsImpl<'b> {
 
 impl<'b> PlayerOpponentsOperationsImpl<'b> {
     pub fn all(&'b self) -> impl Iterator<Item = MatchPlayerLite> + 'b {
-        self.opponents_for_team(self.ctx.player.id, self.ctx.player.team_id, None)
+        self.ctx
+            .tick_context
+            .roster
+            .iter_other_team(self.ctx.player.team_id)
+            .map(|entry| MatchPlayerLite {
+                id: entry.id,
+                position: entry.position,
+                tactical_positions: entry.position_type,
+            })
+    }
+
+    #[inline]
+    pub(crate) fn by_id(&self, id: u32) -> Option<MatchPlayerLite> {
+        let entry = self.ctx.tick_context.roster.get(id)?;
+        (entry.team_id != self.ctx.player.team_id).then_some(MatchPlayerLite {
+            id: entry.id,
+            position: entry.position,
+            tactical_positions: entry.position_type,
+        })
     }
 
     pub fn with_ball(&'b self) -> impl Iterator<Item = MatchPlayerLite> + 'b {
-        self.opponents_for_team(self.ctx.player.id, self.ctx.player.team_id, Some(true))
+        // A keeper holding the ball owns it but cannot be pressed.
+        self.ctx
+            .ball()
+            .carrier_id()
+            .and_then(|id| self.by_id(id))
+            .into_iter()
     }
 
     pub fn without_ball(&'b self) -> impl Iterator<Item = MatchPlayerLite> + 'b {
-        self.opponents_for_team(self.ctx.player.id, self.ctx.player.team_id, Some(false))
+        let carrier = self.ctx.ball().carrier_id();
+        self.all().filter(move |p| Some(p.id) != carrier)
     }
 
     pub fn nearby(&self, distance: f32) -> impl Iterator<Item = MatchPlayerLite> + 'b {
@@ -149,38 +173,6 @@ impl<'b> PlayerOpponentsOperationsImpl<'b> {
             .roster
             .iter_other_team(team_id)
             .filter(move |entry| entry.position_type.position_group() == position_group)
-            .map(|entry| MatchPlayerLite {
-                id: entry.id,
-                position: entry.position,
-                tactical_positions: entry.position_type,
-            })
-    }
-
-    fn opponents_for_team(
-        &'b self,
-        player_id: u32,
-        team_id: u32,
-        has_ball: Option<bool>,
-    ) -> impl Iterator<Item = MatchPlayerLite> + 'b {
-        // `player_id` is on OUR team, so the other-team row can never
-        // contain it — the old `entry.id == player_id` arm is subsumed
-        // by the team split.
-        let _ = player_id;
-        self.ctx
-            .tick_context
-            .roster
-            .iter_other_team(team_id)
-            .filter(move |entry| {
-                // Check if player matches has_ball criteria
-                // `carrier_id`, not `owner_id`: a keeper holding the ball
-                // owns it but is not someone you can go and press. See
-                // `BallOperationsImpl::carrier_id`.
-                match has_ball {
-                    None => true,
-                    Some(true) => self.ctx.ball().carrier_id() == Some(entry.id),
-                    Some(false) => self.ctx.ball().carrier_id() != Some(entry.id),
-                }
-            })
             .map(|entry| MatchPlayerLite {
                 id: entry.id,
                 position: entry.position,

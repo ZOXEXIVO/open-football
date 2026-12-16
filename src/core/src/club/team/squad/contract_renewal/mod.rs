@@ -6,10 +6,10 @@ use crate::ContractClauseType;
 use crate::club::person::Person;
 use crate::club::player::calculators::{ContractValuation, ValuationContext};
 use crate::club::player::contract::RENEWAL_OFFERED_LABEL;
-use crate::club::player::mailbox::RejectionReason;
 use crate::club::player::mailbox::handlers::contract_proposal::{
     ProcessContractHandler, RENEWAL_REJECTED_LABEL,
 };
+use crate::club::player::mailbox::{RejectionReason, RenewingClub};
 use crate::club::player::player::Player;
 use crate::club::player::statistics::StuckCareerScan;
 use crate::club::staff::coach::PlannedRole;
@@ -115,6 +115,10 @@ impl ContractRenewalManager {
         let (coach_name, negotiation_skill, judging_ability) =
             Self::resolve_staff(&teams[main_idx]);
         let team_rep_factor = teams[main_idx].reputation.overall_score();
+        let owner = RenewingClub::of(
+            teams[main_idx].club_id,
+            teams.iter().find(|t| t.team_type == TeamType::Main),
+        );
 
         // Mutable: each accepted offer reserves its salary delta against
         // current_bill so subsequent candidates in this same monthly pass
@@ -147,6 +151,7 @@ impl ContractRenewalManager {
         for candidate in candidates {
             let Some(proposal) = Self::candidate_offer(
                 &teams[main_idx],
+                owner,
                 &candidate,
                 date,
                 negotiation_skill,
@@ -175,6 +180,7 @@ impl ContractRenewalManager {
 
     fn candidate_offer(
         team: &Team,
+        owner: RenewingClub,
         candidate: &RenewalCandidate,
         date: NaiveDate,
         negotiation_skill: u8,
@@ -188,6 +194,7 @@ impl ContractRenewalManager {
         let player = team.players.find(candidate.player_id)?;
         Self::offer_for(
             player,
+            owner,
             candidate,
             date,
             negotiation_skill,
@@ -202,6 +209,7 @@ impl ContractRenewalManager {
 
     fn offer_for(
         player_ref: &Player,
+        owner: RenewingClub,
         candidate: &RenewalCandidate,
         date: NaiveDate,
         negotiation_skill: u8,
@@ -224,7 +232,7 @@ impl ContractRenewalManager {
             return None;
         }
 
-        let proposal = Self::build_offer(
+        let mut proposal = Self::build_offer(
             player_ref,
             negotiation_skill,
             judging_ability,
@@ -237,6 +245,7 @@ impl ContractRenewalManager {
             candidate,
             match_highest_used,
         )?;
+        proposal.renewing_club = Some(owner);
 
         // Beyond the yearly attempts cap the club only comes back when the
         // offer puts something materially new on the table — the Bosman /
@@ -1145,6 +1154,7 @@ impl ContractRenewalManager {
         let (coach_name, skill, judgement) = Self::resolve_staff(parent_team);
         let proposal = Self::offer_for(
             loanee,
+            RenewingClub::of(parent_team.club_id, Some(parent_team)),
             &candidate,
             date,
             skill,
@@ -1180,6 +1190,7 @@ impl ContractRenewalManager {
         let (coach_name, skill, judgement) = Self::resolve_staff(team);
         let proposal = Self::offer_for(
             player,
+            RenewingClub::of(team.club_id, Some(team)),
             &candidate,
             date,
             skill,

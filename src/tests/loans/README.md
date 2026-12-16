@@ -8,15 +8,103 @@ $exe = Get-ChildItem target/fast/build/open_football/*/out/*.exe | Sort-Object L
 $env:LOAN_BUILD = (Get-FileHash -LiteralPath $exe.FullName).Hash
 $env:LOAN_SEED = '17'
 $env:LOAN_WORKERS = '8'
-$env:LOAN_DAYS = '215'
+$env:LOAN_DAYS = '1096'
 $env:LOAN_COUNTRIES = '765,771,776'
 $env:LOAN_CHECKS = 'full'
 & $exe.FullName --ignored --exact tests::loans::shipped_loan_market --nocapture > target/loans.log
-python -B src/tests/loans/report.py --test
-python -B src/tests/loans/report.py target/loans.log
 ```
 
-Use `all` for the shipped international market. Use `deals` to skip the detailed candidate census and `off` for a decision control with no observers. Each complete log produces run, club and league TSVs. When there is activity it also produces a talks table and a spells table with contract, borrower and usage details for each registration. Join them on market and ID. Windows overlap. Filter to a single window type and use `complete=1` for comparisons. The detailed set holds at most 64 × 131,072 identities over the run and reports when distinct counts become lower bounds. A check can recur and a pairing can pass through several decisions. Examples are bounded per decision and route. The weakest component of a failed joint price is descriptive. Only an explicit refusal is a refusal.
+Use `all` for the shipped international market. Use `deals` to skip detailed candidate checks or `off` for a control without observers. Run each seed in its own process with a separate UTF-8 output file. In Windows PowerShell 5 use the executable's standard output redirection through `Start-Process -RedirectStandardOutput` to avoid UTF-16 conversion.
+
+## Reserve loans alongside sales
+
+These match-stub runs use England, Germany and Italy (765, 771, 776), eight workers, full observations, seeds 17 and 29, and 1,096 days from 1 August 2026 through 31 July 2029. Each season covers August through July, including winter and summer activity within that interval. Opening August 2026 does not include any earlier summer business. Other trading partners are outside the sample. The comparison measures simulated decisions and senior usage in this population. It cannot identify why a particular real-world scout lost interest.
+
+The baseline executable was built from `cd8a5d6294f22f6f3ca5953585a0e5b930e8e9f3` with measurement instrumentation and other work already in progress. Its SHA-256 was `ED36FEF17C77F6FDBAEBAB055B93AB01A0D39CC5DCA0B633523CA3AFAA98C160`. Seed 17 recorded 7,050 moves and seed 29 recorded 7,206. For seed 17 the multisets of move, contract, final state and random-draw records matched the observer-off control exactly (8,761 records). The next draws were 0.3927160856486176, 0.09745612824730032 and 0.9176189870378594.
+
+| Baseline seed | Season | Owners' players | Public sales | Blocked keepers | Public | Loan spells | Blocked outfield | Public | Loan spells |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | 2026/27 | 15,594 | 3,974 | 753 | 233 | 0 | 4,526 | 1,439 | 84 |
+| 17 | 2027/28 | 16,185 | 6,682 | 646 | 399 | 1 | 4,629 | 2,382 | 46 |
+| 17 | 2028/29 | 15,940 | 6,648 | 449 | 240 | 1 | 3,940 | 1,802 | 26 |
+| 29 | 2026/27 | 15,554 | 3,986 | 757 | 240 | 2 | 4,500 | 1,421 | 88 |
+| 29 | 2027/28 | 16,157 | 6,668 | 662 | 376 | 0 | 4,553 | 2,340 | 58 |
+| 29 | 2028/29 | 16,093 | 6,580 | 449 | 270 | 1 | 3,824 | 1,734 | 25 |
+
+### Reading the results
+
+Each player counts once per owner in the selected interval. A blocked reserve was outside the main squad with a recorded home blockage and no internal route. A player blocked in any season belongs to the three-season cohort throughout, so its counts can differ from sums of season rows. Public sale incidence counts distinct owner and player pairs with an open, genuine permanent advertisement. A private marketing decision or bid alone does not count. A search without any public sale in the interval counts as loan-only.
+
+- `borrowers` counts distinct clubs reached through visits, substantive replies, talks or registrations. `contacts` counts distinct combinations of owner, player and borrower. A vacancy screen alone counts toward neither. `destinations` counts clubs that actually registered someone.
+- `talks` and `agreements` use the buying market and negotiation ID. The owner's `fee_or_move_agreed` flag includes accepted bids before personal terms. `spells` counts registrations at the borrower. A later registration from the same owner counts as a repeat even across seasons. `after_loan` counts subsequent permanent registrations from that owner.
+- Starts, minutes, unused spells and eligible omissions use completed spells with known eligible senior fixtures. `unused_players` counts owners’ players with no minutes across their eligible completed spells. Open spells, incomplete observations, spells without eligible fixtures and injuries have separate columns. A player with only an open spell contributes no unused spell.
+- The `ground_` columns count distinct public listings by reason. A player can have several grounds over time. `club` and `request` identify the origin where the baseline lacked a more specific reason. `fee_appreciated` and `fee_ordinary` count the last comparable fee review per purchase negotiation. These reviews do not establish consent or delivery.
+
+Use `--player` with an ID from a log to follow its decisions across owners. The timeline keeps dated reviews with no contacts, each fee comparison and each spell's usage. The `plan` details give squad, position, preferred action, fallback, player review, owner decision, grounds and next review in that order. The `reply` details include the borrower, first obstacle and outcome when screening data is available.
+
+### First replay and corrections
+
+The first replay used executable SHA-256 `09782CE987AA4FEA945BD3E80AF78CCC5074E37918B2E06EC8822B08EABE7A06`. It exposed a timing issue in seed 17. On 28 August 2028, club 710 offered keeper 2000406772 a 25% share. Owner 734 approved a search for regular starts on 31 August. The earlier offer registered on 2 September and yielded no minutes in 41 eligible matches. The owner now checks its latest role requirement at medical clearance where available and again before registration across countries. An accepted fee alone also leaves the loan search open through personal terms.
+
+### Three complete seasons after correction
+
+The corrected executable had SHA-256 `796E4BA924457B0FFD073B79D7CA601D6EA980C2496A55CFFC904370F31E9EC6`. Both runs used the same base revision and settings as the baseline. Seed 17 recorded 6,846 moves and seed 29 recorded 6,815. Other work in the shared checkout also changed between builds. The results describe these matched runs. Player paths and cohort membership can change from the first different decision, so the comparison cannot isolate the effect of one code change.
+
+Public sale incidence fell from 11,961 of 22,400 (53.40%) to 115 of 20,817 (0.55%) in seed 17 and from 11,875 of 22,579 (52.59%) to 109 of 20,795 (0.52%) in seed 29. It fell in every season for both roles in both cohorts. All 224 corrected cases across the two seeds recorded a player insisting on a permanent departure. No board mandate or urgent loss led to publication in these runs. Controlled tests cover those grounds. The baseline included contract stalemates (388 and 397 players respectively), underuse (99 and 109) and cases with only a club or request origin recorded.
+
+The tables show **baseline → corrected**. Each “All” row includes the blocked players of that role. The [season results and grounds](reserve-outcomes.tsv) contain the `--owners` counts for each season and the full interval, with the run identified by seed and phase. A numeric window gives the August start year. An absent count is recorded as zero.
+
+| Seed | Players | Owned | Public | Public rate | Loan-only | Borrowers | Contacts | Spells | Repeats |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | Blocked keepers | 994 → 946 | 738 → 0 | 74.25% → 0.00% | 239 → 926 | 12 → 23 | 17 → 32 | 3 → 8 | 0 → 0 |
+| 17 | Blocked outfield | 7,466 → 6,895 | 4,721 → 4 | 63.23% → 0.06% | 2,497 → 6,647 | 206 → 204 | 12,294 → 12,901 | 233 → 354 | 49 → 54 |
+| 17 | All keepers | 2,456 → 2,098 | 1,597 → 2 | 65.02% → 0.10% | 396 → 1,480 | 52 → 83 | 91 → 215 | 21 → 37 | 1 → 1 |
+| 17 | All outfield | 19,944 → 18,719 | 10,364 → 113 | 51.97% → 0.60% | 4,641 → 11,816 | 216 → 216 | 18,181 → 25,471 | 1,688 → 3,021 | 313 → 790 |
+| 29 | Blocked keepers | 984 → 930 | 730 → 0 | 74.19% → 0.00% | 247 → 913 | 9 → 16 | 12 → 29 | 3 → 2 | 0 → 0 |
+| 29 | Blocked outfield | 7,435 → 6,969 | 4,670 → 7 | 62.81% → 0.10% | 2,520 → 6,696 | 198 → 204 | 11,870 → 13,339 | 259 → 325 | 50 → 55 |
+| 29 | All keepers | 2,445 → 2,071 | 1,604 → 2 | 65.60% → 0.10% | 422 → 1,479 | 50 → 71 | 83 → 178 | 28 → 38 | 0 → 2 |
+| 29 | All outfield | 20,134 → 18,724 | 10,271 → 107 | 51.01% → 0.57% | 4,760 → 11,926 | 214 → 216 | 17,726 → 25,538 | 1,647 → 3,017 | 314 → 799 |
+
+| Seed | Players | Closed eligible | Eligible fixtures | Starts | Minutes | Unused spells | Unused players | Open | Later sales |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | Blocked keepers | 3 → 8 | 51 → 250 | 26 → 92 | 2,340 → 8,280 | 1 → 4 | 1 → 4 | 0 → 0 | 1 → 1 |
+| 17 | Blocked outfield | 208 → 279 | 5,839 → 7,677 | 2,422 → 3,164 | 218,919 → 283,022 | 41 → 69 | 36 → 63 | 25 → 75 | 14 → 27 |
+| 17 | All keepers | 19 → 30 | 556 → 998 | 272 → 399 | 24,510 → 35,913 | 8 → 7 | 8 → 7 | 2 → 7 | 7 → 9 |
+| 17 | All outfield | 1,517 → 2,660 | 41,890 → 73,314 | 20,674 → 34,591 | 1,837,725 → 3,071,455 | 302 → 619 | 278 → 432 | 171 → 361 | 203 → 291 |
+| 29 | Blocked keepers | 2 → 2 | 33 → 48 | 7 → 3 | 630 → 270 | 1 → 1 | 1 → 1 | 1 → 0 | 1 → 0 |
+| 29 | Blocked outfield | 227 → 270 | 6,369 → 7,527 | 2,769 → 3,178 | 245,800 → 282,870 | 42 → 67 | 40 → 60 | 32 → 55 | 26 → 34 |
+| 29 | All keepers | 23 → 31 | 605 → 1,012 | 308 → 608 | 27,750 → 54,985 | 6 → 4 | 6 → 4 | 5 → 7 | 11 → 4 |
+| 29 | All outfield | 1,491 → 2,651 | 41,062 → 74,750 | 20,912 → 34,578 | 1,850,822 → 3,067,479 | 285 → 663 | 266 → 473 | 156 → 366 | 208 → 300 |
+
+All loan registrations matched contracts and usage records. The four runs had no incomplete spells or closed spells without an eligible fixture. In the corrected runs, 149 of 274 comparable fee reviews in seed 17 and 112 of 215 in seed 29 met the appreciation rule. Later sales include any subsequent permanent move from the same owner.
+
+More blocked outfield players got senior minutes in both seeds. More also finished eligible loans without playing. For blocked keepers the samples were small. Seed 17 gained 66 starts across five additional spells. In seed 29 two eligible spells delivered four fewer starts. The third baseline spell was still open at cutoff.
+
+### Following the corrected keeper decisions
+
+In seed 17, U20 keeper 2000266424 preferred a permanent job and accepted a loan alternative. Owner 1173 renewed his search for starts on 1 June 2027. Club 2213 offered a 90% share, registered him on 21 June without a sale and started him in all 31 eligible games through 28 April 2028. He played 2,790 minutes.
+
+Seed 29 had two baseline loans for blocked keepers in 2026/27 and none in that season of the corrected run.
+
+- Keeper 2000288702 had played no minutes across 19 eligible games in his baseline loan. In the corrected January and February screens, 11 checks at ten clubs found no role, four checks found insufficient capacity and two found too few minutes. His owner renewed the search on 1 February.
+- Keeper 2000407546 had made seven starts at club 605 in the baseline. In the corrected run he received an 89% offer from 43018336 on 30 June 2027. Deal 776/1539 failed the role check on 7 July at finalization. Owner 602 renewed the search on 12 July. All three of the cohort's offers in that season failed the role check. A lost opening did not trigger a sale.
+
+Across seed 29's three seasons, the blocked keeper cohort had 15 loan negotiations. Ten failed the final role check and the seller declined three. The two registrations both offered a 90% share. Club 1413274 started keeper 2000258147 in three of 39 eligible matches. Club 1116 gave keeper 2000272465 no minutes in nine. The offers measure the role projected at registration. Actual selection still depends on the borrower.
+
+Neither replay recorded a loan registration for the 2028/29 blocked keeper cohort during that season. In seed 17 the baseline loan for 2000490626 produced eight starts. In the replay, his previous destination 7983734 reported a full squad on 29 January 2029. His owner renewed the search on 1 February. In seed 29 the baseline loan for 2000560553 was still open at cutoff. His corrected June review recorded a preference to compete at home and deferred a loan.
+
+### Outfield opportunities
+
+In 2026/27 blocked outfield registrations fell from 84 to 76 in seed 17 and from 88 to 79 in seed 29. Starts rose from 825 to 925 and from 834 to 1,074 respectively. Tracking the same players and owners helps explain what happened to the earlier opportunities.
+
+- Of the 61 and 60 owner and player pairs with baseline minutes from those spells, 33 and 37 had no loan from that owner in the entire replay. None of those pairs appeared on a public sale listing.
+- Ten of the 33 and eight of the 37 reached loan talks. Of their 25 negotiations, 13 lost the proposed role, six met a seller refusal, three failed on price, two failed on personal terms and one recorded a refusal without a specific cause. Among the remaining 52 pairs, 50 had a recorded search. The most frequent first obstacle per pair was no role for 22, insufficient minutes for 20 and capacity for seven. Three had no screening reply.
+
+In seed 29 in 2027/28, blocked outfield registrations rose from 58 to 90 but unused spells rose from five to 26 and starts fell from 915 to 804. For example, owner 639 renewed the search for U20 player 2000325665 on 1 August 2027. Club 831366 offered a 71% share and registered him on 10 August. He went unused in 31 eligible matches through 28 April 2028. His owner advertised a new loan on 1 June. Across all three seasons the number of blocked outfield players with minutes rose from 135 to 181 in seed 17 and from 149 to 172 in seed 29.
+
+### A private purchase after appreciation
+
+In seed 17, owner 628 lent player 2000225286 to club 931 on 25 August 2026. On 15 January 2027 the owner's assessment had risen from 6,200,000 to 11,000,000. The borrower offered exactly 11,000,000 in negotiation 771/603. The agreement appeared on 19 January. The loan continued through 17 May with 30 starts and 2,441 minutes in 32 eligible senior fixtures. The permanent registration for 11,000,000 appeared once on 1 June. The dates and values are visible in the `fee`, `purchase`, `usage` and `move` rows for this player.
 
 ## Three-country diagnosis before corrections
 
@@ -51,7 +139,7 @@ The distinct set did not truncate. There were 5,621 advertised listings for 5,39
 - `roster_salaries` sums annual parent contract salaries on the main roster. It includes the full salary for borrowed players and omits retained wages for players away. For payroll impact, `loan_wages` sums the actual annual borrower contributions on new loans at registration. These are annual rates on incoming deals. They can span different parts of a year. Neither series measures cash paid. `promises` is the stock of manager promises, separate from the loan minimums.
 - The annual comparison uses all incoming spells in June–May. The market census uses August–July. Summer runs 1 June through 3 September inclusive and counts known first-team arrivals. Outbound includes all squads. Non-main sources include reserve and B teams. Some original sender teams were missing in the baseline. The corrected probe reads the parent team from the loan contract when available. `under18` uses age on the registration date. `u18_squad` uses the sending team. A drop in tier requires two ranked divisions of the same country. These counts can overlap.
 - Usage follows each cohort to the end of its loan or the run cutoff, including matches after its signing window. Closed, observed spells supply appearances with positive minutes, starts and minutes in competitive first-team fixtures. Eligible means available for selection. Zero eligible fixtures, eligible but unused, missing observations and open loans are separate. Among zero-eligibility spells, `no_team_fixtures` counts those without an observed borrower match from the day after signing through the end of the spell, when the club has fixture coverage and the run has no missing games. Non-main minutes are separate too. The promise comparison uses the contracted minimum appearances against observed first-team appearances. Injuries, early returns and fixture counts can explain a shortfall. `youth_minutes` and `youth_games` cover non-loanees aged 21 or younger and competitive first-team fixtures in the window.
-- [UEFA European Club Talent and Competition Landscape, September 2026](https://cdn.vev.design/private/aTCxVXgBbmVvmw45NvpIseApVuy2/3d37u0-uefa-european-club-talent-and-competition-landscape-september-2026.pdf#page=29) gives summer 2026 senior signings on page 29 and 2025/26 outbound and inbound loan averages and usage on pages 46–47. See also page 110. `report.py` records the rates. For each comparison, multiply each rate by the participating clubs in that division that year and divide the sum by the total club observations. Scotland is missing from the simulation. The same June–May cut is used for summer-calendar countries. Calendar years, competition schedules, junior coverage and the simplified match mode all limit comparability.
+- [UEFA European Club Talent and Competition Landscape, September 2026](https://cdn.vev.design/private/aTCxVXgBbmVvmw45NvpIseApVuy2/3d37u0-uefa-european-club-talent-and-competition-landscape-september-2026.pdf#page=29) gives summer 2026 senior signings on page 29 and 2025/26 outbound and inbound loan averages and usage on pages 46–47. See also page 110. For each comparison, multiply each rate by the participating clubs in that division that year and divide the sum by the total club observations. Scotland is missing from the simulation. The same June–May cut is used for summer-calendar countries. Calendar years, competition schedules, junior coverage and the simplified match mode all limit comparability.
 
 ## Regression coverage
 
@@ -195,6 +283,6 @@ In the final runs 331 minimums still exceeded observed team games after an early
 
 ## Verification
 
-- The final core transfer, negotiation, coach projection and squad status filters passed 1,242 tests by default and 1,243 with `match-stub`. Three fast census tests in the application also passed, with the shipped simulation ignored by default and executed separately. Both Python report tests passed.
+- The final core transfer, negotiation, coach projection and squad status filters passed 1,242 tests by default and 1,243 with `match-stub`. Three fast census tests in the application also passed, with the shipped simulation ignored by default and executed separately.
 - `cargo test --workspace` passed 7,252 tests with no failures. The 27 ignored cases cover 14 core calibration, selection, size and diagnostic tests, one baseline regenerator, three database audits or selection tests, the career journey and eight web previews or media fixtures. This command excludes the feature-gated census. Regression failures found during development included hidden pending levels and option values, youth assignment on delivery, protection blocking the owner's own pathway, and invitations to bid on protected acquisitions. The final focused and workspace runs passed.
 - `cargo build --workspace` succeeded. The web build printed its match viewer size. There were no compiler or Clippy warnings. `cargo test -p core --test function_structure` passed 13 tests and skipped the baseline regenerator. Strict OpenSpec validation passed. The regression and simulation checks cover all 18 change scenarios across deals, loan opportunities and market measurement.

@@ -13,6 +13,7 @@ use crate::r#match::player::strategies::players::ops::defender_skill::{
 use crate::r#match::player::strategies::players::ops::midfielder_skill::MidfielderSkillProfile;
 use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
+use crate::r#match::player::strategies::players::{DribbleDuelResolver, DuelContext};
 use crate::r#match::{
     MATCH_TIME_INCREMENT_MS, MatchContext, MatchPlayer, MatchPlayerLite, MatchRng, PlayerSide,
     StateProcessingContext,
@@ -274,56 +275,10 @@ impl TackleDecision {
     /// The minute a side behind starts to press and challenge harder.
     const URGENCY_FROM_MINUTE: f32 = 62.0;
 
-    /// Per-DECISION commitment chance for an ordinary contain, before the
-    /// situational terms. Containing is the default action in a duel, so
-    /// a typical decision lands near 0.15-0.20 once the multipliers are
-    /// applied — a defender who stands his man up for a second or two
-    /// usually does not dive in.
-    ///
-    /// ⚠ RE-ANCHORED 0.16 → 0.098, AND NOT BECAUSE THE DECISION CHANGED.
-    ///
-    /// This is a rate per second OF CONTACT, so its calibration depends
-    /// entirely on how much contact there is — and until the chase-speed
-    /// inversion was fixed (see `MovementEffort::carrier_ceiling`) there
-    /// was very little, because the man on the ball had a higher speed
-    /// ceiling than the man chasing him and defenders spent their duels
-    /// trailing at three metres rather than standing anybody up.
-    ///
-    /// Measured across that fix, same 120 fixtures: the carrier's nearest
-    /// opponent inside 2 m went from **37% of ticks to 54%**, and mean
-    /// engagement distance 3.5 m → 2.6 m. The same 0.16 then produced
-    /// 29.5 successful tackles per team per match against a real ~18, and
-    /// 22.4 fouls against ~12 — a foul being a failed challenge, the two
-    /// move together and both are a function of this number.
-    ///
-    /// ⚠ RE-ANCHORED AGAIN, 0.098 → 0.073 (since re-fitted to 0.062), AND
-    /// AGAIN NOT BECAUSE THE DECISION CHANGED — because the DIVISOR did.
-    ///
-    /// [`Self::is_eligible`] now counts time in CONTACT rather than
-    /// time in the `Tackling` state, and the interval is the one real
-    /// second the doc always claimed rather than two. Both corrections
-    /// pull the same way: a defender who arrives on the carrier is asked
-    /// on the tick he arrives, and asked again every second he stands him
-    /// up. Measured over the change, 120 fixtures at L14: commit
-    /// decisions **470 → 632 per match**, and inside our own penalty area
-    /// — the case that had almost no decisions at all — **35.6 → 75.0**.
-    ///
-    /// The same 0.098 over that many more moments gave 24.5 successful
-    /// tackles per team against a real ~18 and 20.0 fouls against ~12.
-    /// Scaled back by the ratio the volume moved by, so the per-match
-    /// rate returns to where it was calibrated and only its DISTRIBUTION
-    /// changes — which is the point: challenges now land where the
-    /// contact is, and a carrier in our own box draws roughly three times
-    /// as many as before.
-    ///
-    /// 0.062 → 0.093 with the defender re-fit: a defender who walks and is
-    /// set before he challenges commits less often per second of contact,
-    /// and the engine was making 10.6 tackles a team against a real ~18.
-    ///
-    /// 0.093 → 0.15 with the midfielder re-fit: a midfielder now has the
-    /// block tackle only goal-side and in contact, and the engine was making
-    /// 7.4 tackles a team; this makes 10.1, with shots back in their band.
-    const BASE: f32 = 0.15;
+    /// One second of contact, goal-side and in reach. A block can only
+    /// be attempted after jockeying. Subsequent touches use the same
+    /// contact clock while the defender stays set.
+    const BASE: f32 = 0.19;
 
     /// Commitment multiplier inside the defender's own penalty area when
     /// there is cover behind him — see [`Self::box_restraint`].
@@ -526,7 +481,12 @@ impl TackleDecision {
         // standing still shielding cannot. Anticipation is how well the
         // defender reads that.
         let exposure = (moment.carrier_speed / 0.45).clamp(0.0, 1.0);
-        let timing = 1.0 + exposure * anticipation * 1.1;
+        // A player who has matched the carrier's stride can put a foot
+        // in more often than one who has only just arrived.
+        let set = (moment.player.contact_ticks as f32 / BlockChallenge::SET_TICKS).min(1.0);
+        // Matching his stride helps exploit a heavy touch. Against a
+        // shielding carrier, being set mostly helps him stay goal-side.
+        let timing = 1.0 + exposure * (anticipation * 1.1 + set * decisions * 0.55);
 
         // Angle. At the outer edge of contact range the ball is a lunge
         // away; at his feet it is a clean block tackle.
@@ -544,7 +504,7 @@ impl TackleDecision {
             * Self::box_restraint(moment.in_own_box, moment.cover)
             * Self::booked_caution(moment.player)
             * Self::trait_temper(moment.player))
-        .clamp(0.0, 0.55)
+        .clamp(0.0, 0.76)
     }
 
     /// A man on a yellow picks his moments, because the next mistimed one
@@ -728,6 +688,28 @@ impl TackleDecision {
     pub fn carrier_threat(ctx: &StateProcessingContext, opponent: &MatchPlayerLite) -> f32 {
         let minute = sc::minute_from_ms(ctx.context.total_match_time);
         if let Some(att) = ctx.context.players.by_id(opponent.id) {
+            // Apply the take-on skills and traits to the actual contest.
+            // Shielding and recovery tackles use the ordinary carry score.
+            let velocity = ctx.tick_context.positions.players.velocity(opponent.id);
+            let towards = ctx.player.position - opponent.position;
+            if velocity.xy().norm_squared() >= 0.16 * 0.16 && velocity.dot(&towards) > 0.0 {
+                let width = ctx.context.field_size.height as f32;
+                let wide = (opponent.position.y - width * 0.5).abs() > width * 0.3;
+                let covered = ctx.players().teammates().all().any(|mate| {
+                    mate.id != ctx.player.id
+                        && (mate.position - opponent.position).norm_squared() < 16.0 * 16.0
+                });
+                let duel = DuelContext {
+                    minute,
+                    attacker_running_at_speed: velocity.xy().norm_squared() >= 0.4 * 0.4,
+                    isolated_wide: wide && !covered,
+                    crowded_central: !wide && covered,
+                    ..DuelContext::default()
+                };
+                return (DribbleDuelResolver::attacker_score(att, duel)
+                    + ctx.context.conditions.dribble_success)
+                    .clamp(0.0, 1.0);
+            }
             return sc::dribble_attack(att, minute);
         }
         let players = ctx.player();
@@ -873,8 +855,10 @@ impl BlockChallenge {
     /// The block tackle's odds: the duel's two composites, and nothing of
     /// the pitch — he stays on his feet, so a wet surface carries no slide.
     pub fn success_chance(tackle: f32, carry: f32) -> f32 {
-        let raw_diff = tackle - carry;
-        (1.0 / (1.0 + (-raw_diff * 2.4).exp())).clamp(0.06, 0.55)
+        // He selected a moment in reach, goal-side and on his feet.
+        // Let the duel scores keep separating strong and elite players.
+        let log_odds = (tackle - carry) * 2.4 + 0.24;
+        (1.0 / (1.0 + (-log_odds).exp())).clamp(0.06, 0.92)
     }
 
     pub fn resolve(&self, rng: &MatchRng, psychology: Option<&PsychState>) -> TackleOutcome {
@@ -894,38 +878,8 @@ impl BlockChallenge {
             Self::success_chance(self.tackle, self.carry) * (1.0 - Self::RUSH_ODDS * self.rush);
         let tackle_success = rng.random::<f32>() < set_odds;
 
-        // Foul chance driven by discipline (composure/decisions/
-        // concentration/tackling blend) instead of raw composure +
-        // aggression. Tired defenders foul more (low def_condition_mult
-        // adds to foul rate). Failed tackles roughly double the rate.
-        //
-        // Base 0.030 → 0.052 (2026-06 discipline recalibration): the
-        // engine whistled 6.3 fouls/team vs real ~12 — duel contact was
-        // committing too cleanly given the volume of attempts. Raising
-        // the contact-foul rate (paired with the referee Normal-band
-        // lift) brings whistled fouls, free kicks, and the
-        // persistent-infringement card pipeline toward real rates.
-        // Second lift 0.052 → 0.075: the first round's gain was eaten by
-        // the Reckless probability gate reclassifying card-fouls into
-        // normal contact (whistled at ~0.5 instead of ~0.85), netting
-        // only +10% whistles. Real per-duel foul rates are ~15-16%; the
-        // engine sat at ~10% after round one.
-        // A FOUL IS A FAILED CHALLENGE, and the rate has to be read
-        // against the number of challenges actually made.
-        //
-        // These constants were fitted when the engine attempted ten times
-        // as many tackles as football does — the per-attempt rate had to
-        // be tiny to keep the foul TOTAL anywhere near real. With the
-        // jockey model bringing attempts down to a realistic count, the
-        // same rate produced 2.1 fouls per team against a real ~12, 0.88
-        // yellows against 3.5-4.5, and 1.5 direct free kicks against
-        // 20-24: the whole disciplinary chain starved.
-        //
-        // Real football makes roughly 30 challenges a team and fouls on
-        // about 12 of them, so a challenge that does not win the ball
-        // cleanly is a foul a large fraction of the time. Lifted ~3× to
-        // match, with the own-box restraint and the booking damping below
-        // still holding penalties and second yellows down.
+        // Discipline, fatigue and closing too fast affect the risk of
+        // catching the player when the challenge misses.
         let mut base_foul = 0.34 + aggression01 * 0.34 - self.discipline * 0.20;
         if !tackle_success {
             base_foul *= 1.80;
@@ -1319,9 +1273,8 @@ impl RecoveryChallenge {
     /// Winning it. The duel is the same contest of ability the block
     /// tackle scores — `defensive_duel` against the carry — handicapped by
     /// the two things that make this challenge hard: he is behind, and he
-    /// is at full stretch. The ceiling is well under the block tackle's
-    /// 0.55 because from here even a good defender is mostly hoping. It is
-    /// the challenge that slides, so it is the one a wet pitch carries.
+    /// is at full stretch. Recovery from behind is less reliable than
+    /// planting a front foot on a block tackle.
     pub(crate) fn success_chance(
         ctx: &StateProcessingContext,
         defender_score: f32,
@@ -1387,18 +1340,15 @@ pub struct ContactFoul;
 impl ContactFoul {
     /// Seconds the per-engagement probability is quoted over.
     pub(crate) const RATE_WINDOW: f32 = 2.0;
-    /// Close enough for contact (~2.5 m).
-    const CONTACT_RANGE: f32 = 20.0;
+    /// A marker can reach a shirt at arm's length plus a step (1.75 m),
+    /// farther than he can put his foot between carrier and ball.
+    const CONTACT_RANGE: f32 = 14.0;
     /// Chance over [`Self::RATE_WINDOW`] for an ordinary engagement.
-    ///
-    /// Fitted on the engagement clock against realism 300, once churn had
-    /// fallen and marking spells had grown: 0.013 read 28.4 fouls a match and
-    /// this reads 23.7, against 22.5 before the clock.
     ///
     /// The two foul models are coupled through dwell: a defender who
     /// declines the challenge stays engaged, and this rate runs for as long
     /// as he is. Anything that lengthens engagements raises the fouls here.
-    const BASE: f32 = 0.0104;
+    const BASE: f32 = 0.013;
 
     /// Restraint when a foul here would be a PENALTY (the ball is in our
     /// own area).

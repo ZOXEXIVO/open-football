@@ -1385,7 +1385,7 @@ impl Ball {
             self.save_parry(context, players, &save, &plan, tick);
             return;
         }
-        self.save_spill(context, players, &save, &plan, tick, events);
+        self.save_spill(context, players, &save, &plan, tick);
     }
 
     /// The shot, the keeper and the plane the save resolves on — everything
@@ -2480,7 +2480,6 @@ impl Ball {
         save: &ShotSave<'_>,
         plan: &SavePlan,
         tick: u64,
-        events: &mut EventCollection,
     ) {
         #[cfg(feature = "match-logs")]
         {
@@ -2535,16 +2534,8 @@ impl Ball {
         self.position.z = plan.contact.z;
         self.velocity.z = 0.0;
         self.current_owner = None;
-        // Flight window 30 → 10 ticks: the genuine time a spilled ball
-        // is ungatherable. At 30 the entire rebound lived inside the
-        // claims-locked window — and because `previous_owner` stayed the
-        // SHOOTER, try_intercept treated the spill as an attacker pass,
-        // making DEFENDERS the only players able to win it. Setting the
-        // keeper as previous owner (he is physically the last player the
-        // ball came off) flips the intercept population to its realistic
-        // one — attackers pouncing on the spill — through the untouched
-        // existing gate, and the keeper's own bounce-back reclaim still
-        // lets him smother a ball that dies at his feet.
+        // His touch starts a loose rebound. Give it a tenth of a second
+        // to leave his hands, then either side may win it.
         self.previous_owner = Some(save.keeper.id);
         self.flags.in_flight_state = 10;
         self.claim_cooldown = 0;
@@ -2565,11 +2556,6 @@ impl Ball {
         self.note_keeper_knock(save.keeper, KnockSource::Spill, players);
         #[cfg(not(feature = "match-logs"))]
         let _ = players;
-        events.add_ball_event(BallEvent::Intercepted(
-            save.keeper.id,
-            self.previous_owner,
-            false,
-        ));
     }
 
     /// Where a spilled ball comes to rest. A lapse is the ball he should

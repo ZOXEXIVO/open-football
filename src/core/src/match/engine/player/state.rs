@@ -23,7 +23,7 @@ use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::ChallengeKind;
 use crate::r#match::{
-    ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort,
+    ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort, PassOriginRestart,
     StateProcessingContext, StateProcessingResult,
 };
 #[cfg(feature = "match-logs")]
@@ -1058,8 +1058,31 @@ impl PlayerMatchState {
                 minute,
                 player.player_attributes.condition_percentage(),
             );
+            max_speed = Self::reception_speed(player, tick_context, max_speed);
         }
         max_speed
+    }
+
+    /// Cushioning a ball that comes across the body takes some of the
+    /// first stride. A runner fed in stride can keep his pace. Base the
+    /// recovery on the touch, independently of any changes of AI state.
+    pub(crate) fn reception_speed(player: &MatchPlayer, tick: &GameTickContext, full: f32) -> f32 {
+        let ball = &tick.ball;
+        if ball.control_ticks >= 120 || ball.controlled_by != Some(player.id) {
+            return full;
+        }
+        let Some(touch) = ball.reception.filter(|r| r.by == player.id) else {
+            return full;
+        };
+        let incoming = touch.velocity.xy();
+        let pace = incoming.norm();
+        let along = incoming.dot(&player.velocity.xy()) / pace.max(0.01);
+        let in_stride = (along / full.max(0.01)).clamp(0.0, 1.0);
+        let skill = (player.skills.technical.first_touch + player.skills.physical.agility) / 40.0;
+        let time = 120.0 - 70.0 * skill.clamp(0.0, 1.0);
+        let remaining = (1.0 - ball.control_ticks as f32 / time).max(0.0);
+        let brake = (pace / 1.2).min(1.0) * (1.0 - in_stride) * remaining;
+        full * (1.0 - 0.55 * brake)
     }
 
     fn off_ball_speed_ceiling(
@@ -1123,8 +1146,58 @@ impl PlayerMatchState {
                 .min(1.0)
                 .max(state_change_result.shape_recall_pull)
                 .max(state_change_result.effort_floor);
+            max_speed = Self::positioning_speed(player, context, tick_context, max_speed);
         }
         max_speed
+    }
+
+    /// Pace a positional adjustment by how soon the ball can reach it.
+    /// A target in the formation shifts on every pass, including passes
+    /// on the far side. Do not spend a sprint on each of those shifts.
+    pub(crate) fn positioning_speed(
+        player: &MatchPlayer,
+        context: &MatchContext,
+        tick: &GameTickContext,
+        requested: f32,
+    ) -> f32 {
+        if tick.ball.restart_taker.is_some() || tick.ball.pass_target == Some(player.id) {
+            return requested;
+        }
+        let ball = tick.positions.ball.position;
+        let Some(side) = player.side else {
+            return requested;
+        };
+        let progress = side.attacking_progress_x(ball.x, context.field_size.width as f32);
+        let danger = match player.state {
+            PlayerState::Defender(DefenderState::Marking | DefenderState::HoldingLine)
+            | PlayerState::Midfielder(MidfielderState::Guarding) => 1.0 - progress,
+            PlayerState::Midfielder(MidfielderState::AttackSupporting)
+            | PlayerState::Forward(ForwardState::CrossReceiving) => progress,
+            PlayerState::Defender(
+                DefenderState::Walking | DefenderState::PushingUp | DefenderState::Returning,
+            )
+            | PlayerState::Midfielder(
+                MidfielderState::Walking
+                | MidfielderState::HoldingShape
+                | MidfielderState::HoldingWidth
+                | MidfielderState::Returning,
+            )
+            | PlayerState::Forward(
+                ForwardState::Walking
+                | ForwardState::HoldingShape
+                | ForwardState::HoldingWidth
+                | ForwardState::Returning,
+            ) => 0.0,
+            // Pressing, recovery runs, interceptions and runs in behind
+            // already have their own urgency and physical limits.
+            _ => return requested,
+        };
+        let distance = (ball - player.position).xy().norm();
+        let nearby = (1.0 - distance / 144.0).clamp(0.0, 1.0);
+        let final_third = ((danger - 0.66) / 0.22).clamp(0.0, 1.0);
+        let urgency = nearby.max(final_third);
+        let walk = 0.12;
+        requested.min(walk + (requested - walk).max(0.0) * urgency)
     }
 
     fn dead_ball_speed_ceiling(
@@ -1135,6 +1208,17 @@ impl PlayerMatchState {
         sprint_capability: f32,
         mut max_speed: f32,
     ) -> f32 {
+        // A keeper retrieving and placing a dead ball normally walks.
+        // He can hurry when chasing a result. The run-up is a separate
+        // phase and keeps its normal acceleration.
+        if tick_context.ball.restart_taker == Some(player.id)
+            && tick_context.ball.pass_origin_restart == PassOriginRestart::GoalKick
+            && player_position_group == PlayerFieldPositionGroup::Goalkeeper
+            && tick_context.ball.restart_mark.is_none()
+        {
+            let hurry = context.restart_hurry(player.team_id);
+            return max_speed.min(0.14 + (max_speed - 0.14).max(0.0) * hurry);
+        }
         if let Some(team) = tick_context.ball.restarting_team
             && player_position_group != PlayerFieldPositionGroup::Goalkeeper
         {

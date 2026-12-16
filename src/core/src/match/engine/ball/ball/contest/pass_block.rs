@@ -49,7 +49,7 @@ use crate::r#match::events::EventCollection;
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
-    ActionContext as EffSkillCtx, EffectiveSkill,
+    SkillBands, SkillCategory,
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, MatchPlayerLite, PassOriginRestart, PlayerSide};
@@ -226,6 +226,8 @@ impl PassBlock {
     /// How far off the line a body charges a ball down: half a torso and
     /// a leg stuck out, 1 m.
     const BODY: f32 = 8.0;
+    /// Beyond this lateral distance neither kind of block can reach.
+    pub(crate) const MAX_OFFSET: f32 = Self::BODY.max(Self::CORRIDOR);
     /// A man's reaction, 0.25 s. A ball that reaches him sooner was on him
     /// before he could do anything about it.
     const REACTION_TICKS: f32 = 25.0;
@@ -308,14 +310,13 @@ impl PassBlock {
     /// the leg — the same blend the shot block uses, because it is the
     /// same action.
     pub(crate) fn read(player: &MatchPlayer, minute: u32) -> f32 {
-        let tech = EffSkillCtx::technical(minute);
-        let mental = EffSkillCtx::mental(minute);
-        let expl = EffSkillCtx::explosive(minute);
-        (EffectiveSkill::apply(player, player.skills.mental.bravery, mental) * 0.24
-            + EffectiveSkill::apply(player, player.skills.mental.anticipation, mental) * 0.26
-            + EffectiveSkill::apply(player, player.skills.mental.positioning, mental) * 0.22
-            + EffectiveSkill::apply(player, player.skills.physical.agility, expl) * 0.14
-            + EffectiveSkill::apply(player, player.skills.technical.tackling, tech) * 0.14)
+        let bands = SkillBands::for_player(player, minute);
+        let s = &player.skills;
+        (bands.apply(s.mental.bravery, SkillCategory::Mental) * 0.24
+            + bands.apply(s.mental.anticipation, SkillCategory::Mental) * 0.26
+            + bands.apply(s.mental.positioning, SkillCategory::Mental) * 0.22
+            + bands.apply(s.physical.agility, SkillCategory::Explosive) * 0.14
+            + bands.apply(s.technical.tackling, SkillCategory::Technical) * 0.14)
             / 20.0
     }
 
@@ -326,15 +327,14 @@ impl PassBlock {
         if !cross {
             return sc::passing_execution(striker, minute);
         }
-        let tech = EffSkillCtx::technical(minute);
-        let mental = EffSkillCtx::mental(minute);
+        let bands = SkillBands::for_player(striker, minute);
         let s = &striker.skills;
-        ((EffectiveSkill::apply(striker, s.technical.crossing, tech) * 0.38
-            + EffectiveSkill::apply(striker, s.technical.technique, tech) * 0.20
-            + EffectiveSkill::apply(striker, s.mental.vision, mental) * 0.16
-            + EffectiveSkill::apply(striker, s.mental.decisions, mental) * 0.10
-            + EffectiveSkill::apply(striker, s.mental.composure, mental) * 0.08
-            + EffectiveSkill::apply(striker, s.mental.concentration, mental) * 0.08)
+        ((bands.apply(s.technical.crossing, SkillCategory::Technical) * 0.38
+            + bands.apply(s.technical.technique, SkillCategory::Technical) * 0.20
+            + bands.apply(s.mental.vision, SkillCategory::Mental) * 0.16
+            + bands.apply(s.mental.decisions, SkillCategory::Mental) * 0.10
+            + bands.apply(s.mental.composure, SkillCategory::Mental) * 0.08
+            + bands.apply(s.mental.concentration, SkillCategory::Mental) * 0.08)
             / 20.0)
             .clamp(0.0, 1.0)
     }

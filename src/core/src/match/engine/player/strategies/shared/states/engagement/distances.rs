@@ -115,15 +115,10 @@ impl TackleEngagement {
     /// distance. This handles a carrier beating the press between plan
     /// refreshes.
     ///
-    /// ⚠ The second man is the one the BOX ELECTION picked, not the
-    /// plan's `Cover`. The five states that send a second body into the
-    /// area read `is_box_emergency_for_me` — the geometric nearest two —
-    /// while this licensed a duty the plan assigns from the point of
-    /// attack at `COVER_REACH` 140u on a 250 ms cadence. Those are
-    /// different men, so the emergency was computed in five places and
-    /// refused in one. Routing the ELECTION through the plan instead is
-    /// the other way to close the disagreement, and it is recorded
-    /// in-tree as measured worse — see `is_box_emergency_for_me`.
+    /// Inside the area, allow help only while the first defender is
+    /// still closing. Keep a second defender on his marked runner.
+    /// The local check also lets a nearby player intervene when the
+    /// planned presser is too far away to challenge.
     pub fn may_engage_carrier(ctx: &StateProcessingContext) -> bool {
         Self::is_nominated_presser(ctx)
             || ctx.player().defensive().is_box_emergency_for_me()

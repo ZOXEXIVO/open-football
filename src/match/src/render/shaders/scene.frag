@@ -16,10 +16,11 @@ uniform vec3 emission;
 uniform vec2 uvScale;
 uniform vec3 finish;
 uniform float cutoff;
-uniform int flags;
+uniform highp int flags;
 uniform sampler2D albedo;
 uniform sampler2D relief;
 uniform sampler2D fabric;
+uniform sampler2D turfDetail;
 uniform sampler3D tone;
 uniform highp sampler2DShadow sunDepth;
 uniform mat4 sunProjection;
@@ -88,19 +89,49 @@ vec3 sky(vec3 f0, float rough, float nv) {
     return f0 * max(0.00005,scale) + max(0.00005,bias);
 }
 
+// The cover interpolant is independent of the mirrored blade UVs. Sample
+// across the entire draw so mip derivatives stay valid at scuff edges.
+void turf(inout vec3 base, inout vec3 n, inout vec3 factors) {
+    vec4 detail = texture(turfDetail, world.xz / 1.53);
+    float cover = clamp(color.a, 0.0, 1.0);
+    float wear = 1.0 - cover;
+    float tuft = detail.r - 0.5;
+    float broken = wear + 3.2 * tuft * wear * cover;
+    float pressed = smoothstep(0.0, 0.30, mix(wear, broken, 0.6));
+    float stems = smoothstep(0.30, 0.72, broken);
+    float earth = smoothstep(0.50, 0.96, broken);
+
+    // Keep mowing colour on surviving blades only. Stems and soil have
+    // their own linear albedo and catch the same shadows as the grass.
+    float grain = detail.g - 0.5;
+    vec3 flattened = mix(base * vec3(1.42, 0.96, 0.76), vec3(0.070, 0.068, 0.023), 0.38);
+    vec3 straw = vec3(0.054, 0.044, 0.022) * (1.0 + 0.82 * grain);
+    vec3 soil = vec3(0.039, 0.027, 0.016) * (1.0 + 0.90 * grain + 0.46 * tuft);
+    base = mix(base, flattened, pressed);
+    base = mix(base, straw, stems);
+    base = mix(base, soil, earth);
+
+    vec2 slope = (detail.ba * 255.0 - 128.0) * (0.25 / 127.0);
+    float blades = (1.0 - 0.57 * pressed) * (1.0 - 0.68 * stems) * (1.0 - earth);
+    n = normalize(mix(surfaceNormal, n, blades) + vec3(slope.x, 0.0, slope.y) * stems);
+    factors.x = mix(1.0, factors.x, blades);
+    factors.z = mix(0.03, factors.z, blades);
+}
+
 vec3 lit(vec3 base, vec3 n) {
+    vec3 factors = finish;
+    if (enabled(4)) factors.xy *= texture(fabric, uv).gb;
+    if (enabled(1024)) turf(base, n, factors);
     vec3 v = normalize(eye-world);
     vec3 h = normalize(v+sun);
     float nl = max(0.0,dot(n,sun));
     float nv = max(0.0001,dot(n,v));
     float nh = max(0.0,dot(n,h));
     float lh = max(0.0,dot(sun,h));
-    vec2 factors = finish.xy;
-    if (enabled(4)) factors *= texture(fabric, uv).gb;
     float rough = clamp(factors.x,0.089,1.0);
     float alpha = rough * rough;
     float a2 = alpha * alpha;
-    vec3 f0 = mix(vec3(0.16 * finish.z * finish.z),base,factors.y);
+    vec3 f0 = mix(vec3(0.16 * factors.z * factors.z),base,factors.y);
     vec3 diffuse = base * (1.0-factors.y);
     float grazing = 2.0 * alpha * lh * lh - 0.5;
     float scatter = (1.0+grazing*fifth(1.0-nv)) * (1.0+grazing*fifth(1.0-nl));
@@ -118,6 +149,15 @@ vec3 lit(vec3 base, vec3 n) {
 
 void main() {
     vec4 base = baseColor * color;
+    if (enabled(1024)) base.a = 1.0;
+    if (enabled(2048)) {
+        // The paint runs from -1 to +1. For a subpixel line, spread its
+        // coverage across adjacent pixels while keeping the total opacity.
+        float halfWidth = 1.0 / max(fwidth(color.a), 0.0001);
+        float distancePx = abs(color.a) * halfWidth;
+        float coverage = clamp(0.5 + max(0.5, halfWidth) - distancePx, 0.0, 1.0);
+        base.a = coverage * min(1.0, 2.0 * halfWidth);
+    }
     if (enabled(1)) base *= texture(albedo,uv * uvScale);
     // Keep the edge of a magnified shirt print one pixel wide.
     if (enabled(512)) {

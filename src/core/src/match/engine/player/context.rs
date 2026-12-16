@@ -14,11 +14,11 @@ use crate::r#match::player::strategies::players::ops::midfielder_skill::Midfield
 use crate::r#match::position_players::PlayerFieldData;
 use crate::r#match::shared_states::ChasePath;
 use crate::r#match::{
-    MatchField, MatchObjectsPositions, MatchPlayerCollection, MatchPlayerLite, PassOriginRestart,
-    PlayerSide, ShotTarget, Space, SpatialGrid,
+    DefensiveDuty, MatchField, MatchObjectsPositions, MatchPlayerCollection, MatchPlayerLite,
+    PassOriginRestart, PlayerSide, ShotTarget, Space, SpatialGrid,
 };
 use nalgebra::Vector3;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::slice::Iter;
 
 pub struct GameTickContext {
@@ -56,6 +56,7 @@ pub struct GameTickContext {
     /// panics in debug/test runs (it already caught a wrong team-level
     /// assumption here).
     pub player_agg_cache: RefCell<PlayerTickCache>,
+    pub(crate) decision: DecisionReads,
     /// Cross-tick per-player memos for the role skill profiles — see
     /// `DefenderSkillProfile::from_player_memo`. Lives on the tick
     /// context (single match thread) rather than `MatchPlayer` so the
@@ -63,6 +64,69 @@ pub struct GameTickContext {
     pub profile_memos: RefCell<ProfileMemos>,
     /// Which side holds the ball, once per tick, for every reader.
     pub possession: TeamPossession,
+}
+
+/// The role's tempo, steering and transition checks share the same geometry
+/// after redirects. Only cache values independent of fatigue here. Condition
+/// can change between the role's initial read and its state handler.
+#[derive(Default)]
+pub(crate) struct DecisionReads {
+    player: Cell<Option<u32>>,
+    pub anchor: Cell<Option<Vector3<f32>>>,
+    pub duty: Cell<Option<DefensiveDuty>>,
+    pub line_x: Cell<Option<f32>>,
+    pub compact_y: Cell<Option<f32>>,
+    pub defensive_slot: Cell<Option<Vector3<f32>>>,
+    pub box_stage: Cell<Option<f32>>,
+    pub outfield_chase: Cell<Option<bool>>,
+    pub defender_mark: Cell<Option<Option<MatchPlayerLite>>>,
+    pub midfielder_mark: Cell<Option<Option<MatchPlayerLite>>>,
+}
+
+pub(crate) struct DecisionScope<'a>(&'a DecisionReads);
+
+impl Drop for DecisionScope<'_> {
+    fn drop(&mut self) {
+        self.0.player.set(None);
+    }
+}
+
+impl DecisionReads {
+    #[inline]
+    pub fn begin(&self, id: u32) -> DecisionScope<'_> {
+        debug_assert!(self.player.get().is_none());
+        self.player.set(Some(id));
+        self.anchor.set(None);
+        self.duty.set(None);
+        self.line_x.set(None);
+        self.compact_y.set(None);
+        self.defensive_slot.set(None);
+        self.box_stage.set(None);
+        self.outfield_chase.set(None);
+        self.defender_mark.set(None);
+        self.midfielder_mark.set(None);
+        DecisionScope(self)
+    }
+
+    #[inline]
+    pub fn read<T: Copy + PartialEq>(
+        &self,
+        id: u32,
+        slot: &Cell<Option<T>>,
+        compute: impl FnOnce() -> T,
+    ) -> T {
+        // Instrumented builds count individual possession, slot and leash reads.
+        if cfg!(feature = "match-logs") || self.player.get() != Some(id) {
+            return compute();
+        }
+        if let Some(value) = slot.get() {
+            debug_assert!(value == compute(), "decision read changed for player {id}");
+            return value;
+        }
+        let value = compute();
+        slot.set(Some(value));
+        value
+    }
 }
 
 /// Cross-tick `(player_id, packed key, profile)` memo rows for the role
@@ -208,13 +272,6 @@ pub struct PlayerTickCache {
     /// iterator is non-empty).
     pub nearest_opponent_sq: Option<f32>,
     pub nearest_teammate_sq: Option<f32>,
-    /// Guard-target pick (`find_guard_target`) — a scored scan over
-    /// nearby opponents that both `process()` and `velocity()` of the
-    /// guarding states run within one tick. One slot serves the
-    /// defender AND midfielder variants: a player occupies exactly one
-    /// role-specific state per tick, so the slot never mixes formulas.
-    /// `Some(inner)` = computed this tick (`inner` = the pick).
-    pub guard_target: Option<Option<MatchPlayerLite>>,
     /// Passer-side invariants of the pass evaluator, recomputed
     /// identically for EVERY candidate receiver — and some states run
     /// `find_best_pass_option` several times within one tick. Both are
@@ -263,7 +320,6 @@ impl PlayerTickCache {
             offside_last_defender_x: None,
             nearest_opponent_sq: None,
             nearest_teammate_sq: None,
-            guard_target: None,
             pass_pressure_factor: None,
             passing_composites: None,
             keeper_rest: None,
@@ -288,7 +344,6 @@ impl PlayerTickCache {
             self.offside_last_defender_x = None;
             self.nearest_opponent_sq = None;
             self.nearest_teammate_sq = None;
-            self.guard_target = None;
             self.pass_pressure_factor = None;
             self.passing_composites = None;
             self.keeper_rest = None;
@@ -315,6 +370,7 @@ impl GameTickContext {
             chase,
             roster,
             player_agg_cache: RefCell::new(PlayerTickCache::new()),
+            decision: DecisionReads::default(),
             profile_memos: RefCell::new(ProfileMemos::new()),
             possession: TeamPossession::read(field),
         }
@@ -409,6 +465,9 @@ pub struct LooseBallChase {
     left: [Option<ChaseRow>; 2],
     right: [Option<ChaseRow>; 2],
     rows: [ChaseRow; PlayerFieldData::CAPACITY],
+    /// Validated hints into the rows. Collisions and stale hints after a
+    /// substitution fall back to the original scan.
+    by_id: [u8; 64],
     len: usize,
     end: Option<PathEnd>,
 }
@@ -433,27 +492,19 @@ impl LooseBallChase {
                 eligible: false,
                 cost: f32::INFINITY,
             }; PlayerFieldData::CAPACITY],
+            by_id: [0; 64],
             len: 0,
             end: None,
         }
     }
 
-    pub fn update(&mut self, positions: &MatchObjectsPositions, ball: &Ball) {
-        let mut path = ChasePath::project(&positions.ball, ball.field_width, ball.field_height);
-        // A man has to READ the ball before he can go for it. The side it
-        // was played to knew it was coming; everybody else waits out his
-        // own read of the strike (`InterceptionContest::read_delay`) and
-        // holds no designation until then. Measured without it, 780
-        // passes a match were cut out by men who stood 3.5 m off the lane
-        // at the strike and were running for the meeting point on the
-        // next tick.
-        let since_strike = ball
-            .current_tick_cached
-            .saturating_sub(ball.last_release_tick) as f32;
-        let knowing_side = ball
-            .pass_target_player_id
-            .and_then(|id| positions.players.side(id));
-        self.end = (ball.flags.in_flight_state > 0)
+    /// Stop the chase path at the first touch the receiver can make.
+    fn cap_at_receiver(
+        positions: &MatchObjectsPositions,
+        ball: &Ball,
+        path: &mut ChasePath,
+    ) -> Option<PathEnd> {
+        (ball.flags.in_flight_state > 0)
             .then_some(ball.pass_target_player_id)
             .flatten()
             .and_then(|id| positions.players.get(id))
@@ -485,7 +536,20 @@ impl LooseBallChase {
                     point: path.end_at(tick),
                     tick,
                 }
-            });
+            })
+    }
+
+    pub fn update(&mut self, positions: &MatchObjectsPositions, ball: &Ball) {
+        let mut path = ChasePath::project(&positions.ball, ball.field_width, ball.field_height);
+        self.end = Self::cap_at_receiver(positions, ball, &mut path);
+        // The receiving team knows the intended pass. Opponents must
+        // read it before they can be selected to run for it.
+        let since_strike = ball
+            .current_tick_cached
+            .saturating_sub(ball.last_release_tick) as f32;
+        let knowing_side = ball
+            .pass_target_player_id
+            .and_then(|id| positions.players.side(id));
         self.left = [None; 2];
         self.right = [None; 2];
         self.len = 0;
@@ -493,38 +557,39 @@ impl LooseBallChase {
         // from where the ball was struck.
         let release = ball.last_release_position;
         let ball_vel = positions.ball.velocity;
-        let lane = {
+        // Once the longest reaction delay has elapsed, every player is
+        // ready regardless of their distance from the passing lane.
+        let waiting = since_strike < InterceptionContest::read_delay(0.0);
+        let stance = ball.intercept_set.filter(|_| knowing_side.is_some());
+        let lane = if waiting && stance.is_none() {
             let speed = ball_vel.x.hypot(ball_vel.y);
             (speed > 1e-3).then(|| (ball_vel.x / speed, ball_vel.y / speed))
+        } else {
+            None
         };
-        for meta in positions.players.on_pitch() {
-            let read_wait = if Some(meta.side) == knowing_side {
+        for (slot, meta) in positions.players.on_pitch().iter().enumerate() {
+            let read_wait = if !waiting || Some(meta.side) == knowing_side {
                 0.0
             } else {
-                // A man who was ALREADY STANDING IN THE LANE when it was
-                // struck is not made ready by the clock that prices a
-                // reaction and a step — see
-                // `InterceptionContest::chase_delay`. Applied to the
-                // election as well as to the contest, so eligibility to go
-                // and readiness to play it cannot disagree.
-                //
-                // Where he was, not where he is: asked at his current
-                // position the test catches everyone the ball happens to
-                // pass close to, which is most of the men it passes at
-                // all. Ahead of the ball, too — one it has already gone
-                // by is not standing in the way of anything.
-                let perp = lane.map_or(f32::MAX, |(dx, dy)| {
-                    let was_there = meta.position - meta.velocity * since_strike;
-                    let rx = was_there.x - release.x;
-                    let ry = was_there.y - release.y;
-                    let along = rx * dx + ry * dy;
-                    if along <= 0.0 {
-                        f32::MAX
-                    } else {
-                        (rx * dy - ry * dx).abs()
-                    }
-                });
-                (InterceptionContest::chase_delay(perp) - since_strike).max(0.0)
+                // Use the contest's snapshot. For a loose release without
+                // one, estimate the stance from the player's motion.
+                let set = if let Some(mask) = stance {
+                    mask & (1u64 << slot) != 0
+                } else {
+                    lane.is_some_and(|(dx, dy)| {
+                        let offset = meta.position - meta.velocity * since_strike - release;
+                        offset.x * dx + offset.y * dy > 0.0
+                            && InterceptionContest::is_set_for_it(
+                                (offset.x * dy - offset.y * dx).abs(),
+                            )
+                    })
+                };
+                let read = if knowing_side.is_some() {
+                    meta.read
+                } else {
+                    InterceptionContest::TYPICAL_READ
+                };
+                (InterceptionContest::chase_delay(read, set) - since_strike).max(0.0)
             };
             let row = ChaseRow {
                 id: meta.player_id,
@@ -534,6 +599,7 @@ impl LooseBallChase {
                     + path.time_to_reach(meta.position, meta.max_speed, LOOSE_CLAIM_DISTANCE))
                     * meta.chase_bias,
             };
+            self.by_id[row.id as usize % self.by_id.len()] = self.len as u8;
             self.rows[self.len] = row;
             self.len += 1;
             if !row.eligible {
@@ -564,11 +630,20 @@ impl LooseBallChase {
         &self.rows[..self.len]
     }
 
+    #[inline]
+    pub(crate) fn row(&self, id: u32) -> Option<&ChaseRow> {
+        let index = self.by_id[id as usize % self.by_id.len()] as usize;
+        self.rows()
+            .get(index)
+            .filter(|row| row.id == id)
+            .or_else(|| self.rows().iter().find(|row| row.id == id))
+    }
+
     /// This player's time to the ball. `None` only for an id that is not
     /// in the position store.
     #[inline]
     pub fn cost_of(&self, id: u32) -> Option<f32> {
-        self.rows().iter().find(|r| r.id == id).map(|r| r.cost)
+        self.row(id).map(|r| r.cost)
     }
 
     /// Lexicographic-min `(cost, id)` eligible row on `side`, excluding
@@ -605,7 +680,7 @@ impl LooseBallChase {
     /// which must not then turn him round and run him at his own goal.
     #[inline]
     pub fn is_designated(&self, side: PlayerSide, id: u32) -> bool {
-        let Some(mine) = self.rows().iter().find(|r| r.id == id) else {
+        let Some(mine) = self.row(id) else {
             return true;
         };
         if !mine.eligible {
@@ -621,10 +696,7 @@ impl LooseBallChase {
     /// action he cannot abort, and past his read of the strike?
     #[inline]
     pub fn may_go(&self, id: u32) -> bool {
-        self.rows()
-            .iter()
-            .find(|r| r.id == id)
-            .is_none_or(|r| r.eligible)
+        self.row(id).is_none_or(|r| r.eligible)
     }
 
     /// Where the pass in flight, if there is one, is going to be taken.
@@ -662,27 +734,48 @@ pub struct RosterEntryLive {
 /// consumers are bit-identical, they just stop hashing per element.
 pub struct RosterJoin {
     entries: Vec<RosterEntryLive>,
+    /// Direct hint for a named opponent (carrier or marking target).
+    /// Colliding ids fall back to the ordered roster.
+    by_id: [u8; 64],
     /// Per-team entry indices, ascending — the team-filtered iterators
     /// (`teammates().all()`, `opponents().all()`, by-position variants)
     /// walk only their ~11 relevant entries instead of filtering all 22
     /// per call. Ascending indices reproduce the full-walk yield order
     /// exactly.
     team_rows: [(u32, Vec<u8>); 2],
+    /// Each end of the pitch has one shared back line per roster snapshot.
+    back_lines: [Cell<Option<BackLine>>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct BackLine {
+    team_id: u32,
+    width: usize,
+    average_x: Option<f32>,
 }
 
 impl RosterJoin {
     pub fn new() -> Self {
         RosterJoin {
             entries: Vec::with_capacity(22),
+            by_id: [0; 64],
             team_rows: [(0, Vec::with_capacity(12)), (0, Vec::with_capacity(12))],
+            back_lines: [const { Cell::new(None) }; 2],
         }
     }
 
     pub fn update(&mut self, players: &MatchPlayerCollection, positions: &MatchObjectsPositions) {
+        self.back_lines.iter().for_each(|line| line.set(None));
         let n = players.entries.len();
+        let mut changed = self.entries.len() != n;
         self.entries.truncate(n);
         for (i, entry) in players.entries.iter().enumerate() {
-            let (position, velocity) = positions.players.pos_vel(entry.id);
+            // Field and roster start in the same order. A substitution
+            // can separate them, so verify the id before using that slot.
+            let (position, velocity) = match positions.players.on_pitch().get(i) {
+                Some(p) if p.player_id == entry.id => (p.position, p.velocity),
+                _ => positions.players.pos_vel(entry.id),
+            };
             let live = RosterEntryLive {
                 id: entry.id,
                 team_id: entry.team_id,
@@ -691,17 +784,21 @@ impl RosterJoin {
                 velocity,
             };
             if let Some(slot) = self.entries.get_mut(i) {
+                changed |= slot.id != entry.id || slot.team_id != entry.team_id;
                 *slot = live;
             } else {
                 self.entries.push(live);
             }
         }
 
-        // Per-team index rows (ascending = entries order). Rebuilt every
-        // update — 22 pushes, trivial next to the join above.
+        // Positions and roles change independently of the two indices.
+        if !changed {
+            return;
+        }
         self.team_rows[0].1.clear();
         self.team_rows[1].1.clear();
         for (i, e) in self.entries.iter().enumerate() {
+            self.by_id[e.id as usize % self.by_id.len()] = i as u8;
             let row = if self.team_rows[0].1.is_empty() || self.team_rows[0].0 == e.team_id {
                 self.team_rows[0].0 = e.team_id;
                 &mut self.team_rows[0].1
@@ -711,6 +808,46 @@ impl RosterJoin {
             };
             row.push(i as u8);
         }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, id: u32) -> Option<&RosterEntryLive> {
+        let index = self.by_id[id as usize % self.by_id.len()] as usize;
+        self.entries
+            .get(index)
+            .filter(|entry| entry.id == id)
+            .or_else(|| self.entries.iter().find(|entry| entry.id == id))
+    }
+
+    /// Average only the defenders still in the line, in roster order.
+    /// An empty line falls back to the asking player's x at the call site.
+    #[inline]
+    pub(crate) fn back_line_x(&self, team_id: u32, side: PlayerSide, width: usize) -> Option<f32> {
+        let cached = &self.back_lines[side as usize];
+        if let Some(line) = cached.get()
+            && line.team_id == team_id
+            && line.width == width
+        {
+            return line.average_x;
+        }
+        let length = width as f32;
+        let limit = length * 0.60;
+        let (sum, count) = self
+            .iter_team(team_id)
+            .filter(|p| p.position_type.is_defender() && !p.position_type.is_defensive_midfielder())
+            .map(|p| p.position.x)
+            .filter(|&x| match side {
+                PlayerSide::Left => x <= limit,
+                PlayerSide::Right => length - x <= limit,
+            })
+            .fold((0.0f32, 0u32), |(s, c), x| (s + x, c + 1));
+        let average_x = (count > 0).then(|| sum / count as f32);
+        cached.set(Some(BackLine {
+            team_id,
+            width,
+            average_x,
+        }));
+        average_x
     }
 
     /// Entry indices for `team_id` (`same == true`) or for the other
@@ -767,6 +904,8 @@ pub struct BallMetadata {
     notified_len: u8,
 
     pub ownership_duration: u32,
+    /// Ticks spent on the ball, excluding its journey to the receiver.
+    pub control_ticks: u32,
     /// How the ball reached the man who last touched it — what a
     /// first-time strike is struck off (`Poise::first_time`).
     pub reception: Option<Reception>,
@@ -973,6 +1112,16 @@ impl BallMetadata {
         self.controlled_by = field.ball.controlled_by;
         self.last_owner = field.ball.previous_owner;
         self.ownership_duration = field.ball.ownership_duration;
+        self.control_ticks = if field.ball.carry_owner.is_some()
+            && field.ball.carry_owner == field.ball.current_owner
+        {
+            field
+                .ball
+                .current_tick_cached
+                .saturating_sub(field.ball.carry_start_tick) as u32
+        } else {
+            0
+        };
         self.reception = field.ball.reception;
 
         self.notified_len = field.ball.take_ball_notified_players.len().min(4) as u8;
@@ -1068,6 +1217,7 @@ impl From<&MatchField> for BallMetadata {
             notified_buf: [0; 4],
             notified_len: 0,
             ownership_duration: 0,
+            control_ticks: 0,
             reception: None,
             recent_buf: [0; 5],
             recent_len: 0,

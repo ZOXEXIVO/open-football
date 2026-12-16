@@ -15,6 +15,7 @@ pub(super) struct Spell {
     minutes: u64,
     junior: u64,
     missing: u32,
+    injured: u32,
     first: Option<NaiveDate>,
 }
 impl Spell {
@@ -26,7 +27,7 @@ impl Spell {
     }
     pub fn print(&self, club: u32, player: u32, day: NaiveDate, closed: bool) {
         println!(
-            "usage {} {player} {club} {day} {closed} {} {} {} {} {} {} {:?}",
+            "usage {} {player} {club} {day} {closed} {} {} {} {} {} {} {:?} {}",
             self.start,
             self.eligible,
             self.appearances,
@@ -34,7 +35,8 @@ impl Spell {
             self.minutes,
             self.junior,
             self.missing,
-            self.first
+            self.first,
+            self.injured
         );
     }
 }
@@ -42,6 +44,7 @@ struct Sheet {
     club: u32,
     main: bool,
     loans: Vec<u32>,
+    injured: Vec<u32>,
     young: Vec<u32>,
     youth_league: Option<u32>,
     residents: Vec<u32>,
@@ -62,6 +65,13 @@ impl SelectionObserver for Sheets {
         let mut sheets = self.0.lock().unwrap();
         sheets.push(Sheet {
             club,
+            injured: pool
+                .team
+                .players
+                .iter()
+                .filter(|p| p.is_loaned_in_at(club) && p.player_attributes.is_injured)
+                .map(|p| p.id)
+                .collect(),
             main: pool.team.team_type == TeamType::Main,
             youth_league,
             residents: if youth_league.is_some() {
@@ -162,6 +172,11 @@ impl Sheets {
                 };
                 let sheet = &sheets[idx as usize];
                 if sheet.main {
+                    for &id in &sheet.injured {
+                        if let Some(spell) = active.get_mut(&(sheet.club, id)) {
+                            spell.injured += 1;
+                        }
+                    }
                     let youth: u64 = sheet
                         .young
                         .iter()

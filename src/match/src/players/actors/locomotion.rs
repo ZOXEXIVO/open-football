@@ -14,7 +14,8 @@ pub(super) struct Motion<'a> {
 
 impl PlayerActor {
     pub(super) fn reset_locomotion(&mut self, position: Vec3) {
-        self.heading_rate = 0.0;
+        self.steering = Turn::default();
+        self.ready = 0.;
         self.speed = 0.0;
         self.tread = 0.0;
         self.tread_vec = Vec3::ZERO;
@@ -41,6 +42,7 @@ impl PlayerActor {
         self.jitter = Vec2::ZERO;
         self.strike = None;
         self.kick = None;
+        self.jump = Jump::default();
         self.flight = Vec3::ZERO;
         self.previous_height = self.height;
         self.vertical_speed = 0.0;
@@ -63,7 +65,7 @@ impl PlayerActor {
         let steps = if reset {
             1
         } else {
-            ((delta * 120.0 - 1e-4).ceil() as usize).clamp(1, 8)
+            ((delta * 240.0 - 1e-4).ceil() as usize).clamp(1, 16)
         };
         let from = now - f64::from(delta) * 1000.0;
         {
@@ -116,7 +118,7 @@ impl Walk<'_> {
         let dt = if index + 1 == self.steps {
             self.delta - self.elapsed
         } else {
-            (1.0f32 / 120.0).min(self.delta - self.elapsed)
+            (1.0f32 / 240.0).min(self.delta - self.elapsed)
         };
         self.elapsed += dt;
         let at = if self.reset {
@@ -162,42 +164,24 @@ impl Walk<'_> {
             let swing = (FRAC_PI_2 - frame.yaw - actor.heading + PI).rem_euclid(TAU) - PI;
             let turn = swing / (self.steps - index) as f32;
             actor.heading += turn;
-            actor.heading_rate = 0.;
+            actor.steering = Turn::default();
             if frame.intent == Intent::Approach && frame.action.is_none() {
                 actor.travel = velocity;
             }
             return (dt, position, if self.reset { 0. } else { turn });
         }
         let wanted = Actors::facing(actor, self.ball, position, velocity * dt, self.unwatched);
-        let mut yaw = 0.0;
-        if let Some(direction) = Vec3::new(wanted.x, 0.0, wanted.z).try_normalize() {
-            let target = direction.x.atan2(direction.z);
-            let swing = (target - actor.heading + PI).rem_euclid(TAU) - PI;
-            if self.reset && index == 0 {
-                actor.heading += swing;
-                actor.heading_rate = 0.0;
-            } else {
-                let before = actor.heading;
-                Spring {
-                    period: Actors::TURN_RESPONSE * TAU,
-                    damping: 1.0,
-                }
-                .settle(
-                    &mut actor.heading,
-                    &mut actor.heading_rate,
-                    before + swing,
-                    dt,
-                );
-                let pace = (actor.speed / Actors::SPRINT).clamp(0.0, 1.0);
-                let ceiling =
-                    Actors::PIVOT_RATE.0 + (Actors::PIVOT_RATE.1 - Actors::PIVOT_RATE.0) * pace;
-                yaw = (actor.heading - before).clamp(-ceiling * dt, ceiling * dt)
-                    * (1.0 - actor.extended());
-                actor.heading = before + yaw;
-                actor.heading_rate =
-                    actor.heading_rate.clamp(-ceiling, ceiling) * (1.0 - actor.extended());
-            }
-        }
+        let exit = self
+            .track
+            .filter(|_| {
+                !actor.is_goalkeeper
+                    && !self.reset
+                    && actor.tread > 0.6
+                    && actor.strike.is_none()
+                    && actor.kick.is_none()
+            })
+            .and_then(|track| Turn::exit(track, at, self.bounds));
+        let yaw = actor.turn_towards(wanted, exit, dt, self.reset);
         (dt, position, yaw)
     }
 
@@ -209,8 +193,10 @@ impl Walk<'_> {
         );
         let forward = Vec3::new(actor.heading.sin(), 0.0, actor.heading.cos());
         let sideways = Vec3::new(actor.heading.cos(), 0.0, -actor.heading.sin());
+        let change = actor.steering.load.clamp(0., 1.);
         let course = actor
             .travel
+            .lerp(actor.tread_vec, 0.82 * change)
             .try_normalize()
             .filter(|_| actor.speed > Actors::STEPPING * 0.5)
             .map_or(Vec2::Y, |way| {
@@ -225,11 +211,28 @@ impl Walk<'_> {
             {
                 0.035
             } else {
-                Actors::COURSE_RESPONSE
+                Actors::COURSE_RESPONSE * (1. - 0.80 * change)
             };
             actor.course += (course - actor.course) * (1.0 - (-dt / response).exp());
         }
         actor.course = actor.course.clamp_length_max(1.0);
+        // An outfielder can receive or challenge from either foot. Load
+        // the legs before a touch even on a track with no intent labels.
+        let ready = if self.ball.on_pitch
+            && !self.unwatched
+            && !actor.is_goalkeeper
+            && !Actors::to_attention(actor, position)
+        {
+            Actors::ease((8.5 - self.ball.position.distance(position)) / 5.5)
+        } else {
+            0.
+        };
+        let blend = if self.reset {
+            1.
+        } else {
+            1. - (-dt / 0.13).exp()
+        };
+        actor.ready += (ready - actor.ready) * blend;
         actor.open_legs(dt, self.reset && index == 0);
         let old_phase = actor.phase;
         let old_steps = actor.steps;
@@ -246,7 +249,8 @@ impl Walk<'_> {
         actor.pose = actor.gait();
         actor.posture = Posture::of(&actor.pose);
         let frame = Transform::from_translation(position)
-            .with_rotation(Quat::from_rotation_y(actor.heading));
+            .with_rotation(Quat::from_rotation_y(actor.heading))
+            .with_scale(self.root.scale);
         actor.plant_feet(&frame, dt, self.reset && index == 0);
     }
 }

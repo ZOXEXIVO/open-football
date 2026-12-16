@@ -147,15 +147,75 @@ fn the_roll_is_made_where_the_ball_draws_level_with_him() {
     }
 }
 
-/// A ball played straight through a reader's feet is often stopped
-/// there; one he has to stretch a metre and a quarter for rarely is.
-///
-/// The ORDERING is the claim. The bands only bound the shape — that it
-/// is a real chance and not a certainty — because the LEVEL belongs to
-/// [`InterceptionContest::GAIN`], which is titrated on the level sweep
-/// and moves whenever the contest gains or loses an encounter. Pinned
-/// tightly, this test fails every re-titration and says nothing about
-/// the football; that is the defect the next test's doc names.
+#[test]
+fn better_readers_win_more_of_the_same_passes_with_the_same_random_draws() {
+    let wins = |rating: f32, delivery: f32| {
+        let mut count = 0;
+        for seed in 1..=256 {
+            let (mut field, mut context) = flight(0.55, 100, |p| {
+                if p.id == PASSER {
+                    p.skills.technical.passing = delivery;
+                    p.skills.technical.technique = delivery;
+                    p.skills.mental.vision = delivery;
+                    p.skills.mental.decisions = delivery;
+                    p.skills.mental.composure = delivery;
+                    p.skills.mental.concentration = delivery;
+                }
+                if p.id == DEFENDER {
+                    p.position = Vector3::new(320.0, 272.0, 0.0);
+                    p.skills.mental.anticipation = rating;
+                    p.skills.mental.positioning = rating;
+                    p.skills.mental.concentration = rating;
+                    p.skills.mental.decisions = rating;
+                    p.skills.technical.marking = rating;
+                }
+                if p.id == RECEIVER {
+                    p.position = Vector3::new(420.0, 272.0, 0.0);
+                }
+            });
+            context.rng = MatchRng::from_seed(seed);
+            if fly(&mut field, &context, 325.0).1 == Some(DEFENDER) {
+                count += 1;
+            }
+        }
+        count
+    };
+    let sharp = wins(19.0, 12.0);
+    let poor = wins(4.0, 12.0);
+    let strong_delivery = wins(12.0, 19.0);
+    let weak_delivery = wins(12.0, 4.0);
+    println!(
+        "controlled passes, 256 trials each, sharp {sharp}, poor {poor}, strong delivery {strong_delivery}, weak delivery {weak_delivery}"
+    );
+    assert!(
+        poor > 0 && sharp < 256 && sharp > poor + 40,
+        "{sharp} vs {poor}"
+    );
+    assert!(weak_delivery > strong_delivery + 40);
+}
+
+#[test]
+fn moving_after_release_does_not_change_who_was_set_for_the_pass() {
+    let (mut field, context) = flight(1.0, 0, |p| {
+        if p.id == DEFENDER {
+            p.position = Vector3::new(350.0, 272.0, 0.0);
+        } else if p.id == SECOND {
+            p.position = Vector3::new(360.0, 288.0, 0.0);
+        }
+    });
+    fly(&mut field, &context, 301.0);
+    field.get_player_mut(DEFENDER).unwrap().position.y += 14.0;
+    field.get_player_mut(SECOND).unwrap().position.y = 272.0;
+    fly(&mut field, &context, 312.0);
+    let set = field.ball.intercept_set.unwrap();
+    assert_ne!(set & slot_of(&field, DEFENDER), 0);
+    assert_eq!(set & slot_of(&field, SECOND), 0);
+    field.ball.note_release(PASSER, field.ball.position, 1200);
+    assert!(field.ball.intercept_set.is_none());
+}
+
+/// The ordering matters across changes in calibration, so the bounds
+/// leave room for the absolute rate to move.
 #[test]
 fn through_his_feet_is_often_taken_and_a_stretch_rarely_is() {
     let taken = |offset: f32| {

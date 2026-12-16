@@ -55,7 +55,7 @@ impl Uniforms {
             .collect();
         let boots = Complexion::BOOTS
             .iter()
-            .map(|color| Self::finish(*color, Some(panel.clone()), 0.31, 0.5))
+            .map(|color| Self::finish(*color, Some(panel.clone()), 0.46, 0.35))
             .collect();
         let gloves = Self::finish(Wardrobe::GLOVES, None, 0.7, 0.5);
         Ok(Self {

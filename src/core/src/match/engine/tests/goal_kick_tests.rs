@@ -1094,6 +1094,13 @@ fn a_side_still_getting_into_shape_is_not_quiet() {
     }
     assert!(still.settled(), "a side standing in its shape is quiet");
 
+    let mut runner = RestartQuiet::default();
+    for tick in 0..200 {
+        field.get_player_mut(mate).unwrap().position.y = 50.0 + tick as f32 * 0.20;
+        look(&field, &mut runner, tick);
+    }
+    assert!(!runner.settled(), "one jog disappears in a team average");
+
     let mut jogging = RestartQuiet::default();
     for tick in 0..400 {
         field.get_player_mut(mate).unwrap().position.y = 50.0 + tick as f32 * 0.6;

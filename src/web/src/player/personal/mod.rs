@@ -6,7 +6,7 @@ use super::career::CareerNotes;
 use crate::player::events::CareerPlace;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
 use crate::shared::slug::{PlayerPage, PlayerSlug};
-use crate::views::{MenuSection, SubTitleFlag};
+use crate::views::{ClubCountryFlag, MenuSection, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, State};
@@ -341,7 +341,7 @@ impl PersonalView {
             i18n,
         );
         let career_plan = CareerPlanCard::of(player, today, i18n);
-        let career_anchors = CareerAnchorsCard::of(player, data, i18n);
+        let career_anchors = CareerAnchorsCard::of(player, team_opt, data, today, i18n);
         let player_info = PlayerInfoDto::build(player, today, i18n);
         let reputation = ReputationLadder::rows(player, i18n);
 
@@ -1002,6 +1002,7 @@ pub struct CareerDreamDto {
 
 /// The names the card's sentences use, already resolved.
 struct CareerNames {
+    playing_club: Option<String>,
     dream_club: String,
     summit_club: String,
     summit_division: String,
@@ -1011,17 +1012,39 @@ struct CareerNames {
 struct CareerAnchorsCard;
 
 impl CareerAnchorsCard {
-    const DATE: &'static str = "%d.%m.%Y";
-
-    fn of(player: &Player, data: &SimulatorData, i18n: &I18n) -> Option<CareerAnchorsDto> {
+    fn of(
+        player: &Player,
+        team: Option<&Team>,
+        data: &SimulatorData,
+        today: NaiveDate,
+        i18n: &I18n,
+    ) -> Option<CareerAnchorsDto> {
         let anchors = &player.mind.career.anchors;
-        let club_or_his = |club_id: u32| {
-            CareerPlace::club_name(data, club_id)
-                .unwrap_or_else(|| i18n.t("career_place_his_club").to_string())
-        };
+        let day = mind::MindClock::day(today);
+        let club = team.and_then(|t| data.club(t.club_id));
+        let assessment = anchors.dream.filter(|_| !player.is_retired()).map(|dream| {
+            let country = club.and_then(|c| data.country_by_club(c.id));
+            let mut s = player.dream_situation(
+                today,
+                country.map_or(0, |c| c.id),
+                team.is_some_and(|t| t.team_type == TeamType::Main),
+            );
+            if let Some(main) = club.and_then(|c| c.teams.main()) {
+                s.set_senior_reputation(main.reputation.market_value_score());
+            }
+            dream.assess(&s, club.map_or(0, |c| c.id), day)
+        });
+        let resolve = |id| CareerPlace::club_name(data, id);
         let names = CareerNames {
-            dream_club: club_or_his(anchors.dream.map_or(0, |dream| dream.target_club)),
-            summit_club: club_or_his(anchors.summit.map_or(0, |summit| summit.club_id)),
+            playing_club: club.map(|c| c.name.clone()),
+            dream_club: anchors
+                .dream
+                .and_then(|d| resolve(d.target_club))
+                .unwrap_or_else(|| i18n.t("career_place_chosen_club").to_string()),
+            summit_club: anchors
+                .summit
+                .and_then(|s| resolve(s.club_id))
+                .unwrap_or_else(|| i18n.t("career_place_his_club").to_string()),
             summit_division: anchors
                 .summit
                 .and_then(|summit| {
@@ -1030,10 +1053,21 @@ impl CareerAnchorsCard {
                 .unwrap_or_else(|| i18n.t("career_place_his_division").to_string()),
             country: data
                 .country(player.country_id)
-                .map(|country| country.name.clone())
+                .map(|country| {
+                    ClubCountryFlag::of(&country.code, &country.slug, i18n)
+                        .map_or_else(|| country.name.clone(), |flag| flag.name)
+                })
                 .unwrap_or_else(|| i18n.t("career_place_his_country").to_string()),
         };
-        Self::compose(anchors, player.is_retired(), &names, i18n)
+        Self::compose(
+            anchors,
+            player.is_retired(),
+            &names,
+            i18n,
+            day,
+            assessment,
+            resolve,
+        )
     }
 
     fn compose(
@@ -1041,6 +1075,9 @@ impl CareerAnchorsCard {
         retired: bool,
         names: &CareerNames,
         i18n: &I18n,
+        today: mind::EpochDay,
+        assessment: Option<mind::DreamAssessment>,
+        resolve: impl Fn(u32) -> Option<String>,
     ) -> Option<CareerAnchorsDto> {
         if anchors.dream.is_none() && anchors.summit.is_none() {
             return None;
@@ -1049,7 +1086,25 @@ impl CareerAnchorsCard {
         let dream = anchors
             .dream
             .filter(|_| !retired)
-            .map(|dream| Self::dream(&dream, anchors, names, i18n));
+            .zip(assessment)
+            .map(|(dream, progress)| CareerDreamDto {
+                sentence: Self::sentence(&dream, progress, names, i18n),
+                state: i18n
+                    .t(
+                        if dream.arrived && progress.destination == mind::DreamDestination::Unknown
+                        {
+                            "career_dream_state_achieved"
+                        } else {
+                            progress.state.as_i18n_key()
+                        },
+                    )
+                    .to_string(),
+                conviction: i18n.t(Self::conviction_key(dream.conviction)).to_string(),
+                turned: anchors
+                    .dream_last_turned(today)
+                    .map(|turn| Self::turn(turn, resolve(turn.club_id), i18n))
+                    .unwrap_or_default(),
+            });
         let ending = anchors.dream.filter(|_| retired).map(|dream| {
             let key = if dream.arrived_on > 0 {
                 "career_ending_lived_it"
@@ -1058,14 +1113,12 @@ impl CareerAnchorsCard {
             };
             i18n.t(key).replace("{dream}", short_dream(dream.kind))
         });
-        let given_up = anchors.last_given_up().map(|chapter| {
+        let given_up = anchors.last_given_up(today).map(|chapter| {
             i18n.t("career_dream_given_up")
                 .replace("{dream}", short_dream(chapter.dream))
                 .replace(
                     "{date}",
-                    &mind::MindClock::date(chapter.on)
-                        .format(Self::DATE)
-                        .to_string(),
+                    &i18n.format_date(mind::MindClock::date(chapter.on)),
                 )
         });
         let summit = anchors.summit.map(|summit| {
@@ -1074,9 +1127,7 @@ impl CareerAnchorsCard {
                 .replace("{club}", &names.summit_club)
                 .replace(
                     "{date}",
-                    &mind::MindClock::date(summit.reached_on)
-                        .format(Self::DATE)
-                        .to_string(),
+                    &i18n.format_date(mind::MindClock::date(summit.reached_on)),
                 )
         });
         Some(CareerAnchorsDto {
@@ -1084,30 +1135,67 @@ impl CareerAnchorsCard {
             given_up,
             summit,
             ending,
-            living: !retired && anchors.dream.is_some_and(|dream| dream.arrived),
+            living: !retired && assessment.is_some_and(|a| a.state == mind::DreamState::Arrived),
         })
     }
 
-    fn dream(
+    fn sentence(
         dream: &mind::CareerDream,
-        anchors: &mind::CareerAnchors,
+        progress: mind::DreamAssessment,
         names: &CareerNames,
         i18n: &I18n,
-    ) -> CareerDreamDto {
-        let turned = anchors.dream_last_turned().unwrap_or(dream.formed_on);
-        CareerDreamDto {
-            sentence: i18n
-                .t(dream.kind.as_i18n_key())
-                .replace("{level}", i18n.t(Self::level_key(dream.target_standing)))
-                .replace("{club}", &names.dream_club)
-                .replace("{country}", &names.country),
-            state: i18n.t(dream.state().as_i18n_key()).to_string(),
-            conviction: i18n.t(Self::conviction_key(dream.conviction)).to_string(),
-            turned: i18n.t("career_dream_turned").replace(
-                "{date}",
-                &mind::MindClock::date(turned).format(Self::DATE).to_string(),
-            ),
+    ) -> String {
+        use mind::{DreamDestination, DreamKind, DreamState};
+        if dream.kind == DreamKind::FinishAtHome {
+            let key = match progress.destination {
+                DreamDestination::Met => "career_dream_at_home",
+                DreamDestination::Unmet => "career_dream_return_home",
+                DreamDestination::Unknown => dream.kind.as_i18n_key(),
+            };
+            return i18n.t(key).replace("{country}", &names.country);
         }
+        if progress.destination == DreamDestination::Met
+            && let Some(club) = &names.playing_club
+        {
+            let key = match progress.state {
+                DreamState::Arrived => "career_dream_keep_place",
+                _ if progress.needs_service && !progress.needs_starts => "career_dream_service",
+                DreamState::WantsItBack => "career_dream_regain_place",
+                DreamState::Alive if progress.needs_service => "career_dream_earn_and_serve",
+                DreamState::Alive => "career_dream_earn_place",
+            };
+            return i18n.t(key).replace("{club}", club);
+        }
+        i18n.t(dream.kind.as_i18n_key())
+            .replace("{level}", i18n.t(Self::level_key(dream.target_standing)))
+            .replace("{club}", &names.dream_club)
+    }
+
+    fn turn(turn: mind::CareerChapter, club: Option<String>, i18n: &I18n) -> String {
+        use mind::ChapterKind;
+        let key = match turn.kind {
+            ChapterKind::DreamFormed => "career_dream_formed",
+            ChapterKind::DreamRaised => "career_dream_raised",
+            ChapterKind::DreamLowered => "career_dream_lowered",
+            ChapterKind::Arrived => "career_dream_fulfilled",
+            ChapterKind::LostIt if turn.dream == mind::DreamKind::FinishAtHome => {
+                "career_dream_left_home"
+            }
+            ChapterKind::LostIt => "career_dream_lost",
+            ChapterKind::Regained => "career_dream_regained",
+            _ => return String::new(),
+        };
+        let label = i18n
+            .t(key)
+            .replace("{date}", &i18n.format_date(mind::MindClock::date(turn.on)));
+        if matches!(
+            turn.kind,
+            ChapterKind::Arrived | ChapterKind::LostIt | ChapterKind::Regained
+        ) && let Some(club) = club
+        {
+            return format!("{label} · {club}");
+        }
+        label
     }
 
     /// The club standing a dream names, said the way a reader thinks of it.
@@ -1376,19 +1464,32 @@ mod pathway_view_tests {
 #[cfg(test)]
 mod career_anchors_card_tests {
     use super::*;
+    use crate::I18nManager;
+    use crate::shared::performance_fixture::PerformanceFixture;
+    use chrono::NaiveTime;
+    use core::club::ClubAcademy;
     use core::club::player::mind::{
         CareerAnchors, CareerChapter, CareerDream, CareerSummit, ChapterKind, DreamKind, MindClock,
     };
+    use core::competitions::global::GlobalCompetitions;
+    use core::continent::Continent;
+    use core::league::LeagueCollection;
+    use core::shared::Location;
+    use core::{
+        Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, Country, PlayerClubContract,
+        PlayerCollection, PlayerPositionType, StaffCollection, TeamCollection, TeamReputation,
+        TrainingSchedule,
+    };
     use std::env::var;
     use std::fs::create_dir_all;
-    use std::fs::read_to_string;
     use std::path::Path;
+    use std::sync::LazyLock;
 
     const REAL: u32 = 7;
 
     fn i18n(lang: &str) -> I18n {
-        let raw = read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
-        I18n::for_test(serde_json::from_str(&raw).expect("a flat map"))
+        static CATALOG: LazyLock<I18nManager> = LazyLock::new(I18nManager::new);
+        CATALOG.for_lang(lang)
     }
 
     fn day(y: i32, m: u32, d: u32) -> u16 {
@@ -1397,6 +1498,7 @@ mod career_anchors_card_tests {
 
     fn names() -> CareerNames {
         CareerNames {
+            playing_club: Some("Real Madrid".to_string()),
             dream_club: "Real Madrid".to_string(),
             summit_club: "Dortmund".to_string(),
             summit_division: "Bundesliga".to_string(),
@@ -1439,7 +1541,436 @@ mod career_anchors_card_tests {
     }
 
     fn card(anchors: &CareerAnchors, retired: bool, lang: &str) -> CareerAnchorsDto {
-        CareerAnchorsCard::compose(anchors, retired, &names(), &i18n(lang)).expect("a card")
+        preview(anchors, retired, &names(), lang).expect("a card")
+    }
+
+    fn preview(
+        anchors: &CareerAnchors,
+        retired: bool,
+        names: &CareerNames,
+        lang: &str,
+    ) -> Option<CareerAnchorsDto> {
+        let today = day(2034, 6, 1);
+        let s = mind::MindSituation {
+            club_reputation: 0.94,
+            has_club_standing: true,
+            ..mind::MindSituation::neutral()
+        };
+        let assessment = anchors
+            .dream
+            .map(|d| d.assess(&s, if d.arrived { REAL } else { 0 }, today));
+        CareerAnchorsCard::compose(
+            anchors,
+            retired,
+            names,
+            &i18n(lang),
+            today,
+            assessment,
+            |_| None,
+        )
+    }
+
+    #[test]
+    fn massalyga_on_25_june_2028_needs_starts_at_juventus() {
+        let data = DreamWorld::snapshot();
+        let mut player = DreamWorld::prospect();
+        let original = player.mind.career.anchors;
+        let today = data.date.date();
+        let shown = |p: &Player, team, on| {
+            PersonalView::build(p, data.team(team), &data, &i18n("en"), on)
+                .career_anchors
+                .unwrap()
+                .dream
+                .unwrap()
+        };
+        let now = shown(&player, 11, today);
+        assert_eq!(now.sentence, "Become a first-team regular at Juventus");
+        assert_eq!(now.turned, "Target raised on 2 Aug 2027");
+        assert_eq!(now.state, "Still reaching for it");
+        assert_eq!(now.conviction, "He is sure of it");
+        player.happiness.starter_ratio = 1.0;
+        assert_eq!(shown(&player, 11, today).sentence, now.sentence);
+        player.happiness.appearances_tracked = 0;
+        let returned = MindClock::date(day(2027, 1, 28));
+        player.contract_loan = Some(PlayerClubContract::new_loan(10_000, returned, 1, 10, 2));
+        let away = shown(&player, 20, returned);
+        assert_eq!(away.sentence, "To play for a strong club");
+        assert_eq!(away.turned, "Dream formed on 1 Aug 2026");
+        player.contract_loan = None;
+        let back = shown(&player, 10, returned);
+        assert_eq!(back.sentence, now.sentence);
+        assert_eq!(back.turned, away.turned);
+        assert_eq!(original.dream, player.mind.career.anchors.dream);
+        assert_eq!(
+            original.chapters.as_slice(),
+            player.mind.career.anchors.chapters.as_slice()
+        );
+        assert_eq!(data.date.date(), today);
+    }
+
+    struct DreamWorld;
+
+    impl DreamWorld {
+        fn prospect() -> Player {
+            let mut p = PerformanceFixture::player(55, "Massalyga", PlayerPositionType::Striker);
+            p.statistics.played_subs = 10;
+            p.happiness.appearances_tracked = 10;
+            p.happiness.starter_ratio = 0.0;
+            let formed_on = day(2026, 8, 1);
+            let reviewed_on = day(2027, 8, 2);
+            let kind = DreamKind::ReachTheTop;
+            let anchors = &mut p.mind.career.anchors;
+            anchors.dream = Some(CareerDream {
+                formed_on,
+                reviewed_on,
+                last_there_on: formed_on,
+                target_standing: 0.7,
+                target_club: 0,
+                ..dream(kind)
+            });
+            for (event, on) in [
+                (ChapterKind::DreamFormed, formed_on),
+                (ChapterKind::DreamRaised, reviewed_on),
+            ] {
+                anchors.tell(CareerChapter {
+                    kind: event,
+                    dream: kind,
+                    on,
+                    club_id: 1,
+                    league_reputation: 8700,
+                });
+            }
+            p
+        }
+
+        fn snapshot() -> SimulatorData {
+            let team = |id, club_id, name: &str, tier, rep| {
+                Team::builder()
+                    .id(id)
+                    .league_id(None)
+                    .club_id(club_id)
+                    .name(name.into())
+                    .slug(name.to_lowercase())
+                    .team_type(tier)
+                    .players(PlayerCollection::new(vec![]))
+                    .staffs(StaffCollection::new(vec![]))
+                    .reputation(TeamReputation::new(rep, rep, rep))
+                    .training_schedule(TrainingSchedule::new(
+                        NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                        NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+                    ))
+                    .build()
+                    .unwrap()
+            };
+            let club = |id, name: &str, teams| {
+                Club::new(
+                    id,
+                    name.into(),
+                    Location::new(1),
+                    ClubFinances::new(1_000_000, vec![]),
+                    ClubAcademy::new(3),
+                    ClubStatus::Professional,
+                    ClubColors::default(),
+                    TeamCollection::new(teams),
+                    ClubFacilities::default(),
+                )
+            };
+            let country = |id, code: &str, name: &str, clubs| {
+                Country::builder()
+                    .id(id)
+                    .code(code.into())
+                    .slug(name.to_lowercase())
+                    .name(name.into())
+                    .continent_id(1)
+                    .leagues(LeagueCollection::new(vec![]))
+                    .clubs(clubs)
+                    .build()
+                    .unwrap()
+            };
+            let juve = club(
+                1,
+                "Juventus",
+                vec![
+                    team(10, 1, "Juventus", TeamType::Main, 9100),
+                    team(11, 1, "Juventus U20", TeamType::U20, 2000),
+                ],
+            );
+            let radom = club(
+                2,
+                "Radomiak Radom",
+                vec![team(20, 2, "Radom", TeamType::Main, 4300)],
+            );
+            let napoli = club(
+                3,
+                "Napoli",
+                vec![team(30, 3, "Napoli", TeamType::Main, 8100)],
+            );
+            let italy = country(1, "IT", "Italy", vec![juve, napoli]);
+            let poland = country(2, "PL", "Poland", vec![radom]);
+            SimulatorData::new(
+                MindClock::date(day(2028, 6, 25))
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+                vec![Continent::new(
+                    1,
+                    "Europe".into(),
+                    vec![italy, poland],
+                    vec![],
+                )],
+                GlobalCompetitions::new(vec![]),
+            )
+        }
+    }
+
+    #[test]
+    fn a_modest_target_a_named_club_and_service_have_different_next_steps() {
+        let data = DreamWorld::snapshot();
+        let today = data.date.date();
+        let mut p = DreamWorld::prospect();
+        let shown = |p: &Player, team| {
+            CareerAnchorsCard::of(p, data.team(team), &data, today, &i18n("en"))
+                .unwrap()
+                .dream
+                .unwrap()
+                .sentence
+        };
+        p.mind.career.anchors.dream = Some(CareerDream {
+            kind: DreamKind::MakeACareer,
+            target_standing: 0.3,
+            ..p.mind.career.anchors.dream.unwrap()
+        });
+        assert_eq!(shown(&p, 10), "Become a first-team regular at Juventus");
+        let held = p.mind.career.anchors.dream.as_mut().unwrap();
+        held.kind = DreamKind::PlayForHisClub;
+        held.target_club = 3;
+        assert_eq!(shown(&p, 10), "To play for Napoli");
+        assert_eq!(shown(&p, 30), "Become a first-team regular at Napoli");
+        p.contract = Some(
+            PlayerClubContract::new(100_000, MindClock::date(day(2030, 6, 30)))
+                .starting_on(MindClock::date(day(2026, 6, 25))),
+        );
+        p.happiness.starter_ratio = 0.9;
+        assert_eq!(shown(&p, 30), "Keep his first-team place at Napoli");
+        p.mind.career.anchors.dream.as_mut().unwrap().kind = DreamKind::BelongHere;
+        assert_eq!(shown(&p, 30), "Complete three years of service at Napoli");
+        assert_eq!(shown(&p, 10), "Become a long-serving regular at Napoli");
+        p.happiness.starter_ratio = 0.1;
+        assert_eq!(
+            shown(&p, 30),
+            "Become a first-team regular and complete three years at Napoli"
+        );
+    }
+
+    #[test]
+    fn a_homecoming_uses_the_localized_country_even_without_starts() {
+        let data = DreamWorld::snapshot();
+        let mut p = DreamWorld::prospect();
+        p.mind.career.anchors.dream.as_mut().unwrap().kind = DreamKind::FinishAtHome;
+        let shown = |p: &Player, team, lang| {
+            CareerAnchorsCard::of(p, data.team(team), &data, data.date.date(), &i18n(lang)).unwrap()
+        };
+        let home = shown(&p, 11, "en");
+        assert!(home.living);
+        assert_eq!(home.dream.unwrap().sentence, "Playing at home in Italy");
+        assert!(
+            shown(&p, 20, "de")
+                .dream
+                .unwrap()
+                .sentence
+                .contains("Italien")
+        );
+        let away = shown(&p, 20, "en");
+        assert!(!away.living);
+        assert_eq!(
+            away.dream.unwrap().sentence,
+            "Return to Italy to finish his career"
+        );
+        p.country_id = 0;
+        assert!(!shown(&p, 11, "en").living);
+    }
+
+    #[test]
+    fn missing_club_or_standing_cannot_claim_a_current_place() {
+        let mut data = DreamWorld::snapshot();
+        let mut p = DreamWorld::prospect();
+        let held = p.mind.career.anchors.dream.as_mut().unwrap();
+        held.arrived = true;
+        held.arrived_on = day(2027, 9, 1);
+        held.last_there_on = day(2028, 6, 24);
+        data.club_mut(1)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .reputation = TeamReputation::new(0, 0, 0);
+        for team in [None, data.team(11)] {
+            let shown =
+                CareerAnchorsCard::of(&p, team, &data, data.date.date(), &i18n("en")).unwrap();
+            assert!(!shown.living);
+            let dream = shown.dream.unwrap();
+            assert_eq!(dream.sentence, "To play for a strong club");
+            assert_eq!(dream.state, "Previously fulfilled");
+        }
+        for lang in ["de", "en", "es", "fr", "ja", "pt", "ru", "tr", "zh"] {
+            let tr = i18n(lang);
+            let shown = CareerAnchorsCard::of(&p, None, &data, data.date.date(), &tr).unwrap();
+            let state = shown.dream.unwrap().state;
+            assert_eq!(state, tr.t("career_dream_state_achieved"));
+            assert!(!state.contains("career_") && !state.contains('{'));
+        }
+        p.mind.career.anchors.dream = None;
+        assert!(CareerAnchorsCard::of(&p, None, &data, data.date.date(), &i18n("en")).is_none());
+    }
+
+    #[test]
+    fn the_card_reflects_loss_and_recovery_without_rewriting_the_first_arrival() {
+        let data = DreamWorld::snapshot();
+        let mut p = DreamWorld::prospect();
+        let today = data.date.date();
+        let first = day(2027, 9, 4);
+        let held = p.mind.career.anchors.dream.as_mut().unwrap();
+        held.arrived_on = first;
+        held.arrived = false;
+        p.mind.career.anchors.tell(CareerChapter {
+            kind: ChapterKind::LostIt,
+            dream: DreamKind::ReachTheTop,
+            club_id: 1,
+            on: day(2028, 5, 1),
+            league_reputation: 8700,
+        });
+        let shown = |p: &Player| {
+            CareerAnchorsCard::of(p, data.team(10), &data, today, &i18n("en")).unwrap()
+        };
+        let lost = shown(&p).dream.unwrap();
+        assert_eq!(lost.sentence, "Regain his first-team place at Juventus");
+        assert_eq!(lost.turned, "Lost his place on 1 May 2028 · Juventus");
+        p.happiness.starter_ratio = 0.8;
+        let mut s = p.mind_situation(today, 1, "");
+        s.set_senior_reputation(9100);
+        p.mind.tick_with(&p.mind_context(today, Some(1)), &s);
+        let back = shown(&p);
+        assert!(back.living);
+        let regained = back.dream.unwrap();
+        assert_eq!(regained.sentence, "Keep his first-team place at Juventus");
+        assert_eq!(
+            regained.turned,
+            "Dream fulfilled again on 25 Jun 2028 · Juventus"
+        );
+        assert_eq!(p.mind.career.anchors.dream.unwrap().arrived_on, first);
+    }
+
+    #[test]
+    fn napoli_departure_agrees_with_events_on_16_june_2028() {
+        use crate::EventI18nManager;
+        use crate::player::events::{PlayerEventFeed, PlayerEventsCounter};
+        use mind::SpellChange;
+        let data = DreamWorld::snapshot();
+        let mut p = DreamWorld::prospect();
+        let first = day(2027, 9, 4);
+        let departed = MindClock::date(day(2028, 6, 16));
+        let held = p.mind.career.anchors.dream.as_mut().unwrap();
+        held.arrived = true;
+        held.arrived_on = first;
+        held.last_there_on = day(2028, 6, 12);
+        p.mind.career.anchors.tell(CareerChapter {
+            kind: ChapterKind::Arrived,
+            dream: DreamKind::ReachTheTop,
+            club_id: 3,
+            on: first,
+            league_reputation: 8700,
+        });
+        p.on_spell_change(
+            SpellChange::transfer(3, true).with_playing_move(3, 8700, 1, 1),
+            1,
+            departed,
+        );
+        p.decision_history.add_move(
+            departed,
+            "Napoli",
+            "Juventus",
+            100_000.0,
+            "dec_transfer_completed",
+        );
+        let monday = MindClock::date(day(2028, 6, 19));
+        let mut s = p.mind_situation(monday, 1, "");
+        s.set_senior_reputation(9100);
+        p.mind.tick_with(&p.mind_context(monday, Some(1)), &s);
+        let catalog = I18nManager::new();
+        let events = EventI18nManager::new(&catalog);
+        for lang in ["en", "fr", "ja"] {
+            let tr = catalog.for_lang(lang);
+            let shown = CareerAnchorsCard::of(&p, data.team(10), &data, data.date.date(), &tr)
+                .unwrap()
+                .dream
+                .unwrap();
+            assert!(shown.sentence.contains("Juventus"));
+            assert!(shown.turned.contains("Napoli"));
+            assert!(shown.turned.contains(&tr.format_date(departed)));
+            let feed = PlayerEventFeed::build(&p, &tr, &events.for_lang(lang), &data, lang, None);
+            assert_eq!(feed.len(), PlayerEventsCounter::count(&p));
+            assert!(
+                feed.windows(2)
+                    .all(|pair| pair[0].days_ago <= pair[1].days_ago)
+            );
+            let chapters: Vec<_> = feed.iter().filter(|e| e.is_chapter).collect();
+            assert_eq!(chapters.len(), 4);
+            let loss = chapters[0];
+            assert!(loss.is_negative && loss.is_big);
+            assert_eq!(loss.time_ago_label, tr.format_date(departed));
+            assert!(loss.description.contains("Napoli") && !loss.description.contains("Juventus"));
+            assert!(chapters[1].is_positive && chapters[1].is_big);
+            assert_eq!(
+                chapters[1].time_ago_label,
+                tr.format_date(MindClock::date(first))
+            );
+            assert!(chapters[2].is_positive && !chapters[2].is_big);
+            assert_eq!(
+                chapters[2].time_ago_label,
+                tr.format_date(MindClock::date(day(2027, 8, 2)))
+            );
+            assert!(feed.iter().any(|e| {
+                e.is_decision
+                    && e.movement
+                        .as_deref()
+                        .is_some_and(|m| m.contains("Juventus"))
+            }));
+        }
+    }
+
+    #[test]
+    fn replacing_a_dream_dates_both_events_separately() {
+        let mut anchors = holding(DreamKind::MakeACareer);
+        for (kind, dream, on) in [
+            (
+                ChapterKind::DreamLetGo,
+                DreamKind::ReachTheTop,
+                day(2030, 1, 1),
+            ),
+            (
+                ChapterKind::DreamFormed,
+                DreamKind::MakeACareer,
+                day(2030, 1, 1),
+            ),
+            (
+                ChapterKind::NewSummit,
+                DreamKind::MakeACareer,
+                day(2032, 8, 1),
+            ),
+        ] {
+            anchors.tell(CareerChapter {
+                kind,
+                dream,
+                on,
+                ..CareerChapter::default()
+            });
+        }
+        anchors.dream.as_mut().unwrap().reviewed_on = day(2031, 1, 2);
+        let shown = card(&anchors, false, "en");
+        assert_eq!(shown.dream.unwrap().turned, "Dream formed on 1 Jan 2030");
+        assert_eq!(
+            shown.given_up.unwrap(),
+            "He gave up on reaching the top on 1 Jan 2030"
+        );
     }
 
     #[test]
@@ -1449,7 +1980,7 @@ mod career_anchors_card_tests {
         assert_eq!(dream.sentence, "To play for Real Madrid");
         assert_eq!(dream.state, "Still reaching for it");
         assert_eq!(dream.conviction, "He is sure of it");
-        assert!(dream.turned.contains("01.01.2030"), "{}", dream.turned);
+        assert_eq!(dream.turned, "Dream formed on 1 Jan 2030");
 
         let reaching = card(&holding(DreamKind::ReachTheTop), false, "en")
             .dream
@@ -1477,7 +2008,7 @@ mod career_anchors_card_tests {
         assert!(lived.living);
         let dream = lived.dream.expect("a dream");
         assert_eq!(dream.state, "Living it");
-        assert!(dream.turned.contains("01.08.2032"), "{}", dream.turned);
+        assert_eq!(dream.turned, "Dream fulfilled on 1 Aug 2032");
 
         anchors.tell(CareerChapter {
             kind: ChapterKind::DreamLetGo,
@@ -1487,7 +2018,7 @@ mod career_anchors_card_tests {
             league_reputation: 9_500,
         });
         let given_up = card(&anchors, false, "en").given_up.expect("given up");
-        assert!(given_up.contains("01.07.2028"), "{given_up}");
+        assert!(given_up.contains("1 Jul 2028"), "{given_up}");
     }
 
     #[test]
@@ -1497,7 +2028,7 @@ mod career_anchors_card_tests {
             .expect("a summit");
         assert!(summit.contains("Bundesliga"), "{summit}");
         assert!(summit.contains("Dortmund"), "{summit}");
-        assert!(summit.contains("02.03.2031"), "{summit}");
+        assert!(summit.contains("2 Mar 2031"), "{summit}");
     }
 
     #[test]
@@ -1511,10 +2042,7 @@ mod career_anchors_card_tests {
 
     #[test]
     fn a_man_with_nothing_to_say_has_no_card() {
-        assert!(
-            CareerAnchorsCard::compose(&CareerAnchors::default(), false, &names(), &i18n("en"))
-                .is_none()
-        );
+        assert!(preview(&CareerAnchors::default(), false, &names(), "en").is_none());
     }
 
     #[test]
@@ -1545,6 +2073,7 @@ mod career_anchors_card_tests {
         };
         create_dir_all(&dir).expect("preview dir");
         let long_names = CareerNames {
+            playing_club: Some("Borussia Mönchengladbach".to_string()),
             dream_club: "Borussia Mönchengladbach".to_string(),
             summit_club: "Olympique Gymnaste Club de Nice Côte d’Azur".to_string(),
             summit_division: "Campeonato Brasileiro Série A".to_string(),
@@ -1583,8 +2112,7 @@ mod career_anchors_card_tests {
                 ("retired", &retired, true),
             ] {
                 let mut page = page_tests::Fixture::template();
-                page.career_anchors =
-                    CareerAnchorsCard::compose(anchors, is_retired, &long_names, &i18n(lang));
+                page.career_anchors = preview(anchors, is_retired, &long_names, lang);
                 page.i18n = i18n(lang);
                 page_tests::Fixture::write_preview(
                     page,
@@ -1594,9 +2122,77 @@ mod career_anchors_card_tests {
         }
     }
 
+    fn progress_sentences(tr: &I18n) {
+        use mind::DreamDestination::{Met, Unknown, Unmet};
+        use mind::DreamKind::{BelongHere, FinishAtHome, PlayForHisClub, ReachTheTop};
+        use mind::DreamState::{Alive, Arrived, WantsItBack};
+        let mut names = names();
+        names.dream_club = tr.t("career_place_chosen_club").to_string();
+        for (kind, destination, state, needs_starts, needs_service, place) in [
+            (ReachTheTop, Met, Alive, true, false, "Real Madrid"),
+            (ReachTheTop, Met, Arrived, false, false, "Real Madrid"),
+            (ReachTheTop, Met, WantsItBack, true, false, "Real Madrid"),
+            (BelongHere, Met, Alive, true, true, "Real Madrid"),
+            (BelongHere, Met, Alive, false, true, "Real Madrid"),
+            (FinishAtHome, Met, Arrived, false, false, "Spain"),
+            (FinishAtHome, Unmet, Alive, false, false, "Spain"),
+            (
+                PlayForHisClub,
+                Unknown,
+                Alive,
+                true,
+                false,
+                names.dream_club.as_str(),
+            ),
+        ] {
+            let progress = mind::DreamAssessment {
+                destination,
+                needs_starts,
+                needs_service,
+                state,
+            };
+            let line = CareerAnchorsCard::sentence(&dream(kind), progress, &names, tr);
+            assert!(
+                line.contains(place) && !line.contains("career_") && !line.contains('{'),
+                "{line}"
+            );
+        }
+    }
+
+    fn turns(tr: &I18n) {
+        use ChapterKind::{Arrived, DreamFormed, DreamLowered, DreamRaised, LostIt, Regained};
+        let on = day(2027, 8, 2);
+        let date = tr.format_date(MindClock::date(on));
+        for kind in [
+            DreamFormed,
+            DreamRaised,
+            DreamLowered,
+            Arrived,
+            LostIt,
+            Regained,
+        ] {
+            for dream in [DreamKind::ReachTheTop, DreamKind::FinishAtHome] {
+                let turn = CareerChapter {
+                    kind,
+                    dream,
+                    on,
+                    ..CareerChapter::default()
+                };
+                let line = CareerAnchorsCard::turn(turn, Some("Club".into()), tr);
+                assert!(
+                    line.contains(&date) && !line.contains("career_") && !line.contains('{'),
+                    "{line}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_line_reads_in_every_language() {
         for lang in ["de", "en", "es", "fr", "ja", "pt", "ru", "tr", "zh"] {
+            let tr = i18n(lang);
+            progress_sentences(&tr);
+            turns(&tr);
             for kind in DreamKind::ALL {
                 for standing in [0.9, 0.8, 0.7, 0.5, 0.2] {
                     for conviction in [0.9, 0.5, 0.3, 0.1] {
@@ -1742,7 +2338,7 @@ mod page_tests {
                             .to_string(),
                         state: i18n.t("career_dream_state_alive").to_string(),
                         conviction: i18n.t("career_dream_conviction_believes").to_string(),
-                        turned: "Last turned on 01.07.2031".to_string(),
+                        turned: "Dream fulfilled on 1 Jul 2031".to_string(),
                     }),
                     given_up: None,
                     summit: Some(

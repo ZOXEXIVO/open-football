@@ -17,7 +17,6 @@ use crate::club::player::calculators::{
     ReleaseEligibilityContext,
 };
 use crate::club::team::squad::SquadAssetContext;
-use crate::transfers::pipeline::TransferTrace;
 use crate::{Club, Player, PlayerFieldPositionGroup, PlayerStatusType, TeamType};
 
 use super::depth::SquadSize;
@@ -224,7 +223,7 @@ impl Club {
                 termination_cost,
                 released,
             ),
-            Some(block) => Self::list_surplus_player(
+            Some(block) => Self::retain_surplus_player(
                 player,
                 date,
                 group,
@@ -286,7 +285,7 @@ impl Club {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn list_surplus_player(
+    fn retain_surplus_player(
         player: &mut Player,
         date: NaiveDate,
         group: PlayerFieldPositionGroup,
@@ -296,24 +295,9 @@ impl Club {
         termination_cost: u32,
         block: AutomaticReleaseBlock,
     ) {
-        // Worth keeping under contract: flag for sale. Only the contract flag
-        // is set — the country listing pass turns `is_transfer_listed` into a
-        // market listing + `Lst` status; stamping `Lst` here would trip its
-        // already-listed guard and strand the player off-market. This entry is
-        // the single decision-history record for the listing — the country
-        // pass deliberately skips writing one for pre-flagged players.
-        if let Some(contract) = player.contract.as_mut() {
-            contract.is_transfer_listed = true;
-        }
-        TransferTrace::list(player, date, "trim_positional_surplus", "surplus_squad");
-        player.decision_history.add(
-            date,
-            "dec_transfer_listed".to_string(),
-            "dec_reason_surplus_squad".to_string(),
-            "dec_decided_board".to_string(),
-        );
+        player.consider_sale(date);
         debug!(
-            "positional surplus listed instead of released: {} (id={}, {:?}, CA={} vs avg {}, \
+            "positional surplus retained for private offers: {} (id={}, {:?}, CA={} vs avg {}, \
              value={:.0}, severance={}) from {} — blocked: {:?}",
             player.full_name,
             player.id,
@@ -364,6 +348,7 @@ mod tests {
     use crate::academy::ClubAcademy;
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
+    use crate::club::player::squad::plan::OwnershipObjective;
     use crate::club::player::statistics::TestDisplay;
     use crate::country::result::transfers::ListingPass;
     use crate::country::result::transfers::types::TransferActivitySummary;
@@ -536,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn near_level_surplus_is_listed_not_released() {
+    fn near_level_surplus_is_kept_for_private_offers() {
         // Fifth keeper at CA 95 vs squad avg ~99 — surplus, but nowhere
         // near the -25 release gap. He must be flagged for sale, not
         // walked for free.
@@ -555,21 +540,22 @@ mod tests {
             .contract
             .as_ref()
             .expect("near-level surplus must keep his contract");
+        assert!(!contract.is_transfer_listed);
         assert!(
-            contract.is_transfer_listed,
-            "near-level surplus must be flagged for the transfer market"
+            trimmed
+                .plan()
+                .is_some_and(|p| p.intention.objective == OwnershipObjective::Sell)
         );
         assert!(
             !trimmed.statuses.has(PlayerStatusType::Frt),
             "near-level surplus must not be marked released"
         );
         assert!(
-            trimmed
+            !trimmed
                 .decision_history
                 .items
                 .iter()
-                .any(|d| d.movement == "dec_transfer_listed"),
-            "listing must be explained in decision history"
+                .any(|d| d.movement == "dec_transfer_listed")
         );
         // The four keepers inside the cap are untouched.
         for id in 1..=4 {
@@ -617,7 +603,16 @@ mod tests {
 
         let surplus = club.teams.teams[1].players.find(9).unwrap();
         assert!(
-            surplus.contract.is_none() || surplus.contract.as_ref().unwrap().is_transfer_listed
+            surplus
+                .contract
+                .as_ref()
+                .is_none_or(|c| !c.is_transfer_listed)
+        );
+        assert!(
+            surplus.contract.is_none()
+                || surplus
+                    .plan()
+                    .is_some_and(|p| p.intention.objective == OwnershipObjective::Sell)
         );
     }
 
@@ -705,14 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_reserve_surplus_reaches_market_with_single_decision_entry() {
-        // End-to-end across the two systems sharing the surplus flow: the
-        // season-start trim flags a reserve keeper it must not release
-        // (near team level → `is_transfer_listed` only), and the country
-        // listing pass then turns the flag into a real market listing
-        // carrying the reserve team's id. The trim's decision-history
-        // entry must stay the only one — the listing pass deliberately
-        // writes none for pre-flagged players.
+    fn blocked_reserve_surplus_can_be_sold_privately() {
         let date = Fixture::date();
         // GK cap is 4 per team × 2 teams = 8; nine keepers under contract
         // put the worst one (id 5, CA 95, rostered on the Reserve squad)
@@ -735,14 +723,7 @@ mod tests {
                 .iter()
                 .find(|p| p.id == 5)
                 .expect("trimmed reserve keeper must stay on the roster");
-            assert!(
-                flagged
-                    .contract
-                    .as_ref()
-                    .expect("near-level surplus keeps his contract")
-                    .is_transfer_listed,
-                "near-level reserve surplus must be flagged for sale"
-            );
+            assert!(!flagged.contract.as_ref().unwrap().is_transfer_listed);
             assert!(
                 !flagged.statuses.has(PlayerStatusType::Frt),
                 "blocked release candidate must not be marked released"
@@ -752,41 +733,26 @@ mod tests {
         let mut summary = TransferActivitySummary::new();
         ListingPass::list_players_from_pipeline(&mut country, date, &mut summary);
 
-        let listing = country
-            .transfer_market
-            .listings
-            .iter()
-            .find(|l| l.player_id == 5)
-            .expect("flagged reserve player must reach the country transfer market");
-        assert_eq!(
-            listing.team_id, 20,
-            "the market listing must carry the player's real (reserve) team"
-        );
-
-        let player = country.clubs[0].teams.teams[1]
-            .players
-            .players
-            .iter()
-            .find(|p| p.id == 5)
-            .unwrap();
         assert!(
-            player.statuses.has(PlayerStatusType::Lst),
-            "the listing pass must stamp Lst once the listing is live"
+            !country
+                .transfer_market
+                .listings
+                .iter()
+                .any(|l| l.player_id == 5 && l.is_live_sale())
         );
-        assert_eq!(
-            player
+        let player = country.clubs[0].teams.teams[1].players.find(5).unwrap();
+        assert!(!player.statuses.has(PlayerStatusType::Lst));
+        assert!(
+            !player
                 .decision_history
                 .items
                 .iter()
-                .filter(|d| d.movement == "dec_transfer_listed")
-                .count(),
-            1,
-            "the trim owns the decision entry — the listing pass must not duplicate it"
+                .any(|d| d.movement == "dec_transfer_listed")
         );
     }
 
     #[test]
-    fn expensive_full_time_surplus_is_listed_not_released() {
+    fn expensive_full_time_surplus_is_kept_for_private_offers() {
         // Same fringe quality, but two years of a 2M salary left —
         // severance is far beyond the club's tolerance, so the player is
         // listed instead of paid off.
@@ -805,7 +771,7 @@ mod tests {
             .contract
             .as_ref()
             .expect("expensive contract must not be torn up automatically");
-        assert!(contract.is_transfer_listed);
+        assert!(!contract.is_transfer_listed);
         assert!(!trimmed.statuses.has(PlayerStatusType::Frt));
     }
 

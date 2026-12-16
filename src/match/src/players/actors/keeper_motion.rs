@@ -1,7 +1,7 @@
 //! Goalkeeper-only timing derived from the recording; no simulation changes.
 use super::keeper_dive::TakeOff;
 use super::*;
-use crate::players::body::Gloves;
+use crate::players::body::{Block, Deflection, Gloves};
 
 impl Actors {
     pub(super) fn sustained_hold(tracks: &mut ReplayTracks, id: u32, now: f64) -> bool {
@@ -187,7 +187,14 @@ impl PlayerActor {
         })
     }
 
-    pub(super) fn recorded_strike(&mut self) -> bool {
+    pub(super) fn punting(&self) -> bool {
+        self.recorded
+            .and_then(|frame| frame.contact)
+            .is_some_and(|(_, c)| c.result == Outcome::Drop)
+            && self.kick.is_some_and(|kick| kick.kind == Strike::Boot)
+    }
+
+    pub(super) fn recorded_strike(&mut self, context: &Animate<'_>) -> bool {
         let Some(f) = self.recorded else { return false };
         let release = f
             .contact
@@ -211,6 +218,11 @@ impl PlayerActor {
                 direction: Vec3::new(f.yaw.cos(), 0., f.yaw.sin()),
                 kind,
                 at: Vec2::ZERO,
+                origin: context
+                    .tracks
+                    .and_then(|tracks| tracks.ball.position_read(t as f64))
+                    .or(c.centre)
+                    .map_or(context.ball.position, |[x, y, z]| Field::to_world(x, y, z)),
                 contact: self.strike_clock - since,
             })
         });
@@ -334,6 +346,10 @@ impl PlayerActor {
                 self.brace = (1. - Actors::ease(d / 0.14)) * 0.085;
             }
         }
+        self.save_time = None;
+        self.reaction = 0.;
+        self.parry = 0.;
+        self.punch = 0.;
         if let Some((t, c)) = f.contact {
             let since = (f.time - t as f64) as f32 * 0.001;
             let response = Actors::ease((since + 0.24) / 0.24) * (1. - Actors::ease(since / 0.30));
@@ -343,10 +359,6 @@ impl PlayerActor {
                 self.reaction = response;
                 self.parry = f32::from(!matches!(c.result, Outcome::Catch | Outcome::Scoop));
             }
-        } else {
-            self.punch = 0.;
-            self.save_time = None;
-            self.reaction = 0.;
         }
     }
 }
@@ -428,8 +440,71 @@ impl PlayerActor {
 }
 
 impl PlayerActor {
+    pub(super) fn body_block(&self) -> Option<Block> {
+        let f = self.recorded?;
+        let (t, c) = f.contact?;
+        if c.result != Outcome::Block
+            || f.held.is_some()
+            || f.action.is_some_and(|a| a.kind != Kind::Stand)
+            || self.height > Actors::AIRBORNE_FEET
+            || self.dive > 0.01
+        {
+            return None;
+        }
+        let height =
+            (c.centre?[2] + Actors::BALL_RADIUS - self.height) / Complexion::height(self.id);
+        let elapsed = (f.time - t as f64) as f32;
+        let weight = Actors::ease(1. + elapsed / 180.) * (1. - Actors::ease(elapsed / 290.));
+        Some(Block {
+            support: f.support,
+            low: 1. - Actors::ease((height - 0.45) / 0.80),
+            recoil: Actors::ease(elapsed / 65.) * (1. - Actors::ease((elapsed - 65.) / 155.)),
+            weight,
+        })
+    }
+
+    fn deflection(f: KeeperFrame) -> Deflection {
+        let Some((t, c)) = f.contact.filter(|_| f.held.is_none()) else {
+            return Deflection::None;
+        };
+        let ms = (f.time - t as f64) as f32;
+        let pulse =
+            |peak: f32| Actors::ease(ms / peak) * (1. - Actors::ease((ms - peak) / (165. - peak)));
+        match c.result {
+            Outcome::Parry => Deflection::Palm(pulse(70.)),
+            Outcome::Tip => Deflection::Tips(pulse(52.)),
+            _ => Deflection::None,
+        }
+    }
+
+    // The free arm can balance the fall only while its partner still
+    // owns this contact. Keep watching the impact through flight, then
+    // let the normal ball-tracking gaze take over as support returns.
+    fn release_loose_ball(&mut self, f: KeeperFrame) {
+        let Some((t, c)) = f.contact.filter(|_| f.held.is_none()) else {
+            return;
+        };
+        let Some(action) = f.action else { return };
+        if !matches!(c.result, Outcome::Spill | Outcome::Parry | Outcome::Tip) || c.centre.is_none()
+        {
+            return;
+        }
+        let ms = (f.time - t as f64) as f32;
+        let release = Actors::ease(ms / 95.) * (1. - Actors::ease((ms - 180.) / 155.));
+        if c.result == Outcome::Spill {
+            self.pose.spill = f32::from(action.side) * release;
+        }
+        let planted = action
+            .land
+            .map_or(0., |land| Actors::ease((f.time - land as f64) as f32 / 95.));
+        let steady = release * (1. - planted);
+        self.pose.look *= 1. - steady;
+        self.pose.look_pitch *= 1. - steady;
+    }
+
     pub(super) fn reach_ball(&mut self, root: &Transform, ball: &BallState) {
         let Some(f) = self.recorded else { return };
+        self.release_loose_ball(f);
         let held = f.held.is_some();
         let (at, result, blend) = if held {
             let Some(drawn) = ball.drawn else { return };
@@ -474,9 +549,14 @@ impl PlayerActor {
         let closure = match result {
             Outcome::Punch => 1.,
             Outcome::Tip => 0.,
+            Outcome::Parry => 0.11,
             _ if held => 0.67,
             _ => 0.23,
         };
+        let deflection = Self::deflection(f);
+        if deflection != Deflection::None {
+            self.pose.save_recoil = 0.;
+        }
         let scoop = f
             .contact
             .filter(|(_, c)| c.result == Outcome::Scoop)
@@ -515,6 +595,7 @@ impl PlayerActor {
                 hand: side,
                 closure,
                 length,
+                deflection,
             });
             let corrected = self.lift_in(self.pose);
             if (corrected - lift).abs() < 0.001 {

@@ -407,7 +407,7 @@ impl DomesticApproachPass {
                 has_option_to_buy,
                 is_prospect_purchase,
             },
-            &Self::drift(buyer, pursuit, player_id),
+            &Self::drift(buyer, pursuit, player_id, is_loan),
         );
 
         match outcome {
@@ -418,7 +418,12 @@ impl DomesticApproachPass {
 
     /// The inputs on which the domestic reach differs from the cross-border
     /// one, read off the shortlist this bid belongs to.
-    fn drift(buyer: &DomesticBuyer<'_>, pursuit: &Pursuit<'_>, player_id: u32) -> ApproachDrift {
+    fn drift(
+        buyer: &DomesticBuyer<'_>,
+        pursuit: &Pursuit<'_>,
+        player_id: u32,
+        loan: bool,
+    ) -> ApproachDrift {
         let country = buyer.country;
         let team = buyer.team;
         ApproachDrift {
@@ -433,7 +438,7 @@ impl DomesticApproachPass {
             competition_count: Some(
                 country
                     .transfer_market
-                    .active_rival_bids(player_id, buyer.club.id)
+                    .active_rival_bids(player_id, buyer.club.id, loan)
                     .min(u8::MAX as u32) as u8,
             ),
             loan_appearance_fee: true,
@@ -679,7 +684,7 @@ impl DomesticApproachPass {
             }
 
             if let Some(neg_id) = country.transfer_market.start_for_parent(
-                action.is_loan.then_some(action.selling_club_id),
+                Some((action.selling_club_id, action.is_loan)),
                 action.player_id,
                 action.club_id,
                 action.offer,

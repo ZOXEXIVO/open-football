@@ -28,6 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod contact_tests;
 mod keeper_review;
 mod locomotion_review;
 mod review_capture;
@@ -1010,11 +1011,9 @@ fn trace_rehearsal() {
             knee(-1.0),
             knee(1.0),
         );
-        let meeting = actor.meeting().map(|claim| {
-            let placed = Transform::from_translation(Vec3::new(position.x, 0.0, position.z))
-                .with_rotation(Quat::from_rotation_y(actor.heading));
-            claim.placed(&placed)
-        });
+        let root = Transform::from_translation(position)
+            .with_rotation(Quat::from_rotation_y(actor.heading));
+        let meeting = actor.meeting(&root, recorded);
         println!(
             "          ball drawn {:?} recorded {:?} led by {:?} held {:?} | kick {:?} | meeting {:?}",
             drawn.map(|ball| ball - position),
@@ -1046,7 +1045,8 @@ fn trace_rehearsal() {
 #[ignore = "needs MATCH_REPLAY, MATCH_PLAYER, MATCH_AT and MATCH_FIGURE_DUMP"]
 fn dump_rehearsal() {
     const BOTTOM: f32 = -0.08;
-    const TOP: f32 = 2.6;
+    // Include the whole ball above the highest reachable header.
+    const TOP: f32 = 3.55;
     let read = |name: &str| var(name).ok();
     // `MATCH_GRAIN` cuts him at another grain and `MATCH_PIXELS` draws him that
     // many pixels tall, so two neighbouring grains can be compared at the

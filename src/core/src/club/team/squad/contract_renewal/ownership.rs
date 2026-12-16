@@ -118,6 +118,7 @@ impl ContractRenewalManager {
             let (coach, skill, judgement) = Self::resolve_staff(team);
             let offer = Self::offer_for(
                 player,
+                RenewingClub::of(club.id, Some(main)),
                 &c,
                 date,
                 skill,

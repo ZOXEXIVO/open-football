@@ -104,7 +104,13 @@ impl LoanMarket {
         {
             return Err(Reason::PlayingOnLoan);
         }
-        if owner.protected && !terms.release_clause_triggered && !terms.is_loan {
+        if owner.protected
+            && !terms.release_clause_triggered
+            && !terms.is_loan
+            && !owner
+                .valuation
+                .is_some_and(|v| v.qualifies(self.spell, terms.fee.unwrap_or_default()))
+        {
             return Err(Reason::ProtectedByOwner);
         }
         self.delivery(suitor.country, suitor.date)

@@ -277,6 +277,11 @@ impl BoxMovement {
     /// on his own private trigger is a box full of men a defender picks
     /// off one at a time.
     pub fn stage(ctx: &StateProcessingContext) -> f32 {
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.box_stage, || Self::ball_stage(ctx))
+    }
+
+    fn ball_stage(ctx: &StateProcessingContext) -> f32 {
         if Self::staging_off() {
             return 1.0;
         }
@@ -286,7 +291,7 @@ impl BoxMovement {
         let Some(side) = ctx.player.side else {
             return 0.0;
         };
-        Self::stage_at(
+        Self::stage_from_depth(
             side,
             ctx.tick_context.positions.ball.position.x,
             ctx.context.field_size.width as f32,
@@ -300,6 +305,10 @@ impl BoxMovement {
         if Self::staging_off() {
             return 1.0;
         }
+        Self::stage_from_depth(side, ball_x, field_width)
+    }
+
+    fn stage_from_depth(side: PlayerSide, ball_x: f32, field_width: f32) -> f32 {
         let progress = side.attacking_progress_x(ball_x, field_width);
         let (approach, strike) = (Self::approach(), Self::strike());
         // The approach leg — block to holding point. See [`Self::HOLD`].
@@ -377,7 +386,10 @@ impl BoxMovement {
     /// Where this occupant should actually be moving to this tick — the
     /// staged point, plus the habit, plus the contest.
     pub fn target(ctx: &StateProcessingContext, slot: BoxSlot) -> Vector3<f32> {
-        let stage = Self::stage(ctx);
+        Self::target_at_stage(ctx, slot, Self::stage(ctx))
+    }
+
+    fn target_at_stage(ctx: &StateProcessingContext, slot: BoxSlot, stage: f32) -> Vector3<f32> {
         let base =
             Self::byline_point(ctx, slot).unwrap_or_else(|| Self::staged_point(ctx, slot, stage));
         // `MarkerEvasion` is bounded, so it adjusts the angle he attacks
@@ -422,7 +434,7 @@ impl BoxMovement {
     /// is never stationary, "where he wants to be" keeps moving.
     pub fn steer(ctx: &StateProcessingContext, slot: BoxSlot) -> Vector3<f32> {
         let stage = Self::stage(ctx);
-        let target = Self::target(ctx, slot);
+        let target = Self::target_at_stage(ctx, slot, stage);
         let slowing = Self::SETTLE_HOLD + (Self::SETTLE_ATTACK - Self::SETTLE_HOLD) * stage;
         let out = SteeringBehavior::Arrive {
             target,

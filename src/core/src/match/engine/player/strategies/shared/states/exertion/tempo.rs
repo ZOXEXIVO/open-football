@@ -13,7 +13,9 @@
 //! behind him is his to recover.
 
 use crate::r#match::player::strategies::RestartHold;
-use crate::r#match::{ActivityIntensity, ConditionContext, MovementEffort, StateProcessingContext};
+use crate::r#match::{
+    ActivityIntensity, ConditionContext, MovementEffort, PassOriginRestart, StateProcessingContext,
+};
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -23,6 +25,8 @@ pub struct ShapeTempo {
     pace: f32,
     /// That pace as a share of his conditioned top speed.
     effort: f32,
+    /// Distance used to set this tempo, before the state chooses a heading.
+    remaining: f32,
 }
 
 impl ShapeTempo {
@@ -40,7 +44,9 @@ impl ShapeTempo {
     const RESTART_HURRY: f32 = 0.7;
     /// Over the last stretch he eases into his place: no faster than covers
     /// what is left in this many ticks.
-    const ARRIVE_TICKS: f32 = 20.0;
+    // Ease into the last few strides. A runner at 6 m/s needs roughly
+    // four metres to slow down before taking up his position.
+    const ARRIVE_TICKS: f32 = 65.0;
 
     /// A/B control: with `OF_DEFENDER_TEMPO=off` every defender state keeps
     /// the fixed tier it declared before. Read once per process — debug
@@ -92,6 +98,7 @@ impl ShapeTempo {
             return ShapeTempo {
                 pace: ctx.player.max_speed_with_condition_cached(),
                 effort: 1.0,
+                remaining: (target - ctx.player.position).xy().norm(),
             };
         }
         let ball = ctx.tick_context.positions.ball.position;
@@ -138,11 +145,24 @@ impl ShapeTempo {
         target: Vector3<f32>,
         velocity: Vector3<f32>,
     ) -> Vector3<f32> {
-        let Some(direction) = velocity.try_normalize(1.0e-6) else {
-            return velocity;
-        };
-        let left = (target - position).xy().norm();
-        direction * self.pace.min(left / Self::ARRIVE_TICKS)
+        self.steer_over((target - position).xy().norm(), velocity)
+    }
+
+    /// The role already chose the destination when it set the tempo.
+    pub(crate) fn steer_to_station(&self, velocity: Vector3<f32>) -> Vector3<f32> {
+        self.steer_over(self.remaining, velocity)
+    }
+
+    fn steer_over(&self, left: f32, velocity: Vector3<f32>) -> Vector3<f32> {
+        // The state may already be matching a runner or braking to
+        // hold a lane. A moving team line cannot make him accelerate.
+        let limit = self.pace.min(left / Self::ARRIVE_TICKS);
+        let requested = velocity.norm_squared();
+        if requested > limit * limit {
+            velocity * (limit / requested.sqrt())
+        } else {
+            velocity
+        }
     }
 
     pub fn pace(&self) -> f32 {
@@ -204,10 +224,15 @@ impl ShapeTempo {
     ) -> Self {
         let full = ctx.player.max_speed_with_condition_cached().max(1.0e-3);
         let distance = (target - ctx.player.position).xy().norm();
-        let pace = (keep_up + distance / time.max(1.0)).clamp(Self::WALK.min(full), full);
+        // The gap already includes the block's latest step. Adding its
+        // speed again double-counted the same shift of the line.
+        let pace = keep_up
+            .max(distance / time.max(1.0))
+            .clamp(Self::WALK.min(full), full);
         ShapeTempo {
             pace,
             effort: (pace / full).clamp(0.0, 1.0),
+            remaining: distance,
         }
     }
 
@@ -230,7 +255,15 @@ impl ShapeTempo {
                 .ball
                 .restarting_team
                 .map_or(0.0, |team| ctx.context.restart_hurry(team));
-            return Self::RESTART_TICKS * (1.0 - Self::RESTART_HURRY * hurry);
+            // On a goal kick the keeper can let both lines walk out.
+            // He still takes it as soon as the area and outlets are ready.
+            let setup = if ctx.tick_context.ball.pass_origin_restart == PassOriginRestart::GoalKick
+            {
+                1_600.0
+            } else {
+                Self::RESTART_TICKS
+            };
+            return setup * (1.0 - Self::RESTART_HURRY * hurry);
         }
         let ball = ctx.tick_context.positions.ball.position;
         (ball - target).xy().norm() / Self::PLAY_PACE + Self::TURNOVER_TICKS

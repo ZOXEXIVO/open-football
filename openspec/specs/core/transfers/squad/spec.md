@@ -39,6 +39,8 @@ The existing transformative, upgrade and cover tiers SHALL set the budget and re
 ### Requirement: Squad review classifies players onto a continuous sell list with a readiness score
 The system SHALL score every contracted player against six additive sell motives (peak value, expiring contract, wage relief, cash need, plan surplus, and the player pushing to leave, plus a pathway-driven "mature sale" motive) and SHALL only market a player to outside buyers once his combined score clears a minimum readiness bar, capped at a maximum number of marketed players per club.
 
+The ranked list SHALL be private. A club can invite a suitable buyer to make an offer without granting every buyer public sale terms. Squad surplus, a plan to sell later, a successful spell, a failed placement, a count of loans or seasons without football and a review score SHALL NOT by themselves authorise a public listing. The same distinction SHALL apply to squad trimming, contract reviews, returns and assessments of players with no senior appearances.
+
 For discretionary marketing the club SHALL also read the player's current ownership plan. It SHALL keep a player it needs through a dated milestone off its voluntary sell list while the reason to retain him holds. It can invite offers for a planned sale when his conditions for going to market are met, including a credible handover for an important role. The list SHALL rank players eligible for voluntary marketing by combined readiness. A formal player request or a qualifying board demand SHALL retain its own origin and follow its own rules. A longer-term resale objective alone SHALL confer no public availability.
 
 #### Scenario: A player below the readiness bar stays privately held
@@ -54,6 +56,17 @@ For discretionary marketing the club SHALL also read the player's current owners
 - **WHEN** a trading club's leading winger reaches the sell-score threshold during a promotion run, his plan is to finish the campaign, and his intended successor is still on loan
 - **THEN** he stays off the voluntary sell list and available to the coach while the club prepares the handover
 - **AND** after the campaign, a ready successor and credible demand can place him on the list at the ordinary review
+
+#### Scenario: A trading club would listen
+
+- **WHEN** a reserve clears the marketing threshold, the owner can afford to keep him and a suitable loan could give him regular senior football
+- **THEN** the club can discuss a private sale while arranging the loan and the player carries no public sale status, public sale price or public sale discount
+
+#### Scenario: Another year without a first-team game
+
+- **WHEN** a reserve has spent two seasons without senior appearances or has twice been underused on loan
+- **THEN** his review weighs actual eligible opportunities, his wishes, contract security and alternative roles, with a higher standard for repeating a poor placement
+- **AND** neither history alone results in a public sale or prevents a more suitable loan
 
 ### Requirement: Emergency squad fill applies looser but still bounded eligibility gates
 The system SHALL trigger an emergency signing search when a position group falls below its minimum required size (goalkeeper 2, defender 7, midfielder 7, forward 4) or the total senior squad falls below 11 players, and SHALL score emergency candidates against reputation-gap and ability-band criteria that are looser than ordinary recruitment but still enforce a minimum acceptable score.

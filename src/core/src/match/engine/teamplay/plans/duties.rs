@@ -2,8 +2,8 @@
 //! is the line?" into "where is my man?".
 //!
 //! `DutyAssigner` runs once per defending side per refresh. It ranks
-//! the opponents worth worrying about, nominates the presser and his
-//! cover, hands out the exclusive marks, and gives everybody left over
+//! the opponents worth worrying about, nominates the presser, assigns
+//! box runners before cover and other marks, and gives everybody left over
 //! the zone. The reach / depth / bias constants that decide who is
 //! eligible for what are the associated consts below; the ranking
 //! primitive they are fed to lives in [`matcher`](super::matcher).
@@ -11,6 +11,7 @@
 //! See [`defence`](super::defence) for why any of this exists.
 
 use crate::r#match::MatchPlayer;
+use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::engine::teamplay::plans::defence::{DefensiveDuty, DefensivePlan, MAX_UNIT};
 use crate::r#match::player::strategies::team::KeeperVoice;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
@@ -183,7 +184,7 @@ impl DutyAssigner<'_> {
             .field
             .players
             .iter()
-            .find(|p| p.team_id == self.team_id)
+            .find(|p| p.team_id == self.team_id && !p.off_pitch)
             .and_then(|p| p.side)
         else {
             return;
@@ -219,26 +220,27 @@ impl DutyAssigner<'_> {
 
         let point_of_attack = self.attack_point(carrier, plan);
 
-        self.press_and_cover(
-            plan,
-            &unit,
-            &mut taken,
-            point_of_attack,
-            previous,
-            forward,
-            &mut _census,
-        );
-
         let threats = self.rank_threats(plan, own_goal, field_width, &mut _census);
-        self.assign_marks(
-            plan,
-            &unit,
-            &mut taken,
-            &threats,
-            previous,
-            forward,
-            &mut _census,
-        );
+        let area = PenaltyArea::on_pitch(&self.field.size, side == PlayerSide::Left);
+        // Close the carrier first. A runner in the area needs his own marker
+        // before we can spare a second player to back up the press.
+        for (duty, in_box) in [(DefensiveDuty::Press, true), (DefensiveDuty::Cover, false)] {
+            if let Some(point) = point_of_attack {
+                self.assign_pressure(plan, &unit, &mut taken, point, previous, duty, &mut _census);
+            }
+            self.assign_marks(
+                plan,
+                &unit,
+                &mut taken,
+                threats
+                    .ranked()
+                    .iter()
+                    .filter(|(_, pos, _)| area.contains(pos) == in_box),
+                previous,
+                forward,
+                &mut _census,
+            );
+        }
         #[cfg(feature = "match-logs")]
         self.note_mark_retention(plan, previous, &threats);
         self.hold_zones(plan, &unit, &taken);
@@ -290,7 +292,7 @@ impl DutyAssigner<'_> {
         let mut positions = [(0u32, Vector3::<f32>::zeros(), false, true); MAX_UNIT];
         let mut len = 0usize;
         for p in self.field.players.iter() {
-            if p.team_id != self.team_id || len == MAX_UNIT {
+            if p.team_id != self.team_id || p.off_pitch || !p.can_play_ball() || len == MAX_UNIT {
                 continue;
             }
             let pos = p.tactical_position.current_position;
@@ -386,73 +388,41 @@ impl DutyAssigner<'_> {
         }
     }
 
-    fn press_and_cover(
+    fn assign_pressure(
         &self,
         plan: &mut DefensivePlan,
         unit: &DefensiveUnit,
         taken: &mut [bool; MAX_UNIT],
-        point_of_attack: Option<Vector3<f32>>,
+        point_of_attack: Vector3<f32>,
         previous: DefensivePlan,
-        forward: f32,
+        duty: DefensiveDuty,
         _census: &mut DutyCensus,
     ) {
-        // ── Press, then cover ────────────────────────────────────────
-        // Somebody goes to the ball and somebody backs him up. These come
-        // first because they are the only duties whose target is fixed;
-        // everything else is a choice between men.
-        let Some(point_of_attack) = point_of_attack else {
-            return;
+        let press = duty == DefensiveDuty::Press;
+        let (reach, incumbent) = if press {
+            (Self::PRESS_REACH, previous.presser())
+        } else {
+            (Self::COVER_REACH, previous.cover())
         };
-        // No layer bias on either of these — see `nearest_free`. The
-        // bias exists to hand a MAN to the defender already standing
-        // in his layer; the presser is whoever can reach the ball
-        // first, and charging him for being behind it would pick the
-        // man facing the wrong way.
+        // Anyone can press. Only a defender or midfielder provides cover.
         if let Some(i) = self.nearest_free(
             unit.members(),
             taken,
             point_of_attack,
-            Self::PRESS_REACH,
-            previous.presser(),
-            forward,
+            reach,
+            incumbent,
             0.0,
-            false,
+            0.0,
+            !press,
             true,
         ) {
             taken[i] = true;
             #[cfg(feature = "match-logs")]
             {
-                _census.press += 1;
+                _census.press += usize::from(press);
+                _census.cover += usize::from(!press);
             }
-            Self::push(plan, unit.members()[i].0, DefensiveDuty::Press);
-        }
-        // Cover is a back-line job — a forward sitting goal-side of
-        // the presser is not what the duty means — so it is markers
-        // only.
-        //
-        // Readiness counts here for the same reason it counts for
-        // the press: `Cover` is "the one who deals with it when the
-        // presser is beaten", and inside our own area
-        // `TackleEngagement::may_engage_carrier` now licenses him to
-        // do exactly that. A man who cannot challenge is a poor
-        // choice for the job whose definition is the challenge.
-        if let Some(i) = self.nearest_free(
-            unit.members(),
-            taken,
-            point_of_attack,
-            Self::COVER_REACH,
-            previous.cover(),
-            forward,
-            0.0,
-            true,
-            true,
-        ) {
-            taken[i] = true;
-            #[cfg(feature = "match-logs")]
-            {
-                _census.cover += 1;
-            }
-            Self::push(plan, unit.members()[i].0, DefensiveDuty::Cover);
+            Self::push(plan, unit.members()[i].0, duty);
         }
     }
 
@@ -471,7 +441,11 @@ impl DutyAssigner<'_> {
         let mut threat_len = 0usize;
         let depth_limit = field_width * Self::THREAT_DEPTH;
         for p in self.field.players.iter() {
-            if p.team_id == self.team_id || threat_len == MAX_THREATS {
+            if p.team_id == self.team_id
+                || p.off_pitch
+                || !p.can_play_ball()
+                || threat_len == MAX_THREATS
+            {
                 continue;
             }
             if p.tactical_position.current_position.is_goalkeeper() {
@@ -562,17 +536,17 @@ impl DutyAssigner<'_> {
         }
     }
 
-    fn assign_marks(
+    fn assign_marks<'a>(
         &self,
         plan: &mut DefensivePlan,
         unit: &DefensiveUnit,
         taken: &mut [bool; MAX_UNIT],
-        threats: &ThreatList,
+        threats: impl Iterator<Item = &'a (u32, Vector3<f32>, f32)>,
         previous: DefensivePlan,
         forward: f32,
         _census: &mut DutyCensus,
     ) {
-        for &(opp_id, opp_pos, _) in threats.ranked() {
+        for &(opp_id, opp_pos, _) in threats {
             // Incumbency: whoever had this man keeps him if he is still
             // in range. A defender who swaps his man every refresh is not
             // marking anybody.

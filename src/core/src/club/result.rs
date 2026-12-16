@@ -6,25 +6,24 @@ use crate::club::player::calculators::{
 use crate::club::player::contract::{
     AffordabilityInput, ContractStalemate, RENEWAL_OFFERED_LABEL, RENEWAL_REJECTED_LABEL,
 };
-use crate::club::player::mailbox::RejectionReason;
+use crate::club::player::mailbox::{RejectionReason, RenewingClub};
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::squad::{SquadAssetClass, SquadAssetContext};
 use crate::club::{BoardResult, ClubFinanceResult};
 use crate::handlers::ProcessContractHandler;
 use crate::league::result::{DeferredContractInteraction, LeagueProcessAccess};
-use crate::shared::{Currency, CurrencyValue};
+use crate::transfers::CompletedTransfer;
 use crate::transfers::pipeline::TransferTrace;
-use crate::transfers::{CompletedTransfer, TransferListing, TransferListingType};
 use crate::utils::{DateUtils, FormattingUtils};
 use crate::{
     Player, PlayerContractProposal, PlayerMessage, PlayerMessageType, PlayerResult,
-    PlayerSquadStatus, PlayerStatusType, SimulationResult, StaffStatus, TeamResult, TransferItem,
+    PlayerSquadStatus, PlayerStatusType, SimulationResult, StaffStatus, TeamResult,
 };
 use chrono::NaiveDate;
 use log::debug;
 
 enum UnresolvedSalaryDecision {
-    TransferList,
+    ConsiderSale,
     FreeTransfer,
 }
 
@@ -42,13 +41,6 @@ enum UnresolvedSalaryTrigger {
 }
 
 impl UnresolvedSalaryTrigger {
-    fn list_reason(self) -> &'static str {
-        match self {
-            UnresolvedSalaryTrigger::FailedRenewal => "dec_reason_contract_stalemate",
-            UnresolvedSalaryTrigger::NotNeededWantsRaise => "dec_reason_surplus_squad",
-        }
-    }
-
     /// Explicit free-agent exit reason for the release branch. A failed
     /// renewal reads as its own narrative; a `NotNeeded` player who wanted
     /// a raise the club won't fund is a squad-surplus free release, NOT a
@@ -65,12 +57,12 @@ impl UnresolvedSalaryTrigger {
 
 struct SalaryFallbackFacts {
     annual_wage_bill: u32,
-    team_id: u32,
     club_rep: u16,
     league_rep: u16,
 }
 
 struct ReactiveRenewalContext {
+    owner: RenewingClub,
     negotiation_skill: u8,
     judging_ability: u8,
     wage_budget: u32,
@@ -337,6 +329,7 @@ impl ClubResult {
                 .map(|l| l.reputation)
                 .unwrap_or(5_000);
             ReactiveRenewalContext {
+                owner: RenewingClub::of(contract_club_id, main_team),
                 negotiation_skill: neg,
                 judging_ability: judge,
                 wage_budget,
@@ -408,6 +401,7 @@ impl ClubResult {
         // Pass the valuation context through so player acceptance evaluates
         // against the same club/league expectations this reactive offer was
         // built from — matches the proactive path.
+        proposal.renewing_club = Some(context.owner);
         proposal.valuation_club_reputation = Some(context.club_rep_score);
         proposal.valuation_league_reputation = Some(context.league_reputation);
         proposal.valuation_expected_wage = Some(valuation.expected_wage);
@@ -736,21 +730,27 @@ impl ClubResult {
         trigger: UnresolvedSalaryTrigger,
     ) {
         let date = data.date().date();
-        let Some((decision, asking_price, team_id)) =
-            Self::unresolved_salary_decision(player_id, data, club_id, trigger)
+        let Some(decision) = Self::unresolved_salary_decision(player_id, data, club_id, trigger)
         else {
             return;
         };
-        Self::apply_unresolved_salary(
-            data,
-            club_id,
-            player_id,
-            team_id,
-            decision,
-            asking_price,
-            trigger,
-            date,
-        );
+        let Some(team) = data.club_mut(club_id).and_then(|c| {
+            c.teams
+                .teams
+                .iter_mut()
+                .find(|t| t.players.contains(player_id))
+        }) else {
+            return;
+        };
+        let coach = team.staffs.head_coach_name();
+        let decided_by = if coach.is_empty() {
+            "dec_decided_board"
+        } else {
+            &coach
+        };
+        if let Some(player) = team.players.find_mut(player_id) {
+            Self::apply_fallback_to_player(player, date, decision, trigger, decided_by);
+        }
     }
 
     fn salary_fallback_eligible(
@@ -792,7 +792,7 @@ impl ClubResult {
         data: &D,
         club_id: u32,
         trigger: UnresolvedSalaryTrigger,
-    ) -> Option<(UnresolvedSalaryDecision, CurrencyValue, u32)> {
+    ) -> Option<UnresolvedSalaryDecision> {
         let date = data.date().date();
         let club = data.club(club_id)?;
         let main_team = club.first_team()?;
@@ -802,7 +802,6 @@ impl ClubResult {
         }
         let facts = SalaryFallbackFacts {
             annual_wage_bill: club.teams.iter().map(|t| t.get_annual_salary()).sum(),
-            team_id: main_team.id,
             club_rep: main_team.reputation.market_value_score(),
             league_rep: main_team
                 .league_id
@@ -819,7 +818,7 @@ impl ClubResult {
         date: NaiveDate,
         _trigger: UnresolvedSalaryTrigger,
         facts: &SalaryFallbackFacts,
-    ) -> Option<(UnresolvedSalaryDecision, CurrencyValue, u32)> {
+    ) -> Option<UnresolvedSalaryDecision> {
         let age = DateUtils::age(player.birth_date, date);
         let loyalty = player.attributes.loyalty;
 
@@ -878,11 +877,7 @@ impl ClubResult {
             squad_tier,
             facts,
         );
-        let asking_price = CurrencyValue {
-            amount: FormattingUtils::round_fee(market_value),
-            currency: Currency::Usd,
-        };
-        Some((decision, asking_price, facts.team_id))
+        Some(decision)
     }
 
     fn automatic_release_decision(
@@ -928,84 +923,8 @@ impl ClubResult {
                         .map(|c| c.termination_cost(date))
                         .unwrap_or(0),
                 );
-                UnresolvedSalaryDecision::TransferList
+                UnresolvedSalaryDecision::ConsiderSale
             }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn apply_unresolved_salary<D: LeagueProcessAccess>(
-        data: &mut D,
-        club_id: u32,
-        player_id: u32,
-        team_id: u32,
-        decision: UnresolvedSalaryDecision,
-        asking_price: CurrencyValue,
-        trigger: UnresolvedSalaryTrigger,
-        date: NaiveDate,
-    ) {
-        let listed_now = matches!(decision, UnresolvedSalaryDecision::TransferList);
-
-        // Apply player-side state under club_mut. The mirror into
-        // `team.transfer_list` keeps the web team-transfers page in sync with
-        // the country-level market: the buying pipeline reads the country
-        // market, the team UI reads its own list, and both must see the same
-        // listing or the player effectively disappears from half the surface.
-        // Both writes are idempotent (`Transfers::add` and
-        // `TransferMarket::add_listing` both skip duplicates), so repeated
-        // cycles don't create stutter.
-        {
-            let Some(club) = data.club_mut(club_id) else {
-                return;
-            };
-            // Coach name is resolved from the main team so the decision
-            // history attributes the listing to the manager, not the stub.
-            // Falls back to the board key when the seat is empty.
-            let mut coach_name = String::new();
-            for team in &mut club.teams.teams {
-                if team.id == team_id {
-                    coach_name = team.staffs.head_coach_name();
-                }
-                if let Some(player) = team.players.players.iter_mut().find(|p| p.id == player_id) {
-                    let decided_by = if coach_name.is_empty() {
-                        "dec_decided_board".to_string()
-                    } else {
-                        coach_name.clone()
-                    };
-                    Self::apply_fallback_to_player(player, date, decision, trigger, &decided_by);
-                    break;
-                }
-            }
-
-            // Mirror the listing onto the team's own transfer_list so the web
-            // team-transfers page surfaces stalemate listings. Only the actual
-            // selling team carries the item; loaned players were filtered out
-            // earlier, so the parent team is always the current team.
-            if listed_now && let Some(team) = club.teams.teams.iter_mut().find(|t| t.id == team_id)
-            {
-                team.transfer_list
-                    .add(TransferItem::new(player_id, asking_price.clone()));
-            }
-        }
-
-        // Push the listing into the country transfer market so the buying
-        // pipeline can actually discover it. Without this step the country
-        // pipeline's "already listed" guard short-circuits and the listing
-        // never reaches the market. Routed through the trait: the parallel
-        // per-club view stages it for the serial post-pass, the country-wide
-        // views apply inline.
-        if listed_now {
-            data.push_transfer_market_listing(
-                club_id,
-                TransferListing::new(
-                    player_id,
-                    club_id,
-                    team_id,
-                    asking_price,
-                    date,
-                    TransferListingType::Transfer,
-                ),
-            );
         }
     }
 
@@ -1038,19 +957,7 @@ impl ClubResult {
                     decided_by.to_string(),
                 );
             }
-            UnresolvedSalaryDecision::TransferList => {
-                TransferTrace::list(player, date, "unresolved_salary", trigger.list_reason());
-                player.statuses.add(date, PlayerStatusType::Lst);
-                if let Some(ref mut contract) = player.contract {
-                    contract.is_transfer_listed = true;
-                }
-                player.decision_history.add(
-                    date,
-                    "dec_transfer_listed".to_string(),
-                    trigger.list_reason().to_string(),
-                    decided_by.to_string(),
-                );
-            }
+            UnresolvedSalaryDecision::ConsiderSale => player.consider_sale(date),
         }
     }
 
@@ -1083,6 +990,7 @@ mod tests {
     use crate::club::player::mailbox::{PlayerContractAsk, RejectionReason};
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::player::personality::PlayerDecisionHistory;
+    use crate::club::player::squad::plan::OwnershipObjective;
     use crate::club::player::statistics::TestDisplay;
     use crate::competitions::global::GlobalCompetitions;
     use crate::continent::Continent;
@@ -1290,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn three_unaffordable_rejections_list_into_market_and_team() {
+    fn failed_renewal_alone_keeps_a_sale_private() {
         let today = d(2026, 5, 1);
         let history = make_decision_history(&[
             (d(2026, 1, 10), RENEWAL_OFFERED_LABEL),
@@ -1327,33 +1235,15 @@ mod tests {
         ClubResult::process_player_contract_interaction(&rejected_result(101), &mut sim, 100);
 
         let p = sim.player(101).expect("player still present");
+        assert!(!p.statuses.has(PlayerStatusType::Lst));
+        assert!(!p.contract.as_ref().unwrap().is_transfer_listed);
         assert!(
-            p.statuses.has(PlayerStatusType::Lst),
-            "exhausted stalemate must transfer-list"
+            p.plan()
+                .is_some_and(|plan| plan.intention.objective == OwnershipObjective::Sell)
         );
-        let listing_reason = p
-            .decision_history
-            .items
-            .iter()
-            .find(|d| d.movement == "dec_transfer_listed")
-            .expect("decision_history must record dec_transfer_listed");
-        assert_eq!(listing_reason.decision, "dec_reason_contract_stalemate");
-
         let country = sim.country(1).unwrap();
-        assert_eq!(
-            country.transfer_market.listings.len(),
-            1,
-            "country market must contain the listing"
-        );
-        assert_eq!(country.transfer_market.listings[0].player_id, 101);
-        let team_list_ids = country.clubs[0].teams.teams[0]
-            .transfer_list
-            .listed_player_ids();
-        assert_eq!(
-            team_list_ids,
-            vec![101],
-            "team transfer_list must mirror the market listing"
-        );
+        assert!(country.transfer_market.listings.is_empty());
+        assert!(!country.clubs[0].teams.teams[0].transfer_list.contains(101));
     }
 
     #[test]
@@ -1539,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_salary_lists_when_compensation_too_high() {
+    fn unaffordable_release_does_not_authorise_a_public_sale() {
         let today = d(2026, 5, 1);
         let history = make_decision_history(&[
             (d(2026, 1, 10), RENEWAL_OFFERED_LABEL),
@@ -1581,21 +1471,8 @@ mod tests {
             !p.statuses.has(PlayerStatusType::Frt),
             "expensive contract must not be released for free"
         );
-        assert!(
-            p.statuses.has(PlayerStatusType::Lst),
-            "blocked release must fall back to a transfer listing"
-        );
-        let contract = p
-            .contract
-            .as_ref()
-            .expect("listed player must keep his contract");
-        assert!(contract.is_transfer_listed);
-        let country = sim.country(1).unwrap();
-        assert_eq!(
-            country.transfer_market.listings.len(),
-            1,
-            "the fallback listing must reach the country market"
-        );
-        assert_eq!(country.transfer_market.listings[0].player_id, 101);
+        assert!(!p.statuses.has(PlayerStatusType::Lst));
+        assert!(!p.contract.as_ref().unwrap().is_transfer_listed);
+        assert!(sim.country(1).unwrap().transfer_market.listings.is_empty());
     }
 }

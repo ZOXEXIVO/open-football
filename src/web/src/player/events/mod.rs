@@ -1200,10 +1200,10 @@ impl PlayerEventsCounter {
     }
 }
 
-struct PlayerEventFeed;
+pub(super) struct PlayerEventFeed;
 
 impl PlayerEventFeed {
-    fn build(
+    pub(super) fn build(
         player: &core::Player,
         i18n: &I18n,
         events_i18n: &EventI18n,
@@ -1506,6 +1506,9 @@ impl CareerPlace {
         club_id: u32,
         league_reputation: u16,
     ) -> Option<String> {
+        if club_id == 0 || league_reputation == 0 {
+            return None;
+        }
         data.country_by_club(club_id)?
             .leagues
             .leagues
@@ -1527,32 +1530,62 @@ impl ChapterRender {
         lang: &str,
         today: NaiveDate,
     ) -> PlayerEventDto {
-        let club = MindRender::about(mind::ActorRef::club(chapter.club_id), data, lang)
-            .unwrap_or_else(|| i18n.t("career_place_his_club").to_string());
-        let division = CareerPlace::division_name(data, chapter.club_id, chapter.league_reputation)
-            .unwrap_or_else(|| i18n.t("career_place_his_division").to_string());
-        Self::card(chapter, &club, &division, i18n, today)
+        let club = MindRender::about(mind::ActorRef::club(chapter.club_id), data, lang);
+        let division = CareerPlace::division_name(data, chapter.club_id, chapter.league_reputation);
+        Self::card(chapter, club.as_deref(), division.as_deref(), i18n, today)
+    }
+
+    fn description(
+        chapter: &mind::CareerChapter,
+        club: Option<&str>,
+        division: Option<&str>,
+        i18n: &I18n,
+    ) -> String {
+        use mind::ChapterKind;
+        let missing_place = club.is_none() || division.is_none();
+        let key = match chapter.kind {
+            ChapterKind::Arrived if missing_place => "career_chapter_fulfilled",
+            ChapterKind::Regained if missing_place => "career_chapter_fulfilled_again",
+            ChapterKind::LostIt if chapter.dream == mind::DreamKind::FinishAtHome => {
+                "career_chapter_left_home"
+            }
+            ChapterKind::LostIt if club.is_none() => "career_chapter_lost_place",
+            _ => chapter.kind.as_i18n_key(),
+        };
+        let template = i18n.t(key);
+        let line = template
+            .replace(
+                "{club}",
+                club.unwrap_or_else(|| i18n.t("career_place_his_club")),
+            )
+            .replace(
+                "{division}",
+                division.unwrap_or_else(|| i18n.t("career_place_his_division")),
+            )
+            .replace("{dream}", i18n.t(chapter.dream.short_i18n_key()));
+        if !template.contains("{club}")
+            && let Some(club) = club
+        {
+            return format!("{line} · {club}");
+        }
+        line
     }
 
     fn card(
         chapter: &mind::CareerChapter,
-        club: &str,
-        division: &str,
+        club: Option<&str>,
+        division: Option<&str>,
         i18n: &I18n,
         today: NaiveDate,
     ) -> PlayerEventDto {
         let date = mind::MindClock::date(chapter.on);
         PlayerEventDto {
-            description: i18n
-                .t(chapter.kind.as_i18n_key())
-                .replace("{club}", club)
-                .replace("{division}", division)
-                .replace("{dream}", i18n.t(chapter.dream.short_i18n_key())),
+            description: Self::description(chapter, club, division, i18n),
             is_positive: chapter.kind.valence() > 0,
             is_negative: chapter.kind.valence() < 0,
             is_big: chapter.kind.is_major(),
             days_ago: DecisionRender::days_ago(date, today),
-            time_ago_label: date.format("%d.%m.%Y").to_string(),
+            time_ago_label: i18n.format_date(date),
             partner_name: None,
             partner_slug: None,
             detail: None,
@@ -6936,8 +6969,9 @@ mod tests {
     }
 
     fn chapter_i18n(lang: &str) -> I18n {
-        let raw = fs::read_to_string(format!("assets/i18n/{lang}.json")).expect("bundle");
-        I18n::for_test(serde_json::from_str(&raw).expect("a flat map"))
+        use std::sync::LazyLock;
+        static CATALOG: LazyLock<I18nManager> = LazyLock::new(I18nManager::new);
+        CATALOG.for_lang(lang)
     }
 
     fn chapter(kind: mind::ChapterKind) -> mind::CareerChapter {
@@ -6967,7 +7001,7 @@ mod tests {
         );
         assert!(card.description.contains(" L"), "{}", card.description);
         assert!(card.is_big && card.is_positive && card.is_chapter);
-        assert_eq!(card.time_ago_label, "01.05.2030");
+        assert_eq!(card.time_ago_label, "1 May 2030");
     }
 
     #[test]
@@ -6995,12 +7029,30 @@ mod tests {
         for lang in ["de", "en", "es", "fr", "ja", "pt", "ru", "tr", "zh"] {
             let i18n = chapter_i18n(lang);
             for kind in mind::ChapterKind::ALL {
-                let card = ChapterRender::card(&chapter(kind), "Club", "Division", &i18n, today);
-                assert!(
-                    !card.description.contains("career_") && !card.description.contains('{'),
-                    "{lang} {kind:?}: {}",
-                    card.description
-                );
+                for (club, division) in [
+                    (Some("Club"), Some("Division")),
+                    (Some("Club"), None),
+                    (None, None),
+                ] {
+                    for dream in [mind::DreamKind::ReachTheTop, mind::DreamKind::FinishAtHome] {
+                        let event = mind::CareerChapter {
+                            dream,
+                            ..chapter(kind)
+                        };
+                        let card = ChapterRender::card(&event, club, division, &i18n, today);
+                        assert_eq!(
+                            card.time_ago_label,
+                            i18n.format_date(mind::MindClock::date(event.on))
+                        );
+                        assert!(
+                            !card.description.is_empty()
+                                && !card.description.contains("career_")
+                                && !card.description.contains('{'),
+                            "{lang} {kind:?}: {}",
+                            card.description
+                        );
+                    }
+                }
             }
         }
     }

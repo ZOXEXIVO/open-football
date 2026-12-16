@@ -97,6 +97,7 @@ impl Country {
         );
         let delivery = LoanPurchase::propose(&talk, self, loan, start)?;
         talk.after_loan = Some(Box::new(delivery));
+        talk.review_loan_fee(owner.valuation, date);
         talk.selling_country_id = (self.id != owner.country).then_some(owner.country);
         talk.selling_country_code = owner.code.clone();
         talk.selling_club_name = owner.name.clone();

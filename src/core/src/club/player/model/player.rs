@@ -1708,6 +1708,38 @@ impl Player {
         )
     }
 
+    /// Evidence shared by the weekly assessment and the live profile.
+    /// The caller supplies the current squad and its club's senior standing.
+    pub fn dream_situation(
+        &self,
+        now: NaiveDate,
+        club_country_id: u32,
+        in_first_team: bool,
+    ) -> MindSituation {
+        let knows_countries = club_country_id != 0 && self.country_id != 0;
+        MindSituation {
+            starter_ratio: self.happiness.starter_ratio,
+            appearances_tracked: self.happiness.appearances_tracked,
+            in_first_team,
+            knows_countries,
+            is_abroad: knows_countries && self.country_id != club_country_id,
+            is_on_loan: self.is_on_loan(),
+            // An undated homegrown player has always been here. A loan has
+            // its own start and cannot borrow tenure from that contract.
+            days_at_club: StuckCareerScan::club_tenure_days(self, now)
+                .map(|d| d.clamp(0, u16::MAX as i64) as u16)
+                .unwrap_or(u16::MAX),
+            days_on_loan: self
+                .contract_loan
+                .as_ref()
+                .and_then(|loan| loan.started.or(self.last_transfer_date))
+                .map_or(0, |start| {
+                    (now - start).num_days().clamp(0, u16::MAX as i64) as u16
+                }),
+            ..MindSituation::neutral()
+        }
+    }
+
     /// The read-only picture of where he actually is, for the sub-minds
     /// to reason over.
     ///
@@ -1718,9 +1750,8 @@ impl Player {
     /// Two facts about where he is, and they are NOT the same fact.
     /// `club_country_id` decides whether he is abroad (a passport
     /// comparison); `country_code` decides whether he speaks the language
-    /// there. Pass `0` / `""` when neither is known and he is read as at
-    /// home, speaking the language — the honest no-view for a free agent
-    /// and for every unit test that builds a lone player.
+    /// there. Pass `0` / `""` when neither is known. Missing countries
+    /// give no evidence of either a homecoming or a move abroad.
     pub fn mind_situation(
         &self,
         now: NaiveDate,
@@ -1744,22 +1775,12 @@ impl Player {
             loyalty: self.attributes.loyalty,
             professionalism: self.attributes.professionalism,
             temperament: self.attributes.temperament,
-            starter_ratio: self.happiness.starter_ratio,
-            appearances_tracked: self.happiness.appearances_tracked,
             apps_since_goal: self.happiness.apps_since_last_competitive_goal,
             contract_days_left: self
                 .contract
                 .as_ref()
                 .map(|c| (c.expiration - now).num_days().clamp(0, u16::MAX as i64) as u16)
                 .unwrap_or(0),
-            // The one tenure anchor, and the same reading every other
-            // caller takes: no anchor at all is a man who has always been
-            // here, not a man who arrived this morning. Reading it the
-            // other way left five of the eight arcs unreachable for every
-            // homegrown player in the world.
-            days_at_club: StuckCareerScan::club_tenure_days(self, now)
-                .map(|d| d.clamp(0, u16::MAX as i64) as u16)
-                .unwrap_or(u16::MAX),
             // Through the existing table, so the mind and the happiness
             // path never disagree about what a squad role implies.
             expected_start_share: PlayingTimeFrustrationConfig::expected_start_share(
@@ -1786,19 +1807,11 @@ impl Player {
             } else {
                 ActorRef::staff(standing.head_coach_id)
             },
-            club_reputation: 0.5,
-            // The passport, not the phrasebook. See [`MindSituation::is_abroad`].
-            is_abroad: club_country_id != 0
-                && self.country_id != 0
-                && self.country_id != club_country_id,
             speaks_local_language: country_code.is_empty()
                 || self.speaks_local_language(country_code),
             familiar_teammates: social
                 .map(|v| v.same_language_or_nationality())
                 .unwrap_or(0),
-            is_on_loan: self.is_on_loan(),
-            in_first_team: matches!(standing.squad_tier, TeamType::Main),
-
             pecking_rank: standing.pecking_rank,
             rivals_at_position: standing.rivals_at_position,
             top_rival: if standing.top_rival_id == 0 {
@@ -1839,6 +1852,7 @@ impl Player {
             ceiling: 0,
             heart_club: self.favorite_clubs.first().copied().unwrap_or(0),
             player_id: self.id,
+            ..self.dream_situation(now, club_country_id, standing.squad_tier == TeamType::Main)
         }
     }
 
@@ -1940,13 +1954,16 @@ impl Player {
         let mut situation = self.mind_situation(now.date(), club_country_id, country_code);
         // The club he is at, not the squad that holds his registration: a
         // reserve at a giant is at a giant.
-        situation.club_reputation = ctx
-            .club
+        situation.club_reputation = team_reputation.clamp(0.0, 1.0);
+        if let Some(club) = &ctx.club {
+            situation.set_senior_reputation(club.main_team_reputation);
+        }
+        situation.in_first_team = ctx
+            .team
             .as_ref()
-            .map(|c| c.main_team_reputation as f32 / 10_000.0)
-            .filter(|standing| *standing > 0.0)
-            .unwrap_or(team_reputation)
-            .clamp(0.0, 1.0);
+            .and_then(|t| t.team_type)
+            .or_else(|| self.squad_standing_view.map(|v| v.squad_tier))
+            == Some(TeamType::Main);
         situation.home_division = ctx.simulation.home_leagues.reputation_of(self.country_id);
         situation.promotion_until = ctx.club.as_ref().and_then(|club| club.promotion_until);
         situation.division_reputation = ctx

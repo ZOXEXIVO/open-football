@@ -1,8 +1,9 @@
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::goalkeepers::states::shared::{
-    ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperGoalKick,
-    KeeperRead, KeeperSweepLimit, ReadLevel, Reading,
+    ActivityIntensity, GoalkeeperCondition, KeeperDelivery, KeeperGoalKick, KeeperRead,
+    KeeperSweepLimit, ReadLevel, Reading,
 };
+use crate::r#match::player::keeper_motion::KeeperMotion;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::shared::states::{LooseBallChase, LooseBallSeparation};
 use crate::r#match::{
@@ -54,65 +55,16 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
             Self::note_exit(ctx, 1);
             return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
-        if ctx.tick_context.ball.restart_taker.is_none()
-            && ctx.tick_context.ball.pass_target != Some(ctx.player.id)
-            && !KeeperBallClaim::is_favourite(ctx)
-        {
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
         if KeeperDelivery::is_his(ctx) {
             Self::note_exit(ctx, 2);
             return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
-
-        // **THE BALL HAS LEFT THE GROUND HE DEFENDS — it is somebody
-        // else's now.**
-        //
-        // This state had no bound of any kind. It is a bare `Seek` at the
-        // ball's live position, entered by the dispatcher's loose-ball
-        // override for anything unowned within 60 u of him, and it held
-        // him for up to 200 AI ticks — four seconds of following a ball
-        // wherever it rolled. Every sibling state that can take him off
-        // his line carries an excursion test; this one, the only one that
-        // is a pure chase, did not, and it is the state most able to take
-        // him to the corner flag.
-        //
-        // ⚠ NOT for the taker of a restart. A goal kick may be lying four
-        // metres behind his own goal line, which is outside every
-        // territory there is, and he is the only man on the pitch allowed
-        // to touch it — the same exemption the two timeouts below carry,
-        // and for the same reason.
-        //
-        // ⚠ **MEASURED AGAINST WHERE IT WILL LAND, NOT WHERE IT IS.**
-        //
-        // The dispatcher commits him to this chase on
-        // `strain(goal, LANDING position, innermost()) <= 1.0` and this
-        // gave up on the CURRENT position — two different points, so a
-        // lofted ball dropping into his six-yard box from thirty metres up
-        // the pitch satisfied the entry and failed the give-up on the same
-        // tick. Measured: **`Take Ball → Returning to Goal` 375 times a
-        // match, 100% of them inside 300 ms** — and every one is a tick of
-        // sprinting AT the ball (the velocity is computed before the
-        // transition) followed by a burst back toward his goal at
-        // `ActivityIntensity::High`, which is what the stands read as a
-        // keeper turning and running at his own net.
-        //
-        // The `COMMIT < DISENGAGE` invariant is not only about the SIZE of
-        // the two bounds; they have to be about the same quantity. He is
-        // going to meet the ball where it comes down, so that is the point
-        // both ends must ask about — and his own axes are wider than the
-        // `innermost` the dispatcher uses, which keeps the ordering.
-        if ctx.tick_context.ball.restart_taker != Some(ctx.player.id) {
-            let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-            if KeeperSweepLimit::ball_has_left(
-                ctx.player.id,
-                ctx.tick_context,
-                ctx.ball().direction_to_own_goal(),
-                KeeperSweepLimit::axes(&prof),
-            ) {
-                Self::note_exit(ctx, 3);
-                return KeeperRead::from(ctx, ReadLevel::Threat).go();
-            }
+        if ctx.tick_context.ball.restart_taker != Some(ctx.player.id)
+            && ctx.tick_context.ball.pass_target != Some(ctx.player.id)
+            && !KeeperRead::can_sweep(ctx)
+        {
+            Self::note_exit(ctx, 3);
+            return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
 
         // ⚠ **Neither timeout applies to the taker of a restart.**
@@ -187,11 +139,7 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
                     * KeeperGoalKick::BACKING_PACE,
             );
         }
-        let target = LooseBallChase::meeting_point(
-            ctx,
-            ctx.tick_context.positions.ball.position,
-            ctx.tick_context.positions.ball.velocity,
-        );
+        let target = KeeperMotion::meeting(ctx);
         let target = if ctx.tick_context.ball.restart_taker == Some(ctx.player.id) {
             target
         } else {
@@ -218,9 +166,10 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
         };
         let max_speed = base_speed * urgency;
 
-        let mut arrive_velocity = SteeringBehavior::Intercept {
+        // The meeting point already includes the ball's travel.
+        let mut arrive_velocity = SteeringBehavior::Arrive {
             target,
-            target_velocity: ctx.tick_context.positions.ball.velocity,
+            slowing_distance: 6.0,
         }
         .calculate(ctx.player)
         .velocity

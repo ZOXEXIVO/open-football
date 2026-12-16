@@ -1,3 +1,4 @@
+use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{MatchPlayerLite, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 
@@ -290,17 +291,9 @@ impl<'p> DefensiveOperationsImpl<'p> {
         ball_to_goal < third
     }
 
-    /// Box emergency — the ball is being carried by an opponent
-    /// INSIDE our penalty area. Every defender close enough to make a
-    /// difference should abandon their shape-holding duties and engage
-    /// immediately. Previously defenders stuck to Cover/Hold roles and
-    /// let attackers dribble through the 18-yard box unopposed; real
-    /// football: once the ball is in your box, position and coordination
-    /// stop mattering — stop the shot NOW.
-    ///
-    /// Returns `true` if THIS defender should break shape and press the
-    /// carrier. Two nearest defenders engage; the rest stay put so we
-    /// don't leave the other side of the box open.
+    /// The nearest defender closes an exposed carrier. A second can help
+    /// until the first is in challenge range, provided he has no runner
+    /// in the box. A midfielder already pressing counts as the first man.
     ///
     /// ⚠ MEASURED NULL — DO NOT REPLACE THIS ELECTION WITH THE TEAM PLAN.
     ///
@@ -330,7 +323,7 @@ impl<'p> DefensiveOperationsImpl<'p> {
     /// LONGER, and the extra challenges that did happen were late ones
     /// that gave penalties away.
     ///
-    /// Inside the area, proximity is the whole of the answer. Keep it.
+    /// Keep a local check for exposed carriers between plan updates.
     pub fn is_box_emergency_for_me(&self) -> bool {
         // …and he has to be one of the men it ranks. "Fewer than two
         // DEFENDERS are closer to the carrier than I am" is an answer
@@ -356,20 +349,25 @@ impl<'p> DefensiveOperationsImpl<'p> {
         };
         let my_id = self.ctx.player.id;
         let my_dist = (self.ctx.player.position - carrier.position).magnitude();
-        // Only the two closest defenders engage. The rest hold shape
-        // so the box isn't emptied. Rank by distance, tiebreak on id.
-        let closer_defenders = self
-            .ctx
-            .players()
-            .teammates()
-            .defenders()
-            .filter(|d| d.id != my_id)
-            .filter(|d| {
-                let dist = (d.position - carrier.position).magnitude();
-                dist < my_dist || (dist == my_dist && d.id < my_id)
-            })
-            .count();
-        closer_defenders < 2
+        let presser = self.ctx.team().defensive_plan().presser();
+        let mut second = false;
+        for mate in self.ctx.players().teammates().all() {
+            let pressing = Some(mate.id) == presser;
+            if !pressing && !mate.tactical_positions.is_defender() {
+                continue;
+            }
+            let gap = (mate.position - carrier.position).magnitude();
+            if pressing && gap < TackleEngagement::DISENGAGE {
+                return false;
+            }
+            if gap < my_dist || (gap == my_dist && mate.id < my_id) {
+                if second || gap <= TackleEngagement::COMMIT {
+                    return false;
+                }
+                second = true;
+            }
+        }
+        !second || !self.ctx.team().has_box_mark()
     }
 
     /// Attacker is approaching our penalty area and is in our zone —
@@ -378,6 +376,11 @@ impl<'p> DefensiveOperationsImpl<'p> {
     /// 6-yard line; defenders hold a line at the 18-yard box and step
     /// to the carrier as they cross some trigger distance.
     pub fn should_step_up_to_meet_attacker(&self) -> bool {
+        // Inside the area the emergency decision already accounts for the
+        // first defender and the marker. Never overrule it from here.
+        if self.ctx.ball().in_own_penalty_area() {
+            return false;
+        }
         let Some(carrier) = self.ctx.players().opponents().with_ball().next() else {
             return false;
         };
@@ -387,7 +390,7 @@ impl<'p> DefensiveOperationsImpl<'p> {
         // Trigger zone: carrier within ~20% of field length from our goal
         // (the edge of our defensive third, approaching the box).
         let trigger = field_width * 0.22;
-        if carrier_to_goal_sq > trigger * trigger {
+        if carrier_to_goal_sq > trigger * trigger || self.ctx.team().has_box_mark() {
             return false;
         }
         // Only the closest defender to the carrier steps up — others hold
@@ -400,7 +403,10 @@ impl<'p> DefensiveOperationsImpl<'p> {
             .teammates()
             .defenders()
             .filter(|d| d.id != my_id)
-            .any(|d| (d.position - carrier.position).norm_squared() < my_dist_sq);
+            .any(|d| {
+                let gap = (d.position - carrier.position).norm_squared();
+                gap < my_dist_sq || (gap == my_dist_sq && d.id < my_id)
+            });
         !closer
     }
 

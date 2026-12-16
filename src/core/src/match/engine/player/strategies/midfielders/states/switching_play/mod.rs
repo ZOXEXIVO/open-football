@@ -46,38 +46,38 @@ impl StateProcessingHandler for MidfielderSwitchingPlayState {
 }
 
 impl MidfielderSwitchingPlayState {
+    /// A genuine switch finds space on the opposite flank. A supporting
+    /// full-back can be a little deeper, but a long pass all the way
+    /// back to the defence loses the advantage of the overload.
+    pub(crate) fn free_flank(ctx: &StateProcessingContext, receiver: &MatchPlayerLite) -> bool {
+        let Some(side) = ctx.player.side else {
+            return false;
+        };
+        let height = ctx.context.field_size.height as f32;
+        let centre = height * 0.5;
+        let from = ctx.player.position;
+        let to = receiver.position;
+        (from.y < centre) != (to.y < centre)
+            && (from.y - to.y).abs() > height * 0.30
+            && (to.y - centre).abs() > height * 0.20
+            && side.forward_delta(from.x, to.x) >= -64.0
+            && ctx
+                .tick_context
+                .grid
+                .opponents(receiver.id, 48.0)
+                .next()
+                .is_none()
+            && !CrossModel::is_cross(from, to, side, ctx.context)
+            && ctx.player().passing().looks_onside(receiver)
+            && ctx.player().has_clear_pass(receiver.id)
+    }
+
     fn find_switch_play_target(&self, ctx: &StateProcessingContext) -> Option<u32> {
         // Find the best position to switch play to
         let player_position = ctx.player.position;
-        let field_height = ctx.context.field_size.height as f32;
 
-        // A switch of play travels to the FAR flank, so select by real
-        // lateral separation from the carrier. (The old axis was derived
-        // from `ball - player`, which is the zero vector while carrying
-        // — the ball snaps to its owner — so its normalize() was NaN and
-        // no target ever matched; the state always fell through to plain
-        // Passing.)
-        // …ranked on where it leaves the attack, not on space alone.
-        //
-        // Space was the only term, and the freest man on the far side is
-        // routinely the deepest one — so a winger switching from the edge
-        // of the box picked out a full-back forty metres behind the play,
-        // and from inside the area that ball travels across his own goal.
-        // Reported as "midfielders switching in the GK area".
-        //
-        // ⚠ RANKED, NOT FILTERED. Excluding the backward options instead
-        // was tried and is far worse: `find_switch_play_target` returns
-        // `None`, the state has nothing to do, and the carrier stands on
-        // the ball for ten ticks before bailing. The switch is a
-        // POSSESSION TERMINATOR — cutting it leaves attacks alive in the
-        // final third that used to end there, and the engine's chance
-        // supply is already ~2.3x real. Measured: `no-decision` holds
-        // 3.5% -> 11.4% of on-ball ticks, passes/team 862 -> 1300,
-        // goals 5.4 -> 8.5. Same lesson as the `Marking <-> Running`
-        // loop: measure the match, not the thing that looks wrong.
-        //
-        // So every candidate still qualifies and a switch still happens
-        // at the same rate; only the destination moves up the pitch.
+        // Use the same free flank that triggered the switch. A marked
+        // full-back behind play is a recycle option on the next read.
         let goal = ctx.player().opponent_goal_position();
         let my_goal_distance = (goal - player_position).magnitude();
         // The man the team put on the far touchline is the man a switch
@@ -106,13 +106,7 @@ impl MidfielderSwitchingPlayState {
         ctx.players()
             .teammates()
             .all()
-            .filter(|teammate| {
-                (teammate.position.y - player_position.y).abs() > field_height * 0.3
-                    // From the wing a man in the box is a cross, not a switch.
-                    && !ctx.player.side.is_some_and(|side| {
-                        CrossModel::is_cross(player_position, teammate.position, side, ctx.context)
-                    })
-            })
+            .filter(|teammate| Self::free_flank(ctx, teammate))
             .filter_map(|teammate| {
                 let odds = ctx.player().clear_pass(teammate.id)?;
                 Some((teammate.id, odds.price(score(&teammate))))

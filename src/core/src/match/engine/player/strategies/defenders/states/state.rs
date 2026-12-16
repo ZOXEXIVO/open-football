@@ -136,8 +136,7 @@ impl DefenderStrategies {
         let tempo =
             (state.holds_the_shape() && ShapeTempo::applies(&state_processor.ctx())).then(|| {
                 let ctx = state_processor.ctx();
-                let slot = DefensiveSlot::point(&ctx);
-                (ShapeTempo::to(&ctx, slot), slot, ctx.player.position)
+                ShapeTempo::to(&ctx, DefensiveSlot::point(&ctx))
             });
 
         let mut result = Self::dispatch(state, state_processor);
@@ -147,8 +146,8 @@ impl DefenderStrategies {
         if result.effort_floor > 0.0 {
             return result;
         }
-        if let (Some((tempo, slot, position)), Some(velocity)) = (tempo, result.velocity) {
-            result.velocity = Some(tempo.steer(position, slot, velocity));
+        if let (Some(tempo), Some(velocity)) = (tempo, result.velocity) {
+            result.velocity = Some(tempo.steer_to_station(velocity));
             result.effort_floor = result.effort_floor.max(tempo.effort());
         }
         if let (Some((depth, weight, effort)), Some(velocity)) = (depth_override, result.velocity) {

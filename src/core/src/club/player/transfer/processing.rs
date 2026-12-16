@@ -43,6 +43,8 @@ pub enum FirstTeamFootballAsk {
     /// sent somewhere he plays, and the club keeps him. Carries how hard
     /// he is pushing, 0..1.
     Loan(f32),
+    /// One formal football request, with a season away still acceptable.
+    TransferOrLoan,
     /// The waiting is over — a standing request to leave for a club that
     /// will pick him.
     Transfer,
@@ -1214,7 +1216,7 @@ impl Player {
     /// ladder — so the ask happens when he has said it out loud, not
     /// when a number crosses a line somebody chose.
     ///
-    /// The listing pipeline handles players the club already intends to sell.
+    /// The club's marketing decision does not answer his request.
     fn first_team_football_ask(&self, now: NaiveDate) -> Option<FirstTeamFootballAsk> {
         let contract = self.contract.as_ref()?;
         if self.mind.career.history.unresolved.is_some()
@@ -1226,7 +1228,11 @@ impl Player {
         {
             match aim.action {
                 Action::Move if aim.reason == GoalKind::PlayFirstTeamFootball => {
-                    return Some(FirstTeamFootballAsk::Transfer);
+                    return Some(if aim.accepts_placement() {
+                        FirstTeamFootballAsk::TransferOrLoan
+                    } else {
+                        FirstTeamFootballAsk::Transfer
+                    });
                 }
                 Action::SeekPlacement => return Some(FirstTeamFootballAsk::Loan(aim.strength)),
                 Action::Settle | Action::Compete | Action::TryRole(_) => return None,
@@ -1664,7 +1670,10 @@ impl Player {
         // other reason above points him upward — this is the only one that
         // points down, and it is the only route by which a perennial backup
         // at a giant can ever become available.
-        if football_ask == Some(FirstTeamFootballAsk::Transfer) {
+        if matches!(
+            football_ask,
+            Some(FirstTeamFootballAsk::Transfer | FirstTeamFootballAsk::TransferOrLoan)
+        ) {
             reasons.push(TransferRequestReason::WantsFirstTeamFootball);
         }
 

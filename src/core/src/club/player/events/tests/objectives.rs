@@ -505,14 +505,13 @@ fn playing_prospects_m23() {
         division_reputation: 4000,
         own_level: 90,
         club_reputation: 0.4,
+        has_club_standing: true,
         ..regular()
     };
     let here = MindSituation {
         division_reputation: 5200,
-        own_level: 90,
         recent_rating: 7.6,
-        club_reputation: 0.4,
-        ..regular()
+        ..modest
     };
     let first = p.mind_context(last, Some(7));
     p.mind.tick_with(&first, &modest);

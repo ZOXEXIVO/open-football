@@ -1,6 +1,6 @@
 use crate::r#match::engine::ball::ball::{Ball, HandlingVerdict};
 use crate::r#match::result::VectorExtensions;
-use crate::r#match::{BallSide, PlayerSide, StateProcessingContext};
+use crate::r#match::{BallSide, MATCH_TIME_INCREMENT_MS, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 
 pub struct BallOperationsImpl<'b> {
@@ -255,17 +255,68 @@ impl<'b> BallOperationsImpl<'b> {
                 || Ball::will_reach(ball.position, ball.velocity, ball.landing_position, me))
     }
 
-    /// Check if the current player has had stable possession long enough to make controlled actions
-    /// Returns true if the player has owned the ball for at least MIN_POSSESSION_FOR_ACTIONS ticks
+    /// Two physics ticks of actual control. A player can be assigned a
+    /// pass before it arrives, while it is still possible to intercept.
     #[inline]
     pub fn has_stable_possession(&self) -> bool {
-        const MIN_POSSESSION_FOR_ACTIONS: u32 = 2; // Require at least 2 ticks (~0.03 seconds) of possession
+        let ball = &self.ctx.tick_context.ball;
+        ball.current_owner == Some(self.ctx.player.id)
+            && ball.controlled_by == ball.current_owner
+            && ball.control_ticks >= 2
+    }
 
-        if self.owner_id() == Some(self.ctx.player.id) {
-            self.ctx.tick_context.ball.ownership_duration >= MIN_POSSESSION_FOR_ACTIONS
-        } else {
-            false
+    /// With space in front of him, let the receiver take a touch and
+    /// look up before recycling. A press, a break or the final third
+    /// calls for the normal immediate decisions.
+    pub fn settling_in_space(&self) -> bool {
+        let ctx = self.ctx;
+        if self.owner_id() != Some(ctx.player.id)
+            || self.distance_to_opponent_goal() < ctx.context.field_size.width as f32 / 3.0
+            || ctx.players().opponents().exists(19.0)
+            || ctx.team().counter_window()
+        {
+            return false;
         }
+        let skills = &ctx.player.skills;
+        let control = (skills.technical.first_touch + skills.mental.decisions) / 40.0;
+        let tempo = ctx.team().tempo().clamp(0.0, 1.0);
+        // A first touch, a look up and, on patient sides, time for an
+        // outlet to move. A closing marker cuts this short on any tick.
+        let patience = ctx.team().build_up_patience().clamp(0.0, 1.0);
+        let seconds =
+            0.55 + (1.0 - tempo) * 1.15 + patience * 0.85 + (1.0 - control.clamp(0.0, 1.0)) * 0.40;
+        ctx.tick_context.ball.control_ticks as f32 * (MATCH_TIME_INCREMENT_MS as f32)
+            < seconds * 1000.0
+    }
+
+    /// Time to cushion an incoming ball and look for the next pass.
+    /// This applies to deliberate distribution. A quick combination,
+    /// clearance, shot or first-time layoff has its own decision.
+    pub fn preparing_to_pass(&self) -> bool {
+        let ctx = self.ctx;
+        let ball = &ctx.tick_context.ball;
+        if ball.restarting_team.is_some() {
+            return false;
+        }
+        if ball.controlled_by != Some(ctx.player.id) {
+            return ball.current_owner == Some(ctx.player.id)
+                && ball.pass_target == ball.current_owner;
+        }
+        let Some(touch) = ball.reception.filter(|r| r.by == ctx.player.id) else {
+            return false;
+        };
+        if ball.control_ticks >= 160 {
+            return false;
+        }
+        let skills = &ctx.player.skills;
+        let control = (skills.technical.first_touch + skills.technical.technique) / 40.0;
+        let reading = (skills.mental.vision + skills.mental.decisions) / 40.0;
+        let pace = (touch.velocity.xy().norm() / 1.6).clamp(0.0, 1.0);
+        let settle = (0.15 + 0.45 * (1.0 - control)) * pace;
+        let scan = 0.45 + 0.55 * (1.0 - reading);
+        let quick = ctx.team().counter_window() || ctx.players().opponents().exists(10.0);
+        let seconds = settle + scan * if quick { 0.35 } else { 1.0 };
+        ball.control_ticks as f32 * (MATCH_TIME_INCREMENT_MS as f32) < seconds * 1000.0
     }
 
     pub fn is_towards_player(&self) -> bool {
@@ -374,16 +425,10 @@ impl<'b> BallOperationsImpl<'b> {
     }
 
     pub fn in_own_penalty_area(&self) -> bool {
-        // TODO
-        let penalty_area = self
-            .ctx
+        self.ctx
             .context
-            .penalty_area(self.ctx.player.side == Some(PlayerSide::Left));
-
-        let ball_position = self.ctx.tick_context.positions.ball.position;
-
-        (penalty_area.min.x..=penalty_area.max.x).contains(&ball_position.x)
-            && (penalty_area.min.y..=penalty_area.max.y).contains(&ball_position.y)
+            .penalty_area(self.ctx.player.side == Some(PlayerSide::Left))
+            .contains(&self.ctx.tick_context.positions.ball.position)
     }
 
     #[inline]

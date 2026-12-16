@@ -599,8 +599,17 @@ impl TestCountry {
     }
 
     pub(crate) fn rival_loan_bids(first: NaiveDate) -> (SimulatorData, u32) {
+        use crate::transfers::{TransferListing, TransferListingType};
         let mut country = Division::country(Division::WINGER);
         country.transfer_market.transfer_window_open = true;
+        country.transfer_market.add_listing(TransferListing::new(
+            Division::TARGET,
+            1,
+            10,
+            CurrencyValue::new(1_000_000.0, Currency::Usd),
+            first,
+            TransferListingType::Transfer,
+        ));
         let player = country.player_mut(Division::TARGET).unwrap();
         player.contract.as_mut().unwrap().is_transfer_listed = true;
         player.skills = PlayerSkills::flat_for_ability(115);

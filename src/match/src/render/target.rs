@@ -287,7 +287,8 @@ impl Targets {
         Ok(true)
     }
 
-    pub fn begin(&self) -> Result<(), JsValue> {
+    /// Return the scene resolution, which can be smaller than the canvas.
+    pub fn begin(&self) -> Result<UVec2, JsValue> {
         let scene = self.scene.as_ref().ok_or("Missing scene target")?;
         scene
             .multisample
@@ -302,7 +303,7 @@ impl Targets {
         gl.disable(Gl::BLEND);
         gl.clear_depth(1.);
         gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
-        Ok(())
+        Ok(scene.size)
     }
 
     pub fn begin_overlay(&self) -> Result<(), JsValue> {

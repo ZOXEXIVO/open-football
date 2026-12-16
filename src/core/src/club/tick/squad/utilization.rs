@@ -209,7 +209,7 @@ impl Club {
                 );
                 continue;
             }
-            LoanSweep::keeper_department(self, team, ti, &keepers, &mut loan_players);
+            LoanSweep::keeper_department(self, team, ti, &keepers, date, &mut loan_players);
 
             if team.team_type.is_senior_reserve() {
                 Self::collect_parked_prime_resolutions(
@@ -307,7 +307,7 @@ impl Club {
                 loan_players,
             );
         }
-        LoanSweep::keeper_department(self, team, ti, keepers, loan_players);
+        LoanSweep::keeper_department(self, team, ti, keepers, date, loan_players);
     }
 
     fn idle_sweep_decision(
@@ -344,8 +344,7 @@ impl Club {
             return None;
         }
         // Skip already listed/loaned.
-        if player.statuses.has(PlayerStatusType::Lst) || player.statuses.has(PlayerStatusType::Loa)
-        {
+        if player.statuses.has(PlayerStatusType::Loa) {
             return None;
         }
         // The board kept him off a listing nobody answered because it plays
@@ -783,6 +782,7 @@ mod tests {
     use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
     use crate::club::player::model::builder::PlayerBuilder;
     use crate::club::player::plan::PlayerPlan;
+    use crate::club::player::squad::plan::OwnershipObjective;
     use crate::club::player::statistics::TestDisplay;
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
@@ -974,6 +974,20 @@ mod tests {
             })
         }
 
+        fn private_sale(club: &Club, id: u32) -> bool {
+            let p = club
+                .teams
+                .find_team_with_player(id)
+                .unwrap()
+                .players
+                .find(id)
+                .unwrap();
+            !p.statuses.has(PlayerStatusType::Lst)
+                && !p.contract.as_ref().unwrap().is_transfer_listed
+                && p.plan()
+                    .is_some_and(|plan| plan.intention.objective == OwnershipObjective::Sell)
+        }
+
         fn listed(club: &Club, id: u32) -> bool {
             Fx::has(club, id, PlayerStatusType::Lst) || Fx::has(club, id, PlayerStatusType::Loa)
         }
@@ -1098,7 +1112,7 @@ mod tests {
     /// A genuinely surplus, low-ability older reserve player can still be
     /// transfer-listed.
     #[test]
-    fn low_ability_older_surplus_is_still_listed() {
+    fn low_ability_older_surplus_can_be_sold_privately() {
         let mut club = Fx::club(vec![Fx::player(
             202,
             55,
@@ -1109,10 +1123,7 @@ mod tests {
             150,
         )]);
         club.audit_squad_utilization(Fx::date());
-        assert!(
-            Fx::has(&club, 202, PlayerStatusType::Lst),
-            "a clearly-surplus low-ability veteran should still be transfer-listed"
-        );
+        assert!(Fx::private_sale(&club, 202));
     }
 
     /// An injured player's idle days are not a squad-management signal — he
@@ -1148,10 +1159,7 @@ mod tests {
         });
 
         club.audit_squad_utilization(Fx::date());
-        assert!(
-            Fx::has(&club, 300, PlayerStatusType::Lst),
-            "over the squad ceiling, the worst genuine surplus is trimmed"
-        );
+        assert!(Fx::private_sale(&club, 300));
 
         // A month later the audit runs again — the listing must not repeat.
         club.audit_squad_utilization(Fx::date());
@@ -1167,7 +1175,7 @@ mod tests {
             .iter()
             .filter(|d| d.movement == "dec_board_transfer_listed")
             .count();
-        assert_eq!(rows, 1, "an already-listed player is never re-listed");
+        assert_eq!(rows, 0);
     }
 
     /// The size trim is a squad-size rule, not a verdict on the man the
@@ -1190,7 +1198,7 @@ mod tests {
         let mut club = Fx::club(vec![deadwood]);
         club.board.season_targets = Some(over_the_ceiling());
         club.audit_squad_utilization(Fx::date());
-        assert!(Fx::has(&club, 300, PlayerStatusType::Lst));
+        assert!(Fx::private_sale(&club, 300));
 
         // The same man, signed three weeks ago: left alone.
         let mut signing = Fx::player(301, 55, 60, 34, PlayerSquadStatus::NotYetSet, 0, 0);
@@ -1237,10 +1245,7 @@ mod tests {
 
         club.audit_squad_utilization(Fx::date());
 
-        assert!(
-            Fx::has(&club, 301, PlayerStatusType::Lst),
-            "precondition: the trim runs"
-        );
+        assert!(Fx::private_sale(&club, 301));
         assert!(!Fx::listed(&club, 300));
     }
 
@@ -1250,7 +1255,7 @@ mod tests {
     /// to materialise. Without it a listed keeper was re-signed twice with
     /// raises and re-listed every window.
     #[test]
-    fn board_transfer_listing_sets_the_contract_flag() {
+    fn board_recommendation_is_private_without_a_mandate() {
         let deadwood = Fx::player(300, 55, 60, 34, PlayerSquadStatus::NotYetSet, 0, 0);
         let mut club = Fx::club(vec![deadwood]);
         club.board.season_targets = Some(SeasonTargets {
@@ -1274,10 +1279,8 @@ mod tests {
             .and_then(|p| p.contract.as_ref())
             .map(|c| c.is_transfer_listed)
             .unwrap_or(false);
-        assert!(
-            Fx::has(&club, 300, PlayerStatusType::Lst) && flagged,
-            "a board listing is a badge AND a durable sale intent on the contract"
-        );
+        assert!(!Fx::has(&club, 300, PlayerStatusType::Lst) && !flagged);
+        assert!(club.transfer_plan.transfer_broadcasts.is_empty());
     }
 
     /// The size trim never breaks up a main-team position group at (or
@@ -1343,10 +1346,7 @@ mod tests {
             !Fx::listed(&club, 300),
             "the third keeper of a three-man complement must never be size-trimmed"
         );
-        assert!(
-            Fx::has(&club, 301, PlayerStatusType::Lst),
-            "the trim still clears genuine excess elsewhere"
-        );
+        assert!(Fx::private_sale(&club, 301));
     }
 
     /// The reported case: a U19 squad carries THREE keepers on full-time

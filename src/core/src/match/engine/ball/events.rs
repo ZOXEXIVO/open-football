@@ -9,9 +9,6 @@ use crate::r#match::engine::psychology::LapseFamily;
 use crate::r#match::engine::zones::Progression;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::player::events::PlayerEvent;
-use crate::r#match::player::strategies::players::{
-    DribbleDuelResolver, DribbleOutcome, DuelContext,
-};
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use log::debug;
 use nalgebra::Vector3;
@@ -26,21 +23,9 @@ pub enum BallEvent {
     /// Emitted by `try_pass_target_claim` so pass-completion stats
     /// can be credited exactly once per successful pass.
     PassCompleted(u32, u32),
-    /// Pass intercepted by opponent: `(interceptor_id, passer_id,
-    /// was_live_shot)`.
-    ///
-    /// `was_live_shot` reclassifies the STAT, never the mechanism. The
-    /// interception path also swallows shots — `try_intercept` runs
-    /// before `try_block_shot` and explicitly extinguishes any in-flight
-    /// shot it takes control of — so a defender who got his body in front
-    /// of a strike was being credited with an interception. Opta calls
-    /// that a block, and the engine's `blocks` counter read 0.01 per
-    /// defender per match against a real ~0.9 because of it. The
-    /// interception MECHANISM is deliberately untouched: it is
-    /// load-bearing noise the rest of the engine is calibrated against
-    /// (see the interception memo), and this is exactly the
-    /// counter-level reclassification that memo prescribes.
-    Intercepted(u32, Option<u32>, bool),
+    /// An opponent brought a live pass under control. Shot blocks and
+    /// goalkeeper saves have their own events.
+    Intercepted(u32),
     /// Shot blocked by an outfielder: `(blocker_id, ball_position)`.
     /// Emitted by `Ball::try_block_shot` whenever a block resolves
     /// (irrespective of the deflection outcome — controlled,
@@ -75,11 +60,8 @@ pub enum BallEvent {
     /// dispatcher so the player-event pipeline owns ball-stop / free-
     /// kick award.
     Offside(u32, Vector3<f32>),
-    /// Carry concluded: `(carrier_id, start_position, end_position)`.
-    /// Emitted by `Ball::tick_carry_tracker` when ownership changes
-    /// hands. The dispatcher classifies the carry as progressive,
-    /// box-entry, or none and credits the carrier's stats.
-    CarryEnded(u32, Vector3<f32>, Vector3<f32>),
+    /// A spell of control ended. Includes the challengers the carrier ran at.
+    CarryEnded(u32, Vector3<f32>, Vector3<f32>, [Option<Vector3<f32>>; 3]),
     /// Pass reached its man but the receiver's first touch failed:
     /// `(receiver_id, passer_id, is_miscontrol)`. Emitted by the
     /// first-touch resolver in `ownership.rs`. The pass itself is
@@ -126,7 +108,6 @@ pub struct BallEventDispatcher;
 /// when the carry ends.
 struct CarryProgress {
     carrier_id: u32,
-    carrier_team_id: u32,
     forward_progress: f32,
     end_in_final_third: bool,
     start_in_final_third: bool,
@@ -154,7 +135,7 @@ impl BallEventDispatcher {
         if context.logging_enabled {
             match event {
                 BallEvent::TakeMe(_) | BallEvent::Claimed(_) => {}
-                BallEvent::Intercepted(pid, _, _) => {
+                BallEvent::Intercepted(pid) => {
                     debug!("Ball event: Intercepted by player {}", pid);
                 }
                 _ => debug!("Ball event: {:?}", event),
@@ -196,15 +177,8 @@ impl BallEventDispatcher {
                     remaining_events,
                 );
             }
-            BallEvent::Intercepted(interceptor_id, passer_id, was_live_shot) => {
-                Self::dispatch_intercepted(
-                    interceptor_id,
-                    passer_id,
-                    was_live_shot,
-                    field,
-                    context,
-                    remaining_events,
-                );
+            BallEvent::Intercepted(interceptor_id) => {
+                Self::dispatch_intercepted(interceptor_id, field, context, remaining_events);
             }
             BallEvent::Blocked(blocker_id, position) => {
                 Self::dispatch_blocked(blocker_id, position, field, context);
@@ -235,8 +209,8 @@ impl BallEventDispatcher {
                     position,
                 )));
             }
-            BallEvent::CarryEnded(carrier_id, start, end) => {
-                Self::credit_carry(carrier_id, start, end, field, context);
+            BallEvent::CarryEnded(carrier_id, start, end, opponents) => {
+                Self::credit_carry(carrier_id, start, end, opponents, field, context);
             }
             BallEvent::FirstTouchFailed(receiver_id, passer_id, is_miscontrol) => {
                 Self::dispatch_first_touch_failed(
@@ -266,7 +240,7 @@ impl BallEventDispatcher {
                     .ball
                     .note_possession_source(receiver_id, PossessionSource::PassReception);
             }
-            BallEvent::Intercepted(interceptor_id, _, _) => {
+            BallEvent::Intercepted(interceptor_id) => {
                 field
                     .ball
                     .note_possession_source(interceptor_id, PossessionSource::Interception);
@@ -354,8 +328,6 @@ impl BallEventDispatcher {
 
     fn dispatch_intercepted(
         interceptor_id: u32,
-        passer_id: Option<u32>,
-        was_live_shot: bool,
         field: &mut MatchField,
         context: &MatchContext,
         out: &mut EventCollection,
@@ -367,12 +339,6 @@ impl BallEventDispatcher {
         let astray = field.ball.pass_went_astray();
         field.ball.clear_pending_pass_metadata();
 
-        // Stamp the giveaway tracker only for genuine pass
-        // interceptions (the ball was on a live pass when the
-        // opponent picked it off). Shot-block interceptions
-        // (try_block_shot also fires Intercepted) don't have a
-        // pending pass and shouldn't charge the shooter as
-        // having "given the ball away".
         if let Some(passer) = pending_passer {
             if astray {
                 PlayerEventDispatcher::lose_ball(passer, LapseFamily::Pass, field, context);
@@ -397,8 +363,6 @@ impl BallEventDispatcher {
                     }
                 }
             }
-        } else if let Some(prev_id) = passer_id {
-            let _ = prev_id; // shot-block path; no giveaway stamp
         }
         // Pressure snapshot consumed — clear so a later
         // unrelated interception doesn't reuse it.
@@ -406,16 +370,9 @@ impl BallEventDispatcher {
 
         if let Some(player) = field.get_player_mut(interceptor_id) {
             let zone = PlayerEventDispatcher::zone_for_player(player, ball_pos, context);
-            if was_live_shot {
-                player.statistics.add_block();
-                if let Some(zone) = zone {
-                    player.statistics.note_block_zone(zone);
-                }
-            } else {
-                player.statistics.interceptions += 1;
-                if let Some(zone) = zone {
-                    player.statistics.note_interception_zone(zone);
-                }
+            player.statistics.interceptions += 1;
+            if let Some(zone) = zone {
+                player.statistics.note_interception_zone(zone);
             }
         }
         out.add(Event::PlayerEvent(PlayerEvent::ClaimBall(interceptor_id)));
@@ -509,14 +466,20 @@ impl BallEventDispatcher {
         carrier_id: u32,
         start: Vector3<f32>,
         end: Vector3<f32>,
+        opponents: [Option<Vector3<f32>>; 3],
         field: &mut MatchField,
         context: &MatchContext,
     ) {
         let Some(carry) = Self::carry_progress(carrier_id, start, end, field, context) else {
             return;
         };
-        let (credited_beats, failed_beats) = Self::carry_beats(&carry, start, end, field, context);
-        Self::credit_carry_stats(&carry, credited_beats, failed_beats, field);
+        // A winger can beat his marker across the pitch as well as down it.
+        let beaten = if !carry.dispossessed_by_opponent {
+            Self::count_beaten_on_carry_path(start, end, opponents.into_iter().flatten())
+        } else {
+            0
+        };
+        Self::credit_carry_stats(&carry, beaten, field);
     }
 
     /// What the carry was worth on the pitch: forward progress, thirds,
@@ -534,10 +497,7 @@ impl BallEventDispatcher {
             (s, p.team_id)
         };
         let field_w = context.field_size.width as f32;
-        let forward_progress = side.forward_delta(start.x, end.x);
-        if forward_progress <= 0.0 {
-            return None;
-        }
+        let forward_progress = side.forward_delta(start.x, end.x).max(0.0);
         let end_in_final_third = side.attacking_progress_x(end.x, field_w) >= 2.0 / 3.0;
         let start_in_final_third = side.attacking_progress_x(start.x, field_w) >= 2.0 / 3.0;
         let is_home = side == PlayerSide::Left;
@@ -545,7 +505,8 @@ impl BallEventDispatcher {
         // Only a carry that ends in the opponents' half: running the ball
         // out of defence is not progression.
         let reach = field.ball.pass_reach.furthest(carrier_team_id);
-        let is_progressive = side.attacking_progress_x(end.x, field_w) >= 0.5
+        let is_progressive = forward_progress > 0.0
+            && side.attacking_progress_x(end.x, field_w) >= 0.5
             && Progression::is_progressive(side, start, end, reach, field_w, &opp_box);
         let started_outside_box = !opp_box.contains(&start);
         let ended_in_box = opp_box.contains(&end);
@@ -563,7 +524,6 @@ impl BallEventDispatcher {
             .unwrap_or(false);
         Some(CarryProgress {
             carrier_id,
-            carrier_team_id,
             forward_progress,
             end_in_final_third,
             start_in_final_third,
@@ -574,112 +534,8 @@ impl BallEventDispatcher {
         })
     }
 
-    /// Resolve each man the carrier physically ran past as a real 1v1 duel,
-    /// and say how many beats he won and lost.
-    fn carry_beats(
-        carry: &CarryProgress,
-        start: Vector3<f32>,
-        end: Vector3<f32>,
-        field: &MatchField,
-        context: &MatchContext,
-    ) -> (u16, u16) {
-        // Successful-dribble producer: find opponents who were on the
-        // carry line between start and end (carrier physically ran past
-        // their pressure cone). Defenders sitting right at the start or
-        // right at the end are excluded — neither was "beaten".
-        let beaten_ids = if !carry.dispossessed_by_opponent && carry.forward_progress >= 12.0 {
-            Self::beaten_ids_on_carry_path(
-                start,
-                end,
-                // Only a man who was challenging him: a carry past somebody
-                // standing off is a run, and counting it made every forward
-                // spell a take-on — 260 a match against a real 20-45.
-                field
-                    .players
-                    .iter()
-                    .filter(|p| p.team_id != carry.carrier_team_id && p.state.is_challenging())
-                    .map(|p| (p.id, p.position)),
-            )
-        } else {
-            Vec::new()
-        };
-
-        // Resolve each geometric beat as a real 1v1 duel (FM-parity
-        // skill pass, 2026-07): the previously carrier-only credit
-        // curve ignored WHO was beaten — running past a Van Dijk paid
-        // the same as running past a fourth-tier fullback. The wired
-        // `DribbleDuelResolver` weighs the full attacker profile
-        // (dribbling / technique / flair / agility / acceleration /
-        // balance / composure / decisions + traits) against the full
-        // defender profile (tackling / positioning / anticipation /
-        // marking / strength / balance / agility / concentration +
-        // traits), all through `effective_skill` so fatigue bites.
-        //
-        // Stat-only wiring: possession, foul events, and the carry
-        // physics stay untouched — the duel decides how the beat is
-        // recorded. Clean / heavy-touch beats credit a successful
-        // dribble, tackled / loose outcomes a failed one, and foul
-        // flavours record neither (no live foul fires on this path,
-        // and a fouled take-on is neither complete nor failed).
-        let minute = (context.total_match_time / 60_000) as u32;
-        let field_h = context.field_size.height as f32;
-        let wide_margin = field_h * 0.2;
-        let carry_seed = context.current_tick();
-        let mut credited_beats: u16 = 0;
-        let mut failed_beats: u16 = 0;
-        if let Some(carrier) = field.players.iter().find(|p| p.id == carry.carrier_id) {
-            // Deterministic per-beat roll: same carry must produce the
-            // same dribble credit on re-simulation. Each beat gets its
-            // own sub-seed mixed from (tick × carrier × beat-index) so
-            // consecutive beats stay independent.
-            for (beat_idx, defender_id) in beaten_ids.iter().enumerate() {
-                let Some(defender) = field.players.iter().find(|p| p.id == *defender_id) else {
-                    continue;
-                };
-                let second_defender_cover = field.players.iter().any(|p| {
-                    p.team_id != carry.carrier_team_id
-                        && p.id != *defender_id
-                        && (p.position - defender.position).magnitude() < 8.0
-                });
-                let y = defender.position.y;
-                let isolated_wide =
-                    !second_defender_cover && (y < wide_margin || y > field_h - wide_margin);
-                let duel_ctx = DuelContext {
-                    attacker_running_at_speed: carry.forward_progress >= 40.0,
-                    defender_squared_up: false,
-                    isolated_wide,
-                    second_defender_cover,
-                    crowded_central: beaten_ids.len() >= 2 && !isolated_wide,
-                    minute,
-                    pitch_success: context.conditions.dribble_success,
-                    pitch_control: context.conditions.dribble_control,
-                };
-                let seed = carry_seed.wrapping_mul(0x9E3779B97F4A7C15)
-                    ^ (carry.carrier_id as u64).wrapping_mul(0xBF58476D1CE4E5B9)
-                    ^ (beat_idx as u64).wrapping_mul(0x94D049BB133111EB);
-                let roll = ((seed >> 11) & 0xFFFFFF) as f32 / 16_777_215.0;
-                let resolution = DribbleDuelResolver::resolve(carrier, defender, duel_ctx, roll);
-                match resolution.outcome {
-                    DribbleOutcome::BeatManClean | DribbleOutcome::BeatManButHeavyTouch => {
-                        credited_beats = credited_beats.saturating_add(1);
-                    }
-                    DribbleOutcome::TackledClean | DribbleOutcome::LosesBallLoose => {
-                        failed_beats = failed_beats.saturating_add(1);
-                    }
-                    DribbleOutcome::WinsFoul | DribbleOutcome::CommitsFoul => {}
-                }
-            }
-        }
-        (credited_beats, failed_beats)
-    }
-
-    /// Write the carry and its beats onto the carrier's statistics.
-    fn credit_carry_stats(
-        carry: &CarryProgress,
-        credited_beats: u16,
-        failed_beats: u16,
-        field: &mut MatchField,
-    ) {
+    /// Record the carry and the challengers actually beaten.
+    fn credit_carry_stats(carry: &CarryProgress, credited_beats: u16, field: &mut MatchField) {
         if let Some(carrier) = field.get_player_mut(carry.carrier_id) {
             carrier.statistics.carry_distance = carrier
                 .statistics
@@ -698,72 +554,31 @@ impl BallEventDispatcher {
             for _ in 0..credited_beats {
                 carrier.statistics.add_successful_dribble();
             }
-            // Beats the duel resolved against the carrier are credited
-            // as ATTEMPTED dribbles — the carrier tried to beat a
-            // defender and didn't come out clean. This gives the
-            // rating's `failed_drib` drag a signal for low-skill
-            // carriers who keep running at defenders and losing.
-            for _ in 0..failed_beats {
-                carrier.statistics.add_failed_dribble();
-            }
         }
     }
 
-    /// Opponents the carrier physically ran past on this carry.
-    /// Geometry-only: an opponent is "beaten" if their CURRENT position
-    /// projects onto the carry line between start and end (window
-    /// `[3u .. carry_len - 4u]`) and is within a 5u lateral pressure
-    /// cone of that line. Approximate — opponents move during the carry
-    /// too — but a deterministic signal that low-HQ ball carriers who
-    /// can't beat anyone will lack and elite ball-carriers will
-    /// accumulate. Capped at 3 per single carry: nobody beats 4+
-    /// defenders in one run. Returns the beaten opponents' ids so the
-    /// caller can resolve each beat against that defender's actual
-    /// skill profile.
-    fn beaten_ids_on_carry_path(
-        start: Vector3<f32>,
-        end: Vector3<f32>,
-        opponents: impl Iterator<Item = (u32, Vector3<f32>)>,
-    ) -> Vec<u32> {
-        let carry_vec = end - start;
-        let carry_len = carry_vec.magnitude();
-        if carry_len < 10.0 {
-            return Vec::new();
-        }
-        let carry_dir = carry_vec / carry_len;
-        let mut beaten: Vec<u32> = Vec::new();
-        for (opp_id, opp_pos) in opponents {
-            if beaten.len() >= 3 {
-                break;
-            }
-            let to_opp = opp_pos - start;
-            let along = to_opp.dot(&carry_dir);
-            if along < 3.0 || along > carry_len - 4.0 {
-                continue;
-            }
-            let proj = start + carry_dir * along;
-            let perpendicular = (opp_pos - proj).magnitude();
-            if perpendicular < 5.0 {
-                beaten.push(opp_id);
-            }
-        }
-        beaten
-    }
-
-    /// Test-only counting view of [`Self::beaten_ids_on_carry_path`] —
-    /// the geometry fixtures assert on counts, not identities.
-    #[cfg(test)]
+    /// Check the marker's position when he challenged. By the time the
+    /// carrier releases, a beaten defender may have recovered or turned.
     fn count_beaten_on_carry_path(
         start: Vector3<f32>,
         end: Vector3<f32>,
         opponent_positions: impl Iterator<Item = Vector3<f32>>,
     ) -> u16 {
-        Self::beaten_ids_on_carry_path(
-            start,
-            end,
-            opponent_positions.enumerate().map(|(i, p)| (i as u32, p)),
-        )
-        .len() as u16
+        let path = (end - start).xy();
+        let length = path.norm();
+        if length < 10.0 {
+            return 0;
+        }
+        let direction = path / length;
+        opponent_positions
+            .filter(|pos| {
+                let offset = (pos - start).xy();
+                let along = offset.dot(&direction);
+                (3.0..=length - 4.0).contains(&along)
+                    && (offset - direction * along).norm_squared() < 8.0 * 8.0
+            })
+            .take(3)
+            .count() as u16
     }
 }
 
@@ -791,7 +606,7 @@ mod tests {
     #[test]
     fn beaten_counts_opponent_on_carry_line() {
         // 30u carry from (10,100) to (40,100). An opponent at (25,102)
-        // is on the line, between the cutoffs, within 5u lateral → one
+        // is on the line, between the cutoffs, within one metre → one
         // beaten defender.
         let opps = [v(25.0, 102.0)];
         let r = BallEventDispatcher::count_beaten_on_carry_path(
@@ -825,7 +640,7 @@ mod tests {
 
     #[test]
     fn beaten_excludes_opponent_outside_lateral_cone() {
-        // Opponent on the line direction but 8u to the side — not on
+        // Opponent on the line direction but 10u to the side — not on
         // the pressure cone, didn't have to be beaten.
         let opps = [v(25.0, 110.0)];
         let r = BallEventDispatcher::count_beaten_on_carry_path(

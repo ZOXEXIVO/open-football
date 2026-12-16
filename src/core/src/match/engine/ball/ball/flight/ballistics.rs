@@ -3,6 +3,36 @@ use crate::r#match::engine::ball::ball::{AerialReach, Ball};
 use crate::r#match::engine::environment::EnvModifiers;
 use nalgebra::Vector3;
 
+/// One step along a projected flight. Any change in position, velocity
+/// or spin forces a fresh projection, including deflections and saves.
+#[derive(Clone, Copy, PartialEq)]
+struct FlightSample {
+    position: Vector3<f32>,
+    velocity: Vector3<f32>,
+    spin: Vector3<f32>,
+}
+
+impl FlightSample {
+    fn advance(&mut self) {
+        let speed = Ball::flight_speed(self.velocity);
+        if speed > AIR_DRAG_FLOOR {
+            self.velocity -= (AIR_DRAG_PER_TICK * speed) * self.velocity;
+        }
+        self.velocity.z -= GRAVITY_PER_TICK;
+        self.velocity += SpinModel::magnus_accel(self.spin, self.velocity);
+        self.spin = SpinModel::decayed(self.spin);
+        self.position += self.velocity;
+        if self.position.z < 0.0 {
+            self.position.z = 0.0;
+        }
+    }
+}
+
+pub(crate) struct LandingForecast {
+    expected: FlightSample,
+    landing: Vector3<f32>,
+}
+
 /// Per-tick rolling-friction decay for a ball on the ground: each tick
 /// its horizontal speed is multiplied by `1 - GROUND_FRICTION`.
 ///
@@ -498,38 +528,65 @@ impl Ball {
         velocity: Vector3<f32>,
         spin: Vector3<f32>,
     ) -> Vector3<f32> {
+        Self::project_landing(FlightSample {
+            position: from,
+            velocity,
+            spin,
+        })
+        .0
+    }
+
+    /// An uninterrupted flight has the same landing point at its next
+    /// sample. Stop reusing it at ground contact, where the allowance of
+    /// one future bounce starts over, or if the solver ran out of ticks.
+    pub fn update_landing_cache(&mut self) {
+        if self.position.z <= 0.1 || self.current_owner.is_some() {
+            self.landing_forecast = None;
+            self.cached_landing_position = self.position;
+            return;
+        }
+        let mut sample = FlightSample {
+            position: self.position,
+            velocity: self.velocity,
+            spin: self.spin,
+        };
+        let (landing, complete) = match &self.landing_forecast {
+            Some(forecast) if forecast.expected == sample => (forecast.landing, true),
+            _ => Self::project_landing(sample),
+        };
+        self.cached_landing_position = self.bounded_landing(landing);
+        self.landing_forecast = complete.then(|| {
+            sample.advance();
+            LandingForecast {
+                expected: sample,
+                landing,
+            }
+        });
+    }
+
+    fn project_landing(mut sample: FlightSample) -> (Vector3<f32>, bool) {
         /// Long enough for the highest ball in football and its bounce.
         const MAX_TICKS: u32 = 900;
-        let mut v = velocity;
-        let mut p = from;
-        let mut s = spin;
         let mut bounced = false;
         for _ in 0..MAX_TICKS {
-            if p.z <= 0.0 && v.z < 0.0 {
+            let p = sample.position;
+            if p.z <= 0.0 && sample.velocity.z < 0.0 {
                 if bounced {
-                    break;
+                    return (Vector3::new(p.x, p.y, 0.0), true);
                 }
                 bounced = true;
-                p.z = 0.0;
-                Self::bounce_on_turf(&mut v, &mut s);
+                sample.position.z = 0.0;
+                Self::bounce_on_turf(&mut sample.velocity, &mut sample.spin);
             }
-            if p.z <= 0.1 && v.z <= 0.0 {
-                break;
+            if p.z <= 0.1 && sample.velocity.z <= 0.0 {
+                return (Vector3::new(p.x, p.y, 0.0), true);
             }
-            let speed = Self::flight_speed(v);
-            if speed > AIR_DRAG_FLOOR {
-                let decay = AIR_DRAG_PER_TICK * speed;
-                v -= decay * v;
-            }
-            v.z -= GRAVITY_PER_TICK;
-            v += SpinModel::magnus_accel(s, v);
-            s = SpinModel::decayed(s);
-            p += v;
-            if p.z < 0.0 {
-                p.z = 0.0;
-            }
+            sample.advance();
         }
-        Vector3::new(p.x, p.y, 0.0)
+        (
+            Vector3::new(sample.position.x, sample.position.y, 0.0),
+            false,
+        )
     }
 
     /// **Where a ball in flight really crosses the plane `x = plane_x`**,

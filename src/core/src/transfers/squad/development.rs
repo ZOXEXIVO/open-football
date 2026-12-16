@@ -8,6 +8,7 @@ use crate::TeamType;
 use crate::club::board::mandate::{MandatePurpose, ProspectDestination};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::transfers::TransferListingType;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::offer::ArrivalTerm;
 use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline, LoanSupport};
@@ -397,6 +398,7 @@ impl ProjectGroup {
 /// A player may occur in several sources (academy, monitor, staged loan,
 /// accepted offer) but earns one staff workload and one claim on football.
 pub(crate) struct DevelopmentCapacity<'a> {
+    owner: u32,
     pub(crate) youth: YouthRecruitment,
     country: Option<&'a Country>,
     borrowers: Vec<Borrower>,
@@ -500,6 +502,7 @@ impl<'a> DevelopmentCapacity<'a> {
                 });
         let reserved: f64 = club.transfer_plan.vacancies.iter().map(|v| v.reserve).sum();
         let mut cap = Self {
+            owner: club.id,
             youth: YouthRecruitment::at(club, date),
             country: None,
             borrowers: Vec::new(),
@@ -736,7 +739,10 @@ impl<'a> DevelopmentCapacity<'a> {
     pub(crate) fn for_placement(mut self, player: &Player, date: NaiveDate) -> Self {
         let fee = self
             .country
-            .and_then(|c| c.transfer_market.get_listing_by_player(player.id))
+            .and_then(|c| {
+                c.transfer_market
+                    .public_listing(self.owner, player.id, TransferListingType::Loan)
+            })
             .map_or(0.0, |l| {
                 FormattingUtils::round_fee(l.asking_price.amount * LoanMoney::OFFER_SHARE)
             });

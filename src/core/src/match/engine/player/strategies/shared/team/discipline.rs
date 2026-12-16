@@ -159,12 +159,11 @@ impl ShapeDiscipline {
 
         let anchor = ctx.team().my_anchor();
         let to_anchor = anchor - ctx.player.position;
-        let lag = to_anchor.magnitude();
         // What the shape FEELS, which is not the plain distance — see
         // [`LATERAL_URGENCY`]. Zero lag gives zero felt lag, so the early
         // return still guards the division below.
         let felt = if MatchContext::shape_fix_off() {
-            lag
+            to_anchor.magnitude()
         } else {
             (to_anchor.x * to_anchor.x
                 + to_anchor.y * to_anchor.y * LATERAL_URGENCY * LATERAL_URGENCY)
@@ -195,7 +194,7 @@ impl ShapeDiscipline {
         // (`ShapeTempo`), which is flat out only when the play needs it.
         let speed = ShapeTempo::recall_pace(ctx, anchor)
             .unwrap_or_else(|| ctx.player.max_speed_with_condition_cached());
-        let recall = (to_anchor / lag) * speed;
+        let recall = (to_anchor / to_anchor.magnitude()) * speed;
 
         (velocity * (1.0 - pull) + recall * pull, pull)
     }

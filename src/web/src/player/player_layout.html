@@ -283,24 +283,43 @@
 
     window.playerTransfer = function(pid) {
         dd.classList.remove('fm-dd-open');
-        var fields = [destinationClubField()];
-        if (!isFreeAgent) {
-            fields.push({ name: 'fee', label: '{{ i18n.t("transfer_fee") }}', type: 'number', placeholder: '0', value: '0' });
-        }
-        OpenFootballDialog.open({
-            title: '{{ i18n.t("transfer_player") }}',
-            fields: fields,
-            confirmText: '{{ i18n.t("transfer") }}',
-            cancelText: '{{ i18n.t("cancel") }}',
-            onConfirm: function(data) {
-                if (!data.to_club_id) return;
-                fetch('/api/players/' + pid + '/transfer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ to_club_id: parseInt(data.to_club_id), fee: isFreeAgent ? 0 : (parseInt(data.fee) || 0) })
-                }).then(function() { refreshContent(); });
+
+        function openTransferDialog(fee) {
+            var fields = [destinationClubField()];
+            if (!isFreeAgent) {
+                fields.push({ name: 'fee', label: '{{ i18n.t("transfer_fee") }}', type: 'number', placeholder: '0', value: String(fee) });
             }
-        });
+            OpenFootballDialog.open({
+                title: '{{ i18n.t("transfer_player") }}',
+                fields: fields,
+                confirmText: '{{ i18n.t("transfer") }}',
+                cancelText: '{{ i18n.t("cancel") }}',
+                onConfirm: function(data) {
+                    if (!data.to_club_id) return;
+                    fetch('/api/players/' + pid + '/transfer', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ to_club_id: parseInt(data.to_club_id), fee: isFreeAgent ? 0 : (parseInt(data.fee) || 0) })
+                    }).then(function() { refreshContent(); });
+                }
+            });
+        }
+
+        if (isFreeAgent) {
+            openTransferDialog(0);
+            return;
+        }
+
+        fetch('/api/players/' + pid + '/value')
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(payload) {
+                var value = payload && payload.value;
+                var fee = typeof value === 'number' && isFinite(value)
+                    ? Math.max(0, Math.round(value))
+                    : 0;
+                openTransferDialog(fee);
+            })
+            .catch(function() { openTransferDialog(0); });
     };
 
     window.playerLoan = function(pid) {

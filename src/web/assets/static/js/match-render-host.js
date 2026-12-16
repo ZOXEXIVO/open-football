@@ -267,19 +267,32 @@ class ReplayAudio {
         const output = this.context.createStereoPanner();
         output.pan.value = Math.max(-1, Math.min(1, command.pan));
         output.connect(this.master);
-        const at = this.context.currentTime + Math.max(command.delay ?? 0, 0.006);
+        const source = this.context.createBufferSource();
+        this.noise ??= this.weave();
+        source.buffer = this.noise;
+        // Restore the mixer's f32 delay so both paths start on the same sample.
+        const at = this.context.currentTime + Math.max(Math.fround(command.delay ?? 0), 0.006);
+        let duration = 0;
         if (command.action === "net") {
-            this.edge(output, at, command.offset, 3000, 0.5, 0.45, 0.012, 0.34);
+            this.band(source, this.envelope(output, at, 0.45, 0.012, 0.34), 3000, 0.5);
+            duration = 0.40;
         } else {
             const knock = command.knock;
             const thump = this.context.createOscillator();
-            thump.frequency.setValueAtTime(knock.from, at);
-            thump.frequency.exponentialRampToValueAtTime(knock.to, at + knock.fall);
-            thump.connect(this.envelope(output, at, knock.level, 0.003, knock.fall * 1.8));
+            thump.frequency.setValueAtTime(knock.body, at);
+            thump.frequency.exponentialRampToValueAtTime(knock.settled, at + knock.settle_time);
+            thump.connect(this.envelope(output, at, knock.level, knock.attack, knock.pulse));
             thump.start(at);
-            thump.stop(at + knock.fall * 2 + 0.02);
-            this.edge(output, at, command.offset, knock.edge, knock.q, knock.level * knock.edge_mix, 0.0015, knock.snap);
+            thump.stop(at + knock.pulse);
+
+            for (const band of knock.bands) {
+                const gain = this.envelope(output, at, band.level, band.attack, band.decay);
+                this.band(source, gain, band.hz, band.q);
+                duration = Math.max(duration, band.decay);
+            }
         }
+        source.start(at, command.offset);
+        source.stop(at + duration);
     }
 
     envelope(output, at, level, attack, decay) {
@@ -291,17 +304,12 @@ class ReplayAudio {
         return gain;
     }
 
-    edge(output, at, offset, frequency, q, level, attack, decay) {
-        const source = this.context.createBufferSource();
+    band(source, gain, frequency, q) {
         const filter = this.context.createBiquadFilter();
-        this.noise ??= this.weave();
-        source.buffer = this.noise;
         filter.type = "bandpass";
         filter.frequency.value = frequency;
         filter.Q.value = q;
-        source.connect(filter).connect(this.envelope(output, at, level, attack, decay));
-        source.start(at, offset);
-        source.stop(at + decay + 0.06);
+        source.connect(filter).connect(gain);
     }
 }
 

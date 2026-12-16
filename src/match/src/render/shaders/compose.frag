@@ -33,8 +33,10 @@ vec3 filtered(vec3 centre) {
 }
 
 void main() {
-    vec3 centre = texture(scene, uv).rgb;
-    vec3 c = fxaa ? filtered(centre) : centre;
+    vec4 centre = texture(scene, uv);
+    // Stroke coverage is already antialiased. Filtering it again cuts
+    // notches into thin lines as they cross between pixel rows.
+    vec3 c = fxaa && centre.a == 1.0 ? filtered(centre.rgb) : centre.rgb;
     vec4 panel = texture(captions, uv);
     c = panel.rgb + c * (1.0 - panel.a);
     vec3 srgb = mix(c * 12.92, 1.055 * pow(c,vec3(1.0/2.4)) - 0.055, greaterThan(c,vec3(0.0031308)));

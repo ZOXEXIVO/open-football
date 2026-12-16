@@ -1,5 +1,5 @@
 use crate::handlers::ProcessContractHandler;
-use crate::{Player, PlayerMailboxResult, PlayerResult, PlayerSquadStatus};
+use crate::{Player, PlayerMailboxResult, PlayerResult, PlayerSquadStatus, Team, TeamType};
 use chrono::NaiveDate;
 use std::collections::VecDeque;
 
@@ -13,8 +13,28 @@ pub enum PlayerMessageType {
     ContractProposal(PlayerContractProposal),
 }
 
+/// The employer offering the deal. The squad used to price wages can
+/// have a different reputation, particularly for a reserve or youth player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenewingClub {
+    pub id: u32,
+    pub standing: Option<f32>,
+}
+
+impl RenewingClub {
+    pub(crate) fn of(id: u32, team: Option<&Team>) -> Self {
+        let standing = team
+            .filter(|t| t.team_type == TeamType::Main && t.club_id == id)
+            .map(|t| t.reputation.market_value_score())
+            .filter(|score| *score > 0)
+            .map(|score| score as f32 / 10_000.0);
+        Self { id, standing }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayerContractProposal {
+    pub renewing_club: Option<RenewingClub>,
     pub salary: u32,
     pub years: u8,
     /// Staff negotiation skill (man_management, 0-20). Higher = more persuasive.
@@ -91,6 +111,7 @@ impl PlayerContractProposal {
         release_clause: Option<u32>,
     ) -> Self {
         Self {
+            renewing_club: None,
             salary,
             years,
             negotiation_skill,

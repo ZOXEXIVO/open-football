@@ -3,6 +3,7 @@
 mod flight;
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::BallRoll;
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::goalkeepers::states::shared::{
     KeeperAerialClaim, KeeperOneOnOne, KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition,
     KeeperSweepLimit,
@@ -70,14 +71,20 @@ impl Stride {
 
     /// Time to turn, build speed and plant. The peak comes from the sum of
     /// the acceleration and stopping distances, capped by the running speed.
-    fn arrival(&self, player: &MatchPlayer, delta: Vector3<f32>, reach: f32, cap: f32) -> f32 {
-        let gap = (delta.norm() - reach).max(0.0);
+    fn arrival(
+        &self,
+        player: &MatchPlayer,
+        delta: Vector3<f32>,
+        reach: f32,
+        cap: f32,
+        deadline: f32,
+    ) -> f32 {
+        let distance = delta.norm();
+        let gap = (distance - reach).max(0.0);
         if gap < 0.01 {
             return 0.0;
         }
-        let axis = delta.normalize();
-        let facing = player.keeper_motion.map_or(axis, |m| m.facing);
-        let turn = facing.dot(&axis).clamp(-1.0, 1.0).acos() / self.turn;
+        let axis = delta / distance;
         let speed = player.velocity.dot(&axis);
         let loss = (-speed).max(0.0) / self.brake;
         let initial = speed.max(0.0).min(cap);
@@ -91,6 +98,13 @@ impl Stride {
         let brake = peak / self.brake;
         let cruise =
             (gap - 0.5 * ((initial + peak) * build + peak * brake)).max(0.0) / peak.max(0.01);
+        // The meeting search only needs a yes/no answer. Even an instant
+        // turn misses this sample, so skip the angle for unreachable points.
+        if loss + build + cruise + brake > deadline {
+            return f32::INFINITY;
+        }
+        let facing = player.keeper_motion.map_or(axis, |m| m.facing);
+        let turn = facing.dot(&axis).clamp(-1.0, 1.0).acos() / self.turn;
         turn.max(loss) + build + cruise + brake
     }
 }
@@ -123,7 +137,13 @@ impl KeeperMotion {
             player.player_attributes.condition,
             GoalkeeperSpeedContext::Active,
         );
-        Stride::of(player).arrival(player, Self::flat(point - player.position), reach, cap)
+        Stride::of(player).arrival(
+            player,
+            Self::flat(point - player.position),
+            reach,
+            cap,
+            f32::INFINITY,
+        )
     }
 
     fn flat(mut v: Vector3<f32>) -> Vector3<f32> {
@@ -133,14 +153,30 @@ impl KeeperMotion {
 
     /// Intersect the actual decaying roll with the turn and plant time.
     pub(crate) fn meeting(ctx: &StateProcessingContext) -> Vector3<f32> {
+        Self::ground_interception(ctx).0
+    }
+
+    /// Steering still needs an aim when a pass is beyond reach. A keeper
+    /// deciding to leave goal also needs to know if he can make contact.
+    pub(crate) fn ground_interception(ctx: &StateProcessingContext) -> (Vector3<f32>, bool) {
         let ball = &ctx.tick_context.positions.ball;
         let start = Self::flat(ball.position);
         let velocity = Self::flat(ball.velocity);
         let speed = velocity.norm();
         let Some(axis) = velocity.try_normalize(BallRoll::STOPPED) else {
-            return start;
+            return (start, true);
         };
         let at = |t| start + axis * BallRoll::distance(speed, t);
+        let player = ctx.player;
+        let stride = Stride::of(player);
+        let cap = player.skills.goalkeeper_max_speed(
+            player.player_attributes.condition,
+            GoalkeeperSpeedContext::Active,
+        );
+        let arrives = |when| {
+            let delta = Self::flat(at(when) - player.position);
+            stride.arrival(player, delta, 5.0, cap, when) <= when
+        };
         let mut lo = 0.0;
         // A fast pass may be within a stride for only a few ticks. Search up to
         // its closest point before considering a chase beyond the keeper.
@@ -154,21 +190,26 @@ impl KeeperMotion {
         // Crossing deliveries can enter and leave reach before stopping.
         for n in 1..=8 {
             let when = hi * n as f32 / 8.0;
-            if Self::arrival(ctx.player, at(when), 5.0) <= when {
+            if arrives(when) {
                 hi = when;
                 break;
             }
             lo = when;
         }
+        // No sample was reachable. The last sample was hi itself, so
+        // bisecting the now empty interval would just test it five times.
+        if lo == hi {
+            return (at(hi), hi >= BallRoll::rest_ticks(speed));
+        }
         for _ in 0..5 {
             let mid = (lo + hi) * 0.5;
-            if Self::arrival(ctx.player, at(mid), 5.0) <= mid {
+            if arrives(mid) {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
-        at(hi)
+        (at(hi), true)
     }
 
     /// A keeper stranded beyond the near post needs to recover the
@@ -194,6 +235,59 @@ impl KeeperMotion {
         );
         let threshold = if returning { 12.0 } else { 28.0 };
         ((p.position.y - point.y).abs() > threshold).then_some(point)
+    }
+
+    /// Cover a misplaced back-pass with the feet, even if its intended
+    /// receiver still has priority. Slide across the passing lane at the
+    /// keeper's depth, keeping the goal behind him.
+    pub(crate) fn backpass_cover(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let flight = &ctx.tick_context.ball;
+        let (kicker, team) = flight.deliberate_kick_by?;
+        if !matches!(
+            ctx.player.state,
+            PlayerState::Goalkeeper(
+                GoalkeeperState::Standing
+                    | GoalkeeperState::Walking
+                    | GoalkeeperState::PreparingForSave
+                    | GoalkeeperState::ReturningToGoal
+                    | GoalkeeperState::ComingOut
+                    | GoalkeeperState::TakeBall
+            )
+        ) {
+            return None;
+        }
+        if team != ctx.player.team_id
+            || kicker == ctx.player.id
+            || flight.is_owned
+            || flight.cached_shot_target.is_some()
+            || flight.restart_taker.is_some()
+        {
+            return None;
+        }
+        let ball = &ctx.tick_context.positions.ball;
+        let goal = ctx.ball().direction_to_own_goal();
+        let depth = ball.position.x - goal.x;
+        if depth.abs() > 176.0
+            || depth * ball.velocity.x >= 0.0
+            || ball.position.z > KeeperAerialClaim::MIN_HEIGHT
+        {
+            return None;
+        }
+        let to_line = -depth / ball.velocity.x;
+        let y = ball.position.y + to_line * ball.velocity.y;
+        let speed = ball.velocity.xy().norm();
+        if (y - goal.y).abs() > GOAL_WIDTH || speed * to_line > BallRoll::range(speed) {
+            return None;
+        }
+        // If it is already past him, cover the line itself. Never follow
+        // the pass out of the six-yard box.
+        let station = (ctx.player.position.x - goal.x).abs().min(44.0);
+        let fraction = (station / depth.abs()).min(0.85);
+        Some(Vector3::new(
+            goal.x + fraction * depth,
+            y + fraction * (ball.position.y - y),
+            0.0,
+        ))
     }
 
     fn destination(
@@ -222,6 +316,9 @@ impl KeeperMotion {
         // handler has already applied the reaction delay and step speed.
         if ball.cached_shot_target.is_some() && state != GoalkeeperState::GettingUp {
             return (KeeperIntent::Set, None);
+        }
+        if let Some(point) = Self::backpass_cover(ctx) {
+            return (KeeperIntent::Approach, Some(point));
         }
         if ball.current_owner == Some(player.id)
             && ball.controlled_by != Some(player.id)

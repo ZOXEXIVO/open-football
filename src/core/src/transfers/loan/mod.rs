@@ -25,6 +25,9 @@ mod support;
 pub(crate) use support::Contribution;
 pub use support::LoanSupport;
 mod term;
+mod valuation;
+pub(crate) use valuation::LoanOpening;
+pub use valuation::{LoanFeeReview, LoanValuation};
 #[cfg(test)]
 mod tests;
 
@@ -541,10 +544,10 @@ impl LoanPipeline {
         player_id: u32,
         date: NaiveDate,
     ) -> bool {
-        let existing = country.transfer_market.get_listing_by_player(player_id);
-        if existing.is_some_and(|row| !row.available_loan_from(club_id)) {
-            return false;
-        }
+        let existing =
+            country
+                .transfer_market
+                .public_listing(club_id, player_id, TransferListingType::Loan);
         let Some(club) = country.club(club_id) else {
             return false;
         };
@@ -563,7 +566,7 @@ impl LoanPipeline {
             return false;
         };
         if player.is_on_loan()
-            || player.move_is_agreed()
+            || player.statuses.has(PlayerStatusType::Trn)
             || player.contract.is_none()
             || club.transfer_plan.loan_withdrawals.contains(&player_id)
             || (existing.is_some()
@@ -606,14 +609,20 @@ impl LoanPipeline {
                 }
             };
 
-            country.transfer_market.add_listing(TransferListing::new(
+            let mut row = TransferListing::new(
                 player_id,
                 club.id,
                 team_id,
                 asking_price,
                 date,
                 TransferListingType::Loan,
-            ));
+            );
+            row.reason = Some(
+                row.recorded_reason(player)
+                    .unwrap_or(candidate.reason.as_i18n_key())
+                    .to_owned(),
+            );
+            country.transfer_market.add_listing(row);
         }
 
         if let Some(club) = country.clubs.iter_mut().find(|c| c.id == club_id) {

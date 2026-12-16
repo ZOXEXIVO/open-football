@@ -77,15 +77,6 @@ impl Surface {
 
 impl Style {
     pub(super) fn mesh(&self, upkeep: Upkeep, cell: f32) -> SurfaceMesh {
-        let mut sward = Sward {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            tints: Vec::new(),
-            ground: Vec::new(),
-            indices: Vec::new(),
-            upkeep,
-        };
         let colour = self.colour();
         let lengthwise = self.pattern == Pattern::Longitudinal;
         let span = if lengthwise {
@@ -94,7 +85,6 @@ impl Style {
             Vec2::new(Field::LENGTH, Field::WIDTH)
         };
         let count = self.bands.max(1);
-        let width = span.x / count as f32;
         let offset = Vec2::new(self.seed as f32 * 3.71, self.seed as f32 * 1.93);
         let turned = Vec3::ONE + (upkeep.mow() - Vec3::ONE) * self.contrast;
         let rolls: Vec<f32> = (0..count)
@@ -111,119 +101,29 @@ impl Style {
                 }
         };
         // Shared boundaries keep the surface closed. Outermost boundaries stay fixed.
-        let drift = |boundary: usize, along: f32| {
-            if boundary == 0 || boundary == count {
-                return 0.0;
-            }
-            let phase = boundary as f32 * 2.399_963 + self.seed as f32;
-            0.12 * ((along / 21.3 + phase).sin() + 0.4 * (along / 8.7 - phase).cos())
-                + Sward::edge(phase, along)
+        let layout = Mowing {
+            span,
+            count,
+            lengthwise,
+            tile: Pitch::TURF_TILE * self.grain_scale,
+            cell,
         };
-        for band in 0..count {
-            self.lay_band(
-                &mut sward, band, span, width, count, lengthwise, offset, cell, &tint, &drift,
-            );
-        }
-        sward.build()
+        let wear = Wear::new(upkeep, self.wear);
+        // Keep broad growth visible even on the smoothest plain fields.
+        let variation = upkeep.rough() + 0.45 * (self.variation - 1.);
+        layout.lay(
+            |band| Pass {
+                tint: tint(band),
+                facing: if band % 2 == 1 { -1. } else { 1. },
+                phase: Vec2::new(
+                    Textures::hash(Vec2::new(band as f32, self.seed as f32)),
+                    Textures::hash(Vec2::new(self.seed as f32, band as f32 + 29.)),
+                ),
+            },
+            |point| Sward::ground(point, offset, wear, variation),
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn lay_band(
-        &self,
-        sward: &mut Sward,
-        band: usize,
-        span: Vec2,
-        width: f32,
-        count: usize,
-        lengthwise: bool,
-        offset: Vec2,
-        cell: f32,
-        tint: &impl Fn(usize) -> Vec3,
-        drift: &impl Fn(usize, f32) -> f32,
-    ) {
-        let upkeep = sward.upkeep;
-        let rows = (width / cell).ceil() as usize + 2;
-        let columns = (span.y / cell).ceil() as usize;
-        let base = sward.positions.len() as u32;
-        let pass = Pass {
-            tint: tint(band),
-            facing: if band % 2 == 1 { -1.0 } else { 1.0 },
-            phase: Vec2::new(
-                Textures::hash(Vec2::new(band as f32, self.seed as f32)),
-                Textures::hash(Vec2::new(self.seed as f32, band as f32 + 29.0)),
-            ),
-            lines: [0, Pitch::STRIPES],
-        };
-        for row in 0..=rows {
-            let fraction = if row == 0 {
-                0.0
-            } else if row == rows {
-                1.0
-            } else {
-                (Sward::FEATHER
-                    + (width - 2.0 * Sward::FEATHER) * (row - 1) as f32 / (rows - 2) as f32)
-                    / width
-            };
-            for column in 0..=columns {
-                let along = -span.y * 0.5 + span.y * column as f32 / columns as f32;
-                let across = -span.x * 0.5
-                    + width * (band as f32 + fraction)
-                    + drift(band, along) * (1.0 - fraction)
-                    + drift(band + 1, along) * fraction;
-                // A rotation, not a reflection, preserves triangle winding.
-                let point = if lengthwise {
-                    Vec2::new(along, -across)
-                } else {
-                    Vec2::new(across, along)
-                };
-                let uv = Sward::grass_uv(
-                    Vec2::new(across, along),
-                    pass,
-                    Pitch::TURF_TILE * self.grain_scale,
-                );
-                let edge_tint = if row == 0 && band > 0 {
-                    (tint(band - 1) + pass.tint) * 0.5
-                } else if row == rows && band + 1 < count {
-                    (tint(band + 1) + pass.tint) * 0.5
-                } else {
-                    pass.tint
-                };
-                sward.positions.push([point.x, 0.0, point.y]);
-                sward.normals.push([0.0, 1.0, 0.0]);
-                sward.uvs.push(uv.to_array());
-                sward.tints.push(edge_tint);
-                // Keep wear at the actual goals; shift only the organic variation.
-                sward.ground.push(
-                    Sward::ground(point, true, self.wear + (upkeep.worn() - 1.0), 0.0)
-                        * Sward::ground(
-                            point + offset,
-                            false,
-                            0.0,
-                            self.variation + (upkeep.rough() - 1.0),
-                        ),
-                );
-            }
-        }
-        Self::stitch(sward, base, rows, columns);
-    }
-
-    fn stitch(sward: &mut Sward, base: u32, rows: usize, columns: usize) {
-        let stride = (columns + 1) as u32;
-        for row in 0..rows as u32 {
-            for column in 0..columns as u32 {
-                let a = base + row * stride + column;
-                sward.indices.extend_from_slice(&[
-                    a,
-                    a + 1,
-                    a + stride,
-                    a + 1,
-                    a + stride + 1,
-                    a + stride,
-                ]);
-            }
-        }
-    }
-    // Apply the same palette to the surround; the shared texture still grades upkeep.
     fn colour(&self) -> Vec3 {
         let original = LinearRgba::from(Pitch::MOWN);
         let shade = LinearRgba::from(Color::srgb(self.albedo[0], self.albedo[1], self.albedo[2]));

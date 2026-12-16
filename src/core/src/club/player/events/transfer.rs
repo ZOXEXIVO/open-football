@@ -19,7 +19,7 @@ use crate::club::mind::organs::memory::{ActorRef, EpisodeKind};
 use crate::club::player::adaptation::PendingSigning;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::contract::contract::{ContractBonus, ContractClause, ContractClauseType};
-use crate::club::player::mind::SpellChange;
+use crate::club::player::mind::{MindClock, SpellChange};
 use crate::club::player::model::assurance::AssuranceObservation;
 use crate::club::player::model::placement::LoanBrief;
 use crate::club::player::player::{Player, SellOnObligation};
@@ -61,8 +61,24 @@ impl Player {
                 );
             }
         }
+        // A sale directly from a loan departs the borrower, even though
+        // the transfer fee and the sale memory concern the owner.
+        let borrower = self
+            .contract_loan
+            .as_ref()
+            .and_then(|loan| loan.loan_to_club_id);
         let change =
-            SpellChange::transfer(t.selling_club_id, t.from.league_slug == t.to.league_slug);
+            SpellChange::transfer(t.selling_club_id, t.from.league_slug == t.to.league_slug)
+                .with_playing_move(
+                    borrower.unwrap_or(t.selling_club_id),
+                    if borrower.is_some() {
+                        0
+                    } else {
+                        t.selling_league_reputation
+                    },
+                    t.buying_club_id,
+                    t.buying_country_id,
+                );
         self.on_spell_change(change, t.buying_club_id, t.date);
     }
 
@@ -100,7 +116,25 @@ impl Player {
     /// `joining_club_id` is 0 when he is joining nobody — a release, or
     /// a loanee walking back into the club that has employed him all
     /// along, which is not signing for anyone.
-    pub fn on_spell_change(&mut self, change: SpellChange, joining_club_id: u32, date: NaiveDate) {
+    pub fn on_spell_change(
+        &mut self,
+        mut change: SpellChange,
+        joining_club_id: u32,
+        date: NaiveDate,
+    ) {
+        if change.changed.contains(GoalSubject::ThisClub) {
+            if change.playing_club == 0 {
+                change.playing_club = joining_club_id;
+            }
+            self.mind.career.anchors.change_playing_club(
+                change,
+                self.country_id,
+                MindClock::day(date),
+            );
+            self.happiness.appearances_tracked = 0;
+            self.happiness.starter_ratio = 0.5;
+            self.happiness.is_established_starter = false;
+        }
         if change.changed.contains(GoalSubject::OwningClub) {
             self.close_ownership(date);
         }
@@ -417,7 +451,12 @@ impl Player {
         if squad == PlayingSquad::Joining {
             self.on_loan(l.history_source, l.to, l.loan_fee, l.date);
             self.on_spell_change(
-                SpellChange::loan_out(l.from.league_slug == l.to.league_slug),
+                SpellChange::loan_out(l.from.league_slug == l.to.league_slug).with_playing_move(
+                    l.loan_contract.loan_from_club_id.unwrap_or(0),
+                    l.parent_league_reputation,
+                    borrowing_id,
+                    l.borrowing_country_id,
+                ),
                 borrowing_id,
                 l.date,
             );
@@ -432,6 +471,7 @@ impl Player {
             parent.loan_to_club_id = Some(borrowing_id);
         }
         self.contract_loan = Some(l.loan_contract);
+        self.mind.career.anchors.playing_on_loan = true;
         self.open_placement(brief, borrowing_id, l.date);
         self.observe_loan_review(l.date, None, "signed");
         self.observe_registration(l.date, borrowing_id);
@@ -992,7 +1032,10 @@ mod free_agent_source_aware_tests {
     use super::*;
     use crate::RetirementReason;
     use crate::club::player::builder::PlayerBuilder;
-    use crate::club::player::mind::{CareerAnchors, CareerSummit, MindClock, MindSituation};
+    use crate::club::player::mind::{
+        CareerAnchors, CareerDream, CareerSummit, ChapterKind, DreamKind, GoalKind, MindOption,
+        MindSituation,
+    };
     use crate::club::player::statistics::{CurrentSeasonEntry, PlayerStatistics};
     use crate::league::Season;
     use crate::shared::fullname::FullName;
@@ -1253,6 +1296,7 @@ mod free_agent_source_aware_tests {
                 mandate: None,
                 selling_club_id: 10,
                 buying_club_id: 20,
+                buying_country_id: 1,
                 agreed_wage: None,
                 buying_league_reputation: 5_000,
                 selling_league_reputation: 5_000,
@@ -1306,6 +1350,7 @@ mod free_agent_source_aware_tests {
             loan_fee: 0.0,
             date: start + Duration::days(5),
             borrowing_club_id: 20,
+            borrowing_country_id: 2,
             parent_league_reputation: 5000,
             loan_contract: PlayerClubContract::new_loan(10_000, end, 10, 101, 20),
         });
@@ -1603,6 +1648,165 @@ mod free_agent_source_aware_tests {
         assert_eq!(now.dream, before.dream);
         assert_eq!(now.summit, before.summit);
         assert_eq!(now.chapters.as_slice(), before.chapters.as_slice());
+    }
+
+    #[test]
+    fn a_loan_needs_fresh_starts_but_buying_him_in_place_keeps_them() {
+        let parent = MoveFixtures::team("Parent");
+        let borrower = MoveFixtures::team("Borrower");
+        let start = FreeAgentFixtures::d(2026, 9, 1);
+        let end = FreeAgentFixtures::d(2027, 6, 1);
+        let mut p = FreeAgentFixtures::player(22, 12.0, 3000);
+        p.complete_free_agent_signing(&parent, start, 10, 5000, None);
+        let first = MindClock::day(start) - 7;
+        p.mind.career.anchors.dream = Some(CareerDream {
+            kind: DreamKind::MakeACareer,
+            arrived: true,
+            arrived_on: first,
+            target_standing: 0.4,
+            ..CareerDream::default_on(first)
+        });
+        p.happiness.appearances_tracked = 18;
+        p.happiness.starter_ratio = 0.9;
+        p.complete_loan(LoanCompletion {
+            from: &parent,
+            history_source: &parent,
+            to: &borrower,
+            loan_fee: 0.0,
+            date: start,
+            borrowing_club_id: 20,
+            borrowing_country_id: 2,
+            parent_league_reputation: 5000,
+            loan_contract: PlayerClubContract::new_loan(10_000, end, 10, 101, 20),
+        });
+        assert_eq!(p.happiness.appearances_tracked, 0);
+        let loss = p.mind.career.anchors.chapters.iter().last().unwrap();
+        assert_eq!(
+            (loss.kind, loss.club_id, loss.league_reputation),
+            (ChapterKind::LostIt, 10, 5000)
+        );
+        let assess = |p: &mut Player, on| {
+            let mut view = p.mind_situation(on, 2, "");
+            view.set_senior_reputation(6800);
+            view.division_reputation = 6200;
+            p.mind.tick_with(&p.mind_context(on, Some(20)), &view);
+        };
+        assess(&mut p, start);
+        assert!(!p.mind.career.has_arrived());
+        p.happiness.appearances_tracked = 8;
+        p.happiness.starter_ratio = 0.8;
+        assess(&mut p, end - Duration::days(7));
+        assert!(p.mind.career.has_arrived());
+        let signs_for_his_place = |p: &Player| {
+            p.mind
+                .deliberate(MindOption::SignContract)
+                .as_slice()
+                .iter()
+                .any(|reason| reason.goal == GoalKind::StayAtThisClub)
+        };
+        assert!(!signs_for_his_place(&p));
+        let mut buy = MoveFixtures::completion(&parent, &borrower, 100_000.0, end, false);
+        buy.loan_buyout = true;
+        p.complete_transfer(buy);
+        assert!(signs_for_his_place(&p));
+        assert_eq!(p.happiness.appearances_tracked, 8);
+        assert_eq!(p.happiness.starter_ratio, 0.8);
+        assess(&mut p, end);
+        assert!(p.mind.career.has_arrived());
+        p.on_spell_change(SpellChange::release(20), 0, end + Duration::days(7));
+        assert!(!p.mind.career.has_arrived());
+        assert_eq!(p.happiness.appearances_tracked, 0);
+        let anchors = &p.mind.career.anchors;
+        assert_eq!(anchors.dream.unwrap().arrived_on, first);
+        let changes: Vec<_> = anchors
+            .chapters
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ChapterKind::Arrived | ChapterKind::Regained | ChapterKind::LostIt
+                )
+            })
+            .map(|c| (c.kind, c.club_id))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (ChapterKind::LostIt, 10),
+                (ChapterKind::Regained, 20),
+                (ChapterKind::LostIt, 20)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_homecoming_survives_a_domestic_sale_but_ends_on_departure_abroad() {
+        let start = FreeAgentFixtures::d(2028, 6, 16);
+        let mut p = FreeAgentFixtures::player(34, 12.0, 3000);
+        let first = MindClock::day(start) - 30;
+        p.mind.career.anchors.dream = Some(CareerDream {
+            kind: DreamKind::FinishAtHome,
+            arrived: true,
+            arrived_on: first,
+            ..CareerDream::default_on(first)
+        });
+        let a = MoveFixtures::team("A");
+        let b = MoveFixtures::team("B");
+        p.complete_transfer(MoveFixtures::completion(&a, &b, 0.0, start, true));
+        assert!(p.mind.career.has_arrived());
+        assert!(p.mind.career.anchors.chapters.is_empty());
+        let mut abroad = MoveFixtures::completion(&b, &a, 0.0, start + Duration::days(1), true);
+        abroad.selling_club_id = 20;
+        abroad.buying_club_id = 30;
+        abroad.buying_country_id = 2;
+        p.complete_transfer(abroad);
+        assert!(!p.mind.career.has_arrived());
+        let losses = p.mind.career.anchors.chapters.as_slice();
+        assert_eq!(losses.len(), 1);
+        assert_eq!(
+            (losses[0].kind, losses[0].club_id),
+            (ChapterKind::LostIt, 20)
+        );
+    }
+
+    #[test]
+    fn napoli_is_where_he_lost_his_place_on_16_june_2028() {
+        let mut p = FreeAgentFixtures::player(30, 12.0, 3000);
+        let before = FreeAgentFixtures::d(2028, 6, 12);
+        let signed = FreeAgentFixtures::d(2028, 6, 16);
+        let monday = FreeAgentFixtures::d(2028, 6, 19);
+        let napoli = MoveFixtures::team("Napoli");
+        let juve = MoveFixtures::team("Juventus");
+        p.mind.career.anchors.dream = Some(CareerDream {
+            kind: DreamKind::ReachTheTop,
+            target_standing: 0.7,
+            ..CareerDream::default_on(MindClock::day(before))
+        });
+        p.happiness.starter_ratio = 0.8;
+        p.happiness.appearances_tracked = 20;
+        let mut view = p.mind_situation(before, 1, "");
+        view.set_senior_reputation(8100);
+        view.division_reputation = 8700;
+        p.mind.tick_with(&p.mind_context(before, Some(10)), &view);
+        assert!(p.mind.career.has_arrived());
+        let mut sale = MoveFixtures::completion(&napoli, &juve, 1_000_000.0, signed, true);
+        sale.selling_league_reputation = 8700;
+        p.complete_transfer(sale);
+        assert!(!p.mind.career.has_arrived());
+        let mut view = p.mind_situation(monday, 1, "");
+        view.set_senior_reputation(9100);
+        view.division_reputation = 8800;
+        p.mind.tick_with(&p.mind_context(monday, Some(20)), &view);
+        let anchors = &p.mind.career.anchors;
+        let losses: Vec<_> = anchors
+            .chapters
+            .iter()
+            .filter(|c| c.kind == ChapterKind::LostIt)
+            .map(|c| (c.club_id, c.league_reputation, MindClock::date(c.on)))
+            .collect();
+        assert_eq!(losses, [(10, 8700, signed)]);
+        assert_eq!(anchors.dream.unwrap().arrived_on, MindClock::day(before));
+        assert!(!p.mind.career.has_arrived());
     }
 
     #[test]

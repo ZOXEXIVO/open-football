@@ -8,6 +8,7 @@ use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::appraisal::{PlayerStance, TermsRefusalCause};
 use crate::transfers::gate::fit::SquadFitSnapshot;
+use crate::transfers::loan::LoanFeeReview;
 use crate::transfers::loan::guard::LoanGuardVerdict;
 use crate::transfers::squad::plan::BriefTier;
 use crate::utils::IntegerUtils;
@@ -32,6 +33,7 @@ pub enum NegotiationPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SellerAgreement {
     ReleaseClause,
+    AppreciatedLoan,
     BoardMandate,
     RequestedMove,
     ExceptionalFee,
@@ -210,6 +212,7 @@ pub struct TransferNegotiation {
     /// Seller-side reading staged for a foreign approach and refreshed at the fee decision.
     pub foreign_seller_cover: Option<SellerCover>,
     pub seller_agreement: Option<SellerAgreement>,
+    pub loan_fee_review: Option<Box<LoanFeeReview>>,
     pub(crate) seller_decided_on: Option<NaiveDate>,
     /// Foreign moves only: the absolute floor the SELLER's own books put
     /// under the fee, captured at creation. The seller lives in another
@@ -375,6 +378,7 @@ impl TransferNegotiation {
             foreign_seller_cover: None,
             seller_decided_on: None,
             seller_agreement: None,
+            loan_fee_review: None,
             foreign_seller_floor: None,
             foreign_seller_finances: None,
             loan_target_profile: None,

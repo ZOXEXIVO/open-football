@@ -21,7 +21,7 @@ impl Outreach {
 }
 
 #[test]
-fn a_formal_request_can_replace_a_loan_without_a_second_listing() {
+fn a_formal_request_preserves_an_approved_loan() {
     use crate::PlayerStatusType;
     use crate::club::player::model::player::TransferRequestReason;
     use crate::transfers::TransferListingType;
@@ -45,7 +45,7 @@ fn a_formal_request_can_replace_a_loan_without_a_second_listing() {
             .get_listing_by_player(200)
             .unwrap()
             .listing_type,
-        TransferListingType::Transfer
+        TransferListingType::Loan
     );
     assert_eq!(
         c.transfer_market
@@ -55,9 +55,9 @@ fn a_formal_request_can_replace_a_loan_without_a_second_listing() {
             .count(),
         1
     );
-    assert!(!p.statuses.has(PlayerStatusType::Loa));
-    assert!(PlacementRequest::of(club, 200).is_none());
-    assert!(!club.transfer_plan.placement_searches.contains_key(&200));
+    assert!(p.statuses.has(PlayerStatusType::Loa));
+    assert!(!p.statuses.has(PlayerStatusType::Lst));
+    assert!(PlacementRequest::of(club, 200).is_some());
 }
 
 #[test]
@@ -179,4 +179,129 @@ fn first_team_republication_preserves_supported_terms() {
         (rows[0].listed_date, rows[0].asking_price.amount),
         (day, quote)
     );
+}
+
+#[test]
+fn age_and_a_squad_change_do_not_convert_or_reset_an_approved_search() {
+    use crate::transfers::TransferListingType;
+    for senior in [true, false] {
+        let (mut data, day) = LoanPipeline::blocked_keepers();
+        Outreach::publish(&mut data, day);
+        let club = data.club_mut(1).unwrap();
+        let mut p = club.teams.teams[1].players.take_player(&200).unwrap();
+        p.consider_sale(day);
+        let index = usize::from(!senior);
+        club.teams.teams[index].players.add(p);
+        for days in [179, 180, 181, 365] {
+            let at = day + Duration::days(days);
+            data.country_mut(1).unwrap().transfer_market.update(at);
+            Outreach::publish(&mut data, at);
+            let market = &data.country(1).unwrap().transfer_market;
+            let loan = market
+                .public_listing(1, 200, TransferListingType::Loan)
+                .unwrap();
+            assert_eq!(
+                (
+                    loan.listed_date,
+                    loan.asking_price.amount,
+                    loan.exposure_days
+                ),
+                (day, 0.0, 0)
+            );
+            assert_eq!(loan.team_id, data.club(1).unwrap().teams.teams[index].id);
+            assert!(
+                market
+                    .public_listing(1, 200, TransferListingType::Transfer)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_named_sale_keeps_the_loan_quote_and_the_borrowers_vacancy_in_both_orders() {
+    use crate::PlayerStatusType;
+    use crate::club::board::sale::ForcedSaleTarget;
+    use crate::transfers::TransferListingType;
+    for loan_first in [true, false] {
+        let (mut data, day) = LoanPipeline::blocked_keepers();
+        if loan_first {
+            Outreach::publish(&mut data, day);
+        }
+        let now = day + Duration::days(1);
+        let club = data.club_mut(1).unwrap();
+        club.board.open_sale_mandate(
+            ForcedSaleTarget {
+                player_id: 200,
+                asking_price: 8_000_000.0,
+            },
+            0.0,
+            now,
+        );
+        club.teams.teams[1]
+            .players
+            .find_mut(200)
+            .unwrap()
+            .statuses
+            .add(now, PlayerStatusType::Bid);
+        for _ in 0..2 {
+            Outreach::publish(&mut data, now);
+        }
+        let club = data.club(1).unwrap();
+        let team = &club.teams.teams[1];
+        assert_eq!(
+            team.transfer_list
+                .items()
+                .iter()
+                .find(|r| r.player_id == 200)
+                .unwrap()
+                .amount
+                .amount,
+            8_000_000.0
+        );
+        let m = &data.country(1).unwrap().transfer_market;
+        assert_eq!(m.listings.iter().filter(|l| l.player_id == 200).count(), 2);
+        let loan = m.public_listing(1, 200, TransferListingType::Loan).unwrap();
+        assert_eq!(loan.asking_price.amount, 0.0);
+        assert_eq!(loan.listed_date, if loan_first { day } else { now });
+        assert_eq!(
+            m.public_listing(1, 200, TransferListingType::Transfer)
+                .unwrap()
+                .listed_date,
+            now
+        );
+        Outreach::review(&mut data, now);
+        let c = data.country_mut(1).unwrap();
+        let n = c
+            .transfer_market
+            .negotiations
+            .values()
+            .find(|n| n.player_id == 200)
+            .unwrap();
+        let row = n.listing_id as usize;
+        assert!(n.is_loan);
+        c.club_mut(1).unwrap().board.sale_mandate = None;
+        ListingPass::withdraw_what_he_stopped_asking_for(c, now);
+        assert_eq!(
+            c.transfer_market.listings[row].listing_type,
+            TransferListingType::Loan
+        );
+        assert!(c.transfer_market.listings[row].status.is_open());
+        assert!(
+            c.transfer_market
+                .public_listing(1, 200, TransferListingType::Transfer)
+                .is_none()
+        );
+        let team = &c.club(1).unwrap().teams.teams[1];
+        assert_eq!(
+            team.transfer_list
+                .items()
+                .iter()
+                .find(|r| r.player_id == 200)
+                .unwrap()
+                .amount
+                .amount,
+            0.0
+        );
+    }
 }

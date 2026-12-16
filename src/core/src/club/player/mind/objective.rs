@@ -153,6 +153,11 @@ impl FootballEvidence {
 }
 
 impl Objective {
+    pub(crate) fn accepts_placement(self) -> bool {
+        self.action == Action::SeekPlacement
+            || self.action == Action::Move && self.fallback == Some(Action::SeekPlacement)
+    }
+
     pub fn priority(self) -> Option<OfferPriority> {
         if matches!(self.action, Action::Move | Action::SeekPlacement)
             && self.measure == Measure::Minutes
@@ -644,7 +649,7 @@ impl Player {
         self.consider_invitation(situation, date, club);
         if self.mind.career.history.review_window(situation, date)
             && let Some(aim) = &mut self.mind.career.objective
-            && aim.action == Action::SeekPlacement
+            && aim.accepts_placement()
         {
             aim.review = date;
         }
@@ -662,7 +667,7 @@ impl Player {
         {
             self.mind.career.align_plan(aim, situation, date);
         }
-        if choice.is_some_and(|aim| aim.action == Action::SeekPlacement) {
+        if choice.is_some_and(Objective::accepts_placement) {
             self.mind.career.history.search_until(date, situation);
         } else if choice
             .is_some_and(|aim| matches!(aim.action, Action::Settle | Action::TryRole(_)))
@@ -691,13 +696,20 @@ impl Player {
         {
             return None;
         }
+        let since = self
+            .mind
+            .career
+            .history
+            .answer
+            .filter(|_| request == PrivateTalkReason::TransferStatus)
+            .map_or(aim.chosen, |(_, _, due)| due.max(aim.chosen));
         if today < aim.chosen
             || today > aim.review
             || self
                 .interactions
                 .entries
                 .iter()
-                .any(|t| t.date >= aim.chosen && t.topic == request.interaction_topic())
+                .any(|t| t.date >= since && t.topic == request.interaction_topic())
         {
             return None;
         }

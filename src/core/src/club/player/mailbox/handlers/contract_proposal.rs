@@ -1,4 +1,4 @@
-use crate::club::mind::verdict::{MindOption, ReasonSet};
+use crate::club::mind::verdict::ReasonSet;
 use crate::club::player::agent::PlayerAgent;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::calculators::{ContractValuation, PackageInputs, ValuationContext};
@@ -306,7 +306,9 @@ impl ProcessContractHandler {
         const MIND_REFUSAL_BAR: f32 = -0.5;
         const SHORT_DEAL_YEARS: u8 = 2;
         if player.contract.is_some() {
-            let verdict = player.mind.deliberate(MindOption::SignContract);
+            let verdict = player
+                .mind
+                .deliberate_renewal(proposal.renewing_club, player.is_on_loan());
             let leaves_him_a_way_out = proposal.release_clause.is_some()
                 || proposal.years <= min_acceptable_years.max(SHORT_DEAL_YEARS);
             let answered = if leaves_him_a_way_out {
@@ -1031,7 +1033,9 @@ impl ProcessContractHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::club::mind::verdict::MindOption;
     use crate::club::player::builder::PlayerBuilder;
+    use crate::club::player::mailbox::RenewingClub;
     use crate::club::player::mind::{CareerDream, DreamKind, GoalEvidence, GoalOrigin, MindClock};
     use crate::shared::fullname::FullName;
     use crate::{
@@ -1251,6 +1255,84 @@ mod tests {
     }
 
     #[test]
+    fn a_qualifying_backup_can_still_object_to_missing_games() {
+        let mut backup = on_a_deal(dream(DreamKind::ReachTheTop, false));
+        backup.mind.career.anchors.set_runway_for_test(1.0);
+        backup.happiness.appearances_tracked = 10;
+        backup.happiness.starter_ratio = 0.0;
+        let mut offer = make_proposal(WAGE * 2, 5);
+        offer.renewing_club = Some(RenewingClub {
+            id: 7,
+            standing: Some(0.9),
+        });
+        assert!(sign(&mut backup.clone(), offer.clone()));
+        for goal in [
+            GoalKind::PlayFirstTeamFootball,
+            GoalKind::StepUpToABiggerClub,
+        ] {
+            let mut wants = backup.clone();
+            wants.mind.organs.goals.pursue(
+                goal,
+                GoalOrigin::SelfDrive,
+                GoalEvidence::EMPTY,
+                1.0,
+                MindClock::day(d(2026, 5, 30)),
+            );
+            wants.mind.organs.goals.set_urgency(goal, 1.0);
+            wants
+                .mind
+                .organs
+                .goals
+                .get_mut(goal)
+                .unwrap()
+                .set_strength(0.9);
+            assert!(wants.mind.organs.goals.pressure_of(goal) > 0.5);
+            assert!(!sign(&mut wants.clone(), offer.clone()));
+            let mut clause = offer.clone();
+            clause.release_clause = Some(50_000_000);
+            assert_eq!(
+                sign(&mut wants, clause),
+                goal == GoalKind::StepUpToABiggerClub
+            );
+        }
+        offer.renewing_club = Some(RenewingClub {
+            id: 7,
+            standing: Some(0.6),
+        });
+        assert!(!sign(&mut backup.clone(), offer.clone()));
+        let mut clause = offer.clone();
+        clause.release_clause = Some(50_000_000);
+        assert!(sign(&mut backup.clone(), clause));
+        offer.years = ProcessContractHandler::player_minimum_years(&backup, d(2026, 5, 30));
+        assert!(sign(&mut backup, offer));
+    }
+
+    #[test]
+    fn being_a_regular_on_loan_does_not_settle_pay_at_the_parent() {
+        let mut p = on_a_deal(dream(DreamKind::ReachTheTop, true));
+        p.mind.financial.set_fairness_for_test(-0.9);
+        let club = Some(RenewingClub {
+            id: 7,
+            standing: Some(0.9),
+        });
+        let at_home = p.mind.deliberate_renewal(club, false);
+        let away = p.mind.deliberate_renewal(club, true);
+        assert!(at_home.net() > 0.0);
+        assert!(away.net() < 0.0);
+        assert!(
+            away.as_slice()
+                .iter()
+                .any(|r| r.goal == GoalKind::BePaidWhatImWorth)
+        );
+        assert!(
+            !away
+                .as_slice()
+                .iter()
+                .any(|r| r.goal == GoalKind::StayAtThisClub)
+        );
+    }
+
+    #[test]
     fn the_terms_answer_a_climber() {
         let mut climber = on_a_deal(dream(DreamKind::ReachTheTop, false));
         climber.mind.career.anchors.set_runway_for_test(1.0);
@@ -1266,11 +1348,16 @@ mod tests {
             .organs
             .goals
             .set_urgency(GoalKind::StepUpToABiggerClub, 1.0);
+        let mut offer = make_proposal(WAGE * 2, 5);
+        offer.renewing_club = Some(RenewingClub {
+            id: 7,
+            standing: Some(0.55),
+        });
         assert!(
-            !sign(&mut climber.clone(), make_proposal(WAGE * 2, 5)),
+            !sign(&mut climber.clone(), offer.clone()),
             "a long deal with no way out cuts across it"
         );
-        let mut with_a_clause = make_proposal(WAGE * 2, 5);
+        let mut with_a_clause = offer.clone();
         with_a_clause.release_clause = Some(50_000_000);
         assert!(
             sign(&mut climber.clone(), with_a_clause),
@@ -1278,8 +1365,9 @@ mod tests {
         );
         let shortest = ProcessContractHandler::player_minimum_years(&climber, d(2026, 5, 30));
         assert!(shortest < 5);
+        offer.years = shortest;
         assert!(
-            sign(&mut climber.clone(), make_proposal(WAGE * 2, shortest)),
+            sign(&mut climber, offer),
             "so does the shortest deal he would sign"
         );
     }

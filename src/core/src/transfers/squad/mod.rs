@@ -18,6 +18,7 @@ pub mod outlook;
 pub mod plan;
 pub mod promotion;
 mod review;
+pub(crate) mod sale;
 pub mod standing;
 pub(crate) mod youth;
 
@@ -1078,10 +1079,7 @@ impl SquadReviewPass {
     }
 
     fn apply_forced_transfer_list(club: &mut Club, date: NaiveDate, players: Vec<u32>) {
-        // Apply position-glut transfer-list decisions. These
-        // write Lst directly. Cheap — usually empty; non-empty
-        // only when a club has accumulated a positional surplus
-        // (e.g. the Gzira 10-GK case).
+        // A position glut prompts a private review. Publication belongs to the market.
         if !players.is_empty()
             && let Some(main_team) = club.teams.main_mut()
         {
@@ -1091,7 +1089,7 @@ impl SquadReviewPass {
                     && !club.transfer_plan.keeps_in_the_side(player, date)
                     && !player.statuses.has(PlayerStatusType::Lst)
                 {
-                    player.statuses.add(date, PlayerStatusType::Lst);
+                    player.consider_sale(date);
                 }
             }
         }
@@ -3235,29 +3233,18 @@ mod goalkeeper_prospect_tests {
                 .statuses
                 .has(PlayerStatusType::Lst)
         );
-        assert!(
-            main.players
-                .find(SaleFx::HEIR)
-                .unwrap()
-                .statuses
-                .has(PlayerStatusType::Lst)
-        );
+        let heir = main.players.find(SaleFx::HEIR).unwrap();
+        assert!(!heir.statuses.has(PlayerStatusType::Lst));
+        assert!(!heir.contract.as_ref().unwrap().is_transfer_listed);
         main.players
             .find_mut(id)
             .unwrap()
             .statuses
             .add(date, PlayerStatusType::Req);
         SquadReviewPass::apply_forced_transfer_list(&mut club, date, vec![id]);
-        assert!(
-            club.teams
-                .main()
-                .unwrap()
-                .players
-                .find(id)
-                .unwrap()
-                .statuses
-                .has(PlayerStatusType::Lst)
-        );
+        let player = club.teams.main().unwrap().players.find(id).unwrap();
+        assert!(!player.statuses.has(PlayerStatusType::Lst));
+        assert!(player.statuses.has(PlayerStatusType::Req));
     }
 
     #[test]

@@ -923,7 +923,7 @@ impl ForeignApproachPass {
             country.transfer_market.add_listing(listing);
 
             if let Some(neg_id) = country.transfer_market.start_for_parent(
-                action.is_loan.then_some(action.selling_club_id),
+                Some((action.selling_club_id, action.is_loan)),
                 action.player_id,
                 action.buying_club_id,
                 action.offer,

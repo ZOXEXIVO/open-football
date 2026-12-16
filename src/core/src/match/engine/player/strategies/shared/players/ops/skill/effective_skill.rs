@@ -202,7 +202,7 @@ impl EffectiveSkill {
     /// `MatchContext::players` never have one).
     fn direct(player: &MatchPlayer, base: f32, ctx: ActionContext) -> f32 {
         let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
-        let band = Self::band_multipliers(cond_pct, ctx.category);
+        let band = Self::band_multiplier(Self::fatigue_curve(cond_pct), ctx.category);
         // Mitigate the penalty: elite stamina recovers a fraction of the
         // lost band, with the cap tapered by condition so deep exhaustion
         // cannot be cancelled by fitness alone.
@@ -231,19 +231,17 @@ impl EffectiveSkill {
         }
     }
 
-    /// Internal: smooth fatigue multiplier per category. Returned value is
-    /// the **effective fraction** of the base skill (1.00 = no penalty,
-    /// ~0.68 = explosive at 0% condition). The legacy stepwise bands lived
-    /// here; the curve below hits the same anchor values without the cliffs
-    /// between bands that produced visible state-change artefacts.
-    fn band_multipliers(condition_pct: f32, category: SkillCategory) -> f32 {
-        let p = condition_pct.clamp(0.0, 1.0);
-        if p >= FRESH_CONDITION {
-            return 1.00;
+    /// All skill categories use the same curve of the normalized condition.
+    fn fatigue_curve(condition_pct: f32) -> f32 {
+        if condition_pct >= FRESH_CONDITION {
+            return 0.0;
         }
-        // Deficit in [0, 1]: 0 at the freshness threshold, 1 at zero condition.
-        let deficit = ((FRESH_CONDITION - p) / FRESH_CONDITION).clamp(0.0, 1.0);
-        let curve = deficit.powf(PENALTY_EXPONENT);
+        let deficit = ((FRESH_CONDITION - condition_pct) / FRESH_CONDITION).clamp(0.0, 1.0);
+        deficit.powf(PENALTY_EXPONENT)
+    }
+
+    #[inline]
+    fn band_multiplier(curve: f32, category: SkillCategory) -> f32 {
         (1.0 - Self::max_penalty(category) * curve).clamp(0.40, 1.00)
     }
 
@@ -376,10 +374,11 @@ impl SkillBands {
         let cond_pct = (player.player_attributes.condition as f32 / 10_000.0).clamp(0.0, 1.0);
         let mitigation = EffectiveSkill::mitigation_score(player);
         let cap = EffectiveSkill::mitigation_cap(cond_pct);
+        let curve = EffectiveSkill::fatigue_curve(cond_pct);
         // Same expression as `effective_skill_direct`'s `recovered`, per
         // category.
         let recover = |category: SkillCategory| -> f32 {
-            let band = EffectiveSkill::band_multipliers(cond_pct, category);
+            let band = EffectiveSkill::band_multiplier(curve, category);
             1.0 - (1.0 - band) * (1.0 - mitigation * cap)
         };
         SkillBands {

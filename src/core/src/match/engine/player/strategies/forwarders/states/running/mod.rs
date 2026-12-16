@@ -8,7 +8,7 @@ use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::forwarders::states::shared::{
     ActivityIntensity, ForwardCondition, ForwardRead, ForwardShot,
 };
-use crate::r#match::midfielders::states::shared::{CarryHeading, LaneAhead};
+use crate::r#match::midfielders::states::shared::{CarryHeading, LaneAhead, Opportunity};
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::forward_census::{
     ForwardCensus, FwdLimit, FwdRequest, FwdVerdict,
@@ -58,7 +58,12 @@ impl StateProcessingHandler for ForwardRunningState {
         if let Some(step) = self.snapshot(ctx, distance_to_goal) {
             return step.into_option();
         }
-        if let Some(result) = self.patient_recycle(ctx, distance_to_goal) {
+        if ctx.ball().settling_in_space() {
+            return None;
+        }
+        if !ctx.ball().preparing_to_pass()
+            && let Some(result) = self.patient_recycle(ctx, distance_to_goal)
+        {
             return Some(result);
         }
         if let Some(step) = self.point_blank(ctx, distance_to_goal) {
@@ -1257,9 +1262,12 @@ impl ForwardRunningState {
             return false;
         }
 
-        // Core skill curves — sigmoid-rolled per evaluation so the
-        // full 1-20 range matters for each decision branch, replacing
-        // `> 0.7` cliffs that flattened mid-skill players.
+        // Keep the player's read for this possession. Rechecking the
+        // available options is useful. Redrawing his willingness at
+        // every AI tick made even weak passers release almost at once.
+        const PRESSURE: u64 = 0xD117_3C09;
+        const VISION: u64 = 0xA7CB_6F11;
+        const TEAM_PLAY: u64 = 0x685C_2B37;
         let vision_raw = ctx.player.skills.mental.vision;
         let passing_raw = ctx.player.skills.technical.passing;
         let decisions_raw = ctx.player.skills.mental.decisions;
@@ -1273,7 +1281,7 @@ impl ForwardRunningState {
         // 1. MUST PASS: Heavy pressure or exhaustion
         if under_pressure {
             let pass_p = SkillCurve::new(passing_raw, 10.0, 0.6).probability();
-            if ctx.context.rng.unit_f32() < pass_p || stamina < 0.4 {
+            if Opportunity::draw(ctx, PRESSURE) < pass_p || stamina < 0.4 {
                 return self.has_safe_passing_option(ctx, teammates);
             }
         }
@@ -1282,7 +1290,7 @@ impl ForwardRunningState {
         let quality_p = SkillCurve::new(vision_raw, 14.0, 0.6)
             .probability()
             .max(SkillCurve::new(passing_raw, 14.0, 0.6).probability());
-        if ctx.context.rng.unit_f32() < quality_p
+        if Opportunity::draw(ctx, VISION) < quality_p
             && self.has_teammate_in_dangerous_position(ctx, teammates, distance_to_goal)
         {
             return true;
@@ -1291,7 +1299,7 @@ impl ForwardRunningState {
         // 3. TEAM PLAY: teamwork and decisions blend smoothly
         let team_p = SkillCurve::new(teamwork_raw, 14.0, 0.6).probability()
             * SkillCurve::new(decisions_raw, 12.0, 0.6).probability();
-        if ctx.context.rng.unit_f32() < team_p {
+        if Opportunity::draw(ctx, TEAM_PLAY) < team_p {
             return self.has_good_passing_option(ctx, teammates);
         }
 

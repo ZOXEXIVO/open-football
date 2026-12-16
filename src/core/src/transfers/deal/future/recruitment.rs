@@ -204,14 +204,26 @@ impl PlayerObservation {
 impl Interest {
     fn offer(&self, target: &PlayerSummary, date: NaiveDate) -> Option<TransferOffer> {
         let owner = target.authority()?;
-        if owner.protected || owner.club == self.buyer || owner.price <= 0.0 {
+        let spell = target.loan.as_ref()?.spell;
+        if owner.club == self.buyer {
             return None;
         }
-        let premium = if owner.listed { 1.0 } else { 1.12 };
-        let price = (owner.price * premium).round().min(self.limit);
-        if price < owner.price * 0.9 {
-            return None;
-        }
+        let price = if let Some(value) = owner
+            .valuation
+            .filter(|v| v.appreciated(spell) && self.limit >= v.current)
+        {
+            value.current
+        } else {
+            if owner.protected || owner.price <= 0.0 {
+                return None;
+            }
+            let premium = if owner.listed { 1.0 } else { 1.12 };
+            let price = (owner.price * premium).round().min(self.limit);
+            if price < owner.price * 0.9 {
+                return None;
+            }
+            price
+        };
         let mut offer =
             TransferOffer::new(CurrencyValue::new(price, Currency::Usd), self.buyer, date);
         let full = f64::from(target.loan.as_ref()?.full_wage?);

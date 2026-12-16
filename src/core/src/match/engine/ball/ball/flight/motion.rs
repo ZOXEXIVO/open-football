@@ -15,7 +15,7 @@ use crate::r#match::engine::ball::ball::ownership::reception_diag::too_far::TooF
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
 use crate::r#match::engine::ball::ball::{
-    Ball, GRAVITY_PER_TICK, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
+    Ball, BallRoll, GRAVITY_PER_TICK, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
 };
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::goal::GOAL_WIDTH;
@@ -275,7 +275,6 @@ impl Ball {
     const CARRY_RATE: f32 = 0.10;
 
     pub fn update_velocity(&mut self) {
-        const STOPPING_THRESHOLD: f32 = 0.05; // Lower threshold for smoother final stop
         use crate::r#match::engine::ball::ball::flight::ballistics::BOUNCE_COEFFICIENT;
         // Global ball velocity safety cap. Sits above every action-specific
         // cap (shot 3.2, pass 3.2, clearance 7.0) so it never clamps real
@@ -423,7 +422,7 @@ impl Ball {
         // Anything above the deck therefore takes the aerial branch however
         // slowly it is moving, and gravity brings it down at gravity's pace.
         let airborne = self.position.z > 0.1 || self.velocity.z > 0.0;
-        if velocity_norm > STOPPING_THRESHOLD || airborne {
+        if velocity_norm > BallRoll::STOPPED || airborne {
             // A ball that has just bounced is on its way UP, so it is not
             // rolling however low it is.
             let is_on_ground = self.position.z <= 0.1 && self.velocity.z <= 0.0;
@@ -433,7 +432,7 @@ impl Ball {
                 let horizontal_speed_sq =
                     self.velocity.x * self.velocity.x + self.velocity.y * self.velocity.y;
 
-                if horizontal_speed_sq > STOPPING_THRESHOLD * STOPPING_THRESHOLD {
+                if horizontal_speed_sq > BallRoll::STOPPED.powi(2) {
                     // Apply friction as a multiplier for smooth exponential decay
                     // friction_factor < 1.0 means the ball gradually slows down
                     let friction_factor = 1.0 - GROUND_FRICTION_COEFFICIENT;
@@ -718,12 +717,7 @@ impl Ball {
             self.control_noted = false;
         }
 
-        // Clear notifications when ball is no longer in a "take ball" scenario
-        // Use a higher threshold to avoid clearing notifications set by try_notify_standing_ball
-        // which uses is_ball_stopped_on_field (velocity < 2.5)
-        const CLEAR_NOTIFICATION_VELOCITY: f32 = 3.0;
-        let is_clearly_moving = self.velocity.norm() > CLEAR_NOTIFICATION_VELOCITY;
-        if (is_clearly_moving || has_owner) && !self.take_ball_notified_players.is_empty() {
+        if !self.take_ball_notified_players.is_empty() && (has_owner || !self.at_rest()) {
             self.take_ball_notified_players.clear();
         }
 

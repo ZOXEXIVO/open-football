@@ -1,4 +1,5 @@
 use super::*;
+use crate::players::body::Deflection;
 use crate::recording::replay::ChunkPayload;
 use glam::Mat4;
 use serde_json::{Value, from_str, to_string};
@@ -269,6 +270,168 @@ fn parries_and_tips_reach_the_ball_on_either_side_without_a_hold() {
     }
 }
 
+fn joint(r: &Rehearsal, limb: Limb, side: f32) -> Quat {
+    r.squad.players[0]
+        .rig
+        .as_ref()
+        .unwrap()
+        .bones
+        .iter()
+        .find(|b| b.limb() == limb && b.side() == side)
+        .unwrap()
+        .rotation
+}
+
+#[test]
+fn the_palm_yields_and_the_fingertips_deflect_once() {
+    for reflected in [false, true] {
+        let side = if reflected { 1. } else { -1. };
+        let measure = |result: &str| {
+            let source = SHOT.replace("Spill", result);
+            let mut r = game(&if reflected { mirror(&source) } else { source }, false);
+            let at = impact(SHOT);
+            let mut axis = None;
+            let mut last = 0.;
+            let mut falling = false;
+            let mut peak = 0_f32;
+            let mut samples = Vec::new();
+            for ms in (-40..=240).step_by(10) {
+                r.seek(at + f64::from(ms));
+                let a = &r.squad.players[0].actor;
+                assert_eq!(r.squad.ball.held_by, None);
+                assert!(a.flight.dot(*axis.get_or_insert(a.flight)) > 0.999);
+                if ms >= 200 {
+                    assert!(a.recorded.unwrap().action.unwrap().land.is_some());
+                }
+                let pulse = if let Some(g) = a.pose.gloves {
+                    assert_eq!(g.hand, side);
+                    assert!(g.closure < 0.15);
+                    if ms == 0 {
+                        assert!(gaps(&r)[0] <= 0.05);
+                    }
+                    match (result, g.deflection) {
+                        ("Parry", Deflection::Palm(w)) | ("Tip", Deflection::Tips(w)) => w,
+                        _ => panic!("wrong response"),
+                    }
+                } else {
+                    0.
+                };
+                if ms <= 0 {
+                    assert_eq!(pulse, 0.);
+                }
+                if pulse < last {
+                    falling = true;
+                }
+                if falling {
+                    assert!(pulse <= last);
+                }
+                peak = peak.max(pulse);
+                last = pulse;
+                if [0, 60].contains(&ms) {
+                    samples.push(
+                        [Limb::Elbow, Limb::Wrist, Limb::Finger(1)]
+                            .map(|kind| joint(&r, kind, side).angle_between(Quat::IDENTITY)),
+                    );
+                }
+            }
+            assert!(peak > 0.98 && last == 0.);
+            samples
+        };
+        let palm = measure("Parry");
+        let tips = measure("Tip");
+        println!("side {side} palm {palm:?} tip {tips:?}");
+        assert!(palm[1][0] > palm[0][0] + 0.15);
+        assert!(tips[0][0] < palm[0][0]);
+        assert!(palm[1][0] > tips[1][0] + 0.24);
+        assert!(tips[1][1] > tips[0][1] + 0.12);
+        assert!(palm[0][2] > tips[0][2]);
+    }
+}
+
+fn escaped() -> String {
+    let mut doc: Value = from_str(SHOT).unwrap();
+    for cue in doc["keeperMotion"]["players"]["200"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let row = cue.as_object_mut().unwrap();
+        row.remove("held");
+        if row["t"].as_u64().unwrap() > 270930 {
+            row.remove("contact");
+        }
+    }
+    for p in doc["ball"].as_array_mut().unwrap() {
+        let t = p[0].as_u64().unwrap();
+        if t > 271130 {
+            let away = (t - 271130) as f32 * 0.02;
+            *p = serde_json::json!([t, 776., 260. - away, 0.]);
+        }
+    }
+    to_string(&doc).unwrap()
+}
+
+#[test]
+fn the_spill_recovers_support_and_only_a_new_gather_closes_the_hands() {
+    for source in [SHOT, &escaped(), &mirror(SHOT)] {
+        let gather = source.contains("Scoop");
+        let mut r = game(source, false);
+        r.seek(270930.);
+        let at = r.squad.players[0].actor.pose;
+        assert!(at.spill == 0. && gaps(&r)[0] < 0.05);
+        let free = -at.gloves.unwrap().hand;
+        let width = |r: &Rehearsal| {
+            let wrist = |side| bone(r, Limb::Wrist, side).transform_point3(Vec3::ZERO);
+            wrist(-1.).distance(wrist(1.))
+        };
+        let start = width(&r);
+        let mut widest = start;
+        let mut propped = false;
+        while r.now() < 272090. {
+            r.tick();
+            let a = &r.squad.players[0].actor;
+            let g = a.pose;
+            if r.now() < 272100. {
+                assert!(r.squad.ball.held_by.is_none() && g.claimed == 0. && g.carry == 0.);
+                assert!(g.gloves.is_none_or(|glove| glove.closure < 0.25));
+            }
+            if (271040. ..271110.).contains(&r.now()) {
+                assert!(g.spill * free > 0.95 && g.look.abs() < 0.01);
+                widest = widest.max(width(&r));
+            }
+            if (271240. ..271600.).contains(&r.now()) {
+                assert!(g.gloves.is_none() && (g.look - a.look).abs() < 0.01);
+                assert!(g.look_pitch.abs() + g.look.abs() > 0.1);
+            }
+            if g.propping() > 0.05 {
+                propped = true;
+                assert_eq!(g.spill, 0.);
+            }
+            if r.now() > 271270. && !gather {
+                assert!(g.gloves.is_none());
+            }
+        }
+        assert!(
+            widest > start + 0.07 && propped,
+            "width {start}..{widest}, supported {propped}"
+        );
+        r.seek(272100.);
+        assert_eq!(r.squad.ball.held_by, gather.then_some(200));
+        let g = r.squad.players[0].actor.pose;
+        assert_eq!(g.spill, 0.);
+        if gather {
+            let target = g.gloves.unwrap();
+            assert!(
+                target.hand == 0. && target.closure > 0.6 && gaps(&r).iter().all(|x| *x <= 0.05)
+            );
+        } else {
+            assert!(g.gloves.is_none());
+        }
+        r.seek(271060.);
+        assert!(r.squad.players[0].actor.pose.spill * free > 0.95);
+        assert!(r.squad.ball.held_by.is_none());
+    }
+}
+
 #[test]
 fn the_release_follows_the_confirmed_hold_once() {
     for (event, kind) in [("Throw", Strike::Throw), ("Drop", Strike::Boot)] {
@@ -301,7 +464,10 @@ fn the_release_follows_the_confirmed_hold_once() {
             if dt.abs() < 150. {
                 assert_eq!(actor.kick.map(|k| k.kind), Some(kind));
             }
-            if dt <= 0. {
+            if dt == 0. && kind == Strike::Boot {
+                let gap = contact_tests::surface_gap(&r, Strike::Boot);
+                assert!(gap.abs() < 0.02, "punt toe gap {gap} m");
+            } else if dt <= 0. && (kind == Strike::Throw || dt <= -150.) {
                 assert!(
                     gaps(&r).iter().all(|g| *g < 0.05),
                     "{event} {dt}: {:?}",
@@ -411,6 +577,106 @@ fn support_push_extension_impact_and_recovery_follow_the_action() {
     }
 }
 
+fn uncommitted(r: &Rehearsal) {
+    let a = &r.squad.players[0].actor;
+    assert!(a.pose.gloves.is_none() && r.squad.ball.held_by.is_none());
+    assert_eq!(
+        a.pose.block.weight
+            + a.pose.spill.abs()
+            + a.pose.carry
+            + a.pose.claimed
+            + a.pose.save_recoil,
+        0.
+    );
+}
+
+#[test]
+fn a_clip_cut_role_change_or_skipped_save_cannot_replay_an_impact() {
+    let mut r = game(SHOT, false);
+    r.recording
+        .spans
+        .set(vec![(270540., 270950.), (271130., 272880.)]);
+    r.seek(270950.);
+    assert!(r.squad.players[0].actor.pose.spill.abs() > 0.);
+    r.seek(271130.);
+    uncommitted(&r);
+    let mut doc: Value = from_str(SHOT).unwrap();
+    let rows = doc["keeperMotion"]["players"]["200"]
+        .as_array_mut()
+        .unwrap();
+    let change = rows.iter_mut().find(|row| row["t"] == 271130).unwrap();
+    change["active"] = false.into();
+    change.as_object_mut().unwrap().remove("action");
+    let mut r = game(&to_string(&doc).unwrap(), false);
+    r.seek(271090.);
+    for _ in 0..4 {
+        r.tick();
+    }
+    assert!(!r.squad.players[0].actor.is_goalkeeper);
+    uncommitted(&r);
+    r.seek(272070.);
+    assert!(r.squad.players[0].actor.is_goalkeeper);
+    assert_eq!(r.squad.players[0].actor.pose.spill, 0.);
+    for kind in ["Spill", "Parry", "Tip"] {
+        let mut r = game(&SHOT.replace("Spill", kind), false);
+        r.at_fps(30.);
+        r.at_speed(16.);
+        r.seek(270880.);
+        r.tick();
+        uncommitted(&r);
+        assert!(r.squad.players[0].actor.down > 0.);
+    }
+}
+
+#[test]
+fn incomplete_contacts_and_a_lost_hold_have_no_second_reach() {
+    for contact in [
+        Value::Null,
+        serde_json::json!({"result":"Block"}),
+        serde_json::json!({"result":"Miss"}),
+    ] {
+        let mut doc: Value = from_str(SHOT).unwrap();
+        let rows = doc["keeperMotion"]["players"]["200"]
+            .as_array_mut()
+            .unwrap();
+        let hit = rows.iter_mut().find(|q| q["contact"].is_object()).unwrap();
+        hit["contact"] = contact;
+        let mut r = game(&to_string(&doc).unwrap(), false);
+        r.seek(271000.);
+        uncommitted(&r);
+    }
+    let mut doc: Value = from_str(LOW).unwrap();
+    let rows = doc["keeperMotion"]["players"]["200"]
+        .as_array_mut()
+        .unwrap();
+    let at = rows.partition_point(|cue| cue["t"].as_u64().unwrap() < 271800);
+    let mut lost = rows[at - 1].clone();
+    lost["t"] = 271800.into();
+    lost["contact"] = serde_json::json!({"result":"Lost"});
+    rows.insert(at, lost);
+    for cue in &mut rows[at..] {
+        cue.as_object_mut().unwrap().remove("held");
+    }
+    let mut r = game(&to_string(&doc).unwrap(), false);
+    r.seek(271780.);
+    assert_eq!(r.squad.ball.held_by, Some(200));
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert_eq!(
+        r.squad.players[0]
+            .actor
+            .recorded
+            .unwrap()
+            .contact
+            .unwrap()
+            .1
+            .result,
+        Outcome::Lost
+    );
+    uncommitted(&r);
+}
+
 struct Picture {
     speed: f32,
     heading: f32,
@@ -420,6 +686,7 @@ struct Picture {
     action: Option<(Kind, i8, bool, Option<u32>)>,
     held: Option<u32>,
     contact: Option<(u32, Outcome)>,
+    response: [f32; 5],
 }
 
 fn cadence(source: &str, fps: f64, speed: f32) -> Vec<Picture> {
@@ -442,7 +709,27 @@ fn cadence(source: &str, fps: f64, speed: f32) -> Vec<Picture> {
             let a = &r.squad.players[0].actor;
             let f = a.recorded.unwrap();
             if let Some(action) = f.action {
-                assert_eq!(action.launched, r.now() >= f64::from(action.push));
+                if action.kind != Kind::Stand {
+                    assert_eq!(action.launched, r.now() >= f64::from(action.push));
+                }
+                if let Some((t, hit)) = f.contact {
+                    let before = r.now() <= f64::from(t);
+                    let g = a.pose;
+                    if hit.result == Outcome::Block {
+                        assert!(g.gloves.is_none() && f.held.is_none());
+                        assert!(!before || g.block.recoil == 0.);
+                    }
+                    if matches!(hit.result, Outcome::Spill | Outcome::Parry | Outcome::Tip) {
+                        assert!(!before || g.spill == 0.);
+                        assert!(f.held.is_none());
+                        if let Some(glove) = g.gloves {
+                            assert_eq!(glove.hand, -f32::from(action.side));
+                            if let Deflection::Tips(w) | Deflection::Palm(w) = glove.deflection {
+                                assert!(!before || w == 0.);
+                            }
+                        }
+                    }
+                }
                 if let Some(t) = action.land {
                     assert!(r.now() >= f64::from(t));
                 }
@@ -468,7 +755,20 @@ fn cadence(source: &str, fps: f64, speed: f32) -> Vec<Picture> {
             })
             .map(|b| b.rotation)
             .collect();
+        let g = a.pose;
+        let response = g.gloves.map_or(0., |glove| match glove.deflection {
+            Deflection::None => 0.,
+            Deflection::Palm(w) => w,
+            Deflection::Tips(w) => -w,
+        });
         pictures.push(Picture {
+            response: [
+                g.spill,
+                g.block.weight * g.block.support,
+                g.block.recoil,
+                response,
+                g.gloves.map_or(0., |glove| glove.blend * glove.hand),
+            ],
             speed: a.speed,
             heading: a.heading,
             phase: a.phase,
@@ -480,7 +780,7 @@ fn cadence(source: &str, fps: f64, speed: f32) -> Vec<Picture> {
         });
     }
     r.seek(at);
-    if source != MISS {
+    if source != MISS && !source.contains("Block") {
         assert!(gaps(&r).iter().all(|g| *g <= 0.05));
     }
     let paused = r.joint_rotations();
@@ -499,6 +799,11 @@ fn the_same_action_is_drawn_at_all_playback_rates() {
         ("shot", SHOT),
         ("miss", MISS),
         ("punch", PUNCH),
+        ("parry", &SHOT.replace("Spill", "Parry")),
+        ("tip", &mirror(&SHOT.replace("Spill", "Tip"))),
+        ("block", &body_block(0.18)),
+        ("chest", &mirror(&body_block(1.24))),
+        ("escaped", &escaped()),
     ] {
         let reference = cadence(source, 60., 1.);
         let mut worst = [0_f32; 4];
@@ -509,6 +814,13 @@ fn the_same_action_is_drawn_at_all_playback_rates() {
                 assert_eq!(reference.len(), actual.len());
                 for (a, b) in reference.iter().zip(actual) {
                     assert_eq!((a.action, a.held, a.contact), (b.action, b.held, b.contact));
+                    for (left, right) in a.response.into_iter().zip(b.response) {
+                        assert!(
+                            (left - right).abs() < 0.001,
+                            "{name} {} {left} vs {right}",
+                            a.time
+                        );
+                    }
                     let degrees = |x: f32| ((x + PI).rem_euclid(TAU) - PI).abs().to_degrees();
                     worst[0] = worst[0].max((a.speed - b.speed).abs());
                     worst[1] = worst[1].max(degrees(a.heading - b.heading));
@@ -582,6 +894,88 @@ fn the_set_keeper_shuffles_and_backs_up_with_the_play_in_view() {
             support += usize::from(soles(&r).iter().any(|s| s.y < 0.045));
         }
         assert!(support > 32, "{intent}: {support} frames on turf");
+    }
+}
+
+fn body_block(height: f32) -> String {
+    let mut doc: Value = from_str(LOW).unwrap();
+    let t = impact(LOW) as u32;
+    for cue in doc["keeperMotion"]["players"]["200"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let row = cue.as_object_mut().unwrap();
+        row.remove("held");
+        row.insert("support".into(), 1.into());
+        row.insert("yaw".into(), 3142.into());
+        row.insert("intent".into(), "Set".into());
+        if let Some(hit) = row.get_mut("contact") {
+            hit["result"] = "Block".into();
+            hit["centre"][2] = height.into();
+        }
+        let at = row["t"].as_u64().unwrap() as u32;
+        if (t - 180..=t + 300).contains(&at) {
+            cue["action"] = serde_json::json!({"kind":"Stand","start":t-180,"push":t-180,"meet":t,"axis":3142,"target":[764.6,279.,height],"side":1,"launched":false});
+        }
+    }
+    for p in doc["players"]["200"].as_array_mut().unwrap() {
+        p[1] = 765.6.into();
+    }
+    for p in doc["ball"].as_array_mut().unwrap() {
+        if p[0].as_u64().unwrap() == t as u64 {
+            *p = serde_json::json!([t, 764.6, 279., height]);
+        }
+    }
+    to_string(&doc).unwrap()
+}
+
+#[test]
+fn blocks_fold_the_trailing_knee_or_brace_the_chest_on_either_foot() {
+    for support in [-1., 1.] {
+        let measure = |height| {
+            let source = body_block(height);
+            let mut r = game(
+                &if support < 0. {
+                    mirror(&source)
+                } else {
+                    source
+                },
+                false,
+            );
+            let t = impact(LOW);
+            r.seek(t - 10.);
+            assert_eq!(r.squad.players[0].actor.pose.block.recoil, 0.);
+            r.seek(t);
+            let a = &r.squad.players[0].actor;
+            assert_eq!(a.pose.block.support, support);
+            assert!(a.pose.block.weight > 0.99 && a.pose.block.recoil == 0.);
+            assert!(a.pose.gloves.is_none() && a.pose.carry == 0. && a.dive == 0.);
+            assert_eq!(r.squad.ball.held_by, None);
+            let sole = soles(&r)[usize::from(support > 0.)];
+            assert!(sole.y.abs() < 0.035, "{height} {support} {sole:?}");
+            let local = |limb, side| {
+                r.squad.players[0].root.rotation.inverse()
+                    * (bone(&r, limb, side).transform_point3(Vec3::ZERO)
+                        - r.squad.players[0].root.translation)
+            };
+            let hip = local(Limb::Hip, -support);
+            let knee = local(Limb::Knee, -support);
+            let spread = local(Limb::Elbow, support).x.abs();
+            for side in [-1., 1.] {
+                let glove = bone(&r, Limb::Wrist, side).transform_point3(-Vec3::Y * 0.075);
+                assert!(glove.distance(r.ball().unwrap()) > Actors::BALL_RADIUS + 0.06);
+            }
+            r.seek(t + 65.);
+            assert!(r.squad.players[0].actor.pose.block.recoil > 0.95);
+            (hip, knee, spread)
+        };
+        let (low, trailing, wide) = measure(0.18);
+        let (high, straight, tucked) = measure(1.22);
+        assert!(low.y < high.y - 0.13 && wide > tucked + 0.12);
+        assert!(
+            (trailing.x - low.x) * support > 0.04 && trailing.x.abs() < straight.x.abs(),
+            "{support} hip {low:?} knee {trailing:?} straight {straight:?}"
+        );
     }
 }
 

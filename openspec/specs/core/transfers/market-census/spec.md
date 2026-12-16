@@ -102,3 +102,24 @@ The opt-in report SHALL distinguish a lack of reachable openings, an unaffordabl
 
 - **WHEN** the same borrower defers twice, watches a drill, opens talks once and registers the player
 - **THEN** the report separates the two evaluations, one borrower, one observation, one negotiation and one registration, then links his actual starts and minutes
+
+### Requirement: The loan report accounts for reviews before any borrower is reached
+
+The opt-in report SHALL follow each reviewed player and owner across windows, including decisions with zero contacts. It SHALL distinguish loan approval, renewal, deferral and withdrawal, willingness to discuss a private sale, public sale opening and withdrawal with grounds, and competing commitments. A private purchase approach SHALL remain separate from public sale exposure. The report SHALL link each spell to actual eligible senior use and subsequent loans or permanent moves. It SHALL distinguish fee decisions, binding agreements and registrations and identify missing observations. Observation SHALL preserve decisions and random draws.
+
+#### Scenario: A review never reaches a borrower
+
+- **WHEN** one reserve is retained for cover, another has an approved search without a suitable opening and a third loses an interested club before any bid
+- **THEN** the report shows the three distinct outcomes with dates and known reasons, without inferring any rejection from an absent report
+
+#### Scenario: Three seasons with the same owner
+
+- **WHEN** a reserve is reviewed several times, registers twice on loan and then joins the second borrower permanently through a private agreement
+- **THEN** the report counts one player, two spells with separate starts and minutes, one permanent registration and zero public sales advertised
+- **AND** it shows the opening and decision valuations, guaranteed offer and fee outcome for the qualifying sale
+
+#### Scenario: Comparing policy outcomes
+
+- **WHEN** two matched runs cover the same complete windows
+- **THEN** the report gives counts and denominators for players publicly listed for sale, loan-only searches, distinct borrowers, registrations, repeat spells and players still without senior football
+- **AND** it separates keepers from outfield players, all owned players from blocked reserves and ongoing spells from closed spells with eligible matches but no use

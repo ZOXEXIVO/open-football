@@ -111,7 +111,11 @@ impl LoanPurchase {
         {
             return Err(Reason::ExistingCommitment);
         }
-        if owner.protected {
+        if owner.protected
+            && !owner
+                .valuation
+                .is_some_and(|v| v.qualifies(loan.spell, talk.current_offer.base_fee.amount))
+        {
             return Err(Reason::ProtectedByOwner);
         }
         let (earliest, deadline) = loan.delivery(country, start.max(talk.created_date))?;

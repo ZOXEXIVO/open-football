@@ -149,12 +149,7 @@ impl MidfielderStrategies {
         ) && !ShapeTempo::midfielders_off())
         .then(|| {
             let ctx = state_processor.ctx();
-            let place = ctx.team().my_anchor();
-            (
-                ShapeTempo::midfielder(&ctx, place),
-                place,
-                ctx.player.position,
-            )
+            ShapeTempo::midfielder(&ctx, ctx.team().my_anchor())
         });
         let mut result = Self::dispatch(state, state_processor);
         // An imposed movement with its own effort floor (the keeper's release
@@ -162,8 +157,8 @@ impl MidfielderStrategies {
         if result.effort_floor > 0.0 {
             return result;
         }
-        if let (Some((tempo, place, position)), Some(velocity)) = (tempo, result.velocity) {
-            result.velocity = Some(tempo.steer(position, place, velocity));
+        if let (Some(tempo), Some(velocity)) = (tempo, result.velocity) {
+            result.velocity = Some(tempo.steer_to_station(velocity));
             result.effort_floor = tempo.effort();
         }
         result

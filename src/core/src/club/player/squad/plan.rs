@@ -794,6 +794,31 @@ impl Player {
         self.statuses.has(PlayerStatusType::Lst) && !self.move_is_agreed()
     }
 
+    /// The desk can listen to private offers without ending a placement or
+    /// announcing terms to the market. The ledger still ranks its own shortlist.
+    pub(crate) fn consider_sale(&mut self, date: NaiveDate) {
+        if self.is_on_loan() || self.held_for_campaign(date) || self.contract.is_none() {
+            return;
+        }
+        if self.plan.is_none() {
+            self.plan = Some(self.default_plan(
+                PlayerPlanRole::DepthRotation,
+                PathwayStage::Reassess,
+                date,
+            ));
+        }
+        if let Some(plan) = &mut self.plan
+            && plan.intention.objective != OwnershipObjective::Sell
+        {
+            let mut next = plan.intention;
+            next.objective = OwnershipObjective::Sell;
+            next.horizon = date;
+            next.reason = PlanReason::NoRole;
+            next.milestone = PlanMilestone::SaleWindow;
+            plan.revise_intention(next, date);
+        }
+    }
+
     /// The club has put him on the market, and why.
     ///
     /// The badge is the visible half of the decision; the contract flag

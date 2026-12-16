@@ -192,6 +192,8 @@ pub enum SteeringBehavior<'a> {
 }
 
 impl<'a> SteeringBehavior<'a> {
+    // Callers generally construct a known variant immediately before steering.
+    #[inline(always)]
     pub fn calculate(&self, player: &MatchPlayer) -> SteeringOutput {
         match self {
             SteeringBehavior::Seek { target } => Self::seek(*target, player),
@@ -344,8 +346,13 @@ impl<'a> SteeringBehavior<'a> {
         let max_speed = player.max_speed_with_condition_cached();
 
         // Calculate interception point
-        let interception_point =
-            Self::calculate_interception_point(player.position, target, target_velocity, max_speed);
+        let interception_point = Self::calculate_interception_point(
+            to_target,
+            distance,
+            target,
+            target_velocity,
+            max_speed,
+        );
 
         // Calculate direction to interception point
         let to_interception = interception_point - player.position;
@@ -729,7 +736,12 @@ impl<'a> SteeringBehavior<'a> {
     }
 
     fn limit_magnitude(v: Vector3<f32>, max_magnitude: f32) -> Vector3<f32> {
-        let current_magnitude = v.norm();
+        let squared = v.norm_squared();
+        // Keep the original rounded sqrt comparison at the boundary.
+        if max_magnitude >= 0.0 && squared < max_magnitude * max_magnitude {
+            return v;
+        }
+        let current_magnitude = squared.sqrt();
         if current_magnitude > max_magnitude && current_magnitude > 0.0 {
             v * (max_magnitude / current_magnitude)
         } else {
@@ -738,7 +750,8 @@ impl<'a> SteeringBehavior<'a> {
     }
 
     fn calculate_interception_point(
-        pursuer_pos: Vector3<f32>,
+        relative_pos: Vector3<f32>,
+        distance: f32,
         target_pos: Vector3<f32>,
         target_vel: Vector3<f32>,
         pursuer_speed: f32,
@@ -746,15 +759,6 @@ impl<'a> SteeringBehavior<'a> {
         // If target is not moving, just return its current position
         let target_speed = target_vel.norm();
         if target_speed < 0.01 {
-            return target_pos;
-        }
-
-        // Calculate relative position
-        let relative_pos = target_pos - pursuer_pos;
-        let distance_sq = relative_pos.norm_squared();
-
-        // If target is very close, just return its current position
-        if distance_sq < 1.0 {
             return target_pos;
         }
 
@@ -796,14 +800,15 @@ impl<'a> SteeringBehavior<'a> {
         // lead to a real anticipation window is a much larger behavioural
         // change (it would transform interceptions) and belongs with a
         // calibration pass, not with a flicker fix.
-        let to_target = relative_pos / distance_sq.sqrt();
+        // Pursuit has already handled targets inside its 1.5-unit dead zone.
+        let to_target = relative_pos / distance;
         // How fast the gap actually closes. A target running away along
         // the chase line subtracts from our speed; one coming at us adds.
         // Floored at a quarter of our speed so the estimate stays finite
         // and continuous when the target is outrunning us outright.
         let closing_speed =
             (pursuer_speed - target_vel.dot(&to_target)).max(pursuer_speed * 0.25 + 1e-4);
-        let intercept_time = distance_sq.sqrt() / closing_speed;
+        let intercept_time = distance / closing_speed;
 
         // Clamp intercept time to the same range as before.
         let clamped_time = intercept_time.clamp(0.1, 5.0);
@@ -822,5 +827,31 @@ pub struct SteeringOutput {
 impl SteeringOutput {
     pub fn new(velocity: Vector3<f32>, rotation: f32) -> Self {
         SteeringOutput { velocity, rotation }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steering_limit_matches_rounded_length_at_the_boundary() {
+        for velocity in [
+            Vector3::zeros(),
+            Vector3::new(0.3_f32, 0.4, 0.0),
+            Vector3::new(-0.49, 0.13, 0.07),
+            Vector3::new(1.0e-20, -1.0e-20, 0.0),
+        ] {
+            let length = velocity.norm();
+            for limit in [0.0, length.next_down(), length, length.next_up(), 1.0] {
+                let expected = if length > limit && length > 0.0 {
+                    velocity * (limit / length)
+                } else {
+                    velocity
+                };
+                let actual = SteeringBehavior::limit_magnitude(velocity, limit);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+        }
     }
 }

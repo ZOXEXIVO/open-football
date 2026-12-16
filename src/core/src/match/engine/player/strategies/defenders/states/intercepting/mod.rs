@@ -1,7 +1,7 @@
+use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
-    ActivityIntensity, DefenderCondition, DefenderRead, Interception, ReadLevel,
+    ActivityIntensity, DefenderCondition, DefenderRead,
 };
-use crate::r#match::shared_states::LooseBallChase;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
     SteeringBehavior,
@@ -12,22 +12,8 @@ use nalgebra::Vector3;
 pub struct DefenderInterceptingState {}
 
 impl StateProcessingHandler for DefenderInterceptingState {
-    /// Going to meet a ball nobody has. The election naming him sends him
-    /// to collect it; a ball that has gone past him or out of his reach, or
-    /// that somebody else has, is the read's.
     fn process(&self, ctx: &StateProcessingContext) -> Option<StateChangeResult> {
-        if let Some(change) = DefenderRead::change_above(ctx, ReadLevel::LooseBall) {
-            return Some(change);
-        }
-        let still_his = Interception::is_available(ctx)
-            && !(ctx.ball().speed() > 0.5
-                && (!ctx.ball().is_towards_player_with_angle(0.7)
-                    || ctx.ball().distance() > Interception::GIVE_UP))
-            && LooseBallChase::can_contest(ctx);
-        if still_his {
-            return None;
-        }
-        Some(DefenderRead::change(ctx))
+        DefenderRead::hold(ctx, DefenderState::Intercepting)
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {

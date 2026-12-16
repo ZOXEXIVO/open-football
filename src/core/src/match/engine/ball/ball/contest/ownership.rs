@@ -6,6 +6,7 @@
 use self::reception_diag::ReceptionDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::ball::events::BallEvent;
+use crate::r#match::engine::ball::ball::contest::interception::InterceptionContest;
 use crate::r#match::engine::ball::ball::flight::motion::Carrier;
 use crate::r#match::engine::ball::ball::flight::roll::BallRoll;
 use crate::r#match::engine::ball::ball::{
@@ -650,13 +651,11 @@ impl Ball {
     /// and slower than a walking pace. See the call site in
     /// [`Ball::process_ownership`].
     pub(crate) fn is_delivery_spent(&self) -> bool {
-        /// 2.5 m/s. Below this the ball is trickling, not travelling — the
-        /// same physical meaning `MIN_INTERCEPTABLE_SPEED` carries.
-        const SPENT_SPEED: f32 = 0.20;
         /// Anything with height left is still arriving.
         const SPENT_HEIGHT: f32 = 0.5;
 
-        self.position.z <= SPENT_HEIGHT && self.velocity.norm_squared() < SPENT_SPEED * SPENT_SPEED
+        self.position.z <= SPENT_HEIGHT
+            && self.velocity.norm_squared() < InterceptionContest::MIN_SPEED.powi(2)
     }
 
     /// Skill-rolled first touch at pass reception — the producer for the
@@ -1421,10 +1420,7 @@ impl Ball {
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) {
-        // Don't treat ball as "standing" during in-flight (just passed)
-        // Short passes have low velocity that triggers is_ball_stopped_on_field(),
-        // but the ball is still in transit to the intended receiver
-        if self.flags.in_flight_state > 0 {
+        if self.flags.in_flight_state > 0 || !self.at_rest() {
             return;
         }
 
@@ -1432,9 +1428,6 @@ impl Ball {
         if self.notification_cooldown > 0 {
             self.notification_cooldown -= 1;
         }
-
-        // Check if ball is stopped (either outside or inside field) and no one owns it
-        let is_ball_stopped = self.is_stands_outside() || self.is_ball_stopped_on_field();
 
         // Check if ball has moved significantly from last boundary position
         let has_escaped_boundary = if let Some(last_pos) = self.last_boundary_position {
@@ -1444,8 +1437,7 @@ impl Ball {
             true // No previous boundary position recorded
         };
 
-        if (is_ball_stopped)
-            && self.take_ball_notified_players.is_empty()
+        if self.take_ball_notified_players.is_empty()
             && self.current_owner.is_none()
             && self.notification_cooldown == 0 // Only notify if cooldown expired
             && has_escaped_boundary
@@ -1478,16 +1470,7 @@ impl Ball {
             }
             // Check if any notified player reached the ball
             const CLAIM_DISTANCE: f32 = 5.0; // Claim distance for notified players (generous to avoid corner deadlocks)
-            const MAX_CLAIM_VELOCITY: f32 = 5.0; // Ball must be slow enough to claim
-
-            let target_position = if self.is_aerial() {
-                self.cached_landing_position
-            } else {
-                self.position
-            };
-
-            let ball_speed = self.velocity.norm();
-            let can_claim_by_speed = ball_speed < MAX_CLAIM_VELOCITY;
+            let target_position = self.position;
 
             let mut claiming_player_id: Option<u32> = None;
             let mut all_players_missing = true;
@@ -1509,8 +1492,7 @@ impl Ball {
                         && blocked_recollect != Some(*notified_player_id)
                         && player.can_play_ball()
                         && self.current_owner.is_none()
-                        && can_claim_by_speed
-                        && (!self.is_aerial() || self.position.z < 2.5)
+                        && !player.off_pitch
                     {
                         claiming_player_id = Some(*notified_player_id);
                         break;
@@ -1554,10 +1536,6 @@ impl Ball {
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) {
-        const DEADLOCK_VELOCITY_ENTER: f32 = 3.0;
-        const DEADLOCK_VELOCITY_EXIT: f32 = 4.0;
-        const DEADLOCK_HEIGHT_THRESHOLD: f32 = 1.5;
-
         // Progressive timing thresholds — faster initial response prevents corner deadlocks
         const TICK_PHASE_1: u32 = 15; // ~0.25s - try close range quickly
         const TICK_PHASE_2: u32 = 35; // ~0.6s - expand range
@@ -1583,18 +1561,7 @@ impl Ball {
             return;
         }
 
-        let velocity_threshold = if self.unowned_stopped_ticks > 0 {
-            DEADLOCK_VELOCITY_EXIT
-        } else {
-            DEADLOCK_VELOCITY_ENTER
-        };
-
-        let velocity_sq = self.velocity.norm_squared();
-        let threshold_sq = velocity_threshold * velocity_threshold;
-        let is_slow = velocity_sq < threshold_sq;
-        let is_low = self.position.z < DEADLOCK_HEIGHT_THRESHOLD;
-
-        if is_slow && is_low {
+        if self.at_rest() {
             self.unowned_stopped_ticks += 1;
 
             // Determine claim distance based on how long we've been waiting
@@ -1620,7 +1587,9 @@ impl Ball {
                 let blocked_recollect = self.blocked_recollect_player();
                 if let Some(nearest_player) = players
                     .iter()
-                    .filter(|p| blocked_recollect != Some(p.id) && p.can_play_ball())
+                    .filter(|p| {
+                        blocked_recollect != Some(p.id) && !p.off_pitch && p.can_play_ball()
+                    })
                     .filter_map(|p| {
                         let dx = p.position.x - self.position.x;
                         let dy = p.position.y - self.position.y;
@@ -1649,16 +1618,6 @@ impl Ball {
                     self.notification_timeout = 0;
                     self.claim_cooldown = 15; // Prevent immediate re-claiming by another player
 
-                    // The height is not written down here any more. A ball
-                    // up to `DEADLOCK_HEIGHT_THRESHOLD` (1.5 m) snapped to
-                    // the grass inside one 10 ms tick is a teleport on the
-                    // axis a replay shows most plainly, and it is the same
-                    // move the string-pull made. The grant is now enough on
-                    // its own: an owned ball above the deck settles to his
-                    // feet under gravity — see
-                    // [`Ball::settling_out_of_the_air`] — which for 1.5 m
-                    // is a bit over half a second and draws as a fall.
-
                     self.unowned_stopped_ticks = 0;
                     events.add_ball_event(BallEvent::Claimed(nearest_player.id));
                 } else if self.unowned_stopped_ticks >= TICK_PHASE_2
@@ -1671,9 +1630,7 @@ impl Ball {
                 }
             }
         } else {
-            if velocity_sq >= threshold_sq {
-                self.unowned_stopped_ticks = 0;
-            }
+            self.unowned_stopped_ticks = 0;
         }
     }
 
@@ -1736,7 +1693,7 @@ impl Ball {
         // Force-takeball fires every UNOWNED_THRESHOLD ticks while the
         // stall persists. The counter is NOT reset — it keeps climbing
         // so the resolution log reports the true total duration.
-        if self.unowned_ticks > 0 && self.unowned_ticks.is_multiple_of(UNOWNED_THRESHOLD) {
+        if self.unowned_ticks.is_multiple_of(UNOWNED_THRESHOLD) && self.at_rest() {
             let notified = self.notify_nearest_player(players, events);
             if !notified.is_empty() {
                 self.take_ball_notified_players = notified;
@@ -1757,8 +1714,19 @@ impl Ball {
         let mut team_a_id: u32 = 0;
         let mut team_a_best: Option<(u32, f32)> = None; // (player_id, dist_sq)
         let mut team_b_best: Option<(u32, f32)> = None;
+        let blocked = self.blocked_recollect_player();
 
         for player in players {
+            // A keeper assesses his own claim. An unconditional TakeMe
+            // bypasses his decision to hold his line. Restart takers are
+            // notified separately by the restart itself.
+            if player.off_pitch
+                || player.state.is_committed_action()
+                || player.tactical_position.current_position.is_goalkeeper()
+                || Some(player.id) == blocked
+            {
+                continue;
+            }
             let dx = player.position.x - ball_position.x;
             let dy = player.position.y - ball_position.y;
             let dist_sq = dx * dx + dy * dy;

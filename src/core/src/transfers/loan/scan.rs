@@ -38,9 +38,7 @@ use crate::transfers::gate::fit::{ForeignSlotCount, SquadRegistrationLimits};
 use crate::transfers::loan::interest::{
     BorrowerTaste, GroupPressure, InterestDraw, LoanCandidateProfile,
 };
-use crate::transfers::market::{
-    TransferListing, TransferListingOrigin, TransferListingStatus, TransferListingType,
-};
+use crate::transfers::market::{TransferListing, TransferListingOrigin, TransferListingType};
 use crate::transfers::pipeline::TransferRequestStatus;
 use crate::transfers::pipeline::trace::TransferTrace;
 use crate::transfers::pipeline::{TransferNeedReason, TransferRequest};
@@ -176,7 +174,7 @@ impl LoanBoard {
             if listing.listing_type != TransferListingType::Loan {
                 continue;
             }
-            if listing.status != TransferListingStatus::Available {
+            if !listing.status.is_open() {
                 continue;
             }
             // Synthetic rows fabricated to back a cold approach are NOT
@@ -1236,7 +1234,7 @@ impl LoanScanCommit {
             Self::ensure_listing(country, &action, date);
 
             if let Some(neg_id) = country.transfer_market.start_for_parent(
-                Some(action.selling_club_id),
+                Some((action.selling_club_id, true)),
                 action.player_id,
                 action.club_id,
                 offer,

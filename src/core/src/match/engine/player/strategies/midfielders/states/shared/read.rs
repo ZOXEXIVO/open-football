@@ -10,11 +10,12 @@
 
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::midfielders::states::MidfielderState;
-use crate::r#match::midfielders::states::shared::Interception;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::RestartHold;
 use crate::r#match::player::strategies::shared::team::{ShapeStation, WideChannel};
-use crate::r#match::shared_states::{MarkEngagement, RecoveryChallenge, TackleEngagement};
+use crate::r#match::shared_states::{
+    Interception, MarkEngagement, RecoveryChallenge, TackleEngagement,
+};
 use crate::r#match::{
     DefensiveDuty, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
 };
@@ -151,16 +152,11 @@ impl MidfielderRead {
     /// the next tick — so a state never starts a chase it will refuse —
     /// and the contest test for a ball in flight that is coming to him.
     fn loose_ball(ctx: &StateProcessingContext) -> Option<MidfielderState> {
-        if PlayerFieldPositionGroup::should_force_takeball(
-            PlayerFieldPositionGroup::Midfielder,
-            ctx.player,
-            ctx.context,
-            ctx.tick_context,
-        ) {
-            return Some(MidfielderState::TakeBall);
+        if Interception::is_available(ctx) {
+            return Some(MidfielderState::Intercepting);
         }
-        (Interception::is_available(ctx) && ctx.ball().is_towards_player_with_angle(0.8))
-            .then_some(MidfielderState::Intercepting)
+        ctx.should_chase(PlayerFieldPositionGroup::Midfielder)
+            .then_some(MidfielderState::TakeBall)
     }
 
     /// He is the man for the carrier: closing, or containing once he is
@@ -222,35 +218,10 @@ impl MidfielderRead {
 
     /// His man: the one the plan gave him or, with none, the most dangerous
     /// opponent near him that the plan has given to nobody. Nobody while his
-    /// own side has the ball. Memoised per tick: the doors and the marking
-    /// state's steering ask it on the same frozen snapshot.
+    /// own side has the ball. Steering and transitions share this decision.
     pub fn man(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
-        let tick = ctx.current_tick();
-        let cached = ctx
-            .tick_context
-            .player_agg_cache
-            .borrow_mut()
-            .slot_mut(ctx.player.id, tick)
-            .guard_target;
-        match cached {
-            Some(target) => {
-                debug_assert_eq!(
-                    target.map(|p| p.id),
-                    Self::pick(ctx).map(|p| p.id),
-                    "guard-target memo mismatch (midfielder)"
-                );
-                target
-            }
-            None => {
-                let target = Self::pick(ctx);
-                ctx.tick_context
-                    .player_agg_cache
-                    .borrow_mut()
-                    .slot_mut(ctx.player.id, tick)
-                    .guard_target = Some(target);
-                target
-            }
-        }
+        let reads = &ctx.tick_context.decision;
+        reads.read(ctx.player.id, &reads.midfielder_mark, || Self::pick(ctx))
     }
 
     fn pick(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
@@ -262,6 +233,16 @@ impl MidfielderRead {
         }
         let team = ctx.team();
         let plan = team.defensive_plan();
+        let players = ctx.players();
+        let mut candidates = players
+            .opponents()
+            .nearby(Self::PICK_RANGE)
+            .filter(|o| !o.has_ball(ctx) && !o.tactical_positions.is_goalkeeper())
+            .filter(|o| !plan.is_marked(o.id));
+        let first = candidates.next()?;
+        let Some(second) = candidates.next() else {
+            return Some(first);
+        };
         let own_goal = ctx.ball().direction_to_own_goal();
         let ball = ctx.tick_context.positions.ball.position;
         let me = ctx.tick_context.grid.position_of(ctx.player.id);
@@ -271,13 +252,13 @@ impl MidfielderRead {
             let to_me = (o.position.x - me.x).hypot(o.position.y - me.y).min(60.0);
             (400.0 - to_goal) / 8.0 + (200.0 - to_ball) / 8.0 + (60.0 - to_me) / 3.0
         };
-        let players = ctx.players();
-        players
-            .opponents()
-            .nearby(Self::PICK_RANGE)
-            .filter(|o| !o.has_ball(ctx) && !o.tactical_positions.is_goalkeeper())
-            .filter(|o| !plan.is_marked(o.id))
-            .max_by(|a, b| threat(a).total_cmp(&threat(b)))
+        // Score each candidate once, retaining the last man on a tie.
+        [first, second]
+            .into_iter()
+            .chain(candidates)
+            .map(|man| (man, threat(&man)))
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(man, _)| man)
     }
 
     /// What makes him give up a man: the ball gone deep into their half, or

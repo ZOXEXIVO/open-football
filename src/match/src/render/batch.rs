@@ -2,7 +2,7 @@ use super::Held;
 use super::asset::Handle;
 use super::buffer::Buffer;
 use super::geometry::Geometry;
-use super::material::{Alpha, Material};
+use super::material::Material;
 use super::surface::Surface;
 use super::upload::Map;
 use bytemuck::cast_slice;
@@ -110,7 +110,7 @@ impl DrawList {
         transform: Mat4,
         tint: [f32; 4],
     ) -> Object {
-        let ordered = matches!(material.alpha, Alpha::Blend);
+        let ordered = material.alpha.blended();
         self.insert(geometry, material, transform, tint, ordered)
     }
     /// Coplanar contact patches have identical ink. Order within this batch

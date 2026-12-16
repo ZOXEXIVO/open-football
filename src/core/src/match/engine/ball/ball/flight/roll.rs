@@ -21,7 +21,7 @@ pub struct BallRoll;
 
 impl BallRoll {
     /// Speed at which [`Ball::update_velocity`] stops applying friction
-    /// and lets the ball sit — mirrored from its `STOPPING_THRESHOLD`.
+    /// and lets the ball sit. Also used for standing-ball notifications.
     pub const STOPPED: f32 = 0.05;
 
     /// Fraction of its speed a rolling ball keeps each tick.

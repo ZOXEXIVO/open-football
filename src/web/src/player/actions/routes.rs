@@ -36,6 +36,10 @@ impl PlayerActionsRoutes {
                 post(super::PlayerActions::change_contract_action),
             )
             .route(
+                "/api/players/{player_id}/value",
+                get(super::PlayerActions::value_action),
+            )
+            .route(
                 "/api/players/{player_id}/transfer",
                 post(super::PlayerActions::transfer_action),
             )

@@ -92,6 +92,8 @@ that happened to him), decision-register entries (roster/contract decisions the 
 journal notes (his own formed wants and convictions), and career chapters (the turning points of his career) — each
 event carrying a positive/negative/big classification and, where available, cause/evidence detail and a follow-up hint.
 
+A dream chapter SHALL describe the change on its recorded date and identify the club it concerned when known. A loss of a place SHALL refer to where the player held it. A change in the club or level he aims for SHALL be distinguishable from winning or losing a role.
+
 #### Scenario: Requesting the events feed
 - **WHEN** a user requests the events page for a player
 - **THEN** the system SHALL return happiness events (routine noise filtered out), every decision-register row
@@ -105,6 +107,11 @@ event carrying a positive/negative/big classification and, where available, caus
 #### Scenario: A chapter in the feed
 - **WHEN** a player's feed includes the day he arrived at the level he dreamed of
 - **THEN** the event names the club and the division, and is classified as big and positive
+
+#### Scenario: A player loses his former place when he moves
+- **WHEN** a player leaves Napoli for Juventus on 16 June 2028 and loses a place he had earned at Napoli
+- **THEN** the loss names Napoli on 16 June and the separate transfer entry identifies Juventus as the destination
+- **AND** the next assessment creates no second loss in the feed
 
 ### Requirement: Player events severity and mood filter
 The player's events page SHALL let the reader filter the feed by severity and by mood.
@@ -508,6 +515,10 @@ SHALL be listed among current concerns only when the ledger itself rates it a ma
 pathway SHALL describe a planned loan as a plan while the player is still at his club, and as a loan only while he is
 actually away.
 
+The dream description SHALL state what remains to be achieved in the player's current circumstances. If a playing dream's club already qualifies, it SHALL describe earning, keeping or regaining a role there as appropriate. Where only service remains it SHALL describe that commitment. For a country goal it SHALL distinguish being home from wanting to return. The description SHALL NOT invent a transfer wish, a club affiliation or a promise to stay.
+
+The latest change shown for the active dream SHALL name the event and give its date in the selected language. Only changes belonging to this dream since it formed and through the displayed game date qualify. If there is no later recorded change the page SHALL use the known formation date. It SHALL keep any abandoned dream and its date separate.
+
 #### Scenario: Requesting the personal profile
 - **WHEN** a user requests the personal page for a player
 - **THEN** the system SHALL return the personality radar values, a morale score with a named band and a summary
@@ -553,6 +564,38 @@ actually away.
 #### Scenario: New text exists in every language
 - **WHEN** the page or the feed is viewed in any supported language
 - **THEN** every dream, summit, chapter and refusal line is translated, and no raw key is shown
+
+#### Scenario: Massalyga is back at Juventus
+- **WHEN** the player is with Juventus U20 on 25 June 2028, the senior club exceeds his target, and all ten senior appearances in 2027/28 were as a substitute
+- **THEN** the page shows the ambition to become a first-team regular at Juventus, with his conviction and without implying he needs to join a stronger club
+- **AND** the target increase on 2 August 2027 is identified as such, distinct from formation on 1 August 2026 and the loan return on 28 January 2027
+
+#### Scenario: A player is below his target and then returns
+- **WHEN** a player on loan at a club below his target returns to a qualifying parent before the next weekly review
+- **THEN** the description changes from the level he is pursuing to the place he still needs at the parent
+- **AND** reading the page leaves his existing review and event dates unchanged
+
+#### Scenario: A player wants to make a career
+- **WHEN** a deputy at a major club aims to make a career at a modest professional level
+- **THEN** the page describes earning regular football at his current club without implying a move to a smaller one
+
+#### Scenario: A named club, service and a country are distinct goals
+- **WHEN** the player is at his chosen club without regular starts, is already a regular there awaiting sufficient service, or is living his dream of finishing at home
+- **THEN** the respective descriptions identify the place to earn, the service still to give or the homecoming already achieved
+
+#### Scenario: A regular loses and later regains his place
+- **WHEN** a regular loses his place at a qualifying club and subsequently wins it back
+- **THEN** the page first describes regaining a place there and dates the loss, then shows him living the dream and dates the regain
+- **AND** Events retains the original achievement date
+
+#### Scenario: A new dream replaces an old one
+- **WHEN** a player gives up one dream and forms a new one on the same day, then has a review with no further change
+- **THEN** the active dream shows its own formation and the abandoned dream is described separately
+- **AND** neither the unchanged review nor a later unrelated career event supplies the active dream's date
+
+#### Scenario: No reliable current club
+- **WHEN** an active player is unattached or the current club or its standing cannot be established
+- **THEN** the page states only the known aim and supported progress, without claiming a place at the previous club or treating missing standing as low standing
 
 ### Requirement: Manual roster-editing actions
 The system SHALL provide mutating actions, invoked against a specific player id, for an editor to directly alter
@@ -627,19 +670,56 @@ Neither refusal changes anything.
 - **THEN** the system SHALL update the contract (and loan, if present, capped to not outlive the parent contract)
   and reject the request if any submitted date is not in the future
 
+### Requirement: Manual transfer dialog pre-fills the current player value
+
+When an editor opens the manual transfer dialog for a player who belongs to a club, the system SHALL prefill the transfer fee input with that player's current market value in US dollars, calculated the same way as the market value shown on the player's overview and transfers pages and rounded to the nearest whole dollar. The pre-filled value SHALL NOT be fixed at zero.
+
+The fee input SHALL remain editable. Confirming the dialog SHALL submit the fee currently in the input, including an editor-entered value different from the prefill or an explicit zero. Clearing the field SHALL submit a zero fee.
+
+For a player in the free-agent pool, the dialog SHALL continue to omit the fee input and the transfer SHALL submit a zero fee. If the player's current value cannot be retrieved, the dialog SHALL still open with a zero default fee so the editor can complete the transfer.
+
+#### Scenario: Contracted player opens the transfer dialog
+- **WHEN** an editor opens the manual transfer dialog for a player at a club whose current market value rounds to 2,500,000 dollars
+- **THEN** the transfer fee input SHALL be pre-filled with that player's current market value in dollars, not 0
+
+#### Scenario: Editor overrides the pre-filled fee
+- **WHEN** an editor changes the pre-filled transfer fee to a different amount, or clears it, and confirms the dialog
+- **THEN** the transfer action SHALL submit the fee currently in the field, with a cleared field submitted as zero
+
+#### Scenario: Free-agent transfer still has no fee
+- **WHEN** an editor opens the manual transfer dialog for a player in the free-agent pool
+- **THEN** the dialog SHALL omit the transfer fee input and the transfer SHALL submit a zero fee
+
+#### Scenario: Current value is unavailable
+- **WHEN** the player's current value cannot be retrieved while opening the dialog for a contracted player
+- **THEN** the dialog SHALL still open with a zero default fee and remain usable
+
 ### Requirement: The player transfers page explains a listing by its own reason
 The player's transfers page SHALL show, beside a transfer or loan listing status, the reason recorded with the club
 decision that listed him. A later, unrelated decision SHALL NOT be shown as the listing's reason. When the player
 carries no listing, the page SHALL show no listing reason.
 
+The Transfers page SHALL display each current public sale or loan listing once with its own type, price, publication date, status and recorded reason when known. A private assessment, request, internal sale plan or negotiation alone SHALL create no public listing or borrowed reason. Existing monitoring, interest and talks SHALL retain their separate meanings.
+
 #### Scenario: A pathway change after the listing does not replace its reason
 - **WHEN** the board loan-lists a player because he needs competitive matches, and a development-pathway change is
   recorded after that listing
-- **THEN** the transfers page gives the loan listing's reason as "needs competitive matches", not the pathway stage
+- **THEN** the transfers page gives the loan listing's reason as "needs competitive matches"
 
 #### Scenario: An unlisted player shows no listing reason
 - **WHEN** a player carries no transfer or loan listing
 - **THEN** the transfers page shows no listing reason, whatever his latest recorded decision is
+
+#### Scenario: Only the loan is advertised
+
+- **WHEN** a keeper is offered for loan at zero fee and another club makes a private purchase bid
+- **THEN** the listings section contains the loan alone at zero fee with its own reason, and the purchase can appear in the negotiations section without a transfer-listed status
+
+#### Scenario: Both listings exist
+
+- **WHEN** an independently authorised sale and loan are both public
+- **THEN** the page shows both sets of terms and reasons in either order of publication
+- **AND** withdrawing one removes its listing and reason while the other remains accurate, including when its reason is unknown
 
 ### Requirement: The player transfers page shows scouting clubs with league context and reputation order
 

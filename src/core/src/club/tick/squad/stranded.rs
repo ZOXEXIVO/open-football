@@ -248,7 +248,13 @@ impl Club {
     /// Staged as any other loan the club wants, with the share of his wage
     /// the board has agreed to keep paying.
     fn on_stranded_loan_staged(&mut self, player_id: u32, subsidy: f32, date: NaiveDate) {
-        self.on_pathway_loan_staged(player_id, LoanOutReason::FinancialRelief, date);
+        let purpose = self
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .find(|c| c.player_id == player_id && c.reason.expects_guaranteed_minutes())
+            .map_or(LoanOutReason::FinancialRelief, |c| c.reason);
+        self.on_pathway_loan_staged(player_id, purpose, date);
         if let Some(plan) = self
             .teams
             .teams
@@ -512,6 +518,18 @@ mod tests {
             !club.transfer_plan.kept_in_the_side.contains(&Fx::PLAYER),
             "a later review that does not keep him forgets it"
         );
+    }
+
+    #[test]
+    fn wage_relief_preserves_the_promised_minutes() {
+        let mut club = Fx::club(Fx::frozen_out());
+        let purpose = LoanOutReason::NeedsFirstTeamMinutes;
+        club.on_pathway_loan_staged(Fx::PLAYER, purpose, Fx::date());
+        club.on_stranded_loan_staged(Fx::PLAYER, 0.3, Fx::date());
+        let player = club.teams.teams[0].players.find(Fx::PLAYER).unwrap();
+        assert_eq!(player.loan_purpose(), Some(purpose));
+        assert_eq!(player.loan_subsidy(), 0.3);
+        assert_eq!(club.transfer_plan.loan_out_candidates[0].reason, purpose);
     }
 
     #[test]

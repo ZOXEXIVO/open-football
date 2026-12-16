@@ -1,6 +1,88 @@
 //! Deterministic tracks passed through the production actor and rig systems.
 use super::*;
+use crate::players::body::rig::Rig;
 use crate::recording::replay::{Sample, Track};
+use glam::Mat4;
+
+#[derive(Debug, PartialEq)]
+struct ArmSample {
+    local: [Quat; 3],
+    wrist: Vec3,
+    palm: Vec3,
+    normal: Vec3,
+    shirt_gap: f32,
+    thigh_gap: f32,
+}
+
+impl ArmSample {
+    fn read(rig: &Rig, side: f32) -> Self {
+        let bone = |limb| {
+            rig.bones
+                .iter()
+                .find(|b| b.limb() == limb && b.side() == side)
+                .unwrap()
+        };
+        let hand = bone(Limb::Wrist).world;
+        let wrist = hand.transform_point3(Vec3::ZERO);
+        let palm = hand.transform_point3(Vec3::NEG_Y * 0.075);
+        let chest = rig.bones[rig.shirt[0]].world.inverse();
+        let thigh = bone(Limb::Hip).world.inverse();
+        // Check both ends of the palm against the shirt and shorts in their
+        // own frames, undoing the build scale as well as lean and rotation.
+        let gap = |point: Vec3| {
+            let p = chest.transform_point3(point);
+            let height = (p.y - p.y.clamp(0., Physique::SHOULDER)).abs();
+            let edge = (Vec2::new(p.x / 0.17, p.z / 0.115).length() - 1.) * 0.115;
+            let q = thigh.transform_point3(point);
+            let axis = Vec3::Y * q.y.clamp(-Physique::THIGH, 0.);
+            (edge.max(height) - 0.03, q.distance(axis) - 0.125)
+        };
+        let (shirt, shorts) = gap(wrist);
+        let (end, fingers) = gap(palm);
+        Self {
+            local: [Limb::Shoulder, Limb::Elbow, Limb::Wrist].map(|l| bone(l).rotation),
+            wrist,
+            palm,
+            normal: hand.transform_vector3(-side * Vec3::X).normalize(),
+            shirt_gap: shirt.min(end),
+            thigh_gap: shorts.min(fingers),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ReplaySample {
+    time: f64,
+    root: Vec3,
+    soles: [Vec3; 2],
+    arms: [ArmSample; 2],
+    free_ball: Option<Vec3>,
+    possession: (Option<u32>, Option<u32>),
+}
+
+impl ReplaySample {
+    fn read(game: &Rehearsal, id: u32) -> Self {
+        let slot = &game.squad.players[game.index(id)];
+        let rig = slot.rig.as_ref().unwrap();
+        let ball = &game.squad.ball;
+        let possession = (ball.held_by, ball.led_by);
+        Self {
+            time: game.now(),
+            root: slot.root.translation,
+            soles: [-1., 1.].map(|side| {
+                let ankle = rig
+                    .bones
+                    .iter()
+                    .find(|b| b.limb() == Limb::Ankle && b.side() == side)
+                    .unwrap();
+                ankle.world.transform_point3(Vec3::NEG_Y * Physique::SOLE)
+            }),
+            arms: [-1., 1.].map(|side| ArmSample::read(rig, side)),
+            free_ball: game.ball().filter(|_| possession == (None, None)),
+            possession,
+        }
+    }
+}
 
 fn fixture() -> Rehearsal {
     let mut tracks = ReplayTracks::default();
@@ -68,16 +150,23 @@ fn locomotion_fixture_is_reproducible_at_each_cadence() {
         for speed in [0.25, 0.5, 1.0, 2.0] {
             let run = || {
                 let mut rehearsal = fixture();
+                rehearsal.dress(Grain::FULL);
                 rehearsal.at_fps(fps);
                 rehearsal.at_speed(speed);
                 rehearsal.seek(0.0);
-                for _ in 0..(4.0 * fps / f64::from(speed)).round() as usize {
-                    rehearsal.tick();
+                let mut samples = Vec::new();
+                for half_second in 1..=8 {
+                    while rehearsal.now() < 500.0 * f64::from(half_second) - 1e-6 {
+                        rehearsal.tick();
+                    }
+                    for id in 1..=5 {
+                        samples.push(ReplaySample::read(&rehearsal, id));
+                    }
                 }
                 assert!((rehearsal.now() - 4_000.0).abs() < 1e-6);
                 let mut hash = DefaultHasher::new();
                 rehearsal.fingerprint(&mut hash);
-                hash.finish()
+                (hash.finish(), samples)
             };
             assert_eq!(run(), run(), "{fps} fps at {speed}x");
         }
@@ -89,6 +178,7 @@ struct Picture {
     speed: f32,
     heading: f32,
     joints: Vec<Quat>,
+    arms: [[Quat; 3]; 2],
     phase: f32,
     capped: bool,
 }
@@ -103,6 +193,10 @@ fn picture(actor: &PlayerActor, delta: f32) -> Picture {
             .filter(|(family, _, _)| ["pelvis", "trunk", "torso", "hip", "knee"].contains(family))
             .map(|(_, limb, side)| step(limb, side, origin(limb, side), actor.pose).rotation)
             .collect(),
+        arms: [-1., 1.].map(|s| {
+            [Limb::Shoulder, Limb::Elbow, Limb::Wrist]
+                .map(|l| step(l, s, origin(l, s), actor.pose).rotation)
+        }),
         phase: actor.phase,
         capped: actor.tread * delta * PI / stride >= FRAC_PI_2,
     }
@@ -136,11 +230,73 @@ fn pictures(fps: f64, speed: f32) -> Vec<Picture> {
 
 /// Common-time contract, including the pose produced by the support solver.
 #[test]
+fn the_opposite_hand_drives_through_each_supported_stride() {
+    for id in [1, 7, 17, 26, 44, 104, 209] {
+        let width = Complexion::build(id);
+        let root = Mat4::from_scale(Vec3::new(width, Complexion::height(id), width));
+        for side in [-1., 1.] {
+            let reaches = [1.25, 3.2, 6.5].map(|speed| {
+                let (stride, ground) = Actors::stride_of(id, speed, Vec2::Y);
+                let mut rig = Rig::new(false);
+                let mut previous: Option<Vec3> = None;
+                let mut range = (f32::MAX, f32::MIN);
+                let mut drive = 0.;
+                let mut fold = 0.;
+                let mut twist = 0.;
+                let mut turn = 0.;
+                for frame in 0..=120 {
+                    let gait = Gait {
+                        phase: frame as f32 * TAU / 120.,
+                        run: (speed / Actors::SPRINT).min(1.),
+                        carry_ground: ground,
+                        cadence: speed * PI / stride,
+                        signature: Complexion::carriage(id),
+                        spring: Complexion::spring(id),
+                        elbows: Complexion::elbows(id),
+                        lean: Complexion::lean(id),
+                        ..Gait::resting()
+                    };
+                    rig.place(root, &gait);
+                    let arm = ArmSample::read(&rig, side);
+                    if let Some(was) = previous {
+                        assert!(was.dot(arm.normal) > 0.99, "{id} {speed} {frame}");
+                    }
+                    previous = Some(arm.normal);
+                    assert!(
+                        arm.shirt_gap > 0. && arm.thigh_gap > 0.,
+                        "{id} {speed} {frame} {arm:?}"
+                    );
+                    let thigh = |s| step(Limb::Hip, s, Vec3::ZERO, gait).rotation * Vec3::NEG_Y;
+                    let other = thigh(-side).z - thigh(side).z;
+                    let hand = arm.palm.z - ArmSample::read(&rig, -side).palm.z;
+                    drive += hand * other;
+                    fold += arm.local[1].angle_between(Quat::IDENTITY) * other;
+                    turn += arm.local[2].y.abs();
+                    let yaw = |limb| (step(limb, 0., Vec3::ZERO, gait).rotation * Vec3::Z).x;
+                    twist += yaw(Limb::Pelvis) * yaw(Limb::Torso);
+                    range = (range.0.min(arm.palm.z), range.1.max(arm.palm.z));
+                }
+                assert!(
+                    drive > 0. && fold > 0. && twist < 0. && turn > 0.2,
+                    "{id} {speed}: drive {drive} fold {fold} twist {twist} turn {turn}"
+                );
+                range.1 - range.0
+            });
+            assert!(
+                reaches[2] > reaches[1] && reaches[1] > reaches[0],
+                "{id} {side} {reaches:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn report_locomotion_cadence() {
     let reference = pictures(60.0, 1.0);
     for fps in [30.0, 60.0, 120.0] {
         for speed in [0.25, 0.5, 1.0, 2.0] {
             let mut worst = [0.0f32; 4];
+            let mut arms = [0_f32; 3];
             let mut excluded = 0;
             for (a, b) in reference.iter().zip(pictures(fps, speed)) {
                 if a.capped || b.capped {
@@ -152,17 +308,118 @@ fn report_locomotion_cadence() {
                 for (a, b) in a.joints.iter().zip(&b.joints) {
                     worst[2] = worst[2].max(a.angle_between(*b).to_degrees());
                 }
+                for (left, right) in a.arms.iter().zip(b.arms) {
+                    for (i, (&a, b)) in left.iter().zip(right).enumerate() {
+                        arms[i] = arms[i].max(a.angle_between(b).to_degrees());
+                    }
+                }
                 worst[3] = worst[3].max(folded(a.phase - b.phase).abs().to_degrees());
             }
             println!(
-                "{fps}fps {speed}x: speed {:.4}m/s heading {:.3}deg joints {:.3}deg phase {:.3}deg; cap exclusions {excluded}",
+                "{fps}fps {speed}x: speed {:.4}m/s heading {:.3}deg joints {:.3}deg phase {:.3}deg; shoulder/elbow/wrist {arms:.3?}deg, cap exclusions {excluded}",
                 worst[0], worst[1], worst[2], worst[3]
             );
             assert!(worst[0] <= 0.2, "pace differs at {fps}fps/{speed}x");
             assert!(worst[1] <= 5.0, "facing differs at {fps}fps/{speed}x");
             assert!(worst[2] <= 10.0, "joint pose differs at {fps}fps/{speed}x");
+            assert!(
+                arms.iter().all(|a| *a <= 10.),
+                "arm pose at {fps}fps/{speed}x: {arms:?}"
+            );
         }
     }
+}
+
+fn standing_turn(side: f32) -> Rehearsal {
+    let mut tracks = ReplayTracks::default();
+    let mut runner = Track::default();
+    let sample = |t, x, y| Sample { t, x, y, z: 0. };
+    runner.merge(vec![sample(0, 420., 272.), sample(3000, 420., 272.)]);
+    tracks.players.insert(7, runner);
+    tracks.ball.merge(
+        (0..=100)
+            .map(|i| {
+                let t = i * 30;
+                let angle = side * FRAC_PI_2 * ((t as f32 - 1200.) / 360.).clamp(0., 1.);
+                sample(t, 420. + 24. * angle.sin(), 272. + 24. * angle.cos())
+            })
+            .collect(),
+    );
+    Rehearsal::from_tracks(tracks, 0., 3000., &[], &HashMap::new())
+}
+
+#[test]
+fn a_turn_in_place_transfers_support_and_leads_with_the_chest() {
+    for side in [-1., 1.] {
+        let mut game = standing_turn(side);
+        game.seek(0.);
+        let mut support = [false; 2];
+        let mut lead = 0_f32;
+        let mut depth = 0_f32;
+        let mut counter = 0_f32;
+        let mut slide = 0_f32;
+        for _ in 0..165 {
+            game.tick();
+            let position = game.position(7);
+            let actor = game.actor(7).unwrap();
+            let gait = actor.pose;
+            let joint = |limb| step(limb, 0., origin(limb, 0.), gait);
+            let hips = joint(Limb::Pelvis);
+            if actor.pivot.abs() < 0.25 {
+                continue;
+            }
+            let relative = hips.rotation.inverse() * joint(Limb::Torso).rotation * Vec3::Z;
+            lead = lead.max(side * relative.x);
+            depth = depth.max(Physique::HIP - hips.translation.y);
+            let elbow =
+                |s| step(Limb::Shoulder, s, origin(Limb::Shoulder, s), gait).rotation * Vec3::NEG_Y;
+            counter = counter.max(elbow(side).z - elbow(-side).z);
+            let frame = placed(actor, position);
+            let soles =
+                Physique::legs(&gait, &actor.posture).map(|leg| frame.transform_point(leg.sole));
+            for i in 0..2 {
+                if let Some(at) = actor.plants[i].and_then(|p| p.held_spot()) {
+                    slide = slide.max((soles[i] - at).with_y(0.).length());
+                    support[i] |= soles[i].y < 0.025 && soles[1 - i].y > 0.05;
+                }
+            }
+        }
+        let actor = game.actor(7).unwrap();
+        assert!(
+            lead > 0.24 && depth > 0.065 && counter > 0.25,
+            "turn {side}: chest lead {lead}, drop {depth}, arm separation {counter}"
+        );
+        assert!(
+            support.iter().all(|&held| held),
+            "turn {side}: support {support:?}"
+        );
+        assert!(slide < 0.01, "turn {side}: planted boot slid {slide} m");
+        assert!(folded(actor.heading - side * FRAC_PI_2).abs() < 0.04);
+        assert!(actor.pivot.abs() < 0.02);
+        assert!(actor.pose.ready > 0.8 && actor.pose.hands_on_hips < 0.01);
+    }
+}
+
+#[test]
+fn a_runner_only_prepares_for_a_continuous_loaded_exit() {
+    let mut track = Track::default();
+    let row = |t, x| Sample {
+        t,
+        x,
+        y: 272.,
+        z: 0.,
+    };
+    track.merge(vec![
+        row(0, 420.),
+        row(100, 424.),
+        row(200, 428.),
+        row(300, 432.),
+    ]);
+    assert!(Turn::exit(&track, 50., (0., 300.)).unwrap().x > 4.);
+    assert!(Turn::exit(&track, 50., (0., 150.)).is_none());
+    assert!(Turn::exit(&track, 180., (0., 700.)).is_none());
+    track.merge(vec![row(330, 120.), row(420, 122.), row(510, 124.)]);
+    assert!(Turn::exit(&track, 290., (0., 700.)).is_none());
 }
 
 #[test]
@@ -178,6 +435,53 @@ fn locomotion_stationary_jitter_does_not_start_a_stride() {
         let actor = rehearsal.actor(2).unwrap();
         assert!(actor.tread < Actors::STEPPING);
         assert!(folded(actor.phase - initial).abs() < 0.01);
+    }
+}
+
+#[test]
+fn balance_follows_the_loaded_side_and_the_direction_of_play() {
+    let pose = |gait, limb, side| step(limb, side, origin(limb, side), gait).rotation;
+    let base = Gait {
+        run: 0.6,
+        phase: 0.,
+        ..Gait::resting()
+    };
+    let elbow = |gait, side| pose(gait, Limb::Shoulder, side) * Vec3::NEG_Y;
+    for side in [-1., 1.] {
+        let gait = Gait {
+            phase: if side > 0. { 0. } else { PI },
+            ..base
+        };
+        let knee = |g| pose(g, Limb::Knee, -side).angle_between(Quat::IDENTITY);
+        let lean = |g| (pose(g, Limb::Torso, 0.) * Vec3::Y).z;
+        let cut = Gait { turn: side, ..gait };
+        let stop = Gait {
+            drive: -0.75,
+            ..gait
+        };
+        let start = Gait {
+            drive: 0.75,
+            ..gait
+        };
+        assert!(knee(cut) > knee(gait) && knee(stop) > knee(start) && knee(start) > knee(gait));
+        assert!(lean(start) > lean(gait) && lean(gait) > lean(stop));
+        assert!(-side * (elbow(cut, -side) - elbow(gait, -side)).x > 0.15);
+        let head = pose(cut, Limb::Torso, 0.) * pose(cut, Limb::Head, 0.);
+        assert!((head * Vec3::Z).x.abs() < 0.12);
+        let shuffle = Gait {
+            course: side * Vec2::X,
+            ..gait
+        };
+        let retreat = Gait {
+            course: Vec2::NEG_Y,
+            ..gait
+        };
+        assert!(side * (elbow(shuffle, side) - elbow(retreat, side)).x > 0.12);
+        let swing = |g: Gait| {
+            let at = |phase| elbow(Gait { phase, ..g }, side).z;
+            (at(FRAC_PI_2) - at(-FRAC_PI_2)).abs()
+        };
+        assert!(swing(shuffle) < swing(retreat) && swing(retreat) < swing(gait));
     }
 }
 
@@ -272,7 +576,10 @@ fn locomotion_reset_discards_source_motion_and_support() {
     let index = rehearsal.index(1);
     let actor = &mut rehearsal.squad.players[index].actor;
     actor.reset_locomotion(Vec3::new(20.0, 0.0, 10.0));
-    assert_eq!(actor.heading_rate, 0.0);
+    assert_eq!(actor.steering.yaw_rate, 0.0);
+    assert_eq!(actor.steering.lead, 0.);
+    assert_eq!(actor.steering.load, 0.);
+    assert_eq!(actor.ready, 0.);
     assert_eq!(actor.drive_rate, 0.0);
     assert_eq!(actor.turn_rate, 0.0);
     assert_eq!(actor.travel, Vec3::ZERO);
@@ -317,6 +624,98 @@ fn passing_fixture() -> Rehearsal {
             .collect(),
     );
     Rehearsal::from_tracks(tracks, 0.0, 9000.0, &[], &HashMap::new())
+}
+
+#[test]
+fn moving_touches_load_the_opposite_sole_and_release_back_to_stride() {
+    for foot in [-1., 1.] {
+        let measure = |kind, pace| {
+            let dt = 1. / 120.;
+            let mut actor = PlayerActor::new(7, false, true);
+            actor.speed = 2.4;
+            actor.tread = actor.speed;
+            actor.phase = -foot * FRAC_PI_2;
+            let velocity = if kind == Strike::Trap {
+                Vec3::new(-foot * 0.4, 0., -1.).normalize() * pace
+            } else {
+                Vec3::Z * pace
+            };
+            let mut peaks = [0_f32; 3];
+            let mut last = None;
+            let mut anchor = None;
+            for frame in -18..=40 {
+                let t = frame as f32 * dt;
+                actor.phase += dt * 7.;
+                let impact = (frame <= 0).then_some(Impact {
+                    by: actor.id,
+                    contact: Contact {
+                        at: Vec3::ZERO,
+                        velocity,
+                        delay: -t,
+                        kind,
+                    },
+                });
+                actor.swing_leg(impact, dt, false);
+                let free = Gait {
+                    power: 0.,
+                    trap: 0.,
+                    ..actor.gait()
+                };
+                actor.pose = actor.gait();
+                actor.posture = Posture::of(&actor.pose);
+                let root = Transform::from_translation(Vec3::Z * actor.speed * t);
+                actor.plant_feet(&root, dt, false);
+                let g = actor.pose;
+                let local = |limb, side, pose| step(limb, side, origin(limb, side), pose).rotation;
+                let arm = local(Limb::Shoulder, -foot, g);
+                if let Some(previous) = last {
+                    assert!(arm.angle_between(previous) < 0.42, "arm jumped at {frame}");
+                }
+                last = Some(arm);
+                for (i, (limb, s)) in [
+                    (Limb::Shoulder, -foot),
+                    (Limb::Torso, 0.),
+                    (Limb::Hip, foot),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if i < 2 || frame < -4 {
+                        peaks[i] =
+                            peaks[i].max(local(limb, s, g).angle_between(local(limb, s, free)));
+                    }
+                }
+                if frame == 0 {
+                    assert_eq!(g.foot, foot);
+                    assert!(g.swing.abs() < 0.001);
+                    assert!(g.power + g.trap > 0.25);
+                }
+                if (-2..=2).contains(&frame) {
+                    let sole = root.transform_point(boot(-foot, g));
+                    let was = *anchor.get_or_insert(sole);
+                    assert!(
+                        sole.y.abs() < 0.02 && sole.distance(was) < 0.02,
+                        "support {foot} {pace} {frame} {was:?} -> {sole:?}"
+                    );
+                }
+                if frame == 40 {
+                    assert!(actor.kick.is_none());
+                    assert!(arm.angle_between(local(Limb::Shoulder, -foot, free)) < 0.001);
+                }
+            }
+            peaks
+        };
+        let touch = measure(Strike::Trap, 14.);
+        let pass = measure(Strike::Boot, 9.);
+        let shot = measure(Strike::Boot, 38.);
+        assert!(
+            (touch[0] - pass[0]).abs() > 0.03 && (touch[1] - pass[1]).abs() > 0.01,
+            "{foot} {touch:?} vs {pass:?}"
+        );
+        for (weak, firm) in pass.into_iter().zip(shot) {
+            assert!(firm > weak + 0.08, "{foot} {pass:?} vs {shot:?}");
+        }
+    }
 }
 
 #[test]
@@ -402,9 +801,23 @@ fn locomotion_curves_obey_yaw_ceiling_and_stops_finish_supported() {
         assert!(folded(actor.heading - heading).abs() <= ceiling / 60.0 + 1e-4);
         heading = actor.heading;
     }
-    for id in [1, 3] {
+    let settled = [1, 3].map(|id| {
+        let actor = rehearsal.actor(id).unwrap();
+        (
+            actor.phase,
+            [-1., 1.].map(|s| Physique::palm(s, actor.pose)),
+        )
+    });
+    for _ in 0..24 {
+        rehearsal.tick();
+    }
+    for (id, (phase, palms)) in [1, 3].into_iter().zip(settled) {
         let actor = rehearsal.actor(id).unwrap();
         assert!(actor.tread < Actors::STEPPING);
+        assert!(folded(phase - actor.phase).abs() < 0.01);
+        for (s, old) in [-1., 1.].into_iter().zip(palms) {
+            assert!(old.distance(Physique::palm(s, actor.pose)) < 0.04);
+        }
         assert!(
             actor
                 .plants
@@ -495,6 +908,7 @@ fn locomotion_keeper_recovers_into_the_recorded_ground_movement() {
 #[test]
 fn locomotion_pause_freezes_all_movement_state() {
     let mut rehearsal = fixture();
+    rehearsal.dress(Grain::FULL);
     rehearsal.seek(0.0);
     for _ in 0..180 {
         rehearsal.tick();
@@ -508,7 +922,7 @@ fn locomotion_pause_freezes_all_movement_state() {
                 actor.phase,
                 actor.speed,
                 actor.heading,
-                actor.heading_rate,
+                actor.steering.yaw_rate,
                 actor.drive,
                 actor.turn,
                 actor.stance,
@@ -526,6 +940,18 @@ fn locomotion_pause_freezes_all_movement_state() {
         rehearsal.hold();
     }
     assert_eq!(before, fingerprint(&rehearsal));
+    rehearsal.recording.playback.playing = true;
+    for _ in 0..15 {
+        rehearsal.run();
+        assert_eq!(rehearsal.changed(), 0, "buffering rewrote the rig");
+    }
+    assert_eq!(before, fingerprint(&rehearsal));
+    rehearsal.seek(rehearsal.until);
+    rehearsal.hold();
+    assert!(rehearsal.recording.playback.at_full_time());
+    let last = fingerprint(&rehearsal);
+    rehearsal.hold();
+    assert_eq!(last, fingerprint(&rehearsal));
 }
 
 #[test]

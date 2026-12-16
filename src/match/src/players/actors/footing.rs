@@ -13,6 +13,7 @@ pub(crate) struct Plant {
     weight: f32,
     holding: bool,
     stepping: bool,
+    clearance: f32,
 }
 
 impl Plant {
@@ -48,15 +49,13 @@ impl Plant {
     const STRAY: f32 = 0.25;
     /// …and how far his leg may fall short of it, which it does where the
     /// knee would have to straighten or fold past what a knee does.
-    const SLACK: f32 = 0.02;
+    const SLACK: f32 = 0.039;
     /// How far a striding man's leg may fall short of a held spot, in
     /// metres: a foot rolling up off it into toe-off. Past that the stride is
     /// not carrying the ground he covers — a keeper shuffling faster than a
     /// side-step reaches — and holding on would hang the foot in the air.
-    const ROLL: f32 = 0.05;
+    const ROLL: f32 = 0.028;
 
-    /// How high a step has the foot, 0..1: up and down again across the
-    /// letting go, and nothing for a hold.
     fn twist_limit(support: bool) -> f32 {
         if support {
             Self::TWIST * 1.18
@@ -66,10 +65,27 @@ impl Plant {
     }
 
     fn lift(&self) -> f32 {
-        if self.stepping {
-            (PI * (1.0 - self.weight)).sin()
+        self.clearance * (PI * (1.0 - self.weight)).sin().powi(2)
+    }
+
+    fn release(self, sole: Vec3, speed: f32, standing: bool, other_stepping: bool) -> Self {
+        let low = sole.y < Self::GROUND;
+        let stepping = low && standing && !other_stepping;
+        // A runner can push away from a stop before the new stride has
+        // picked up the old support foot. Clear the turf on the way across.
+        let distance = (self.at - sole).with_y(0.).length();
+        let clearance = if stepping {
+            1.
         } else {
-            0.0
+            0.70 * Actors::ease((distance - 0.06) / 0.23)
+                * Actors::ease((4.2 - speed) / 2.)
+                * Actors::ease((Self::CLEAR - sole.y) / 0.03)
+        };
+        Self {
+            holding: false,
+            stepping,
+            clearance,
+            ..self
         }
     }
 }
@@ -93,12 +109,11 @@ impl PlayerActor {
             self.plants = [None; 2];
         }
         let (pitch, roll) = self.topple();
-        let carriage = Transform::from_translation(root.translation).with_rotation(root.rotation)
-            * Carriage::placed(pitch, roll, self.lift_in(self.pose));
+        let carriage = *root * Carriage::placed(pitch, roll, self.lift_in(self.pose));
         let posture = self.posture;
         let legs = Physique::legs(&self.pose, &posture);
         let off_his_feet = self.height > Actors::AIRBORNE_FEET || self.pose.dive > 0.02;
-        let standing = self.tread < Actors::STEPPING * 0.5;
+        let standing = self.tread < Actors::STEPPING * 0.5 && self.pose.pivot < 0.20;
         for (index, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let leg = legs[index];
             let striking = self.pose.power + self.pose.trap + self.pose.header > 0.02
@@ -109,7 +124,11 @@ impl PlayerActor {
                 continue;
             }
             let sole = carriage.transform_point(leg.sole);
-            let down = sole.y < Plant::GROUND && !striking && !off_his_feet;
+            let down = sole.y < Plant::GROUND;
+            // Keep the actual toe direction through a pivot. The boot can
+            // open before touchdown even when the heading is unchanged.
+            let bearing = self.heading + leg.bearing;
+            let swivel = |plant: &Plant| (plant.yaw - bearing + PI).rem_euclid(TAU) - PI;
             let other_stepping = self.plants[1 - index].is_some_and(|plant| plant.stepping);
             // The spot rises with the stride's own lift, so a foot it lets go
             // of comes up off the grass where it stood and only then crosses
@@ -119,7 +138,7 @@ impl PlayerActor {
                 let most = Plant::FOLDS * if refreshing { 1.0 / 120.0 } else { match_delta };
                 leg.reach(
                     &posture,
-                    carriage.rotation.inverse() * (spot - carriage.translation),
+                    (carriage.rotation.inverse() * (spot - carriage.translation)) / carriage.scale,
                     (plant.turn.z - most, plant.turn.z + most),
                 )
             });
@@ -128,10 +147,10 @@ impl PlayerActor {
                 if !standing {
                     return misses < Plant::ROLL;
                 }
-                if other_stepping {
+                if other_stepping && misses < Plant::SLACK {
                     return true;
                 }
-                let twist = (self.heading - plant.yaw + PI).rem_euclid(TAU) - PI;
+                let twist = swivel(plant);
                 let strayed =
                     Vec2::new(plant.at.x - sole.x, plant.at.z - sole.z).length() > Plant::STRAY;
                 let support = self
@@ -144,21 +163,14 @@ impl PlayerActor {
             } else {
                 match self.plants[index] {
                     Some(plant) if plant.holding && down && kept(&plant) => Some(plant),
-                    // A standing man has no stride to lift the foot, so it is
-                    // stepped up; a striding one's stride lifts it.
-                    Some(plant) if plant.holding => Some(Plant {
-                        holding: false,
-                        // A stride that has not lifted an unreachable plant yet
-                        // needs a corrective toe-off too; fading its hold along
-                        // the grass otherwise draws a sliding support foot.
-                        stepping: down,
-                        ..plant
-                    }),
+                    Some(plant) if plant.holding => {
+                        Some(plant.release(sole, self.speed, standing, other_stepping))
+                    }
                     Some(plant) => {
                         let lasts = if plant.stepping {
                             Plant::STEP
                         } else {
-                            Plant::LETS_GO
+                            (Plant::LETS_GO + 0.12 * plant.clearance) / (1. + 0.16 * self.tread)
                         };
                         let weight = plant.weight - match_delta / lasts;
                         (weight > 0.0).then_some(Plant { weight, ..plant })
@@ -171,27 +183,32 @@ impl PlayerActor {
                 // leg back across it as the stride brings it through.
                 .map(|plant| Plant {
                     turn: match reached {
-                        Some((turn, _)) if plant.holding || sole.y < Plant::CLEAR => turn,
+                        Some((turn, _)) if plant.holding || (sole.y < Plant::CLEAR && plant.weight > 0.8) => {
+                            turn
+                        }
                         _ => plant.turn,
                     },
                     ..plant
                 })
                 .or_else(|| {
                     (down && !refreshing).then_some(Plant {
+                        clearance: 0.,
                         at: sole,
-                        yaw: self.heading,
+                        yaw: bearing,
                         turn: Vec3::ZERO,
                         weight: 1.0,
                         holding: true,
                         stepping: false,
                     })
                 });
+            let planted = self.pose.block.plant(side);
             self.pose.hold[index] = self.plants[index].map_or(Hold::default(), |plant| Hold {
+                yaw: swivel(&plant).clamp(-Plant::TWIST, Plant::TWIST),
                 flex: plant.turn.x,
                 splay: plant.turn.y,
                 fold: plant.turn.z,
-                lift: plant.lift(),
-                weight: Actors::ease(plant.weight),
+                lift: plant.lift() * planted,
+                weight: Actors::ease(plant.weight) * planted,
             });
         }
     }

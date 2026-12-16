@@ -96,6 +96,42 @@ fn ticks_to_speed(player: &mut MatchPlayer, fraction: f32) -> u32 {
 }
 
 #[test]
+fn small_corrections_match_the_full_ramp_on_every_surface() {
+    let mut player = build_runner(1.0, 1.0, 4200);
+    for speed in [0.0, 0.3] {
+        player.velocity = Vector3::new(speed, 0.0, 0.0);
+        for grip in [0.0_f32, 0.2, 0.95, 1.0, 1.1] {
+            let floor = 20.0 * (0.02 / 12.5) * grip.min(1.0);
+            for step in [
+                0.0,
+                1e-7,
+                0.001,
+                floor.next_down(),
+                floor,
+                floor.next_up(),
+                0.08,
+            ] {
+                for sign in [-1.0, 1.0] {
+                    let desired = Vector3::new(speed + sign * step, 0.0, 0.0);
+                    let delta = desired - player.velocity;
+                    let squared = delta.norm_squared();
+                    let faster = desired.norm_squared() > player.velocity.norm_squared();
+                    let budget = MovementEffort::accel_budget(&player, 80, faster)
+                        * if faster { grip } else { 1.0 };
+                    let expected = if squared > 1e-12 && squared > budget * budget {
+                        player.velocity + delta * (budget / squared.sqrt())
+                    } else {
+                        desired
+                    };
+                    let actual = MovementEffort::sprint_ramp(&player, 80, desired, 1.0, 1.0, grip);
+                    assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn higher_acceleration_reaches_top_speed_sooner() {
     // The budget itself must separate the attribute (continuous — no
     // tick quantization): ≥15% more burst for 18 than for 6.

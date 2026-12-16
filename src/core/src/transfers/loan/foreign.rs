@@ -1955,7 +1955,7 @@ impl ForeignLoanScan {
             .add_listing(Self::listing(&action, date, is_unsolicited));
 
         if let Some(neg_id) = country.transfer_market.start_for_parent(
-            Some(action.player.club_id),
+            Some((action.player.club_id, true)),
             action.player.player_id,
             action.club_id,
             offer,

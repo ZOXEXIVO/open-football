@@ -385,3 +385,79 @@ At 30, 60 and 120 rendered frames per second and 0.25×, 0.5×, 1× and 2× play
 - **WHEN** the same save is played continuously, paused, buffered or sought into during flight and recovery
 - **THEN** the pose freezes whenever the playhead stops, and the same phase, contact side and hold are restored at the destination without replaying the push or impact
 - **AND** fast playback retains the stride limit and skips elapsed poses without delaying the ball action
+
+### Requirement: Running hands and arms move with the whole stride
+
+During forward walking and running without a ball action, each advancing thigh SHALL be accompanied by the opposite arm driving forward. The shoulders SHALL counter the pelvis, the elbow SHALL fold on the forward swing and open behind the body, and the forearm and hand SHALL rotate and settle through each reversal. The hands SHALL stay relaxed, clear of the shirt and thighs, and free of abrupt flips. The movement SHALL vary with pace, direction, effort and the player's established individual style.
+
+#### Scenario: A player accelerates from walking through a jog to a sprint
+- **WHEN** the same player increases speed on a straight run
+- **THEN** the low, loose walking swing develops into a bent-elbow jog and a stronger forward drive with the opposite elbow moving behind the trunk
+- **AND** each forward hand arcs slightly inward, the palm changes orientation as the forearm turns, and the wrist follows the reversal without snapping or crossing through the torso
+
+#### Scenario: A runner cuts, brakes and comes to rest
+- **WHEN** the runner plants to change direction and then slows to a stop
+- **THEN** the outside arm opens for balance, the hips and knees take the load and the shoulders counter the turn
+- **AND** the hands settle after the last supported step without a stride restart, sliding support foot or continued pumping at rest
+
+#### Scenario: A defender changes direction while facing play
+- **WHEN** a jog becomes a lateral shuffle and then a backpedal
+- **THEN** the arms open to balance each lateral step and return to a compact swing as the player retreats
+- **AND** the head stays oriented toward play within the existing facing limits
+
+### Requirement: Football actions have distinct preparation and recovery
+
+The player's supporting leg, trunk, gaze and arms SHALL show the effort and direction of the current ball action. A contact, landing or two-handed hold SHALL take priority over running and incidental gestures. The player SHALL return to the movement indicated by the replay without changing the recorded path or the timing or result of any touch.
+
+#### Scenario: A player takes a pass into a dribble
+- **WHEN** a running player cushions an incoming ball and carries it away
+- **THEN** the receiving leg yields, the free arm opens to balance the first touch and the player takes compact steps over the ball with the arms held wider than in an unobstructed run
+- **AND** no extra touch is drawn between recorded contacts
+
+#### Scenario: A short pass and a powerful shot
+- **WHEN** the same player plays a low-power pass and a high-power strike with the same foot
+- **THEN** the pass has a shorter backswing, less trunk rotation and a smaller counter-arm sweep than the shot
+- **AND** for either foot the hips lead the shoulders, the supporting sole holds through contact and the follow-through rejoins the next step
+
+#### Scenario: An aerial header and a throw-in
+- **WHEN** a player heads a ball in the air or takes a two-handed throw-in
+- **THEN** the header uses raised arms for balance, a trunk and head drive through contact and bent knees on landing
+- **AND** the throw-in brings both hands behind and over the head together through release before lowering them into the next pose
+
+### Requirement: Goalkeepers distinguish body blocks and loose-ball responses
+
+The active keeper SHALL vary the pose according to the recorded action, side, height, contact result and possession. A body block SHALL keep the gloves clear of the impact. A deflection or spill SHALL have one distinct response and SHALL NOT imply a catch. A later action SHALL take over at its own recorded time. The existing takeoff, landing, reach limits and 5 cm glove contact tolerance SHALL continue to apply.
+
+#### Scenario: A low body block and a chest-height body block
+- **WHEN** a keeper on his feet blocks a shot below knee height or at chest height with his body
+- **THEN** the low block drops the hips, bends the trailing knee inward behind the planted leg and spreads the hands, while the higher block braces the trunk and draws the elbows in
+- **AND** neither block adds a dive, glove strike or hand possession
+
+#### Scenario: A firm parry and a fingertip tip
+- **WHEN** the keeper parries a shot or tips it at full stretch on either side
+- **THEN** the parry shows an open palm and a short yielding elbow, while the tip keeps a longer arm, extended fingers and a brief wrist deflection
+- **AND** the keeper completes the committed landing without turning toward the rebound or pulling the ball in
+
+#### Scenario: A spill with and without a second gather
+- **WHEN** the ball spills from the keeper's reach
+- **THEN** the hands separate, the keeper regains support and the gaze returns to the loose ball as recovery permits
+- **AND** a later recorded scoop or catch brings the hands together again at that contact, while an escaping ball leaves the hands empty
+
+#### Scenario: A miss or incomplete information
+- **WHEN** a shot misses the keeper, the keeper loses possession or a replay lacks reliable action or contact evidence
+- **THEN** the keeper completes only the movement supported by the available recording, with no fabricated block, recoil, second reach or possession
+- **AND** earlier recordings remain playable using the existing movement and sustained-hold evidence
+
+### Requirement: Added motion stays synchronized with replay
+
+All new poses SHALL follow the replay clock and the existing line-up, pause, cut, fast playback and keeper handover rules. At matching times on the ordinary locomotion fixtures after two seconds of warm-up, local shoulder, elbow and wrist rotations SHALL each stay within 10 degrees of the 60 fps, 1× reference at 30, 60 and 120 fps and 0.25×, 0.5×, 1× and 2× speed outside stride-limited frames.
+
+#### Scenario: Changing frame rate or speed
+- **WHEN** the same run, turn and keeper sequence play at the specified rates
+- **THEN** arm rotations during locomotion meet the tolerance, and the keeper shows the same action, side and outcome on the first frame at or after each recorded transition
+- **AND** at 16× the arms follow the capped leg cycle and a skipped contact never triggers a delayed reaction
+
+#### Scenario: A pause, cut or keeper change interrupts movement
+- **WHEN** the viewer pauses, waits for data, reaches full time, seeks into a recovery, crosses a clip gap or shows a substitute taking over in goal
+- **THEN** a stopped playhead holds the entire pose, and a discontinuity or role change uses only the destination player's available movement and action evidence
+- **AND** no hand swing, impact, hold or recovery carries over from the previous location or keeper

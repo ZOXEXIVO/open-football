@@ -78,7 +78,7 @@ fn squad(team_id: u32, base_id: u32) -> MatchSquad {
 }
 
 /// Every attribute of every man at `level`.
-fn everybody_at(level: f32) -> PlayerSkills {
+pub(super) fn everybody_at(level: f32) -> PlayerSkills {
     let mut skills = PlayerSkills::default();
     skills.technical.raise_floor(level);
     skills.mental.raise_floor(level);
@@ -87,7 +87,7 @@ fn everybody_at(level: f32) -> PlayerSkills {
     skills
 }
 
-fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> MatchSquad {
+pub(super) fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> MatchSquad {
     let birth = NaiveDate::from_ymd_opt(1998, 5, 1).unwrap();
     let main_squad = T4231
         .iter()

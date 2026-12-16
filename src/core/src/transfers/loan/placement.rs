@@ -12,9 +12,10 @@ use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::{AbilityEstimator, FootballObserver, RoleAssessment};
 use crate::league::LeagueLadder;
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::TransferListingType;
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::transfers::pipeline::{
-    LoanDestinationPreference, LoanOutCandidate, LoanOutReason, LoanOutStatus,
+    ClubTransferPlan, LoanDestinationPreference, LoanOutCandidate, LoanOutReason, LoanOutStatus,
 };
 use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::scouting::visit::LoanVisit;
@@ -41,27 +42,53 @@ pub struct PlacementRequest {
 
 impl Player {
     /// A search can start before he has asked for it. A current decision to
-    /// stay, pursue a permanent job or try a shirt at home takes precedence.
+    /// stay, rule out a loan or try a shirt at home takes precedence.
     pub(crate) fn open_to_placement(&self, date: NaiveDate) -> bool {
         let history = &self.mind.career.history;
         !self.is_on_loan()
-            && !self.move_is_agreed()
+            // An accepted fee (Bid) still leaves the player's choice open.
+            && !self.statuses.has(PlayerStatusType::Trn)
             && self.pending_pre_contract().is_none()
             && !self.held_for_campaign(date)
             && !history.home.cover
             && !history.home.trial.is_some_and(|trial| trial.until > date)
             && !self.mind.career.objective.is_some_and(|aim| {
-                aim.review >= date
-                    && matches!(
+                aim.chosen <= date
+                    && aim.review >= date
+                    && (matches!(
                         aim.action,
-                        Action::Settle | Action::Move | Action::Retire | Action::FinishCampaign
-                    )
+                        Action::Settle
+                            | Action::Retire
+                            | Action::FinishCampaign
+                            | Action::TryRole(_)
+                    ) || aim.action == Action::Move && !aim.accepts_placement())
             })
+    }
+
+    /// The owner needs enough control to offer a meaningful spell.
+    /// The borrower checks the exact season and registration dates.
+    pub(crate) fn placement_term_available(&self, date: NaiveDate) -> bool {
+        self.open_to_placement(date)
+            && self
+                .contract
+                .as_ref()
+                .is_some_and(|c| c.expiration > date + Duration::days(90))
     }
 
     pub(crate) fn needs_loan_minutes(&self) -> bool {
         let h = &self.mind.career.history;
         h.home.available && h.home.settled && !h.home.internal && h.home.cause.is_some()
+    }
+}
+
+impl ClubTransferPlan {
+    pub(crate) fn withdraw_placement(&mut self, player: u32) {
+        self.loan_out_candidates.retain(|c| c.player_id != player);
+        self.loan_broadcasts.remove(&player);
+        self.placement_searches.remove(&player);
+        if !self.loan_withdrawals.contains(&player) {
+            self.loan_withdrawals.push(player);
+        }
     }
 }
 
@@ -264,12 +291,15 @@ impl Invitations {
         let _stage = PerformanceProfiler::stage_scope("placement_prepare", 2);
         let team = club.teams.find_team_with_player(c.player_id)?;
         let p = team.players.find(c.player_id)?;
-        if p.move_is_agreed() || !p.statuses.has(PlayerStatusType::Loa) || p.contract.is_none() {
+        if p.statuses.has(PlayerStatusType::Trn)
+            || !p.statuses.has(PlayerStatusType::Loa)
+            || p.contract.is_none()
+        {
             return None;
         }
         let listed = country
             .transfer_market
-            .get_listing_by_player(p.id)
+            .public_listing(club.id, p.id, TransferListingType::Loan)
             .filter(|l| l.available_loan_from(club.id))?
             .listed_date;
         let group = p.position().position_group();
@@ -486,11 +516,7 @@ impl LoanPipeline {
                         .teams
                         .find_team_with_player(*id)
                         .and_then(|t| t.players.find(*id))
-                        .is_some_and(|p| {
-                            !p.is_on_loan()
-                                && !p.move_is_agreed()
-                                && !p.statuses.has(PlayerStatusType::Lst)
-                        })
+                        .is_some_and(|p| !p.is_on_loan() && !p.statuses.has(PlayerStatusType::Trn))
             });
         }
         (fresh, visits)
@@ -528,9 +554,19 @@ impl LoanPipeline {
             (*market, v.borrower, v.scheduled, v.observer, v.player)
         });
         for (market_id, mut visit) in visits {
-            if let Some(ready) = visit.review(data, market_id, day, &mut round)
-                && let Some(club) = data.club_mut(visit.borrower)
-            {
+            let Some(ready) = visit.review(data, market_id, day, &mut round) else {
+                let reason = if visit.live(day) { "closed" } else { "expired" };
+                LoanLook::new(
+                    day,
+                    LoanRoute::Invitation,
+                    visit.player,
+                    visit.owner,
+                    visit.borrower,
+                )
+                .outreach(Outreach::LeadEnded(reason));
+                continue;
+            };
+            if let Some(club) = data.club_mut(visit.borrower) {
                 let (owner, player, borrower, fee) =
                     (visit.owner, visit.player, visit.borrower, visit.fee);
                 club.transfer_plan.loan_visits.push(visit);
@@ -549,19 +585,11 @@ impl LoanPipeline {
         drop(visits_phase);
         let preparation = PerformanceProfiler::phase_scope("placement_searches", 2);
         let countries = data.continents.iter().flat_map(|c| &c.countries);
-        let talking: FxHashSet<_> = countries
-            .clone()
-            .flat_map(|c| c.transfer_market.active_negotiation_pairs())
-            .map(|(player, _)| player)
-            .collect();
         let mut candidates = Vec::new();
         for country in countries {
             for club in &country.clubs {
                 for c in &club.transfer_plan.loan_out_candidates {
-                    if c.status == LoanOutStatus::Listed
-                        && c.reason.expects_guaranteed_minutes()
-                        && !talking.contains(&c.player_id)
-                    {
+                    if c.status == LoanOutStatus::Listed && c.reason.expects_guaranteed_minutes() {
                         candidates.push((country, club, c));
                     }
                 }
@@ -614,7 +642,6 @@ impl LoanVisit {
         let club = country.club(self.borrower)?;
         if !self.same_registration(p, team)
             || !p.statuses.has(PlayerStatusType::Loa)
-            || p.statuses.has(PlayerStatusType::Lst)
             || !p.open_to_placement(day)
             || parent.transfer_plan.loan_withdrawals.contains(&p.id)
             || parent.transfer_plan.keeps_in_the_side(p, day)

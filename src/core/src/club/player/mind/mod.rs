@@ -84,7 +84,7 @@ pub mod submind;
 
 pub use anchors::{
     AnchorView, CareerAnchors, CareerChapter, CareerDream, CareerDreamReview, CareerSummit,
-    ChapterKind, DreamKind, DreamState,
+    ChapterKind, DreamAssessment, DreamDestination, DreamKind, DreamState,
 };
 pub use career::{CareerMind, CareerStage};
 pub use competitive::{CompetitiveMatchRead, CompetitiveMind, KickoffMind, MindSwitch};
@@ -114,6 +114,7 @@ pub use organs::memory::{
 };
 
 use crate::club::person::PersonAttributes;
+use crate::club::player::mailbox::RenewingClub;
 use crate::transfers::gate::appraisal::{
     Appraisal, AppraisalConfig, OfferView, PlayerOfferAppraisal, PlayerStance,
 };
@@ -452,14 +453,37 @@ impl PlayerMind {
     /// financial last, because money is almost never the loudest voice
     /// and almost never silent.
     pub fn deliberate(&self, option: MindOption) -> ReasonSet {
+        self.deliberate_with(option, None, self.career.anchors.playing_on_loan)
+    }
+
+    pub(crate) fn deliberate_renewal(
+        &self,
+        owner: Option<RenewingClub>,
+        on_loan: bool,
+    ) -> ReasonSet {
+        self.deliberate_with(MindOption::SignContract, owner, on_loan)
+    }
+
+    fn deliberate_with(
+        &self,
+        option: MindOption,
+        owner: Option<RenewingClub>,
+        on_loan: bool,
+    ) -> ReasonSet {
         let mut reasons = self.competitive.weigh(option, &self.organs);
         reasons.absorb(&self.professional.weigh(option, &self.organs));
-        reasons.absorb(&self.career.weigh(option, &self.organs));
+        let (career, living_it_here) = if option == MindOption::SignContract {
+            self.career
+                .weigh_sign_contract(&self.organs, owner, on_loan)
+        } else {
+            (self.career.weigh(option, &self.organs), false)
+        };
+        reasons.absorb(&career);
         reasons.absorb(&self.social.weigh(option, &self.organs));
         reasons.absorb(&self.financial.weigh(option, &self.organs));
         // A man living what he dreamed of argues about the number, and the
         // terms answer that. He does not refuse to sign over it.
-        if option == MindOption::SignContract && self.career.has_arrived() {
+        if living_it_here {
             return reasons.without(GoalKind::BePaidWhatImWorth);
         }
         reasons

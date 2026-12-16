@@ -192,6 +192,7 @@ pub struct TransferCompletion<'a> {
     pub date: NaiveDate,
     pub selling_club_id: u32,
     pub buying_club_id: u32,
+    pub buying_country_id: u32,
     /// Loan buyout: ownership flips to the borrower while the player
     /// stays put. History closes the ACTIVE loan spell at the borrower
     /// (loan-season stats stay attributed to it) and opens a fresh
@@ -253,6 +254,7 @@ pub struct LoanCompletion<'a> {
     pub date: NaiveDate,
     pub loan_contract: PlayerClubContract,
     pub borrowing_club_id: u32,
+    pub borrowing_country_id: u32,
     /// Parent (selling) club's league reputation (0–10000), captured so
     /// the transfer-environment profile can compare a loan's source tier.
     /// 0 when unknown.

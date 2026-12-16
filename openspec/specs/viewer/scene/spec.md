@@ -32,11 +32,32 @@ The viewer SHALL retain the existing twenty home field styles, including plain, 
 - **THEN** the approved pattern and stripe orientation are preserved for each identifier, and lines, goals, players and ball coincide across the three views
 
 ### Requirement: Worn and uneven turf detail
-The viewer SHALL show localized wear on the pitch surface concentrated where play actually happens (the goalmouths, penalty spots, centre circle, wide touchline channels, and the middle of the pitch), and SHALL show slow, irregular colour variation across the turf rather than a uniform flat colour or a visibly repeating tile pattern.
+The viewer SHALL show slow, irregular colour variation across the pitch without a uniform fill or visible repeating tiles. The most pronounced wear SHALL be visible at normal broadcast distance just in front of both goals. A broken stretch of flattened and thinning turf SHALL run laterally between the posts inside each goal area, with irregular scuffs where the goalkeeper stands, pushes off and lands. The two ends SHALL differ in detail.
+
+The viewer SHALL show smaller scuffs around the penalty spots and centre spot, with lighter, scattered wear in the centre circle, through midfield and along the wide touchline channels. Wear SHALL taper into intact grass and stay off the surrounding apron. As upkeep declines, the area of thin cover and the amount of exposed soil SHALL increase continuously. The patches SHALL stay fixed to the pitch throughout a replay.
 
 #### Scenario: Goalmouths appear more worn than the wings
 - **WHEN** the pitch surface is rendered at any upkeep level
-- **THEN** the ground directly in front of each goal, the penalty spots, and the centre spot appear more discoloured/worn than the flanks of the pitch, and the amount of wear scales with how poorly kept the ground is
+- **THEN** the ground directly in front of each goal, the penalty spots, and the centre spot show more wear than the quieter flanks of the pitch, and the amount of wear increases as upkeep declines
+
+#### Scenario: The broadcast shows each goalkeeper's area
+- **WHEN** the camera frames each end in turn with the goal and penalty spot in view
+- **THEN** the strongest scuffs sit between the posts on the field side of the goal line, extend farther sideways than upfield and fade before the penalty spot
+- **AND** patches of surviving grass interrupt the wear at different places at each end, without mirrored outlines, a filled oval or a uniformly bare six-yard box
+
+#### Scenario: The same goalmouth at different grounds
+- **WHEN** the same angle and field style are compared at high, intermediate and low upkeep
+- **THEN** a well-kept goalmouth remains green with small visible flattened patches, an intermediate one shows thinning turf and dry roots, and a poorly kept one shows larger broken areas of exposed earth
+- **AND** the goal line, goal-area markings and penalty mark stay legible and aligned at every level
+
+#### Scenario: Play moves through midfield and out wide
+- **WHEN** the view passes from a penalty mark across the centre circle and along a touchline
+- **THEN** there are small disturbed patches around the restart marks and intermittent scuffs along busy routes, lighter than the wear in either goalmouth
+- **AND** the wear leaves gaps of healthy grass, with no continuous ring, tramlines, or damage beyond the pitch
+
+#### Scenario: Revisiting a worn area
+- **WHEN** the viewer pauses, seeks away and returns to a goalmouth, or reopens the same recording at a different rendering quality
+- **THEN** the same major scuffs occupy the same locations relative to the posts and paint, independent of the goalkeeper's current position and the path taken through playback
 
 ### Requirement: Stadium scaled to the fixture
 The viewer SHALL build a stand (terracing) around the pitch whose height, footprint, and wraparound around the corners scale continuously with the hosting club's drawing power (its typical attendance and reputation), rather than from a small fixed set of stadium sizes.
@@ -134,3 +155,17 @@ When the crowd is enabled, the viewer SHALL show seated, leaning and standing gr
 - **WHEN** playback pauses, buffers or seeks into and out of a goal reaction
 - **THEN** gestures freeze with the paused picture, resume at replay speed and show the same state at the same recorded time whether reached by playing or seeking
 - **AND** no gesture persists before the goal or after its reaction window
+
+### Requirement: Mowing passes stay straight across the pitch
+
+The center of each mowing transition SHALL follow a straight line parallel to the selected mowing direction. Adjacent passes SHALL maintain their assigned widths from one side of the pitch to the other. The transition MAY soften over individual tufts. Upkeep, rendering quality and camera movement SHALL preserve the layout.
+
+#### Scenario: Looking down on the selected field
+- **WHEN** any of the twenty home styles is viewed from above at high or low upkeep
+- **THEN** transverse passes remain parallel to the goal lines and longitudinal passes remain parallel to the touchlines with the chosen number of bands
+- **AND** the boundaries neither bow nor oscillate, plain styles remain unstriped and the pitch has no visible gaps
+
+#### Scenario: Old or unrecognized field selection
+- **WHEN** the field selection is absent, zero or unknown
+- **THEN** the original default stripe count and orientation use the same straight transitions as the home styles
+- **AND** the pitch perimeter, markings, goals, wear locations and alignment of players and ball remain unchanged

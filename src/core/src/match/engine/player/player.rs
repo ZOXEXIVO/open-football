@@ -1216,14 +1216,9 @@ impl MatchPlayer {
             // A keeper with it in his gloves cannot be challenged at all
             // (Law 12), so standing next to him is not contact.
             .filter(|_| !tick_context.ball.held_in_hands)
-            .and_then(|id| {
-                let side = tick_context.positions.players.side(id)?;
-                if Some(side) == self.side {
-                    return None;
-                }
-                let holder = tick_context.positions.players.position(id);
-                Some((holder - self.position).magnitude())
-            });
+            .and_then(|id| tick_context.positions.players.get(id))
+            .filter(|holder| Some(holder.side) != self.side)
+            .map(|holder| (holder.position - self.position).magnitude());
         self.contact_ticks = if gap.is_some_and(|g| g <= TackleEngagement::CONTACT) {
             self.contact_ticks.saturating_add(1)
         } else {
@@ -1453,6 +1448,16 @@ impl MatchPlayer {
     /// [`RunOff::PLAYER_INSET`]: crate::r#match::engine::ball::ball::RunOff::PLAYER_INSET
     #[inline]
     pub fn check_boundary_collision(&mut self, context: &MatchContext, restart_taker: Option<u32>) {
+        // Only a player at an edge can be clamped or lose velocity.
+        // A restart taker's run-off area also contains the open pitch.
+        #[cfg(not(feature = "match-logs"))]
+        if self.position.x > 0.0
+            && self.position.y > 0.0
+            && self.position.x < context.field_size.width as f32 + 1.0
+            && self.position.y < context.field_size.height as f32 + 1.0
+        {
+            return;
+        }
         let (min_x, max_x, min_y, max_y) = if restart_taker == Some(self.id) {
             RunOff::player_bounds(
                 context.field_size.width as f32,
@@ -2302,7 +2307,7 @@ impl MatchPlayer {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 pub struct MatchPlayerLite {
     pub id: u32,
     pub position: Vector3<f32>,

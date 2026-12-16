@@ -1,11 +1,11 @@
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::goalkeepers::states::shared::{
-    ActivityIntensity, GoalkeeperCondition, KeeperAerialClaim, KeeperDelivery, KeeperRead,
-    KeeperSetPieceStance, KeeperSweepLimit, ReadLevel, Reading,
+    ActivityIntensity, GoalkeeperCondition, KeeperAerialClaim, KeeperRead, KeeperSweepLimit,
+    ReadLevel, Reading,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+use crate::r#match::player::keeper_motion::KeeperMotion;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
-use crate::r#match::shared_states::LooseBallChase;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
     SteeringBehavior,
@@ -13,29 +13,6 @@ use crate::r#match::{
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperSweepDiag;
 use nalgebra::Vector3;
-
-/// Furthest a keeper will chase a loose ball (~20 m), before the
-/// `rushing_out_profile` scaling either side of it.
-///
-/// Was 60u — **7.5 m**, written as if units were metres. A sweeper
-/// keeper covers twenty-five metres of space behind his line; this one
-/// would not leave his six-yard box, so the whole sweeping behaviour the
-/// state exists for could never fire.
-///
-/// ⚠ THIS MUST STAY STRICTLY WIDER THAN THE DISTANCE AT WHICH THE READ
-/// SENDS HIM OUT (`KeeperRead`'s race), or the pair is a two-cycle by
-/// construction — the same ordering invariant `TackleEngagement`
-/// documents (`COMMIT < DISENGAGE` is what makes the hand-off one-way).
-///
-/// 160u scaled by `0.85 + rushing * 0.55` gives up at 136-224 u, while
-/// entry commits out to 180 u. They OVERLAP, so a keeper with modest
-/// `rushing_out` entered and abandoned on the same tick: measured, he
-/// committed to coming out **175 times a match** and `ComingOut` still
-/// held under 0.25% of his ticks. He was flickering, not sweeping.
-///
-/// 240u (30 m) puts the give-up band at 204-336 u — strictly outside any
-/// entry distance, so once he commits he actually goes.
-const MAX_COMING_OUT_DISTANCE: f32 = 240.0;
 
 #[derive(Default, Clone)]
 pub struct GoalkeeperComingOutState {}
@@ -52,19 +29,17 @@ impl StateProcessingHandler for GoalkeeperComingOutState {
             Reading::Clear => {}
         }
 
-        // **He has just played this ball himself: there is nothing to come
-        // out for.** The give-up half of [`KeeperDelivery`] — the doors
-        // into this state now decline his own delivery, but he can already
-        // be in it when he releases (a claim gathered on the way out, then
-        // thrown), and this state's whole job is to travel at the ball.
-        // Nor is a dead ball at his goal: back to his line and set. See
-        // [`KeeperSetPieceStance`].
-        if KeeperDelivery::is_his(ctx) || KeeperSetPieceStance::pending(ctx).is_some() {
+        if let Some(gather) = KeeperRead::gather(ctx) {
+            return Some(gather);
+        }
+        // Re-evaluate the race after a deflection or a failed aerial claim.
+        // The ball can stay close while rolling away from both the goal and
+        // the keeper. Proximity alone cannot keep him in pursuit.
+        if !KeeperRead::can_sweep(ctx) {
             #[cfg(feature = "match-logs")]
-            KeeperSweepDiag::note_exit(5);
+            KeeperSweepDiag::note_exit(if ctx.ball().is_owned() { 7 } else { 5 });
             return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
-
         if self.should_dive(ctx) {
             #[cfg(feature = "match-logs")]
             KeeperSweepDiag::note_exit(2);
@@ -72,127 +47,10 @@ impl StateProcessingHandler for GoalkeeperComingOutState {
                 GoalkeeperState::Diving,
             ));
         }
-
-        // He has reached it: the gather every door into a claim shares,
-        // so only a loose ball he is favourite for is claimed, and only
-        // with his hands where they are allowed. This one used to test
-        // distance alone, and between it and `PreparingForSave`'s copy the
-        // keeper gathered the ball off his own defender's feet — or off an
-        // opponent's — and collected 154 balls a match against a real 8-12.
-        if let Some(gather) = KeeperRead::gather(ctx) {
-            return Some(gather);
-        }
-
-        // **Somebody has it: there is nothing left to come out for.** A man
-        // through on goal or with the ball in his spread is the read's,
-        // above; any other carrier, and any team-mate, hands him back to the
-        // read below his level — set for the man, or on his way home.
-        if ctx.ball().is_owned() {
-            #[cfg(feature = "match-logs")]
-            KeeperSweepDiag::note_exit(7);
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
-
-        let ball_distance = ctx.ball().distance();
-
-        // A ball struck hard at him is no longer a race. 8.0 u/tick was
-        // faster than the engine's own shot cap (`MAX_SHOT_VELOCITY` 3.2),
-        // so this never fired and a keeper who had come out kept coming
-        // through a shot. 1.8 is a firmly-struck ball — see the units note
-        // in `should_dive`.
-        let ball_speed = ctx.tick_context.positions.ball.velocity.norm();
-        let ball_toward_keeper = ctx.ball().is_towards_player_with_angle(0.7);
-        if ball_toward_keeper && ball_distance < 150.0 && ball_speed > 1.8 {
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
-
-        // Check if ball is too far. Maximum sweeper-keeper pursuit
-        // distance now scales with the unified rushing-out profile so
-        // weak keepers don't roam.
-        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-        let max_pursuit_distance =
-            MAX_COMING_OUT_DISTANCE * (0.85 + prof.rushing_out_profile * 0.55);
-        if ball_distance > max_pursuit_distance {
-            #[cfg(feature = "match-logs")]
-            KeeperSweepDiag::note_exit(5);
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
-
-        // Check if ball is on opponent's half - return to goal
-        if !ctx.ball().on_own_side() {
-            #[cfg(feature = "match-logs")]
-            KeeperSweepDiag::note_exit(6);
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
-
-        // A loose ball within reasonable distance, or one coming to him:
-        // keep going.
-        if ball_distance < max_pursuit_distance * 0.8
-            || (ball_toward_keeper && ball_distance < max_pursuit_distance)
-        {
-            return None;
-        }
-
-        // He has come as far as he is prepared to come.
-        //
-        // ⚠ THIS WAS THE LEASH. It read `distance_from_position() >
-        // 40 * (0.85 + …)` — 34 to 54 units, **four to seven metres from
-        // his kickoff dot**, as a RADIUS — against an entry condition that
-        // commits to a carrier eighteen metres away. Measured over 60
-        // matches: 175 abandons a match against 211 commitments, i.e.
-        // **83% of every sweep this keeper ever started died right here**,
-        // most of them on the first tick, and the lateral metres he had
-        // spent covering the angle counted against the same allowance. It
-        // is the fifth instance in this engine of an entry condition wider
-        // than its own give-up condition — see [`KeeperSweepLimit`] and
-        // `MAX_COMING_OUT_DISTANCE` above.
-        //
-        // Now bounded by the territory itself: 15 m deep for a line keeper
-        // and 32 m for a sweeper, 11 m to 21 m across, strictly beyond any
-        // distance at which he enters the state, so once he commits he
-        // actually goes — and he stops where a keeper stops.
-        if !KeeperSweepLimit::is_within(ctx, &prof) {
-            // Getting far from goal - only continue if the ball is very close
-            if ball_distance < 15.0 {
-                return None;
-            }
-            #[cfg(feature = "match-logs")]
-            KeeperSweepDiag::note_exit(8);
-            return KeeperRead::from(ctx, ReadLevel::Threat).go();
-        }
-
-        // **And he does not set off for a ball he is not prepared to go
-        // to.** Everything above is a give-up test on where he ALREADY is,
-        // and a give-up test alone is a two-cycle by construction: he
-        // commits to a ball out in the channel, runs at it, crosses his own
-        // boundary, turns round, comes back inside it and commits again.
-        // Measured on the baseline, 53% of all his state transitions
-        // reversed inside 300 ms.
-        //
-        // The ball being outside his ground is not by itself a reason to
-        // stop — it may be rolling back into it, and a keeper does start
-        // moving for those. What settles it is whether it is coming his
-        // way: `velocity` steers to the containment point regardless, so
-        // a ball on its way in finds him already moving to meet it, and
-        // one going away is somebody else's.
-        let goal = ctx.ball().direction_to_own_goal();
-        let ball_at = ctx.tick_context.positions.ball.position;
-        if !KeeperSweepLimit::covers(ctx, ball_at, &prof) {
-            let ball_velocity = ctx.tick_context.positions.ball.velocity;
-            let coming_back = ball_velocity.norm() > 0.05
-                && (ball_at - goal).normalize().dot(&ball_velocity.normalize()) < -0.2;
-            if !coming_back {
-                #[cfg(feature = "match-logs")]
-                KeeperSweepDiag::note_exit(5);
-                return KeeperRead::from(ctx, ReadLevel::Threat).go();
-            }
-        }
-
         None
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let ball_position = ctx.tick_context.positions.ball.position;
         let ball_velocity = ctx.tick_context.positions.ball.velocity;
         let ball_distance = ctx.ball().distance();
         let ball_speed = ball_velocity.norm();
@@ -229,11 +87,7 @@ impl StateProcessingHandler for GoalkeeperComingOutState {
         // Where the ball can actually be met — the same solve the chase
         // election and the steering use, rather than a third one built on
         // `pace` as if it were a velocity.
-        let target_position = if ball_speed > 1.0 {
-            LooseBallChase::meeting_point(ctx, ball_position, ball_velocity)
-        } else {
-            ball_position
-        };
+        let target_position = KeeperMotion::meeting(ctx);
         // …and he only ever runs to a point inside the ground he defends.
         //
         // This is the difference between a bound and a leash. The gates in
@@ -357,7 +211,9 @@ impl GoalkeeperComingOutState {
         }
 
         // Calculate how close the ball will get if keeper doesn't dive
-        let keeper_to_ball_dir = (ball_position - keeper_position).normalize();
+        let ball_to_keeper = (keeper_position - ball_position)
+            .try_normalize(0.01)
+            .unwrap_or_default();
         let ball_vel_normalized = if ball_speed > 0.01 {
             ball_velocity.normalize()
         } else {
@@ -365,7 +221,7 @@ impl GoalkeeperComingOutState {
         };
 
         // Dot product to see if ball trajectory will bring it close
-        let trajectory_alignment = keeper_to_ball_dir.dot(&ball_vel_normalized);
+        let trajectory_alignment = ball_to_keeper.dot(&ball_vel_normalized);
 
         // If ball is moving towards keeper but not directly, adjust dive threshold
         let trajectory_factor = trajectory_alignment.max(0.0);

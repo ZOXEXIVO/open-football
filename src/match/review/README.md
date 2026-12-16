@@ -1,5 +1,9 @@
 # Replay comparison
 
+The [natural turf review](turf.md) compares grass at playing distance, wear at both goals, paused pans and desktop performance.
+
+The [movement and pitch review](realism.md) covers matched camera views, player and ball traces, and desktop timings for the December 16 viewer changes.
+
 The [desktop results](results.md) and [original measurements](reference.md) cover the page and worker paths. The original captures and timing data are stored locally under `artifacts/replace-bevy-replay-renderer`. The browser automation used for these measurements is no longer included.
 
 ## Verify the embedded viewer

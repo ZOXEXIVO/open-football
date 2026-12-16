@@ -4805,15 +4805,11 @@ impl Bench {
 // project owns describes equal-level football, where "keeper skill does
 // nothing" is invisible because both keepers are equally good.
 //
-// `gap N level [slot]` builds two identical level-`level` XIs and then
-// replaces ONE slot: Team 1 gets a senior-quality player in it, Team 2 a
-// youth-quality one. Everything else — formation, tactics, the other ten
-// players' level — is the same on both sides, so the difference between
-// the two spotlight rows is attributable to the quality gap alone.
-//
-// Squads are built ONCE and cloned per match (like the league harness),
-// so the rating means printed are genuine SEASON averages of two fixed
-// players, not an average over freshly-drawn ones.
+// `gap N level [slot]` changes the skills of one player on each side.
+// Matching formations share a draw for each position, including the
+// player being compared. Alternate home advantage and replay the same
+// match seed for both legs. Different formations still work as a
+// tactical comparison but introduce differences beyond player skill.
 
 /// Which slot the harness downgrades on Team 2 / upgrades on Team 1.
 #[derive(Clone, Copy, PartialEq)]
@@ -5035,7 +5031,7 @@ impl MixedQualityHarness {
         let total = per_draw * Self::DRAWS;
         println!(
             "Mixed-quality: {} matches ({} draws x {}), both XIs level {}, spotlight slot {} \
-             (Team 1 senior {:.0} vs Team 2 youth {:.0})  (parallel: {} threads)",
+             (Team 1 senior {:.0} vs Team 2 youth {:.0}, alternating home)  (parallel: {} threads)",
             total,
             Self::DRAWS,
             per_draw,
@@ -5058,24 +5054,20 @@ impl MixedQualityHarness {
             youth_gk: SpotlightAgg,
             senior_slot: SpotlightAgg,
             youth_slot: SpotlightAgg,
-            home_goals: u32,
-            away_goals: u32,
+            senior_goals: u32,
+            youth_goals: u32,
         }
 
         let mut senior_gk = SpotlightAgg::default();
         let mut youth_gk = SpotlightAgg::default();
         let mut senior_slot = SpotlightAgg::default();
         let mut youth_slot = SpotlightAgg::default();
-        let mut home_goals = 0u32;
-        let mut away_goals = 0u32;
+        let mut senior_goals = 0u32;
+        let mut youth_goals = 0u32;
         let mut skills = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
 
-        for _ in 0..Self::DRAWS {
-            // Built once per draw, cloned per match — the spotlight
-            // player must be the SAME player all season for his rating
-            // mean to be a season mean.
-            let senior = Self::build_team(1, level, slot, Self::SENIOR_MEAN);
-            let youth = Self::build_team(2, level, slot, Self::YOUTH_MEAN);
+        for draw in 0..Self::DRAWS {
+            let (senior, youth) = Self::teams(level, slot);
             skills.0 += Self::skill_of(&senior, 0);
             skills.1 += Self::skill_of(&youth, 0);
             skills.2 += Self::skill_of(&senior, slot.slot_index(1));
@@ -5083,34 +5075,39 @@ impl MixedQualityHarness {
 
             let rows: Vec<Row> = (0..per_draw)
                 .into_par_iter()
-                .map(|_| {
-                    let home = Self::squad(&senior, 1, HarnessTactic::for_team(1));
-                    let away = Self::squad(&youth, 2, HarnessTactic::for_team(2));
-                    let result = FootballEngine::<840, 545>::play(home, away, false, false, false);
+                .map(|i| {
+                    let a = Self::squad(&senior, 1, HarnessTactic::for_team(1));
+                    let b = Self::squad(&youth, 2, HarnessTactic::for_team(2));
+                    let a_home = (draw * per_draw + i) % 2 == 0;
+                    let (home, away) = if a_home { (a, b) } else { (b, a) };
+                    let seed = 0x5C01_0000 + (draw * per_draw + i / 2) as u64;
+                    let result = FootballEngine::<840, 545>::play_seeded(
+                        home, away, false, false, false, Some(seed),
+                    );
                     let score = result.score.as_ref().unwrap();
                     let hg = score.home_team.get() as u32;
                     let ag = score.away_team.get() as u32;
+                    let (senior_scored, youth_scored) = if a_home { (hg, ag) } else { (ag, hg) };
                     let mut row = Row {
                         senior_gk: SpotlightAgg::default(),
                         youth_gk: SpotlightAgg::default(),
                         senior_slot: SpotlightAgg::default(),
                         youth_slot: SpotlightAgg::default(),
-                        home_goals: hg,
-                        away_goals: ag,
+                        senior_goals: senior_scored,
+                        youth_goals: youth_scored,
                     };
-                    // Team 1 concedes the away goals and vice versa.
                     if let Some(s) = result.player_stats.get(&100) {
-                        row.senior_gk.add(s, ag);
+                        row.senior_gk.add(s, youth_scored);
                     }
                     if let Some(s) = result.player_stats.get(&200) {
-                        row.youth_gk.add(s, hg);
+                        row.youth_gk.add(s, senior_scored);
                     }
                     if !slot.is_goalkeeper() {
                         if let Some(s) = result.player_stats.get(&senior_slot_id) {
-                            row.senior_slot.add(s, ag);
+                            row.senior_slot.add(s, youth_scored);
                         }
                         if let Some(s) = result.player_stats.get(&youth_slot_id) {
-                            row.youth_slot.add(s, hg);
+                            row.youth_slot.add(s, senior_scored);
                         }
                     }
                     row
@@ -5122,8 +5119,8 @@ impl MixedQualityHarness {
                 youth_gk.merge(r.youth_gk);
                 senior_slot.merge(r.senior_slot);
                 youth_slot.merge(r.youth_slot);
-                home_goals += r.home_goals;
-                away_goals += r.away_goals;
+                senior_goals += r.senior_goals;
+                youth_goals += r.youth_goals;
             }
         }
         let draws = Self::DRAWS as f32;
@@ -5138,11 +5135,11 @@ impl MixedQualityHarness {
             "Team 1 (senior {}) scored {:.2}/m, conceded {:.2}/m   |   \
              Team 2 (youth {}) scored {:.2}/m, conceded {:.2}/m",
             slot.label(),
-            home_goals as f32 / n,
-            away_goals as f32 / n,
+            senior_goals as f32 / n,
+            youth_goals as f32 / n,
             slot.label(),
-            away_goals as f32 / n,
-            home_goals as f32 / n,
+            youth_goals as f32 / n,
+            senior_goals as f32 / n,
         );
 
         Self::print_keeper_table(&senior_gk, &youth_gk, slot);
@@ -5282,31 +5279,34 @@ impl MixedQualityHarness {
         );
     }
 
-    /// Eleven players at `level`, with `slot`'s position composite
-    /// pinned exactly to `slot_skill`.
-    fn build_team(
-        team_id: u32,
-        level: u8,
-        slot: SpotlightSlot,
-        slot_skill: f32,
-    ) -> Vec<MatchPlayer> {
-        let base_id = team_id * 100;
-        HarnessTactic::positions(team_id)
-            .iter()
-            .enumerate()
-            .map(|(i, &pos)| {
-                let id = base_id + i as u32;
-                let mut player = generate_player(id, pos, level);
-                if i == slot.slot_index(team_id) {
-                    // Retarget the overall level first (so the whole
-                    // player is youth / senior, not just his headline
-                    // attributes), then pin the composite exactly.
-                    LevelSkillCurve::retarget(&mut player.skills, slot_skill);
-                    SkillComposite::pin(&mut player.skills, pos_group_of(id), slot_skill);
-                }
-                MatchPlayer::from_player(team_id, &player, pos, false, None)
-            })
-            .collect()
+    fn teams(level: u8, slot: SpotlightSlot) -> (Vec<MatchPlayer>, Vec<MatchPlayer>) {
+        let home = HarnessTactic::positions(1);
+        let away = HarnessTactic::positions(2);
+        let focus = [slot.slot_index(1), slot.slot_index(2)];
+        home.iter().zip(away).enumerate().map(|(i, (&a, &b))| {
+            let mut first = generate_player(100 + i as u32, a, level);
+            let mut second = if a == b {
+                first.clone()
+            } else {
+                generate_player(200 + i as u32, b, level)
+            };
+            second.id = 200 + i as u32;
+            if i == focus[0] {
+                Self::retarget(&mut first, Self::SENIOR_MEAN);
+            }
+            if i == focus[1] {
+                Self::retarget(&mut second, Self::YOUTH_MEAN);
+            }
+            (
+                MatchPlayer::from_player(1, &first, a, false, None),
+                MatchPlayer::from_player(2, &second, b, false, None),
+            )
+        }).unzip()
+    }
+
+    fn retarget(player: &mut Player, target: f32) {
+        LevelSkillCurve::retarget(&mut player.skills, target);
+        SkillComposite::pin(&mut player.skills, pos_group_of(player.id), target);
     }
 
     fn squad(players: &[MatchPlayer], team_id: u32, shape: MatchTacticType) -> MatchSquad {
@@ -7970,7 +7970,12 @@ No baseline at {} yet.", path.display()),
                 line.name, line.value, line.accept_min, line.accept_max
             );
         }
-        println!("{} of {} lines in band", lines.len() - misses.len(), lines.len());
+        let checked = lines.iter().filter(|line| line.checked).count();
+        println!(
+            "{} of {checked} checks in band, {} additional metrics tracked",
+            checked - misses.len(),
+            lines.len() - checked
+        );
         misses.is_empty()
     }
 }
@@ -8845,20 +8850,21 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         n_matches,
         total_ms / 1000
     );
+    println!("PL figures use 2023/24 to 2025/26 Premier League averages (src/core/src/match/calibration.md).");
     println!(
-        "goals per match     : {:.2}  (real ~2.5)",
+        "goals per match     : {:.2}  (PL 2.99)",
         total_goals as f32 / n
     );
     println!(
-        "xG per team/match   : {:.2}  (real ~1.3)",
+        "xG per team/match   : {:.2}  (PL 1.47)",
         total_xg / (2.0 * n)
     );
     println!(
-        "goals vs xG delta   : {:+.2}  (real ~0.0)",
+        "goals vs xG delta   : {:+.2}  (PL +0.04)",
         total_goals as f32 / n - total_xg / n
     );
     println!(
-        "shots per team/match: {:.1}  (real ~13)",
+        "shots per team/match: {:.1}  (PL 13.08)",
         total_shots as f32 / (2.0 * n)
     );
     let shots_per_xg = if total_xg > 0.1 {
@@ -8867,11 +8873,11 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         0.0
     };
     println!(
-        "shots per xG        : {:.1}   (real ~10; high = low-quality shots)",
+        "shots per xG        : {:.1}   (PL 8.9)",
         shots_per_xg
     );
     println!(
-        "on-target rate      : {:.1}%  (real ~33%)",
+        "on-target rate      : {:.1}%  (PL 34.8%)",
         total_on_target as f32 / total_shots.max(1) as f32 * 100.0
     );
     // Why shots end up off target. The aim band is documented as NOT
@@ -8969,7 +8975,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         saves_vs_ontarget
     );
     println!(
-        "passes per team     : {:.0}  (real ~500)",
+        "passes per team     : {:.0}  (PL estimate 451)",
         total_passes_attempted as f32 / (2.0 * n)
     );
     let pass_acc = if total_passes_attempted > 0 {
@@ -8977,7 +8983,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
     } else {
         0.0
     };
-    println!("pass accuracy       : {:.1}%  (real ~85%)", pass_acc);
+    println!("pass accuracy       : {:.1}%  (PL 83.0%)", pass_acc);
     // Per-side split. The pin harness (`OF_PIN=<attr>:<home>:<away>`)
     // makes the two sides deliberately unequal, and the pooled number
     // above averages exactly the signal a pin run exists to measure.
@@ -9091,15 +9097,15 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         );
     }
     println!(
-        "tackles per team    : {:.1}  (real ~18)",
+        "tackles per team    : {:.1}  (PL 17.31)",
         total_tackles as f32 / (2.0 * n)
     );
     println!(
-        "interceptions/team  : {:.1}  (real ~10)",
+        "interceptions/team  : {:.1}  (PL 8.17)",
         total_interceptions as f32 / (2.0 * n)
     );
     println!(
-        "fouls per team      : {:.1}  (real ~12)",
+        "fouls per team      : {:.1}  (PL 10.97)",
         total_fouls as f32 / (2.0 * n)
     );
     let total_miscontrols: u32 = outcomes
@@ -9111,7 +9117,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         .map(|o| o.home.heavy_touches + o.away.heavy_touches)
         .sum();
     println!(
-        "miscontrols/team    : {:.1}  (real ~8-15)",
+        "miscontrols/team    : {:.1}",
         total_miscontrols as f32 / (2.0 * n)
     );
     println!(
@@ -9127,11 +9133,11 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         .map(|o| o.home.red_cards + o.away.red_cards)
         .sum();
     println!(
-        "yellow cards/match  : {:.2}  (real ~3.5-4.5)",
+        "yellow cards/match  : {:.2}  (PL 3.99)",
         total_yellows as f32 / n
     );
     println!(
-        "red cards/match     : {:.3}  (real ~0.15-0.20)",
+        "red cards/match     : {:.3}  (PL 0.130)",
         total_reds as f32 / n
     );
     {
@@ -9156,7 +9162,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
         // standard betting line is 9.5-11.5); a team averages ~5.2, and
         // no side in the league averages 10.
         println!(
-            "corners per team    : {:.1}  (real ~5.2)      per match: {:.1}  (real ~10.4)",
+            "corners per team    : {:.1}  (PL 5.19)      per match: {:.1}  (PL 10.38)",
             corners as f32 / (2.0 * n),
             corners as f32 / n
         );
@@ -14602,7 +14608,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 .map(|t| by_type[t.diag_index()])
                 .sum();
                 println!(
-                    "  crosses struck {:.1}/match (real ~30), of which LOFTED {:.1} ({:.0}%):",
+                    "  crosses struck {:.1}/match (PL estimate 35.4), of which LOFTED {:.1} ({:.0}%):",
                     struck as f64 / n_matches as f64,
                     lofted as f64 / n_matches as f64,
                     lofted as f64 * 100.0 / struck.max(1) as f64
@@ -14816,7 +14822,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
 
         println!();
         println!(
-            "--- OFFENCES --- whistled / yellows / reds per match   (real ~22 fouls, ~3.8 yellows, ~0.17 reds)"
+            "--- OFFENCES --- whistled / yellows / reds per match   (PL 21.93 fouls, 3.99 yellows, 0.13 reds)"
         );
         for (i, name) in FoulSource::NAMES.iter().enumerate() {
             let row = tally.offences[i];
@@ -14872,7 +14878,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                 })
                 .collect();
             println!(
-                "  mean wait from dead ball to restart played: {}   (real ~throw-in 10, goal kick 22, corner 29, free kick 27 s)",
+                "  mean wait from dead ball to restart played: {}   (Opta samples, throw-in 16-18 s, goal kick 28-30 s, corner and free kick about 30 s)",
                 waits.join(", ")
             );
             println!(

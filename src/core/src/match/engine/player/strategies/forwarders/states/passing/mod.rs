@@ -94,9 +94,15 @@ impl StateProcessingHandler for ForwardPassingState {
         let under_pressure = ctx.player().pressure().is_under_immediate_pressure();
         let min_scan_time = if under_pressure { 3 } else { 8 };
 
-        if ctx.in_state_time >= min_scan_time
-            && let Some((target_teammate, _)) = ctx.player().passing().find_best_pass_option()
+        // A pass cannot be rejected before the first look for a receiver.
+        // Otherwise a forward inside 25 m switches straight back to Running.
+        if ctx.in_state_time < min_scan_time
+            || ctx.ball().settling_in_space()
+            || ctx.ball().preparing_to_pass()
         {
+            return None;
+        }
+        if let Some((target_teammate, _)) = ctx.player().passing().find_best_pass_option() {
             #[cfg(feature = "match-logs")]
             ForwardCensus::note_pass_site(ctx, FwdRequest::PassingPass);
             // Execute the pass

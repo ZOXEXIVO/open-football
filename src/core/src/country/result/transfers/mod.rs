@@ -2,7 +2,7 @@ use std::mem::take;
 pub(crate) mod config;
 pub(crate) mod execution;
 pub mod free;
-mod listings;
+pub(crate) mod listings;
 mod negotiations;
 mod purchase;
 #[cfg(test)]
@@ -385,6 +385,9 @@ impl TransferTick {
                 // never executed — roll the market state back so the player
                 // stays visible and the buyer keeps looking.
                 TransferExecutor::compensate_failure(data, transfer);
+                if let Some(seller) = data.country_mut(transfer.selling_country_id) {
+                    ListingPass::withdraw_what_he_stopped_asking_for(seller, date);
+                }
             }
 
             // Foreign negotiation initiation (domestic priority).

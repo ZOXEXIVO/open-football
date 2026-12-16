@@ -41,7 +41,7 @@ use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{ForeignSlotCount, SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::loan::interest::{DestinationAppeal, InterestDraw, LoanApproachMemory};
-use crate::transfers::market::{TransferListingStatus, TransferListingType};
+use crate::transfers::market::TransferListingType;
 use crate::transfers::pipeline::{
     AvailabilityBroadcast, LoanDestinationPreference, TransferRequestStatus,
 };
@@ -303,7 +303,7 @@ impl ListingBroadcast {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| n.status.is_active())
+            .filter(|n| n.registration_fee.is_some() || n.delivery_pending())
             .map(|n| n.player_id)
             .collect();
         let pending_loans = LoanPipeline::pending_incoming_loans_by_club(country, date);
@@ -367,9 +367,7 @@ impl ListingBroadcast {
                 continue;
             }
             keep_ids.push(listing.player_id);
-            if listing.status != TransferListingStatus::Available {
-                continue;
-            }
+
             let group = player.position().position_group();
             let guard = LoanPipeline::loan_guard_for(country, parent_club, player, date);
             let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
@@ -1013,7 +1011,7 @@ impl ListingBroadcast {
             }
 
             if let Some(neg_id) = country.transfer_market.start_for_parent(
-                Some(action.selling_club_id),
+                Some((action.selling_club_id, true)),
                 action.player_id,
                 action.borrower_id,
                 offer,
@@ -1078,7 +1076,7 @@ impl ListingBroadcast {
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| n.status.is_active())
+            .filter(|n| n.registration_fee.is_some() || n.delivery_pending())
             .map(|n| n.player_id)
             .collect();
 
@@ -1133,9 +1131,7 @@ impl ListingBroadcast {
                 continue;
             }
             keep_ids.push(listing.player_id);
-            if listing.status != TransferListingStatus::Available {
-                continue;
-            }
+
             sellable.push(Sellable {
                 player_id: listing.player_id,
                 parent_club_id: listing.club_id,

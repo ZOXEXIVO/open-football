@@ -12,6 +12,33 @@ pub(crate) struct Gloves {
     pub closure: f32,
     pub scoop: f32,
     pub length: f32,
+    pub deflection: Deflection,
+}
+
+/// A single response after impact. The wrist roll around the forearm
+/// changes the face of the palm without moving the contact point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Deflection {
+    None,
+    Palm(f32),
+    Tips(f32),
+}
+
+impl Deflection {
+    fn follow(self, arm: &mut [Quat; 3], side: f32, reach: f32) {
+        match self {
+            Self::None => {}
+            Self::Palm(yielding) => {
+                arm[1] = arm[1].slerp(Quat::from_rotation_x(-1.24), yielding);
+                arm[2] *= Quat::from_rotation_y(side * 0.58 * reach);
+            }
+            Self::Tips(flick) => {
+                arm[1] = arm[1].slerp(Quat::IDENTITY, flick * 0.74);
+                arm[2] *= Quat::from_rotation_x(0.52 * flick)
+                    * Quat::from_rotation_z(side * 0.18 * flick);
+            }
+        }
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) struct ArmPose {
@@ -79,9 +106,25 @@ impl Gloves {
                 let original = Joint::new(kind, side, Vec3::ZERO).pose_in(gait, posture);
                 *bone = original.slerp(*bone, self.weight(side));
             }
+            if self.hand * side > 0. {
+                self.deflection.follow(&mut arm, side, self.blend);
+            }
             arm
         });
         ArmPose { torso, joints }
+    }
+
+    // A fingertip grazes the side of the ball. Intersect the fully extended
+    // arm with the sphere, stopping at its visible rim. Beyond reach the
+    // closest surface point is still the best the fixed links can do.
+    fn grazing(&self, near: Vec3, wide: Vec3, distance: f32, reach: f32) -> Vec3 {
+        let r = self.radius;
+        let d = distance.max(r);
+        let dot = ((d * d + r * r - reach * reach) / (2. * d * r)).clamp(r / d, 1.);
+        let tangent = (wide - near * near.dot(wide))
+            .try_normalize()
+            .unwrap_or_else(|| near.any_orthonormal_vector());
+        near * dot + tangent * (1. - dot * dot).sqrt()
     }
 
     fn arm(&self, ball: Vec3, side: f32) -> [Quat; 3] {
@@ -98,6 +141,8 @@ impl Gloves {
             let stretch = ((at.length() - upper - lower + 0.04) / self.radius).clamp(0., 1.);
             let normal = if self.hand == 0. {
                 wide.lerp(near, stretch).normalize_or_zero()
+            } else if matches!(self.deflection, Deflection::Tips(_)) && side * self.hand > 0. {
+                self.grazing(near, wide, at.length(), upper + lower - 0.004)
             } else {
                 near
             };

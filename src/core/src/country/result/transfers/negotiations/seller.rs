@@ -2,6 +2,7 @@ use super::*;
 use crate::club::tick::SellerCover;
 use crate::country::result::transfers::TransferTick;
 use crate::transfers::deal::negotiation::SellerAgreement;
+use crate::transfers::loan::LoanValuation;
 use crate::utils::random::engine::RandomEngine;
 use crate::world::SimulatorData;
 use chrono::Datelike;
@@ -11,6 +12,7 @@ impl NegotiationPass {
     /// Fee agreements can commit a seller in more than one buyer country. Resolve
     /// these rounds in order while both clubs and the seller's calendar are visible.
     pub(crate) fn decide_seller_fees(world: &mut SimulatorData, date: NaiveDate) {
+        Self::refresh_loan_fees(world, date);
         let mut committed: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         let rounds = Self::seller_fee_rounds(world, date, &mut committed);
         let mut signals = Vec::new();
@@ -44,6 +46,18 @@ impl NegotiationPass {
                 ApproachPass::on_negotiation_resolved(country, deal.buying_club_id, player, false);
                 continue;
             };
+            let n = country.transfer_market.negotiations.get_mut(&id).unwrap();
+            if n.must_accept_fee() {
+                n.advance_to_personal_terms(date);
+                n.seller_decided_on = Some(date);
+                n.seller_agreement = Some(SellerAgreement::AppreciatedLoan);
+                n.foreign_seller_cover = Some(cover);
+                let reserved = committed.entry(seller_id).or_default();
+                if !reserved.contains(&player) {
+                    reserved.push(player);
+                }
+                continue;
+            }
             if RecruitmentPitch::reopen_after_manager_change(country, id, date) {
                 continue;
             }
@@ -97,6 +111,44 @@ impl NegotiationPass {
         TransferTick::deliver_pending_player_signals(world, &signals);
     }
 
+    /// The player may be registered in a third country. Reassess before
+    /// either seller phase, leaving personal terms and signed prices alone.
+    fn refresh_loan_fees(world: &mut SimulatorData, date: NaiveDate) {
+        let mut pending = Vec::new();
+        for c in world.continents.iter().flat_map(|c| &c.countries) {
+            for n in c.transfer_market.negotiations.values() {
+                let Some(purchase) = n.after_loan.as_deref() else {
+                    continue;
+                };
+                if !n.is_phase_ready(date)
+                    || !matches!(
+                        n.phase,
+                        NegotiationPhase::InitialApproach { .. }
+                            | NegotiationPhase::ClubNegotiation { .. }
+                    )
+                {
+                    continue;
+                }
+                let spell = purchase.id.spell;
+                let valuation = world.player_with_team(n.player_id).and_then(|(p, team)| {
+                    if team.club_id != spell.borrower || spell.owner != Some(n.selling_club_id) {
+                        return None;
+                    }
+                    LoanValuation::read(p, spell, date)
+                });
+                pending.push((c.id, n.id, valuation));
+            }
+        }
+        for (country, id, value) in pending {
+            if let Some(talk) = world
+                .country_mut(country)
+                .and_then(|c| c.transfer_market.negotiations.get_mut(&id))
+            {
+                talk.review_loan_fee(value, date);
+            }
+        }
+    }
+
     fn seller_fee_rounds(
         world: &SimulatorData,
         date: NaiveDate,
@@ -116,8 +168,12 @@ impl NegotiationPass {
                         | NegotiationPhase::MedicalAndFinalization { .. }
                 ) {
                     let reserved = committed.entry(n.selling_club_id).or_default();
-                    reserved.push(n.player_id);
-                    reserved.extend(n.foreign_seller_cover.and_then(|c| c.replacement));
+                    if !reserved.contains(&n.player_id) {
+                        reserved.push(n.player_id);
+                        if !n.must_accept_fee() {
+                            reserved.extend(n.foreign_seller_cover.and_then(|c| c.replacement));
+                        }
+                    }
                 }
             }
             for id in SellerBidOrdering::order(country, date) {

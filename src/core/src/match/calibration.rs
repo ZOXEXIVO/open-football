@@ -2,6 +2,7 @@
 //! finished match results, and the real-football range every line it
 //! reports is held to. The `dev_match stats` harness prints the report and
 //! the seeded batch test fails on any line out of its band.
+//! See `calibration.md` for the source seasons, denominators and definitions.
 //!
 //! Everything is read off the result — the per-player stat lines, the goal
 //! details and the match's own [`MatchTally`] — so matches played in
@@ -28,6 +29,8 @@ pub struct MatchCalibrationStats {
     pub xg_total: f64,
     pub passes_attempted: u64,
     pub passes_completed: u64,
+    pub tackles: u64,
+    pub interceptions: u64,
     pub crosses: u64,
     pub crosses_completed: u64,
     pub fouls: u64,
@@ -322,6 +325,8 @@ impl MatchCalibrationStats {
             self.xg_total += s.xg as f64;
             self.passes_attempted += s.passes_attempted as u64;
             self.passes_completed += s.passes_completed as u64;
+            self.tackles += s.tackles as u64;
+            self.interceptions += s.interceptions as u64;
             self.crosses += s.crosses_attempted as u64;
             self.crosses_completed += s.crosses_completed as u64;
             self.fouls += s.fouls as u64;
@@ -397,6 +402,7 @@ impl MatchCalibrationStats {
     /// Every line the report reads, in report order.
     pub fn report_lines(&self) -> Vec<CalibrationLine> {
         let mut lines = self.ball_lines();
+        lines.extend(self.team_volume_lines());
         lines.extend(self.discipline_lines());
         lines.extend(self.outcome_lines());
         lines.extend(self.timeline_lines());
@@ -423,6 +429,29 @@ impl MatchCalibrationStats {
         } else {
             num as f64 / den as f64
         }
+    }
+
+    /// FotMob team tables across 2023/24 to 2025/26 in England's top
+    /// division, 60 club seasons. Use the spread across sides so different
+    /// styles have room. A tackle is a credited dispossession, including
+    /// knocking the ball loose. Attempts are a separate diagnostic.
+    fn team_volume_lines(&self) -> [CalibrationLine; 3] {
+        let per_team = |count: u64| self.per_match(count as f64) / 2.0;
+        [
+            CalibrationLine::checked("tackles/team", per_team(self.tackles), 13.0, 22.0),
+            CalibrationLine::checked(
+                "interceptions/team",
+                per_team(self.interceptions),
+                5.0,
+                11.0,
+            ),
+            CalibrationLine::checked(
+                "passes attempted/team",
+                per_team(self.passes_attempted),
+                320.0,
+                700.0,
+            ),
+        ]
     }
 
     fn ball_lines(&self) -> Vec<CalibrationLine> {
@@ -1100,6 +1129,40 @@ mod tests {
         }
         result.score = Some(score);
         result
+    }
+
+    #[test]
+    fn volume_includes_both_sides_and_counts_team_appearances() {
+        let mut result = scoreline(&[]);
+        let mut home = scorer();
+        home.tackles = 14;
+        home.interceptions = 7;
+        home.passes_attempted = 410;
+        let mut away = scorer();
+        away.tackles = 20;
+        away.interceptions = 9;
+        away.passes_attempted = 490;
+        result.player_stats.insert(10, home);
+        result.player_stats.insert(20, away);
+        let mut stats = MatchCalibrationStats::new();
+        stats.record(&result);
+        stats.record(&result);
+        assert_eq!(line(&stats, "tackles/team"), 17.0);
+        assert_eq!(line(&stats, "interceptions/team"), 8.0);
+        assert_eq!(line(&stats, "passes attempted/team"), 450.0);
+        assert!(
+            stats
+                .team_volume_lines()
+                .iter()
+                .all(CalibrationLine::in_band)
+        );
+        stats.interceptions *= 4;
+        assert!(
+            stats
+                .out_of_range()
+                .iter()
+                .any(|l| l.name == "interceptions/team")
+        );
     }
 
     #[test]

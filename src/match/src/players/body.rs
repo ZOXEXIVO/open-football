@@ -19,14 +19,21 @@ use crate::players::actors::Actors;
 use crate::players::kit::{Profile, Swatch};
 use tailoring::Part;
 
+mod arms;
+use arms::ArmSwing;
+mod boot;
 mod build;
 use build::Variants;
 mod dive;
 pub(crate) mod figure;
 mod garment;
 mod gloves;
+mod keeper;
+mod stride;
 use gloves::ArmPose;
-pub(crate) use gloves::Gloves;
+pub(crate) use gloves::{Deflection, Gloves};
+pub(crate) use keeper::Block;
+use stride::{Step, Stride};
 mod head;
 pub(crate) mod rig;
 pub(crate) use head::Head;
@@ -1068,7 +1075,7 @@ impl Physique {
     /// and, like [`Self::CRADLE`], a number that has to be one number.
     pub const LEG: f32 = Self::THIGH + Self::SHIN - 0.005 + Self::SOLE;
     /// Hip to the base of the neck.
-    pub const TORSO: f32 = 0.58;
+    pub const TORSO: f32 = 0.605;
     /// Shoulder sockets sit inside the chest, beneath the sloping shoulder.
     /// Together with the sleeve cap this gives a 46 cm shoulder span without
     /// making the deltoids look like separate pads.
@@ -1194,9 +1201,7 @@ impl Physique {
         let (right_knee, right_boot) = leg(1.0);
         let (left_elbow, left_glove) = arm(-1.0);
         let (right_elbow, right_glove) = arm(1.0);
-        let head = (hung(Limb::Torso, 0.0, Vec3::new(0.0, Self::HIP, 0.0))
-            * hung(Limb::Head, 0.0, Vec3::new(0.0, Self::TORSO, 0.0)))
-        .transform_point(Vec3::new(0.0, 0.10, 0.0));
+        let head = Self::head(&gait, &posture).transform_point(Vec3::new(0.0, 0.10, 0.0));
         [
             left_knee,
             right_knee,
@@ -1210,8 +1215,17 @@ impl Physique {
         ]
     }
 
-    /// **One leg, hip to sole**, in the carriage's frame.
-    fn leg(gait: &Gait, posture: &Posture, side: f32) -> Leg {
+    pub(crate) fn head(gait: &Gait, posture: &Posture) -> Transform {
+        let hung = |limb: Limb, height: f32| {
+            let joint = Joint::new(limb, 0., Vec3::Y * height);
+            let rotation = joint.pose_in(gait, posture);
+            Transform::from_translation(joint.place_in(posture, rotation)).with_rotation(rotation)
+        };
+        hung(Limb::Torso, Self::HIP) * hung(Limb::Head, Self::TORSO)
+    }
+
+    /// Hip, shin and boot in the carriage's frame.
+    pub(crate) fn leg_joints(gait: &Gait, posture: &Posture, side: f32) -> [Transform; 3] {
         let hung = |limb: Limb, origin: Vec3| {
             let joint = Joint::new(limb, side, origin);
             let rotation = joint.pose_in(gait, posture);
@@ -1221,15 +1235,20 @@ impl Physique {
             Limb::Hip,
             Vec3::new(side * Self::HIP_SPREAD, Self::HIP, 0.0),
         );
-        let knee = thigh.translation + thigh.rotation * Vec3::new(0.0, -Self::THIGH, 0.0);
         let shin = thigh * hung(Limb::Knee, Vec3::new(0.0, -Self::THIGH, 0.0));
+        [thigh, shin, shin * hung(Limb::Ankle, Self::ANKLE)]
+    }
+
+    fn leg(gait: &Gait, posture: &Posture, side: f32) -> Leg {
+        let [thigh, shin, ankle] = Self::leg_joints(gait, posture, side);
         // Through the ankle, and to the sole of the boot rather than to the
         // joint: 38 mm, the same figure `skeleton::boot` measures.
-        let sole =
-            (shin * hung(Limb::Ankle, Self::ANKLE)).transform_point(Vec3::new(0.0, -0.038, 0.0));
+        let sole = ankle.transform_point(Vec3::NEG_Y * Self::SOLE);
+        let toes = ankle.rotation * Vec3::Z;
         Leg {
+            bearing: toes.x.atan2(toes.z),
             socket: thigh.translation,
-            knee,
+            knee: shin.translation,
             sole,
             hinge: thigh.rotation * Vec3::X,
         }
@@ -1398,21 +1417,21 @@ impl BodyParts {
     /// The upper rings slope into the sleeve caps; a broad, level crest here
     /// leaves a shelf above each arm. Collar and print derive from this profile.
     const SHIRT: [Ring; 18] = [
-        Ring::squared(-0.014, 0.1660, 0.1240, -0.016, 2.45),
-        Ring::squared(0.000, 0.1745, 0.1260, -0.014, 2.45),
-        Ring::squared(0.028, 0.1690, 0.1240, -0.010, 2.50),
+        Ring::squared(-0.014, 0.1610, 0.1155, -0.014, 2.45),
+        Ring::squared(0.000, 0.1660, 0.1185, -0.013, 2.45),
+        Ring::squared(0.028, 0.1640, 0.1160, -0.010, 2.50),
         Ring::squared(0.080, 0.1570, 0.1150, -0.002, 2.55),
         Ring::squared(0.150, 0.1500, 0.1055, 0.0075, 2.55),
         Ring::squared(0.235, 0.1565, 0.1095, 0.0095, 2.55),
-        Ring::squared(0.315, 0.1690, 0.1175, 0.0095, 2.50),
-        Ring::squared(0.382, 0.1820, 0.1230, 0.007, 2.40),
-        Ring::squared(0.442, 0.1935, 0.1220, 0.000, 2.30),
+        Ring::squared(0.315, 0.1730, 0.1190, 0.0095, 2.50),
+        Ring::squared(0.382, 0.1840, 0.1265, 0.008, 2.40),
+        Ring::squared(0.442, 0.1935, 0.1250, 0.003, 2.30),
         Ring::squared(0.484, 0.1940, 0.1140, -0.006, 2.15),
         Ring::squared(0.512, 0.1880, 0.1075, -0.007, 2.05),
-        Ring::squared(0.528, 0.1770, 0.1032, -0.007, 2.02),
-        Ring::squared(0.540, 0.1640, 0.0992, -0.007, 2.00),
-        Ring::squared(0.550, 0.1490, 0.0952, -0.007, 2.00),
-        Ring::squared(0.560, 0.1300, 0.0900, -0.008, 2.00),
+        Ring::squared(0.528, 0.1670, 0.1032, -0.007, 2.02),
+        Ring::squared(0.540, 0.1490, 0.0962, -0.007, 2.00),
+        Ring::squared(0.550, 0.1330, 0.0902, -0.007, 2.00),
+        Ring::squared(0.560, 0.1180, 0.0850, -0.008, 2.00),
         Ring::squared(0.570, 0.1040, 0.0832, -0.009, 2.00),
         Ring::squared(0.578, 0.0862, 0.0755, -0.010, 2.00),
         Ring::squared(0.582, 0.0745, 0.0690, -0.011, 2.00),
@@ -1442,7 +1461,6 @@ impl BodyParts {
         Swell::over(FRAC_PI_2 + 0.49, 0.36, 0.400, 0.510, 0.0035),
     ]);
 
-    /// Neck, jaw and skull, hung off the base of the neck.
     /// Neck, jaw and skull, hung off the base of the neck.
     ///
     /// Rebuilt around the offsets, which a head needs more than any other part
@@ -1479,20 +1497,13 @@ impl BodyParts {
     /// crown coming to the POINT it used to: a lathe closing straight to its
     /// axis draws a cone, and there is a cone on nobody's head.
     ///
-    /// **The NECK is part of this profile and it was a woman's**, 10.4 cm
-    /// across where a man's is 12-13 and an athlete's more. A thin neck under
-    /// a wide collar is also what left a ring of shadow round it — the shirt
-    /// stood three and a half centimetres off the throat all the way round,
-    /// which reads as a doll's head dropped into its socket rather than as a
-    /// neck coming out of a shirt. Only the three rings below the jaw moved,
-    /// and only across: their heights are what the face sheet's `v` is
-    /// measured from ([`BodyParts::face_layout`]), so moving one slides the
-    /// whole face down the head.
+    /// The lower neck tapers front to back so the hidden end of
+    /// the mesh stays under the shirt when the player looks over a shoulder.
     const SKULL: [Ring; 14] = [
-        Ring::set(-0.075, 0.0610, 0.0650, -0.004),
-        Ring::set(-0.030, 0.0595, 0.0635, -0.006),
-        Ring::set(0.005, 0.0590, 0.0650, -0.008),
-        Ring::set(0.028, 0.0615, 0.0740, 0.000),
+        Ring::set(-0.075, 0.0610, 0.0430, -0.010),
+        Ring::set(-0.030, 0.0585, 0.0575, -0.010),
+        Ring::set(0.005, 0.0550, 0.0610, -0.005),
+        Ring::set(0.028, 0.0565, 0.0690, 0.006),
         Ring::set(0.048, 0.066, 0.082, 0.004),
         Ring::set(0.072, 0.073, 0.090, 0.004),
         Ring::set(0.100, 0.076, 0.096, 0.000),
@@ -1514,13 +1525,14 @@ impl BodyParts {
     ///
     /// Written bottom-up so the turnover at the top of the sock can be lathed
     /// over it; the loft takes a profile from either end.
-    const SHIN: [Ring; 8] = [
+    const SHIN: [Ring; 9] = [
+        Ring::set(-0.470, 0.022, 0.023, 0.004),
         Ring::set(-0.455, 0.033, 0.035, 0.003),
         Ring::set(-0.440, 0.034, 0.036, 0.002),
-        Ring::set(-0.390, 0.036, 0.038, 0.000),
-        Ring::set(-0.300, 0.044, 0.047, -0.003),
-        Ring::set(-0.200, 0.057, 0.062, -0.009),
-        Ring::set(-0.110, 0.060, 0.064, -0.008),
+        Ring::set(-0.390, 0.035, 0.039, 0.001),
+        Ring::set(-0.300, 0.040, 0.045, -0.004),
+        Ring::set(-0.193, 0.058, 0.070, -0.013),
+        Ring::set(-0.124, 0.061, 0.068, -0.010),
         Ring::set(-0.040, 0.054, 0.055, -0.002),
         Ring::set(0.020, 0.047, 0.047, 0.000),
     ];
@@ -1544,8 +1556,8 @@ impl BodyParts {
     /// broom handle again with a fatter middle. They stop short of each other
     /// and a shallow groove sits between them, the way a calf does.
     const CALF: Relief = Relief(&[
-        Swell::over(-FRAC_PI_2 - 0.42, 0.34, -0.215, -0.100, 0.0028),
-        Swell::over(-FRAC_PI_2 + 0.42, 0.34, -0.215, -0.100, 0.0028),
+        Swell::over(-FRAC_PI_2 - 0.42, 0.34, -0.250, -0.090, 0.0042),
+        Swell::over(-FRAC_PI_2 + 0.42, 0.34, -0.250, -0.090, 0.0042),
         Swell::over(-FRAC_PI_2, 0.16, -0.215, -0.100, -0.0010),
         Swell::over(-FRAC_PI_2 - 0.36, 0.26, -0.395, -0.270, -0.0015),
         Swell::over(-FRAC_PI_2 + 0.36, 0.26, -0.395, -0.270, -0.0015),
@@ -1558,7 +1570,12 @@ impl BodyParts {
     /// on both legs at the same orientation (see [`Footballer::assemble`]), so
     /// anything told apart by which side of the body it is on comes out
     /// mirrored on one of the two.
-    const QUADS: Relief = Relief(&[Swell::over(FRAC_PI_2, 0.22, -0.380, -0.190, -0.0016)]);
+    const QUADS: Relief = Relief(&[
+        Swell::over(FRAC_PI_2 - 0.64, 0.67, -0.439, -0.285, 0.0040),
+        Swell::over(FRAC_PI_2 + 0.64, 0.67, -0.439, -0.285, 0.0040),
+        Swell::over(FRAC_PI_2, 0.46, -0.478, -0.410, 0.0058),
+        Swell::over(-FRAC_PI_2, 0.52, -0.446, -0.356, -0.0026),
+    ]);
 
     /// The seat of the shorts, bottom-up, in the pelvis frame.
     /// Keep the rear contour close to the upper thighs: a low, backward bulb
@@ -1580,9 +1597,9 @@ impl BodyParts {
         Ring::squared(-0.072, 0.0824, 0.0840, 0.001, 2.34),
         Ring::squared(-0.120, 0.0870, 0.0900, 0.002, 2.40),
         Ring::squared(-0.210, 0.0865, 0.0900, 0.003, 2.40),
-        Ring::squared(-0.292, 0.0850, 0.0870, 0.003, 2.40),
-        Ring::squared(-0.318, 0.0840, 0.0850, 0.003, 2.40),
-        Ring::squared(-0.326, 0.0825, 0.0835, 0.003, 2.40),
+        Ring::squared(-0.277, 0.0860, 0.0920, 0.004, 2.40),
+        Ring::squared(-0.302, 0.0870, 0.0910, 0.005, 2.40),
+        Ring::squared(-0.310, 0.0860, 0.0900, 0.005, 2.40),
     ];
 
     /// Heights of the features on that skull, in its own space. The mesh puts
@@ -2013,17 +2030,22 @@ impl BodyParts {
         ))
     }
 
+    const BICEPS: Relief = Relief(&[
+        Swell::over(FRAC_PI_2, 0.80, -0.269, -0.132, 0.0050),
+        Swell::over(-FRAC_PI_2, 0.95, -0.275, -0.122, 0.0042),
+    ]);
+
     fn cut_upper_arm(meshes: &mut Drafts, grain: Grain) -> Piece {
         meshes.add(Sculptor::rounded_limb(
             grain,
             &[
-                Ring::oval(-0.118, 0.0530, 0.0500),
-                Ring::oval(-0.130, 0.0522, 0.0488),
-                Ring::oval(-0.205, 0.0472, 0.0448),
-                Ring::oval(-0.268, 0.0430, 0.0420),
+                Ring::oval(-0.118, 0.0495, 0.0475),
+                Ring::set(-0.152, 0.0520, 0.0525, -0.002),
+                Ring::set(-0.206, 0.0500, 0.0528, 0.0035),
+                Ring::set(-0.269, 0.0412, 0.0400, 0.001),
                 Ring::oval(-0.300, 0.0420, 0.0420),
             ],
-            Relief::SMOOTH,
+            Self::BICEPS,
         ))
     }
 
@@ -2035,11 +2057,11 @@ impl BodyParts {
                 Ring::oval(0.026, 0.0310, 0.0310),
                 Ring::oval(0.000, 0.0405, 0.0405),
                 Ring::oval(-0.028, 0.0430, 0.0415),
-                Ring::oval(-0.065, 0.0445, 0.0420),
-                Ring::oval(-0.115, 0.0420, 0.0378),
-                Ring::oval(-0.180, 0.0350, 0.0310),
+                Ring::set(-0.063, 0.0458, 0.0440, 0.003),
+                Ring::set(-0.110, 0.0432, 0.0390, 0.004),
+                Ring::set(-0.185, 0.0325, 0.0307, 0.002),
                 Ring::oval(-0.225, 0.0292, 0.0258),
-                Ring::oval(-0.252, 0.0268, 0.0240),
+                Ring::oval(-0.267, 0.0258, 0.0249),
             ],
         ))
     }
@@ -2098,10 +2120,10 @@ impl BodyParts {
             &[
                 // Flesh begins inside the leg opening. Hidden upper
                 // thighs would cut through cloth blending with the pelvis.
-                Ring::set(-0.292, 0.0730, 0.0710, 0.003),
-                Ring::set(-0.340, 0.0685, 0.0672, 0.002),
-                Ring::set(-0.420, 0.0550, 0.0550, 0.000),
-                Ring::set(-0.455, 0.0520, 0.0520, 0.000),
+                Ring::set(-0.276, 0.0740, 0.0770, 0.003),
+                Ring::set(-0.340, 0.0700, 0.0732, 0.005),
+                Ring::set(-0.410, 0.0555, 0.0565, 0.003),
+                Ring::set(-0.455, 0.0540, 0.0530, 0.000),
             ],
             Self::QUADS,
         ))
@@ -2119,12 +2141,12 @@ impl BodyParts {
     fn cut_sock_top(meshes: &mut Drafts, grain: Grain) -> Piece {
         meshes.add(Sculptor::lathe(
             &{
-                let mut band = Sculptor::band(&Self::shin(grain), -0.078, -0.024, 4, 0.0020);
+                let mut band = Sculptor::band(&Self::shin(grain), -0.064, -0.019, 4, 0.0028);
                 // Rolled under at the bottom edge, where a turnover is turned
                 // over.
                 band.insert(
                     0,
-                    Sculptor::section(&Self::shin(grain), -0.090).swollen(0.0012),
+                    Sculptor::section(&Self::shin(grain), -0.069).swollen(0.0012),
                 );
                 band
             },
@@ -2134,21 +2156,6 @@ impl BodyParts {
             // over the sock, so [`Self::CALF`] is written to start below
             // this band rather than to be followed through it.
             Relief::SMOOTH,
-        ))
-    }
-
-    fn cut_boot(meshes: &mut Drafts, grain: Grain) -> Piece {
-        meshes.add(Sculptor::part(
-            grain,
-            &[
-                Ring::set(-0.040, 0.026, 0.062, 0.024),
-                Ring::set(-0.032, 0.040, 0.086, 0.022),
-                Ring::set(-0.018, 0.047, 0.097, 0.016),
-                Ring::set(0.000, 0.048, 0.096, 0.006),
-                Ring::set(0.018, 0.044, 0.080, -0.008),
-                Ring::set(0.034, 0.036, 0.058, -0.018),
-                Ring::set(0.046, 0.026, 0.038, -0.022),
-            ],
         ))
     }
 
@@ -2200,8 +2207,13 @@ impl BodyParts {
             let crown = ((*y - Self::HAIRLINE) / 0.045).clamp(0.0, 1.0);
             let wave = (*x * 170.0 + *z * 34.0).sin();
             let part = (1.0 - ((*x + 0.027 + *z * 0.12) / 0.009).abs()).max(0.0);
-            *y += crown * swell * (0.50 + 0.16 * wave - 0.31 * part);
-            *x += crown * swell * 0.28;
+            let fringe = ((*z + 0.014) / 0.096).clamp(0., 1.);
+            let temples = (*x / 0.068).abs().min(1.);
+            let taper = (1. - crown) * temples * ((*y - from) / 0.048).clamp(0., 1.);
+            *x -= x.signum() * taper * swell * 0.58;
+            *y += crown * swell * (0.21 + 0.89 * fringe + 0.20 * wave - 0.50 * part)
+                + taper * (0.017 + 0.004 * (*z * 94.).sin());
+            *x += crown * swell * (0.42 + 0.36 * fringe);
         }
         cap.build()
     }
@@ -2356,8 +2368,8 @@ impl BodyParts {
         /// digit's curl each of the two joints takes — the second more than
         /// the first, which is what rounds a relaxed hand.
         const MIDDLE: f32 = -0.044;
-        const KNUCKLE_CURL: f32 = 1.4;
-        const JOINT_CURL: f32 = 1.9;
+        const KNUCKLE_CURL: f32 = 1.92;
+        const JOINT_CURL: f32 = 2.85;
         /// Index, middle, ring, little: where along the knuckle line it sits,
         /// how far down the knuckle is, how long the digit is against the
         /// middle one, and how far it is curled.
@@ -2395,7 +2407,7 @@ impl BodyParts {
             grain,
             &[
                 Ring::squared(0.056, 0.0210, 0.0205, 0.000, 2.05),
-                Ring::squared(0.038, 0.0300, 0.0298, 0.001, 2.15),
+                Ring::squared(0.038, 0.0274, 0.0275, 0.001, 2.12),
                 Ring::squared(0.012, 0.0252, 0.0332, 0.002, 2.35),
                 Ring::squared(-0.024, 0.0206, 0.0392, 0.004, 2.50),
                 Ring::squared(-0.052, 0.0192, 0.0416, 0.006, 2.55),
@@ -2433,7 +2445,7 @@ impl BodyParts {
             hand,
             Sculptor::part_at(grain, &THUMB, grain.blob_sides),
             Transform::from_translation(Vec3::new(-side * 0.004, -0.020, 0.0250))
-                .with_rotation(Quat::from_rotation_z(-side * 0.52) * Quat::from_rotation_x(-0.62)),
+                .with_rotation(Quat::from_rotation_z(-side * 0.72) * Quat::from_rotation_x(-0.40)),
         )
     }
 
@@ -2694,6 +2706,7 @@ pub struct Hold {
     pub fold: f32,
     pub lift: f32,
     pub weight: f32,
+    pub yaw: f32,
 }
 
 /// **One leg as the gait poses it**: its hip socket, knee and sole, and the
@@ -2703,6 +2716,7 @@ pub(crate) struct Leg {
     socket: Vec3,
     knee: Vec3,
     pub(crate) sole: Vec3,
+    pub(crate) bearing: f32,
     hinge: Vec3,
 }
 
@@ -2798,6 +2812,10 @@ pub struct Gait {
     pub idle: f32,
     /// How hard he is turning, −1..1, for the lean into it.
     pub turn: f32,
+    /// Signed lead into the new facing and compression for the next cut.
+    pub(crate) steer: Vec2,
+    /// Signed step around the supporting foot during a turn on the spot.
+    pub(crate) swivel: f32,
     /// Where he is looking, as a yaw off his own facing in radians. A player
     /// watches the ball; his head does not sit welded to his chest.
     pub look: f32,
@@ -2876,6 +2894,8 @@ pub struct Gait {
     /// posture the save comes out of, so a dive with nothing in front of it
     /// arrives from nowhere.
     pub set: f32,
+    /// An outfielder waiting for a ball in playing distance.
+    pub ready: f32,
     /// 0..1: he has the ball, at full stretch, in the air.
     ///
     /// The difference between a save and a catch, and they do not look alike:
@@ -2898,6 +2918,8 @@ pub struct Gait {
     /// movement at very different amplitudes. Doubles as the gate on the
     /// whole kick: at zero none of it applies.
     pub power: f32,
+    /// Additional hip flexion to meet an elevated ball, in radians.
+    pub volley: f32,
     /// Which boot: −1 left, +1 right, 0 nobody.
     pub foot: f32,
     /// How big a run cycle this player has, about 1.0 — hips, knees, arms
@@ -3243,6 +3265,9 @@ pub struct Gait {
     /// goalkeeper's set, which is what [`Joint::armed`] would give him.
     pub keeper: f32,
     pub(crate) gloves: Option<Gloves>,
+    pub(crate) block: Block,
+    /// Signed opening of the free arm as the other glove loses the ball.
+    pub(crate) spill: f32,
     /// **How THIS step differs from the last one**, −1..1 on each axis: `x`
     /// for the arms, `y` for the legs. Zero for a man standing still, and
     /// for every hand-written fixture.
@@ -3262,21 +3287,20 @@ pub struct Gait {
     /// resting swing — see `Complexion::stance`. Zero for anybody moving:
     /// it is the pose a stop leaves him in, not a stride.
     pub stance: f32,
-    /// 0..1: **he is turning on the spot**, and stepping round to do it.
-    ///
-    /// A standing man is drawn facing the ball, and the ball moves, so for
-    /// the tenth of a match he spends still his heading is slowly coming
-    /// round — on planted feet, which is a body on a turntable. Measured,
-    /// more than half of all stops are followed by a restart sixty degrees
-    /// or more off the line he arrived on. A pivot is a side-step taken
-    /// round himself, so this is what turns the lateral gait on for a man
-    /// covering no ground at all: see [`Joint::sidling`].
+    /// Strength of the turning step at low travel speed. The free boot
+    /// circles the support leg in the direction given by the swivel.
     pub pivot: f32,
     /// Each planted sole held where it came down, left then right.
     pub hold: [Hold; 2],
 }
 
 impl Gait {
+    /// A keeper lands back in the set. Other players absorb a stop on the
+    /// leg already bearing weight, so their drop is solved with the stride.
+    fn split_step(&self) -> f32 {
+        self.land * self.keeper.max(self.set)
+    }
+
     /// A player doing nothing at all: standing still, with every layer in
     /// [`Joint::pose_in`] switched off.
     ///
@@ -3294,6 +3318,8 @@ impl Gait {
             signature: 0.0,
             idle: 0.0,
             turn: 0.0,
+            steer: Vec2::ZERO,
+            swivel: 0.,
             look: 0.0,
             look_pitch: 0.0,
             carry: 0.0,
@@ -3304,6 +3330,7 @@ impl Gait {
             claimed: 0.0,
             reach: 0.0,
             set: 0.0,
+            ready: 0.0,
             jump: 0.0,
             jump_phase: 0.0,
             jump_foot: 1.0,
@@ -3314,6 +3341,7 @@ impl Gait {
             coil: Vec2::ZERO,
             swing: 0.0,
             power: 0.0,
+            volley: 0.0,
             foot: 0.0,
             spring: 1.0,
             elbows: 0.0,
@@ -3352,6 +3380,8 @@ impl Gait {
             land: 0.0,
             keeper: 0.0,
             gloves: None,
+            block: Block::default(),
+            spill: 0.,
             jitter: Vec2::ZERO,
             stance: 0.0,
             pivot: 0.0,
@@ -3450,153 +3480,109 @@ pub struct Posture {
     opened: f32,
     turn: Quat,
     rise: f32,
-    /// Each leg's reach, left then right.
-    reach: [f32; 2],
-    /// The pelvis's share of the list between the hips.
-    ///
-    /// ⚠ **Sockets 176 mm apart turn four centimetres of list into thirteen
-    /// degrees, and a spine does not pass that on.** Rendered raw onto the
-    /// pelvis AND the chest it came to twenty-six degrees and read as a man
-    /// falling over sideways rather than one taking a step. The seat of the
-    /// shorts takes the geometry, because it sits ON the legs; the chest
-    /// takes a quarter of it (see [`Joint::SPINE_ABSORBS`]), because the
-    /// lumbar spine is what absorbs the rest — which is also why a person's
-    /// head and shoulders stay level while his hips work underneath him.
-    roll: f32,
+    stride: Stride,
     standing: f32,
     weight: f32,
     taper: f32,
     throwing: f32,
     tossing: f32,
-    /// The arm's spring response at each link, shoulder to wrist: at the
-    /// stride, then at twice it. See [`Joint::arm_response`].
-    arm: [[(f32, f32); 3]; 2],
-    arm_drive: f32,
+    swing: [ArmSwing; 2],
+    support: SupportLeg,
+}
+
+/// Load the opposite sole through a touch. The plant solver can then
+/// anchor it even if the free stride would have been in flight.
+#[derive(Clone, Copy, Default)]
+struct SupportLeg {
+    weight: f32,
+    knee: f32,
+}
+
+impl SupportLeg {
+    fn at(gait: &Gait) -> Self {
+        let action = gait.power.max(gait.trap);
+        if action <= 0.0 {
+            return Self::default();
+        }
+        let load = Actors::ease((0.82 - gait.swing.abs()) / 0.62);
+        Self {
+            weight: load * Actors::ease(action * 4.0),
+            knee: Joint::PLANT_KNEE
+                + 0.12 * gait.power
+                + 0.08 * gait.trap
+                + 0.50 * Joint::afoot(gait)
+                - 0.09 * gait.swing.min(0.0),
+        }
+    }
+
+    fn rise(self, free: f32, standing: f32) -> f32 {
+        if self.weight == 0.0 {
+            return free;
+        }
+        let (sin, cos) = (0.5 * self.knee).sin_cos();
+        let planted =
+            (Physique::THIGH - Physique::ANKLE.y) * cos + Physique::ANKLE.z * sin + Physique::SOLE
+                - Physique::HIP
+                + Joint::BREATHE * 0.5 * standing;
+        free + (planted - free) * self.weight
+    }
+
+    fn blend(self, free: Quat, striking: f32, angle: f32) -> Quat {
+        Joint::held(
+            free,
+            Quat::from_rotation_x(angle * self.knee),
+            self.weight * (-striking).max(0.0),
+        )
+    }
 }
 
 impl Posture {
-    // The upper arm and hand reverse more slowly than the bent forearm.
-    // A longer shoulder response especially softens the rapid return at a sprint.
-    const ARM_PERIODS: [f32; 3] = [0.23, 0.14, 0.22];
+    const ARM_PERIODS: [f32; 3] = [0.13, 0.12, 0.17];
 
     pub fn of(gait: &Gait) -> Posture {
         let opened = Joint::opened(gait);
-        let reach = [Joint::leg_reach(gait, -1.0), Joint::leg_reach(gait, 1.0)];
+        let stride = Stride::plan(gait);
         let standing = 1.0 - Joint::cycling(gait);
-        let periods = Self::ARM_PERIODS;
-        let mut harmonic = *gait;
-        harmonic.cadence *= 2.0;
+        let support = SupportLeg::at(gait);
         let mut posture = Posture {
             arms: None,
+            support,
             opened,
             turn: Quat::from_rotation_y(opened),
-            rise: Joint::rise(gait, reach),
-            reach,
-            roll: 0.0,
+            rise: gait
+                .block
+                .rise(support.rise(Joint::rise(gait, stride.shift.y), standing)),
+            stride,
             standing,
             weight: Joint::swaying(gait.idle * 0.5) * standing,
             taper: Joint::taper(gait.swing),
             throwing: gait.wound(gait.throwing),
             tossing: gait.wound(gait.throw_in),
-            arm: [
-                periods.map(|period| Joint::arm_response(gait, period)),
-                periods.map(|period| Joint::arm_response(&harmonic, period)),
-            ],
-            arm_drive: 0.12 * Joint::loading(gait),
+            swing: ArmSwing::pair(gait),
         };
-        posture.roll = (posture.list(1.0) - posture.list(-1.0)) / (2.0 * Physique::HIP_SPREAD);
         if let Some(gloves) = gait.gloves {
             posture.arms = Some(gloves.solve(gait, &posture));
         }
         posture
     }
 
-    /// Where a joint on the hips sits: raised or lowered with the whole of
-    /// him, and turned with the legs.
-    ///
-    /// **The sockets turn with the legs.** Hips are a pair of joints 176 mm
-    /// apart, and once the legs have opened onto the run (see [`Gait::open`])
-    /// that line is no longer square across him — at a full crossover it is
-    /// fore-and-aft along the way he is going, which is what stops two yawed
-    /// legs swinging through each other. Identity for the pelvis and the
-    /// torso, whose origins are on the centreline anyway.
     fn ride(&self, origin: Vec3) -> Vec3 {
-        self.turn * origin + Vec3::Y * self.rise
+        let shift = self.stride.shift.with_y(self.rise);
+        self.turn * (origin + shift)
     }
 
-    /// **How much lower this hip sits than its partner, in metres.**
-    ///
-    /// Two legs of the same length, splayed by different angles, cannot both
-    /// stand on level ground from level hips: the more splayed one is
-    /// vertically shorter. Once the legs stopped being mirror images — which
-    /// is the whole of the fix — that stopped being a hypothetical, and an
-    /// averaged body height put the flatter foot four and a half centimetres
-    /// under the turf.
-    ///
-    /// A person solves it by dropping the hip on the splayed side, and so
-    /// does this. It is also, for free, the pelvic list that a side-step
-    /// visibly has and that the rig had no other way to produce: the legs
-    /// hang off the carriage rather than off the pelvis, so rotating
-    /// [`Limb::Pelvis`] carries the waistband; the hips carry the leg openings.
-    fn list(&self, side: f32) -> f32 {
-        let (near, far) = if side < 0.0 {
-            (self.reach[0], self.reach[1])
-        } else {
-            (self.reach[1], self.reach[0])
-        };
-        (near - far) * 0.5
+    fn step(&self, side: f32) -> Step {
+        self.stride.steps[usize::from(side > 0.)]
     }
 
-    fn arm_swing(&self, leg: f32, links: usize) -> f32 {
-        let mut gain = 1.0;
-        let mut phase = leg - Joint::ARM_LAG;
-        for (response, lag) in self.arm[0].into_iter().take(links) {
-            gain *= response;
-            phase -= lag;
-        }
-        if self.arm_drive <= 0.0 {
-            return gain * phase.sin();
-        }
-        // A short drive and a softer return. Filter the second harmonic at
-        // its own frequency so the wrist does not inherit a sharp twitch.
-        let mut second_gain = 1.0;
-        let mut second_phase = 2.0 * (leg - Joint::ARM_LAG);
-        for (response, lag) in self.arm[1].into_iter().take(links) {
-            second_gain *= response;
-            second_phase -= lag;
-        }
-        (gain * phase.sin() + self.arm_drive * second_gain * second_phase.sin())
-            / (1.0 + self.arm_drive)
+    fn arm_swing(&self, side: f32) -> ArmSwing {
+        self.swing[usize::from(side > 0.0)]
     }
 }
 
 impl Joint {
     /// The angle the leading leg swings through, standing and at a sprint.
     const HIP_SWING: (f32, f32) = (0.10, 0.62);
-    /// How much further than the ground he covers a runner's legs may swing,
-    /// as a share — see [`Joint::stepping`], where the flight phase is
-    /// bounded by it.
-    ///
-    /// Zero: the run's flight lives in [`Joint::run_path`] now, and a
-    /// planted foot that outruns the turf is a skate whatever it is called.
-    const FLIGHT_BONUS: f32 = 0.0;
-    /// **How far the knee folds through the recovery**, standing and per
-    /// unit of stride — the heel coming up behind him.
-    ///
-    /// ⚠ The STANDING term is what softens one knee of a man standing still,
-    /// and every relative test in this crate measures its boots against
-    /// that man. The walking term is the second; the running term the
-    /// third, blended in on [`Joint::loading`] — it sits on top of
-    /// [`Joint::KNEE_RUN`], so at six metres a second the fold peaks near
-    /// 90° and at the recorded substitution pace a little under 100°.
-    const KNEE_FLEX: (f32, f32, f32) = (0.16, 2.30, 1.75);
-    /// …capped, in units of stride, so the heel stops short of the seat at
-    /// the paces the recording holds a man at for most of a match.
-    const RECOVERY_MAX: f32 = 0.68;
-    /// **The knee a running leg never straightens past**, in radians, at a
-    /// full run. A runner lands on a bent knee and leaves on one; the leg
-    /// that locks straight in the air in front of him is the goose-step.
-    const KNEE_RUN: f32 = 0.25;
     /// **How far the planted foot sweeps under him**, in metres, before the
     /// leg runs out of reach and it has to lift — the contact a leg this
     /// long can carry with the hips down where a run holds them. The same
@@ -3615,15 +3601,7 @@ impl Joint {
     const LINGER: f32 = 0.28;
     /// …and how long the foot takes to get back onto the turf's rate before
     /// it lands, in radians of the cycle: the paw back onto the grass.
-    const LANDING: f32 = 0.50;
-    /// Where in the swing the knee is deepest, as a share of the whip from
-    /// the back peak to the front one — while the foot is still well behind
-    /// him, so the thigh is near vertical under a folded knee rather than
-    /// hoisted in front of him by one.
-    const TUCK_AT: f32 = 0.35;
-    /// How far ahead of a landing, and behind a lift-off, the body starts to
-    /// settle onto the leg — in radians of the cycle. See [`Joint::planted`].
-    const SETTLE_RAMP: f32 = 0.80;
+    const LANDING: f32 = 0.71;
     /// …and how much of it varies from one step to the next, as a share.
     /// See [`Gait::jitter`].
     const KNEE_JITTER: f32 = 0.07;
@@ -3632,18 +3610,9 @@ impl Joint {
     const ARM_JITTER: f32 = 0.09;
     /// **How far behind the legs the arms swing**, in radians of the cycle.
     ///
-    /// Every joint in this rig used to reach its extreme on the same frame:
-    /// the arm hit the back of its swing exactly as the opposite leg hit the
-    /// front of its stride, and the chest finished turning exactly as the
-    /// hips did. Nothing on a body is that punctual. The arms are driven
-    /// by the trunk, which is driven by the legs, and each answers a little
-    /// after the one before it — what animators call overlapping action and
-    /// what, absent, is most of why a figure reads as a mechanism with every
-    /// part on one crankshaft. About five per cent of a cycle at the arms
-    /// and a little more at the chest.
-    const ARM_LAG: f32 = 0.30;
-    /// …and the chest behind the hips, likewise.
-    const CHEST_LAG: f32 = 0.34;
+    /// Initial lag, before the cadence-dependent delay through the arm.
+    const ARM_LAG: f32 = 0.08;
+    const CHEST_LAG: f32 = 0.18;
     /// **How far the trunk nods as the stance leg takes his weight**, in
     /// radians at a flat sprint. Twice a cycle, forward as the body comes
     /// down onto the planted foot and back as it pushes off — the one
@@ -3653,56 +3622,8 @@ impl Joint {
     /// Where in the cycle the nod is furthest forward, as a phase offset on
     /// the doubled stride: just after the foot has taken his weight.
     const LOAD_NOD_PHASE: f32 = 2.4;
-    /// The shoulder through the run, and the elbow that goes with it.
-    ///
-    /// A sprinter drives his arms from a bent elbow held at roughly a right
-    /// angle THROUGHOUT — the swing is at the shoulder and the forearm goes
-    /// along with it. 0.75 of shoulder against 1.05 of elbow threw the arm
-    /// out until the forearm was horizontal at the front of the stride,
-    /// which is a man reaching for something rather than one running.
-    /// Less shoulder and more elbow is the same energy in the right joint.
-    const ARM_SWING: (f32, f32) = (0.10, 0.52);
-    /// …and how much more of it a man who is genuinely driving adds. See
-    /// [`Joint::arming`].
-    const ARM_DRIVE: f32 = 0.22;
-    /// **How far apart two men's elbows and two men's leans are**, as a
-    /// share either side of the squad mean.
-    ///
-    /// Both were 0.24 and 0.16 of [`Gait::signature`], which is also how
-    /// wide he holds his arms and where in the cycle he starts. Widened as
-    /// well as separated: at ±24% every runner in the squad had visibly the
-    /// same arm, and the elbow is the thing a touchline eye tells them apart
-    /// by. See [`Gait::elbows`].
-    const ELBOW_SPREAD: f32 = 0.40;
     const LEAN_SPREAD: f32 = 0.34;
-    /// **How bent he carries his elbows**, in radians: standing, walking,
-    /// and running — see [`Joint::elbow_flex`].
-    const ELBOW_FLEX: (f32, f32, f32) = (0.25, 0.50, 1.45);
-    /// **How far the elbow opens behind him and closes in front**, in
-    /// radians at a flat sprint.
-    ///
-    /// The shoulder says how far the arm swings; this is most of how far the
-    /// HAND goes, because a folded arm is a short one and the fold is what
-    /// changes through the cycle. A sprinter's hand comes past his hip on a
-    /// nearly straight arm and arrives at his chin on a tight one — the arm
-    /// lengthens into the drive and shortens on the recovery, which is the
-    /// same trick a leg plays and for the same reason.
-    const ELBOW_DRIVE: f32 = 0.34;
     const LEAN: (f32, f32) = (0.045, 0.20);
-    /// How far a WALKING player's whole body dips through double support,
-    /// in metres — the vault over a straight leg, read from the trough. See
-    /// [`Posture::ride`], and [`Joint::loading`] for where it hands over.
-    const BOB: f32 = 0.075;
-    /// **How far a RUNNING player rises above his standing height at the
-    /// top of the flight**, in metres at a flat sprint.
-    ///
-    /// The other end of the same axis as [`Joint::sink`]: a run is lowest
-    /// at mid-stance over a loaded knee and highest with both feet off the
-    /// ground, and the two together are the six or seven centimetres a
-    /// runner's centre of mass actually travels every stride. The sink is
-    /// worked off the geometry because the foot has to be on the grass; this
-    /// is a number because in flight there is nothing for it to be on.
-    const FLIGHT_LIFT: f32 = 0.022;
     /// And how far a standing one rises and falls just breathing. Small on
     /// purpose — this is the difference between a statue and a man waiting,
     /// not a visible bounce.
@@ -3721,9 +3642,9 @@ impl Joint {
     /// carries the arm swing — the arms counter the legs THROUGH the
     /// shoulders, so under-rotating here makes the arms read as swinging
     /// off a fixed post.
-    const HIP_TWIST: f32 = 0.105;
+    const HIP_TWIST: f32 = 0.175;
     /// …and the chest against them, the other half of the same separation.
-    const CHEST_TWIST: f32 = 0.22;
+    const CHEST_TWIST: f32 = 0.305;
     /// How much of the opening the CHEST takes, the rest being left to the
     /// hips. See [`Gait::open`].
     ///
@@ -3995,45 +3916,7 @@ impl Joint {
     /// differ by exactly `DUTY × PI`, and `Gait::carry_ground` is quoted in
     /// the first, so the lateral step is scaled into the second.
     const TREAD_GAIN: f32 = Self::SHUFFLE_DUTY * PI;
-    /// How high the swinging foot picks up, in radians of knee and hip.
-    ///
-    /// It has to leave the grass. A foot that slides out and slides back is
-    /// the whole of what "not a human" looks like from the front, and it is
-    /// the one thing a stance/swing split makes drawable at all: with both
-    /// legs mirrored there was no swing to lift.
-    const SHUFFLE_PICKUP: f32 = 0.16;
-    const SHUFFLE_HIP_PICKUP: f32 = -0.13;
-    /// **How far a side-stepping player carries his knees bent**, in
-    /// radians — the carriage the push works either side of.
-    ///
-    /// The one thing a lateral gait genuinely does ask the knees for.
-    /// Everything else in this rig bends a knee through `tuck`, which is
-    /// keyed to where the leg is in a STRIDE — right for a run, where the
-    /// knee folds through the swing and straightens onto the plant, and
-    /// wrong for a side-step, where there is no swing through the sagittal
-    /// plane to fold into. Driven off `tuck` at the share of a run cycle a
-    /// side-step used to be given, the stance knee swung between 4° and 53°
-    /// on every step, which is a man's legs buckling under him.
-    ///
-    /// ⚠ It was a flat CONSTANT for a while after that, and a constant is a
-    /// strut: rendered, the legs were two straight poles swinging from the
-    /// hips, which is the other way to have no athleticism in a gait made
-    /// almost entirely of legs. [`Joint::SHUFFLE_PUSH`] is how far either
-    /// side of it the working leg goes.
-    ///
-    /// Paid for in height by [`Joint::rise`], like every other bend
-    /// in this rig that is a real loss rather than a pose.
-    const SHUFFLE_KNEE: f32 = 0.30;
-    /// …and how much of that the push takes off it and the landing puts
-    /// back, as a share. See [`Joint::driving`]: 0.55 runs the working knee
-    /// between 8° and 27°.
-    const SHUFFLE_PUSH: f32 = 0.55;
-    /// The feet turn out toward the way he is going, and roll through the
-    /// push. Neither axis existed: the ankle only pitches, and its pitch is
-    /// signed by `course.y`, so travelling sideways every boot in the squad
-    /// held one angle for the whole cycle.
     const TOE_OUT: f32 = 0.20;
-    const FOOT_ROLL: f32 = 0.13;
     /// The pelvis lists over the foot that is carrying him and the chest
     /// rides with it. A trunk that holds still while the legs work is a
     /// mechanism with a body bolted on top.
@@ -4041,7 +3924,7 @@ impl Joint {
     const SHUFFLE_TWIST: f32 = 0.16;
     /// …and the arms come across with the step rather than being held out
     /// at a constant width.
-    const SHUFFLE_ARM: f32 = 0.18;
+    const SHUFFLE_ARM: f32 = 0.12;
     /// **How much shorter a step is going sideways, and going backwards.**
     ///
     /// Nobody takes running strides across himself: a side-step is short and
@@ -4112,9 +3995,7 @@ impl Joint {
     /// other way — knees higher in front, weight back over the heels, and
     /// up on the balls of the feet, because a man moving backwards never
     /// puts a heel down.
-    const BACKPEDAL_KNEE: f32 = 0.42;
-    const BACKPEDAL_LEAN: f32 = -0.16;
-    const BACKPEDAL_ANKLE: f32 = 0.30;
+    const BACKPEDAL_LEAN: f32 = -0.025;
     /// **The save he makes on his feet**, which is most of them: measured,
     /// 84% of the balls that arrive at a keeper at pace arrive at one who
     /// never leaves the ground.
@@ -4170,7 +4051,7 @@ impl Joint {
     const SAVE_RISE_HIP: f32 = 0.34;
     const SAVE_RISE_KNEE: f32 = -0.62;
     const SAVE_RISE_TOE: f32 = 0.62;
-    const SAVE_RISE: f32 = 0.085;
+    const SAVE_RISE: f32 = 0.076;
     /// Reaching over his own head he arches BACK, and comes out of the set's
     /// forward lean to do it — the two together are what puts his gloves above
     /// the crossbar instead of in front of his face.
@@ -4340,7 +4221,6 @@ impl Joint {
     /// into the push and only a little the other way; equal ends read as a
     /// flipper.
     const ANKLE_PLANTAR: f32 = 0.55;
-    const ANKLE_DORSI: f32 = 0.22;
     /// A body in the air has nothing to push against, so the feet fall into
     /// a soft point rather than staying flexed — the same reason
     /// `DIVE_KNEE` exists.
@@ -4462,9 +4342,9 @@ impl Joint {
     /// And what the arms do about it: out and slightly back, elbows soft. A
     /// player attacking a cross has both of them wide, which is half of what
     /// makes the action legible from a hundred metres away.
-    const NOD_SHOULDER: f32 = -0.30;
-    const NOD_SPREAD: f32 = 0.46;
-    const NOD_ELBOW: f32 = -0.62;
+    const NOD_SHOULDER: (f32, f32, f32) = (-0.72, -0.42, 0.16);
+    const NOD_SPREAD: (f32, f32, f32) = (0.66, 0.96, 0.48);
+    const NOD_ELBOW: (f32, f32, f32) = (-1.10, -0.80, -0.55);
     /// A throw-in: both arms through one sweep past a half turn, for the same
     /// reason the keeper's throw is written that way — these interpolate as
     /// scalars, and going the short way round between "behind the head" and
@@ -4473,7 +4353,7 @@ impl Joint {
     const TOSS_ELBOW: (f32, f32, f32) = (-1.85, -0.30, -0.12);
     /// Hands together over the head rather than out at the sides: a throw-in
     /// is taken with both of them on the ball.
-    const TOSS_SPREAD: f32 = -0.10;
+    const TOSS_SPREAD: f32 = 0.085;
     /// The trunk arches back over the wind-up and whips forward through the
     /// release, and the knees give a little under it. The arch is one a
     /// thrower holds, standing with the ball behind his head for as long as
@@ -4506,17 +4386,14 @@ impl Joint {
     /// stop. Braking is the bigger angle — stopping is more violent than
     /// starting, and it is the one every footballer does at the end of every
     /// run.
-    const DRIVE_LEAN: (f32, f32) = (0.34, -0.30);
+    const DRIVE_LEAN: (f32, f32) = (0.29, -0.245);
     /// And what his legs do about it: feet driving out behind under
     /// acceleration, planted out in front under the brakes.
-    const DRIVE_HIP: f32 = 0.16;
     /// The man on the ball: down over it, arms out from his sides for
     /// balance, strides shortened. All small — he is a footballer running,
     /// not a man in a crouch — but between them they are what makes the
     /// player with the ball findable in a crowd.
     const CARRY_LEAN: f32 = 0.16;
-    const CARRY_KNEE: f32 = 0.16;
-    const CARRY_DROP: f32 = 0.022;
     const CARRY_SPREAD: f32 = 0.16;
     const CARRY_ELBOW: f32 = -0.30;
     /// **The trap.** How far out the receiving leg is at the top of the
@@ -4525,13 +4402,13 @@ impl Joint {
     /// knee under it at the same three keys; how far the boot turns out
     /// at the ankle so its inside faces the ball, in radians, and how far
     /// the toes come up.
-    const TRAP_HIP: (f32, f32, f32) = (0.30, 1.0, 0.30);
-    const TRAP_KNEE: (f32, f32, f32) = (0.55, 0.28, 0.35);
+    const TRAP_HIP: (f32, f32, f32) = (0.38, 1.0, 0.18);
+    const TRAP_KNEE: (f32, f32, f32) = (0.53, 0.28, 0.64);
     const TRAP_OPEN: f32 = 0.55;
     const TRAP_TOE_UP: f32 = 0.25;
     /// The trunk over it and away from it, and the arms out.
-    const TRAP_STOOP: f32 = 0.14;
-    const TRAP_LEAN: f32 = 0.10;
+    const TRAP_STOOP: f32 = 0.20;
+    const TRAP_LEAN: f32 = 0.14;
     const TRAP_ARM_SPREAD: f32 = 0.30;
 
     fn new(limb: Limb, side: f32, origin: Vec3) -> Self {
@@ -4540,22 +4417,22 @@ impl Joint {
 
     /// Where the joint sits this frame.
     ///
-    /// A runner rides highest with their legs underneath them and drops as the
-    /// stride opens out, twice per cycle. The bob only ever lifts — taking the
-    /// body below its standing height would put the boots through the turf —
-    /// and pelvis, hips and torso all take the same offset, so the whole
-    /// footballer rises as one. `rotation` is this joint's own
-    /// [`Joint::pose_in`], which the shoulder girdle is read off.
+    /// Torso and pelvis move together. The hip sockets follow the tilt and
+    /// twist of the pelvis, while the shoulders glide with the upper arms.
     pub fn place_in(&self, posture: &Posture, rotation: Quat) -> Vec3 {
         match self.limb {
-            // One hip can sit lower than the other, and has to: see
-            // [`Posture::list`]. Only the leg joints take it — the pelvis
-            // and the chest take the ROTATION it amounts to instead, in
-            // `pose_in`, because they are drawn about their own axis rather
-            // than hung off a socket.
-            Limb::Hip => posture.ride(self.origin) + Vec3::Y * posture.list(self.side),
+            Limb::Hip => {
+                let offset = Stride::socket(self.side, posture.stride.twist, posture.stride.roll);
+                posture.ride(self.origin + offset - Vec3::X * self.side * Physique::HIP_SPREAD)
+            }
             Limb::Pelvis | Limb::Torso => posture.ride(self.origin),
             Limb::Shoulder => self.origin + Self::girdle(rotation),
+            Limb::Head => {
+                // Rotate around the neck inside the collar. The jaw and
+                // eyes move while the base stays attached to the chest.
+                let base = Vec3::new(0., -0.030, -0.010);
+                self.origin + base - rotation * base
+            }
             _ => self.origin,
         }
     }
@@ -4574,59 +4451,7 @@ impl Joint {
     const GLIDE: f32 = 0.022;
     const SHRUG: f32 = 0.035;
 
-    /// How far the hips ride above or below standing this frame, in metres,
-    /// before anything that is about one leg rather than about the body.
-    /// `reach` is each leg's, left then right — see [`Posture`].
-    fn rise(gait: &Gait, reach: [f32; 2]) -> f32 {
-        // ⚠ **[`Joint::stepping`] and not [`Joint::cycling`].** The
-        // bob only ever rises — it has no trough — which is a claim
-        // about a SAGITTAL cycle, where the body is highest at
-        // mid-stance over a straight leg and there is a flight phase
-        // to pay for it. A side-step has neither, and its vertical
-        // motion is already drawn where it actually comes from: the
-        // splay, the pelvic list and the knee. Given the lateral
-        // cycle as well, a shuffling keeper floated 2.7 cm and BOTH
-        // his feet left the grass — the fault
-        // `a_side_step_takes_one_foot_at_a_time` exists to catch.
-        // ⚠ **It DIPS between steps; it does not rise at mid-stance.**
-        //
-        // Nothing in this rig works out how long the stance leg is
-        // and settles the body onto it — the lateral gait does (the
-        // reach term below) and the sagittal one uses a tuned
-        // constant instead. So the bob is a FREE LIFT of the whole
-        // figure, and at mid-stance, where it used to peak, the leg
-        // is straight and vertical and has nothing left to give: the
-        // foot simply left the turf by the whole of it. Raising
-        // `BOB` from 0.06 to a realistic figure put a jogging squad
-        // 1.8 cm above the grass, which
-        // `a_runner_puts_his_foot_on_the_grass` now catches.
-        //
-        // Written as a dip the peak-to-peak is the same, mid-stance
-        // is untouched — so the planted foot is exactly where the leg
-        // puts it — and the body sinks at the crossover, which is
-        // where both knees are bent and it genuinely is lower. That
-        // is also the right phase for a WALK, where the centre of
-        // mass vaults over a straight leg and drops through double
-        // support, and a walk is where contact matters: there is no
-        // flight phase to hide a foot in.
-        //
-        // **…and that is the WALK.** A run is the opposite picture —
-        // see [`Joint::loaded`] — and the two are blended on
-        // [`Joint::loading`]: lowest over the loaded stance knee by
-        // exactly what that knee costs ([`Joint::settle`]), highest
-        // with both feet off the grass by [`Joint::FLIGHT_LIFT`].
-        let stepping = Self::stepping(gait);
-        let loading = Self::loading(gait);
-        // 1 at mid-stance (either foot), 0 at the crossover of the
-        // feet — the doubled cycle, since both legs take a stance.
-        let stance = 0.5 + 0.5 * (gait.phase * 2.0).cos();
-        let vault = -Self::BOB * stepping * gait.spring * (1.0 - stance) * (1.0 - loading);
-        // The run settles him onto whichever leg is planted, by
-        // exactly what that leg's reach falls short of a straight one,
-        // and lifts him between them. See [`Joint::settle`].
-        let (settle, flight) = Self::settle(gait);
-        let bob = vault + Self::FLIGHT_LIFT * stepping * gait.spring * flight * loading
-            - settle * loading;
+    fn rise(gait: &Gait, bob: f32) -> f32 {
         // Breathing, for a player who is not running. Fades out as he
         // does, where the stride bob takes over.
         let breathe = Self::BREATHE * (1.0 - Self::cycling(gait)) * (0.5 + 0.5 * gait.idle.sin());
@@ -4638,20 +4463,10 @@ impl Joint {
             // The landing off a split-step: a deeper
             // version of the same crouch, and the same
             // bookkeeping. See [`Self::LAND_DROP`].
-            - Self::LAND_DROP * gait.land
-            - Self::CARRY_DROP * gait.carrying
+            - Self::LAND_DROP * gait.split_step()
+            - 0.025 * gait.carrying * (1. - Self::afoot(gait))
             - Self::SLUMP_DROP * gait.despair
             - Self::DOUBLED_DROP * gait.doubled_over
-            // A wide base is a low one, and a keeper going
-            // down to a ball at his boots loses most of a
-            // hand's width of height doing it. Both are real
-            // losses rather than poses, so they are paid for
-            // here — the same reason `SET_DROP` is. The base is
-            // the mean of the two legs' REACHES short of a straight
-            // one: a splayed leg is a shorter leg and so is a bent
-            // one, and the height is linear in the reach, not the
-            // angle.
-            - (Physique::LEG - (reach[1] + reach[0]) * 0.5)
             - Self::SAVE_DROP * Self::rooted(gait) * Self::stooping(gait)
             // …and the height a keeper going UP to one
             // actually gains, which is the other end of the
@@ -4677,9 +4492,6 @@ impl Joint {
         {
             return rotation;
         }
-        // The left leg is half a cycle behind the right.
-        let leg = gait.phase + if self.side < 0.0 { PI } else { 0.0 };
-
         // Weight going from one foot to the other, and back. Half the idle
         // rate, because a shift is a whole cycle where a breath is half of
         // one. Fades out the moment he starts running.
@@ -4743,21 +4555,26 @@ impl Joint {
         // short-circuits inside [`Self::held`]. `limp` is what is left over,
         // which makes "arms hanging" the default reaction rather than a
         // fourth thing to pick.
-        let on_head = gait.hands_to_head;
-        let on_hips = gait.hands_on_hips;
-        let doubled = gait.doubled_over;
-        let limp = (gait.despair - on_head - on_hips - doubled).clamp(0.0, 1.0);
+        let free = 1.0
+            - kicking
+                .max(trapping)
+                .max(heading)
+                .max(tossing)
+                .max(gait.land);
+        let on_head = gait.hands_to_head * free;
+        let on_hips = gait.hands_on_hips * free;
+        let doubled = gait.doubled_over * free;
+        let limp = (gait.despair * free - on_head - on_hips - doubled).clamp(0.0, 1.0);
         // …and the two a keeper does with nothing else going on. Not moods:
         // these run on the match clock, and the only thing they are gated on
         // is having nothing better to do with his hands.
-        let urging = gait.urging;
+        let urging = gait.urging * free;
         // Only one arm points, and which one is the sign of the signal.
-        let pointing = (self.side * gait.pointing).clamp(0.0, 1.0);
+        let pointing = (self.side * gait.pointing).clamp(0.0, 1.0) * free;
 
         let pose = Pose {
             gait,
             posture,
-            leg,
             standing,
             weight,
             leading,
@@ -4779,7 +4596,7 @@ impl Joint {
             pointing,
         };
 
-        match self.limb {
+        let base = match self.limb {
             Limb::Pelvis => self.pose_pelvis(&pose),
             Limb::Torso => self.pose_torso(&pose),
             Limb::Head => self.pose_head(&pose),
@@ -4792,6 +4609,16 @@ impl Joint {
             Limb::Hip => self.pose_hip(&pose),
             Limb::Knee => self.pose_knee(&pose),
             Limb::Ankle => self.pose_ankle(&pose),
+        };
+        // Hip and knee take the block before the held sole correction.
+        match self.limb {
+            Limb::Hip | Limb::Knee => base,
+            Limb::Shoulder if self.side * gait.spill > 0. => Self::lifted(
+                base,
+                Quat::from_rotation_z(self.side * 1.41) * Quat::from_rotation_x(-0.49),
+                gait.spill.abs() * (1. - grassed) * (1. - gait.propping()),
+            ),
+            _ => gait.block.pose(self, base),
         }
     }
 
@@ -4814,24 +4641,14 @@ impl Joint {
             * gait.foot
             * (gait.swing + Self::KICK_HIP_LEAD).clamp(-1.0, 1.0)
             * kicking;
-        Quat::from_rotation_y(
-            Self::HIP_TWIST * Self::cycling(gait) * gait.spring * gait.phase.sin() * gait.course.y
-                        - opening
-                        // Opened toward the way he is going. A shuffle is not
-                        // square to the last millimetre — the hips lead.
-                        + Self::SHUFFLE_TWIST * gait.course.x * Self::sidling(gait)
-                        // …and the whole pelvis turns with the legs, because
-                        // it IS the legs: the seat of the shorts belongs to
-                        // the hip sockets, and [`Posture::ride`] has
-                        // already swung those round. See [`Gait::open`].
-                        + posture.opened,
-        ) * Quat::from_rotation_z(
-            Self::WEIGHT_SHIFT * weight
+        Quat::from_rotation_y(posture.stride.twist - opening + posture.opened)
+            * Quat::from_rotation_z(
+                Self::WEIGHT_SHIFT * weight
                         // …and listed exactly as far as the two hips are
                         // apart in height, so the seat of the shorts sits on
                         // the legs rather than across them.
-                        + posture.roll,
-        )
+                        + posture.stride.roll,
+            )
     }
 
     fn pose_torso(&self, pose: &Pose<'_>) -> Quat {
@@ -4852,8 +4669,8 @@ impl Joint {
         // INTO a left turn is the negative of the turn signal. If it
         // ever looks like a motorbike falling the wrong way, this is
         // the sign to flip.
-        let roll = Self::rocking(gait) + Self::WEIGHT_SHIFT * 0.8 * weight
-            - Self::BANK * gait.turn * Self::banking(gait);
+        let roll = (Self::rocking(gait) + Self::WEIGHT_SHIFT * 0.8 * weight - Self::bank(gait))
+            * (1. - tossing);
         // A keeper with the ball stands up out of all of it. Two
         // reasons, and the second is the load-bearing one: he does
         // straighten up, and the arm angles above are measured off an
@@ -4867,22 +4684,8 @@ impl Joint {
         let settle = Self::upright(gait);
         let running = Quat::from_rotation_x(Self::leaning(gait) + Self::nodding(gait))
             * Quat::from_rotation_y(
-                -Self::CHEST_TWIST
-                            * Self::cycling(gait)
-                            * gait.spring
-                            // A beat behind the hips, which drive it. See
-                            // [`Joint::CHEST_LAG`].
-                            * (gait.phase - Self::CHEST_LAG).sin()
-                            * gait.course.y
-                            * settle
-                            // …and a share of the opening, so that eighty
-                            // degrees between a man's hips and his shoulders
-                            // is not asked of his lumbar spine alone. The
-                            // hips still LEAD it — that is what opening up
-                            // is, and the order from where he was pointed to
-                            // where he is going runs chest, then hips, then
-                            // travel. See [`Gait::open`].
-                            + Self::OPEN_CHEST * posture.opened,
+                (Self::chest_twist(gait) + Self::wind_up(gait)) * settle
+                    + Self::OPEN_CHEST * posture.opened,
             )
             * Quat::from_rotation_z(roll * settle);
         // Then, in order: the set's forward lean over bent knees, the
@@ -4951,7 +4754,7 @@ impl Joint {
                             // weight shift on top of it, a beat behind,
                             // which is where the whole rocking quality of a
                             // side-step comes from.
-                            + posture.roll * Self::SPINE_ABSORBS
+                            + posture.stride.roll * Self::SPINE_ABSORBS
                             - Self::SHUFFLE_LIST * Self::carried(gait) * Self::sidling(gait),
                     )
                     * Quat::from_rotation_y(
@@ -4982,7 +4785,8 @@ impl Joint {
                     * Quat::from_rotation_z(Self::KICK_ROLL * gait.foot * kicking)
                     // Down over a ball he is taking, and away from the leg
                     // that is out to it.
-                    * Quat::from_rotation_x(Self::TRAP_STOOP * trapping)
+                    * Quat::from_rotation_y(0.18 * gait.foot * trapping * (1.0 - gait.swing))
+                    * Quat::from_rotation_x(Self::TRAP_STOOP * trapping * (1.0 + 0.45 * gait.swing))
                     * Quat::from_rotation_z(Self::TRAP_LEAN * gait.foot * trapping)
                     // And the two strikes that come out of the trunk rather
                     // than out of a leg. Both are identity for anybody not
@@ -5013,15 +4817,30 @@ impl Joint {
 
     // Keep the eye line on the play as the shoulders roll into a cut and
     // counter-rotate against the pelvis. Never damp an intentional header.
-    fn stabilise(gait: &Gait) -> Quat {
-        let moving = Self::upright(gait) * (1.0 - gait.header.max(gait.jump));
-        let twist = Self::CHEST_TWIST
+    fn chest_twist(gait: &Gait) -> f32 {
+        Self::CHEST_TWIST
             * Self::cycling(gait)
             * gait.spring
             * (gait.phase - Self::CHEST_LAG).sin()
-            * gait.course.y;
-        let bank = Self::BANK * gait.turn * Self::banking(gait);
-        Quat::from_rotation_z(0.70 * bank * moving) * Quat::from_rotation_y(0.78 * twist * moving)
+            * (1.0 - gait.power.max(gait.trap) * Self::taper(gait.swing))
+            * (1.0 - gait.wound(gait.throw_in))
+            * gait.course.y
+    }
+
+    /// Look through a turn first, let the shoulders follow, and uncoil
+    /// into the first step away. A defender keeps the play in view.
+    fn wind_up(gait: &Gait) -> f32 {
+        (0.42 * gait.steer.x + 0.17 * gait.swivel - 0.14 * gait.turn * gait.steer.y)
+            * (1. - gait.power.max(gait.trap))
+    }
+
+    fn stabilise(gait: &Gait) -> Quat {
+        let moving = Self::upright(gait) * (1.0 - gait.header.max(gait.jump));
+        let twist = -Self::chest_twist(gait) + 0.24 * gait.steer.x - 0.33 * Self::wind_up(gait);
+        let bank = Self::bank(gait);
+        Quat::from_rotation_z(0.78 * bank * moving)
+            * Quat::from_rotation_y(0.82 * twist * moving)
+            * Quat::from_rotation_x(-0.19 * gait.driving() * gait.course.y * moving)
     }
 
     fn pose_head(&self, pose: &Pose<'_>) -> Quat {
@@ -5034,12 +4853,13 @@ impl Joint {
         // dive's twist is: without it the whole head tips side to side
         // once per stride, which is the one thing nobody's does.
         let steady = -Self::rocking(gait);
+        let chin = 0.09 * gait.run * Self::upright(gait) * (1. - gait.header);
         Self::stabilise(gait) *
         Quat::from_rotation_y(
                     gait.look
                         - Self::DIVE_TWIST * gait.lead * gait.stretch * (1.0 - 0.5 * gait.grounded),
                 ) * Quat::from_rotation_x(
-                    -(Self::leaning(gait) + Self::nodding(gait)) * Self::HEAD_LEVEL - gait.look_pitch,
+                    -(Self::leaning(gait) + Self::nodding(gait)) * Self::HEAD_LEVEL - gait.look_pitch + chin,
                 )
                     * Quat::from_rotation_z(steady)
                     // The neck through a header, arriving after the chest.
@@ -5070,97 +4890,42 @@ impl Joint {
                     )
     }
 
-    // Hands come away from the hips under braking. In a cut the outside
-    // arm extends further, while the near arm stays clear of the shirt.
-    fn balancing(&self, gait: &Gait) -> f32 {
-        let turn = gait.turn * Self::banking(gait);
-        let brake = (-gait.driving()).max(0.0);
-        let load = brake * 0.21 + 0.24 * (-self.side * turn).max(0.0) + 0.11 * gait.pivot;
-        load.min(0.38) * Self::upright(gait) * (1.0 - gait.power * Self::taper(gait.swing))
-    }
-
     fn pose_shoulder(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
-        let posture = pose.posture;
-        let leg = pose.leg;
-        let standing = pose.standing;
-        let kicking = pose.kicking;
-        let trapping = pose.trapping;
+        let swing = pose.posture.arm_swing(self.side);
         let striking = pose.striking;
-
-        let swing_arm = posture.arm_swing(leg, 1);
-        // Arms swing against the leg on the same side, and are carried
-        // wider the harder the player is running — and wider again, or
-        // tighter, depending on the man.
-        // — and wider again with the ball at his feet, which is a
-        // man balancing over it rather than running freely.
-        let carriage = 0.15 + self.balancing(gait)
-                    + 0.07 * gait.run
-                    + 0.055 * gait.signature
-                    + 0.045 * Self::cycling(gait) * posture.arm_swing(leg + FRAC_PI_2, 1)
-                    + Self::CARRY_SPREAD * gait.carrying
-                    // …and out for balance over a leg that is out to a
-                    // ball.
-                    + Self::TRAP_ARM_SPREAD * trapping
-                    // Out from his sides across a side-step, which is a man
-                    // balancing rather than a man running — and ANSWERING the
-                    // step rather than held at a constant width, which is a
-                    // man holding a pose while his legs work.
-                    + 0.22 * Self::sidling(gait)
-                    + Self::SHUFFLE_ARM
-                        * Self::sidling(gait)
-                        * self.side
-                        * Self::carried(gait);
-        // Nobody's two arms do the same thing. Tied to the signature
-        // so it is this player's asymmetry, the same one every time.
-        let asymmetry = 1.0 + 0.11 * gait.signature * self.side;
-        // Standing, they drift instead of locking. Offset by side so
-        // the two do not move as a pair.
-        let drift = 0.055 * standing * Self::swaying(gait.idle + self.side);
-        // The counter-swing: the arm OPPOSITE the kicking leg comes
-        // forward and up through the ball while the one on the kicking
-        // side goes back. Every rotation a footballer puts into a ball
-        // has to be paid for somewhere, and this is where — without it
-        // the whole action reads as a mechanism hinged at one joint.
+        let arms_free = 1. - 0.82 * pose.kicking.max(pose.trapping);
+        let asymmetry = 1. + 0.11 * gait.signature * self.side;
+        let drift = 0.055 * pose.standing * Self::swaying(gait.idle + self.side);
+        let carriage = swing.spread
+            + Self::CARRY_SPREAD * gait.carrying
+            + Self::TRAP_ARM_SPREAD * pose.trapping * (1. - 0.65 * striking);
         let counter = Self::through(
-            if striking < 0.0 {
+            if striking < 0. {
                 Self::KICK_COUNTER
             } else {
                 Self::KICK_TRAIL
             },
             gait.swing,
-        ) * kicking
+        ) * pose.kicking
             * striking.abs();
-        // Signed with the stride, like the leg it answers: arms pump
-        // against a run and hang wide across a shuffle, where there
-        // is no stride for them to counter.
-        let arm = Self::arming(gait)
-            * (1.0 + Self::ARM_JITTER * gait.jitter.x)
-            * swing_arm
-            * gait.course.y
-            * asymmetry
+        let arm = swing.shoulder * arms_free
             + drift
             + counter
+            + 0.24 * striking * pose.trapping
             + gait.arm_balance.y;
-        // Spread the free arm on the backswing before sweeping it across
-        // the chest. Let the trailing arm open as the leg follows through.
-        let sweep = Self::through((-0.46, 0.24, Self::KICK_ARM_SPREAD), gait.swing);
-        let trail = Self::through((0.0, 0.08, 0.30), gait.swing);
+        let sweep = Self::through((-0.62, -0.15, Self::KICK_ARM_SPREAD), gait.swing);
+        let trail = Self::through((0., 0.08, 0.30), gait.swing);
         let across =
-            self.side * kicking * (sweep * (-striking).max(0.0) - trail * striking.max(0.0));
-        // Leave clearance beside the shirt when inertia brings the
-        // inside arm inward. Deliberate kick poses keep their reach.
-        let balance = gait.arm_balance.x.clamp(-0.7 * carriage, 0.7 * carriage);
-        let swinging = Quat::from_rotation_z(self.side * carriage - across + balance)
-                * Quat::from_rotation_x(arm)
-                // Rotate in the socket as the hand comes forward.
-                // The elbow stays outside the shirt while the forearm
-                // travels toward the centreline instead of on rails.
-                * Quat::from_rotation_y(
-                    -self.side * 0.22 * Self::cycling(gait)
-                        * gait.course.y.max(0.0) * (0.5 - 0.5 * swing_arm),
-                );
-        self.shoulder_mood(pose, swinging, swing_arm, asymmetry)
+            self.side * pose.kicking * (sweep * (-striking).max(0.) - trail * striking.max(0.));
+        let balance = gait.arm_balance.x.clamp(-0.55 * carriage, 0.55 * carriage);
+        // Keep the elbow out of the shirt while the forearm sweeps across
+        // the chest. Strike poses rotate around the spread arm instead.
+        let spread = Quat::from_rotation_z(self.side * carriage - across + balance);
+        let pitch = Quat::from_rotation_x(arm);
+        let swinging = Self::held(pitch * spread, spread * pitch, pose.kicking)
+            * Quat::from_rotation_y(-self.side * swing.inward * arms_free);
+        self.shoulder_mood(pose, swinging, swing.shoulder, asymmetry)
     }
 
     fn shoulder_mood(
@@ -5409,10 +5174,15 @@ impl Joint {
         );
         // Attacking a cross: both arms out, holding the space he is
         // about to jump into.
-        let attacking = Self::lifted(
+        let balanced = Self::lifted(
             hurled,
-            Quat::from_rotation_z(self.side * Self::NOD_SPREAD)
-                * Quat::from_rotation_x(Self::NOD_SHOULDER),
+            Quat::from_rotation_z(self.side * 0.55) * Quat::from_rotation_x(-0.15),
+            gait.land * (1.0 - gait.keeper),
+        );
+        let attacking = Self::lifted(
+            balanced,
+            Quat::from_rotation_z(self.side * Self::through(Self::NOD_SPREAD, gait.swing))
+                * Quat::from_rotation_x(Self::through(Self::NOD_SHOULDER, gait.swing)),
             heading,
         );
         // A throw-in, where BOTH arms go over the head together.
@@ -5427,15 +5197,28 @@ impl Joint {
         )
     }
 
+    fn running_elbow(&self, pose: &Pose<'_>) -> Quat {
+        let gait = pose.gait;
+        let swing = pose.posture.arm_swing(self.side);
+        let kicking = pose.kicking;
+        let striking = pose.striking;
+        let flex = swing.elbow;
+        let action = kicking.max(pose.trapping);
+        let flex = flex + (0.46 + 0.18 * gait.swing - flex) * action;
+        Quat::from_rotation_x(
+            -flex - 0.45 * gait.arm_balance.y + Self::CARRY_ELBOW * gait.carrying
+                - 0.35 * kicking * (-striking).max(0.0),
+        ) * Quat::from_rotation_y(
+            self.side * (0.26 * swing.wrist + 0.13 * swing.turn) * (1. - action),
+        )
+    }
+
     fn pose_elbow(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
-        let posture = pose.posture;
-        let leg = pose.leg;
         let leading = pose.leading;
         let trailing = pose.trailing;
         let bracing = pose.bracing;
         let grassed = pose.grassed;
-        let kicking = pose.kicking;
         let throwing = pose.throwing;
         let heading = pose.heading;
         let tossing = pose.tossing;
@@ -5446,29 +5229,7 @@ impl Joint {
         let limp = pose.limp;
         let urging = pose.urging;
         let pointing = pose.pointing;
-
-        let running = Quat::from_rotation_x(
-            -Self::elbow_flex(gait) * (1.0 + Self::ELBOW_SPREAD * gait.elbows)
-                        // **The elbow OPENS behind him and closes in front**,
-                        // which is what an arm drive is and is most of how
-                        // far a hand actually travels.
-                        //
-                        // ⚠ This term used to carry the other sign — the
-                        // elbow folding TIGHTEST at the back of the swing,
-                        // where the upper arm is already behind him. That is
-                        // a chicken wing, and it worked against the shoulder:
-                        // the hand's path came out a third shorter than the
-                        // shoulder amplitude was asking for. `swing > 0` is
-                        // the arm going BACK (positive X carries a part's far
-                        // end back), and a negative elbow angle is a flexed
-                        // one, so opening at the back is a positive term.
-                        + Self::ELBOW_DRIVE * gait.run * posture.arm_swing(leg, 2)
-                        - 0.45 * gait.arm_balance.y
-                        // Elbows come up over a ball he is carrying, and the
-                        // counter-arm bends hard through a kick.
-                        + Self::CARRY_ELBOW * gait.carrying
-                - 0.55 * kicking * (-striking).max(0.0),
-        );
+        let running = self.running_elbow(pose);
         // Hanging soft, or folded right back onto the crown. Under
         // everything else, as at the shoulder.
         let slumped = Self::held(running, Quat::from_rotation_x(Self::SLUMP_LIMP_ELBOW), limp);
@@ -5539,7 +5300,11 @@ impl Joint {
             )),
             throwing * striking.max(0.0),
         );
-        let attacking = Self::held(hurled, Quat::from_rotation_x(Self::NOD_ELBOW), heading);
+        let attacking = Self::held(
+            hurled,
+            Quat::from_rotation_x(Self::through(Self::NOD_ELBOW, gait.swing)),
+            heading,
+        );
         Self::held(
             attacking,
             Quat::from_rotation_x(Self::through(
@@ -5553,7 +5318,7 @@ impl Joint {
     fn pose_wrist(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
         let posture = pose.posture;
-        let leg = pose.leg;
+        let swing = posture.arm_swing(self.side);
         let bracing = pose.bracing;
         let on_head = pose.on_head;
         let on_hips = pose.on_hips;
@@ -5564,13 +5329,12 @@ impl Joint {
         // The hand yields after the forearm reverses, then settles.
         // This sits below the contact poses so catches and throws
         // still put the palms exactly where the ball needs them.
-        let follow = 0.14 * Self::cycling(gait) * gait.course.y * posture.arm_swing(leg, 3);
-        let loose = Quat::from_rotation_x(
-            Self::WRIST_REST * (1.0 + 0.5 * gait.signature * self.side) + follow,
-        );
-        // Palms flat on the crown. Without it the gloves point off
-        // the ends of the forearms and the pose reads as two arms
-        // waving rather than as hands on a head.
+        let follow = 0.14 * swing.wrist - 0.08 * swing.turn;
+        let loose = Quat::from_rotation_y(self.side * (0.17 * swing.wrist + 0.16 * gait.steer.x))
+            * Quat::from_rotation_x(
+                Self::WRIST_REST * (1.0 + 0.5 * gait.signature * self.side) + follow,
+            )
+            * Quat::from_rotation_z(self.side * 0.09 * swing.turn);
         let slumped = Self::held(loose, Quat::from_rotation_x(Self::SLUMP_WRIST), on_head);
         let slumped = Self::held(
             slumped,
@@ -5618,10 +5382,16 @@ impl Joint {
         let out = Self::held(out, Quat::from_rotation_x(0.06), gait.punch);
         let down = Self::held(out, Quat::from_rotation_x(Self::CRADLE_WRIST), bracing);
         // Palm flat on the turf, taking his weight.
-        Self::held(
+        let wrist = Self::held(
             down,
             Quat::from_rotation_x(Self::RISE_WRIST),
             gait.propping(),
+        );
+        let release = Self::through((-0.15, 0.08, 0.32), gait.swing);
+        Self::held(
+            wrist,
+            Quat::from_rotation_z(-0.12 * self.side) * Quat::from_rotation_x(release),
+            pose.tossing,
         )
     }
 
@@ -5704,34 +5474,12 @@ impl Joint {
     fn pose_hip(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
         let posture = pose.posture;
-        let leg = pose.leg;
         let leading = pose.leading;
         let trailing = pose.trailing;
         let kicking = pose.kicking;
         let striking = pose.striking;
         let receiving = pose.receiving;
-
-        // **The stride carries the ground he covers.** The amplitude
-        // is the larger of what he is working at and what the turf is
-        // asking for — see [`Joint::stepping`] — and it is SIGNED by
-        // the direction of travel, so a keeper dropping backwards
-        // onto his line runs the cycle the other way round instead of
-        // moonwalking down the pitch.
-        let amplitude = Self::HIP_SWING.0 + Self::HIP_SWING.1 * Self::stepping(gait) + gait.stance;
-        // The lateral half of the same decomposition. A wide base
-        // (both legs out, so the feet stay on their own sides of him)
-        // and then each foot stepping across in turn — antiphase,
-        // exactly like the stride, because at any instant one foot is
-        // planted and sliding back under him while the other swings
-        // on ahead of him.
-        //
-        // The near leg alone steps into a save; the far one is what
-        // he is pushing off.
-        // Whether THIS foot is the one off the ground, and how far
-        // through its swing. The whole difference between a step and
-        // a scissor: with the legs mirrored there was no swing to
-        // pick up, and neither boot ever left the grass.
-        let picking = Self::tread(leg).1 * Self::sidling(gait);
+        let step = posture.step(self.side);
         let near_leg = (self.side * gait.save_aim.x).clamp(0.0, 1.0);
         // ⚠ Composed onto the WHOLE branch below rather than into the
         // run cycle. The base is a stance, not a stride: a keeper who
@@ -5750,35 +5498,14 @@ impl Joint {
         let hold = gait.hold[usize::from(self.side > 0.0)];
         let across = posture.turn
             * Quat::from_rotation_z(
-                Self::abduct(gait, self.side)
-                    + Self::SAVE_STEP * Self::rooted(gait) * gait.save_aim.x * near_leg
+                (step.splay + Self::SAVE_STEP * Self::rooted(gait) * gait.save_aim.x * near_leg)
+                    * (1. - gait.block.weight)
                     + hold.splay * hold.weight,
             );
         // The run, plus what his legs do about a change of pace: feet
         // driving out behind him off the mark, planted out in front
         // under the brakes.
-        let running = Quat::from_rotation_x(
-            // ⚠ [`Joint::striding`] and not the plain sinusoid, and
-            // the re-fit is applied to the foot's OFFSET rather than
-            // to the angle — `L·sin θ` is not linear in `θ`, so
-            // scaling the angle compresses the far end of every step
-            // and puts back most of the slip the shape just took
-            // out. Same trap as [`Joint::abduct`], which says so.
-            // `sin(amplitude)` IS the half-excursion as a share of a
-            // leg; the shape and the gain belong there, and the
-            // `asin` turns it back into a hip.
-            Self::swinging(gait, leg, amplitude) * gait.course.y
-                        // …signed with the course for the same reason the
-                        // trunk's lean is: a man driving off backwards
-                        // plants his feet out in FRONT of himself.
-                        + Self::DRIVE_HIP * gait.driving() * gait.course.y
-                        + Self::SHUFFLE_HIP_PICKUP * picking,
-        );
-        // …and under him when he is bent over them. ⚠ The knee
-        // alone will not do it: the legs hang off the hips with
-        // nothing beneath them, so bending a knee on its own swings
-        // the shin backward and takes the boot off the grass, which
-        // is what it did.
+        let running = Quat::from_rotation_x(step.hip);
         let running = Self::held(
             running,
             Quat::from_rotation_x(Self::DOUBLED_HIP),
@@ -5802,7 +5529,7 @@ impl Joint {
         let landing = Self::held(
             ready,
             Quat::from_rotation_x(Self::SET_HIP * Self::LAND_CROUCH),
-            gait.land,
+            gait.split_step(),
         );
         // ⚠ [`Joint::rooted`] and NOT `gait.save`, on the argument
         // `crouched` makes one layer down: this is a slerp onto a
@@ -5855,9 +5582,11 @@ impl Joint {
         );
         // And the kick, on the striking leg only — the other one is
         // planted and keeps its stride.
+        let (back, contact, through) = Self::KICK_HIP;
+        let swing = (back, contact - gait.volley, through - 0.65 * gait.volley);
         let kicked = Self::held(
             down,
-            Quat::from_rotation_x(Self::through(Self::KICK_HIP, gait.swing)),
+            Quat::from_rotation_x(Self::through(swing, gait.swing)),
             kicking * striking.max(0.0),
         );
         // …and the trap, likewise: the receiving leg out to the ball.
@@ -5866,36 +5595,20 @@ impl Joint {
         // all of the above leaves it.
         across
             * Quat::from_rotation_x(hold.flex * hold.weight + Self::STEP_HIP * hold.lift)
-            * Self::held(kicked, Self::trap_leg(gait), receiving)
+            * gait.block.pose(
+                self,
+                posture.support.blend(
+                    Self::held(kicked, Self::trap_leg(gait), receiving),
+                    striking,
+                    -0.5,
+                ),
+            )
     }
 
     fn pose_knee(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
-        let leg = pose.leg;
-
         let hold = gait.hold[usize::from(self.side > 0.0)];
-        let running = Quat::from_rotation_x(
-            // ⚠ [`Joint::tucking`], because the HIP has to solve
-            // against this same angle — a folded leg reaches less far
-            // forward than a straight one — and two copies of it do
-            // not stay the same angle.
-            Self::tucking(gait, leg)
-                        // The swinging foot picks up out of a side-step, and
-                        // a backpedalling man's knees come up in front of him
-                        // — neither of which the sagittal cycle draws, since
-                        // for a pure shuffle it has nowhere to swing to.
-                        //
-                        // Off the SWING rather than off the stride's own
-                        // tuck: which foot is up is the thing a lateral gait
-                        // is made of, and the tuck does not know.
-                        + Self::shuffle_knee(gait, self.side)
-                        + Self::SHUFFLE_PICKUP * Self::tread(leg).1 * Self::sidling(gait)
-                        + Self::BACKPEDAL_KNEE
-                            * Self::backing(gait)
-                            * (0.5 + 0.5 * (leg - Self::TUCK_LEAD).cos()).powi(2)
-                        // Sunk over the ball, the way a man carrying one runs.
-                        + Self::CARRY_KNEE * gait.carrying,
-        );
+        let running = Quat::from_rotation_x(pose.posture.step(self.side).knee);
         // Weight off, knees soft. Paid for in height by
         // [`Self::SLUMP_DROP`].
         let running = Self::held(
@@ -5922,7 +5635,7 @@ impl Joint {
         let landing = Self::held(
             ready,
             Quat::from_rotation_x(Self::SET_KNEE * Self::LAND_CROUCH),
-            gait.land,
+            gait.split_step(),
         );
         // Down under himself to a ball at his boots. Its own layer
         // above the set rather than a term inside the run cycle,
@@ -5948,7 +5661,6 @@ impl Joint {
         let trailing = pose.trailing;
         let kicking = pose.kicking;
         let tossing = pose.tossing;
-        let trapping = pose.trapping;
         let striking = pose.striking;
         let receiving = pose.receiving;
         let hopping = Self::held(
@@ -5983,30 +5695,14 @@ impl Joint {
             Quat::from_rotation_x(Self::through(Self::KICK_KNEE, gait.swing)),
             kicking * striking.max(0.0),
         );
-        let planted = Self::held(
-            swung,
-            Quat::from_rotation_x(Self::PLANT_KNEE),
-            kicking * (-striking).max(0.0),
-        );
-        // The receiving knee softens as the leg goes out and gives
-        // as the ball arrives; the standing one takes his weight
-        // exactly as it does under a kick.
+        let planted = pose.posture.support.blend(swung, striking, 1.0);
         let received = Self::held(
             planted,
             Quat::from_rotation_x(Self::through(Self::TRAP_KNEE, gait.swing)),
             receiving,
         );
-        let braced = Self::held(
-            received,
-            Quat::from_rotation_x(Self::PLANT_KNEE),
-            trapping * (-striking).max(0.0),
-        );
-        // A throw-in is taken off both feet, and they give under it:
-        // the knees bend into the arch and push back up through the
-        // release. It is the only strike in football where the legs
-        // do the same thing as each other.
         let tossed = Self::held(
-            braced,
+            received,
             Quat::from_rotation_x(Self::through(
                 Self::heaved(Self::TOSS_KNEE, gait.heft, 0.55),
                 gait.swing,
@@ -6015,53 +5711,21 @@ impl Joint {
         );
         // The fold that keeps a planted sole where it came down, on
         // the knee as every layer leaves it — see the hip.
-        Quat::from_rotation_x(hold.fold * hold.weight + Self::STEP_KNEE * hold.lift) * tossed
+        Quat::from_rotation_x(hold.fold * hold.weight + Self::STEP_KNEE * hold.lift)
+            * gait.block.pose(self, tossed)
     }
 
     fn pose_ankle(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
-        let leg = pose.leg;
         let kicking = pose.kicking;
         let striking = pose.striking;
         let receiving = pose.receiving;
 
-        // Off `stepping` rather than `run` for the same reason the
-        // hip is: the roll belongs to the step, and at a walk the
-        // step is bigger than the effort. Signed with the stride, so
-        // going backwards the foot rolls the other way — a man never
-        // puts a heel down travelling backwards, which is what the
-        // plantar term below is.
-        // **Sideways, the pitch above has nothing to drive it.** It
-        // is signed by `course.y`, so a boot travelling across the
-        // body held ONE angle for the whole cycle — the welded foot
-        // this joint exists to stop, back again on the other axis.
-        //
-        // A side-step turns the feet out toward the way he is going
-        // and rolls them through the push, and the swinging one
-        // points as it leaves the grass.
-        let across = Self::sidling(gait);
-        let (tread, lift) = Self::tread(leg);
-        let rolling = Quat::from_rotation_y(
-            Self::TOE_OUT * gait.course.x * across
-                        // **…and this man's own feet, whichever way he is
-                        // going.** The term above is scaled by `course.x`,
-                        // so it is a claim about a SIDE-STEP — and an
-                        // outfielder is travelling forwards on 93% of the
-                        // frames he is moving in, which left every boot on
-                        // the pitch pointing dead along its own run for the
-                        // whole match. Signed outward off `self.side`, so
-                        // the two feet splay rather than both pointing one
-                        // way. See [`Gait::toes`].
-                        + self.side * gait.toes,
-        ) * Quat::from_rotation_z(Self::FOOT_ROLL * gait.course.x * across * tread)
+        let hold = gait.hold[usize::from(self.side > 0.)];
+        let rolling = pose.posture.step(self.side).ankle
+            * Quat::from_rotation_y(hold.yaw * hold.weight)
             * Quat::from_rotation_x(
-                Self::ankle_pitch(gait, leg)
-                            + Self::BACKPEDAL_ANKLE * Self::backing(gait)
-                            + Self::ANKLE_PLANTAR * 0.5 * lift * across
-                            // …and up onto his toes for a ball above him,
-                            // outside the `stepping` scaling above because
-                            // a keeper making this save is standing still.
-                            + Self::ANKLE_PLANTAR * Self::SAVE_RISE_TOE * Self::reaching(gait),
+                Self::ANKLE_PLANTAR * Self::SAVE_RISE_TOE * Self::reaching(gait),
             );
         // Up on the split-step the toes drop, both feet alike —
         // there is nothing under them for the fifth of a second he
@@ -6092,7 +5756,7 @@ impl Joint {
         // it is the inside of the boot the ball meets. At the ankle
         // rather than the hip, so the boot turns where it lands.
         Self::held(
-            struck,
+            pose.posture.support.blend(struck, striking, -0.5),
             Quat::from_rotation_y(gait.foot * Self::TRAP_OPEN)
                 * Quat::from_rotation_x(-Self::TRAP_TOE_UP),
             receiving,
@@ -6107,7 +5771,7 @@ impl Joint {
         let out = Self::through(Self::TRAP_HIP, gait.swing);
         // From the socket the leg hangs off, not from his centreline, and
         // against the leg as the knee under it leaves it — the same
-        // two-link solve the stride makes, see [`Joint::swinging`].
+        // two-link solve the stride makes, see [`Stride`].
         let from_socket = gait.trap_at - Vec2::new(gait.foot * Physique::HIP_SPREAD, 0.0);
         let yaw = from_socket.x.atan2(from_socket.y.max(0.02));
         let knee = Self::through(Self::TRAP_KNEE, gait.swing);
@@ -6155,20 +5819,6 @@ impl Joint {
         range.0 + range.1 * run
     }
 
-    /// **The elbow a man carries at this pace.** A straight line in `run`
-    /// — a share of a SPRINT — left a jogging footballer's arms hanging at
-    /// fifty degrees and swinging like sticks, bent to a runner's right
-    /// angle only once he was flat out. A body changes its arm carriage when
-    /// it changes gait, so the running bend arrives on the walk-to-run
-    /// transition the legs change on: a man breaking into a jog carries his
-    /// arms like a runner.
-    fn elbow_flex(gait: &Gait) -> f32 {
-        let (standing, walking, running) = Self::ELBOW_FLEX;
-        let walk = (gait.run / Self::LOADING.0).min(1.0);
-        let run = Actors::ease((gait.run - Self::LOADING.0) / (Self::LOADING.1 - Self::LOADING.0));
-        standing + (walking - standing) * walk + (running - walking) * run
-    }
-
     /// **How far a running body is tipped forward**, in radians, and **how
     /// far it is rocked**, likewise.
     ///
@@ -6186,7 +5836,11 @@ impl Joint {
     /// set, saving or off his feet stands out of the pair together and his
     /// head does not tip back to cancel a lean he no longer has.
     fn leaning(gait: &Gait) -> f32 {
-        Self::blend(Self::LEAN, gait.run)
+        (Self::blend(Self::LEAN, gait.run)
+            + 0.17 * gait.steer.y
+            + 0.08 * gait.pivot
+            + 0.16 * gait.ready
+            + 0.11 * Self::afoot(gait) * gait.course.x.abs() * (1. - gait.keeper))
             * (1.0 + Self::LEAN_SPREAD * gait.lean)
             * Self::upright(gait)
     }
@@ -6357,31 +6011,6 @@ impl Joint {
         Footfall::of(Physique::LEG * amplitude.sin())
     }
 
-    /// **Whether this leg is the planted one**, 0..1, and the nearest point
-    /// of its contact: on for the contact [`Joint::run_path`] keeps the foot
-    /// on the turf, and ramped in and out over [`Joint::SETTLE_RAMP`] either
-    /// side so the body comes down onto the leg before it lands and lets go
-    /// after it lifts. The ramps shrink when a slow stride's contact would
-    /// otherwise let the two legs claim him at once.
-    fn planted(gait: &Gait, leg: f32) -> (f32, f32) {
-        let fall = Self::footfall(gait);
-        let ramp = Self::SETTLE_RAMP.min((PI - fall.contact()) * 0.5).max(0.05);
-        let x = leg.rem_euclid(TAU) - PI;
-        if x < -fall.touchdown() {
-            (
-                Actors::ease((x + fall.touchdown() + ramp) / ramp),
-                fall.planted,
-            )
-        } else if x > fall.lift_off() {
-            (
-                Actors::ease((fall.lift_off() + ramp - x) / ramp),
-                fall.leaving,
-            )
-        } else {
-            (1.0, PI + x)
-        }
-    }
-
     /// Steady periodic response of a damped angular spring driven by the
     /// stride: x'' + 2*zeta*w*x' + w*w*x = w*w*sin(cadence*t).
     /// Evaluating its gain and phase analytically keeps replay scrubbing and
@@ -6395,160 +6024,6 @@ impl Joint {
         (stiffness.hypot(damping).recip(), damping.atan2(stiffness))
     }
 
-    /// During support the sole follows the turf, not the shin. Blend out
-    /// before toe-off so the ankle can push and recover freely. This is a
-    /// local ankle correction; saves and strikes still layer over it.
-    fn ankle_pitch(gait: &Gait, leg: f32) -> f32 {
-        let stepping = Self::stepping(gait);
-        let middle = (Self::ANKLE_PLANTAR - Self::ANKLE_DORSI) * 0.5;
-        let reach = (Self::ANKLE_PLANTAR + Self::ANKLE_DORSI) * 0.5;
-        let free = (middle - reach * leg.sin() * gait.course.y) * stepping;
-        // At speed the shin sweeps through the recovery arc quickly. Start
-        // rolling the toes toward the turf earlier, retaining full support
-        // over the same part of the stride and the slower walking roll.
-        let roll = 0.55 + 0.35 * gait.run * gait.run;
-        let support = Actors::ease(1.0 - (leg.cos() + 0.80) / roll)
-            * Actors::ease(stepping / Self::STRIDE_SETTLE)
-            * gait.course.y.max(0.0)
-            * (1.0 - Self::crouched(gait))
-            * (1.0 - gait.land)
-            * (1.0 - gait.despair);
-        if support <= 0.0 {
-            return free;
-        }
-        let amplitude = Self::HIP_SWING.0 + Self::HIP_SWING.1 * stepping + gait.stance;
-        let shin = (Self::swinging(gait, leg, amplitude) + Self::DRIVE_HIP * gait.driving())
-            * gait.course.y
-            + Self::tucking(gait, leg)
-            + Self::CARRY_KNEE * gait.carrying;
-        // A small heel-to-toe roll remains; cancel the much larger pitch
-        // inherited from the knee so a loaded boot does not spear the turf.
-        let planted = -shin - 0.12 * leg.sin();
-        free + (planted - free) * support
-    }
-
-    /// **How far this knee is folded through the FORWARD stride**, in
-    /// radians: the whole knee, which is two folds that happen at opposite
-    /// ends of the cycle for opposite reasons.
-    ///
-    /// The **recovery** — the heel snapping up toward the seat as the leg
-    /// comes through underneath him, deepest as the thigh passes vertical
-    /// and all but straight again by the time it reaches out to land. And
-    /// the **loading** — the stance knee giving under his weight as the
-    /// body comes over the planted foot, deepest at mid-stance and gone by
-    /// toe-off. See [`Joint::tucked`] and [`Joint::loaded`].
-    ///
-    /// Its own function because [`Limb::Hip`] has to solve against exactly
-    /// this angle: a folded leg does not reach as far forward as a straight
-    /// one, so the hip that puts a straight foot on the mark puts a bent one
-    /// somewhere else. See the two-link solve there.
-    fn tucking(gait: &Gait, leg: f32) -> f32 {
-        Self::tucked(gait, leg) + Self::loaded(gait, leg)
-    }
-
-    /// The same expression at no stride is the knee a man STANDING there
-    /// holds. [`Joint::swinging`] needs both and they have to be one function.
-    ///
-    /// A walk folds the knee in a narrow cubed-cosine bump that peaks as
-    /// the leg passes under him and is gone by the time it reaches out. A
-    /// run is a different shape and is blended in on [`Joint::loading`]:
-    /// the fold comes up fast off the lift-off, peaks with the heel behind
-    /// him — where [`Joint::run_path`] still has the foot — and unfolds
-    /// SLOWLY, so the knee is still forty degrees bent at the front of the
-    /// swing and twenty as the foot lands. That, and the [`Joint::KNEE_RUN`]
-    /// it never straightens past, is what keeps the leg out of the locked
-    /// kick a symmetric fold gave it. The two halves are different widths,
-    /// which costs a continuous acceleration at the peak and nothing else.
-    fn tucked(gait: &Gait, leg: f32) -> f32 {
-        let stepping = Self::stepping(gait);
-        let loading = Self::loading(gait);
-        let recovery = leg - Self::TUCK_LEAD;
-        let warped = recovery - 0.22 * stepping * (1.0 - recovery.cos());
-        let walk = (0.5 + 0.5 * warped.cos()).powi(3);
-        let fold = if loading <= 0.0 {
-            walk
-        } else {
-            // Timed off the foot path itself: the fold starts as the foot
-            // lifts, peaks [`Joint::TUCK_AT`] of the way through the whip,
-            // and is gone as the foot lands — so the two cannot disagree
-            // about where in the cycle the leg is.
-            let fall = Self::footfall(gait);
-            let peak = fall.behind + Self::TUCK_AT * (fall.ahead - fall.behind);
-            let x = (leg - peak + PI).rem_euclid(TAU) - PI;
-            let run = if x < 0.0 {
-                let u = (-x / (peak - fall.leaving)).min(1.0);
-                0.5 + 0.5 * (PI * u).cos()
-            } else {
-                let u = (x / (fall.planted + TAU - peak)).min(1.0);
-                0.5 + 0.5 * (PI * u).cos()
-            };
-            walk + (run - walk) * loading
-        };
-        let flex = Self::KNEE_FLEX.1 + (Self::KNEE_FLEX.2 - Self::KNEE_FLEX.1) * loading;
-        Self::KNEE_REST
-            + Self::KNEE_RUN * loading
-            + (Self::KNEE_FLEX.0 + flex * stepping.min(Self::RECOVERY_MAX))
-                * (1.0 + Self::KNEE_JITTER * gait.jitter.y)
-                * fold
-    }
-    /// Where in the cycle a WALKING fold is deepest, and how soft a knee is
-    /// with no stride in it at all.
-    const TUCK_LEAD: f32 = -0.2;
-    const KNEE_REST: f32 = 0.07;
-    /// **How far the stance knee gives under him**, in radians at this
-    /// point in the leg's cycle.
-    ///
-    /// The rig never bent a knee that was carrying weight. The stance leg
-    /// went through mid-stance dead straight and vertical, the body rode
-    /// over it at a fixed height, and both of those are the walk — where the
-    /// centre of mass genuinely does vault over a straight leg. A RUN is the
-    /// other thing: the knee flexes some forty degrees as the body comes
-    /// down onto the planted foot and drives back out of it, and the body is
-    /// LOWEST at mid-stance, not highest. Measured across the recording an
-    /// outfielder spends 78% of his frames above three metres a second, so
-    /// the gait this rig drew for nearly every player nearly all the time
-    /// was the wrong one of the two.
-    ///
-    /// Peaks at mid-stance (`leg = π`), a quarter of it still in the knee at
-    /// touchdown and at toe-off, and nothing at all through the swing, where
-    /// [`Joint::tucked`] has the knee. Scaled by [`Joint::loading`], which is
-    /// what turns a walk into a run.
-    ///
-    /// The height it costs him is paid for exactly, off the geometry, in
-    /// [`Joint::sink`] — a bent knee is a shorter leg, and a shorter leg with
-    /// the hips left where they were is a foot in the air.
-    fn loaded(gait: &Gait, leg: f32) -> f32 {
-        let u = (leg.rem_euclid(TAU) - PI) / Self::LOAD_WIDTH;
-        if u.abs() >= 1.0 {
-            return 0.0;
-        }
-        Self::LOAD_KNEE * Self::loading(gait) * (1.0 - u * u).powi(2)
-    }
-    /// The give in the stance knee at mid-stance, on top of the run's
-    /// standing bend — about forty degrees between them, at any pace a
-    /// footballer runs at. A knee that is deeper at a sprint than at a jog is
-    /// a myth; what changes with pace is the swing, not the stance.
-    const LOAD_KNEE: f32 = 0.45;
-    /// …and how far either side of mid-stance it reaches, in radians: a
-    /// little wider than the contact, so it is nearly gone by the time the
-    /// foot lifts.
-    const LOAD_WIDTH: f32 = 0.70;
-
-    /// **How much of a RUN this is, as against a walk**, 0..1.
-    ///
-    /// The one blend in the rig between the two gaits a human has. A walk
-    /// keeps one foot on the ground and vaults over it; a run compresses
-    /// over the planted leg and flies between steps. Nothing about the
-    /// stride model changes across the transition — the feet carry the
-    /// ground either way — but the knee under him and the height his hips
-    /// ride at do, and this is what they blend on. Eased over
-    /// [`Joint::LOADING`]: a stroll is a walk, a jog is a run.
-    ///
-    /// Gated on the FORWARD share of his course, because the whole of it is
-    /// a claim about the sagittal cycle: a keeper shuffling across his line
-    /// has no stance phase for a knee to load in, and the side-step draws
-    /// its own knee ([`Joint::shuffle_knee`]) and pays for its own height
-    /// ([`Joint::rise`]).
     fn loading(gait: &Gait) -> f32 {
         Actors::ease((gait.run - Self::LOADING.0) / (Self::LOADING.1 - Self::LOADING.0))
             * gait.course.y.max(0.0)
@@ -6570,58 +6045,6 @@ impl Joint {
     /// The walk-to-run transition, in shares of a sprint: a walk below the
     /// first, a run above the second. 1.1 and 3.0 m/s.
     const LOADING: (f32, f32) = (0.18, 0.50);
-
-    /// **How far the hips come down onto the planted leg**, in metres, and
-    /// how much of the cycle he is in flight, 0..1.
-    ///
-    /// Nothing in this rig used to work out how long the stance leg was and
-    /// settle the body onto it: the hips rode at one height and the foot was
-    /// on the grass only where a leg swung straight under them reached it —
-    /// a fifth of the cycle, with the rest spent pattering in the air. This
-    /// is that settle, exact at every point of the contact, worked off the
-    /// same hip, knee and ankle the leg is drawn with rather than tuned as a
-    /// number: the leg's vertical reach against a straight standing one is
-    /// the drop, and whichever leg [`Joint::planted`] says is down is the
-    /// one he is settled onto. Between them he is lifted, by
-    /// [`Joint::FLIGHT_LIFT`], off the ground neither foot is touching.
-    fn settle(gait: &Gait) -> (f32, f32) {
-        let mut drop = 0.0;
-        let mut planted = 0.0;
-        for leg in [gait.phase, gait.phase + PI] {
-            // Through the ramps the drop is the one the leg needs at the
-            // edge of its contact, faded — not the one it needs where it is,
-            // which grows as the knee folds and pulled him DOWN as the foot
-            // lifted. The foot itself lands on the ramp exactly the same.
-            let (weight, at) = Self::planted(gait, leg);
-            if weight <= 0.0 {
-                continue;
-            }
-            planted += weight;
-            drop += weight * Self::shortfall(gait, at);
-        }
-        (drop, (1.0 - planted).max(0.0))
-    }
-
-    /// **How far this leg's sole falls short of the grass**, in metres, with
-    /// the hips at their standing height: the vertical reach of a straight
-    /// leg, less the reach of the hip, knee and ankle this gait puts under
-    /// him — through the ankle's own forward offset ([`Physique::ANKLE`]),
-    /// which a shin tilted back carries downward, and through the sole's
-    /// drop under the roll of the boot.
-    fn shortfall(gait: &Gait, leg: f32) -> f32 {
-        let amplitude = Self::HIP_SWING.0 + Self::HIP_SWING.1 * Self::stepping(gait) + gait.stance;
-        let thigh = (Self::swinging(gait, leg, amplitude) + Self::DRIVE_HIP * gait.driving())
-            * gait.course.y;
-        let shin = thigh + Self::tucking(gait, leg) + Self::CARRY_KNEE * gait.carrying;
-        let sole = shin + Self::ankle_pitch(gait, leg);
-        let reach = Self::THIGH_LINK * thigh.cos() - Physique::ANKLE.y * shin.cos()
-            + Physique::ANKLE.z * shin.sin()
-            + Physique::SOLE * sole.cos();
-        let standing = Self::THIGH_LINK - Physique::ANKLE.y * Self::KNEE_REST.cos()
-            + Physique::ANKLE.z * Self::KNEE_REST.sin()
-            + Physique::SOLE * Self::KNEE_REST.cos();
-        (standing - reach).max(0.0)
-    }
 
     /// **What the stagger costs him in height**, in metres: a straight leg
     /// swung `θ` off vertical reaches `L·cos θ` down, so two feet planted
@@ -6667,98 +6090,12 @@ impl Joint {
         1.0 / (Self::WALK_RATE + (1.0 - Self::WALK_RATE) * running)
     }
 
-    /// **The hip angle that puts the FOOT where the stride wants it**, given
-    /// the knee it is going to be drawn with.
-    ///
-    /// ⚠ **The knee moves the foot fore and aft, and the hip never knew.**
-    /// A leg folded 57° sits its foot thirty degrees BEHIND the line of its
-    /// own thigh, and the fold moves through the cycle — so a hip angle
-    /// worked out as though the leg were a straight stick puts the foot
-    /// somewhere different at every phase, and the difference is the knee
-    /// fighting the hip. Measured, that is why the planted foot still skated
-    /// through its touchdown after [`Joint::striding`] had made the intended
-    /// profile right: the foot reached grass level while the swing was still
-    /// carrying it forward, because it was not where the stride thought.
-    ///
-    /// Two links, closed form, no iteration. With the thigh `h` off vertical
-    /// and the knee folded by `k`, the foot's offset is
-    /// `T·sin h + S·sin(h + k)`, which is `R·sin(h + φ)` for
-    /// `R = |T + S·e^{ik}|` and `φ = arg(T + S·e^{ik})` — the leg's effective
-    /// length and the angle its foot sits off the thigh. So the hip is
-    /// `asin(want / R) − φ`, and at `k = 0` it collapses to exactly the
-    /// straight-stick expression this replaces.
-    fn swinging(gait: &Gait, leg: f32, amplitude: f32) -> f32 {
-        let want = amplitude.sin() * Self::stride_gain(gait) * Self::striding(gait, leg);
-        let knee = Self::tucking(gait, leg);
-        let along = Self::THIGH_LINK + Self::SHIN_LINK * knee.cos();
-        let out = Self::SHIN_LINK * knee.sin();
-        // In units of a whole leg, because `want` is: `amplitude` is an angle
-        // at the hip of a straight one.
-        let reach = along.hypot(out) / Physique::LEG;
-        // ⚠ **Faded in with the STRIDE, because at rest there is nothing to
-        // correct and the standing pose is the reference every other test
-        // measures against.** This rig stands its players with the knees
-        // softly bent, so the solve's honest answer for a still figure is to
-        // bring the thigh 7° forward and put the foot under the hip — which
-        // is geometrically right, moves every standing man in the squad, and
-        // took `a_save_keeps_his_boots_on_the_grass` with it. `stepping` is
-        // 0.31 by a slow walk, so the correction is at full strength
-        // everywhere it does any work.
-        let settled = Actors::ease(Self::stepping(gait) / Self::STRIDE_SETTLE);
-        (-want / reach).clamp(-0.95, 0.95).asin() - out.atan2(along) * settled
-    }
-    /// How much of a stride it takes for the two-link solve to be worth
-    /// making. Below this he is standing about, not striding.
-    const STRIDE_SETTLE: f32 = 0.15;
-
     /// **A step taken to put a foot back under him**: how far forward the
     /// thigh comes and how far the knee folds at the top of it, in radians —
     /// the foot clears the grass by about seven centimetres.
     const STEP_HIP: f32 = -0.35;
     const STEP_KNEE: f32 = 0.8;
 
-    /// **How far the shoulder swings**, in radians.
-    ///
-    /// Its own curve rather than [`Joint::strides`], and the cube is the
-    /// whole of the point: a walker's arms HANG and swing along with him,
-    /// and a sprinter DRIVES his. Those are not one movement scaled, and a
-    /// straight line drawn through both gets one end wrong — this rig got
-    /// the top one wrong. Measured, the hand travelled **30 cm through a
-    /// walk and 36 cm through a flat sprint** while the stride went from
-    /// 52 cm to 109 and the foot lift from 9 cm to 48: a squad whose arms
-    /// did a brisk walk at every speed, which is most of why a sprint read
-    /// as a walk played fast. See [`Joint::ELBOW_DRIVE`], which is the
-    /// other half of the same picture.
-    fn arming(gait: &Gait) -> f32 {
-        let driven = Self::cycling(gait) * gait.spring;
-        Self::ARM_SWING.0 + Self::ARM_SWING.1 * driven + Self::ARM_DRIVE * driven * driven * driven
-    }
-
-    /// **How much of a locomotion cycle his body is drawing**, 0 standing
-    /// and 1 flat out — whichever way he happens to be going.
-    ///
-    /// ⚠ **Every amplitude above the waist used to come off `run`, and
-    /// `run` is `speed / SPRINT`: a claim about a sprint.** Measured over
-    /// real recordings a goalkeeper spends nine tenths of his moving time
-    /// under 1.5 m/s, where `run` is 0.08–0.17 — so while his boots swept
-    /// 30 cm his gloves travelled 8 cm and his chest turned four degrees,
-    /// against the 7.5 cm and 1.5° of a man standing still breathing. A
-    /// trunk and two arms carried rigid on top of two working legs is most
-    /// of what reads as an impaired gait, and it is why every report about
-    /// this rig has been about the one man who does his moving at a walk.
-    ///
-    /// This is the fourth time in this crate a signal quoted as a share of a
-    /// forward sprint has turned out to be nearly zero for the gait a
-    /// goalkeeper actually uses — see [`Gait::carry_ground`], which is
-    /// exactly this repair made to the legs, and the `course.y` traps in
-    /// [`Joint::stepping`]. **The legs already know how big a step they are
-    /// taking.** This is that step, as a share of the full run cycle, and
-    /// the body above them takes its size from it.
-    ///
-    /// Floored by the run itself so that nothing at the top of the range
-    /// moves: at a sprint the tuned cycle wins, exactly as it does in
-    /// `stepping`. What changes is the bottom, and it changes for all
-    /// twenty-two — a walking centre-half swings his arms too.
     fn cycling(gait: &Gait) -> f32 {
         let carried = (gait.carry_ground / (Self::HIP_SWING.0 + Self::HIP_SWING.1)).clamp(0.0, 1.0);
         carried
@@ -6773,56 +6110,10 @@ impl Joint {
     /// steps move a trunk and a pair of arms as much as long slow ones.
     const LATERAL_BODY: f32 = 0.45;
 
-    /// **How much of the run cycle his legs are actually drawing** — the
-    /// effort he is putting in, or the ground he is covering, whichever is
-    /// asking for more.
-    ///
-    /// The amplitude used to come off `run` alone (`speed / SPRINT`) while
-    /// the PHASE came off ground covered, and the two disagree badly at the
-    /// bottom of the range: at half a metre a second the cadence was right
-    /// and the legs moved a third of the distance the body did. That gap is
-    /// the reported "glides across the field without any obvious foot
-    /// movement", and it is worst in the band a goalkeeper spends 87% of a
-    /// match in. See [`Gait::carry_ground`].
+    /// Ground covered relative to a full stride. Flight time is accounted
+    /// for by the path between lift-off and the following touchdown.
     fn stepping(gait: &Gait) -> f32 {
-        let ground = (gait.carry_ground - Self::HIP_SWING.0) / Self::HIP_SWING.1;
-        // ⚠ The effort term is a claim about a FORWARD run, and only about
-        // one: it is the tuned sprint, where the feet genuinely go back
-        // faster than the ground because there is a flight phase to pay for
-        // it. There is no flight phase in a side-step and none in a
-        // backpedal, so out of the forward quadrant the ground is the whole
-        // of the answer — otherwise a keeper shuffling at four metres a
-        // second plants his feet a metre and a half apart.
-        // ⚠ **…and it is a BONUS on the ground, not a claim of its own.**
-        //
-        // It used to be `run · spring` outright, and `max`ed against the
-        // ground. That is an assertion about the amplitude in units of a
-        // sprint cycle, and it does not know what a stride is: shorten
-        // [`Actors::STRIDE`] and the ground demand falls while this does not,
-        // so the legs go on swinging exactly as far as before and the whole
-        // stride model is bypassed. Measured on the day the stride was
-        // shortened, the boots still came 15% further apart than the ground
-        // he was covering, at every pace above four metres a second.
-        //
-        // What a flight phase actually buys is a few per cent: his feet do go
-        // back faster than the turf because for part of the cycle neither is
-        // on it. So it is a percentage of the ground, and it cannot outrun
-        // the thing it is compensating for.
-        let flight = (gait.run * gait.spring * gait.course.y.max(0.0))
-            .min(ground.clamp(0.0, 1.0) * (1.0 + Self::FLIGHT_BONUS));
-        // ⚠ **And nothing at all for a side-step**, which is a claim about
-        // the SAGITTAL cycle and is the whole of what this answers. Measured,
-        // both terms above come out at 0.000 for a pure side-step at every
-        // speed against 0.35 for the same speed forwards — and the obvious
-        // repair, flooring it at some share of a run, is what put a running
-        // knee into a gait that has no stride to fold it into. The flex here
-        // reaches the knee through `tuck`, a curve keyed to where a leg is in
-        // a STRIDE, so at 0.45 of a cycle the stance knee swung between 4°
-        // and 53° every step: legs buckling under a man splayed across his
-        // own base, which is exactly how it was reported. A side-step does
-        // bend a knee, and it bends it by roughly a constant — see
-        // [`Joint::SHUFFLE_KNEE`], which is where that lives now.
-        flight.max(ground.clamp(0.0, 1.0))
+        ((gait.carry_ground - Self::HIP_SWING.0) / Self::HIP_SWING.1).clamp(0., 1.)
     }
 
     /// How much of a running stride he is taking, given which way he is
@@ -6915,6 +6206,12 @@ impl Joint {
     /// sprinter's), so a goalkeeper standing on his line following a ball
     /// across his box banked seventeen degrees like a motorbike. Nobody
     /// leans into a turn he is making on the spot.
+    fn bank(gait: &Gait) -> f32 {
+        let transfer = gait.phase.cos() * gait.turn;
+        (Self::BANK * gait.turn * Self::banking(gait) + 0.095 * gait.steer.x + 0.08 * gait.swivel)
+            * (1.0 + 0.15 * transfer)
+    }
+
     fn banking(gait: &Gait) -> f32 {
         Actors::ease(gait.run * Actors::SPRINT / Self::BANK_PACE)
     }
@@ -6937,13 +6234,6 @@ impl Joint {
         )
     }
 
-    /// **How far his RIGHT leg is abducted through a side-step**, at this
-    /// point in the cycle: the base he has planted, plus the step itself.
-    ///
-    /// The left leg is at exactly the opposite angle — the two are half a
-    /// cycle apart, so as one foot slides back under him the other swings on
-    /// ahead — which means one number describes the splay of both, and the
-    /// height it costs can be paid for exactly rather than averaged over.
     /// **Where one foot is in its own step, and whether it is carrying him.**
     ///
     /// `.0` is −1..1: the foot's offset as a share of the step. It runs
@@ -6987,50 +6277,6 @@ impl Joint {
         Self::tread(gait.phase + PI).1 - Self::tread(gait.phase).1
     }
 
-    /// How far one leg is abducted, in radians: the base he has planted plus
-    /// where that foot is in its own step.
-    ///
-    /// ⚠ **Solved from the foot's POSITION, not written as an angle.** The
-    /// tread is linear because a planted foot travels at a constant rate,
-    /// and `L·sin θ` is not linear in `θ` — writing the tread straight into
-    /// the angle compressed the far end of every step by a fifth and put the
-    /// slip back that the whole thing exists to remove.
-    fn abduct(gait: &Gait, side: f32) -> f32 {
-        let leg = if side < 0.0 {
-            gait.phase + PI
-        } else {
-            gait.phase
-        };
-        let across = side * Self::SHUFFLE_STANCE * Self::side_step(gait) * gait.course.x.abs()
-            + Self::side_step(gait) * gait.course.x * Self::tread(leg).0;
-        // ⚠ Against the leg he is standing ON, not against a straight one:
-        // the knee works through a side-step (see [`Joint::shuffle_knee`])
-        // and `L·sin θ` only places the foot if `L` is the length that is
-        // actually under him.
-        (Self::reachable(across) / Self::folded(gait, side))
-            .clamp(-0.95, 0.95)
-            .asin()
-    }
-
-    /// **How far out to the side a foot will actually be planted**, in
-    /// metres from the centreline.
-    ///
-    /// The backstop, and the one number in the lateral gait that is not derived
-    /// from anything. Everything above it solves the side-step from the ground
-    /// the body covers, which is right and is what stops a shuffle skating —
-    /// but it is an equation, and an equation handed an impossible demand
-    /// returns an impossible answer. The demand really is made: measured over a
-    /// recording, 4.5% of the frames an outfielder is running in have him more
-    /// than 100° off his own facing, because
-    /// [`crate::players::actors::Actors::PIVOT_RATE`] will not let his heading
-    /// come round any faster than a body can turn. Solved honestly, a man
-    /// reversing at six and a half metres a second was drawn with his boots
-    /// 1.88 m apart and his crown 69 cm below standing.
-    ///
-    /// [`crate::players::body::Gait::open`] is what removes nearly all of that,
-    /// by turning his legs onto the run so there is no side-step left to solve.
-    /// This is what catches the rest. A step his legs cannot reach is not a
-    /// step, and what gives is the step rather than the man.
     const SIDE_PLANT: f32 = 0.45;
 
     /// …applied as a soft saturation rather than a clamp.
@@ -7043,88 +6289,6 @@ impl Joint {
     /// impossible the demand gets.
     fn reachable(across: f32) -> f32 {
         across / (1.0 + (across / Self::SIDE_PLANT).powi(4)).powf(0.25)
-    }
-
-    /// How far one foot travels across him in a step, in metres — half of
-    /// it either side of the base. The base is sized off this and off how
-    /// sideways he is going, not off how hard he is working: it is there to
-    /// keep his feet from crossing, and what they have to clear is each
-    /// other.
-    fn side_step(gait: &Gait) -> f32 {
-        // ⚠ The GROUND demand alone, not `stepping`. That one folds in the
-        // forward run's flight allowance, which is a claim about a sprint —
-        // feet outrunning the turf because there is a moment when neither is
-        // on it — and a side-step has no flight phase to pay for it. Left in,
-        // a diagonal jog drew a lateral step half again too big.
-        Physique::LEG * gait.carry_ground.sin() * Self::TREAD_GAIN
-    }
-
-    /// **How hard this leg is pushing**, −1 taking his weight to +1 sending
-    /// it back the other way, and 0 for a foot that is off the grass.
-    ///
-    /// A side-step is one leg receiving and the other driving, and the knee
-    /// is where both of them happen: it folds to take the landing and
-    /// extends through the push. [`Joint::SHUFFLE_KNEE`] held it at a
-    /// constant — which was the right repair at the time, because the thing
-    /// it replaced was a RUN's knee curve keyed to a stride a side-step does
-    /// not have — but a constant is a strut, and a pair of struts swinging
-    /// from the hips is what the render showed: straight splayed legs in a
-    /// gait that is almost entirely legs.
-    ///
-    /// Only the planted foot pushes. Through the stance [`Joint::tread`]
-    /// runs LINEARLY from +1, planted out ahead of his travel, to −1, behind
-    /// him at the end of the push — so it already is how far through the
-    /// push he is, and nothing new has to be integrated to know it.
-    fn driving(leg: f32) -> f32 {
-        let (tread, lift) = Self::tread(leg);
-        -tread * (1.0 - lift.clamp(0.0, 1.0))
-    }
-
-    /// **How far this knee is bent through a side-step**, in radians: the
-    /// soft carriage, the pick-up on the swing, and the push.
-    ///
-    /// One function because four things need the same answer and they
-    /// cannot be allowed to disagree — the knee itself, the height the bend
-    /// costs ([`Joint::rise`]), the hip it lists
-    /// ([`Posture::list`]) and the leg length [`Joint::abduct`] solves the
-    /// splay against. A knee written into the pose and forgotten by the
-    /// other three puts a foot through the turf, which is the fault every
-    /// one of those exists to prevent.
-    /// ⚠ **The stance bend only — the swing leg's PICK-UP is not in here,
-    /// and must not be.** Everything that reads this is levelling him
-    /// against the GROUND, and a foot in the air is not on the ground: fold
-    /// its knee into `leg_reach` and `Posture::list` drops that hip to go and
-    /// find turf it is deliberately clear of, which cancels most of the lift
-    /// (measured: the swing foot came up 4.1 cm instead of 6.5). The pick-up
-    /// is added at the knee itself, where it belongs.
-    fn shuffle_knee(gait: &Gait, side: f32) -> f32 {
-        let leg = if side < 0.0 {
-            gait.phase + PI
-        } else {
-            gait.phase
-        };
-        Self::sidling(gait) * Self::SHUFFLE_KNEE * (1.0 - Self::SHUFFLE_PUSH * Self::driving(leg))
-    }
-
-    /// **How far below the hip one foot reaches**, in metres — the leg's own
-    /// length, folded by its knee and tilted by its splay.
-    ///
-    /// The single place the lateral gait's geometry is worked out. It used
-    /// to be two: `splay_drop` knew about the abduction and `shuffle_drop`
-    /// about a knee that was the same constant for both legs, and the moment
-    /// the two knees stopped being equal that split stopped being able to
-    /// express the answer.
-    fn leg_reach(gait: &Gait, side: f32) -> f32 {
-        // Thigh and shin are the same length here, so the fold is isosceles
-        // and the shortening is exact.
-        Self::folded(gait, side) * Self::abduct(gait, side).cos()
-    }
-
-    /// …and the same leg before it is tilted, which is what
-    /// [`Joint::abduct`] has to solve the splay against: `L·sin θ` is only
-    /// the foot's offset if `L` is the leg he is actually standing on.
-    fn folded(gait: &Gait, side: f32) -> f32 {
-        Physique::LEG * (Self::shuffle_knee(gait, side) * 0.5).cos()
     }
 
     const SPINE_ABSORBS: f32 = 0.25;
@@ -7484,7 +6648,6 @@ impl Carriage {
 struct Pose<'a> {
     gait: &'a Gait,
     posture: &'a Posture,
-    leg: f32,
     standing: f32,
     weight: f32,
     leading: f32,
@@ -8244,13 +7407,24 @@ pub(crate) mod preview {
 
 #[cfg(test)]
 mod tests {
+    fn knee_fold(gait: &Gait, phase: f32) -> f32 {
+        Stride::plan(&Gait { phase, ..*gait }).steps[1].knee
+    }
+
+    fn ankle_pitch(gait: &Gait, phase: f32) -> f32 {
+        Stride::plan(&Gait { phase, ..*gait }).steps[1]
+            .ankle
+            .to_euler(EulerRot::XYZ)
+            .0
+    }
+
     #[test]
     fn sprinters_roll_the_ankle_into_support_without_snapping() {
         // Use the same sampling rate and limit as the replay census.
         for speed in [6.0, 7.5, 8.25, 8.75] {
             let gait = striding_at(speed, 0.0);
             let step = gait.cadence / 60.0;
-            let pitch = |phase| Joint::ankle_pitch(&gait, phase);
+            let pitch = |phase| ankle_pitch(&gait, phase);
             let mut peak = 0.0_f32;
             for sample in 0..360 {
                 let at = sample as f32 * TAU / 360.0;
@@ -8288,7 +7462,7 @@ mod tests {
             let gait = striding_at(speed, 0.0);
             for index in 0..720 {
                 let phase = index as f32 * TAU / 720.0;
-                for sample in [Joint::tucking, Joint::ankle_pitch] {
+                for sample in [knee_fold, ankle_pitch] {
                     let at = sample(&gait, phase);
                     let before = sample(&gait, phase - h);
                     let after = sample(&gait, phase + h);
@@ -8412,10 +7586,9 @@ mod tests {
         // At the shoulder's reversal the elbow must still be moving.
         let shoulder_peak =
             FRAC_PI_2 + Joint::ARM_LAG + Joint::arm_response(&gait, Posture::ARM_PERIODS[0]).1;
-        let posture = Posture::of(&gait);
-        let elbow_velocity = (posture.arm_swing(shoulder_peak + 0.01, 2)
-            - posture.arm_swing(shoulder_peak - 0.01, 2))
-            / 0.02;
+        // Isolate the fundamental response from the sprint harmonic.
+        let elbow = |phase| ArmSwing::response(&Gait { phase, ..gait }, 0.)[1][1];
+        let elbow_velocity = (elbow(shoulder_peak + 0.01) - elbow(shoulder_peak - 0.01)) / 0.02;
         assert!(
             elbow_velocity > 0.2,
             "the arm still moves as one rigid lever"
@@ -9803,10 +8976,7 @@ mod tests {
         );
     }
 
-    /// Nothing in this rig does ground contact — the body rides at a fixed
-    /// hip height and the legs swing under it — so the one thing a new leg
-    /// joint can break is the turf line. The foot may not dig further into
-    /// the grass than the old welded boot did.
+    /// Check the free stride before the actor applies planted contacts.
     #[test]
     fn the_rolling_foot_does_not_dig_into_the_turf() {
         let lowest = |spring: f32| {
@@ -10056,9 +9226,8 @@ mod tests {
         );
     }
 
-    /// Anything in this rig that bends a leg has to pay for the height it
-    /// costs, or the boots hang over the grass. Same rule `SET_DROP` and
-    /// `CARRY_DROP` exist for; the slump bends a knee too.
+    /// The hips must drop as the knees bend during a slump so both
+    /// boots stay on the ground.
     #[test]
     fn the_slump_keeps_his_boots_on_the_grass() {
         for hands in [0.0f32, 1.0] {
@@ -10332,6 +9501,84 @@ mod tests {
 
     /// A throw-in is taken with BOTH hands, over the head, off both feet —
     /// which is the whole reason it cannot borrow a goalkeeper's throw.
+    #[test]
+    fn aerial_balance_and_release_override_incidental_arm_motion() {
+        for swing in [-0.8, -0.3, 0., 0.25] {
+            let throw = Gait {
+                pointing: 1.,
+                urging: 0.8,
+                phase: 1.2,
+                run: 0.5,
+                ..tossing(swing)
+            };
+            let [left, right] = [-1., 1.].map(|s| Physique::palm(s, throw));
+            assert!((left.y - right.y).abs() < 0.01 && (left.z - right.z).abs() < 0.01);
+            assert!(
+                (0.18..0.34).contains(&right.distance(left)),
+                "{swing}: {left:?} {right:?}"
+            );
+            for side in [-1., 1.] {
+                let wrist = |pose| step(Limb::Wrist, side, Vec3::ZERO, pose).rotation;
+                assert!(wrist(throw).angle_between(wrist(tossing(swing))) < 0.001);
+            }
+        }
+        let header = Gait {
+            keeper: 0.,
+            jump: 0.8,
+            ..nodding(0.)
+        };
+        let landed = Gait {
+            land: 1.,
+            ..Gait::resting()
+        };
+        let span = |g| Physique::palm(1., g).distance(Physique::palm(-1., g));
+        assert!(span(header) > span(landed) && span(landed) > span(Gait::resting()));
+        let knee = |g| {
+            step(Limb::Knee, 1., Vec3::ZERO, g)
+                .rotation
+                .angle_between(Quat::IDENTITY)
+        };
+        assert!(knee(landed) > knee(Gait::resting()) + 0.3);
+    }
+
+    #[test]
+    #[ignore = "writes header and throw-in approach and recovery to MATCH_FIGURE_DUMP"]
+    fn dump_aerial_actions() {
+        use super::preview::{Canvas, Lens, figure};
+        let directory = var("MATCH_FIGURE_DUMP").unwrap();
+        let mut meshes = Drafts::default();
+        let parts = BodyParts::tailor(&mut meshes, Grain::FULL);
+        let mut sheet = Vec::new();
+        for header in [true, false] {
+            let mut row = vec![0; 280 * 6 * 384 * 4];
+            for (i, phase) in [-0.8, -0.35, 0., 0.50, 0.9, 1.].into_iter().enumerate() {
+                let gait = if header {
+                    Gait {
+                        keeper: 0.,
+                        jump: [0.2, 0.75, 1., 0.55, 0., 0.][i],
+                        land: [0., 0., 0., 0., 0.85, 0.15][i],
+                        ..nodding(phase)
+                    }
+                } else {
+                    tossing(phase)
+                };
+                let mut canvas = Canvas::new(280, 384);
+                let lens = Lens {
+                    bearing: 0.86,
+                    bottom: -0.1,
+                    top: 2.26,
+                };
+                figure(&mut canvas, &lens, &meshes, &parts, gait);
+                for (line, pixels) in canvas.pixels().as_chunks::<1120>().0.iter().enumerate() {
+                    let offset = (line * 6 + i) * 1120;
+                    row[offset..offset + 1120].copy_from_slice(pixels);
+                }
+            }
+            sheet.extend(row);
+        }
+        write(Path::new(&directory).join("aerial.rgba"), sheet).unwrap();
+    }
+
     #[test]
     fn a_throw_in_uses_both_hands() {
         // Shoulder height, which is the line the ball must never drop below on
@@ -12473,10 +11720,10 @@ mod tests {
                  {:+.2}/{:+.2} m)",
                 step(Limb::Hip, 1.0, hip_at, gait).translation.y,
                 Physique::HIP,
-                Joint::settle(&gait).0,
+                -Stride::plan(&gait).shift.y,
                 Joint::loading(&gait),
                 Joint::stepping(&gait),
-                Joint::tucking(&gait, PI).to_degrees(),
+                knee_fold(&gait, PI).to_degrees(),
                 fall.contact(),
                 100.0 * fall.contact() / TAU,
                 boot(1.0, striding_at(speed, fall.planted)).z,
@@ -12506,6 +11753,7 @@ mod tests {
                     fold: turn.z,
                     lift: 0.0,
                     weight: 1.0,
+                    yaw: 0.,
                 };
                 let landed = Physique::legs(&held, &posture)[index].sole;
                 assert!(

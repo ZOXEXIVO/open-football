@@ -17,6 +17,8 @@ mod delivery_census_tests;
 mod door_contract_tests;
 mod effort_appetite_tests;
 mod engagement_contract_tests;
+#[cfg(not(any(feature = "match-logs", feature = "match-stub")))]
+mod engine_timing;
 mod fatigue_calibration_tests;
 mod fixture_environment_tests;
 mod fixture_seed_tests;
@@ -35,8 +37,8 @@ mod international_recording_tests;
 mod keeper_body_tests;
 mod keeper_census_tests;
 mod keeper_law_tests;
-mod keeper_punt_tests;
 mod keeper_motion_tests;
+mod keeper_punt_tests;
 mod keeper_read_tests;
 mod keeper_release_tests;
 mod keeper_save_contact_tests;

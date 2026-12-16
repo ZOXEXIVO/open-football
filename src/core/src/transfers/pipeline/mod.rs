@@ -46,6 +46,7 @@ use crate::transfers::scouting::watch::youth::YouthLead;
 use crate::transfers::squad::ledger::SellListEntry;
 use crate::transfers::squad::plan::{BriefSlot, BriefTier, RecruitmentBrief};
 use crate::transfers::squad::promotion::PromotionReview;
+use crate::transfers::squad::sale::PublicSale;
 use crate::transfers::view::world::WorldPool;
 use crate::transfers::{MarketMap, ScoutingRegion};
 use crate::{
@@ -2022,6 +2023,8 @@ pub struct ClubTransferPlan {
     /// nothing else. No `Lst` status, no public event, no override of the
     /// squad-asset protections.
     pub sell_list: Vec<SellListEntry>,
+    /// Only current, player-specific grounds can authorise an advertisement.
+    pub(crate) public_sales: FxHashMap<u32, PublicSale>,
     /// Date the ledger was last priced. Shares the planner's cadence.
     pub last_ledger_date: Option<NaiveDate>,
 }
@@ -2988,6 +2991,7 @@ impl ClubTransferPlan {
             watchlist: Vec::new(),
             file_readings: FxHashMap::default(),
             sell_list: Vec::new(),
+            public_sales: FxHashMap::default(),
             last_ledger_date: None,
         }
     }
@@ -3223,8 +3227,7 @@ impl ClubTransferPlan {
         self.archive_reports_to_shadow();
 
         self.transfer_requests.clear();
-        self.loan_leads.clear();
-        self.loan_visits.clear();
+        // Visits and leads keep their own expiry and are rechecked against the current request.
         self.scouting_assignments.clear();
         self.scouting_reports.clear();
         self.shortlists.clear();

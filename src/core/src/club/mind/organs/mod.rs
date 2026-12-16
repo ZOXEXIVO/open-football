@@ -45,7 +45,7 @@ pub use memory::{
 /// club that owns him changed, and whether the club he walked out of is
 /// now a former club — and saying those two things directly is what
 /// keeps the mind free of `if is_loan` branches.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SpellChange {
     /// The club whose episodes become "the place I used to be". 0 when
     /// there is none: a loan out leaves nothing former behind, because
@@ -53,15 +53,30 @@ pub struct SpellChange {
     pub former_club_id: u32,
     /// What the move replaced.
     pub changed: SubjectMask,
+    /// The playing spell can differ from employment on either side of a loan.
+    pub leaving_club: u32,
+    pub leaving_division: u16,
+    pub playing_club: u32,
+    pub playing_country: u32,
 }
 
 impl SpellChange {
+    pub fn with_playing_move(mut self, from: u32, division: u16, to: u32, country: u32) -> Self {
+        self.leaving_club = from;
+        self.leaving_division = division;
+        self.playing_club = to;
+        self.playing_country = country;
+        self
+    }
+
     /// Sold, signed, or arriving from nowhere on a free. Ownership has
     /// changed hands, so everything changes with it.
     pub fn transfer(leaving_club_id: u32, same_league: bool) -> Self {
         SpellChange {
             former_club_id: leaving_club_id,
             changed: Self::moved(same_league).with(GoalSubject::OwningClub),
+            leaving_club: leaving_club_id,
+            ..Self::default()
         }
     }
 
@@ -76,6 +91,7 @@ impl SpellChange {
         SpellChange {
             former_club_id: former_owner,
             changed: SubjectMask::of(&[GoalSubject::OwningClub]),
+            ..Self::default()
         }
     }
 
@@ -90,6 +106,7 @@ impl SpellChange {
         SpellChange {
             former_club_id: 0,
             changed: Self::moved(same_league),
+            ..Self::default()
         }
     }
 
@@ -99,6 +116,8 @@ impl SpellChange {
         SpellChange {
             former_club_id: borrowing_club_id,
             changed: Self::moved(same_league),
+            leaving_club: borrowing_club_id,
+            ..Self::default()
         }
     }
 

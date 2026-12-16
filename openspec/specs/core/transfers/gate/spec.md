@@ -267,6 +267,8 @@ The system SHALL block a permanent-move negotiation unless the buyer can fund th
 
 The staged gate SHALL distinguish a purchase for registration after the loan from an immediate purchase and from a subsequent loan enquiry. A live loan alone SHALL cap immediate execution. It SHALL NOT cap a valid future purchase at private scouting. Identical parties, evidence, dates and terms SHALL yield the same stage and reason through every route. The gate SHALL apply the existing standing tests, ownership, willingness, fit, affordability, market calendars, registration and personal terms to the relevant action and date.
 
+During a loan in which the player's value has risen, the borrower and covered third clubs SHALL be able to pursue a private purchase for delivery after the spell. A buyer able to meet the current valuation SHALL be able to prepare the bid. An actual qualifying bid SHALL satisfy the owner's willingness to sell even under a plan to retain the player. A private opportunity SHALL confer no public sale status. Contract rights, prior commitments, buyer eligibility and the player's decision SHALL remain independent.
+
 #### Scenario: G01 The owner is open to a future sale
 
 - **WHEN** a Serie B club can afford and register the player at the proposed date, the owner can sell and both parties are willing
@@ -279,7 +281,7 @@ The staged gate SHALL distinguish a purchase for registration after the loan fro
 
 #### Scenario: G03 The parent protects a successor
 
-- **WHEN** the parent intends to keep the player and the borrower has classified him as surplus
+- **WHEN** the parent intends to keep the player and the borrower has classified him as surplus without any independent basis for overriding the owner's protection
 - **THEN** the borrower's opinion gives no sale authority and eligible observers can remain at private scouting
 
 #### Scenario: G04 The borrower wants to keep him
@@ -311,3 +313,9 @@ The staged gate SHALL distinguish a purchase for registration after the loan fro
 
 - **WHEN** a second potential borrower has a suitable future role during the spell
 - **THEN** it can register a nonbinding enquiry and re-evaluate after return, with no overlapping loan registration, promise of availability or displacement of a permanent commitment
+
+#### Scenario: A protected player appreciates on loan
+
+- **WHEN** a covered buyer has a suitable job, can fund the player's full terms and offers his increased current value during an eligible period for an admissible future registration
+- **THEN** the offer reaches the owner despite its intention to keep him and the absence of a public listing
+- **AND** neither an immediate purchase during the loan nor an incompatible signed commitment is permitted

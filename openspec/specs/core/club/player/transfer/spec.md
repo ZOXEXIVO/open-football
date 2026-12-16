@@ -244,9 +244,11 @@ be withdrawn as for any request that ends. What he wants SHALL NOT change becaus
 
 ### Requirement: A player can follow up an unanswered request for football
 
-A player SHALL be able to take a due career decision to the manager while loan-listed if no agreement answers it. The manager SHALL address the actual request through an attainable role and review, a search for a suitable loan, consideration of a permanent departure, or a reason for declining and a next decision date. The player's record SHALL distinguish a private intention, a conversation, the answer, a formal transfer request and the outcome. A listing initiated by the club alone SHALL confer no player consent.
+A player SHALL be able to take a due career decision to the manager while loan-listed or for sale if no agreement answers it. The manager SHALL address the actual request through an attainable role and review, a search for a suitable loan, consideration of a permanent departure, or a reason for declining and a next decision date. The player's record SHALL distinguish a private intention, a conversation, the answer, a formal transfer request and the outcome. A listing initiated by the club alone SHALL confer no player consent.
 
 An expressed preference to move down for regular football SHALL inform which admissible offers the player considers and, if it persists, his existing request for first-team football. Ordinary cooldowns, existing grievance and request periods, live commitments, withdrawal and the player's right to decline SHALL apply. A loan enquiry alone SHALL NOT make a formal transfer request.
+
+At a due review the player SHALL distinguish a preference for a permanent job with a loan as an acceptable alternative from an insistence on permanent departure. A request for first-team football, an unanswered search or unhappiness alone SHALL NOT imply refusal of a loan or authority to advertise a sale. The manager SHALL consider an acceptable placement even while willing to hear private bids. An explicit decision to reject loans, a credible current home trial, required cover or a conflicting agreed move SHALL still prevent an incompatible search.
 
 #### Scenario: Already listed and still waiting
 
@@ -257,8 +259,14 @@ An expressed preference to move down for regular football SHALL inform which adm
 #### Scenario: The player wants to leave permanently
 
 - **WHEN** a blocked player maintains a wish to move down for regular football for the ordinary two-week period, no trial is in progress and no other reason has already opened a request
-- **THEN** he makes one request for first-team football and his owner reassesses the loan plan and a permanent listing before the next viable window
-- **AND** if the club decides to sell, the obsolete loan search yields to the sale under the existing listing rules
+- **THEN** he makes one request for first-team football and his owner reassesses the loan plan and opportunities for a permanent move before the next viable window
+- **AND** if he insists on leaving permanently and rules out loans, the owner ends uncommitted loan work and honours the request to sell
+
+#### Scenario: He prefers a lasting job but would take a season of starts
+
+- **WHEN** a blocked player asks to move down for regular football, names a loan as an acceptable alternative and his club approves the search
+- **THEN** the manager can seek that placement and consider private bids without a public sale listing or a second transfer request
+- **AND** the request, review date and right to decline a specific offer survive a change of squad
 
 #### Scenario: A smaller club offers an immediate job
 

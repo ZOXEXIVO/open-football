@@ -294,6 +294,12 @@ fn simultaneous_expiries_share_headroom_and_release_a_refused_raise() {
             &structure,
         )
         .unwrap();
+        let owner = quote.renewing_club.unwrap();
+        assert_eq!(owner.id, club.id);
+        assert_eq!(
+            owner.standing,
+            Some(main.reputation.market_value_score() as f32 / 10_000.0)
+        );
         let raise = quote.salary - 10_000;
         // The anchor has an outstanding offer of its own.
         let budget = structure.current_bill + 100_000 + raise;

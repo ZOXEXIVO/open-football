@@ -93,6 +93,7 @@ impl Player {
             .any(|item| item.statistics.total_games() > 0);
         let mut situation = self.mind_situation(date, place.country_id, place.country_code);
         situation.club_reputation = place.club_standing;
+        situation.has_club_standing = place.club_standing > 0.0;
         situation.division_reputation = place.division_reputation;
         situation.own_level = AbilityEstimator::observable_level(self);
         situation.ceiling = PotentialEstimator::observable_ceiling(self, date);
@@ -119,7 +120,8 @@ impl Country {
         let (country_id, country_code) = (self.id, self.code.clone());
         for club in &mut self.clubs {
             let main = club.teams.main();
-            let club_standing = main.map_or(0.0, |t| t.reputation.overall_score());
+            let club_standing =
+                main.map_or(0.0, |t| t.reputation.market_value_score() as f32 / 10_000.0);
             let division_reputation = main
                 .and_then(|t| t.league_id)
                 .and_then(|id| leagues.get(&id).copied())

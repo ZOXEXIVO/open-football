@@ -113,16 +113,20 @@ impl Fabric {
                 let u = (x as f32 + 0.5) / 64.;
                 let v = (y as f32 + 0.5) / 32.;
                 let wrap = (TAU * (u - 0.25)).cos();
-                let panel = (1. - (v - 0.49 - wrap * 0.18).abs() * 18.).max(0.);
-                let lace = if wrap > 0.84 && v > 0.72 && y % 3 == 1 {
-                    0.13
+                let line = |center: f32, width: f32| (1. - (v - center).abs() / width).max(0.);
+                let seam = line(0.39 + 0.22 * wrap, 0.038);
+                let heel = (0.5 - wrap).clamp(0., 1.) * line(0.62, 0.22);
+                let tongue = ((wrap - 0.78) * 8.).clamp(0., 1.);
+                let crossing = (u - 0.25).abs() * 2.8;
+                let laces = ((TAU * (v * 8. + crossing)).cos() * 1.8).clamp(0., 1.);
+                let light = if v < 0.14 {
+                    0.35 + 0.28 * line(0.115, 0.035)
+                } else if v > 0.91 {
+                    0.44
+                } else if v > 0.47 && wrap > 0.78 {
+                    0.75 + tongue * (0.46 * laces - 0.21)
                 } else {
-                    0.
-                };
-                let light = if v < 0.18 {
-                    0.53
-                } else {
-                    0.82 + 0.13 * panel + lace
+                    0.93 - 0.32 * seam - 0.28 * heel - 0.24 * line(0.21, 0.032)
                 };
                 let ink = (light * 255.) as u8;
                 pixels.extend_from_slice(&[ink, ink, ink, 255]);

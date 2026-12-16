@@ -1,9 +1,10 @@
 //! Candidate checks can repeat for the same player, club and day. Count actual
 //! negotiations and registrations separately by their identities in the market.
-use crate::PlayerPositionType;
+use crate::club::player::mind::objective::Action;
 use crate::transfers::pipeline::TransferRequest;
 #[cfg(any(feature = "career-census", test))]
 use crate::transfers::pipeline::trace::TransferTrace;
+use crate::{Player, PlayerPositionType, TeamType};
 use chrono::NaiveDate;
 #[cfg(any(feature = "career-census", test))]
 use std::sync::OnceLock;
@@ -146,6 +147,17 @@ impl LoanLook {
 /// Independent from the compact mask of repeated candidate checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outreach {
+    Plan {
+        squad: TeamType,
+        position: PlayerPositionType,
+        action: Option<Action>,
+        alternative: Option<Action>,
+        player_review: Option<NaiveDate>,
+        decision: &'static str,
+        grounds: &'static str,
+        next: Option<NaiveDate>,
+    },
+    LeadEnded(&'static str),
     Screen {
         position: PlayerPositionType,
         league: u32,
@@ -179,6 +191,36 @@ pub enum Outreach {
 static OUTREACH: OnceLock<fn(LoanLook, Outreach)> = OnceLock::new();
 
 impl LoanLook {
+    pub(crate) fn review(
+        day: NaiveDate,
+        owner: u32,
+        squad: TeamType,
+        player: &Player,
+        decision: &'static str,
+        grounds: &'static str,
+        next: Option<NaiveDate>,
+    ) {
+        #[cfg(any(feature = "career-census", test))]
+        if let Some(record) = OUTREACH.get() {
+            let aim = player.mind.career.objective;
+            record(
+                Self::new(day, LoanRoute::Invitation, player.id, owner, 0),
+                Outreach::Plan {
+                    squad,
+                    position: player.position(),
+                    action: aim.map(|a| a.action),
+                    alternative: aim.and_then(|a| a.fallback),
+                    player_review: aim.map(|a| a.review),
+                    decision,
+                    grounds,
+                    next,
+                },
+            );
+        }
+        #[cfg(not(any(feature = "career-census", test)))]
+        let _ = (day, owner, squad, player, decision, grounds, next);
+    }
+
     pub(crate) fn screen(self, position: PlayerPositionType, division: impl FnOnce() -> (u32, u8)) {
         #[cfg(any(feature = "career-census", test))]
         if let Some(record) = OUTREACH.get() {

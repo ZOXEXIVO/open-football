@@ -126,6 +126,12 @@ impl SquadApply {
         value: CurrencyValue,
         date: NaiveDate,
     ) -> bool {
+        let Some(approval) = club.transfer_plan.public_sales.get(&player_id) else {
+            return false;
+        };
+        if approval.reason() != reason || approval.since > date || date > approval.review {
+            return false;
+        }
         let Some(team) = club.teams.find_mut(team_id) else {
             return false;
         };
@@ -252,8 +258,8 @@ mod tests {
         assert_eq!(
             first,
             ApplyReport {
-                applied: 2,
-                skipped: 0
+                applied: 1,
+                skipped: 1
             }
         );
         let second = SquadApply::apply(&mut club, &actions);
@@ -266,15 +272,10 @@ mod tests {
         );
 
         let team = club.teams.main().expect("main team");
-        assert!(team.transfer_list.contains(7));
-        assert_eq!(team.transfer_list.listed_player_ids(), vec![7]);
-        assert!(
-            team.players
-                .find(7)
-                .expect("player")
-                .statuses
-                .has(PlayerStatusType::Lst)
-        );
+        assert!(!team.transfer_list.contains(7));
+        let p = team.players.find(7).unwrap();
+        assert!(!p.statuses.has(PlayerStatusType::Lst));
+        assert_eq!(p.assigned_side_on(date()), Some(team_id));
     }
 
     #[test]

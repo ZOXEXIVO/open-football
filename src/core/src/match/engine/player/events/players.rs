@@ -105,7 +105,6 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
-use crate::r#match::player::strategies::players::skills::SkillCurve;
 use crate::r#match::shared_states::{BlockChallenge, ChallengeKind, TackleOutcome};
 use crate::r#match::{
     ChanceDetail, GoalDetail, GoalPosition, HighlightSelector, MatchContext, MatchField,
@@ -1946,7 +1945,7 @@ impl PlayerEventDispatcher {
                     miss,
                     pace,
                     arrives,
-                    1.0,
+                    0.0,
                     read,
                     delivery,
                     InterceptionContest::is_set_for_it(perp),
@@ -2813,16 +2812,15 @@ impl PlayerEventDispatcher {
         if let Some(player) = field.get_player_mut(player_id) {
             player.on_tackle_won(zone);
         }
-        // Failed-dribble producer: the carrier lost a 1-v-1 to the
-        // tackler. Real engine doesn't separately resolve dribble
-        // duels in live play, so we use the tackle outcome as a
-        // proxy. This also gives the rating helper a non-zero
-        // attempted_dribbles signal for fullbacks / wingers who get
-        // tackled while attacking.
+        // A player dispossessed while shielding or preparing to pass
+        // has not necessarily tried to dribble past the tackler.
         if let Some(dispossessed) = dispossessed_id
+            && field.ball.carry_owner == Some(dispossessed)
+            && field.ball.challenged_by(player_id)
             && let Some(p) = field.get_player_mut(dispossessed)
         {
             p.statistics.add_failed_dribble();
+            field.ball.carry_opponents = [None; 3];
         }
         let carrier_velocity = dispossessed_id
             .and_then(|id| field.get_player(id))
@@ -4348,7 +4346,7 @@ impl PlayerEventDispatcher {
             &field.players,
         );
         let traffic_lifted = event_model.cross_type.is_none()
-            && traffic.nearest <= Self::LIFT_TRIGGER_DISTANCE
+            && traffic.nearest < f32::MAX
             && !matches!(
                 trajectory_type,
                 TrajectoryType::Ground | TrajectoryType::LowDriven
@@ -4538,17 +4536,27 @@ impl PlayerEventDispatcher {
         horizontal_direction * (Ball::pass_pace(distance, conditions) * skill_modifier)
     }
 
-    /// How far down the lane a body has to be to count as stood at the
-    /// passer's feet. 40u = 5 m: within one defensive stride.
-    const LIFT_TRIGGER_DISTANCE: f32 = 40.0;
+    /// There must be room to clip the ball over a marker. Estimate its
+    /// height at the crossing from the same parabola the kick uses.
+    fn lift_over_marker(distance: f32, along: f32, skills: &PassSkills) -> f32 {
+        if along <= 0.0 || along >= distance {
+            return 0.0;
+        }
+        let shape = if distance < 200.0 {
+            TrajectoryType::Chip
+        } else {
+            TrajectoryType::MediumArc
+        };
+        let share = along / distance;
+        let height = 4.0 * share * (1.0 - share) * Self::target_apex(shape, distance);
+        let clearance = ((height - 1.0) / 1.5).clamp(0.0, 1.0);
+        let execution = (skills.technique + skills.passing) * 0.5;
+        clearance * skills.vision * execution
+    }
 
     /// Pick the shape of a pass from how far it has to travel and whether
-    /// a body is stood in the line of it. Distance is the one continuous
-    /// signal: inside 25 m the ball is rolled or driven, and from there the
-    /// odds of lifting it climb to a certainty at 60 m. A body at the
-    /// passer's feet does not put the ball in the air on its own — the dink
-    /// over him is a vision-and-touch minority; most players slide it past
-    /// him on the deck and let the interception model settle it.
+    /// a body is stood in the line of it. When clear, the odds of lifting
+    /// the pass increase with its length from 25 to 60 metres.
     fn select_trajectory_type_contextual(
         horizontal_distance: f32,
         skills: &PassSkills,
@@ -4559,7 +4567,6 @@ impl PlayerEventDispatcher {
         players: &[MatchPlayer],
     ) -> TrajectoryType {
         let traffic = Self::scan_passing_lane(from_position, to_position, passer_team_id, players);
-        let pressed_lane = traffic.nearest <= Self::LIFT_TRIGGER_DISTANCE;
         let metres = horizontal_distance * 0.125;
 
         // 0 at 25 m → 1 at 60 m.
@@ -4569,13 +4576,13 @@ impl PlayerEventDispatcher {
         // Of the balls on the deck, the drive takes over from the roll.
         let drive = ((metres - 12.0) / 20.0).clamp(0.0, 1.0);
 
-        if pressed_lane {
-            // A dink is a short-range answer: past 25 m the ball that goes
-            // over him is the long ball below, not a chip.
-            let vision_p = SkillCurve::new(skills.vision * 20.0, 14.0, 0.6).probability();
-            if rng.bernoulli(vision_p * 0.30 * (1.0 - air)) {
-                return TrajectoryType::Chip;
-            }
+        let lift = Self::lift_over_marker(horizontal_distance, traffic.nearest, skills);
+        if lift > 0.0 && rng.bernoulli(lift * (1.0 - air)) {
+            return if metres < 25.0 {
+                TrajectoryType::Chip
+            } else {
+                TrajectoryType::MediumArc
+            };
         }
 
         if rng.bernoulli(air) {
@@ -4599,9 +4606,7 @@ impl PlayerEventDispatcher {
 
     /// How far down the passing lane the closest opponent stands.
     ///
-    /// Whether a body matters depends on whether it is at the passer's
-    /// feet or thirty yards away — see `LIFT_TRIGGER_DISTANCE` in
-    /// `select_trajectory_type_contextual`.
+    /// Only active opponents can contest a delivery.
     fn scan_passing_lane(
         from_position: &Vector3<f32>,
         to_position: &Vector3<f32>,
@@ -4619,7 +4624,7 @@ impl PlayerEventDispatcher {
         let mut traffic = LaneTraffic::default();
         for player in players {
             // Only count opponents
-            if player.team_id == passer_team_id {
+            if player.team_id == passer_team_id || player.off_pitch {
                 continue;
             }
 
@@ -9607,6 +9612,19 @@ mod pass_ballistics_tests {
     /// Peak height in metres.
     fn apex(v: &Vector3<f32>) -> f32 {
         Ball::apex_for_launch(v.z)
+    }
+
+    #[test]
+    fn a_skillful_passer_can_clip_over_a_marker_when_the_arc_clears_him() {
+        let lift = PlayerEventDispatcher::lift_over_marker;
+        let mut passer = skills();
+        let middle = lift(160.0, 80.0, &passer);
+        assert!(middle > 0.0 && middle < 1.0);
+        assert_eq!(lift(160.0, f32::MAX, &passer), 0.0);
+        assert_eq!(lift(160.0, 4.0, &passer), 0.0);
+        assert_eq!(lift(160.0, 156.0, &passer), 0.0);
+        passer.vision *= 0.5;
+        assert!(lift(160.0, 80.0, &passer) < middle);
     }
 
     #[test]

@@ -182,9 +182,9 @@ impl Stadium {
             }
         }
         gl.clear_color(0.024, 0.025, 0.029, 1.);
-        self.targets.begin()?;
+        let size = self.targets.begin()?;
         let daylight = self.daylight.as_ref().ok_or("missing daylight")?;
-        daylight.begin(surface, projection, eye, self.shadow.as_ref())?;
+        daylight.begin(surface, size, projection, eye, self.shadow.as_ref())?;
         self.ground.draws.draw(surface, Held::Ground, |m| {
             daylight.material(gl, m, self.sample_count)
         })?;

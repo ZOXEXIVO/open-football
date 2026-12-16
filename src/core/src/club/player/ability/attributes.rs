@@ -138,8 +138,9 @@ impl PlayerAttributes {
         }
     }
 
+    #[inline]
     pub fn condition_percentage(&self) -> u32 {
-        (self.condition as f32 * 100.0 / CONDITION_MAX_VALUE as f32).floor() as u32
+        self.condition.max(0) as u32 * 100 / CONDITION_MAX_VALUE as u32
     }
 
     /// Set an injury on this player, calculating a random duration within the injury's range.
@@ -310,6 +311,20 @@ mod tests {
         player_attributes.condition = 9500;
         player_attributes.rest(1000);
         assert_eq!(player_attributes.condition, CONDITION_MAX_VALUE);
+    }
+
+    #[test]
+    fn condition_percentage_matches_floored_percentage_for_every_input() {
+        let mut attributes = default_attrs();
+        for condition in i16::MIN..=i16::MAX {
+            attributes.condition = condition;
+            let expected = (condition as f32 * 100.0 / CONDITION_MAX_VALUE as f32).floor() as u32;
+            assert_eq!(
+                attributes.condition_percentage(),
+                expected,
+                "condition {condition}"
+            );
+        }
     }
 
     #[test]

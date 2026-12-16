@@ -6,7 +6,7 @@ use crate::render::mesh::{Indices as Elements, Mesh as SurfaceMesh};
 use crate::render::shadow::SUN as SUN_DIRECTION;
 use crate::scene::crowd::{Stand, Stature, Terrace, Throng};
 use crate::scene::field::Field;
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec4};
 #[cfg(test)]
 use std::env::var;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -20,8 +20,10 @@ mod field_review;
 
 mod surface;
 mod terracing;
+mod wear;
 use crate::scene::crowd::Seating;
 use surface::Surface;
+use wear::Wear;
 pub(crate) mod ground;
 pub(crate) mod terraces;
 use terracing::Terracing;
@@ -202,7 +204,7 @@ impl Stands {
 struct LineMesh {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
+    edges: Vec<[f32; 4]>,
     indices: Vec<u32>,
     height: f32,
     half_width: f32,
@@ -213,7 +215,7 @@ impl LineMesh {
         LineMesh {
             positions: Vec::new(),
             normals: Vec::new(),
-            uvs: Vec::new(),
+            edges: Vec::new(),
             indices: Vec::new(),
             height,
             half_width: width * 0.5,
@@ -227,16 +229,30 @@ impl LineMesh {
         if direction == Vec2::ZERO {
             return;
         }
-        let across = Vec2::new(-direction.y, direction.x) * self.half_width;
+        let across = Vec2::new(-direction.y, direction.x);
         let from = from - direction * self.half_width;
         let to = to + direction * self.half_width;
 
-        let base = self.positions.len() as u32;
-        for corner in [from - across, from + across, to + across, to - across] {
-            self.push_vertex(corner);
+        self.strip([(from, across), (to, across)], Field::HALF_WIDTH);
+    }
+
+    /// Share the edges between adjacent quads so translucent pixels at
+    /// arc joins are painted exactly once.
+    fn strip(&mut self, points: impl IntoIterator<Item = (Vec2, Vec2)>, limit: f32) {
+        for (i, (centre, across)) in points.into_iter().enumerate() {
+            for side in [-1., 1.] {
+                let normal = across * side;
+                // XZ points outwards. Y caps expansion before an arc folds
+                // over its centre. W converts signed metres to half-widths.
+                let edge = [normal.x, limit, normal.y, side / self.half_width];
+                self.push_vertex(centre + normal * self.half_width, edge);
+            }
+            if i > 0 {
+                let a = self.positions.len() as u32 - 4;
+                self.indices
+                    .extend_from_slice(&[a, a + 1, a + 3, a, a + 3, a + 2]);
+            }
         }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     fn rectangle(&mut self, centre: Vec2, size: Vec2) {
@@ -255,13 +271,12 @@ impl LineMesh {
     /// Angles run from the +X axis toward +Z.
     fn arc(&mut self, centre: Vec2, radius: f32, from: f32, to: f32) {
         let steps = (((to - from).abs() / TAU) * 96.0).ceil().max(2.0) as usize;
-        let mut previous = centre + Vec2::from_angle(from) * radius;
-        for step in 1..=steps {
+        let points = (0..=steps).map(|step| {
             let angle = from + (to - from) * (step as f32 / steps as f32);
-            let point = centre + Vec2::from_angle(angle) * radius;
-            self.segment(previous, point);
-            previous = point;
-        }
+            let radial = Vec2::from_angle(angle);
+            (centre + radial * radius, radial)
+        });
+        self.strip(points, radius - self.half_width);
     }
 
     fn circle(&mut self, centre: Vec2, radius: f32) {
@@ -272,10 +287,10 @@ impl LineMesh {
     fn spot(&mut self, centre: Vec2, radius: f32) {
         const STEPS: usize = 16;
         let hub = self.positions.len() as u32;
-        self.push_vertex(centre);
+        self.push_vertex(centre, [0.; 4]);
         for step in 0..=STEPS {
             let angle = TAU * (step as f32 / STEPS as f32);
-            self.push_vertex(centre + Vec2::from_angle(angle) * radius);
+            self.push_vertex(centre + Vec2::from_angle(angle) * radius, [0.; 4]);
         }
         for step in 0..STEPS as u32 {
             self.indices
@@ -283,17 +298,17 @@ impl LineMesh {
         }
     }
 
-    fn push_vertex(&mut self, point: Vec2) {
+    fn push_vertex(&mut self, point: Vec2, edge: [f32; 4]) {
         self.positions.push([point.x, self.height, point.y]);
         self.normals.push([0.0, 1.0, 0.0]);
-        self.uvs.push((point / 0.72).to_array());
+        self.edges.push(edge);
     }
 
     fn build(self) -> SurfaceMesh {
         SurfaceMesh {
             positions: self.positions,
             normals: self.normals,
-            uv: self.uvs,
+            colors: self.edges,
             indices: Some(Elements::new(self.indices)),
             ..Default::default()
         }
@@ -335,9 +350,7 @@ impl LineMesh {
 /// - **The sward itself.** Patchy cover, moss and the places it never took.
 ///   See [`Self::rough`].
 ///
-/// Everything else — the surround, the tile, the mip chain, the relief — comes
-/// along for free, because all of it is already a tint on the one sheet and
-/// the sheet is drawn in whatever green this hands it.
+/// The pitch and apron share the blade colour. Only the pitch carries traffic.
 #[derive(Clone, Copy)]
 pub struct Upkeep {
     /// 0 at a park pitch, 1 at a great ground.
@@ -351,13 +364,8 @@ impl Upkeep {
     /// How much harder a neglected pitch wears, and how much rougher its sward
     /// is, against a great ground's.
     ///
-    /// Two constants rather than one because they are two different failures.
-    /// **Wear is traffic**: the same match is played on both pitches, and what
-    /// differs is whether anybody repairs the goalmouth afterwards, so this
-    /// multiplies a field whose SHAPE is already right. **Roughness is
-    /// husbandry**: drainage, feed and the patches that never took, which is
-    /// not about where the game was played at all.
-    ///
+    /// Wear increases the pressure of foot traffic. Mottle scales colour
+    /// differences caused by drainage and growth across the whole surface.
     /// Keep surface roughness below the mowing contrast so the lanes remain
     /// readable. `the_sward_never_shouts_over_the_mow` checks the ratio in
     /// linear colour space, where the shader applies it, and also keeps a
@@ -390,8 +398,7 @@ impl Upkeep {
         Upkeep { kept }
     }
 
-    /// **The green the whole surface is drawn in** — the sheet, the stripes,
-    /// the surround and the worn patches are all tints on it.
+    /// Base grass colour shared by the pitch and its surround.
     ///
     /// Interpolated in the space both endpoints were WRITTEN in, which is the
     /// sRGB one. Neither was placed by arithmetic — each is a rendered picture
@@ -529,11 +536,6 @@ struct Pass {
     /// larger than a leaf in the tile to avoid. A phase per band breaks the
     /// columns of it; `facing` breaks the rows.
     phase: Vec2,
-    /// The two mow lines this strip lies between.
-    ///
-    /// Held as the line's INDEX rather than as a position, because a mow line
-    /// is not straight — see [`Sward::drift`].
-    lines: [usize; 2],
 }
 
 impl Pass {
@@ -543,10 +545,7 @@ impl Pass {
     /// pass than on the next — the operator's speed, how wet it was under him,
     /// how much of the last pass he overlapped — and a drone shot of any real
     /// ground shows it plainly: some stripes shout and the one beside them is
-    /// barely there. Fifteen bands laid to the same depth to four decimal
-    /// places is the most mechanical thing left on this surface once the lines
-    /// themselves have stopped being ruled, and it is the one a plan view
-    /// finds first.
+    /// barely there.
     ///
     /// A quarter either way, hashed off the band's own index so a ground looks
     /// the same every time it is built, and then **divided by its own mean
@@ -591,68 +590,58 @@ impl Pass {
                 Textures::hash(Vec2::new(line as f32, 11.0)),
                 Textures::hash(Vec2::new(line as f32, 29.0)),
             ),
-            lines: [line, line + 1],
         }
     }
 
-    /// Ground no mower ever went over: one strip of the sheet as drawn,
-    /// between two straight edges.
-    ///
-    /// Line `0` and line [`Pitch::STRIPES`] are the goal lines. They are where
-    /// the pitch stops rather than anything a mower left, so they are the two
-    /// lines in the set that do not wander — which is what lets the surround
-    /// go through the same mechanism as a band instead of round it.
+    /// Ground no mower ever went over.
     const UNMOWN: Pass = Pass {
         tint: Vec3::ONE,
         facing: 1.0,
         phase: Vec2::ZERO,
-        lines: [0, Pitch::STRIPES],
     };
 }
 
-/// The playing surface as one mesh, with the state of the grass written into
-/// its vertices.
-///
-/// [`Textures::turf`] draws a leaf and nothing larger, and says so at length:
-/// the tile repeats every two metres, and anything in it above blade scale
-/// comes back as a two-metre lattice of blotches, because the eye finds a grid
-/// at any contrast once it repeats. That note ends by saying the unevenness a
-/// real pitch has is at the scale of a penalty area, which is not something a
-/// tile can hold.
-///
-/// This is where it goes instead. A grid of vertices over the playing surface
-/// carries a field authored ONCE across the whole ground in world space — so
-/// there is nothing to repeat, and features may be any size they like. Three
-/// things ride on it:
-///
-/// - **The mow.** The stripe shade was a material each and a mesh each; it is
-///   a vertex colour now, which is what lets the rest of this share one
-///   surface with it.
-/// - **Wear.** A pitch that has had a match played on it is not uniform: the
-///   goalmouths are scuffed through, the penalty spots and the centre spot are
-///   worn discs, and those three are most of what tells a played pitch from a
-///   painted rectangle at the distance a broadcast camera watches from.
-/// - **Unevenness.** Slow variation at ten and twenty metres — a sward is
-///   laid, drained and shaded unevenly, and no real one is a single tone.
-///
-///
-/// Cost: this replaces fifteen entities with one, and the grid is some fifty
-/// thousand triangles the GPU never notices — the frame is spent per-entity,
-/// not per-pixel or per-vertex (see `perf`, and the measurement that the scene
-/// renders in the same time at 720p and at 4K).
+/// In pass coordinates X crosses the cut and Y runs along it.
+/// Only the position on the pitch rotates for a lengthwise layout.
+struct Mowing {
+    span: Vec2,
+    count: usize,
+    lengthwise: bool,
+    tile: f32,
+    cell: f32,
+}
+
+impl Mowing {
+    // Both neighbours calculate a shared edge from its index. Accumulating
+    // widths instead would leave narrow gaps for non-integral passes.
+    fn boundary(&self, index: usize) -> f32 {
+        self.span.x * (index as f32 / self.count as f32 - 0.5)
+    }
+
+    fn lay(&self, pass: impl Fn(usize) -> Pass, ground: impl Fn(Vec2) -> Vec4) -> SurfaceMesh {
+        let mut sward = Sward::default();
+        for band in 0..self.count {
+            let current = pass(band);
+            let edges = [band.saturating_sub(1), (band + 1).min(self.count - 1)]
+                .map(|next| (current.tint + pass(next).tint) * 0.5);
+            sward.grid(self, band, current, Some(edges), &ground);
+        }
+        sward.build()
+    }
+}
+
+/// Straight passes share a single mesh. RGB carries the cut and growth,
+/// while the fourth component records intact cover in pitch coordinates.
+#[derive(Default)]
 struct Sward {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     /// Which mow stripe this vertex is in, as the multiplier on the sheet.
     tints: Vec<Vec3>,
-    /// What the ground itself is doing here — wear and unevenness together,
-    /// before the pass that takes the average back out.
-    ground: Vec<Vec3>,
+    /// Growth before normalisation, plus cover independent of the colour mean.
+    ground: Vec<Vec4>,
     indices: Vec<u32>,
-    /// How well this one is looked after. Scales both halves of the field
-    /// above; see [`Upkeep`].
-    upkeep: Upkeep,
 }
 
 impl Sward {
@@ -660,30 +649,9 @@ impl Sward {
     /// clumps more densely, while the apron stays on the coarse grid.
     const CELL: f32 = 0.5;
 
-    /// Five centimetres of blending on each side keeps the mowing boundary
+    /// Eighteen centimetres of blending on each side keeps the mowing boundary
     /// crisp while retaining a small transition between the roller passes.
     const FEATHER: f32 = 0.18;
-
-    /// What wearing the grass away does to its colour, per channel, at the
-    /// point where it is worn through completely.
-    ///
-    /// Up in red, barely up in green, DOWN in blue. Worn turf is not simply
-    /// darker grass or lighter grass: it is thin grass with the dry stuff
-    /// under it showing through, so it loses its blue and gains a little
-    /// overall value. The same axis [`Textures::turf`] runs a drying leaf
-    /// along, at the scale of a goalmouth rather than of a leaf.
-    ///
-    /// Deliberately short of what a February goalmouth looks like. This is a
-    /// multiplier on a pitch whose colour has been calibrated against
-    /// broadcast footage, and the mud-bath version of it reads as a different
-    /// green rather than as the same green worn.
-    ///
-    /// Short **at a great ground**, which is the one this was written for and
-    /// the one where it is right: a goalmouth that is sanded, seeded and
-    /// watered between matches does not go bare. [`Upkeep::worn`] carries the
-    /// field past 1.0 further down the ladder, where nobody repairs it and the
-    /// February version is exactly what it looks like.
-    const WORN: Vec3 = Vec3::new(0.22, 0.10, -0.06);
 
     /// The playing surface, mown in [`Pitch::STRIPES`] bands.
     ///
@@ -691,29 +659,20 @@ impl Sward {
     /// second stripe as a fraction of the first is [`Upkeep::mow`]'s to say,
     /// and at a poor enough ground it is no fraction at all.
     fn mow(upkeep: Upkeep, tile: f32, cell: f32) -> SurfaceMesh {
-        let mut sward = Sward {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            tints: Vec::new(),
-            ground: Vec::new(),
-            indices: Vec::new(),
-            upkeep,
+        let layout = Mowing {
+            span: Vec2::new(Field::LENGTH, Field::WIDTH),
+            count: Pitch::STRIPES,
+            lengthwise: false,
+            tile,
+            cell,
         };
         let turned = upkeep.mow();
         let rolled = Pass::rolled();
-        let stripe = Field::LENGTH / Pitch::STRIPES as f32;
-        for (line, &roll) in rolled.iter().enumerate() {
-            let from = -Field::HALF_LENGTH + stripe * line as f32;
-            sward.block(
-                from,
-                from + stripe,
-                Pass::mown(line, turned, roll),
-                tile,
-                cell,
-            );
-        }
-        sward.build()
+        let (worn, rough) = (Wear::new(upkeep, 1.), upkeep.rough());
+        layout.lay(
+            |line| Pass::mown(line, turned, rolled[line]),
+            |point| Self::ground(point, Vec2::ZERO, worn, rough),
+        )
     }
 
     /// The grass beyond the touchlines: the same field with the mow left out
@@ -729,143 +688,64 @@ impl Sward {
     /// out here at the scale of a penalty spot to resolve, and this quad is
     /// eleven times the area of the pitch.
     fn rough(upkeep: Upkeep, size: Vec2, tile: f32) -> SurfaceMesh {
-        let mut sward = Sward {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            tints: Vec::new(),
-            ground: Vec::new(),
-            indices: Vec::new(),
-            upkeep,
-        };
-        sward.grid(
-            Vec2::new(-size.x * 0.5, -size.y * 0.5),
-            Vec2::new(size.x * 0.5, size.y * 0.5),
-            Self::CELL * 8.0,
-            Pass::UNMOWN,
+        let mut sward = Sward::default();
+        let layout = Mowing {
+            span: size,
+            count: 1,
+            lengthwise: false,
             tile,
-            false,
-        );
+            cell: Self::CELL * 8.,
+        };
+        let rough = upkeep.rough();
+        sward.grid(&layout, 0, Pass::UNMOWN, None, |point| {
+            Self::growth_tint(point, rough).extend(1.)
+        });
         sward.build()
     }
 
-    /// One mown band, with its own vertices along both mow lines.
-    ///
-    /// `from` and `to` are where the arithmetic puts those two lines. Where
-    /// the mower actually left them is [`Self::drift`]'s to say, and the band
-    /// is dragged onto them in [`Self::grid`] — so the nominal width is what
-    /// decides the vertex count and the real one is what decides where those
-    /// vertices land.
-    fn block(&mut self, from: f32, to: f32, pass: Pass, tile: f32, cell: f32) {
-        self.grid(
-            Vec2::new(from, -Field::HALF_WIDTH),
-            Vec2::new(to, Field::HALF_WIDTH),
-            cell,
-            pass,
-            tile,
-            true,
-        );
-    }
-
-    /// **Where a mow line actually is**, as the distance off where the
-    /// arithmetic put it, in metres.
-    ///
-    /// Fifteen bands of exactly `LENGTH / 15`, ruled dead straight from one
-    /// touchline to the other and spaced to the millimetre, is the geometry of
-    /// a printed carpet. It is not the geometry of a mown pitch, and the
-    /// regularity is legible from the gantry long before any single stripe is:
-    /// a man on a mower walking sixty-eight metres does not hold a line to the
-    /// centimetre, and he does not hold the same one on the way back.
-    ///
-    /// Two sinusoids down the width at periods with no common factor, plus a
-    /// constant for where the pass was started, all three phased off the
-    /// line's own index through the golden angle — so no two lines wander
-    /// alike and the set of them never lines up into a second pattern of its
-    /// own. Under a quarter of a metre at the very worst, against a band seven
-    /// metres wide: three per cent, which reads as a hand rather than as a
-    /// wobble.
-    ///
-    /// ⚠ **Zero-sum by construction.** A line is shared: every centimetre it
-    /// takes from the band below it, it gives to the band above. And a band's
-    /// vertex count comes off its NOMINAL width, so no band gains or loses
-    /// vertices either. Which is what keeps this out of the average colour of
-    /// the surface — the contract `wearing_the_grass_does_not_repaint_it`
-    /// holds the whole field to, and the one thing nothing in here may touch.
-    fn drift(line: usize, z: f32) -> f32 {
-        /// The most a line strays off true, in metres.
-        const WANDER: f32 = 0.19;
-
-        // The first and last are the goal lines. The grass stops there; no
-        // mower left them, and they do not move.
-        if line == 0 || line == Pitch::STRIPES {
-            return 0.0;
-        }
-        let phase = line as f32 * 2.399_963;
-        let settle = Textures::hash(Vec2::new(line as f32, 5.0)) - 0.5;
-        WANDER
-            * (0.50 * settle
-                + 0.60 * (z / 21.3 + phase).sin()
-                + 0.36 * (z / 8.7 - phase * 1.7).cos())
-            + Self::edge(phase, z)
-    }
-
-    /// A rectangle of ground, with its own vertices all the way round.
-    fn grid(&mut self, from: Vec2, to: Vec2, cell: f32, pass: Pass, tile: f32, played: bool) {
-        let span = to - from;
-        let down = (span.x / cell).ceil().max(1.0) as usize + if played { 2 } else { 0 };
-        let across = (span.y / cell).ceil().max(1.0) as usize;
+    fn grid(
+        &mut self,
+        layout: &Mowing,
+        band: usize,
+        pass: Pass,
+        edges: Option<[Vec3; 2]>,
+        ground: impl Fn(Vec2) -> Vec4,
+    ) {
+        let from = layout.boundary(band);
+        let to = layout.boundary(band + 1);
+        let width = layout.span.x / layout.count as f32;
+        let down =
+            (width / layout.cell).ceil().max(1.) as usize + if edges.is_some() { 2 } else { 0 };
+        let across = (layout.span.y / layout.cell).ceil().max(1.) as usize;
         let base = self.positions.len() as u32;
-        // Hoisted rather than asked per vertex: the pair is the same for the
-        // whole ground, and this loop runs a hundred thousand times.
-        let (worn, rough) = (self.upkeep.worn(), self.upkeep.rough());
-        let rolled = Pass::rolled();
-        let line = pass.lines[0];
-        let edge_tints = if played {
-            [line.saturating_sub(1), (line + 1).min(Pitch::STRIPES - 1)].map(|neighbour| {
-                (pass.tint + Pass::mown(neighbour, self.upkeep.mow(), rolled[neighbour]).tint) * 0.5
-            })
-        } else {
-            [pass.tint; 2]
-        };
-
         for row in 0..=down {
-            // Extra rows keep the overlap narrow without refining the whole pitch.
-            let distance = if played && row > 0 && row < down {
-                Self::FEATHER
-                    + (span.x - 2.0 * Self::FEATHER) * (row - 1) as f32 / (down - 2) as f32
+            let (x, tint) = if row == 0 {
+                (from, edges.map_or(pass.tint, |e| e[0]))
+            } else if row == down {
+                (to, edges.map_or(pass.tint, |e| e[1]))
+            } else if edges.is_some() {
+                let fraction = (row - 1) as f32 / (down - 2) as f32;
+                (
+                    from + Self::FEATHER + (to - from - 2. * Self::FEATHER) * fraction,
+                    pass.tint,
+                )
             } else {
-                span.x * row as f32 / down as f32
+                (from + width * row as f32 / down as f32, pass.tint)
             };
-            let across_the_band = distance / span.x;
-            let nominal = from.x + span.x * across_the_band;
             for column in 0..=across {
-                let z = from.y + span.y * (column as f32 / across as f32);
-                // Onto the two lines the mower actually left, and linearly
-                // between them, so the strip stays a strip and its cells stay
-                // the size they were meant to be.
-                let near = Self::drift(pass.lines[0], z);
-                let far = Self::drift(pass.lines[1], z);
-                let x = if played && row == down {
-                    -Field::HALF_LENGTH
-                        + (Field::LENGTH / Pitch::STRIPES as f32) * pass.lines[1] as f32
-                        + far
+                let along = layout.span.y * (column as f32 / across as f32 - 0.5);
+                let local = Vec2::new(x, along);
+                let point = if layout.lengthwise {
+                    Vec2::new(along, -x)
                 } else {
-                    nominal + near + (far - near) * across_the_band
+                    local
                 };
-                self.positions.push([x, 0.0, z]);
+                self.positions.push([point.x, 0.0, point.y]);
                 self.normals.push([0.0, 1.0, 0.0]);
-                let uv = Self::grass_uv(Vec2::new(x, z), pass, tile);
-                self.uvs.push(uv.to_array());
-                let tint = if row == 0 {
-                    edge_tints[0]
-                } else if row == down {
-                    edge_tints[1]
-                } else {
-                    pass.tint
-                };
+                self.uvs
+                    .push(Self::grass_uv(local, pass, layout.tile).to_array());
                 self.tints.push(tint);
-                self.ground
-                    .push(Self::ground(Vec2::new(x, z), played, worn, rough));
+                self.ground.push(ground(point));
             }
         }
 
@@ -885,206 +765,64 @@ impl Sward {
         }
     }
 
-    /// Slowly bend the sampling grid so a leaf cluster never repeats in lockstep.
-    /// The displacement changes over metres, keeping individual blades undistorted.
+    /// Offset repeats mainly along the cut. The lateral offset stays below
+    /// two percent of one tile even where the two patch sizes reinforce.
     fn grass_uv(point: Vec2, pass: Pass, tile: f32) -> Vec2 {
-        let warp = Vec2::new(
-            Textures::grain(point / 5.3 + Vec2::new(13.7, 41.2)),
-            Textures::grain(point / 4.7 + Vec2::new(73.1, 9.4)),
-        ) * 0.34;
-        // Decouple adjacent repeats without moving the world-space wear
-        // or the line markings. These two offsets act at different scales.
-        let local = Vec2::new(
-            Textures::grain(point / 1.26),
-            Textures::grain(point / 1.19 + Vec2::new(13.9, 6.7)),
-        ) * 0.074;
-        let twist = Vec2::new(
-            Textures::grain(point / 0.66 + Vec2::new(3.2, 1.8)),
-            Textures::grain(point / 0.69 + Vec2::new(43.6, 21.3)),
-        ) * 0.022;
-        let uv = point / tile + warp + local + twist;
+        let across = 0.013 * Textures::grain(point / 2.71 + Vec2::new(13.7, 41.2))
+            + 0.005 * Textures::grain(point / 0.91);
+        let along = 0.19 * Textures::grain(point / 3.11 + Vec2::new(73.1, 9.4))
+            + 0.034 * Textures::grain(point / 1.09 + Vec2::new(13.9, 6.7));
+        let uv = point / tile + Vec2::new(across, along);
         Vec2::new(uv.x, pass.facing * uv.y) + pass.phase
     }
 
-    fn edge(phase: f32, along: f32) -> f32 {
-        0.045 * Textures::grain(Vec2::new(phase, along / 1.85))
-            + 0.019 * Textures::grain(Vec2::new(phase + 7.3, along * 1.7))
+    fn ground(point: Vec2, offset: Vec2, wear: Wear, patchy: f32) -> Vec4 {
+        // Only growth moves with the home style. The footfalls stay anchored
+        // to the goal frame and the markings across every mowing pass.
+        let cover = 1. - wear.at(point);
+        let lean = Textures::grain(Self::rotated(point) * Vec2::new(0.94, 1.72));
+        let clump = Textures::grain(point * 1.91 + Vec2::new(39.1, 21.3));
+        let growth = Self::growth_tint(point + offset, patchy);
+        (growth * (1.0 + 0.034 * lean + 0.021 * clump)).extend(cover)
     }
 
-    // Close cut blades turn in small clumps. Vary their response at scales
-    // above the repeating blade map and below the broad mowing passes.
-    fn tuft(point: Vec2) -> Vec3 {
-        let grain = Vec2::new(
+    fn rotated(point: Vec2) -> Vec2 {
+        Vec2::new(
             0.82 * point.x + 0.57 * point.y,
             0.82 * point.y - 0.57 * point.x,
-        );
-        let lean = Textures::grain(grain * Vec2::new(1.63, 3.17));
-        let clump = Textures::grain(point * 2.82 + Vec2::new(39.1, 21.3));
-        let dry = Textures::grain(grain * Vec2::new(0.45, 0.86) + Vec2::splat(18.9));
-        let scuff = ((clump - 0.64) * 2.8).clamp(0., 1.) * (0.5 + 0.5 * dry);
-        Vec3::splat(1.0 + 0.073 * lean + 0.068 * clump)
-            + Vec3::new(0.138, 0.048, -0.067) * dry
-            + Vec3::new(0.23, -0.10, -0.17) * scuff
+        )
     }
 
-    /// What the grass is doing at one point, as a multiplier on the mown
-    /// shade — before normalisation, so this is free to have any average it
-    /// likes and [`Self::build`] takes it back out.
-    ///
-    /// `bare` and `patchy` are how much harder this ground wears and how much
-    /// rougher its sward is than a great one's — [`Upkeep::worn`] and
-    /// [`Upkeep::rough`], both 1.0 at the top of the ladder, where every term
-    /// below is exactly what it was before there was a ladder.
-    ///
-    /// ⚠ Note what does NOT scale with them: the pitch's own colour. That is
-    /// [`Upkeep::sward`]'s, it reaches the shader through the sheet, and the
-    /// normalisation in [`Self::build`] exists precisely so that nothing in
-    /// here can move it. Wear says WHERE the grass is different; how green the
-    /// grass is in the first place is decided somewhere else and stays
-    /// decided — which is what keeps a graded pitch from being a second,
-    /// silent way to repaint a calibrated one.
-    fn ground(point: Vec2, played: bool, bare: f32, patchy: f32) -> Vec3 {
-        // `played` rather than trusting the wear field to be zero out here:
-        // the surround runs UNDER the pitch, so its grid samples the
-        // goalmouths through it. Nothing of that is ever seen — it is a
-        // centimetre below opaque turf — but it would land in the average
-        // this is normalised against, and quietly grade the ground outside
-        // the touchlines by what happens inside them.
-        let tuft = if played { Self::tuft(point) } else { Vec3::ONE };
-        let worn = if played {
-            let marks = Textures::grain(point * Vec2::new(0.81, 1.55));
-            let steps = Textures::grain(point * 2.1 + Vec2::splat(8.2));
-            Self::wear(point) * bare * (1. + 0.37 * marks + 0.21 * steps)
-        } else {
-            0.0
-        };
-        // Growth and moisture vary in hue as well as brightness. Keep this
-        // in world space so patches never recur with the blade texture.
-        // Blades lie flat before the thin spots break through to soil.
-        let compressed = (worn * 1.6).clamp(0., 1.);
-        let soil = ((worn - 0.63) * 0.85).clamp(0., 1.);
-        let exposed = Vec3::ONE.lerp(Vec3::new(1.40, 0.61, 0.55), soil * soil * (3. - 2. * soil));
-        let growth = Textures::grain(point / 2.3 + Vec2::new(53.2, 19.6)) * patchy;
-        Vec3::new(
-            1.0 + Self::WORN.x * worn,
-            1.0 + Self::WORN.y * worn,
-            1.0 + Self::WORN.z * worn,
-        ) * exposed
-            * tuft
-            * (1.0 - 0.065 * compressed + Self::unevenness(point) * patchy)
-            * (Vec3::ONE + Vec3::new(0.065, 0.015, -0.045) * growth)
+    fn growth_tint(point: Vec2, patchy: f32) -> Vec3 {
+        let growth = Self::growth(point) * patchy;
+        (1.0 + Self::unevenness(point) * patchy)
+            * (Vec3::ONE + Vec3::new(0.16, 0.033, -0.085) * growth)
     }
 
-    /// How hard the grass here has been used, nought to one.
-    ///
-    /// **One table, one mechanism.** Every row is somewhere a football match
-    /// is played: where the middle of it is, how far it reaches down the pitch
-    /// and across it, and how bare it gets. Each is mirrored about both axes,
-    /// because a pitch is used symmetrically and writing the far goalmouth out
-    /// by hand is how two ends of a ground drift apart.
-    ///
-    /// `max` rather than a sum, because they overlap: the penalty spot sits
-    /// inside the goalmouth, and adding them would take that one patch past
-    /// bare earth while the rest of the pitch stayed green.
-    ///
-    /// The three rows that used to be all of it — the goalmouths, the penalty
-    /// spots, the centre — are the three places a pitch wears when nobody has
-    /// run anywhere else, and a surface worn in exactly three round places is
-    /// a surface with three decals on it. The two that join them are the
-    /// traffic with no landmark to sit on: the channel a winger and a linesman
-    /// spend ninety minutes in a couple of metres inside each touchline, and
-    /// the broad middle of the ground where every phase of play that is not a
-    /// shot happens. Both are worth a fraction of a goalmouth and neither has
-    /// an edge anybody could point at, which is the whole of what they are
-    /// for.
-    fn wear(point: Vec2) -> f32 {
-        /// Where the traffic is, how far it reaches along the pitch and across
-        /// it, and what it is worth at the middle.
-        const TRAFFIC: [(Vec2, Vec2, f32); 5] = [
-            // The goalmouth. An ellipse rather than a disc, and wider across
-            // than it is deep, because what wears is the ground a keeper
-            // covers and the ground defenders turn on in front of him — the
-            // goal area and a good way either side of it. Centred four metres
-            // off the line: the very back of it is behind the keeper and sees
-            // less traffic than the front edge of the six-yard box.
-            (
-                Vec2::new(Field::HALF_LENGTH - 4.0, 0.0),
-                Vec2::new(8.0, 12.0),
-                1.00,
-            ),
-            // The penalty spot, which is stood on, run up to and dug out of.
-            (
-                Vec2::new(Field::HALF_LENGTH - Field::PENALTY_SPOT_DISTANCE, 0.0),
-                Vec2::splat(2.6),
-                0.55,
-            ),
-            // The centre spot: every kickoff, and every restart after a goal.
-            (Vec2::ZERO, Vec2::splat(3.6), 0.45),
-            // The channel inside the touchline, which is the one piece of
-            // ground somebody is running on all afternoon whether the ball is
-            // there or not. It stops well short of the corner — a corner is
-            // the one part of a pitch nobody spends a match on.
-            (
-                Vec2::new(0.0, Field::HALF_WIDTH - 2.2),
-                Vec2::new(Field::HALF_LENGTH * 0.72, 4.5),
-                0.30,
-            ),
-            // And the middle of the ground, which is most of a match and has
-            // no shape at all: a wide, shallow patch that never reaches a
-            // quarter of what a goalmouth does.
-            (Vec2::ZERO, Vec2::new(26.0, 22.0), 0.16),
-        ];
-
-        TRAFFIC
-            .iter()
-            .flat_map(|(at, reach, weight)| {
-                [
-                    Vec2::new(-1.0, -1.0),
-                    Vec2::new(-1.0, 1.0),
-                    Vec2::new(1.0, -1.0),
-                    Vec2::new(1.0, 1.0),
-                ]
-                .map(|mirror| Self::blob(point - *at * mirror, *reach) * *weight)
-            })
-            .fold(0.0f32, f32::max)
+    /// Irregular boundaries between drier, warmer grass and denser growth.
+    /// The longer patches cross the passes independently of the blade UVs.
+    fn growth(point: Vec2) -> f32 {
+        let drift = Textures::grain(point / 3.2 + Vec2::new(7.7, 43.1));
+        let patch = point + Vec2::new(1.6, -1.2) * drift;
+        0.67 * Textures::grain(patch / 5.7 + Vec2::new(53.2, 19.6))
+            + 0.33 * Textures::grain(patch / 2.3 + Vec2::new(18.9, 41.3))
     }
 
-    /// A soft patch: one at the middle, nought at `radius` and beyond, with no
-    /// corner at either end.
-    fn blob(offset: Vec2, radius: Vec2) -> f32 {
-        let reach = (offset / radius).length();
-        if reach >= 1.0 {
-            return 0.0;
-        }
-        let fade = 1.0 - reach;
-        fade * fade * (3.0 - 2.0 * fade)
-    }
-
-    /// Drainage-scale variation, metre-scale patches and fine sward density.
-    /// All are sampled in world space, independent of the repeating blade tile.
     fn unevenness(point: Vec2) -> f32 {
-        let drift = 0.022 * (point.x / 23.7 + 0.6).sin() * (point.y / 17.3 - 1.1).cos()
-            + 0.014 * (point.x / 9.1 - 2.2).sin() * (point.y / 11.7 + 0.4).cos();
-        let mottle = 0.024 * Textures::grain(point / 4.7)
-            + 0.013 * Textures::grain(point / 2.9 + Vec2::new(7.7, 43.1))
-            + 0.011 * Textures::grain(point / 1.9 + Vec2::new(31.4, 17.2))
-            + 0.022 * Textures::grain(point / 0.73 + Vec2::new(67.2, 5.8));
-        drift + mottle
+        let rotated = Self::rotated(point);
+        0.021 * Textures::grain(point / 10.4 + Vec2::new(37.1, 12.5))
+            + 0.043 * Textures::grain(point / 4.7)
+            + 0.025 * Textures::grain(rotated / 2.9 + Vec2::new(7.7, 43.1))
+            + 0.018 * Textures::grain(point / 1.6 + Vec2::new(31.4, 17.2))
+            + 0.008 * Textures::grain(point / 0.8 + Vec2::new(67.2, 5.8))
     }
 
-    /// Normalises the ground term to an average of one and folds it into the
-    /// mow.
-    ///
-    /// The pitch's colour is calibrated — see [`Pitch::MOWN`], and the note
-    /// there about a third off the albedo being nineteen per cent off the
-    /// picture. Wear and unevenness are meant to say where the grass is
-    /// different, not what colour the grass is, so whatever they do to the
-    /// average is taken back out here. The mow is untouched by it: the pair of
-    /// shades and their sixteen per cent survive exactly as written.
+    /// Normalise growth before applying the mowing tint. Coverage is a
+    /// physical fraction, so neither the mean nor the roller affects it.
     fn build(self) -> SurfaceMesh {
         let mut mean = Vec3::ZERO;
         for ground in &self.ground {
-            mean += *ground;
+            mean += ground.truncate();
         }
         mean /= self.ground.len().max(1) as f32;
         let gain = Vec3::new(1.0 / mean.x, 1.0 / mean.y, 1.0 / mean.z);
@@ -1094,12 +832,12 @@ impl Sward {
             .iter()
             .zip(&self.ground)
             .map(|(tint, ground)| {
-                let colour = *tint * *ground * gain;
-                [colour.x, colour.y, colour.z, 1.0]
+                let colour = *tint * ground.truncate() * gain;
+                colour.extend(ground.w).to_array()
             })
             .collect();
 
-        // Derive the frame from the warped UVs. Our procedural relief encodes
+        // Derive the frame from the pass UVs. Our procedural relief encodes
         // increasing V in green, so retain that sign when passes are mirrored.
         let mut axes = vec![Vec3::ZERO; self.positions.len()];
         let mut signs = vec![0.0; self.positions.len()];
@@ -1237,14 +975,18 @@ impl Pitch {
         for side in [-1.0f32, 1.0] {
             let goal_line = side * Field::HALF_LENGTH;
 
-            lines.rectangle(
-                Vec2::new(goal_line - side * Field::PENALTY_AREA_DEPTH * 0.5, 0.0),
-                Vec2::new(Field::PENALTY_AREA_DEPTH, Field::PENALTY_AREA_WIDTH),
-            );
-            lines.rectangle(
-                Vec2::new(goal_line - side * Field::GOAL_AREA_DEPTH * 0.5, 0.0),
-                Vec2::new(Field::GOAL_AREA_DEPTH, Field::GOAL_AREA_WIDTH),
-            );
+            // Both boxes share the painted goal line. Blending it again
+            // would brighten the part between the corners of each box.
+            for (depth, width) in [
+                (Field::PENALTY_AREA_DEPTH, Field::PENALTY_AREA_WIDTH),
+                (Field::GOAL_AREA_DEPTH, Field::GOAL_AREA_WIDTH),
+            ] {
+                let front = goal_line - side * depth;
+                let half = width * 0.5;
+                lines.segment(Vec2::new(goal_line, -half), Vec2::new(front, -half));
+                lines.segment(Vec2::new(front, -half), Vec2::new(front, half));
+                lines.segment(Vec2::new(front, half), Vec2::new(goal_line, half));
+            }
 
             let spot = Vec2::new(goal_line - side * Field::PENALTY_SPOT_DISTANCE, 0.0);
             lines.spot(spot, 0.16);
@@ -1510,24 +1252,21 @@ mod tests {
         }
     }
 
-    /// …and having established that it does not move the average, that it
-    /// does actually do something. A field that normalised itself to nothing
-    /// would pass the test above perfectly.
     #[test]
     fn a_played_pitch_is_worn_where_it_is_played_on() {
-        let goalmouth = Sward::wear(Vec2::new(Field::HALF_LENGTH - 4.0, 0.0));
-        let spot = Sward::wear(Vec2::new(
+        let wear = Wear::new(Upkeep::at(0.), 1.);
+        let goalmouth = wear.at(Vec2::new(Field::HALF_LENGTH - 1.5, -0.5));
+        let spot = wear.at(Vec2::new(
             Field::HALF_LENGTH - Field::PENALTY_SPOT_DISTANCE,
             0.0,
         ));
-        let centre = Sward::wear(Vec2::ZERO);
-        // A corner is the one part of a pitch nobody spends a match on.
-        let corner = Sward::wear(Vec2::new(Field::HALF_LENGTH - 1.0, Field::HALF_WIDTH - 1.0));
+        let centre = wear.at(Vec2::ZERO);
+        let corner = wear.at(Vec2::new(Field::HALF_LENGTH - 1.0, Field::HALF_WIDTH - 1.0));
 
         assert!(goalmouth > 0.9, "the goalmouth goes bare: {goalmouth}");
         assert!(spot > 0.2, "the penalty spot is stood on: {spot}");
         assert!(centre > 0.2, "every kickoff is here: {centre}");
-        assert!(corner < 0.05, "nothing happens in the corner: {corner}");
+        assert_eq!(corner, 0.);
     }
 
     #[test]
@@ -1544,6 +1283,9 @@ mod tests {
                     let dx = Sward::grass_uv(point + Vec2::X * 0.1, pass, tile) - uv;
                     let dz = Sward::grass_uv(point + Vec2::Y * 0.1, pass, tile) - uv;
                     assert!(dx.perp_dot(dz) * pass.facing > 0.0, "folded UVs at {point}");
+                    let lateral = uv.x - pass.phase.x - point.x / tile;
+                    assert!(lateral.abs() < 0.0181 && dz.x.abs() < 0.0033);
+                    assert!(dz.y * pass.facing > 0.018);
                     let repeat = Sward::grass_uv(point + Vec2::X * tile, pass, tile) - uv;
                     displacement += (repeat - Vec2::X).length();
                     count += 1;
@@ -1637,10 +1379,7 @@ mod tests {
         let tangents = &mesh.tangents;
         // Then on the mesh: every step along the mow has to move through the
         // sheet the way that vertex's own tangent frame says it does. Read off
-        // neighbours rather than off a band index, because the wander means a
-        // vertex is no longer where the arithmetic would put it — and a step
-        // backwards across the pitch is the next band starting, so there is no
-        // pair here that straddles a mow line.
+        // neighbours within the row so the step never crosses a pass boundary.
         let mut lying = [0usize; 2];
         for index in 1..positions.len() {
             let reach = positions[index][2] - positions[index - 1][2];
@@ -1667,54 +1406,6 @@ mod tests {
         );
     }
 
-    /// **A mow line is not a ruled line**, and the touchlines are.
-    ///
-    /// Bands of exactly `LENGTH / 15`, spaced to the millimetre and ruled
-    /// straight from one touchline to the other, is the geometry of printed
-    /// carpet — and it is legible as one from the gantry long before any
-    /// single stripe is, because regularity survives distance better than
-    /// detail does. What must NOT move with it is the pitch itself: the paint,
-    /// the goals and the run-off are all laid on a rectangle, and a touchline
-    /// that wandered would be a pitch that no longer met its own markings.
-    #[test]
-    fn a_mow_line_is_not_a_ruled_line() {
-        let mut worst = 0.0f32;
-        let mut mean = 0.0f32;
-        let mut count = 0.0f32;
-        for line in 0..=Pitch::STRIPES {
-            let mut z = -Field::HALF_WIDTH;
-            while z <= Field::HALF_WIDTH {
-                let drift = Sward::drift(line, z);
-                if line == 0 || line == Pitch::STRIPES {
-                    assert_eq!(drift, 0.0, "the goal line at {line} has wandered off");
-                } else {
-                    worst = worst.max(drift.abs());
-                    mean += drift;
-                    count += 1.0;
-                }
-                z += 0.5;
-            }
-        }
-
-        // Plainly off true — a tenth of a metre is the width of the paint, and
-        // anything under it is a line nobody would call crooked.
-        assert!(worst > 0.10, "every mow line is still ruled: {worst}");
-        // …and never so far off that a band visibly narrows. A stripe is seven
-        // metres; a twentieth of one is a hand on a mower.
-        let stripe = Field::LENGTH / Pitch::STRIPES as f32;
-        assert!(
-            worst < stripe / 20.0,
-            "the mow wanders by {worst} of a {stripe} m band"
-        );
-        // And it goes both ways. A wander with a mean would be a shear — the
-        // whole mow leaning one way down the pitch, which is a pattern again.
-        assert!(
-            (mean / count).abs() < worst * 0.25,
-            "the mow leans one way: {} against a worst of {worst}",
-            mean / count
-        );
-    }
-
     /// **The whole surface from overhead**, as near to what the GPU lays down
     /// as a test can get: the blade sheet sampled through each vertex's own
     /// UVs, lit through the relief with the same tangent frame and the same
@@ -1723,7 +1414,7 @@ mod tests {
     /// The mow is the one thing on this pitch that cannot be judged from a
     /// texture dump. [`Textures::turf`] draws one tile, and every complaint
     /// that ever got the word "carpet" attached to this surface was about how
-    /// that tile is LAID — the ruler-straight bands, the one grain running
+    /// that tile is LAID — the one grain running
     /// under all of them, the two-metre lattice printed fifty times down the
     /// ground in lockstep. None of that is in the tile and all of it is here.
     ///
@@ -1731,7 +1422,7 @@ mod tests {
     /// MATCH_PITCH_DUMP=<dir> cargo test --release --lib dump_mow -- --ignored --nocapture
     /// ```
     ///
-    /// Writes `pitch.rgba`, the whole playing surface, where the wander and
+    /// Writes `pitch.rgba`, the whole playing surface, where the transitions and
     /// the wear are what there is to look at; and `mow.rgba`, a window a few
     /// metres across straddling one line at one texel to the pixel, which is
     /// the only scale the grain reversal is visible at.
@@ -1768,7 +1459,7 @@ mod tests {
                 0,
             ),
         ] {
-            let (across, down, pixels) = overhead(&mesh, &grass, from, to, width, level);
+            let (across, down, pixels, _) = overhead(&mesh, &grass, from, to, width, level);
             write(directory.join(format!("{name}.rgba")), &pixels).expect("wrote it");
             println!(
                 "{across}x{down} at {}",
@@ -1806,7 +1497,7 @@ mod tests {
         to: Vec2,
         width: u32,
         level: u32,
-    ) -> (u32, u32, Vec<u8>) {
+    ) -> (u32, u32, Vec<u8>, Vec<u8>) {
         let span = to - from;
         let height = (width as f32 * span.y / span.x).round() as u32;
         let albedo = &grass.albedo;
@@ -1820,6 +1511,7 @@ mod tests {
         let indices = mesh.indices.as_ref().expect("sward indices").to_vec();
 
         let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut cover = vec![0u8; (width * height) as usize];
         let to_pixel = |point: Vec2| {
             Vec2::new(
                 (point.x - from.x) / span.x * width as f32,
@@ -1862,11 +1554,13 @@ mod tests {
 
                     let mut uv = Vec2::ZERO;
                     let mut tint = Vec3::ZERO;
+                    let mut fraction = 0.;
                     let mut tangent = Vec3::ZERO;
                     let mut handed = 0.0f32;
                     for (slot, index) in corner.iter().enumerate() {
                         uv += Vec2::new(uvs[*index][0], uvs[*index][1]) * weight[slot];
                         tint += tints[*index] * weight[slot];
+                        fraction += mesh.colors[*index][3] * weight[slot];
                         tangent += Vec3::from_slice(&tangents[*index][..3]) * weight[slot];
                         handed += tangents[*index][3] * weight[slot];
                     }
@@ -1891,10 +1585,11 @@ mod tests {
                             (linear[channel].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
                     }
                     pixels[at + 3] = 255;
+                    cover[at / 4] = (fraction * 255.).round() as u8;
                 }
             }
         }
-        (width, height, pixels)
+        (width, height, pixels, cover)
     }
 
     /// **At a ground that is mown, the mow is the loudest thing on the

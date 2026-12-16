@@ -69,3 +69,42 @@ fn drag_brings_a_long_ball_in_short_of_the_parabola() {
         parabola_x
     );
 }
+
+#[test]
+fn cached_landing_matches_a_fresh_projection_through_contacts_and_bounces() {
+    let mut ball = lofted(1.8, 12.0);
+    ball.spin = Vector3::new(0.13, -0.21, 0.37);
+    for tick in 0..600 {
+        match tick {
+            15 => ball.position.y += 1.0,
+            30 => ball.velocity.x *= -0.6,
+            45 => ball.spin.z *= -1.0,
+            60 => ball.current_owner = Some(7),
+            61 => ball.current_owner = None,
+            _ => {}
+        }
+        ball.update_landing_cache();
+        assert_eq!(
+            ball.cached_landing_position.map(f32::to_bits),
+            ball.calculate_landing_position().map(f32::to_bits),
+            "tick {tick}"
+        );
+        ball.update_velocity();
+        ball.apply_movement();
+    }
+}
+
+#[test]
+fn a_projection_cut_short_by_the_tick_limit_is_recomputed() {
+    let mut ball = lofted(0.4, 1.0);
+    ball.position.z = 1000.0;
+    for _ in 0..3 {
+        ball.update_landing_cache();
+        assert_eq!(
+            ball.cached_landing_position,
+            ball.calculate_landing_position()
+        );
+        ball.update_velocity();
+        ball.apply_movement();
+    }
+}

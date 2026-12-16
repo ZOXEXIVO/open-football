@@ -4,7 +4,7 @@ use crate::render::asset::Handle;
 use crate::render::batch::DrawList;
 use crate::render::color::Color;
 use crate::render::geometry::Geometry;
-use crate::render::material::Material;
+use crate::render::material::{Alpha, Material};
 use crate::render::mesh::Mesh;
 use crate::render::surface::Surface;
 use crate::render::texture::Texture;
@@ -39,9 +39,10 @@ impl Ground {
         let sheets = harvest(upkeep.sward());
         let grass = Map::upload(surface, Held::Sheets, sheets.albedo)?;
         let material = Material {
-            color: [1.08, 0.94, 0.66, 1.],
+            color: [0.98, 0.96, 0.81, 1.],
             albedo: Some(grass.clone()),
             normal: Some(Map::upload(surface, Held::Sheets, sheets.relief)?),
+            turf_detail: Some(Map::upload(surface, Held::Sheets, Textures::turf_detail())?),
             roughness: 0.92,
             reflectance: 0.11,
             casts_shadow: false,
@@ -88,6 +89,8 @@ impl Ground {
                 Held::Sheets,
                 Textures::chalk(self.upkeep.kept),
             )?),
+            uv_scale: [1. / 0.72; 2],
+            alpha: Alpha::Stroke,
             roughness: 0.9,
             double_sided: true,
             casts_shadow: false,
@@ -157,12 +160,16 @@ impl Ground {
                     place(length, 0.07, 0.22, 0.985, 0.),
                     [1.; 4],
                 );
-                self.draws.add(
-                    face.clone(),
-                    paint.clone(),
-                    place(length, 0.95, 1., 0.475, 0.11),
-                    [1.; 4],
-                );
+                // Reversing both X and Z turns the outer panel 180° so the
+                // lettering reads left to right from the stands too.
+                for facing in [1., -1.] {
+                    self.draws.add(
+                        face.clone(),
+                        paint.clone(),
+                        place(length * facing, 0.95, facing, 0.475, 0.11 * facing),
+                        [1.; 4],
+                    );
+                }
             }
         }
         Ok(())

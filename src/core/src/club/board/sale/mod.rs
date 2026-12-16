@@ -15,8 +15,7 @@ use log::debug;
 
 use crate::Player;
 use crate::club::board::decision::DecisionReason;
-use crate::club::{Club, PlayerSquadStatus, PlayerStatusType};
-use crate::transfers::pipeline::trace::TransferTrace;
+use crate::club::{Club, PlayerSquadStatus};
 use crate::utils::DateUtils;
 
 /// Who goes when the board says somebody must.
@@ -72,14 +71,7 @@ impl ForcedSale {
         };
         let player = main.players.find_mut(player_id)?;
 
-        player.statuses.add(date, PlayerStatusType::Lst);
-        // The badge is the visible half; the contract flag is the durable
-        // one. Without it the next listing sweep strips the badge, the
-        // renewal pass sees a clean player and re-signs him, and the board's
-        // demand quietly evaporates.
-        if let Some(contract) = player.contract.as_mut() {
-            contract.is_transfer_listed = true;
-        }
+        // The country pass publishes only while the named mandate is active.
         player.decision_history.add(
             date,
             "dec_board_forced_sale".to_string(),
@@ -89,10 +81,9 @@ impl ForcedSale {
             },
             "dec_decided_board".to_string(),
         );
-        TransferTrace::list(player, date, "board_forced_sale", "board_demanded_sale");
 
         debug!(
-            "Board demanded a sale: {} listed at {:.0}",
+            "Board demanded a sale: {} selected at {:.0}",
             player.full_name, asking_price
         );
 

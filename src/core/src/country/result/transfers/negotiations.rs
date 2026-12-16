@@ -16,7 +16,6 @@ use crate::club::team::squad::{SquadAssetClass, SquadAssetProtection, SquadEvide
 use crate::transfers::Appraisal;
 use crate::transfers::MarketMap;
 use crate::transfers::NegotiationStatus;
-use crate::transfers::TransferListingStatus;
 use crate::transfers::TransferListingType;
 use crate::transfers::TransferRoutePolicy;
 use crate::transfers::TransferWindowManager;
@@ -52,7 +51,7 @@ use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::trace::TransferTrace;
-use crate::transfers::squad::arrival::ArrivalProjection;
+use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::squad::ledger::{FreshIncome, ReplacementScarcity};
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::squad::plan::{BriefTier, PlanningCadence};
@@ -694,10 +693,19 @@ impl NegotiationPass {
     /// bids that are already in flight ARE the auction. The negotiation
     /// being resolved is excluded, so a buyer never bids against itself.
     fn auction_state(country: &Country, neg_id: u32, player_id: u32) -> AuctionState {
+        let bid = country.transfer_market.negotiations.get(&neg_id);
         let mut rivals = 0u32;
         let mut leading_bid = 0.0_f64;
         for n in country.transfer_market.negotiations.values() {
-            if n.player_id != player_id || n.id == neg_id {
+            if n.player_id != player_id
+                || n.id == neg_id
+                || bid.is_some_and(|b| {
+                    b.selling_club_id != n.selling_club_id
+                        || b.is_loan != n.is_loan
+                        || b.after_loan.as_deref().map(|p| p.id.spell)
+                            != n.after_loan.as_deref().map(|p| p.id.spell)
+                })
+            {
                 continue;
             }
             if !n.status.is_active() {
@@ -814,6 +822,15 @@ impl NegotiationPass {
         date: NaiveDate,
         outcomes: &mut NegotiationOutcomes,
     ) {
+        if country
+            .transfer_market
+            .negotiations
+            .get(&neg_id)
+            .is_some_and(TransferNegotiation::must_accept_fee)
+        {
+            Self::open_talks(country, neg_id, neg_data, date, outcomes);
+            return;
+        }
         if Self::protects_fresh_signing(country, neg_id, neg_data, date) {
             return;
         }
@@ -1735,33 +1752,9 @@ impl NegotiationPass {
     }
 
     pub(crate) fn reopen_listing_for_player(country: &mut Country, player_id: u32) {
-        let still_has_active_bid = country
+        country
             .transfer_market
-            .negotiations
-            .values()
-            .any(|n| n.player_id == player_id && n.status.is_active());
-        if still_has_active_bid {
-            return;
-        }
-
-        for listing in &mut country.transfer_market.listings {
-            if listing.player_id == player_id
-                && listing.status == TransferListingStatus::InNegotiation
-            {
-                // A synthetic row existed only to back the bid that just
-                // collapsed. Reopening it as Available advertised an
-                // unlisted player to the whole market forever (the parent
-                // never listed him, and listings are never removed) — it
-                // dies with its negotiation instead. Genuine seller
-                // listings reopen so the listed pipeline re-engages.
-                listing.status = if listing.is_seller_advertised() {
-                    TransferListingStatus::Available
-                } else {
-                    TransferListingStatus::Cancelled
-                };
-                break;
-            }
-        }
+            .reopen_listing_if_no_active_bids(player_id);
     }
 
     /// True when the offer amount meets a release clause on the player's
@@ -2550,8 +2543,23 @@ impl NegotiationPass {
                 })
         });
         let role_withdrawn = neg_data.personal_terms.as_ref().is_some_and(|terms| {
-            (neg_data.is_loan || terms.bridge.is_some() || terms.squad_status_promise.is_some())
-                && !ArrivalProjection::still_offered(country, neg_data.buying_club_id, terms, date)
+            let parent_declines = neg_data.is_loan
+                && terms.playing_time.is_some()
+                && country
+                    .club(neg_data.selling_club_id)
+                    .is_some_and(|parent| {
+                        !LoanPromise::matches_parent(parent, neg_data.player_id, terms, date)
+                    });
+            parent_declines
+                || (neg_data.is_loan
+                    || terms.bridge.is_some()
+                    || terms.squad_status_promise.is_some())
+                    && !ArrivalProjection::still_offered(
+                        country,
+                        neg_data.buying_club_id,
+                        terms,
+                        date,
+                    )
         });
         if neg_data.is_loan && role_withdrawn {
             LoanLook::settlement(
@@ -2725,6 +2733,11 @@ impl NegotiationPass {
         };
         if talk.status != NegotiationStatus::Accepted
             || talk.registration_fee.is_some()
+            || country.transfer_market.negotiations.values().any(|other| {
+                other.player_id == talk.player_id
+                    && other.id != neg_id
+                    && (other.registration_fee.is_some() || other.delivery_pending())
+            })
             || country
                 .transfer_market
                 .listings
@@ -3808,7 +3821,7 @@ impl SellerFeeFloor {
         if fraction <= SellerFeeFloor::DISTRESSED_RESIDUAL {
             return fraction;
         }
-        let listing_t = SellerFeeFloor::listing_age_erosion(country, player_id, date);
+        let listing_t = SellerFeeFloor::listing_age_erosion(country, seller.id, player_id, date);
         let involvement_t = SellerFeeFloor::involvement_erosion(player, seller, date);
         let t = listing_t.max(involvement_t).clamp(0.0, 1.0);
         if t <= 0.0 {
@@ -3821,11 +3834,10 @@ impl SellerFeeFloor {
     /// (unsolicited-approach), loan-out and end-of-contract origins hold
     /// firm, so a throwaway listing behind an unsolicited bid can't game the
     /// floor.
-    fn listing_age_erosion(country: &Country, player_id: u32, date: NaiveDate) -> f64 {
+    fn listing_age_erosion(country: &Country, owner: u32, player_id: u32, date: NaiveDate) -> f64 {
         let days_listed = country
             .transfer_market
-            .get_listing_by_player(player_id)
-            .filter(|l| l.origin.is_genuine_sale())
+            .public_listing(owner, player_id, TransferListingType::Transfer)
             .map(|l| (date - l.listed_date).num_days().max(0))
             .unwrap_or(0);
         if days_listed <= 0 {

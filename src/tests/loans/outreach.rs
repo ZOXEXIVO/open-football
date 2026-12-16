@@ -1,11 +1,164 @@
 use super::LoanAudit;
-use chrono::NaiveDate;
-use simulator_core::PlayerPositionType;
+use chrono::{Datelike, NaiveDate};
+use simulator_core::club::player::mind::objective::Action;
+use simulator_core::transfers::deal::NegotiationStatus;
+use simulator_core::transfers::loan::LoanFeeReview;
 use simulator_core::transfers::loan::observation::{LoanCheck, LoanLook, Outreach};
-use std::collections::{BTreeMap, HashSet};
+use simulator_core::transfers::pipeline::{LoanOutReason, LoanOutStatus};
+use simulator_core::transfers::{TransferListingOrigin, TransferListingType};
+use simulator_core::{Country, PlayerPositionType, TeamType};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 type Pair = (u32, u32);
+
+#[derive(Default)]
+pub(super) struct Reviews {
+    last: HashMap<Pair, OwnerView>,
+    sales: HashMap<Pair, NegotiationStatus>,
+    fees: HashMap<Pair, LoanFeeReview>,
+}
+
+#[derive(Default)]
+struct Public {
+    loan: Option<NaiveDate>,
+    sale: Option<(NaiveDate, TransferListingOrigin)>,
+    reason: Option<String>,
+}
+
+#[derive(PartialEq)]
+struct OwnerView {
+    squad: TeamType,
+    role: PlayerPositionType,
+    blocked: bool,
+    away: bool,
+    search: Option<(LoanOutReason, LoanOutStatus)>,
+    loan: Option<NaiveDate>,
+    private: bool,
+    sale: Option<(NaiveDate, TransferListingOrigin)>,
+    reason: Option<String>,
+    agreed: bool,
+    aim: Option<(Action, NaiveDate)>,
+}
+
+impl Reviews {
+    pub(super) fn observe(&mut self, country: &Country, day: NaiveDate, opening: bool) {
+        let market = &country.transfer_market;
+        let mut listings = HashMap::<Pair, Public>::new();
+        for l in market
+            .listings
+            .iter()
+            .filter(|l| l.status.is_open() && l.is_seller_advertised())
+        {
+            let public = listings.entry((l.player_id, l.club_id)).or_default();
+            if l.is_live_sale() {
+                public.sale = Some((l.listed_date, l.origin));
+                public.reason.clone_from(&l.reason);
+            } else if l.listing_type == TransferListingType::Loan {
+                public.loan = Some(l.listed_date);
+            }
+        }
+        for n in market.negotiations.values().filter(|n| !n.is_loan) {
+            let key = (country.id, n.id);
+            if let Some(review) = n.loan_fee_review.as_deref()
+                && self.fees.get(&key) != Some(review)
+            {
+                self.fees.insert(key, *review);
+                let reason = if review.mandatory {
+                    "appreciated"
+                } else {
+                    "ordinary"
+                };
+                println!(
+                    "fee {} {} {} {} {} {} {} {} {} {reason}",
+                    review.date,
+                    n.player_id,
+                    n.selling_club_id,
+                    n.buying_club_id,
+                    country.id,
+                    n.id,
+                    review.value.opening,
+                    review.value.current,
+                    review.fee
+                );
+            }
+            if self.sales.get(&key) != Some(&n.status) {
+                self.sales.insert(key, n.status.clone());
+                println!(
+                    "purchase {day} {} {} {} {} {} {:?} {}",
+                    key.0,
+                    key.1,
+                    n.player_id,
+                    n.selling_club_id,
+                    n.buying_club_id,
+                    n.status,
+                    n.current_offer.base_fee.amount
+                );
+            }
+        }
+        for club in &country.clubs {
+            for team in club.teams.iter() {
+                for p in team.players.iter() {
+                    let owner = p
+                        .contract_loan
+                        .as_ref()
+                        .and_then(|c| c.loan_from_club_id)
+                        .unwrap_or(club.id);
+                    let key = (p.id, owner);
+                    let public = listings.get(&key);
+                    let plan = &club.transfer_plan;
+                    let home = &p.mind.career.history.home;
+                    let view = OwnerView {
+                        squad: team.team_type,
+                        role: p.position(),
+                        blocked: owner == club.id
+                            && team.team_type != TeamType::Main
+                            && home.club == owner
+                            && home.cause.is_some()
+                            && !home.internal,
+                        away: owner != club.id,
+                        search: plan
+                            .loan_out_candidates
+                            .iter()
+                            .find(|c| c.player_id == p.id && owner == club.id)
+                            .map(|c| (c.reason, c.status.clone())),
+                        loan: public.and_then(|l| l.loan),
+                        private: owner == club.id && plan.is_marketed(p.id),
+                        sale: public.and_then(|l| l.sale),
+                        reason: public.and_then(|l| l.reason.clone()),
+                        agreed: p.move_is_agreed(),
+                        aim: p.mind.career.objective.map(|a| (a.action, a.review)),
+                    };
+                    if opening
+                        || (day.month() == 8 && day.day() == 1)
+                        || self.last.get(&key) != Some(&view)
+                    {
+                        let sale = view.sale.map_or("none", |(_, origin)| match origin {
+                            TransferListingOrigin::PlayerAsked => "request",
+                            _ => "club",
+                        });
+                        let reason = view.reason.as_deref().unwrap_or(sale);
+                        println!(
+                            "owner {day} {} {owner} {:?} {:?} {} {} {:?} {} {} {sale} {reason} {} {:?} {:?}",
+                            p.id,
+                            view.squad,
+                            view.role,
+                            view.blocked,
+                            view.away,
+                            view.search.as_ref().map(|r| r.0),
+                            view.loan.is_some(),
+                            view.private,
+                            view.agreed,
+                            view.aim.map(|a| a.0),
+                            view.aim.map(|a| a.1)
+                        );
+                        self.last.insert(key, view);
+                    }
+                }
+            }
+        }
+    }
+}
 
 struct Screen {
     date: NaiveDate,
@@ -18,6 +171,7 @@ struct Screen {
 
 #[derive(Default)]
 struct Search {
+    outcome: Option<(NaiveDate, &'static str)>,
     keeper: bool,
     reviews: usize,
     borrowers: HashSet<u32>,
@@ -61,6 +215,9 @@ impl Search {
     fn record(&mut self, look: LoanLook, event: Outreach) {
         let borrower = look.borrower;
         match event {
+            Outreach::Plan { grounds, .. } | Outreach::LeadEnded(grounds) => {
+                self.outcome = Some((look.date, grounds));
+            }
             Outreach::Screen {
                 position,
                 league,
@@ -80,7 +237,8 @@ impl Search {
                 self.assessments += usize::from(assessed);
                 self.borrowers.insert(borrower);
             }
-            Outreach::Review { keeper, .. } => {
+            Outreach::Review { keeper, reason, .. } => {
+                self.outcome = Some((look.date, reason));
                 self.keeper = keeper;
                 self.reviews += 1;
             }
@@ -101,7 +259,7 @@ impl Search {
             Outreach::Reply(reason) => {
                 if matches!(
                     reason,
-                    "scouting" | "no_evidence" | "alternative" | "opened" | "declined"
+                    "booked" | "scouting" | "no_evidence" | "alternative" | "opened" | "declined"
                 ) {
                     self.contacts += 1;
                     self.borrowers.insert(borrower);
@@ -162,6 +320,23 @@ impl LoanAudit {
             }
         }
         match event {
+            Outreach::Plan {
+                squad,
+                position,
+                action,
+                alternative,
+                player_review,
+                decision,
+                grounds,
+                next,
+            } => {
+                println!(
+                    "plan {date} {player} {parent} {squad:?} {position:?} {action:?} {alternative:?} {player_review:?} {decision} {grounds} {next:?}"
+                );
+            }
+            Outreach::LeadEnded(reason) => {
+                println!("lapsed {date} {player} {parent} {borrower} {reason}");
+            }
             Outreach::Screen { .. } => {}
             Outreach::Visit { observer, assessed } => {
                 println!("visit {date} {player} {parent} {borrower} {observer} {assessed}");
@@ -215,6 +390,46 @@ impl LoanAudit {
                 search.registrations.len()
             );
         }
+    }
+}
+
+#[test]
+fn decisions_without_watchers_have_distinct_dates_and_grounds() {
+    use simulator_core::transfers::loan::observation::LoanRoute;
+    let day = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+    let mut look = LoanLook {
+        date: day,
+        route: LoanRoute::Invitation,
+        player: 11,
+        parent: 8,
+        borrower: 0,
+        request: None,
+        deal: None,
+    };
+    let mut search = Search::default();
+    let events = [
+        Outreach::Plan {
+            squad: TeamType::Main,
+            position: PlayerPositionType::Goalkeeper,
+            action: Some(Action::Move),
+            alternative: Some(Action::SeekPlacement),
+            player_review: Some(day),
+            decision: "retain",
+            grounds: "cover",
+            next: day.succ_opt(),
+        },
+        Outreach::Review {
+            keeper: true,
+            jobs: 0,
+            reason: "no_opening",
+        },
+        Outreach::LeadEnded("expired"),
+    ];
+    for (event, reason) in events.into_iter().zip(["cover", "no_opening", "expired"]) {
+        search.record(look, event);
+        assert_eq!(search.outcome, Some((look.date, reason)));
+        assert!(search.borrowers.is_empty());
+        look.date = look.date.succ_opt().unwrap();
     }
 }
 
