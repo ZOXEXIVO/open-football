@@ -6,6 +6,9 @@
 *.html linguist-language=Rust
 *.fixed linguist-language=Rust
 *.scss linguist-language=Rust
+*.py -linguist-detectable
+*.js -linguist-detectable
+*.mjs -linguist-detectable
 src/etc/installer/gfx/* binary
 *.woff binary
 Cargo.lock linguist-generated=false

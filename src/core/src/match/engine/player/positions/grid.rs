@@ -439,11 +439,11 @@ impl SpatialGrid {
             return (iter(0), iter(0));
         }
         let mine = self.side_mask(player.team_id, true);
-        let theirs = self.query_mask & !mine;
         let team_sq = teammate_radius * teammate_radius;
         let opp_sq = opponent_radius * opponent_radius;
         #[cfg(target_arch = "x86_64")]
         if CpuFeatures::avx2_available() {
+            let theirs = self.query_mask & !mine;
             // SAFETY: runtime dispatch checks AVX2. Both masks discard
             // unused and overflow lanes before the first iteration.
             let (team, [opponents]) =
