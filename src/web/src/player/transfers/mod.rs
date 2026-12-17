@@ -4,6 +4,7 @@ pub mod routes;
 use purchases::PurchaseRow;
 
 use crate::leagues::address::LeagueAddress;
+use crate::player::loan_returns::LoanReturns;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
 use crate::shared::slug::{PlayerPage, PlayerSlug};
 use crate::views::{ClubCountryFlag, MenuSection, Menus, SubTitleFlag};
@@ -154,6 +155,7 @@ pub struct MonitoringLeague {
 }
 
 pub struct PlayerCompletedTransferDto {
+    pub loan: Option<String>,
     pub from_club_name: String,
     pub from_club_slug: String,
     pub to_club_name: String,
@@ -588,12 +590,10 @@ impl TransfersView {
         player: &Player,
         i18n: &I18n,
     ) -> Vec<PlayerCompletedTransferDto> {
-        let mut transfers: Vec<_> = data
-            .continents
+        let history = LoanReturns::new(data, player, i18n);
+        history
+            .receipts
             .iter()
-            .flat_map(|cont| &cont.countries)
-            .flat_map(|c| &c.transfer_market.transfer_history)
-            .filter(|t| t.player_id == player.id)
             .map(|t| {
                 let from_slug = data
                     .club(t.from_club_id)
@@ -612,42 +612,32 @@ impl TransfersView {
                     TransferType::Free => "transfer_type_free",
                 };
 
-                (
-                    t.transfer_date,
-                    PlayerCompletedTransferDto {
-                        from_club_name: if t.from_club_id == 0 {
-                            i18n.t("free_agent").to_string()
-                        } else {
-                            t.from_team_name.clone()
-                        },
-                        from_club_slug: from_slug,
-                        to_club_name: if t.to_club_id == 0 {
-                            i18n.t("free_agent").to_string()
-                        } else {
-                            t.to_team_name.clone()
-                        },
-                        to_club_slug: to_slug,
-                        fee: if t.fee.amount > 0.0 {
-                            FormattingUtils::format_money(t.fee.amount)
-                        } else {
-                            i18n.t("fee_free").to_string()
-                        },
-                        date: t.transfer_date.format("%d.%m.%Y").to_string(),
-                        transfer_type_key: transfer_type_key.to_string(),
-                        reason: TransferReasonView::motive(i18n, &t.reason),
-                        scout: TransferReasonView::scout(i18n, &t.reason),
+                PlayerCompletedTransferDto {
+                    loan: history.transfer(t),
+                    from_club_name: if t.from_club_id == 0 {
+                        i18n.t("free_agent").to_string()
+                    } else {
+                        t.from_team_name.clone()
                     },
-                )
+                    from_club_slug: from_slug,
+                    to_club_name: if t.to_club_id == 0 {
+                        i18n.t("free_agent").to_string()
+                    } else {
+                        t.to_team_name.clone()
+                    },
+                    to_club_slug: to_slug,
+                    fee: if t.fee.amount > 0.0 {
+                        FormattingUtils::format_money(t.fee.amount)
+                    } else {
+                        i18n.t("fee_free").to_string()
+                    },
+                    date: i18n.format_date(t.transfer_date),
+                    transfer_type_key: transfer_type_key.to_string(),
+                    reason: TransferReasonView::motive(i18n, &t.reason),
+                    scout: TransferReasonView::scout(i18n, &t.reason),
+                }
             })
-            .collect();
-        transfers.sort_by_key(|t| Reverse(t.0));
-        // Deduplicate cross-country transfers (stored in both countries' histories)
-        transfers.dedup_by(|a, b| {
-            a.0 == b.0
-                && a.1.from_club_name == b.1.from_club_name
-                && a.1.to_club_name == b.1.to_club_name
-        });
-        transfers.into_iter().map(|(_, dto)| dto).collect()
+            .collect()
     }
 }
 
@@ -655,6 +645,7 @@ impl TransfersView {
 mod tests {
     mod career;
     mod listings;
+    mod returns;
     use super::*;
     use crate::routes::ServerRoutes;
     use axum::body::{Body, to_bytes};
@@ -1342,6 +1333,13 @@ mod tests {
         let i18n = Arc::new(crate::I18nManager::new());
         let mut world = monitoring_world();
         add_appearance_history(&mut world);
+        use core::club::player::happiness::LoanReturnReason;
+        use returns::LoanStory;
+        LoanStory::add(
+            &mut world,
+            4,
+            Some(LoanReturnReason::Release(LoanStory::review())),
+        );
         let counterparts = [
             (11, "Amkar", 1, TransferType::Permanent),
             (99, "Recorded Club", 1, TransferType::Permanent),
@@ -1397,6 +1395,9 @@ mod tests {
                     &app,
                     format!("/{lang}/players/{player}-seb-nava/events"),
                 ));
+                if player == 1 {
+                    LoanStory::assert_page(&feed, &localization);
+                }
                 for key in [
                     "pledge_agreed",
                     "pledge_football_review",
@@ -1429,6 +1430,7 @@ mod tests {
                 &app,
                 format!("/{lang}/players/1-seb-nava/transfers"),
             ));
+            LoanStory::assert_page(&html, &localization);
             let unmonitored = runtime.block_on(transfer_page_html(
                 &app,
                 format!("/{lang}/players/3-seb-nava/transfers"),

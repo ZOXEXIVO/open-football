@@ -175,24 +175,24 @@ The system SHALL derive a player's minimum acceptable wage algebraically as the 
 - **THEN** his reservation wage is exactly the wage that offsets that penalty and every other axis to zero net utility
 
 ### Requirement: A club pursues a player only when their standing fits
-Before any other stage, the gate SHALL ask whether the club and the player fit by three facts that change slowly. When any one fails, the move SHALL NOT reach "may be privately scouted": the club keeps no file on him, and nothing later follows. The reason SHALL name the fact that failed.
+Before any other stage, the gate SHALL check the player's acceptable level, the club's ability to afford his wage and its market reach. When any one fails, the move SHALL NOT reach "may be privately scouted". The club SHALL neither keep a file for that move nor take a later action on it. The reason SHALL name the fact that failed.
 
 **His level.** He would play in the division the club's first team plays in. The division SHALL be read against his level floor, never against the club's reputation, and for every buyer, however close its reputation is to his club's.
 
 - For a purchase, a division less than a full refusal span under his floor SHALL pass. A division further under it SHALL pass only when the most the club could hold for his shirt reaches the wage at which, by his own appraisal, money alone carries him there. That wage SHALL rise the more of his career and his contract he still has to run, and SHALL fall toward what he earns late in a career or on an expiring deal.
-- For a loan, which tables no wage of its own, any division under his floor SHALL fail. A player who has formally requested a transfer SHALL be exempt, and his own appraisal of the terms decides. A forced route SHALL be exempt.
+- For a loan, the gate SHALL use the player's current floor for the communicated role and term, including an expressly accepted lower level. Any division below that applicable floor SHALL fail. A player who has formally requested a transfer SHALL be exempt, and his own appraisal of the terms decides. A forced route SHALL be exempt.
 - An unread division or an unread floor SHALL object to nothing.
-- Whatever widens his floor SHALL widen who may pursue him, by the same amount: youth, months unsold, or a plan to step down.
+- Youth, months unsold and a plan to step down SHALL widen pursuit by the same amount as they widen his floor.
 
 **His wage.** The club could pay him.
 
-- For a purchase, the most the club could hold for his shirt SHALL reach the wage he would ask to move. The ask SHALL come from the same appraisal that decides personal terms: the wage at which a move that changes nothing else about his football is worth making to him. Whatever pushes him to leave SHALL lower it and whatever holds him where he is SHALL raise it, continuously. No category of player SHALL be exempt from the comparison.
-- What the club could hold for his shirt SHALL be the largest of three: its own level of pay for a player like him, stretched as far as it stretches for any signing; the room its wage structure gives one shirt; and its owner's envelope.
-- For a loan, the club's share of the wage he already has SHALL be within what it can carry.
+- For a purchase, the most the club could hold for his shirt SHALL reach the wage he would ask to move. The personal appraisal SHALL supply the wage at which a move that changes nothing else about his football is worth making to him. Whatever pushes him to leave SHALL lower it and whatever holds him where he is SHALL raise it, continuously. No category of player SHALL be exempt from the comparison.
+- What the club could hold for his shirt SHALL be the greatest of its own pay for a player like him stretched as far as it stretches for any signing, the room its wage structure gives one shirt and its owner's envelope.
+- For a loan, the club's share of the wage he already has SHALL be within what it can carry. A valid offer to retain the full wage SHALL give the borrower zero wage cost for that qualifying job from the first check. Conditional support SHALL be checked against the actual duty, dates and authority before talks.
 
-**Its market.** The club has a way into the market he is in: its reach into that market, from the corridor between the two countries and what the club itself knows of it, is at or above the market floor. A route forced by a release clause, a player who has formally asked to leave, and a player listed long enough to be resigned to it SHALL pass regardless, because in each his own side is reaching out.
+**Its market.** The club's reach into his market, from the corridor between the countries and what the club itself knows of it, SHALL meet the market floor. A route forced by a release clause, a player who has formally asked to leave, and a player listed long enough to be resigned to it SHALL pass regardless, because in each his own side is reaching out.
 
-Facts that change with events SHALL NOT decide whether a file may exist. Whether his club would release him and whether the fee is within reach SHALL cap how far the move goes, as the later stages already do.
+The current terms and the player's communicated conditions SHALL apply to the move being considered. Apart from a change in those conditions, temporary events and unrelated offers SHALL NOT decide whether the file may exist. Whether his club would release him and whether the fee is within reach SHALL cap how far the move goes, as the later stages already do.
 
 #### Scenario: A club in a division he refuses keeps no file on him
 - **WHEN** a 20-year-old squad player at a top-flight club, with four years on his contract, is a candidate for a club whose division sits a full refusal span under his floor and which could hold less for his shirt than he earns
@@ -235,6 +235,18 @@ Facts that change with events SHALL NOT decide whether a file may exist. Whether
 #### Scenario: What his club would do is not standing
 - **WHEN** a club's standing fits a first-team regular whose club would not sell him
 - **THEN** the club may keep a file on him, and the move goes no further until his club's position changes
+
+#### Scenario: A reserve invites interest at a lower level
+
+- **WHEN** a fit reserve with no formal transfer request authorises a lower division for a rotation loan, his club offers to retain all wages for that job and a covered borrower can register him but has no wage room
+- **THEN** the club can assess him privately for that role and progress through the ordinary stages when it can support the job
+- **AND** a parent invitation, the borrower's own enquiry and a covered cross-border search apply the same conditions
+
+#### Scenario: The concession has limits
+
+- **WHEN** a club can offer only an excluded role, the player withdraws his willingness to step down, or the owner requires a contribution that club cannot afford
+- **THEN** the affected loan loses the benefit of that concession at the next check and cannot advance on the previous terms
+- **AND** a separate purchase or another valid opportunity retains its own assessment
 
 ### Requirement: A club is read one way by every route
 The system SHALL read a buying club's side of any move from one account of the club, taken once for a pass: the division its first team plays in, its standing, what it could hold for one shirt, the fee it can reach, and the markets it knows. Every route and every stage SHALL use that account.
@@ -319,3 +331,34 @@ During a loan in which the player's value has risen, the borrower and covered th
 - **WHEN** a covered buyer has a suitable job, can fund the player's full terms and offers his increased current value during an eligible period for an admissible future registration
 - **THEN** the offer reaches the owner despite its intention to keep him and the absence of a public listing
 - **AND** neither an immediate purchase during the loan nor an incompatible signed commitment is permitted
+
+### Requirement: A player evaluates the temporary job he agreed to consider
+
+A loan appraisal SHALL compare the duty, credible use over the term and prospects after it with the player's realistic home opportunity and actual alternatives. It SHALL use his current conditions for the loan and preserve his full contractual pay regardless of the split between clubs. When the only objection is the previously unacceptable division and the offer meets the player's newly stated conditions, the former level restriction SHALL no longer defeat his choice. A changed offer SHALL use the player's original disposition in that negotiation. Private scouting or the owner's preference alone SHALL NOT count as player agreement.
+
+#### Scenario: An attractive short spell
+
+- **WHEN** a player seeking a first-team opportunity agrees to consider a specific lower division for a short run of starts, the job is credible, his salary is protected and he prefers it to all actual alternatives
+- **THEN** he accepts those personal terms even if he would have declined the division before his review
+- **AND** replacing the supported starts with a role he ruled out leaves him free to decline
+
+#### Scenario: Paying his salary once
+
+- **WHEN** the parties revise only which club pays the player's existing salary, from a shared wage to full parent payment
+- **THEN** the player's financial assessment is unchanged and the borrower is assessed on the revised contribution
+- **AND** changing the split supplies no additional role, personal consent or new random disposition
+
+### Requirement: Compare the football in a smaller club's offer
+
+The player SHALL compare the attainable share of a suitable role against his current opportunities for both a permanent offer and a loan. Low demand can reduce the premium over fair pay with regard to financial security, without granting consent.
+
+#### Scenario: Same drop with different jobs
+- **WHEN** a blocked player with few options weighs a regular role and another bench place at the same lower level
+- **THEN** the regular role can justify a larger sporting compromise subject to the player's preferences and trust
+- **AND** the terms still require approval by the player and clubs
+
+#### Scenario: An untested player and a blocked player
+- **WHEN** a player without a reliable senior sample has a verified record of waiting without football
+- **THEN** the club and player compare the proposed role with the actual home plan or the documented absence of a role
+- **AND** a neutral default share or a run of reserve starts cannot establish him as a senior regular
+- **AND** a new arrival without evidence of exclusion keeps his initial expectations

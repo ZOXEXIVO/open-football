@@ -6645,7 +6645,7 @@ mod relationship_arc {
             p.happiness
                 .add_event_default(HappinessEventType::MatchDropped);
         }
-        p.maybe_emit_asked_for_private_talk();
+        p.maybe_emit_asked_for_private_talk(d(2026, 8, 1));
         let stored = p
             .happiness
             .recent_events
@@ -6669,7 +6669,7 @@ mod relationship_arc {
         let mut p = make_player();
         // Happy player — no unresolved concern; private talk must NOT fire.
         p.happiness.morale = 75.0;
-        p.maybe_emit_asked_for_private_talk();
+        p.maybe_emit_asked_for_private_talk(d(2026, 8, 1));
         assert_eq!(
             count_events(&p, &HappinessEventType::AskedForPrivateTalk),
             0,
@@ -6685,9 +6685,9 @@ mod relationship_arc {
             p.happiness
                 .add_event_default(HappinessEventType::LackOfPlayingTime);
         }
-        p.maybe_emit_asked_for_private_talk();
+        p.maybe_emit_asked_for_private_talk(d(2026, 8, 1));
         // Simulate the next weekly tick — cooldown should suppress.
-        p.maybe_emit_asked_for_private_talk();
+        p.maybe_emit_asked_for_private_talk(d(2026, 8, 8));
         assert_eq!(
             count_events(&p, &HappinessEventType::AskedForPrivateTalk),
             1,

@@ -2,6 +2,8 @@
 use super::observation::{LoanCheck, LoanLook};
 use crate::Player;
 use crate::club::player::calculators::WageCalculator;
+use crate::club::player::mind::access::Obstacle;
+use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::transfers::pipeline::LoanOutReason;
 use chrono::{Duration, NaiveDate};
 
@@ -11,15 +13,35 @@ pub struct LoanSupport {
     through: Option<NaiveDate>,
     failed_at: Option<u32>,
     keeper: bool,
+    waive: bool,
+    duties: Option<LoanPreference>,
 }
 
 impl Player {
     pub(crate) fn loan_support(&self, date: NaiveDate) -> LoanSupport {
+        if !self.open_to_placement(date) {
+            return LoanSupport::default();
+        }
+        self.agreed_support(date)
+    }
+
+    pub(crate) fn agreed_support(&self, date: NaiveDate) -> LoanSupport {
         let Some(contract) = &self.contract else {
             return LoanSupport::default();
         };
         let limit = self.plan().and_then(|p| p.loan_subsidy);
         let purpose = self.loan_purpose();
+        let history = &self.mind.career.history;
+        let duties = history.preference.filter(|v| {
+            v.offered <= date
+                && v.expires >= date
+                && self.needs_loan_minutes()
+                && self
+                    .mind
+                    .career
+                    .objective
+                    .is_some_and(|o| o.accepts_placement() && o.review >= date)
+        });
         let minutes = purpose.is_some_and(|p| p.expects_guaranteed_minutes());
         let approve = (minutes || self.needs_loan_minutes())
             && !matches!(
@@ -27,8 +49,15 @@ impl Player {
                 Some(LoanOutReason::FinancialRelief | LoanOutReason::Surplus)
             )
             && limit.is_none_or(|s| s >= 1.0)
-            && self.open_to_placement(date);
+            && self.placement_authorised(date);
         LoanSupport {
+            waive: approve
+                && duties.is_some()
+                && (history.campaign.is_some_and(|c| c.needs_games())
+                    || history
+                        .outreach
+                        .is_some_and(|r| r.obstacle == Obstacle::Cost && r.due <= date)),
+            duties,
             minimum: limit.map_or(0, |share| {
                 contract
                     .salary
@@ -42,7 +71,7 @@ impl Player {
                 .career
                 .history
                 .last_loan
-                .filter(|s| s.unused() && (date - s.ended).num_days() < 365)
+                .filter(|s| s.disappointed() && (date - s.ended).num_days() < 365)
                 .map(|s| s.club),
             keeper: self.position().is_goalkeeper(),
         }
@@ -50,6 +79,19 @@ impl Player {
 }
 
 impl LoanSupport {
+    /// A concession belongs to this recipient. The market keeps advertising
+    /// the original price, including any independent sale price.
+    pub(crate) fn quote(self, borrower: u32, fee: f64, end: NaiveDate) -> f64 {
+        if self.waive
+            && self.available(borrower, 0., end)
+            && self.duties.is_some_and(|p| end <= p.through)
+        {
+            0.
+        } else {
+            fee
+        }
+    }
+
     pub(crate) fn split(self, salary: u32, reputation: f32, subsidy: f32) -> (u32, u32) {
         let (wage, fee) = WageCalculator::loan_wage_split_v2(salary, reputation, subsidy);
         (wage.max(self.minimum).min(salary), fee)
@@ -64,7 +106,17 @@ impl LoanSupport {
     }
 
     pub(crate) fn regular(self, away: f32, home: f32) -> bool {
-        away > home && away >= if self.keeper { 0.50 } else { 0.45 }
+        let alternative = self.duties.is_some_and(|d| {
+            if self.keeper {
+                d.alternative == Some(LoanDuty::Deputy) || d.short_cover && away >= 0.25
+            } else {
+                away >= 0.25
+                    && (d.preferred == LoanDuty::Rotation
+                        || d.alternative == Some(LoanDuty::Rotation)
+                        || d.short_cover)
+            }
+        });
+        away > home && (alternative || away >= if self.keeper { 0.50 } else { 0.45 })
     }
 }
 

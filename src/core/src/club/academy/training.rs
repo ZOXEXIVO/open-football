@@ -650,6 +650,28 @@ mod tests {
         assert!(best > worst, "level 20 grew {best:.2}, level 1 {worst:.2}");
     }
 
+    #[test]
+    fn academy_distribution_uses_the_keeper_fields() {
+        for (phase, key) in [
+            (AcademyPlayerPhase::Foundation, SkillKey::GkFirstTouch),
+            (AcademyPlayerPhase::Development, SkillKey::GkPassing),
+            (AcademyPlayerPhase::Professional, SkillKey::GkPassing),
+        ] {
+            let work = PhaseWork {
+                phase,
+                group: PlayerFieldPositionGroup::Goalkeeper,
+                technical: 1.,
+                mental: 1.,
+                physical: 1.,
+                goalkeeping: 1.,
+            }
+            .session();
+            assert!(work.reps(key) > 0.);
+            assert_eq!(work.reps(SkillKey::FirstTouch), 0.);
+            assert_eq!(work.reps(SkillKey::Passing), 0.);
+        }
+    }
+
     fn professional_phase_session() -> SessionWork {
         PhaseWork {
             phase: AcademyPlayerPhase::Professional,

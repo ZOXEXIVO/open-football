@@ -125,7 +125,14 @@ impl SkillMaturation {
     /// Straight lines between the [`Self::knots`]; before the first and
     /// after the last the curve holds level.
     pub fn ratio(age: f32, group: MaturationGroup) -> f32 {
-        Self::read(Self::knots(group), age) * Self::family_retention(age, group)
+        Self::experienced_ratio(age, group, 0.)
+    }
+
+    /// Experience can bring a family to maturity sooner. Apply retention
+    /// afterwards so it can never turn back the clock on an ageing player.
+    pub(crate) fn experienced_ratio(age: f32, group: MaturationGroup, experience: f32) -> f32 {
+        let maturity = Self::read(Self::knots(group), age);
+        (maturity + (1. - maturity) * experience) * Self::family_retention(age, group)
     }
 
     /// How readily work becomes ability at `age`: 1.0 at the family's most
@@ -545,6 +552,20 @@ mod tests {
         MaturationGroup::Explosive,
         MaturationGroup::Goalkeeping,
     ];
+
+    #[test]
+    fn experience_brings_maturity_forward_without_reversing_decline() {
+        for group in FAMILIES {
+            for age in [18., 22., 29., 35., 38.] {
+                let ordinary = SkillMaturation::ratio(age, group);
+                let partial = SkillMaturation::experienced_ratio(age, group, 0.4);
+                let mature = SkillMaturation::experienced_ratio(age, group, 1.);
+                assert!(ordinary <= partial && partial <= mature);
+                assert!((mature - SkillMaturation::family_retention(age, group)).abs() < 1e-6);
+            }
+        }
+        assert!(SkillMaturation::experienced_ratio(35., MaturationGroup::Explosive, 1.) < 1.);
+    }
 
     /// The whole point of the table: a mind is not finished when a body
     /// is. If these ever converge, a teenager can be developed into a

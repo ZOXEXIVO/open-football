@@ -4,7 +4,7 @@ use crate::club::board::mandate::ProspectDestination;
 use crate::club::staff::coach::projection::{ArrivalCandidate, BorrowerPlayingTime};
 use crate::shared::Currency;
 use crate::shared::CurrencyValue;
-use crate::transfers::loan::{PlacementRequest, StartBonus};
+use crate::transfers::loan::{LoanJob, PlacementRequest, StartBonus};
 use crate::{PlayerClubContract, PlayerSquadStatus};
 use chrono::{Months, NaiveDate};
 
@@ -98,6 +98,10 @@ pub struct TransferOffer {
 /// default if absent" — the execution layer fills only what is staged.
 #[derive(Debug, Clone, Default)]
 pub struct PersonalTermsOffer {
+    /// The estimate accompanies the actual obligation in playing_time.
+    pub loan_job: Option<LoanJob>,
+    /// The parent authorised a fee waiver and retained the entire wage.
+    pub full_retention: bool,
     /// The playing youth side specified in a development offer.
     pub youth_team: Option<u32>,
     pub bridge: Option<PlannedShirt>,
@@ -151,6 +155,16 @@ pub struct PersonalTermsOffer {
 }
 
 impl PersonalTermsOffer {
+    pub(crate) fn honours_retention(&self, fee: f64, clauses: &[TransferClause]) -> bool {
+        !self.full_retention
+            || (fee == 0.
+                && self.borrower_wage == Some(0)
+                && self.loan_match_fee == Some(0)
+                && self.signing_bonus.unwrap_or_default() == 0
+                && self.agent_fee.unwrap_or_default() == 0
+                && !clauses.iter().any(TransferClause::costs_borrower))
+    }
+
     pub(crate) fn agreed_youth_team(&self) -> Option<u32> {
         self.youth_team.filter(|_| {
             self.squad_status_promise == Some(PromisedSquadStatus::HotProspectForTheFuture)
@@ -230,6 +244,18 @@ pub enum TransferClause {
 }
 
 impl TransferClause {
+    fn costs_borrower(&self) -> bool {
+        match self {
+            Self::LoanOptionToBuy(_) => false,
+            Self::LoanObligationToBuy(_) => true,
+            Self::SellOnClause(rate) => *rate != 0.,
+            Self::AppearanceFee(v, _)
+            | Self::GoalBonus(v, _)
+            | Self::PromotionBonus(v)
+            | Self::Installments(v, _) => v.amount != 0.,
+        }
+    }
+
     /// Upfront cash a permanent fee commits now, once installment tranches
     /// are carved out. Shared by the executor and the agreement-time budget
     /// reservation so both agree on what a structured deal actually costs the
@@ -275,6 +301,12 @@ impl Default for TransferOffer {
 }
 
 impl TransferOffer {
+    pub(crate) fn honours_retention(&self) -> bool {
+        self.personal_terms
+            .as_ref()
+            .is_none_or(|t| t.honours_retention(self.base_fee.amount, &self.clauses))
+    }
+
     pub(crate) fn youth_team(&self) -> Option<u32> {
         self.personal_terms
             .as_ref()
@@ -285,6 +317,8 @@ impl TransferOffer {
         let old = self.personal_terms.as_ref();
         let new = counter.personal_terms.as_ref();
         self.loan_duration_months != counter.loan_duration_months
+            || old.and_then(|t| t.loan_job) != new.and_then(|t| t.loan_job)
+            || old.is_some_and(|t| t.full_retention) != new.is_some_and(|t| t.full_retention)
             || self.resolved_contract_years() != counter.resolved_contract_years()
             || self.resolved_annual_wage() != counter.resolved_annual_wage()
             || old.and_then(|t| t.youth_team) != new.and_then(|t| t.youth_team)
@@ -429,6 +463,36 @@ mod tests {
             amount,
             currency: Currency::Usd,
         }
+    }
+
+    #[test]
+    fn a_free_loan_can_include_an_option_but_no_compulsory_charge() {
+        let terms = PersonalTermsOffer {
+            full_retention: true,
+            borrower_wage: Some(0),
+            loan_match_fee: Some(0),
+            ..Default::default()
+        };
+        let free = TransferOffer::default().with_personal_terms(terms);
+        assert!(free.honours_retention());
+        assert!(
+            free.clone()
+                .with_clause(TransferClause::LoanOptionToBuy(money(40_000.)))
+                .honours_retention()
+        );
+        for clause in [
+            TransferClause::LoanObligationToBuy(money(20_000.)),
+            TransferClause::Installments(money(5.), 2),
+            TransferClause::AppearanceFee(money(1.), 1),
+        ] {
+            assert!(!free.clone().with_clause(clause).honours_retention());
+        }
+        let mut charged = free;
+        charged.personal_terms.as_mut().unwrap().loan_match_fee = Some(5);
+        assert!(!charged.honours_retention());
+        charged.personal_terms.as_mut().unwrap().loan_match_fee = Some(0);
+        charged.base_fee = money(1.);
+        assert!(!charged.honours_retention());
     }
 
     #[test]

@@ -190,6 +190,7 @@ impl Player {
         self.transfer_request.on_window_clock(days_to_window);
         let mut reasons = Vec::new();
         if ManagerGrievance::is_due(self.transfer_request.refused_talk)
+            && self.can_seek_football_move(today)
             && self.is_short_of_football(today)
         {
             reasons.push(TransferRequestReason::RefusedPlayingTime);

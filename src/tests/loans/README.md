@@ -16,6 +16,16 @@ $env:LOAN_CHECKS = 'full'
 
 Use `all` for the shipped international market. Use `deals` to skip detailed candidate checks or `off` for a control without observers. Run each seed in its own process with a separate UTF-8 output file. In Windows PowerShell 5 use the executable's standard output redirection through `Start-Process -RedirectStandardOutput` to avoid UTF-16 conversion.
 
+## Unused campaigns
+
+The [five-season comparison](unused-campaigns.md) starts with every player who spent a complete observed campaign under one owner without a first-team appearance. It follows them across changes of club, including players who received no search or offer.
+
+The [four-seed follow-up](unused-follow-up.md) compares that policy with the new selection, recruitment and loan reviews. It tracks who played at home, who got a loan and how often the borrower delivered the promised role. The [counts by seed and role](unused-follow-up.tsv) and [market outcomes by cohort](unused-market.tsv) come from [compare_minutes.py](compare_minutes.py).
+
+## Early returns
+
+The [early return comparison](early-returns.md) follows each new registration to its actual end and counts first-team use at the parent club while the loan would still have been in force. Each `outcome` line carries the player ID, registration, owner, borrower, start, agreed end, observed end or cutoff, route, early-return flag, elapsed days, home appearances and home minutes. Use `full` or `deals` to capture decisions. The `off` control can verify moves and terms but cannot identify return causes.
+
 ## Reserve loans alongside sales
 
 These match-stub runs use England, Germany and Italy (765, 771, 776), eight workers, full observations, seeds 17 and 29, and 1,096 days from 1 August 2026 through 31 July 2029. Each season covers August through July, including winter and summer activity within that interval. Opening August 2026 does not include any earlier summer business. Other trading partners are outside the sample. The comparison measures simulated decisions and senior usage in this population. It cannot identify why a particular real-world scout lost interest.

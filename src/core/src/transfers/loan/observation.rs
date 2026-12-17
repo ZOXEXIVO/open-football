@@ -1,6 +1,12 @@
 //! Candidate checks can repeat for the same player, club and day. Count actual
 //! negotiations and registrations separately by their identities in the market.
+use super::PlacementRequest;
+#[cfg(feature = "career-census")]
+use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::mind::objective::Action;
+use crate::club::player::mind::objective::loans::LoanPreference;
+#[cfg(feature = "career-census")]
+use crate::club::player::model::registration::LoanSpellId;
 use crate::transfers::pipeline::TransferRequest;
 #[cfg(any(feature = "career-census", test))]
 use crate::transfers::pipeline::trace::TransferTrace;
@@ -9,8 +15,9 @@ use chrono::NaiveDate;
 #[cfg(any(feature = "career-census", test))]
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum LoanRoute {
+    Destination,
     Listed,
     Direct,
     Foreign,
@@ -31,7 +38,7 @@ pub struct LoanLook {
     pub deal: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum LoanCheck {
     Listed,
     SyntheticListing,
@@ -69,7 +76,24 @@ pub enum LoanCheck {
 #[cfg(any(feature = "career-census", test))]
 static OBSERVER: OnceLock<fn(LoanLook, LoanCheck)> = OnceLock::new();
 
+#[cfg(feature = "career-census")]
+type ReturnObserver = fn(LoanSpellId, &CompletedLoanSpell);
+#[cfg(feature = "career-census")]
+static RETURNS: OnceLock<ReturnObserver> = OnceLock::new();
+
 impl LoanLook {
+    #[cfg(feature = "career-census")]
+    pub fn install_returns(observer: ReturnObserver) -> bool {
+        RETURNS.set(observer).is_ok()
+    }
+
+    #[cfg(feature = "career-census")]
+    pub(crate) fn returned(id: LoanSpellId, spell: &CompletedLoanSpell) {
+        if let Some(observer) = RETURNS.get() {
+            observer(id, spell);
+        }
+    }
+
     #[cfg(any(feature = "career-census", test))]
     pub fn install(observer: fn(Self, LoanCheck)) -> bool {
         OBSERVER.set(observer).is_ok()
@@ -147,6 +171,22 @@ impl LoanLook {
 /// Independent from the compact mask of repeated candidate checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outreach {
+    Preference {
+        consent: Option<LoanPreference>,
+        owner_allows_alternatives: bool,
+        position: PlayerPositionType,
+        minimum_pct: u8,
+        review: NaiveDate,
+    },
+    Package {
+        market: u32,
+        fee: u32,
+        salary: u32,
+        wage: Option<u32>,
+        charge: Option<u32>,
+        forecast_pct: u8,
+        end: NaiveDate,
+    },
     Plan {
         squad: TeamType,
         position: PlayerPositionType,
@@ -191,6 +231,16 @@ pub enum Outreach {
 static OUTREACH: OnceLock<fn(LoanLook, Outreach)> = OnceLock::new();
 
 impl LoanLook {
+    pub(crate) fn preference(self, request: PlacementRequest) {
+        self.outreach(Outreach::Preference {
+            consent: request.preference,
+            owner_allows_alternatives: request.owner_allows_alternatives,
+            position: request.position,
+            minimum_pct: (request.minimum * 100.0).round() as u8,
+            review: request.review_on,
+        });
+    }
+
     pub(crate) fn review(
         day: NaiveDate,
         owner: u32,

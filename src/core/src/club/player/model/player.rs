@@ -1768,7 +1768,7 @@ impl Player {
 
         MindSituation {
             access: self.mind.career.history.at(self.is_on_loan()),
-            age: self.age(now),
+            age: self.career_age(now),
             ambition: self.attributes.ambition,
             pressure: self.attributes.pressure,
             adaptability: self.attributes.adaptability,

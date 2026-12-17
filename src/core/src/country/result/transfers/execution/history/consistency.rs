@@ -43,7 +43,11 @@ impl LoanLifecycleConsistency {
             .iter()
             .rev()
             .find_map(|record| match &record.transfer_type {
-                TransferType::Loan(end) if record.player_id == 500 => Some(*end),
+                TransferType::Loan(end) if record.player_id == 500 => {
+                    let spell = player.loan_spell_id(record.to_club_id).unwrap();
+                    assert_eq!(record.loan_registration, Some(spell.registration));
+                    Some(*end)
+                }
                 _ => None,
             })
             .expect("a completed loan record must exist");

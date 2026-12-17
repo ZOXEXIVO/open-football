@@ -557,7 +557,11 @@ impl ListingBroadcast {
                     player_id: b.player_id,
                     is_development: b.is_development,
                     selling_club_id: b.parent_club_id,
-                    offer_amount: FormattingUtils::round_fee(b.asking * 0.8),
+                    offer_amount: b.support.quote(
+                        borrower_id,
+                        FormattingUtils::round_fee(b.asking * 0.8),
+                        LoanPipeline::season_end(country, borrower_id, date),
+                    ),
                 });
                 claimed_loans.insert((borrower_id, b.group));
             }
@@ -685,7 +689,7 @@ impl ListingBroadcast {
         // gate out: a loan fee the club can't fund (the scan's
         // 20%-of-balance / 50k affordability bar) — a broke Regional
         // club was being handed 300k+ fees here.
-        if b.asking * 0.8 > borrower.max_loan_fee {
+        if borrower.football.quote(b.support, b.asking) * 0.8 > borrower.max_loan_fee {
             return None;
         }
         if market.active_pairs.contains(&(b.player_id, club.id)) {
@@ -748,7 +752,9 @@ impl ListingBroadcast {
         if !LoanAgreement::needs_projection(&b.willingness, b.player_id, look) {
             return None;
         }
-        let fee = FormattingUtils::round_fee(b.asking * 0.8);
+        let fee = borrower
+            .football
+            .quote(b.support, FormattingUtils::round_fee(b.asking * 0.8));
         let pay = borrower.football.funding(
             look,
             b.nationality_country_id,
@@ -808,7 +814,9 @@ impl ListingBroadcast {
                 stage: b.stage,
                 club_band_target: b.band_target,
                 plan: b.plan,
-                below_floor: verdict.map(|v| v.below_floor).unwrap_or(0.0),
+                below_floor: b.guard.as_ref().map_or(0., |g| {
+                    minutes.below(g.level_floor(), b.placement, borrower_league_rep)
+                }),
                 resignation: b
                     .guard
                     .as_ref()
@@ -997,16 +1005,20 @@ impl ListingBroadcast {
                 action.selling_club_id,
                 action.borrower_id,
             );
-            if !look.offer(offer.personal_terms.is_some(), || {
-                ClubView::can_reserve_arrival_during(
-                    country,
-                    action.borrower_id,
-                    action.player_id,
-                    None,
-                    action.offer_amount,
-                    ArrivalTerm::offer(&offer, true, date),
-                )
-            }) {
+            if !look.offer(
+                offer.personal_terms.is_some()
+                    && LoanRefusal::permits(country, look.parent, look.player, &offer, date),
+                || {
+                    ClubView::can_reserve_arrival_during(
+                        country,
+                        action.borrower_id,
+                        action.player_id,
+                        None,
+                        action.offer_amount,
+                        ArrivalTerm::offer(&offer, true, date),
+                    )
+                },
+            ) {
                 continue;
             }
 

@@ -40,7 +40,7 @@ use crate::club::player::statistics::{MatchExperienceBackground, StuckCareerScan
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::squad::bands::TierBands;
 use crate::utils::DateUtils;
-use crate::{Person, PlayerFieldPositionGroup, TeamType};
+use crate::{Club, Person, PlayerFieldPositionGroup, TeamType};
 use chrono::NaiveDate;
 
 /// Tunables for [`BigStagePull`]. Every value is a shape parameter of a
@@ -562,11 +562,44 @@ impl Player {
     /// Rolling share of recent matches he started, once enough of them
     /// have been seen to say.
     pub fn seen_start_share(&self) -> f32 {
-        if self.happiness.appearances_tracked >= MindSituation::TRACKED_APPS {
+        if self.happiness.appearances_tracked >= MindSituation::TRACKED_APPS
+            && self
+                .squad_standing_view
+                .is_none_or(|s| s.squad_tier == TeamType::Main)
+        {
             self.happiness.starter_ratio
         } else {
             0.0
         }
+    }
+
+    /// What he stands to give up by leaving this club. An academy start
+    /// or the neutral half-share before the first team sheet is no claim
+    /// on a senior place. Keep a new signing's expectations while the
+    /// manager has yet to form a view.
+    pub(crate) fn market_start_share(&self, seller: &Club) -> f32 {
+        let current = self.happiness.starter_ratio;
+        let Some(main) = seller.teams.main() else {
+            return current;
+        };
+        let on_roster = main.players.contains(self.id);
+        if on_roster && self.happiness.appearances_tracked >= MindSituation::TRACKED_APPS {
+            return self.seen_start_share();
+        }
+        if let Some(entry) = main.staffs.head_coach().squad_plan.entry(self.id) {
+            return entry.share;
+        }
+        let history = &self.mind.career.history;
+        let blocked = history.owner == seller.id
+            && history.home.club == seller.id
+            && history.home.settled
+            && history.home.available
+            && history.home.minutes == 0
+            && !history.home.internal
+            && history.home.trial.is_none()
+            && history.unresolved.is_some()
+            && history.waiting_days >= MindSituation::SETTLING_DAYS;
+        if !on_roster || blocked { 0.0 } else { current }
     }
 
     /// What he has started for `team_slug`: the rolling share, or last
@@ -592,7 +625,16 @@ impl Player {
     /// The floor under the football he will play, read as he stands
     /// today in the division at `league_rep`.
     pub fn level_floor(&self, date: NaiveDate, league_rep: u16) -> LevelFloor {
-        LevelFloor::of(&self.standing_reading(date, league_rep, self.market_resignation(date)))
+        self.level_floor_at_pressure(date, league_rep, self.market_resignation(date))
+    }
+
+    pub(crate) fn level_floor_at_pressure(
+        &self,
+        date: NaiveDate,
+        league_rep: u16,
+        pressure: f32,
+    ) -> LevelFloor {
+        LevelFloor::of(&self.standing_reading(date, league_rep, pressure))
     }
 
     /// The floor under a man with no club: no division to cap it, and his

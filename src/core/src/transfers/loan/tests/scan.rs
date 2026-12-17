@@ -488,6 +488,9 @@ impl Fx {
                 .statistics_history
                 .completed_loans
                 .push(CompletedLoanSpell {
+                    scheduled_end: None,
+                    returned: None,
+                    parent_seq: None,
                     assessment: None,
                     registration: 0,
                     parent_club_id: 10,
@@ -817,7 +820,7 @@ fn a_home_first_hold_releases_although_the_tier_widened_on_the_same_day() {
             player_id: 200,
             reason: LoanOutReason::UnsettledAbroad,
             status: LoanOutStatus::Identified,
-            loan_fee: 0.0,
+            loan_fee: None,
             preferred_destination: LoanDestinationPreference::HomeCountry,
             from_pathway: false,
             band_target: None,
@@ -1030,7 +1033,7 @@ fn an_invited_borrower_can_counter_for_an_option_or_give_the_shirt_to_its_own_ke
             status: LoanOutStatus::Listed,
             reason: LoanOutReason::NeedsGameTime,
             preferred_destination: LoanDestinationPreference::Any,
-            loan_fee: 0.0,
+            loan_fee: None,
             from_pathway: true,
             placement: None,
             band_target: None,

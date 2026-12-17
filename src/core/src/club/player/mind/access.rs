@@ -1,9 +1,12 @@
 //! What the player can establish from his fixtures and his own involvement.
 //! Changing squad or signing new terms does not change who owns his contract.
+pub mod campaign;
 use super::MindSituation;
+use super::objective::loans::LoanPreference;
 use crate::PlayerPositionType;
 use crate::club::player::events::{MatchOutcome, MatchParticipation};
 use crate::club::player::happiness::CompletedLoanSpell;
+use campaign::{CampaignRecord, Exposure, NextAction};
 use chrono::{Duration, NaiveDate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,8 @@ impl RoleTrial {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoanUse {
+    /// Only a signed minimum or a sufficiently observed role can be missed.
+    pub missed_promise: bool,
     pub club: u32,
     pub ended: NaiveDate,
     pub eligible: u16,
@@ -68,6 +73,10 @@ pub struct LoanUse {
 }
 
 impl LoanUse {
+    pub fn disappointed(self) -> bool {
+        self.unused() || self.missed_promise
+    }
+
     pub fn unused(self) -> bool {
         self.eligible >= u16::from(MindSituation::TRACKED_APPS) && self.minutes == 0
     }
@@ -75,6 +84,13 @@ impl LoanUse {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CareerHistory {
+    /// A lead for the next search and the date the owner reviewed it.
+    pub(crate) next_placement: Option<(u32, NaiveDate)>,
+    pub football: ambition::Ambition,
+    pub outreach: Option<OutreachReview>,
+    pub preference: Option<LoanPreference>,
+    pub campaign: Option<CampaignRecord>,
+    pub(crate) exposure: Exposure,
     pub owner: u32,
     pub since: Option<NaiveDate>,
     pub first: Option<NaiveDate>,
@@ -104,7 +120,82 @@ pub enum CareerAnswer {
     Retain,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    Vacancy,
+    Evidence,
+    Cost,
+    Refusal,
+    Owner,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutreachReview {
+    pub obstacle: Obstacle,
+    pub last: NaiveDate,
+    pub due: NaiveDate,
+    pub attempts: u8,
+}
+
+/// Time actually available for senior football. Contract expiry, a missed
+/// promise or a failed window can still bring a decision forward.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum FootballWait {
+    Recent,
+    ClarifyRole,
+    AskForMinutes,
+    SeekLoan,
+    WidenSearch,
+    ConsiderSale,
+    ReviewCareer,
+}
+
 impl CareerHistory {
+    // The weekly observation may fall after a delivered trial's expiry.
+    pub(crate) fn trial_for_review(
+        &self,
+        previous: Option<RoleTrial>,
+        day: NaiveDate,
+    ) -> Option<RoleTrial> {
+        previous.filter(|t| {
+            t.until > day
+                || t.delivered()
+                    && self
+                        .campaign
+                        .and_then(|c| c.decision)
+                        .is_some_and(|d| matches!(d.action, NextAction::Trial(_)))
+        })
+    }
+
+    pub(crate) fn wait(&self) -> FootballWait {
+        use FootballWait::*;
+        match self.waiting_days {
+            0..90 => Recent,
+            90..180 => ClarifyRole,
+            180..365 => AskForMinutes,
+            365..548 => SeekLoan,
+            548..730 => WidenSearch,
+            730..1095 => ConsiderSale,
+            _ => ReviewCareer,
+        }
+    }
+
+    pub(crate) fn stalled(&mut self, obstacle: Obstacle, day: NaiveDate) {
+        if self.unresolved.is_none() || self.outreach.is_some_and(|r| r.last >= day) {
+            return;
+        }
+        let attempts = self.outreach.map_or(1, |r| r.attempts.saturating_add(1));
+        let next = day + Duration::days(7);
+        let due = self.outreach.map_or(next, |r| r.due.min(next));
+        self.outreach = Some(OutreachReview {
+            obstacle,
+            last: day,
+            due,
+            attempts,
+        });
+    }
+
     pub(crate) fn observe(&mut self, owner: u32, day: NaiveDate, access: CareerAccess) {
         if owner == 0 {
             return;
@@ -146,23 +237,33 @@ impl CareerHistory {
         }
     }
 
+    /// Keep the club's records of matches, placements and promised trials.
+    /// None of these by itself means the player has been asking for a move.
+    pub(crate) fn clear_wait(&mut self) {
+        self.reviewed_on = None;
+        self.preference = None;
+        self.outreach = None;
+        self.pending_window = None;
+        self.failed_windows = 0;
+        self.waiting_days = 0;
+        self.missed_trial = None;
+        self.answer = None;
+    }
+
     /// Only a search in progress when the main window closed can fail.
     /// Keep a separate clock from career plans, which can change mid-window.
     pub(super) fn review_window(&mut self, s: &MindSituation, date: NaiveDate) -> bool {
+        if !s.considers_senior_football() {
+            self.clear_wait();
+            return false;
+        }
         if s.is_on_loan || self.owner == 0 || self.owner != s.access.club {
             return false;
         }
-        let developed = !s.in_first_team
-            && s.access.eligible >= 3
-            && s.access.starts >= 2
-            && s.access.starts.saturating_mul(2) >= s.access.eligible;
-        if developed || s.is_regular_here() {
+        if s.is_regular_here() {
             self.unresolved = None;
-            self.pending_window = None;
-            self.failed_windows = 0;
-            self.waiting_days = 0;
-            self.missed_trial = None;
-            self.answer = None;
+            self.next_placement = None;
+            self.clear_wait();
             return false;
         }
         let Some(close) = self.pending_window.filter(|day| *day < date) else {
@@ -179,6 +280,7 @@ impl CareerHistory {
             return false;
         }
         self.reviewed_window = Some(close);
+        self.stalled(Obstacle::Window, close);
         self.failed_windows = self.failed_windows.saturating_add(1);
         true
     }
@@ -194,16 +296,21 @@ impl CareerHistory {
         }
     }
 
-    pub(crate) fn returned(&mut self, loan: &CompletedLoanSpell) {
+    pub(crate) fn returned(&mut self, loan: &CompletedLoanSpell, missed: bool) {
         if self.owner == 0 {
             self.owner = loan.parent_club_id;
         }
         if self.owner == loan.parent_club_id {
+            self.preference = None;
+            if !missed && loan.assessment.is_none_or(|a| !a.underused) {
+                self.next_placement = None;
+            }
             let duty = loan
                 .assessment
                 .map(|read| read.usage)
                 .filter(|u| u.eligible > 0);
             self.last_loan = Some(LoanUse {
+                missed_promise: missed || loan.assessment.is_some_and(|a| a.underused),
                 club: loan.borrower_club_id,
                 ended: loan.ended,
                 eligible: duty.map_or(loan.spell.eligible_fixtures, |u| u.eligible),
@@ -214,7 +321,6 @@ impl CareerHistory {
             // the owner's search history until he actually gets a run of games.
             self.home = CareerAccess::default();
             self.away = CareerAccess::default();
-            self.answer = None;
             self.pending_window = None;
             self.reviewed_on = None;
         }
@@ -224,3 +330,5 @@ impl CareerHistory {
         if on_loan { self.away } else { self.home }
     }
 }
+
+pub mod ambition;

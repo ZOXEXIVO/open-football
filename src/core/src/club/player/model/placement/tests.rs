@@ -58,7 +58,13 @@ impl Spell {
             visited: None,
             report: None,
             can_recall: false,
-            underuse: false,
+            role: Some(HomeRole {
+                position: p.position(),
+                slot: 0,
+                fixture: Self::day(n + 1),
+                share,
+                away_share: 0.0,
+            }),
             willing: true,
             support: None,
             delivered: true,
@@ -395,16 +401,46 @@ fn placement_l12() {
 }
 
 #[test]
+fn eligible_omissions_bring_reviews_forward_without_inventing_a_recall() {
+    let mut p = Spell::briefed(DefenderRight);
+    for n in 1..=12 {
+        Spell::fixture(&mut p, 5 * n - 1, TeamType::Main, false, 0);
+        Spell::fixture(&mut p, 5 * n, TeamType::Main, true, 0);
+        let loan = p.placement().unwrap();
+        assert_eq!(i64::from(loan.omissions), n);
+        if n % 3 == 0 {
+            assert!(loan.review_on <= Spell::day(5 * n));
+            p.receive_loan_contact(Spell::call(&p, 5 * n, 0.4));
+            assert_eq!(
+                Spell::step(&p),
+                match n {
+                    3 => Intervention::RequestReport,
+                    6 => Intervention::AskForMinutes,
+                    _ => Intervention::AtExpiry,
+                }
+            );
+            assert!(!p.recall_after_review());
+        }
+    }
+    Spell::fixture(&mut p, 66, TeamType::Main, true, 55);
+    assert_eq!(p.placement().unwrap().omissions, 0);
+}
+
+#[test]
 fn placement_l13() {
     for can_recall in [true, false] {
         let mut p = Spell::briefed(DefenderRight);
         let mut call = Spell::call(&p, 42, 0.4);
-        call.underuse = true;
+        for n in 1..=6 {
+            Spell::fixture(&mut p, 6 * n, TeamType::Main, true, 0);
+        }
         call.can_recall = can_recall;
         p.receive_loan_contact(call);
         assert_eq!(Spell::step(&p), Intervention::AskForMinutes);
         assert!(!p.recall_after_review());
-        p.placement_mut().unwrap().opportunities.eligible = 5;
+        for n in 7..=9 {
+            Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 0);
+        }
         call.date = Spell::day(84);
         p.receive_loan_contact(call);
         assert_eq!(p.recall_after_review(), can_recall);
@@ -586,7 +622,7 @@ impl Spell {
 
     fn check_usage(p: &mut Player, day: i64, recall: bool, share: f32) {
         let mut call = Self::call(p, day, share);
-        call.underuse = p.placement().unwrap().underused(call.date);
+
         call.can_recall = recall;
         p.receive_loan_contact(call);
     }
@@ -623,21 +659,15 @@ fn the_owner_follows_signed_minutes_independently_of_an_appearance_clause() {
     assert!(!p.recall_after_review());
     let mut continued = p.clone();
     Spell::fixture(&mut continued, 91, TeamType::Main, true, 0);
-    for (rights, opening, expected) in [(true, 0.6, true), (false, 0.6, false), (true, 0.3, false)]
-    {
-        let mut trial = continued.clone();
-        Spell::check_usage(&mut trial, 92, rights, opening);
-        assert_eq!(trial.recall_after_review(), expected);
-        if !expected {
-            assert_eq!(Spell::step(&trial), Intervention::AtExpiry);
-        }
-        for _ in 0..2 {
-            trial.close_loan_evidence(7, Spell::day(93));
-        }
-        let history = &trial.statistics_history.completed_loans;
-        assert_eq!(history.len(), 1);
-        assert!(history[0].assessment.unwrap().underused);
+    Spell::check_usage(&mut continued, 92, true, 0.6);
+    assert!(!continued.recall_after_review());
+    assert!(continued.placement().unwrap().parent.usage_review.is_none());
+    for _ in 0..2 {
+        continued.close_loan_evidence(7, Spell::day(93));
     }
+    let history = &continued.statistics_history.completed_loans;
+    assert_eq!(history.len(), 1);
+    assert!(history[0].assessment.unwrap().underused);
     for n in 13..=17 {
         Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 90);
     }
@@ -652,6 +682,89 @@ fn the_owner_follows_signed_minutes_independently_of_an_appearance_clause() {
         0
     );
     assert!(!p.recall_after_review());
+}
+
+#[test]
+fn discussion_requires_a_conversation_and_three_new_senior_opportunities() {
+    let mut p = Spell::signed();
+    for n in 1..=5 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 0);
+    }
+    Spell::check_usage(&mut p, 36, true, 0.6);
+    assert!(p.placement().unwrap().parent.usage_review.is_none());
+    Spell::fixture(&mut p, 42, TeamType::Main, true, 0);
+    let mut call = Spell::call(&p, 43, 0.6);
+    call.delivered = false;
+    p.receive_loan_contact(call);
+    Spell::check_usage(&mut p, 43, true, 0.6);
+    call.delivered = true;
+    call.date = Spell::day(44);
+    call.borrower = None;
+    p.receive_loan_contact(call);
+    assert!(p.placement().unwrap().parent.usage_review.is_none());
+    Spell::check_usage(&mut p, 45, true, 0.6);
+    for n in 7..=8 {
+        Spell::fixture(&mut p, 7 * n, TeamType::Main, true, 0);
+        Spell::fixture(&mut p, 7 * n + 1, TeamType::U18, true, 90);
+    }
+    p.statistics = Default::default();
+    Spell::check_usage(&mut p, 58, true, 0.6);
+    assert!(p.placement().unwrap().parent.follow_up.is_none());
+    Spell::fixture(&mut p, 63, TeamType::Main, true, 0);
+    for (rights, share, away, willing, expected) in [
+        (true, 0.25, 0.1, true, true),
+        (true, 0.249, 0.1, true, false),
+        (true, 0.5, 0.5, true, false),
+        (true, 0.5, 0.6, true, false),
+        (true, 0.5, 0.1, false, false),
+        (false, 0.5, 0.1, true, false),
+    ] {
+        let mut trial = p.clone();
+        let mut call = Spell::call(&trial, 64, share);
+        call.role.as_mut().unwrap().away_share = away;
+        call.willing = willing;
+        call.can_recall = rights;
+        trial.receive_loan_contact(call);
+        assert_eq!(trial.recall_after_review(), expected);
+        let parent = trial.placement().unwrap().parent;
+        assert_eq!(parent.usage_review.unwrap().date, Spell::day(45));
+        assert_eq!(parent.follow_up.unwrap().date, Spell::day(64));
+        assert_eq!(parent.follow_up.unwrap().willing, willing);
+        trial.registration += 1;
+        assert!(!trial.recall_after_review());
+    }
+}
+
+#[test]
+fn both_periods_need_severe_exclusion_and_unsigned_cover_is_protected() {
+    for (target, total, recent, expected) in [
+        (Some(0.6), 243, 0, false),
+        (Some(0.6), 81, 81, false),
+        (Some(0.6), 242, 80, true),
+        (None, 0, 0, true),
+        (None, 1, 0, false),
+    ] {
+        let mut p = Spell::signed();
+        let loan = p.placement_mut().unwrap();
+        loan.promised_share = target;
+        loan.opportunities = PlayerUsage {
+            eligible: 6,
+            minutes: total - recent,
+            appearances: u16::from(total > recent),
+            tracked: true,
+            ..Default::default()
+        };
+        Spell::check_usage(&mut p, 43, true, 0.6);
+        let loan = p.placement_mut().unwrap();
+        loan.opportunities.eligible += 3;
+        loan.opportunities.minutes = total;
+        Spell::check_usage(&mut p, 64, true, 0.6);
+        assert_eq!(p.recall_after_review(), expected);
+        if target.is_none() {
+            p.placement_mut().unwrap().aim = LoanAim::Cover;
+            assert!(!p.recall_after_review());
+        }
+    }
 }
 
 #[test]
@@ -717,6 +830,37 @@ fn return_review_measures_the_home_shirt_and_keeps_an_unused_search_open() {
         p.statistics_history.completed_loans[0].spell.average_rating,
         None
     );
+}
+
+#[test]
+fn two_real_deputy_games_are_judged_against_their_own_minimum() {
+    for (minimum, played, missed) in [
+        (Some(2), 0, true),
+        (Some(2), 1, true),
+        (Some(2), 2, false),
+        (None, 0, false),
+    ] {
+        let mut p = Spell::loan(Goalkeeper, 43);
+        let loan = p.contract_loan.as_mut().unwrap();
+        loan.loan_min_appearances = minimum;
+        loan.loan_expected_fixtures = Some(2);
+        loan.loan_playing_time.as_mut().unwrap().share = 0.1;
+        p.open_placement(LoanBrief::read(&p, 0.9, 0.1), 7, Spell::day(0));
+        for day in 1..=2 {
+            Spell::fixture(
+                &mut p,
+                day * 7,
+                TeamType::Main,
+                true,
+                if day <= played { 90 } else { 0 },
+            );
+        }
+        Spell::finish(&mut p, 0.1);
+        let use_at_club = p.mind.career.history.last_loan.unwrap();
+        assert_eq!(use_at_club.eligible, 2);
+        assert_eq!(use_at_club.missed_promise, missed);
+        assert_eq!(p.statistics_history.completed_loans.len(), 1);
+    }
 }
 
 #[test]

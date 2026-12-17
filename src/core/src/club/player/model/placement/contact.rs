@@ -1,4 +1,4 @@
-use super::{LoanAim, LoanChallenge, LoanSpellId, PracticeReport, SkillKey};
+use super::{LoanAim, LoanChallenge, LoanSpellId, PlayerUsage, PracticeReport, SkillKey};
 use crate::{HappinessEventType, Player, PlayerPositionType};
 use chrono::{Duration, NaiveDate};
 
@@ -18,6 +18,30 @@ pub enum Intervention {
     AskToStay,
 }
 
+/// A specific place in the senior side over the remaining loan term.
+#[derive(Clone, Copy, Debug)]
+pub struct HomeRole {
+    pub position: PlayerPositionType,
+    pub slot: usize,
+    pub fixture: NaiveDate,
+    pub share: f32,
+    pub away_share: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Discussion {
+    pub date: NaiveDate,
+    pub baseline: PlayerUsage,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FollowUp {
+    pub date: NaiveDate,
+    pub willing: bool,
+    pub release: bool,
+    pub accepted: Option<HomeRole>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParentReview {
     pub speaker: Option<u32>,
@@ -34,7 +58,8 @@ pub struct ParentReview {
     pub visit_from: Option<NaiveDate>,
     pub intervention: Option<Intervention>,
     pub partner: Option<u32>,
-    pub usage_review: Option<u16>,
+    pub usage_review: Option<Discussion>,
+    pub follow_up: Option<FollowUp>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +72,7 @@ pub struct Contact {
     pub visited: Option<NaiveDate>,
     pub report: Option<PracticeReport>,
     pub can_recall: bool,
-    pub underuse: bool,
+    pub role: Option<HomeRole>,
     pub willing: bool,
     pub support: Option<u32>,
     pub delivered: bool,
@@ -55,6 +80,17 @@ pub struct Contact {
 }
 
 impl LoanChallenge {
+    pub(crate) fn review_selection(&mut self, date: NaiveDate, played: bool) {
+        if played {
+            self.omissions = 0;
+        } else {
+            self.omissions = self.omissions.saturating_add(1);
+            if matches!(self.omissions, 3 | 6 | 9 | 12) {
+                self.review_on = self.review_on.min(date);
+            }
+        }
+    }
+
     pub(crate) fn contact(&mut self, message: Contact) -> Option<Intervention> {
         let day = message.date;
         let old = self.parent;
@@ -122,8 +158,15 @@ impl LoanChallenge {
 
     fn next_step(&mut self, message: Contact, first: bool, change: bool) -> Intervention {
         use Intervention::*;
+        self.parent.follow_up = None;
         if change {
+            if self.omissions >= 3 {
+                self.review_on = self.review_on.min(message.date + Duration::days(7));
+            }
             return Reassess;
+        }
+        if self.omissions >= 6 && self.opportunities.tracked {
+            return self.review_minutes(message);
         }
         if let Some(partner) = message.support {
             self.parent.partner = Some(partner);
@@ -142,7 +185,15 @@ impl LoanChallenge {
             }
             return Reassess;
         }
-        if first && !message.underuse {
+        if self.omissions >= 3 && self.opportunities.tracked {
+            return if self.parent.received == Some(message.date) {
+                SeekMatchTest
+            } else {
+                RequestReport
+            };
+        }
+        let underuse = self.underused(message.date);
+        if first && !underuse {
             if self.aim == LoanAim::Establish
                 && message.share >= 0.18
                 && self.home > self.away
@@ -152,28 +203,8 @@ impl LoanChallenge {
             }
             return AgreeWork;
         }
-        if message.underuse {
-            if self
-                .parent
-                .usage_review
-                .is_some_and(|n| self.opportunities.eligible >= n.saturating_add(3))
-            {
-                let delivered = self.opportunities.minutes as f32
-                    / (90.0 * f32::from(self.opportunities.eligible.max(1)));
-                if message.willing
-                    && message.can_recall
-                    && message.share >= 0.25
-                    && message.share > delivered
-                {
-                    return Recall;
-                }
-                return AtExpiry;
-            }
-            if self.parent.usage_review.is_some() {
-                return Reassess;
-            }
-            self.parent.usage_review = Some(self.opportunities.eligible);
-            return AskForMinutes;
+        if underuse {
+            return self.review_minutes(message);
         }
         self.parent.usage_review = None;
         if message.share < 0.15
@@ -214,6 +245,83 @@ impl LoanChallenge {
         } else {
             AgreeWork
         }
+    }
+
+    fn review_minutes(&mut self, message: Contact) -> Intervention {
+        use Intervention::*;
+        if message.borrower.is_none() || !self.opportunities.tracked {
+            return Reassess;
+        }
+        let Some(discussion) = self.parent.usage_review else {
+            self.parent.usage_review = Some(Discussion {
+                date: message.date,
+                baseline: self.opportunities,
+            });
+            return AskForMinutes;
+        };
+        let recent = self.opportunities.since(discussion.baseline);
+        if message.date <= discussion.date || recent.eligible < 3 {
+            return Reassess;
+        }
+        let accepted = message
+            .role
+            .filter(|job| self.better_role(*job) && self.excluded());
+        let release = accepted.is_some_and(|job| self.cannot_restore(job));
+        self.parent.follow_up = Some(FollowUp {
+            date: message.date,
+            willing: message.willing,
+            accepted,
+            release,
+        });
+        if self.restored(recent) {
+            self.parent.usage_review = None;
+            return Reassess;
+        }
+        if accepted.is_some() && message.willing && message.can_recall {
+            Recall
+        } else {
+            AtExpiry
+        }
+    }
+
+    pub(crate) fn better_role(&self, job: HomeRole) -> bool {
+        let usage = self.opportunities;
+        let played = usage.minutes as f32 / (90.0 * f32::from(usage.eligible.max(1)));
+        job.share >= 0.25 && job.share > played && job.share > job.away_share
+    }
+
+    pub(crate) fn cannot_restore(&self, job: HomeRole) -> bool {
+        self.promised_share
+            .map_or(job.away_share == 0.0, |target| job.away_share < target)
+    }
+
+    fn restored(&self, usage: PlayerUsage) -> bool {
+        match self.promised_share {
+            Some(_) => usage
+                .delivery(self.promised_share)
+                .is_some_and(|d| d.missed == 0),
+            None => usage.appearances > 0 || usage.minutes > 0,
+        }
+    }
+
+    pub(crate) fn excluded(&self) -> bool {
+        let Some(discussion) = self.parent.usage_review else {
+            return false;
+        };
+        let total = self.opportunities;
+        let period = total.since(discussion.baseline);
+        let severe = |usage: PlayerUsage| match self.promised_share {
+            None => usage.minutes == 0 && usage.appearances == 0 && self.aim != LoanAim::Cover,
+            Some(_) => usage
+                .delivery(self.promised_share)
+                .is_some_and(|d| usage.minutes.saturating_mul(2) < d.due),
+        };
+        discussion.baseline.tracked
+            && discussion.baseline.eligible >= 6
+            && total.tracked
+            && period.eligible >= 3
+            && severe(total)
+            && severe(period)
     }
 }
 
@@ -265,9 +373,25 @@ impl Player {
         );
     }
 
+    pub(crate) fn willing_to_return(&self) -> bool {
+        !self.player_attributes.is_injured
+            && !self.wants_loan_made_permanent()
+            && self.placement().is_some_and(|l| {
+                l.aim != LoanAim::Stay
+                    && (l.aim == LoanAim::Return
+                        || self
+                            .happiness
+                            .has_recent_event(&HappinessEventType::LoanRecallRequested, 60))
+            })
+    }
+
     pub(crate) fn recall_after_review(&self) -> bool {
-        self.placement().is_none_or(|l| {
-            l.parent.speaker.is_none() || l.parent.intervention == Some(Intervention::Recall)
+        self.placement().is_some_and(|l| {
+            l.parent.intervention == Some(Intervention::Recall)
+                && l.excluded()
+                && l.parent
+                    .follow_up
+                    .is_some_and(|f| f.willing && f.accepted.is_some())
         })
     }
 }

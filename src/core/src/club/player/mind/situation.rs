@@ -309,6 +309,15 @@ impl MindSituation {
     /// than reading a settling-in period as a problem — the same
     /// honeymoon the happiness path already respects.
     pub const SETTLING_DAYS: u16 = 90;
+
+    /// An academy season without senior games is normal. The club can still
+    /// offer a pathway or agree a role with someone younger.
+    pub(crate) const SENIOR_AMBITION_AGE: u8 = 18;
+
+    pub(crate) fn considers_senior_football(&self) -> bool {
+        self.age >= Self::SENIOR_AMBITION_AGE
+    }
+
     /// Age gap at which waiting is half worth it, and the years either
     /// side of it that carry the reading from certain to hopeless.
     const WAIT_GAP_CENTRE: f32 = 12.0;

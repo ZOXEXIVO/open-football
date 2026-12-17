@@ -1826,7 +1826,7 @@ mod promotion_guard_tests {
                 player_id: 1,
                 reason: LoanOutReason::DevelopmentPathway,
                 status: LoanOutStatus::Listed,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,

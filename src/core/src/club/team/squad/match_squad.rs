@@ -1,3 +1,4 @@
+use crate::TeamType;
 use crate::club::staff::{
     CoachMatchSnapshot, CoachPlayerBond, CoachProfile, CoachStrategy, PlayerMatchIntent,
 };
@@ -58,6 +59,7 @@ impl Team {
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
+            false,
             self.players.iter().chain(reserve_players.iter().copied()),
         );
         self.assemble_match_squad(
@@ -100,6 +102,7 @@ impl Team {
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
+            self.team_type == TeamType::Main && !ctx.is_friendly,
             self.players.iter().chain(reserve_players.iter().copied()),
         );
         self.assemble_match_squad(
@@ -323,6 +326,7 @@ impl MatchCoachSnapshot {
     fn for_selection_context<'a>(
         head_coach: &Staff,
         ctx: &SelectionContext,
+        senior: bool,
         players: impl Iterator<Item = &'a Player>,
     ) -> Option<CoachMatchSnapshot> {
         if head_coach.id == 0 {
@@ -333,7 +337,17 @@ impl MatchCoachSnapshot {
         let mut snapshot =
             CoachMatchSnapshot::new(head_coach.coach_memory.clone(), profile, strategy, ctx.date);
         snapshot.player_intents = players
-            .map(|p| (p.id, PlayerMatchIntent::assess(p, head_coach, ctx.room())))
+            .map(|p| {
+                let mut intent = PlayerMatchIntent::assess(p, head_coach, ctx.room());
+                if senior
+                    && let Some((shirt, _)) = p.accepted_trial(ctx.date)
+                    && p.positions.has_position(shirt)
+                    && !p.positions.is_goalkeeper()
+                {
+                    intent = intent.for_trial(shirt, 0.65);
+                }
+                (p.id, intent)
+            })
             .collect();
         Some(snapshot)
     }

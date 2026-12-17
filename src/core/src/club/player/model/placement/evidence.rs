@@ -360,7 +360,11 @@ impl Player {
             return;
         };
         let previous = review.route;
-        review.route = review.at_home(share, short);
+        review.route = if self.return_job(club, date).is_some() {
+            Audition
+        } else {
+            review.at_home(share, short)
+        };
         review.home_share = Some(share);
         if !matches!(
             review.aim,

@@ -75,7 +75,7 @@ impl TransferExecutor {
             loan_match_fee: Some(0),
             ..Default::default()
         });
-        let history = CompletedTransfer::new(
+        let mut history = CompletedTransfer::new(
             player_id,
             player.full_name.to_string(),
             owner.id,
@@ -92,10 +92,9 @@ impl TransferExecutor {
         if !Self::complete_loan(data, Registration::arrival(&deal), term, date) {
             return Err(LoanEditError::InvalidLoan);
         }
-        data.continents[bci].countries[bcoi]
-            .transfer_market
-            .transfer_history
-            .push(history);
+        let country = &mut data.continents[bci].countries[bcoi];
+        history.loan_registration = country.player(player_id).map(|p| p.registration);
+        country.transfer_market.transfer_history.push(history);
         data.reconcile_indexes();
         Self::review_single_arrival(data, &deal, date);
         Ok(())

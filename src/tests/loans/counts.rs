@@ -1,9 +1,11 @@
 //! The detailed census is optional even in the shipped-world harness. Cap the
 //! distinct set and retain only a handful of dated examples per decision.
 use super::LoanAudit;
+use chrono::{Datelike, NaiveDate};
 use simulator_core::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use std::array;
 use std::collections::{BTreeMap, HashMap};
+use std::io::{BufWriter, Write, stdout};
 use std::mem::take;
 use std::sync::{LazyLock, Mutex};
 
@@ -20,6 +22,8 @@ pub(super) struct Counts {
     unique: BTreeMap<LoanCheck, usize>,
     sample: BTreeMap<Stage, Vec<LoanLook>>,
     pairs: HashMap<Pair, u32>,
+    /// Month, route and reason identify the check. Bit zero denotes day one.
+    dates: HashMap<(Pair, Stage), (u32, u32)>,
     truncated: bool,
 }
 
@@ -51,6 +55,9 @@ impl Counts {
             return;
         }
         let pair = (look.player, look.parent, look.borrower);
+        let dated = self.dates.entry((pair, key)).or_default();
+        dated.0 |= 1 << look.date.day0();
+        dated.1 += 1;
         if self.pairs.len() >= 131_072 && !self.pairs.contains_key(&pair) {
             self.truncated = true;
             return;
@@ -62,6 +69,24 @@ impl Counts {
             *self.unique.entry(check).or_default() += 1;
         }
     }
+    pub fn month(day: NaiveDate, last: bool) {
+        if !last && day.succ_opt().unwrap().month() == day.month() {
+            return;
+        }
+        let mut out = BufWriter::new(stdout().lock());
+        let month = day.format("%Y-%m").to_string();
+        for shard in COUNTS.iter() {
+            let mut rows = shard.lock().unwrap();
+            for (((p, owner, club), (route, reason)), (mask, n)) in rows.dates.drain() {
+                writeln!(
+                    out,
+                    "check {month} {p} {owner} {club} {route:?} {reason:?} {mask:x} {n}"
+                )
+                .unwrap();
+            }
+        }
+    }
+
     pub fn finish() {
         let mut summary = Self::default();
         for shard in COUNTS.iter() {
@@ -94,7 +119,6 @@ impl Counts {
 
 #[test]
 fn daily_looks_share_a_pair_but_do_not_create_talks() {
-    use chrono::NaiveDate;
     let mut counts = Counts::default();
     let mut look = LoanLook {
         date: NaiveDate::from_ymd_opt(2026, 8, 1).unwrap(),
@@ -111,6 +135,10 @@ fn daily_looks_share_a_pair_but_do_not_create_talks() {
         look.date = look.date.succ_opt().unwrap();
     }
     assert_eq!(counts.pairs.len(), 1);
+    assert_eq!(
+        counts.dates[&((31, 7, 9), (look.route, LoanCheck::NoRole))],
+        (1023, 10)
+    );
     assert_eq!(counts.totals[&(look.route, LoanCheck::Evaluated)], 10);
     assert_eq!(counts.unique[&LoanCheck::NoRole], 1);
     assert!(!counts.unique.contains_key(&LoanCheck::Opened));

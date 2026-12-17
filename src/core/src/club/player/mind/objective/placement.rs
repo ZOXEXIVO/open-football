@@ -9,6 +9,7 @@ impl Player {
     /// Reconsider it while his own assessment of the spell is still current.
     pub(crate) fn review_return_objective(&mut self, club: u32, retained: bool, day: NaiveDate) {
         if !CareerComparison::enabled()
+            || !self.can_seek_football_move(day)
             || self.move_is_agreed()
             || self.pending_pre_contract().is_some()
         {

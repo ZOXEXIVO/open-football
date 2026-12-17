@@ -1304,7 +1304,13 @@ impl Substitutions {
                     .and_then(|c| c.player_intents)
                     .and_then(|intents| intents.get(&sub.id))
                     .map(|intent| {
-                        intent.cameo_adjustment(live.match_minute, live.goal_diff, fit, out.id)
+                        intent.cameo_for(
+                            out.tactical_position.current_position,
+                            live.match_minute,
+                            live.goal_diff,
+                            fit,
+                            out.id,
+                        )
                     })
                     .unwrap_or(0.0);
                 let pair_score =
@@ -2567,6 +2573,7 @@ mod tests {
                         cameo_from: 75,
                         minimum_lead: 2,
                         succeeds: None,
+                        trial: None,
                     },
                 );
                 field.home_coach_snapshot = Some(coach);

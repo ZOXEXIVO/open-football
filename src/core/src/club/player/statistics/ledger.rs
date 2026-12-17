@@ -116,8 +116,11 @@ pub struct PlayerStatLedgerEntry {
 pub enum LoanReturnCause {
     /// The agreed term ran out.
     EndOfSpell,
-    /// The parent called him back early.
+    /// Legacy recall without recorded grounds.
     Recall,
+    BorrowerRelease,
+    RecallMinutes,
+    RecallEmergency,
     /// The loan was cancelled before its term.
     Cancellation,
 }

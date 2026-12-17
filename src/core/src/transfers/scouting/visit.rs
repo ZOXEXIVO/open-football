@@ -31,11 +31,13 @@ pub(crate) struct LoanVisit {
     pub scheduled: NaiveDate,
     pub reviewed: bool,
     pub answered: bool,
+    replacement: bool,
     pub fee: u32,
     pub wage: u32,
     work: Work,
     reading: Option<RoleReading>,
     priority: u8,
+    established_at_stronger_club: bool,
 }
 
 impl LoanVisit {
@@ -95,8 +97,10 @@ impl LoanVisit {
             fee,
             reviewed: false,
             answered: false,
+            replacement: false,
             reading: None,
             priority: 0,
+            established_at_stronger_club: false,
         })
     }
 
@@ -104,10 +108,75 @@ impl LoanVisit {
         (0..=28).contains(&(date - self.invited).num_days())
     }
 
-    fn rank(&self) -> (Reverse<u8>, u64, u32, u32) {
+    /// Keep the original question, registration, observer and permission.
+    /// A drill on the last day is too late to read before the window closes.
+    pub(crate) fn replace_miss(
+        &mut self,
+        borrower: &Club,
+        p: &Player,
+        team: &Team,
+        day: NaiveDate,
+        close: NaiveDate,
+    ) -> bool {
+        let deadline = close.min(self.invited + Duration::days(28));
+        if self.replacement
+            || !self.reviewed
+            || self.assessed()
+            || self.answered
+            || day <= self.scheduled
+            || day >= deadline
+            || borrower.id != self.borrower
+            || !self.same_registration(p, team)
+            || !borrower
+                .teams
+                .main()
+                .is_some_and(|t| t.staffs.find_scouts().iter().any(|s| s.id == self.observer))
+            || borrower
+                .transfer_plan
+                .scout_match_assignments
+                .iter()
+                .any(|a| a.scout_staff_id == self.observer)
+            || borrower
+                .transfer_plan
+                .loan_visits
+                .iter()
+                .any(|v| v.observer == self.observer && !v.reviewed && v.live(day))
+        {
+            return false;
+        }
+        for days in 1..(deadline - day).num_days() {
+            let date = day + Duration::days(days);
+            if let Some((ordinal, drill)) = TeamTraining::invited_session(team, p, date, |drill| {
+                Self::relevant(self.position, self.duty, drill)
+            }) {
+                self.scheduled = date;
+                self.work = Work::Drill(ordinal, drill);
+                self.reviewed = false;
+                self.replacement = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Two affordable invitations compete for the same observer. Sustained
+    /// membership can justify looking first. Only the visit supplies a grade.
+    pub(crate) fn with_parent_context(
+        mut self,
+        top_flight: bool,
+        days: u16,
+        parent: f32,
+        borrower: f32,
+    ) -> Self {
+        self.established_at_stronger_club = top_flight && days >= 180 && parent > borrower;
+        self
+    }
+
+    fn rank(&self) -> (Reverse<u8>, u64, Reverse<bool>, u32, u32) {
         (
             Reverse(self.priority),
             u64::from(self.wage) + u64::from(self.fee),
+            Reverse(self.established_at_stronger_club),
             self.player,
             self.owner,
         )
@@ -153,7 +222,13 @@ impl LoanVisit {
                 }
                 continue;
             }
-            if plan.loan_visits.len() < 4 * scouts.len() {
+            if plan
+                .loan_visits
+                .iter()
+                .filter(|v| !v.answered || v.assessed())
+                .count()
+                < 4 * scouts.len()
+            {
                 self.observer = id;
                 plan.loan_visits.push(self);
                 return true;

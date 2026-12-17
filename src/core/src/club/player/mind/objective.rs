@@ -9,6 +9,7 @@ mod competition;
 mod football;
 pub(crate) use football::{Extension, Priorities};
 mod international;
+pub mod loans;
 mod personal;
 mod placement;
 mod prospects;
@@ -16,7 +17,7 @@ use crate::club::player::development::SkillKey;
 use crate::club::player::events::{MatchOutcome, MatchParticipation};
 use crate::club::player::model::ManagerPromiseKind;
 use crate::transfers::deal::pitch::PitchClaim;
-use crate::{Person, Player, PlayerSquadStatus, PlayerStatusType, PrivateTalkReason, TeamType};
+use crate::{Player, PlayerSquadStatus, PlayerStatusType, PrivateTalkReason};
 use chrono::{Duration, NaiveDate};
 pub use international::InternationalEvidence;
 
@@ -224,6 +225,9 @@ impl Objective {
 
 impl CareerMind {
     pub(crate) fn new_registration(&mut self) {
+        if let Some(aim) = self.objective {
+            self.history.remember_target(aim);
+        }
         self.objective = None;
         self.football = FootballEvidence::default();
     }
@@ -246,13 +250,13 @@ impl CareerMind {
         }
     }
 
-    pub(crate) fn observe_football(&mut self, game: &MatchOutcome<'_>) {
-        if !CareerComparison::enabled() || game.is_friendly || game.stats.minutes_played == 0 {
-            return;
+    pub(crate) fn observe_football(&mut self, game: &MatchOutcome<'_>) -> bool {
+        if !CareerComparison::enabled() || game.is_friendly || !self.history.football.new_game(game)
+        {
+            return false;
         }
-        let Some(row) = &game.appearance else { return };
-        if row.context.team_type != Some(TeamType::Main) || row.context.national_side.is_some() {
-            return;
+        if let Some(aim) = self.objective {
+            self.history.remember_target(aim);
         }
         self.football.observe(game);
         for access in [&mut self.history.home, &mut self.history.away] {
@@ -266,15 +270,9 @@ impl CareerMind {
             && aim.club == game.club_id
             && game.date >= aim.chosen
         {
-            let gain = match aim.measure {
-                Measure::Minutes => u32::from(game.stats.minutes_played),
-                Measure::Starts(position) if game.slot == Some(position) => {
-                    u32::from(matches!(game.participation, MatchParticipation::Starter))
-                }
-                _ => 0,
-            };
-            aim.progress = aim.progress.saturating_add(gain);
+            aim.progress = aim.progress.saturating_add(aim.measure.credit(game));
         }
+        true
     }
 
     pub(crate) fn route_closed(&mut self, date: NaiveDate) {
@@ -543,10 +541,16 @@ impl Deliberation<'_> {
         let competition = self.competition();
         let personal = self.personal();
         let prospects = self.prospects();
-        let access = self.access();
-        let placement = self.placement();
+        let senior = self.situation.considers_senior_football()
+            && self.player.can_seek_football_move(self.date);
+        let access = if senior {
+            self.access()
+        } else {
+            self.academy_role()
+        };
+        let placement = if senior { self.placement() } else { None };
         let best = [
-            access.or_else(|| self.football()),
+            access.or_else(|| if senior { self.football() } else { None }),
             self.continental(),
             self.international(),
             placement,
@@ -560,7 +564,7 @@ impl Deliberation<'_> {
         if let Some(current) = self.player.mind.career.objective
             && current.club == self.club
             && (!matches!(current.measure, Measure::Minutes | Measure::Starts(_))
-                || access.is_none_or(|next| {
+                || access.map_or(senior, |next| {
                     next.action == current.action && next.reason == current.reason
                 }))
             && !placement.is_some_and(|next| {
@@ -588,7 +592,7 @@ impl Deliberation<'_> {
 impl Player {
     pub(crate) fn wants_first_minutes(&self, today: NaiveDate) -> bool {
         CareerComparison::enabled()
-            && self.age(today) <= 21
+            && (MindSituation::SENIOR_AMBITION_AGE..=21).contains(&self.career_age(today))
             && !self.made_senior_debut
             && self.free_agent_state().is_some_and(|history| {
                 matches!(
@@ -674,12 +678,34 @@ impl Player {
         {
             self.mind.career.history.pending_window = None;
         }
+        if let Some(aim) = choice {
+            self.mind.career.history.remember_target(aim);
+        }
         self.mind.career.objective = choice;
+        if !situation.is_on_loan {
+            // A bid pauses new offers. It does not withdraw or extend the
+            // dated terms already under discussion.
+            self.mind.career.history.preference = if self.move_is_agreed() {
+                self.mind.career.history.preference.filter(|v| {
+                    v.expires >= date
+                        && self.placement_authorised(date)
+                        && self.needs_loan_minutes()
+                })
+            } else {
+                choice.and_then(|aim| self.loan_choice(aim, situation, date))
+            };
+        }
     }
 
     pub(crate) fn objective_request(&self, today: NaiveDate) -> Option<PrivateTalkReason> {
         let aim = self.mind.career.objective?;
         let request = aim.request()?;
+        if request == PrivateTalkReason::TransferStatus
+            && matches!(aim.measure, Measure::Minutes | Measure::Starts(_))
+            && !self.can_seek_football_move(today)
+        {
+            return None;
+        }
         if request == PrivateTalkReason::TransferStatus
             && (self.is_on_loan()
                 || self.move_is_agreed()
@@ -691,18 +717,29 @@ impl Player {
                     .mind
                     .career
                     .history
+                    .outreach
+                    .is_some_and(|r| today < r.due)
+                || self
+                    .mind
+                    .career
+                    .history
                     .answer
                     .is_some_and(|(_, _, review)| today < review))
         {
             return None;
         }
-        let since = self
+        let mut since = self
             .mind
             .career
             .history
             .answer
             .filter(|_| request == PrivateTalkReason::TransferStatus)
             .map_or(aim.chosen, |(_, _, due)| due.max(aim.chosen));
+        if request == PrivateTalkReason::TransferStatus
+            && let Some(review) = self.mind.career.history.outreach
+        {
+            since = since.max(review.due);
+        }
         if today < aim.chosen
             || today > aim.review
             || self

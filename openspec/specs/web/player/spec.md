@@ -959,3 +959,43 @@ Existing scouting groups and Transfers SHALL distinguish the observing club, cur
 
 - **WHEN** the editor attempts an immediate permanent move while the loan remains active
 - **THEN** the existing refusal remains in force and no future agreement is invented
+
+### Requirement: Transfers and Events explain when and why a loan ended
+
+The player's Transfers page SHALL keep the agreed end on the original loan and show the actual return date when recorded. For an early return it SHALL identify who initiated it, the recorded reason and the intended first-team role where known. The Events page SHALL present the same decision once, dated at the actual return, with the route, scheduled end and supporting facts. It SHALL retain the existing neutral, unrated decision treatment. Both pages SHALL use the selected language and describe only the facts attributable to that loan.
+
+#### Scenario: An early return arranged by the borrower
+
+- **WHEN** a borrower returns a player after a failed minutes review and the parent accepts him for a first-team midfield role
+- **THEN** Transfers explains the early return alongside the original loan terms and signing reason without adding a transfer, duplicating the fee or changing the count
+- **AND** Events names the borrower as initiator, the intended role at home and the recorded first-team minutes, eligible fixtures and promised share when known
+- **AND** five youth appearances can appear in the separate performance review without suggesting five first-team appearances
+
+#### Scenario: Two purposes for a parent recall
+
+- **WHEN** one player is recalled to cover a goalkeeping emergency and another after a failed playing-time review
+- **THEN** both pages distinguish the two purposes and identify the parent as initiator
+- **AND** Events identifies the keeper vacancy and fixture for the first player and the reviewed playing-time evidence for the second
+
+#### Scenario: A return predates the new evidence
+
+- **WHEN** the recorded dates show a 28 October 2026 return ahead of 18 May 2027 but the record contains no reliable reason
+- **THEN** the pages can report an early return with the known dates and leave the reason unknown
+- **AND** neither a newspaper story, a subsequent listing, a later loan nor the review calendar supplies a cause
+
+#### Scenario: A live loan, an expiry and an editor action
+
+- **WHEN** a reader views a loan in progress, an ordinary expiry or a recorded editor cancellation
+- **THEN** the active loan shows the scheduled end without a return, expiry carries no early-return claim and cancellation is identified as an editor action without a sporting motive
+- **AND** a purchase in place or a direct onward transfer creates no fictitious return to the parent
+
+#### Scenario: Repeated international loans
+
+- **WHEN** two countries hold copies of the same deal and the same clubs later agree another loan
+- **THEN** each loan appears once with its own outcome, independently of any current listing, and each actual return has one decision in Events
+- **AND** if the records cannot be associated reliably the page omits the disputed detail
+
+#### Scenario: A translated decision
+
+- **WHEN** either page is viewed in any supported language after the player changes clubs
+- **THEN** the decision names the original clubs with localized wording and dates, without untranslated keys, unfilled placeholders or a newly inferred reason

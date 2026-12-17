@@ -278,6 +278,28 @@ fn a_foreign_brief_cannot_override_a_players_choice_or_a_filled_role() {
 }
 
 #[test]
+fn a_foreign_borrower_without_wage_room_sees_the_authorised_package() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let (mut data, day) = Outreach::abroad(true, true, 0.);
+    let p = data.club_mut(1).unwrap().teams.teams[1]
+        .players
+        .find_mut(200)
+        .unwrap();
+    p.plan.as_mut().unwrap().loan_subsidy = Some(1.);
+    p.contract.as_mut().unwrap().salary = 100_000;
+    Outreach::review(&mut data, day);
+    let market = &data.country(2).unwrap().transfer_market;
+    let offer = &market
+        .negotiations
+        .values()
+        .find(|n| n.player_id == 200)
+        .unwrap()
+        .current_offer;
+    assert!(offer.personal_terms.as_ref().unwrap().full_retention);
+    assert!(offer.honours_retention());
+}
+
+#[test]
 fn a_foreign_full_back_can_take_a_covered_third_tier_vacancy_on_loan_only() {
     use crate::transfers::view::club::ClubView;
     let _seed = RandomEngine::hold_seed_for_test(17);
@@ -566,9 +588,66 @@ fn a_direct_bid_must_meet_the_search_approved_after_it_was_opened() {
     // The borrower made his offer before the owner issued a request for starts.
     terms.placement_request = None;
     let parent = country.club(1).unwrap();
-    assert!(LoanPromise::matches_parent(parent, 200, &terms, day));
+    assert!(LoanPromise::matches_parent(parent, 2, 200, &terms, day));
     terms.playing_time.as_mut().unwrap().share = 0.25;
-    assert!(!LoanPromise::matches_parent(parent, 200, &terms, day));
+    assert!(!LoanPromise::matches_parent(parent, 2, 200, &terms, day));
+}
+
+#[test]
+fn a_cost_objection_can_change_one_quote_without_repricing_a_paid_listing() {
+    use crate::club::player::mind::access::{Blockage, CareerAccess, LoanUse, Obstacle};
+    let (mut data, day) = LoanPipeline::blocked_keepers();
+    Outreach::publish(&mut data, day);
+    let country = data.country_mut(1).unwrap();
+    let end = LoanPipeline::season_end(country, 2, day);
+    let listing = country
+        .transfer_market
+        .listings
+        .iter_mut()
+        .find(|l| l.player_id == 200)
+        .unwrap();
+    listing.asking_price.amount = 83_000.;
+    let p = country.clubs[0].teams.teams[1]
+        .players
+        .find_mut(200)
+        .unwrap();
+    let mut s = p.mind_situation(day, 1, "");
+    s.access = CareerAccess {
+        club: 1,
+        team: 11,
+        available: true,
+        settled: true,
+        cause: Some(Blockage::NoProgramme),
+        fixtures: Some(0),
+        ..Default::default()
+    };
+    s.ambition = 19.;
+    s.loyalty = 3.;
+    s.contract_days_left = 950;
+    p.mind.career.history.observe(1, day, s.access);
+    p.mind
+        .career
+        .history
+        .stalled(Obstacle::Cost, day - Duration::days(7));
+    p.review_objective(&s, day, 1);
+    let fee = listing.asking_price.amount;
+    assert_eq!(p.loan_support(day).quote(2, fee, end), fee);
+    p.plan.as_mut().unwrap().loan_subsidy = Some(1.);
+    assert_eq!(p.loan_support(day).quote(2, fee, end), 0.);
+    p.mind.career.history.last_loan = Some(LoanUse {
+        missed_promise: false,
+        club: 2,
+        ended: day,
+        eligible: 18,
+        starts: 0,
+        minutes: 0,
+    });
+    assert_eq!(p.loan_support(day).quote(2, fee, end), fee);
+    assert_eq!(p.loan_support(day).quote(3, fee, end), 0.);
+    assert_eq!(
+        (listing.asking_price.amount, listing.listed_date),
+        (83_000., day)
+    );
 }
 
 #[test]
@@ -622,7 +701,7 @@ fn a_borrower_can_approach_an_unlisted_senior_and_register_him_on_the_parents_pa
                 .unwrap();
             player.statuses.remove(PlayerStatusType::Loa);
             player.happiness.starter_ratio = 0.0;
-            player.contract.as_mut().unwrap().salary = 400_000;
+            player.contract.as_mut().unwrap().salary = 100_000;
             player.mind.career.history.observe(
                 1,
                 day,
@@ -658,7 +737,8 @@ fn a_borrower_can_approach_an_unlisted_senior_and_register_him_on_the_parents_pa
             if LoanPipeline::settle_loan(&mut world, 1, 200, day) {
                 let (p, team) = world.player_with_team(200).unwrap();
                 assert_eq!(team.club_id, 2);
-                assert_eq!(p.contract.as_ref().unwrap().salary, 400_000);
+                assert_eq!(p.contract.as_ref().unwrap().salary, 100_000);
+                assert_eq!((p.owner_wage(), p.roster_wage()), (100_000, 0));
                 let loan = p.contract_loan.as_ref().unwrap();
                 assert_eq!((loan.salary, loan.parent_wage_share_pct()), (0, 100));
                 arrived = true;
@@ -928,6 +1008,108 @@ fn an_outfield_asset_can_seek_minutes_without_a_sale_listing() {
         TransferListingType::Loan
     );
     assert!(c.transfer_market.has_active_negotiation_for(400, 2));
+}
+
+#[test]
+fn a_newly_affordable_winger_can_use_the_buyers_existing_youth_report() {
+    use crate::club::player::statistics::{
+        AppearanceTotal, RecruitmentObservation, youth::tests::YouthRun,
+    };
+    use crate::transfers::pipeline::KnownPlayerMemory;
+    use crate::transfers::scouting::judgement::ScoutView;
+    use std::sync::Arc;
+    let day = Fx::monday();
+    let mut world = Outreach::world(2);
+    let country = world.country_mut(1).unwrap();
+    let shirt = PlayerPositionType::MidfielderLeft;
+    let winger = |id, level| {
+        TestPlayer::new(id)
+            .position(shirt)
+            .position_level(19)
+            .age(if id == 400 { 19 } else { 26 })
+            .on(day)
+            .ability(level)
+            .fit()
+            .contract_until(10_000, day + Duration::days(900))
+            .build()
+    };
+    let mut young = winger(400, 82);
+    let mut latest = None;
+    for i in 0..21 {
+        let mut row = YouthRun::game(day, i);
+        let c = Arc::make_mut(&mut row.context);
+        c.club_id = Some(1);
+        c.team_id = Some(11);
+        c.team_type = Some(TeamType::U20);
+        row.is_loan = false;
+        row.position = Some(shirt);
+        latest = Some(row.clone());
+        young.friendly_statistics.add_appearance_evidence(row);
+    }
+    let evidence = RecruitmentObservation {
+        example: latest.unwrap(),
+        side_total: AppearanceTotal {
+            appearances: 21,
+            starts: Some(19),
+            minutes: Some(1750),
+        },
+    };
+    TestDisplay::at_level(&mut young, day - Duration::days(120), 82);
+    let seen = evidence.example.context.date.unwrap();
+    let owner = country.club_mut(1).unwrap();
+    for id in 401..405 {
+        let mut senior = winger(id, 125);
+        TestDisplay::at_level(&mut senior, day, 125);
+        owner.teams.teams[0].players.add(senior);
+    }
+    owner.teams.teams[1].players.add(young);
+    owner.on_pathway_loan_staged(400, LoanOutReason::NeedsFirstTeamMinutes, day);
+    let buyer = country.club_mut(2).unwrap();
+    buyer
+        .transfer_plan
+        .remember_known_player(KnownPlayerMemory {
+            player_id: 400,
+            position: shirt,
+            position_group: shirt.position_group(),
+            age: 19,
+            last_known_club_id: 1,
+            last_known_country_id: 1,
+            projection: None,
+            evidence: Some(evidence),
+            last_seen: seen,
+            assessed_ability: 90,
+            assessed_potential: 115,
+            confidence: 0.85,
+            estimated_fee: 4_000_000.,
+            official_appearances_seen: 0,
+            friendly_appearances_seen: 8,
+        });
+    assert!(
+        ScoutView::for_player(&country.club(3).unwrap().transfer_plan, 400, day)
+            .assessed
+            .is_none()
+    );
+    LoanPipeline::process_loan_out_listings(country, day);
+    Outreach::review(&mut world, day);
+    let club = world.club(2).unwrap();
+    assert_eq!(
+        club.transfer_plan.known_player(400).unwrap().last_seen,
+        seen
+    );
+    assert!(club.transfer_plan.loan_visits.is_empty());
+    let market = &world.country(1).unwrap().transfer_market;
+    let bid = market
+        .negotiations
+        .values()
+        .find(|t| t.player_id == 400 && t.buying_club_id == 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "search {:?}",
+                world.club(1).unwrap().transfer_plan.placement_searches
+            )
+        });
+    let terms = bid.current_offer.personal_terms.as_ref().unwrap();
+    assert_eq!(terms.arrival_assessment.unwrap().level, 90);
 }
 
 #[test]

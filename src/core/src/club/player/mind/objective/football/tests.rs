@@ -45,6 +45,182 @@ impl Review {
 }
 
 #[test]
+fn academy_years_cannot_be_cashed_in_for_an_immediate_move_on_a_birthday() {
+    let (mut p, mut s) = Review::blocked();
+    p.birth_date = TestDate::on(2008, 7, 1);
+    s.contract_days_left = 120;
+    s.ambition = 20.0;
+    s.access.cause = Some(Blockage::SeniorOmissions);
+    s.access.fixtures = Some(30);
+    s.access.eligible = 30;
+    p.mind.career.history.waiting_days = 730;
+    p.mind.career.history.failed_windows = 3;
+    let day = TestDate::today();
+    for offset in [-380, -8, -1, 0] {
+        let now = day + Duration::days(offset);
+        s.age = p.mind_situation(now, 0, "").age;
+        assert_eq!(s.age >= 18, offset >= 0);
+        let aim = Review::at(&mut p, &s, offset);
+        assert_eq!(aim.reason, GoalKind::KeepImproving);
+        assert!(!aim.accepts_placement());
+        assert_eq!(aim.priority(), None);
+        assert_eq!(p.extension_choice(now), Extension::Ordinary);
+        let history = p.mind.career.history;
+        assert_eq!((history.waiting_days, history.failed_windows), (0, 0));
+        assert!(history.preference.is_none() && history.pending_window.is_none());
+    }
+
+    s.contract_days_left = 720;
+    s.access.available = false;
+    for week in 1..=15 {
+        let now = day + Duration::weeks(week);
+        p.mind.career.history.observe(9, now, s.access);
+        p.review_objective(&s, now, 9);
+    }
+    assert_eq!(p.mind.career.history.waiting_days, 0);
+    s.access.available = true;
+    for week in 16..=29 {
+        Review::at(&mut p, &s, 7 * week);
+    }
+    assert_eq!(p.mind.career.history.waiting_days, 91);
+    assert_eq!(p.mind.career.objective.unwrap().action, Action::DiscussRole);
+    assert!(p.mind.career.history.preference.is_none());
+    let mut idle = p.clone();
+    let mut without_games = s;
+    without_games.access.cause = Some(Blockage::NoProgramme);
+    without_games.access.fixtures = Some(0);
+    assert!(Review::at(&mut idle, &without_games, 210).accepts_placement());
+    for week in 30..=42 {
+        Review::at(&mut p, &s, 7 * week);
+    }
+    assert!(p.mind.career.objective.unwrap().accepts_placement());
+    assert!(p.mind.career.history.preference.is_some());
+}
+
+#[test]
+fn a_leap_day_birthday_and_a_future_loan_do_not_advance_the_review() {
+    use crate::PlayerClubContract;
+
+    let (mut player, _) = Review::blocked();
+    player.birth_date = TestDate::on(2008, 2, 29);
+    let start = TestDate::on(2026, 3, 1);
+    let end = TestDate::on(2026, 6, 30);
+    player.contract_loan = Some(
+        PlayerClubContract::new_loan(5000, end, 9, 90, 12)
+            .starting_on(start)
+            .with_loan_min_appearances(6),
+    );
+    let eve = start - Duration::days(1);
+    assert_eq!(player.career_age(eve), 17);
+    assert!(!player.has_senior_commitment(eve));
+    assert!(!player.can_seek_football_move(eve));
+    assert_eq!(player.career_age(start), 18);
+    assert!(player.has_senior_commitment(start));
+    assert!(!player.has_senior_commitment(end));
+}
+
+#[test]
+fn a_young_regular_or_a_promised_starter_can_ask_for_an_explanation() {
+    let (mut p, mut s) = Review::blocked();
+    p.birth_date = TestDate::birth_on(TestDate::today(), 17);
+    s.age = 17;
+    s.access.cause = Some(Blockage::SeniorOmissions);
+    p.mind.career.football.minutes = 7;
+    assert_eq!(Review::at(&mut p, &s, 0).action, Action::SeekAssessment);
+    p.record_promise(ManagerPromiseKind::StartingRole, TestDate::today(), 21);
+    let aim = Review::at(&mut p, &s, 7);
+    assert_eq!(aim.action, Action::DiscussRole);
+    assert_eq!(aim.fallback, None);
+    assert_eq!(Review::at(&mut p, &s, 28).action, Action::SeekAssessment);
+    p.mind.career.football.starts_in_goal = 3;
+    assert_eq!(Review::at(&mut p, &s, 35).action, Action::DiscussRole);
+    p.mind.career.new_registration();
+    assert_eq!(Review::at(&mut p, &s, 42).reason, GoalKind::KeepImproving);
+    assert!(p.mind.career.history.preference.is_none());
+}
+
+#[test]
+fn an_available_deputy_can_progress_from_clarification_to_a_career_review() {
+    let (mut p, mut s) = Review::blocked();
+    s.loyalty = 20.0;
+    s.heart_club = 9;
+    s.ambition = 3.0;
+    s.access.cover = true;
+    s.access.cause = Some(Blockage::SeniorOmissions);
+    s.access.fixtures = Some(12);
+    Review::at(&mut p, &s, 0);
+    let decide = |p: &mut Player, s: &MindSituation, days| {
+        p.mind.career.history.waiting_days = days;
+        p.mind.career.objective = None;
+        Review::at(p, s, 0)
+    };
+    assert_eq!(decide(&mut p, &s, 90).action, Action::DiscussRole);
+    assert_eq!(decide(&mut p, &s, 180).reason, GoalKind::WinBackMyPlace);
+    assert_eq!(decide(&mut p, &s, 365).reason, GoalKind::GoOutOnLoan);
+    s.access.cover = false;
+    s.ambition = 17.0;
+    s.loyalty = 8.0;
+    s.heart_club = 0;
+    decide(&mut p, &s, 547);
+    assert!(
+        p.mind
+            .career
+            .history
+            .preference
+            .unwrap()
+            .lower_division
+            .is_none()
+    );
+    decide(&mut p, &s, 548);
+    assert!(
+        p.mind
+            .career
+            .history
+            .preference
+            .unwrap()
+            .lower_division
+            .is_some()
+    );
+    assert_eq!(decide(&mut p, &s, 730).action, Action::Move);
+    decide(&mut p, &s, 1095);
+    assert_eq!(p.mind.career.history.wait(), FootballWait::ReviewCareer);
+    assert_eq!(
+        Priorities::read(&p, &s).review_contract(&s),
+        Extension::Decline
+    );
+    s.age = 36;
+    s.ambition = 1.0;
+    s.loyalty = 20.0;
+    s.wage_standing = 1.0;
+    assert_eq!(
+        Priorities::read(&p, &s).review_contract(&s),
+        Extension::OneYear
+    );
+    assert!(p.contract.is_some());
+    s.starter_ratio = 0.9;
+    s.appearances_tracked = 16;
+    s.in_first_team = true;
+    Review::at(&mut p, &s, 1);
+    assert_eq!(p.mind.career.history.wait(), FootballWait::Recent);
+}
+
+#[test]
+fn unavailability_and_a_real_internal_assignment_pause_the_clock() {
+    let (mut p, mut s) = Review::blocked();
+    Review::at(&mut p, &s, 0);
+    let history = &mut p.mind.career.history;
+    let date = TestDate::today();
+    history.observe(9, date + Duration::days(7), s.access);
+    s.access.available = false;
+    history.observe(9, date + Duration::days(14), s.access);
+    s.access.available = true;
+    history.observe(9, date + Duration::days(21), s.access);
+    s.access.internal = true;
+    history.observe(9, date + Duration::days(28), s.access);
+    assert_eq!(history.waiting_days, 7);
+}
+
+#[test]
 fn private_ratings_and_club_instructions_cannot_choose_his_objective() {
     let (mut p, s) = Review::blocked();
     let mut other = p.clone();
@@ -109,6 +285,123 @@ fn a_regular_can_concentrate_on_promotion_and_reconsider_after_displacement() {
         Review::at(&mut p, &s, 21).action,
         Action::TryRole(Goalkeeper)
     );
+}
+
+#[test]
+fn a_failed_round_opens_a_lower_level_before_short_cover() {
+    use crate::club::player::mind::access::Obstacle;
+    use crate::club::player::mind::objective::loans::LoanDuty;
+    use crate::club::player::transfer::LevelFloor;
+    use crate::transfers::loan::{LoanTerm, PlacementRequest};
+    use crate::transfers::pipeline::LoanOutReason;
+    use crate::transfers::tests::kit::TestTeam;
+    let (mut p, mut s) = Review::blocked();
+    let day = TestDate::today();
+    s.division_reputation = 8500;
+    s.own_expected_start_share = 0.4;
+    Review::at(&mut p, &s, 0);
+    let first = p.mind.career.history.preference.unwrap();
+    assert_eq!(first.lower_division, None);
+    assert!(!first.short_cover);
+    p.mind.career.history.stalled(Obstacle::Vacancy, day);
+    let mut patient = p.clone();
+    Review::at(&mut p, &s, 7);
+    let choice = p.mind.career.history.preference.unwrap();
+    assert!(choice.lower_division.is_some());
+    assert_eq!(choice.alternative, None);
+    let level = LevelFloor {
+        standing: 9800.,
+        tolerance: 1000.,
+        plays_in: 9500.,
+    };
+    let term = LoanTerm {
+        start: day + Duration::days(7),
+        end: day + Duration::days(82),
+    };
+    assert_eq!(
+        level
+            .for_loan(Some(choice), LoanDuty::Starter, term)
+            .below(8000.),
+        0.
+    );
+    assert!(level.below(8000.) > 0.);
+    assert_eq!(level.for_loan(None, LoanDuty::Starter, term), level);
+    assert_eq!(level.for_loan(Some(choice), LoanDuty::Deputy, term), level);
+    let late = LoanTerm {
+        start: choice.expires + Duration::days(1),
+        ..term
+    };
+    assert_eq!(level.for_loan(Some(choice), LoanDuty::Starter, late), level);
+    p.mind.career.history.stalled(Obstacle::Vacancy, term.start);
+    Review::at(&mut p, &s, 14);
+    let team = TestTeam::new(1).build();
+    let mut req = PlacementRequest::recommend(
+        &team,
+        &p,
+        LoanOutReason::NeedsFirstTeamMinutes,
+        day + Duration::days(14),
+    )
+    .unwrap();
+    let cover = LoanTerm {
+        start: day + Duration::days(14),
+        ..term
+    };
+    assert!(req.approved(LoanDuty::InjuryCover, cover));
+    assert!(req.approved(LoanDuty::Deputy, cover));
+    assert!(!req.approved(
+        LoanDuty::InjuryCover,
+        LoanTerm {
+            end: day + Duration::days(184),
+            ..cover
+        }
+    ));
+    req.owner_allows_alternatives = false;
+    assert!(!req.approved(LoanDuty::Deputy, cover));
+    assert!(req.preference.unwrap().considers(LoanDuty::Deputy, cover));
+    s.ambition = 1.;
+    s.loyalty = 20.;
+    s.heart_club = 9;
+    s.own_expected_start_share = 0.;
+    Review::at(&mut patient, &s, 7);
+    let strict = patient.mind.career.history.preference.unwrap();
+    assert_eq!(strict.lower_division, None);
+    assert!(!strict.short_cover);
+}
+
+#[test]
+fn a_bid_and_medical_do_not_revoke_or_extend_the_dated_player_choice() {
+    use crate::PlayerStatusType;
+    let (mut p, s) = Review::blocked();
+    Review::at(&mut p, &s, 0);
+    let choice = p.mind.career.history.preference.unwrap();
+    for (days, status) in [(1, PlayerStatusType::Bid), (2, PlayerStatusType::Trn)] {
+        let day = TestDate::today() + Duration::days(days);
+        p.statuses.remove(PlayerStatusType::Bid);
+        p.statuses.add(day, status);
+        p.review_objective(&s, day, 9);
+        assert_eq!(p.mind.career.history.preference, Some(choice));
+    }
+    p.review_objective(&s, choice.expires + Duration::days(1), 9);
+    assert!(p.mind.career.history.preference.is_none());
+}
+
+#[test]
+fn youth_starts_and_an_extension_do_not_resolve_a_missed_window() {
+    let (mut p, mut s) = Review::blocked();
+    let first = Review::at(&mut p, &s, 0);
+    s.access.cause = None;
+    s.access.eligible = 12;
+    s.access.starts = 11;
+    s.access.minutes = 990;
+    s.access.team = 91;
+    s.days_to_main_window_close = 364;
+    p.contract.as_mut().unwrap().expiration += Duration::days(365);
+    Review::at(&mut p, &s, 31);
+    let history = p.mind.career.history;
+    assert_eq!(history.unresolved, Some(first.chosen));
+    assert_eq!(history.failed_windows, 1);
+    assert_eq!(history.football.anywhere.unwrap().progress, 0);
+    assert_eq!(history.home.team, 91);
 }
 
 #[test]

@@ -374,7 +374,7 @@ impl<'a> SummaryInputs<'a> {
             nationality_country_id: player.country_id,
             nationality_continent_id: player.nationality_continent_id,
             nationality_region: player.home_region(),
-            starter_share: player.happiness.starter_ratio,
+            starter_share: player.market_start_share(club),
             tenure_days: StuckCareerScan::club_tenure_days(player, date)
                 .unwrap_or(i64::from(u16::MAX))
                 .clamp(0, i64::from(u16::MAX)) as u16,

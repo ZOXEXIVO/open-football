@@ -72,6 +72,48 @@ impl SkillBlueprint {
         self.weights.iter().any(|w| *w > 0)
     }
 
+    /// Sometimes projecting the height above ZERO gives a developing skill
+    /// less at peak than it already has. Fit the shape once, before plans
+    /// tilt it. Both inputs are the player's own profile sized to the same PA.
+    pub(super) fn fitted(
+        self,
+        skills: &[f32; SKILL_COUNT],
+        position: PlayerPositionType,
+        potential: u8,
+    ) -> Self {
+        if Self::score(position, skills).round() >= f32::from(potential) {
+            return self;
+        }
+        let family = if position.is_goalkeeper() {
+            MaturationGroup::Goalkeeping
+        } else {
+            MaturationGroup::Technical
+        };
+        let projected = Self::targets(&self.weights(), position, potential);
+        let prices = PlayerSkills::ability_weights(position);
+        let blocked = (0..SKILL_COUNT).any(|i| {
+            prices[i] > 0.0
+                && skills[i] > 0.0
+                && skills[i] < 20.0
+                && PositionalSkillCeilings::maturation_group(i) == family
+                && projected[i] <= skills[i]
+        });
+        if !blocked {
+            return self;
+        }
+        let shape = Self::project(skills, &[1.0; MaturationGroup::COUNT]);
+        let scaled = Self::targets(&shape.weights(), position, potential);
+        // The greater of two ordered profiles still has the same order.
+        // Keep specialist strengths and re-solve the level at the original PA.
+        let mut blended = projected;
+        for (i, value) in blended.iter_mut().enumerate() {
+            if PositionalSkillCeilings::maturation_group(i) == family {
+                *value += 0.75 * (scaled[i] - *value).max(0.0);
+            }
+        }
+        Self::project(&blended, &[1.0; MaturationGroup::COUNT])
+    }
+
     pub fn weights(&self) -> [f32; SKILL_COUNT] {
         self.weights.map(|w| w as f32 / Self::SCALE)
     }

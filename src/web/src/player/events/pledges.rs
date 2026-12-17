@@ -114,6 +114,7 @@ impl<'a> PledgeFeed<'a> {
             ),
         };
         let row = PlayerDecision {
+            loan_registration: None,
             date,
             movement: String::new(),
             decision: key.into(),

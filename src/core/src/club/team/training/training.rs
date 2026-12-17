@@ -2218,6 +2218,17 @@ mod unit_week_tests {
                 }
             }
             let prices = PlayerSkills::ability_weights(position);
+            if position.is_goalkeeper() {
+                for key in [
+                    SkillKey::GkPassing,
+                    SkillKey::GkFirstTouch,
+                    SkillKey::GkHandling,
+                    SkillKey::GkReflexes,
+                    SkillKey::GkKicking,
+                ] {
+                    assert!(practised[key.idx()] > 0., "keeper missed {key:?}");
+                }
+            }
             let priced: Vec<usize> = (0..50).filter(|i| prices[*i] > 0.0).collect();
             let mean = priced.iter().map(|i| prices[*i]).sum::<f32>() / priced.len() as f32;
             for i in priced {
@@ -2238,6 +2249,76 @@ mod unit_week_tests {
                 "
 "
             )
+        );
+    }
+
+    #[test]
+    fn keeper_distribution_respects_fixtures_health_and_ceiling() {
+        use crate::club::player::development::PositionalSkillCeilings;
+        use crate::utils::DateUtils;
+
+        let coach = StaffStub::build();
+        let pos = PlayerPositionType::Goalkeeper;
+        let mut keeper = unit_player(pos);
+        keeper.player_attributes.condition = 10000;
+        let saturday = saturdays(1)[0];
+        let fixtures = [
+            saturday,
+            saturday + Duration::days(4),
+            saturday + Duration::days(7),
+        ];
+        for day in fixtures {
+            assert!(attended(pos, &fixtures, day, day.succ_opt().unwrap()).is_empty());
+        }
+        let (day, unit) = (1..7)
+            .find_map(|days| {
+                let day = saturday + Duration::days(days);
+                attended(pos, &fixtures, day, day.succ_opt().unwrap())
+                    .into_iter()
+                    .find(|s| s.session_type == TrainingType::GoalkeeperTraining)
+                    .map(|session| (day, session))
+            })
+            .unwrap();
+        assert_eq!(
+            TeamTraining::availability(&keeper, &unit),
+            TrainingAvailability::Eligible
+        );
+        let time = day.and_hms_opt(10, 0, 0).unwrap();
+        let work = PlayerTraining::train(&keeper, &coach, &unit, time, 0.5)
+            .effects
+            .work;
+        assert!(work.reps(SkillKey::GkPassing) > 0. && work.reps(SkillKey::GkFirstTouch) > 0.);
+        keeper.player_attributes.potential_ability = 145;
+        keeper.draw_blueprint(day);
+        let age = DateUtils::age_in_years(keeper.birth_date, day);
+        let before = PositionalSkillCeilings::for_training(&keeper, age).get(SkillKey::GkPassing);
+        keeper.skills.goalkeeping.passing = before;
+        keeper.on_training_session(&work, day);
+        assert_eq!(keeper.skills.goalkeeping.passing, before);
+        let mut outfield = unit_player(PlayerPositionType::MidfielderCenter);
+        outfield.skills.goalkeeping = Default::default();
+        outfield.player_attributes.potential_ability = 150;
+        assert!(!unit.targets(&outfield));
+        let mut session = unit.clone();
+        session.session_type = TrainingType::Passing;
+        session.focus_positions.clear();
+        let generic = PlayerTraining::train(&outfield, &coach, &session, time, 0.5)
+            .effects
+            .work;
+        assert!(generic.reps(SkillKey::Passing) > 0.);
+        outfield.on_training_session(&generic, day);
+        assert_eq!(outfield.skills.goalkeeping.passing, 0.);
+        assert_eq!(outfield.skills.goalkeeping.first_touch, 0.);
+        keeper.player_attributes.is_injured = true;
+        assert_eq!(
+            TeamTraining::availability(&keeper, &unit),
+            TrainingAvailability::Injury
+        );
+        keeper.player_attributes.is_injured = false;
+        keeper.player_attributes.recovery_days_remaining = 3;
+        assert_eq!(
+            TeamTraining::availability(&keeper, &unit),
+            TrainingAvailability::Recovery
         );
     }
 

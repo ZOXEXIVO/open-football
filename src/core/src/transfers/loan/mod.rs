@@ -19,6 +19,7 @@ mod placement;
 pub use placement::PlacementRequest;
 pub(crate) use placement::PlacementSearch;
 mod refusal;
+pub(crate) mod returning;
 pub(crate) use refusal::LoanRefusal;
 mod scan;
 mod support;
@@ -31,6 +32,7 @@ pub use valuation::{LoanFeeReview, LoanValuation};
 #[cfg(test)]
 mod tests;
 
+pub use crate::transfers::squad::arrival::LoanJob;
 pub use agreement::*;
 pub use guard::*;
 pub use home::*;
@@ -498,6 +500,41 @@ impl LoanPipeline {
         FormattingUtils::round_fee(value * 0.10)
     }
 
+    pub(crate) fn public_fee(
+        country: &Country,
+        club: &Club,
+        player: &Player,
+        date: NaiveDate,
+    ) -> CurrencyValue {
+        if let Some(price) = club
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .find(|c| c.player_id == player.id)
+            .and_then(|c| c.loan_fee)
+        {
+            return CurrencyValue::new(price, Currency::Usd);
+        }
+        if let Some(place) = player
+            .mandate()
+            .and_then(|m| m.prospect_appraisal)
+            .filter(|a| a.placement_improves(a.home_share))
+            .and_then(|a| {
+                a.destinations
+                    .into_iter()
+                    .flatten()
+                    .find(|d| d.through > date)
+            })
+        {
+            return CurrencyValue::new(
+                f64::from(place.loan_fee) / LoanMoney::OFFER_SHARE,
+                Currency::Usd,
+            );
+        }
+        let value = Self::listing_value(country, club, player, date);
+        CurrencyValue::new(Self::development_loan_fee(value.amount), value.currency)
+    }
+
     pub(crate) fn listing_value(
         country: &Country,
         club: &Club,
@@ -581,33 +618,7 @@ impl LoanPipeline {
         let fresh = existing.is_none();
         if fresh {
             let team_id = team.id;
-            let quoted = player
-                .mandate()
-                .and_then(|m| m.prospect_appraisal)
-                .filter(|a| a.placement_improves(a.home_share))
-                .and_then(|a| {
-                    a.destinations
-                        .into_iter()
-                        .flatten()
-                        .find(|d| d.through > date)
-                });
-            let asking_price = if let Some(place) = quoted {
-                CurrencyValue::new(
-                    f64::from(place.loan_fee) / LoanMoney::OFFER_SHARE,
-                    Currency::Usd,
-                )
-            } else if candidate.loan_fee > 0.0 {
-                CurrencyValue {
-                    amount: candidate.loan_fee,
-                    currency: Currency::Usd,
-                }
-            } else {
-                let full_value = Self::listing_value(country, club, player, date);
-                CurrencyValue {
-                    amount: Self::development_loan_fee(full_value.amount),
-                    currency: full_value.currency,
-                }
-            };
+            let asking_price = Self::public_fee(country, club, player, date);
 
             let mut row = TransferListing::new(
                 player_id,

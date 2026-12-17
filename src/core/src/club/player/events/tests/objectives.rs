@@ -115,6 +115,70 @@ fn play(
 }
 
 #[test]
+fn a_loan_answers_the_request_for_starts_but_not_for_a_place_at_home() {
+    let date = d(2026, 9, 1);
+    let role = PlayerPositionType::Goalkeeper;
+    let mut p = youngster(role);
+    p.mind.career.history.owner = 9;
+    p.mind.career.history.unresolved = Some(date);
+    let mut aim = review(&mut p, date);
+    aim.club = 9;
+    aim.action = Action::SeekPlacement;
+    aim.measure = Measure::Starts(role);
+    aim.target = 3;
+    p.mind.career.objective = Some(aim);
+    p.begin_registration();
+    assert_eq!(p.mind.career.history.football.anywhere.unwrap().progress, 0);
+    for week in [1, 1, 2, 3, 4] {
+        play(
+            &mut p,
+            date + Duration::weeks(week),
+            role,
+            MatchParticipation::Starter,
+        );
+        assert_eq!(
+            p.mind.career.history.football.anywhere.unwrap().progress,
+            week.min(3) as u32
+        );
+    }
+    let history = p.mind.career.history;
+    assert_eq!(
+        history.football.anywhere.unwrap().delivered,
+        Some((date + Duration::weeks(3), 7))
+    );
+    assert_eq!(history.football.home.unwrap().progress, 0);
+    assert_eq!(history.unresolved, Some(date));
+    assert_eq!(count_events(&p, &HappinessEventType::SeniorDebut), 1);
+    p.begin_registration();
+    for week in 5..=7 {
+        let line = PlayerMatchEndStats::neutral(role.position_group(), 90, 7.0);
+        let mut game = outcome(
+            &line,
+            7.,
+            false,
+            false,
+            false,
+            false,
+            0,
+            0,
+            MatchParticipation::Starter,
+        );
+        game.date = date + Duration::weeks(week);
+        game.club_id = 9;
+        game.slot = Some(role);
+        let mut sheet = youngster(role);
+        TestDisplay::record_for_team(&mut sheet, game.date, role, &line, TeamType::Main);
+        game.appearance = sheet.statistics.appearance_evidence().last().cloned();
+        p.on_match_played(&game);
+    }
+    assert_eq!(
+        p.mind.career.history.football.home.unwrap().delivered,
+        Some((date + Duration::weeks(7), 9))
+    );
+    assert_eq!(count_events(&p, &HappinessEventType::SeniorDebut), 1);
+}
+
+#[test]
 fn football_objective_m01() {
     let date = d(2026, 9, 1);
     let mut p = youngster(PlayerPositionType::Striker);

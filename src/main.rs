@@ -8,6 +8,8 @@ use tokio::runtime::Handle;
 mod tests {
     #[cfg(feature = "match-stub")]
     mod census;
+    #[cfg(feature = "match-stub")]
+    mod development;
     mod journey;
     #[cfg(feature = "match-stub")]
     mod loans;

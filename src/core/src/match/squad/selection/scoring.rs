@@ -4,7 +4,7 @@ use crate::club::player::load::{
     FATIGUE_LOAD_DANGER, FATIGUE_LOAD_THRESHOLD, PHYSICAL_LOAD_DANGER, PHYSICAL_LOAD_THRESHOLD,
     RECOVERY_DEBT_HEAVY,
 };
-use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment};
+use crate::club::staff::perception::{CoachProfile, FootballObserver, RoleAssessment, RoleReading};
 use crate::club::staff::{BenchAssessment, CoachPlayerBond};
 use crate::club::{PlayerFieldPositionGroup, PlayerPositionType, PositionCoverage, Staff};
 use crate::r#match::MatchPlayer;
@@ -67,6 +67,15 @@ pub struct SlotScoreBreakdown {
 }
 
 impl SlotScoreBreakdown {
+    /// What the coach can compare before a particular fixture, with both men fit.
+    pub(crate) fn for_role(profile: &CoachProfile, quality: f32, familiarity: f32) -> Self {
+        Self {
+            perceived_quality: quality * 0.43,
+            position_fit: familiarity * (0.20 * (1.0 - profile.tactical_blindness * 0.3)),
+            ..Default::default()
+        }
+    }
+
     pub fn total(&self) -> f32 {
         self.football_owed
             + self.position_fit
@@ -205,8 +214,66 @@ impl SlotScoreBreakdown {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SelectionRecord {
+    pub current: i16,
+    pub world: i16,
+    pub caps: u16,
+}
+
+impl SelectionRecord {
+    pub fn of(player: &Player) -> Self {
+        let a = &player.player_attributes;
+        Self {
+            current: a.current_reputation,
+            world: a.world_reputation,
+            caps: a.international_apps,
+        }
+    }
+
+    pub fn reputation(self, profile: &CoachProfile) -> f32 {
+        let current = (f32::from(self.current) / 3000.0).clamp(0.0, 1.0);
+        let world = (f32::from(self.world) / 1200.0).clamp(0.0, 1.0);
+        let caps = (f32::from(self.caps) / 50.0).clamp(0.0, 1.0);
+        (current * 0.4 + world * 0.4 + caps * 0.2) * (1.0 - profile.judging_accuracy * 0.5) * 2.5
+    }
+}
+
+struct FixtureReadings {
+    roles: [[RoleAssessment; 3]; 4],
+    arrival: Option<(PlayerPositionType, RoleReading)>,
+}
+
+impl FixtureReadings {
+    // The signing assessment is private to this club and this job. In
+    // particular, evidence at left back says nothing about a central role.
+    fn for_slot(&self, slot: PlayerPositionType) -> Option<RoleReading> {
+        self.arrival
+            .filter(|(shirt, _)| *shirt == slot)
+            .map(|(_, r)| r)
+    }
+
+    fn read(&self, slot: PlayerPositionType, duty: TacticalDuty) -> RoleAssessment {
+        let mut assessment = self.roles[slot.position_group().index()][duty as usize];
+        if assessment.for_shirt().is_none() {
+            assessment.duty = self.for_slot(slot);
+        }
+        assessment
+    }
+
+    fn bench(&self, slot: PlayerPositionType) -> BenchAssessment {
+        let mut bench = BenchAssessment::from_roles(&self.roles, slot);
+        if let Some(reading) = self.for_slot(slot) {
+            for duty in &mut bench.duties {
+                duty.get_or_insert(reading);
+            }
+        }
+        bench
+    }
+}
+
 pub(crate) struct ScoringEngine {
-    readings: FxHashMap<u32, [[RoleAssessment; 3]; 4]>,
+    readings: FxHashMap<u32, FixtureReadings>,
     pub(super) trials: FxHashMap<u32, f32>,
     /// Squad roles belong to the roster which assigned them. A borrowed
     /// player brings only the club-wide verdicts
@@ -261,8 +328,20 @@ impl ScoringEngine {
             team: Some(team),
         };
         for &player in players {
+            let roles = RoleAssessment::for_squad(player, observer, date);
+            let arrival = player.contract_loan.as_ref().and_then(|loan| {
+                let level = loan.arrival_grade(club, date)?;
+                let role = loan.loan_playing_time.as_ref()?;
+                (role.share > 0.0 && !role.position.is_goalkeeper()).then_some((
+                    role.position,
+                    RoleReading {
+                        level: f32::from(level),
+                        confidence: 0.4,
+                    },
+                ))
+            });
             self.readings
-                .insert(player.id, RoleAssessment::for_squad(player, observer, date));
+                .insert(player.id, FixtureReadings { roles, arrival });
         }
     }
 
@@ -275,14 +354,9 @@ impl ScoringEngine {
         date: Option<NaiveDate>,
     ) -> MatchPlayer {
         match self.readings.get(&player.id) {
-            Some(roles) => MatchPlayer::with_assessment(
-                team,
-                player,
-                slot,
-                logging,
-                date,
-                BenchAssessment::from_roles(roles, slot),
-            ),
+            Some(roles) => {
+                MatchPlayer::with_assessment(team, player, slot, logging, date, roles.bench(slot))
+            }
             None => MatchPlayer::from_player(team, player, slot, logging, date),
         }
     }
@@ -313,7 +387,7 @@ impl ScoringEngine {
                     )
                 })
             },
-            |groups| groups[slot.position_group().index()][duty as usize],
+            |groups| groups.read(slot, duty),
         )
     }
 
@@ -460,18 +534,7 @@ impl ScoringEngine {
 
     /// Player reputation score (0..~2.5)
     pub fn reputation_score(&self, player: &Player) -> f32 {
-        let p = &self.profile;
-
-        let current_rep =
-            (player.player_attributes.current_reputation as f32 / 3000.0).clamp(0.0, 1.0);
-        let world_rep = (player.player_attributes.world_reputation as f32 / 1200.0).clamp(0.0, 1.0);
-        let intl_factor =
-            (player.player_attributes.international_apps as f32 / 50.0).clamp(0.0, 1.0);
-
-        let raw_rep = current_rep * 0.4 + world_rep * 0.4 + intl_factor * 0.2;
-        let rep_susceptibility = 1.0 - p.judging_accuracy * 0.5;
-
-        raw_rep * rep_susceptibility * 2.5
+        SelectionRecord::of(player).reputation(&self.profile)
     }
 
     /// Social preference only: rapport, personal relationship and conversations.
@@ -490,10 +553,46 @@ impl ScoringEngine {
         };
 
         let days_at_club = (date - transfer_date).num_days().max(0) as f32;
-        let appearances = player.statistics.total_games() as f32;
+        let mut appearances = player.statistics.total_games() as f32;
+        // A borrower can learn how a newcomer fits before his debut. Limit
+        // this to work the borrowing club saw in the agreed role.
+        if appearances < 5.0
+            && let Some(loan) = &player.contract_loan
+            && let Some(club) = loan.loan_to_club_id
+            && let Some(role) = &loan.loan_playing_time
+            && !role.position.is_goalkeeper()
+            && date < loan.expiration
+        {
+            let sessions = player
+                .training_history
+                .session_reports()
+                .rev()
+                .take_while(|r| r.date >= transfer_date)
+                .filter(|r| {
+                    r.date <= date
+                        && r.place.club == Some(club)
+                        && r.position.position_group() == role.position.position_group()
+                })
+                .take(30)
+                .count();
+            appearances = appearances.max(sessions as f32 / 6.0);
+        }
 
-        let rep_factor =
-            (player.player_attributes.world_reputation as f32 / 1200.0).clamp(0.0, 1.0);
+        Self::integration_cost(
+            player.player_attributes.world_reputation,
+            days_at_club,
+            appearances,
+            profile,
+        )
+    }
+
+    pub(crate) fn integration_cost(
+        world: i16,
+        days_at_club: f32,
+        appearances: f32,
+        profile: &CoachProfile,
+    ) -> f32 {
+        let rep_factor = (f32::from(world) / 1200.0).clamp(0.0, 1.0);
         let max_penalty = 3.5 * (1.0 - rep_factor * 0.77);
         let apps_to_integrate = 3.0 + (1.0 - rep_factor) * 5.0;
 
@@ -632,16 +731,17 @@ impl ScoringEngine {
         let duty = TacticalDuty::for_shirt(slot_position, Some(tactics));
         let (quality, form) = self.quality(player, slot_position, duty);
         let mut b = SlotScoreBreakdown {
-            position_fit: SlotFit::position_fit_score(player, slot_position)
-                * (0.20 * (1.0 - p.tactical_blindness * 0.3)),
-            perceived_quality: quality * 0.43,
             match_readiness: self.match_readiness(player) * (0.15 + p.conservatism * 0.05),
             condition_floor: -self.condition_floor_penalty(player, is_friendly),
             tactical_style: self.tactical_style_bonus(player, slot_position, tactics)
                 * (0.05 * (1.0 - p.tactical_blindness * 0.5)),
             side_foot: SlotFit::side_foot_bonus(player, slot_position)
                 * (0.6 * (1.0 - p.tactical_blindness * 0.3)),
-            ..Default::default()
+            ..SlotScoreBreakdown::for_role(
+                p,
+                quality,
+                SlotFit::position_fit_score(player, slot_position),
+            )
         };
 
         let rep = self.reputation_score(player);

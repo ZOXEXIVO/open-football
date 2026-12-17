@@ -1,4 +1,5 @@
 use super::action::{MoveReason, PendingMove};
+mod campaign;
 use super::depth::SquadSize;
 use crate::club::player::squad::plan::{PlanMilestone, PlanReason};
 use crate::club::staff::perception::AbilityEstimator;
@@ -136,7 +137,10 @@ impl Club {
                 if team.team_type == TeamType::Main
                     && access.available
                     && access.fixtures.is_some_and(|n| n > 0)
-                    && (access.cover || access.cause.is_some() || history.unresolved.is_some())
+                    && (access.cover
+                        || access.cause.is_some()
+                        || history.unresolved.is_some()
+                        || history.campaign.is_some_and(|c| c.needs_games()))
                 {
                     access.cover = depth.as_ref().is_some_and(|d| !d.has_required_cover(p));
                 }
@@ -154,7 +158,7 @@ impl Club {
                         || old.team != 0
                             && old.team != team.id
                             && access.fixtures.is_some_and(|n| n > 0));
-                access.trial = old.trial.filter(|t| t.until > date);
+                access.trial = history.trial_for_review(old.trial, date);
                 if let Some((position, until)) = p.accepted_trial(date)
                     && main.is_some_and(|t| {
                         t.fixture_window
@@ -202,12 +206,16 @@ impl Club {
             .flat_map(|t| &mut t.players.players);
         for (p, (owner, access, succession)) in players.zip(readings) {
             p.mind.career.history.observe(owner, date, access);
+            if p.career_age(date) < MindSituation::SENIOR_AMBITION_AGE {
+                p.mind.career.history.clear_wait();
+            }
             if owner == self.id
                 && let Some(plan) = &mut p.plan
             {
                 plan.succession = succession;
             }
         }
+        self.review_campaigns(date);
     }
 }
 

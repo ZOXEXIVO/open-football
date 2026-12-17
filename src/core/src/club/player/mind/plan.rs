@@ -231,6 +231,7 @@ impl ArcFormation<'_> {
         let not_playing = self.situation.has_playing_view()
             && self.situation.starter_ratio < CareerPlanner::NOT_PLAYING_SHARE;
         if not_playing
+            && self.situation.considers_senior_football()
             && self.situation.has_squad_view()
             && self.situation.is_settled()
             && !self.situation.is_on_loan

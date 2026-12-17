@@ -2,7 +2,7 @@
 //! the bench, explanations and live cameo decisions.
 use super::plan::PlannedRole;
 use crate::club::player::PlayerUsage;
-use crate::{Player, Staff};
+use crate::{Player, PlayerPositionType, Staff};
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlayerMatchIntent {
@@ -17,9 +17,35 @@ pub struct PlayerMatchIntent {
     /// Protected debuts require a two-goal cushion; experienced players do not.
     pub minimum_lead: i32,
     pub succeeds: Option<u32>,
+    #[serde(default)]
+    pub trial: Option<PlayerPositionType>,
 }
 
 impl PlayerMatchIntent {
+    pub(crate) fn for_trial(mut self, shirt: PlayerPositionType, priority: f32) -> Self {
+        if !shirt.is_goalkeeper() && self.room > Self::TIGHT_ROOM {
+            self.trial = Some(shirt);
+            self.owed = self.owed.max(priority);
+            self.cameo_from = self.cameo_from.max(65);
+            self.minimum_lead = self.minimum_lead.max(2);
+        }
+        self
+    }
+
+    pub(crate) fn cameo_for(
+        self,
+        shirt: PlayerPositionType,
+        minute: u32,
+        goal_diff: i32,
+        position_fit: f32,
+        outgoing: u32,
+    ) -> f32 {
+        if self.trial.is_some_and(|agreed| agreed != shirt) {
+            return 0.0;
+        }
+        self.cameo_adjustment(minute, goal_diff, position_fit, outgoing)
+    }
+
     /// What one match of football owed is worth to a shirt, in the points
     /// fit is scored in, in a fixture that leaves all of its room.
     pub const OWED: f32 = 1.0;
@@ -244,6 +270,7 @@ mod tests {
             cameo_from: 70,
             minimum_lead: 2,
             succeeds: Some(9),
+            trial: None,
         };
         assert!(owed.cameo_adjustment(75, 2, 1.0, 9) > 0.0);
         assert_eq!(owed.cameo_adjustment(65, 2, 1.0, 9), 0.0, "too early");
@@ -261,6 +288,22 @@ mod tests {
         assert!(owed.cameo_adjustment(75, 2, 1.0, 9) <= 0.25);
 
         let ahead = PlayerMatchIntent { owed: -2.0, ..owed };
+        let agreed = ahead.for_trial(PlayerPositionType::DefenderRight, 0.8);
+        assert!(agreed.cameo_for(PlayerPositionType::DefenderRight, 75, 2, 1.0, 9) > 0.0);
+        assert_eq!(
+            agreed.cameo_for(PlayerPositionType::DefenderLeft, 75, 2, 1.0, 9),
+            0.0
+        );
+        assert_eq!(
+            agreed.cameo_for(PlayerPositionType::DefenderRight, 75, 1, 1.0, 9),
+            0.0
+        );
+        assert!(
+            ahead
+                .for_trial(PlayerPositionType::Goalkeeper, 0.8)
+                .trial
+                .is_none()
+        );
         assert_eq!(ahead.cameo_adjustment(75, 2, 1.0, 9), 0.0);
     }
 }

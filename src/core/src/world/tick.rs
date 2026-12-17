@@ -65,7 +65,7 @@ impl FootballSimulator {
 
         PeriodicPasses::run(data, matchday, &mut result);
         PhaseObserver::notify("periodic", data);
-        WorldPass::run(data);
+        WorldPass::run(data, &result.match_results);
         PhaseObserver::notify("world", data);
         Epilogue::run(data, config);
         PhaseObserver::notify("epilogue", data);

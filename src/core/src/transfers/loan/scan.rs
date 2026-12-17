@@ -732,7 +732,9 @@ impl<'a> BorrowerScan<'a> {
         if !LoanAgreement::needs_projection(&l.willingness, l.player_id, look) {
             return None;
         }
-        let fee = FormattingUtils::round_fee(l.asking_price * 0.8);
+        let fee = self
+            .football
+            .quote(l.support, FormattingUtils::round_fee(l.asking_price * 0.8));
         let pay = self.football.funding(
             look,
             l.nationality_country_id,
@@ -786,7 +788,9 @@ impl<'a> BorrowerScan<'a> {
             stage: l.stage,
             club_band_target: l.club_band_target,
             plan: l.plan,
-            below_floor: verdict.map(|v| v.below_floor).unwrap_or(0.0),
+            below_floor: l.guard.as_ref().map_or(0., |g| {
+                minutes.below(g.level_floor(), l.placement, self.borrower_league_rep)
+            }),
             resignation: l
                 .guard
                 .as_ref()
@@ -800,7 +804,7 @@ impl<'a> BorrowerScan<'a> {
             familiarity: 1.0,
             weight: verdict.map(|v| v.weight).unwrap_or(0.0),
             carry: verdict.map(|v| v.carry).unwrap_or(0.0),
-            asking: l.asking_price,
+            asking: self.football.quote(l.support, l.asking_price),
             max_loan_fee: self.max_loan_fee,
         };
         if TransferTrace::is(l.player_id) {
@@ -941,6 +945,7 @@ impl<'a> BorrowerScan<'a> {
         };
 
         BorrowerTurn {
+            end: LoanPipeline::season_end(self.country, self.club.id, self.date),
             club_id: self.club.id,
             max_scans: self.max_scans,
             mid_season_window: self.mid_season_window,
@@ -1006,7 +1011,7 @@ impl<'a> BorrowerScan<'a> {
             .filter(|(_, l)| {
                 l.club_id != club.id
                 && !club.is_rival(l.club_id) // no loans from rivals
-                && l.asking_price * 0.8 <= self.max_loan_fee
+                && self.football.quote(l.support,l.asking_price) * 0.8 <= self.max_loan_fee
                 && sweep(l)
                 && !LoanRefusal::stands(club,l.player_id,l.club_id,self.date,Some(self.country))
                 && !self.active_pairs.contains(&(l.player_id, club.id))
@@ -1029,6 +1034,7 @@ impl<'a> BorrowerScan<'a> {
 /// One borrowing club's four sweeps, scored before any club has claimed
 /// anybody.
 struct BorrowerTurn<'a> {
+    end: NaiveDate,
     club_id: u32,
     max_scans: usize,
     mid_season_window: bool,
@@ -1185,13 +1191,17 @@ impl BorrowerTurn<'_> {
             club_id: self.club_id,
             player_id: l.player_id,
             selling_club_id: l.club_id,
-            offer_amount: FormattingUtils::round_fee(l.asking_price * 0.8),
+            offer_amount: l.support.quote(
+                self.club_id,
+                FormattingUtils::round_fee(l.asking_price * 0.8),
+                self.end,
+            ),
             is_development: l.is_development
                 || reason.key == TransferNeedReason::DevelopmentSigning.as_signing_reason_key(),
             reason,
             request_id,
             is_unsolicited,
-            seller_asking: l.asking_price,
+            seller_asking: l.support.quote(self.club_id, l.asking_price, self.end),
         });
     }
 }
@@ -1219,16 +1229,20 @@ impl LoanScanCommit {
                 action.selling_club_id,
                 action.club_id,
             );
-            if !look.offer(offer.personal_terms.is_some(), || {
-                ClubView::can_reserve_arrival_during(
-                    country,
-                    action.club_id,
-                    action.player_id,
-                    None,
-                    action.offer_amount,
-                    ArrivalTerm::offer(&offer, true, date),
-                )
-            }) {
+            if !look.offer(
+                offer.personal_terms.is_some()
+                    && LoanRefusal::permits(country, look.parent, look.player, &offer, date),
+                || {
+                    ClubView::can_reserve_arrival_during(
+                        country,
+                        action.club_id,
+                        action.player_id,
+                        None,
+                        action.offer_amount,
+                        ArrivalTerm::offer(&offer, true, date),
+                    )
+                },
+            ) {
                 continue;
             }
             Self::ensure_listing(country, &action, date);

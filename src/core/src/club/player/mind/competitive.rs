@@ -517,12 +517,12 @@ impl SubMind for CompetitiveMind {
         self.refresh_frozen_block(s, organs);
 
         if s.playing_time_gap() >= 0.0 {
-            self.reward_playing_time(s, organs, today);
+            self.guard_the_shirt(s, organs, today);
             return;
         }
 
         // A settling-in period is not a grievance yet.
-        if !s.is_settled() {
+        if !s.is_settled() || !s.considers_senior_football() {
             return;
         }
 
@@ -588,18 +588,6 @@ impl CompetitiveMind {
         if !self.is_frozen_out(s) {
             organs.goals.unblock(GoalBlocker::FrozenOut);
         }
-    }
-
-    /// Playing less than the role he was given implies: the gap is
-    /// measured against what he was told, so identical minutes are a
-    /// grievance for a key player and nothing at all for a backup.
-    fn reward_playing_time(&mut self, s: &MindSituation, organs: &mut MindOrgans, today: EpochDay) {
-        // He is playing. Whatever he wanted about his place is
-        // answered, gradually.
-        organs.goals.advance(GoalKind::WinBackMyPlace, 0.15);
-        organs.goals.advance(GoalKind::PlayFirstTeamFootball, 0.10);
-        organs.goals.advance(GoalKind::HoldOntoMyPlace, 0.10);
-        self.guard_the_shirt(s, organs, today);
     }
 
     fn pursue_lost_place(&mut self, s: &MindSituation, organs: &mut MindOrgans, today: EpochDay) {
@@ -985,29 +973,31 @@ mod tests {
     }
 
     #[test]
-    fn playing_again_answers_the_want() {
+    fn a_neutral_week_cannot_supply_a_missing_game() {
         let mut mind = CompetitiveMind::default();
         let mut organs = MindOrgans::new();
         reflect(&mut mind, &settled_but_benched(), &mut organs);
         let goal = organs.goals.get(GoalKind::WinBackMyPlace).unwrap();
         assert_eq!(goal.progress(), 0.0);
 
-        // He gets back in the side.
-        reflect(
-            &mut mind,
-            &MindSituation {
-                starter_ratio: 0.9,
-                ..settled_but_benched()
-            },
-            &mut organs,
-        );
-        assert!(
+        // A new expected share, without another team sheet.
+        for _ in 0..4 {
+            reflect(
+                &mut mind,
+                &MindSituation {
+                    starter_ratio: 0.9,
+                    ..settled_but_benched()
+                },
+                &mut organs,
+            );
+        }
+        assert_eq!(
             organs
                 .goals
                 .get(GoalKind::WinBackMyPlace)
                 .unwrap()
-                .progress()
-                > 0.0
+                .progress(),
+            0.0
         );
     }
 

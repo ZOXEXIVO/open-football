@@ -18,6 +18,7 @@ use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{
     AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
 };
+use crate::r#match::squad::selection::scoring::SelectionRecord;
 use crate::transfers::TransferListingType;
 use crate::transfers::deal::offer::{
     ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus, TransferClause, TransferOffer,
@@ -40,6 +41,10 @@ use std::sync::OnceLock;
 
 /// Football the borrowing coach can commit to over the offered term.
 pub struct LoanPromise;
+mod depth;
+use depth::InternalOptions;
+mod jobs;
+pub use jobs::LoanJob;
 
 impl PlacementRequest {
     fn fits(&self, position: PlayerPositionType) -> bool {
@@ -56,6 +61,15 @@ impl PlacementRequest {
     fn check(request: Option<Self>, terms: &PersonalTermsOffer) -> Option<()> {
         if let Some(request) = request {
             let role = terms.playing_time.as_ref()?;
+            if let Some(job) = terms.loan_job {
+                return (request.approved(job.duty, job.term)
+                    && request.fits(role.position)
+                    && role.share > terms.home_share.unwrap_or_default()
+                    && terms.loan_end == Some(job.term.end)
+                    && role.share <= job.forecast + f32::EPSILON
+                    && terms.loan_min_appearances.is_some_and(|n| n > 0))
+                .then_some(());
+            }
             if !request.accepts(
                 role.position,
                 role.share,
@@ -73,16 +87,48 @@ impl LoanPromise {
     /// Check the current requirement as well as the terms of the original offer.
     pub(crate) fn matches_parent(
         parent: &Club,
+        borrower: u32,
         player: u32,
         terms: &PersonalTermsOffer,
         date: NaiveDate,
     ) -> bool {
-        if let Some(request) = PlacementRequest::of(parent, player) {
-            return PlacementRequest::check(Some(request), terms).is_some();
-        }
         let Some(p) = PlayerView::find_player_in_club(parent, player) else {
             return false;
         };
+        if terms.full_retention
+            && !terms
+                .loan_end
+                .is_some_and(|end| p.agreed_support(date).available(borrower, 0., end))
+        {
+            return false;
+        }
+        let current = PlacementRequest::of(parent, player);
+        if let Some(job) = terms.loan_job {
+            let Some(mut request) = current else {
+                return false;
+            };
+            if !p.placement_authorised(date)
+                || !p.needs_loan_minutes()
+                || !p
+                    .contract
+                    .as_ref()
+                    .is_some_and(|c| c.expiration > job.term.end)
+                || !p
+                    .mind
+                    .career
+                    .history
+                    .preference
+                    .is_some_and(|v| v.considers(job.duty, job.term) && v.expires >= date)
+                || date >= job.term.end
+            {
+                return false;
+            }
+            request.preference = p.mind.career.history.preference;
+            return PlacementRequest::check(Some(request), terms).is_some();
+        }
+        if let Some(request) = current {
+            return PlacementRequest::check(Some(request), terms).is_some();
+        }
         let seeking_starts = p.positions.is_goalkeeper()
             && p.needs_loan_minutes()
             && p.mind.career.objective.is_some_and(|aim| {
@@ -101,22 +147,64 @@ impl LoanPromise {
     /// Carry the parent's playing-time plan and the borrower's share of the existing contract.
     pub(crate) fn attach_parent_terms(
         offer: &mut TransferOffer,
+        country: &Country,
         borrower: &Team,
         parent: &Club,
         player: &Player,
-    ) {
+        candidate: ArrivalCandidate,
+        date: NaiveDate,
+    ) -> Option<()> {
+        let support = player.loan_support(date);
+        let request = PlacementRequest::of(parent, player.id);
+        let home = LoanFootballBoard::home(parent.teams.main(), player);
+        let salary = player.contract.as_ref().map_or(0, |c| c.salary);
+        if request.is_some_and(|r| r.preference.is_some()) {
+            if !player.open_to_placement(date)
+                || parent.transfer_plan.keeps_in_the_side(player, date)
+            {
+                return None;
+            }
+            let until = borrower
+                .league_id
+                .and_then(|id| country.league(id))
+                .and_then(|l| l.settings.season_end_after(date, 0))
+                .or_else(|| offer.loan_end())?;
+            let terms = Self::plan(
+                country,
+                borrower.club_id,
+                candidate.for_placement(request),
+                true,
+                until,
+                date,
+                request,
+                home,
+            )?;
+            PlacementRequest::check(request, &terms)?;
+            let end = terms.loan_end?;
+            let fee = support.quote(borrower.club_id, offer.base_fee.amount, end);
+            let terms = Self::fund_wage(
+                country,
+                borrower.club_id,
+                player.id,
+                salary,
+                player.loan_subsidy(),
+                support,
+                fee,
+                terms,
+                date,
+            )?;
+            offer.base_fee.amount = fee;
+            offer.loan_duration_months = Some(TransferOffer::remaining_loan_months(date, end));
+            offer.personal_terms = Some(terms);
+            return Some(());
+        }
         let terms = offer
             .personal_terms
             .get_or_insert_with(PersonalTermsOffer::default);
-        terms.home_share = Some(LoanFootballBoard::home(parent.teams.main(), player));
-        terms.placement_request = PlacementRequest::of(parent, player.id);
-        Self::quote(
-            terms,
-            borrower,
-            player.contract.as_ref().map_or(0, |c| c.salary),
-            player.loan_subsidy(),
-            LoanSupport::default(),
-        );
+        terms.home_share = Some(home);
+        terms.placement_request = request;
+        Self::quote(terms, borrower, salary, player.loan_subsidy(), support);
+        Some(())
     }
 
     /// Discount future contingent payments and never value them above the gross cost.
@@ -183,7 +271,8 @@ impl LoanPromise {
             return None;
         }
         let placement = PlacementRequest::of(parent, player_id);
-        let mut terms = Self::terms(
+        let home = LoanFootballBoard::home(parent.teams.main(), player);
+        let mut terms = Self::plan(
             country,
             buyer,
             ArrivalCandidate::observed(player, date)
@@ -198,8 +287,10 @@ impl LoanPromise {
             development,
             until,
             date,
+            placement,
+            home,
         )?;
-        terms.home_share = Some(LoanFootballBoard::home(parent.teams.main(), player));
+        terms.home_share = Some(home);
         terms.placement_request = placement;
         PlacementRequest::check(terms.placement_request, &terms)?;
         Self::fund_wage(
@@ -235,7 +326,16 @@ impl LoanPromise {
         let candidate = ArrivalCandidate::from_market(player)
             .for_loan_request(country, buyer, date, request, player.public_roles.as_ref())?
             .for_placement(player.placement);
-        let mut terms = Self::terms(country, buyer, candidate, development, until, date)?;
+        let mut terms = Self::plan(
+            country,
+            buyer,
+            candidate,
+            development,
+            until,
+            date,
+            player.placement,
+            player.planned_share.unwrap_or_default(),
+        )?;
         terms.home_share = player.planned_share;
         terms.placement_request = player.placement;
         PlacementRequest::check(terms.placement_request, &terms)?;
@@ -272,6 +372,7 @@ impl LoanPromise {
             start: date,
             end: terms.loan_end,
         };
+        let fee = support.quote(buyer, fee, term.end?);
         if !ClubView::can_reserve_wage_during(country, buyer, player, share, term) {
             let role = terms.playing_time.as_ref()?;
             if !support.available(buyer, fee, term.end?)
@@ -281,6 +382,7 @@ impl LoanPromise {
             }
             terms.borrower_wage = Some(0);
             terms.loan_match_fee = Some(0);
+            terms.full_retention = true;
         }
         Some(terms)
     }
@@ -407,6 +509,11 @@ impl ArrivalCandidate {
 
     pub(crate) fn from_market(player: &PlayerSummary) -> Self {
         Self {
+            record: SelectionRecord {
+                current: player.current_reputation,
+                world: player.world_reputation,
+                caps: player.international_apps,
+            },
             id: player.player_id,
             registration: player.registration,
             position: player.position,
@@ -615,6 +722,12 @@ impl<'a> LoanFootballBoard<'a> {
             }
     }
 
+    pub(crate) fn quote(&self, support: LoanSupport, fee: f64) -> f64 {
+        self.term
+            .end
+            .map_or(fee, |end| support.quote(self.club.id, fee, end))
+    }
+
     pub(crate) fn funding(
         &self,
         look: LoanLook,
@@ -625,6 +738,7 @@ impl<'a> LoanFootballBoard<'a> {
         support: LoanSupport,
     ) -> Option<Contribution> {
         let end = self.term.end?;
+        let fee = support.quote(self.club.id, fee, end);
         if end <= self.date {
             look.record(LoanCheck::ExpiredTerm);
             return None;
@@ -642,7 +756,9 @@ impl<'a> LoanFootballBoard<'a> {
             Some(ArrivalObstacle::Squad) => LoanCheck::FullSquad,
             Some(ArrivalObstacle::Foreign) => LoanCheck::ForeignLimit,
             Some(ArrivalObstacle::Fee) => LoanCheck::FeeBudget,
-            Some(ArrivalObstacle::Wage) if support.available(self.club.id, fee, end) => {
+            Some(ArrivalObstacle::Wage)
+                if support.available(self.club.id, fee, end) && room.admits(passport, 0., 0) =>
+            {
                 return Some(Contribution {
                     wage: 0,
                     per_start: 0,
@@ -682,6 +798,9 @@ impl<'a> LoanFootballBoard<'a> {
         job: PlacementRequest,
         home: f32,
     ) -> Option<u8> {
+        if let Some(share) = self.possible_deputy(job, home) {
+            return Some(share);
+        }
         candidate.level = ClubLevelAnchor::for_reputation(self.team.reputation.overall_score())
             .starter_level(job.position.position_group());
         candidate.evidence = None;
@@ -707,6 +826,20 @@ impl<'a> LoanFootballBoard<'a> {
         placement: Option<PlacementRequest>,
         look: LoanLook,
     ) -> Option<PlacementMinutes> {
+        if let Some(r) = placement.filter(|r| r.preference.is_some()) {
+            let Some(terms) = self.work(candidate, r, home) else {
+                look.record(LoanCheck::InsufficientMinutes);
+                return None;
+            };
+            look.record(LoanCheck::ProjectedRole);
+            return Some(PlacementMinutes {
+                job: terms.loan_job,
+                away: terms.playing_time?.share,
+                borrower: self.club.id,
+                home,
+                coaching: self.coaching,
+            });
+        }
         let brief = if development {
             PlayerSquadStatus::FirstTeamRegular
         } else {
@@ -733,6 +866,7 @@ impl<'a> LoanFootballBoard<'a> {
             return None;
         }
         Some(PlacementMinutes {
+            job: None,
             away,
             borrower: self.club.id,
             home,
@@ -779,7 +913,47 @@ impl ArrivalProjection {
             start..start.saturating_add(365),
             date,
         )
-        .is_some_and(|p| request.fits_shirt(p.role.position) && p.role.share > 0.0)
+        .is_some_and(|p| {
+            request.fits_shirt(p.role.position)
+                && p.role.share > 0.0
+                && (request.handover.is_some()
+                    || request.reason == TransferNeedReason::DevelopmentSigning
+                    || country.club(buyer).is_some_and(|club| {
+                        InternalOptions::needed(
+                            country,
+                            club,
+                            candidate,
+                            p.role.position,
+                            date,
+                            ArrivalTerm {
+                                start: date,
+                                end: None,
+                            },
+                        )
+                    }))
+        })
+    }
+
+    pub(crate) fn remaining_role(
+        country: &Country,
+        club: u32,
+        player: &Player,
+        date: NaiveDate,
+        end: NaiveDate,
+    ) -> Option<BorrowerPlayingTime> {
+        let days = Self::offset(date, end);
+        if days == 0 {
+            return None;
+        }
+        Self::read_during(
+            country,
+            club,
+            ArrivalCandidate::observed(player, date),
+            PlayerSquadStatus::FirstTeamRegular,
+            0..days,
+            date,
+        )
+        .map(|p| p.role)
     }
 
     pub(crate) fn home_share(
@@ -1201,6 +1375,34 @@ impl ArrivalProjection {
         (fee, wage.unwrap_or(0))
     }
 
+    fn incoming_brief(offer: &TransferOffer) -> PlayerSquadStatus {
+        offer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| terms.squad_status_promise)
+            .map_or(PlayerSquadStatus::MainBackupPlayer, |role| {
+                role.as_squad_status()
+            })
+    }
+
+    fn can_receive(
+        country: &Country,
+        club: &Club,
+        candidate: ArrivalCandidate,
+        offer: &TransferOffer,
+        is_loan: bool,
+        foreign: bool,
+        term: ArrivalTerm,
+    ) -> bool {
+        let (fee, wage) = Self::arrival_cost(offer, is_loan, foreign);
+        (!is_loan || offer.honours_retention())
+            && ArrivalRoom::for_team(country, club, candidate.id, term, offer.youth_team()).admits(
+                candidate.nationality,
+                fee,
+                wage,
+            )
+    }
+
     pub(crate) fn prepare_during(
         country: &Country,
         candidate: ArrivalCandidate,
@@ -1211,16 +1413,22 @@ impl ArrivalProjection {
         term: ArrivalTerm,
     ) -> bool {
         let buyer = offer.offering_club_id;
-        let (fee, wage) = Self::arrival_cost(offer, is_loan, foreign);
         let Some(club) = country.clubs.iter().find(|club| club.id == buyer) else {
             return false;
         };
-        if !ArrivalRoom::for_team(country, club, candidate.id, term, offer.youth_team()).admits(
-            candidate.nationality,
-            fee,
-            wage,
-        ) {
+        if !Self::can_receive(country, club, candidate, offer, is_loan, foreign, term) {
             return false;
+        }
+        if is_loan
+            && let Some(terms) = offer
+                .personal_terms
+                .as_ref()
+                .filter(|t| t.loan_job.is_some())
+        {
+            return terms
+                .arrival_assessment
+                .is_some_and(|p| p.id == candidate.id)
+                && LoanPromise::honours(country, buyer, terms, term.start).unwrap_or(false);
         }
         if let Some(terms) = offer.personal_terms.as_mut()
             && let Some(team) = terms.youth_team
@@ -1234,13 +1442,7 @@ impl ArrivalProjection {
             terms.bridge = None;
             return true;
         }
-        let brief = offer
-            .personal_terms
-            .as_ref()
-            .and_then(|terms| terms.squad_status_promise)
-            .map_or(PlayerSquadStatus::MainBackupPlayer, |role| {
-                role.as_squad_status()
-            });
+        let brief = Self::incoming_brief(offer);
         let until = offer.loan_end();
         let from = Self::offset(date, term.start);
         let duration = if is_loan {
@@ -1267,7 +1469,19 @@ impl ArrivalProjection {
                 .as_ref()
                 .and_then(|t| t.placement_request),
         );
-        let Some(mut projection) = project(country, buyer, candidate, brief, days, date) else {
+        let projection = project(country, buyer, candidate, brief, days, date);
+        let position = projection
+            .as_ref()
+            .map_or(candidate.position, |r| r.role.position);
+        if !offer
+            .personal_terms
+            .as_ref()
+            .is_some_and(|t| t.loan_back.is_some() || t.possible_placement.is_some())
+            && !InternalOptions::needed(country, club, candidate, position, date, term)
+        {
+            return false;
+        }
+        let Some(mut projection) = projection else {
             return !is_loan
                 && promised.is_none_or(|role| {
                     matches!(role, PromisedSquadStatus::HotProspectForTheFuture)
@@ -1276,12 +1490,25 @@ impl ArrivalProjection {
         if is_loan && !projection.confirm_loan(offer) {
             return false;
         }
+        projection.attach_role(country, club, candidate, offer, is_loan, date, term)
+    }
+
+    fn attach_role(
+        self,
+        country: &Country,
+        club: &Club,
+        candidate: ArrivalCandidate,
+        offer: &mut TransferOffer,
+        is_loan: bool,
+        date: NaiveDate,
+        term: ArrivalTerm,
+    ) -> bool {
         let starter = matches!(
-            projection.role.status,
+            self.role.status,
             PlayerSquadStatus::FirstTeamRegular | PlayerSquadStatus::KeyPlayer
         );
         let bridge = starter
-            .then(|| PlannedShirt::for_shirt(country, club, projection.role.position, date))
+            .then(|| PlannedShirt::for_shirt(country, club, self.role.position, date))
             .flatten();
         if let Some(job) = bridge
             && (job.available <= term.start
@@ -1291,6 +1518,7 @@ impl ArrivalProjection {
         {
             return false;
         }
+        let until = offer.loan_end();
         let terms = offer
             .personal_terms
             .get_or_insert_with(PersonalTermsOffer::default);
@@ -1299,10 +1527,10 @@ impl ArrivalProjection {
         if is_loan {
             terms.loan_end = until;
         }
-        if is_loan || promised.is_some() {
-            terms.squad_status_promise = PromisedSquadStatus::of_status(&projection.role.status);
+        if is_loan || terms.squad_status_promise.is_some() {
+            terms.squad_status_promise = PromisedSquadStatus::of_status(&self.role.status);
         }
-        terms.playing_time = Some(projection.role);
+        terms.playing_time = Some(self.role);
         true
     }
 
@@ -1420,6 +1648,9 @@ impl ArrivalProjection {
             return false;
         }
         if terms.loan_end.is_some() {
+            if terms.loan_job.is_some() {
+                return LoanPromise::honours(country, buyer, terms, date).unwrap_or(false);
+            }
             if PlacementRequest::check(terms.placement_request, terms).is_none() {
                 return false;
             }
@@ -1514,14 +1745,9 @@ impl ArrivalProjection {
     ) -> Option<BorrowerPlayingTime> {
         let first = u16::try_from((start - today).num_days()).ok()?;
         let candidate = ArrivalCandidate {
-            id: player.player_id,
-            registration: player.registration,
-            position: player.position,
-            roles: player.role_levels,
             evidence: None,
             level: player.skill_ability,
-            age: player.age,
-            nationality: player.nationality_country_id,
+            ..ArrivalCandidate::from_market(player)
         };
         let brief = PlayerSquadStatus::FirstTeamSquadRotation;
         let candidate = Self::assessed_candidate(country.club(buyer)?, candidate, today);

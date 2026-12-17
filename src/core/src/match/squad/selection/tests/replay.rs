@@ -278,6 +278,7 @@ impl TouchlineCase {
                     minimum_lead: 2,
                     cameo_from: 75,
                     succeeds: Some(left_back.id),
+                    trial: None,
                 },
             );
         Substitutions::process(&mut field, &mut context, 5, self.date);

@@ -9,7 +9,6 @@
 
 use super::scaling::HappinessScaling;
 use super::types::{MatchOutcome, MatchParticipation};
-use crate::Person;
 use crate::club::mind::organs::memory::{ActorRef, EpisodeKind};
 use crate::club::player::ability::ReputationStanding;
 use crate::club::player::behaviour_config::HappinessConfig;
@@ -26,6 +25,7 @@ use crate::{
     SelectionOmissionReason, SelectionRole, SupportEventContext, SupportSetting, SupportSource,
     SupportTrigger,
 };
+use crate::{Person, TeamType};
 use chrono::NaiveDate;
 
 impl Player {
@@ -85,7 +85,9 @@ impl Player {
                     appearance.minutes,
                 ));
         }
-        self.mind.career.observe_football(o);
+        if self.mind.credited_start_run(o) {
+            self.remember_match(EpisodeKind::WonStartingPlace, ActorRef::club(o.club_id), o);
+        }
         self.record_plan_game(o);
         self.record_placement_game(o);
         self.record_match_appearance(o);
@@ -978,7 +980,13 @@ impl Player {
     }
 
     fn record_senior_debut(&mut self, o: &MatchOutcome<'_>) {
-        if self.made_senior_debut {
+        if self.made_senior_debut
+            || o.appearance.as_ref().is_some_and(|a| {
+                a.context.national_side.is_some()
+                    || a.context.team_type != Some(TeamType::Main)
+                    || a.appearances == 0
+            })
+        {
             return;
         }
         // Friendlies return earlier in `record_match_events`, so reaching here

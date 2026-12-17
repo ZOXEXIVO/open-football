@@ -19,6 +19,8 @@
 //! the pair.
 
 use super::observation::{LoanCheck, LoanLook};
+use super::{LoanJob, PlacementRequest};
+use crate::club::player::transfer::LevelFloor;
 use chrono::NaiveDate;
 
 use crate::club::Club;
@@ -636,6 +638,7 @@ impl BorrowerAppetite {
 /// Football the two coaches project, and the borrowing coach's development support.
 #[derive(Debug, Clone, Copy)]
 pub struct PlacementMinutes {
+    pub job: Option<LoanJob>,
     pub borrower: u32,
     pub away: f32,
     pub home: f32,
@@ -643,6 +646,16 @@ pub struct PlacementMinutes {
 }
 
 impl PlacementMinutes {
+    pub(super) fn below(
+        self,
+        floor: LevelFloor,
+        request: Option<PlacementRequest>,
+        division: u16,
+    ) -> f32 {
+        let adjusted = self.job.map_or(floor, |j| j.level(floor, request));
+        adjusted.below(f32::from(division))
+    }
+
     fn consent(self) -> f32 {
         let regular = (self.home - 0.35).max(0.0);
         (1.0 + (self.away - self.home) * (0.6 + regular * 1.6)).clamp(0.0, 1.4)
@@ -1009,7 +1022,8 @@ impl LoanAgreement {
         }
         let (parent, appetite, consent, money) = Self::terms(inputs);
         let score = Self::score(&parent, &appetite, &consent, &money);
-        if score >= Self::FLOOR {
+        let discuss = Self::worth_discussing(inputs.minutes, score);
+        if discuss {
             look.record(LoanCheck::Priced);
         } else {
             // This is the weakest factor in a joint score, not a unilateral refusal.
@@ -1023,7 +1037,15 @@ impl LoanAgreement {
                 look.record(*factor);
             }
         }
-        Some(score).filter(|s| *s >= Self::FLOOR)
+        discuss.then_some(score)
+    }
+
+    fn worth_discussing(minutes: PlacementMinutes, score: f32) -> bool {
+        score >= Self::FLOOR
+            || score > 0.
+                && minutes.job.is_some()
+                && minutes.away > minutes.home
+                && minutes.away > 0.
     }
 
     /// The four terms themselves. One place builds them, so the score
@@ -1458,8 +1480,37 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_job_can_be_discussed_at_a_low_positive_product() {
+        use crate::club::player::mind::objective::loans::LoanDuty;
+        use crate::transfers::loan::LoanTerm;
+        use crate::transfers::tests::kit::TestDate;
+        let day = TestDate::today();
+        let mut minutes = PlacementMinutes {
+            job: None,
+            borrower: 2,
+            away: 0.7,
+            home: 0.,
+            coaching: 0.5,
+        };
+        assert!(!LoanAgreement::worth_discussing(minutes, 0.008));
+        minutes.job = Some(LoanJob {
+            duty: LoanDuty::Starter,
+            forecast: 0.9,
+            term: LoanTerm {
+                start: day,
+                end: TestDate::on(2027, 5, 31),
+            },
+        });
+        assert!(LoanAgreement::worth_discussing(minutes, 0.008));
+        assert!(!LoanAgreement::worth_discussing(minutes, 0.));
+        minutes.home = 0.8;
+        assert!(!LoanAgreement::worth_discussing(minutes, 0.008));
+    }
+
+    #[test]
     fn placement_l17() {
         let stay = PlacementMinutes {
+            job: None,
             borrower: 7,
             away: 0.72,
             home: 0.1,
@@ -1482,6 +1533,7 @@ mod tests {
     #[test]
     fn projected_football_and_coaching_distinguish_two_placements() {
         let starting = PlacementMinutes {
+            job: None,
             borrower: 3,
             away: 0.75,
             home: 0.15,
@@ -1536,6 +1588,7 @@ mod tests {
             missed: 0.5,
         };
         let offer = |borrower, away| PlacementMinutes {
+            job: None,
             borrower,
             away,
             home: 0.0,

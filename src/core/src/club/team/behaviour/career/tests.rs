@@ -119,6 +119,26 @@ fn temporary_cover_does_not_settle_a_players_request_for_games() {
 }
 
 #[test]
+fn follow_up_waits_for_the_answer_date_and_revisits_the_failed_step() {
+    use crate::club::player::mind::access::Obstacle;
+    let (mut club, talk, day) = FollowUp::owner(false);
+    let p = club.teams.teams[1].players.find_mut(200).unwrap();
+    p.mind.career.history.stalled(Obstacle::Cost, day);
+    assert!(!p.career_discussion_due(day));
+    let next = day + Duration::days(7);
+    for _ in 0..2 {
+        club.answer_career_request(&talk, next);
+    }
+    let p = club.teams.teams[1].players.find(200).unwrap();
+    assert_eq!(p.interactions.entries.len(), 1);
+    assert_eq!(
+        p.mind.career.history.answer.unwrap().2,
+        next + Duration::days(14)
+    );
+    assert!(!p.career_discussion_due(next + Duration::days(7)));
+}
+
+#[test]
 fn the_loan_listed_keeper_gets_one_reply_and_a_date_without_duplicate_work() {
     for cover in [false, true] {
         let (mut club, talk, day) = FollowUp::owner(cover);

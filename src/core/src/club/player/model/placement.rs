@@ -11,7 +11,7 @@ use crate::club::player::mind::observation::CareerComparison;
 use crate::transfers::pipeline::LoanOutReason;
 use crate::{Person, Player, PlayerFieldPositionGroup, PlayerPositionType};
 use chrono::{Duration, NaiveDate};
-pub use contact::{Contact, Intervention, ParentReview};
+pub use contact::{Contact, HomeRole, Intervention, ParentReview};
 pub use evidence::{DutyRecord, LoanAssessment, LoanRoute, PracticeReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +101,8 @@ pub struct LoanChallenge {
     pub games: DutyRecord,
     pub last_fixture: Option<NaiveDate>,
     pub opportunities: PlayerUsage,
+    /// Consecutive eligible competitive fixtures without a minute.
+    pub omissions: u16,
     pub promised_share: Option<f32>,
 }
 
@@ -145,6 +147,7 @@ impl LoanChallenge {
             practice: PracticeReport::default(),
             games: DutyRecord::default(),
             last_fixture: None,
+            omissions: 0,
             promised_share: role.map(|r| r.share),
             opportunities: role.map_or_else(PlayerUsage::default, |_| p.loan_usage()),
         }

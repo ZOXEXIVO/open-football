@@ -314,7 +314,10 @@ impl ApproachBuilder {
         drift: &ApproachDrift,
     ) -> (CurrencyValue, CurrencyValue, TransferOffer) {
         let (asking_price, actual_asking) = Self::asking_prices(target, ctx);
-        let offer = Self::initial_offer(buyer, target, request, ctx, drift, &actual_asking);
+        let mut offer = Self::initial_offer(buyer, target, request, ctx, drift, &actual_asking);
+        if ctx.is_loan && actual_asking.amount == 0. {
+            offer.base_fee.amount = 0.;
+        }
         (asking_price, actual_asking, offer)
     }
 
@@ -337,7 +340,19 @@ impl ApproachBuilder {
             )
         };
 
-        let actual_asking = if ctx.is_loan {
+        let posted = ctx
+            .is_loan
+            .then(|| {
+                ctx.sell_country.transfer_market.public_listing(
+                    target.selling_club_id,
+                    player.id,
+                    TransferListingType::Loan,
+                )
+            })
+            .flatten();
+        let actual_asking = if let Some(listing) = posted {
+            listing.asking_price.clone()
+        } else if ctx.is_loan {
             let salary_proxy = player
                 .contract
                 .as_ref()
@@ -782,7 +797,12 @@ impl ApproachBuilder {
         let player_id = player.id;
         let is_loan = ctx.is_loan;
 
-        Self::attach_clauses(&mut offer, buyer, target, ctx, drift, asking_price);
+        let Some(arrival) = Self::assess_arrival(buyer, target, request, ctx) else {
+            return ApproachOutcome::Refused;
+        };
+        if !Self::attach_clauses(&mut offer, buyer, target, ctx, drift, asking_price, arrival) {
+            return ApproachOutcome::Refused;
+        }
         let youth = request.and_then(TransferRequest::youth_team);
         if youth.is_none()
             && let Some(back) = Self::loan_back(buyer, target, ctx, priced, offered_annual_wage)
@@ -808,15 +828,12 @@ impl ApproachBuilder {
         // marked unavailable here and a synthetic listing is
         // never created downstream — see Pass 2 for the
         // matching skip.
-        if !Self::passes_final_gate(buyer, target, ctx, drift)
+        if !Self::passes_final_gate(buyer, target, ctx, drift, &offer)
             || !Self::development_fit(buyer, target, request, ctx, &offer)
         {
             return ApproachOutcome::Refused;
         }
 
-        let Some(arrival) = Self::assess_arrival(buyer, target, request, ctx) else {
-            return ApproachOutcome::Refused;
-        };
         let experience = RecruitmentExperience::read(player, ctx.date);
         let evidence = buyer
             .suitor
@@ -845,22 +862,7 @@ impl ApproachBuilder {
             buying_league_reputation,
             selling_league_reputation,
             player_stage_inclination: player.big_stage_inclination,
-            // What the seller still carries him at, and how much of that
-            // his own board will write off. Only the cross-border path
-            // stages it — a domestic seller is readable live — but it is
-            // built here because this is where both have the club.
-            seller_book_floor: selling_club
-                .board
-                .book_floor(
-                    player.book_value(ctx.date),
-                    &LedgerPressure::of(&LedgerContext::of(selling_club)),
-                )
-                .min(
-                    ctx.sell_country
-                        .transfer_market
-                        .board_floor_for(player_id, target.selling_club_id)
-                        .unwrap_or(f64::INFINITY),
-                ),
+            seller_book_floor: Self::seller_book_floor(target, ctx),
             buyer_ceiling_fee: priced.as_ref().map(|p| p.envelope.ceiling(p.stretch)),
             approved_fee: priced.as_ref().map(|p| p.envelope.walk_away),
             mandate: priced.as_ref().map(|p| p.mandate).or_else(|| {
@@ -884,8 +886,30 @@ impl ApproachBuilder {
             }),
             brief_tier: Some(tier),
             is_rival: target.is_rival,
-            seller_asking: actual_asking.clone(),
+            seller_asking: if is_loan && offer_fee == 0. {
+                CurrencyValue::new(0., actual_asking.currency.clone())
+            } else {
+                actual_asking.clone()
+            },
         }))
+    }
+
+    /// What the seller still carries him at and how much its board will write
+    /// off. Cross-border offers need a snapshot while the seller is readable.
+    fn seller_book_floor(target: &ApproachTarget<'_>, ctx: &ApproachContext<'_>) -> f64 {
+        let seller = target.selling_club;
+        seller
+            .board
+            .book_floor(
+                target.player.book_value(ctx.date),
+                &LedgerPressure::of(&LedgerContext::of(seller)),
+            )
+            .min(
+                ctx.sell_country
+                    .transfer_market
+                    .board_floor_for(target.player.id, target.selling_club_id)
+                    .unwrap_or(f64::INFINITY),
+            )
     }
 
     /// Use the coach or delegate who raised a youth request, then the club's
@@ -927,7 +951,8 @@ impl ApproachBuilder {
         ctx: &ApproachContext<'_>,
         drift: &ApproachDrift,
         asking_price: &CurrencyValue,
-    ) {
+        arrival: ArrivalCandidate,
+    ) -> bool {
         OfferClauses::attach_prospect_sell_on(
             offer,
             ctx.is_prospect_purchase,
@@ -935,15 +960,32 @@ impl ApproachBuilder {
             buyer.rep_score,
         );
         OfferClauses::attach_loan_duration(offer, ctx.is_loan);
-        if ctx.is_loan {
-            LoanPromise::attach_parent_terms(offer, buyer.team, target.selling_club, target.player);
+        if ctx.is_loan
+            && LoanPromise::attach_parent_terms(
+                offer,
+                ctx.buy_country,
+                buyer.team,
+                target.selling_club,
+                target.player,
+                arrival,
+                ctx.date,
+            )
+            .is_none()
+        {
+            return false;
         }
         OfferClauses::attach_loan_option(offer, ctx.has_option_to_buy, asking_price);
         OfferClauses::attach_loan_appearance_fee(
             offer,
-            ctx.is_loan && drift.loan_appearance_fee,
+            ctx.is_loan
+                && drift.loan_appearance_fee
+                && !offer
+                    .personal_terms
+                    .as_ref()
+                    .is_some_and(|t| t.full_retention),
             ClubView::get_club_reputation_level(ctx.sell_country, target.selling_club_id),
         );
+        offer.honours_retention()
     }
 
     /// The motive the negotiation carries: the request's need, the scout's
@@ -988,6 +1030,7 @@ impl ApproachBuilder {
         target: &ApproachTarget<'_>,
         ctx: &ApproachContext<'_>,
         drift: &ApproachDrift,
+        offer: &TransferOffer,
     ) -> bool {
         let Some(estimated_fee) = drift.final_gate_fee else {
             return true;
@@ -1006,7 +1049,11 @@ impl ApproachBuilder {
             ctx.date,
             ctx.is_loan,
             true,
-            estimated_fee,
+            if ctx.is_loan {
+                offer.base_fee.amount
+            } else {
+                estimated_fee
+            },
         );
         TransferMovePlausibility::read(buyer.suitor, &summary, terms, ctx.market_map)
             .reaches(PursuitAction::Negotiate.needs())
@@ -1325,10 +1372,16 @@ impl ApproachPass {
         offer: &mut TransferOffer,
         mandate: &mut Option<SigningMandate>,
         request: u32,
-        loan: bool,
+        loan_from: Option<u32>,
         foreign: bool,
         date: NaiveDate,
     ) -> bool {
+        if let Some(owner) = loan_from
+            && !LoanRefusal::permits(country, owner, candidate.id, offer, date)
+        {
+            return false;
+        }
+        let loan = loan_from.is_some();
         let buyer = offer.offering_club_id;
         if let Some(club) = country.clubs.iter().find(|c| c.id == buyer)
             && let Some(r) = club
@@ -2758,7 +2811,7 @@ mod cleanup_tests {
                     &mut costly,
                     &mut None,
                     3,
-                    false,
+                    None,
                     foreign,
                     date
                 ));
@@ -2777,7 +2830,7 @@ mod cleanup_tests {
                 &mut affordable,
                 &mut None,
                 3,
-                false,
+                None,
                 foreign,
                 date
             ));
@@ -3631,7 +3684,7 @@ mod dev_pathway_cleanup_tests {
                 player_id,
                 reason: LoanOutReason::DevelopmentPathway,
                 status: LoanOutStatus::Identified,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,

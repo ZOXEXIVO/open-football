@@ -78,7 +78,7 @@ impl TransferExecutor {
         back: &LoanBack,
         day: NaiveDate,
     ) -> bool {
-        let Some((loan, history, recipients)) = Self::loan_back_terms(world, sale, back, day)
+        let Some((loan, mut history, recipients)) = Self::loan_back_terms(world, sale, back, day)
         else {
             return false;
         };
@@ -92,6 +92,7 @@ impl TransferExecutor {
             return false;
         }
         if let Some(country) = world.country_mut(back.country) {
+            history.loan_registration = country.player(history.player_id).map(|p| p.registration);
             country.transfer_market.transfer_history.push(history);
         }
         true

@@ -20,6 +20,7 @@ pub mod promotion;
 mod review;
 pub(crate) mod sale;
 pub mod standing;
+mod vacancies;
 pub(crate) mod youth;
 
 use crate::club::CareerRunway;
@@ -1370,7 +1371,7 @@ impl SquadReviewPass {
                         player_id: surplus.player_id,
                         reason: LoanOutReason::Surplus,
                         status: LoanOutStatus::Identified,
-                        loan_fee: 0.0,
+                        loan_fee: None,
                         preferred_destination: LoanDestinationPreference::Any,
                         band_target: None,
                     });
@@ -1493,7 +1494,7 @@ impl SquadReviewPass {
                         player_id: info.player_id,
                         reason,
                         status: LoanOutStatus::Identified,
-                        loan_fee: 0.0,
+                        loan_fee: None,
                         preferred_destination: LoanDestinationPreference::Any,
                         from_pathway: false,
                         band_target: None,
@@ -2320,6 +2321,9 @@ mod stalled_prospect_tests {
                 .statistics_history
                 .completed_loans
                 .push(CompletedLoanSpell {
+                    scheduled_end: None,
+                    returned: None,
+                    parent_seq: None,
                     assessment: None,
                     registration: 0,
                     parent_club_id: 1,
@@ -2423,7 +2427,7 @@ mod stalled_prospect_tests {
             player_id: 1,
             reason: LoanOutReason::Surplus,
             status: LoanOutStatus::Identified,
-            loan_fee: 0.0,
+            loan_fee: None,
             preferred_destination: LoanDestinationPreference::Any,
             from_pathway: false,
             band_target: None,

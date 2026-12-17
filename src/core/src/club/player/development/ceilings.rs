@@ -5,6 +5,7 @@
 //! already sits above it (imports, legacy states).
 
 use super::blueprint::SkillBlueprint;
+use super::opening::Opening;
 use super::skills_array::{
     SK_ACCELERATION, SK_AGILITY, SK_BALANCE, SK_JUMPING, SK_MATCH_READINESS, SK_NATURAL_FITNESS,
     SK_PACE, SKILL_COUNT, SkillCategory, SkillKey,
@@ -44,18 +45,55 @@ impl PositionalSkillCeilings {
     /// channels differ in rate only, and rates converge on the same
     /// ceiling — whoever falls behind trains it back.
     ///
-    /// Ceilings gate growth and never cut (see the module docs): a player
-    /// already above his age ceiling — an import, an existing save, a late
-    /// developer, a regular who lost his place — keeps every point he has
-    /// and simply stops gaining until his age, or his football, catches up.
+    /// An established technical or goalkeeper strength can already exceed
+    /// that curve at creation. Use his progress since then to open a share
+    /// of what remains between the starting value and his mature target.
     pub fn for_player(player: &Player, age: f32) -> Self {
         Self::sized(player, age, &Self::held_shares(player, age))
     }
 
-    /// The ceilings training and a growing body can reach on their own: those
-    /// of a player who has banked no football. Only matches build the rest.
+    /// What a player with no football can hold. Used for physical maturation.
     pub fn without_football(player: &Player, age: f32) -> Self {
         Self::sized(player, age, &Self::unplayed_shares(player, age))
+    }
+
+    /// The actual session limit, including work consolidated between games.
+    pub fn for_training(player: &Player, age: f32) -> Self {
+        Self::training_where(
+            player,
+            age,
+            &player.development.weights(player),
+            None,
+            |_| true,
+        )
+    }
+
+    pub(super) fn training_where(
+        player: &Player,
+        age: f32,
+        weights: &[f32; SKILL_COUNT],
+        peak: Option<f32>,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Self {
+        const REINFORCEMENT: f32 = 0.03;
+        let unplayed = Self::unplayed_shares(player, age);
+        let mut limit = Self::sized_where(player, age, &unplayed, weights, peak, &wanted);
+        let played = Self::held_shares(player, age);
+        let eligible = |i: usize| {
+            if !wanted(i) {
+                return false;
+            }
+            let family = Self::maturation_group(i);
+            matches!(
+                family,
+                MaturationGroup::Technical | MaturationGroup::Goalkeeping
+            ) && played[family as usize] > unplayed[family as usize]
+        };
+        let games = Self::sized_where(player, age, &played, weights, peak, eligible);
+        for (value, full) in limit.arr.iter_mut().zip(games.arr) {
+            *value += (full - *value).max(0.) * REINFORCEMENT;
+        }
+        limit
     }
 
     fn sized(player: &Player, age: f32, held: &[f32; MaturationGroup::COUNT]) -> Self {
@@ -64,6 +102,7 @@ impl PositionalSkillCeilings {
             age,
             held,
             &player.development.weights(player),
+            None,
             |_| true,
         )
     }
@@ -77,6 +116,7 @@ impl PositionalSkillCeilings {
         age: f32,
         held: &[f32; MaturationGroup::COUNT],
         weights: &[f32; SKILL_COUNT],
+        mut peak: Option<f32>,
         wanted: impl Fn(usize) -> bool,
     ) -> Self {
         let position = player.position();
@@ -94,7 +134,16 @@ impl PositionalSkillCeilings {
                 SkillBlueprint::level(position, potential * held[group], weights)
             });
             let aged = SkillMaturation::aged_attribute(maturity_age, i, keep);
-            arr[i] = (level * weights[i] * aged).clamp(1.0, 20.0);
+            let ordinary = level * weights[i];
+            let limit = match &player.development.opening {
+                Opening::Ahead(start) => start.limit(i, held[group], ordinary, || {
+                    let full = *peak
+                        .get_or_insert_with(|| SkillBlueprint::level(position, potential, weights));
+                    full * weights[i]
+                }),
+                _ => ordinary,
+            };
+            arr[i] = (limit * aged).clamp(1.0, 20.0);
         }
         PositionalSkillCeilings { arr }
     }
@@ -105,8 +154,11 @@ impl PositionalSkillCeilings {
     pub(crate) fn held_shares(player: &Player, age: f32) -> [f32; MaturationGroup::COUNT] {
         let age = player.development.age(age);
         let football = &player.development.football;
+        let experience = player.development.preparation.experience();
         MaturationGroup::ALL.map(|group| {
-            SkillMaturation::ratio(age, group)
+            // Let sustained, well-prepared starts bring his skills to
+            // maturity before ageing takes his early strengths back.
+            SkillMaturation::experienced_ratio(age, group, experience)
                 * (1.0 - SkillMaturation::match_share(group) * (1.0 - football.of(group)))
         })
     }

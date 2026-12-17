@@ -18,6 +18,7 @@
 //! [`crate::world::tick`]; nothing here knows about ordering.
 
 pub(crate) mod bootstrap;
+mod campaigns;
 mod country_info;
 mod data;
 mod external;

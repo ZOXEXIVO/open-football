@@ -77,27 +77,17 @@ impl TeamNeighborhood {
 
         let teams = views::Menus::neighbor_teams(club, i18n);
 
-        let mut country_leagues: Vec<(u32, String, String)> = data
+        let leagues = data
             .country_by_club(club_id)
             .map(|country| {
-                country
-                    .leagues
-                    .leagues
-                    .iter()
-                    .filter(|l| !l.friendly)
-                    .map(|l| (l.id, l.name.clone(), l.slug.clone()))
+                views::Menus::country_leagues(country)
+                    .into_iter()
+                    .map(|(name, slug)| (name.to_string(), slug.to_string()))
                     .collect()
             })
             .unwrap_or_default();
-        country_leagues.sort_by_key(|(id, _, _)| *id);
 
-        Ok(TeamNeighborhood {
-            teams,
-            leagues: country_leagues
-                .into_iter()
-                .map(|(_, name, slug)| (name, slug))
-                .collect(),
-        })
+        Ok(TeamNeighborhood { teams, leagues })
     }
 
     pub(crate) fn menu_sections(

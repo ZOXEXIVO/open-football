@@ -3,7 +3,7 @@ use super::{DEFAULT_SQUAD_SIZE, PitchLine, ScoringEngine, SelectionContext, Tact
 use crate::club::staff::perception::{SeniorRole, SeniorStandard};
 use crate::club::team::tactics::coverage::ShirtAssignments;
 use crate::transfers::pipeline::TransferTrace;
-use crate::{Player, PlayerPositionType, Tactics, Team, TeamType};
+use crate::{ClubLevelAnchor, Player, PlayerPositionType, RoleLevels, Tactics, Team, TeamType};
 use rustc_hash::FxHashMap;
 
 pub(super) struct FixtureCandidates<'a> {
@@ -52,11 +52,32 @@ impl<'a> FixtureCandidates<'a> {
         let band = (25.0 - 15.0 * ctx.pressure()).round() as u8;
         let mut ordinary = Vec::new();
         let mut emergency = Vec::new();
-        for (p, evidence) in readings {
+        for &(p, evidence) in &readings {
             if p.positions.is_goalkeeper()
                 || engine.forced(p)
                 || !SeniorRole::developmental(p, ctx.date)
                 || standard.admits(team, p, evidence, band)
+                || Self::competitive_role(
+                    team,
+                    (p, evidence),
+                    &readings,
+                    tactics,
+                    engine,
+                    ctx,
+                    band,
+                )
+                || Self::trial_shirt(p, tactics, ctx).is_some_and(|shirt| {
+                    let duty = TacticalDuty::for_shirt(shirt, Some(tactics));
+                    SeniorRole::from_assessment(
+                        p,
+                        shirt,
+                        team,
+                        ctx.date,
+                        engine.reading_for(p, shirt, duty),
+                    )
+                    .level(team, shirt)
+                    .is_some_and(|level| level.saturating_add(band) >= standard.at(shirt))
+                })
             {
                 ordinary.push(p);
             } else {
@@ -70,6 +91,77 @@ impl<'a> FixtureCandidates<'a> {
             ordinary,
             emergency: emergency.into_iter().map(|(p, _)| p).collect(),
         }
+    }
+
+    /// Two strong central midfielders need not bar a winger from contention.
+    /// Compare the actual job with the players who could fill it, retaining
+    /// the club standard even if nobody else is available for that position.
+    fn competitive_role(
+        team: &Team,
+        (player, natural): (&Player, SeniorRole),
+        readings: &[(&Player, SeniorRole)],
+        tactics: &Tactics,
+        engine: &ScoringEngine,
+        ctx: &SelectionContext,
+        band: u8,
+    ) -> bool {
+        let agreed = player
+            .contract_loan
+            .as_ref()
+            .filter(|l| {
+                l.loan_to_club_id == Some(team.club_id)
+                    && l.started.is_none_or(|start| start <= ctx.date)
+                    && ctx.date < l.expiration
+            })
+            .and_then(|l| l.loan_playing_time.as_ref())
+            .filter(|r| r.share > 0.0)
+            .map(|r| r.position);
+        let shirt = Self::trial_shirt(player, tactics, ctx)
+            .or(agreed)
+            .filter(|role| tactics.positions().contains(role))
+            .unwrap_or_else(|| player.position());
+        if shirt.is_goalkeeper()
+            || !tactics.positions().contains(&shirt)
+            || !RoleLevels::of(&player.positions).can_play(shirt)
+        {
+            return false;
+        }
+        let duty = TacticalDuty::for_shirt(shirt, Some(tactics));
+        let evidence = if shirt == player.position() {
+            natural
+        } else {
+            let assessment = engine.reading_for(player, shirt, duty);
+            SeniorRole::from_assessment(player, shirt, team, ctx.date, assessment)
+        };
+        let Some(level) = evidence.level(team, shirt) else {
+            return false;
+        };
+        let floor = ClubLevelAnchor::for_reputation(team.reputation.overall_score())
+            .regular_floor(shirt.position_group());
+        let threshold = i16::from(level) + i16::from(band);
+        if threshold < floor {
+            return false;
+        }
+        let slots = tactics.positions().iter().filter(|&&s| s == shirt).count();
+        let stronger = readings
+            .iter()
+            .filter(|(q, _)| {
+                q.id != player.id && engine.owns_player(q) && q.positions.has_position(shirt)
+            })
+            .filter_map(|(q, evidence)| {
+                if q.position() == shirt {
+                    return evidence.level(team, shirt);
+                }
+                engine
+                    .reading_for(q, shirt, duty)
+                    .for_shirt()
+                    .filter(|r| r.confidence >= 0.20)
+                    .map(|r| r.level.round() as u8)
+            })
+            .filter(|&peer| i16::from(peer) > threshold)
+            .take(slots)
+            .count();
+        stronger < slots
     }
 
     /// A trial is a possible use of rotation for a particular shirt. Only
@@ -88,7 +180,8 @@ impl<'a> FixtureCandidates<'a> {
         let policy = SeniorTrial::for_fixture(&engine.profile, ctx);
         let slots = tactics.positions();
         for &player in &self.ordinary {
-            let shirt = player.position();
+            let agreed = Self::trial_shirt(player, tactics, ctx);
+            let shirt = agreed.unwrap_or_else(|| player.position());
             if engine.forced(player) || !slots.contains(&shirt) || shirt.is_goalkeeper() {
                 continue;
             }
@@ -96,10 +189,16 @@ impl<'a> FixtureCandidates<'a> {
             let assessment = engine.reading_for(player, shirt, duty);
             // Reserve football can earn a trial even in a senior league.
             // Eligibility comes from the actual run for this club below.
-            if team.players.contains(player.id) && assessment.development_share <= 0.0 {
+            if agreed.is_none()
+                && team.players.contains(player.id)
+                && assessment.development_share <= 0.0
+            {
                 continue;
             }
-            let priority = policy.priority(player, team, ctx.date);
+            let mut priority = policy.priority(player, team, ctx.date);
+            if agreed.is_some() {
+                priority = priority.max(0.65);
+            }
             if priority <= 0.0
                 || !matches!(
                     EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, false),
@@ -124,6 +223,19 @@ impl<'a> FixtureCandidates<'a> {
             }
         }
         trials
+    }
+
+    fn trial_shirt(
+        player: &Player,
+        tactics: &Tactics,
+        ctx: &SelectionContext,
+    ) -> Option<PlayerPositionType> {
+        let (shirt, _) = player.accepted_trial(ctx.date)?;
+        (!player.positions.is_goalkeeper()
+            && !shirt.is_goalkeeper()
+            && player.positions.has_position(shirt)
+            && tactics.positions().contains(&shirt))
+        .then_some(shirt)
     }
 
     /// Do not move a pinned regular out of his position to make room

@@ -275,7 +275,7 @@ impl Player {
     /// fires an `AskedForPrivateTalk` event with a structured payload
     /// describing which axis the player flagged. Rare and cooldowned —
     /// don't emit for every unhappy player every week.
-    pub fn maybe_emit_asked_for_private_talk(&mut self) {
+    pub fn maybe_emit_asked_for_private_talk(&mut self, now: NaiveDate) {
         if self
             .happiness
             .has_recent_event(&HappinessEventType::AskedForPrivateTalk, 45)
@@ -286,7 +286,7 @@ impl Player {
         // brood, sulk, or just leave. Soft gate, not absolute.
         let prof = self.attributes.professionalism;
         let morale = self.happiness.morale;
-        let Some(signal) = self.classify_private_talk_signal() else {
+        let Some(signal) = self.classify_private_talk_signal(now) else {
             return;
         };
         // Severity gate: the dominant grievance must clear a threshold.
@@ -341,14 +341,17 @@ impl Player {
     /// Pick the dominant grievance from the player's recent event
     /// history + current state. Returns `None` when no axis is loud
     /// enough to warrant a private conversation.
-    fn classify_private_talk_signal(&self) -> Option<PrivateTalkSignal> {
+    fn classify_private_talk_signal(&self, now: NaiveDate) -> Option<PrivateTalkSignal> {
         // Count recent signals by axis. Use 60-day windows so a single
         // bad week doesn't push the player to escalate.
         let dropped = self.count_recent(&HappinessEventType::MatchDropped, 60) as f32;
         let lack_minutes = self.count_recent(&HappinessEventType::LackOfPlayingTime, 90) as f32;
-        let playing_time_signal = dropped * 1.0
-            + lack_minutes * 2.0
-            + (-self.happiness.factors.playing_time * 0.4).max(0.0);
+        let playing_time_signal =
+            if self.can_seek_football_move(now) || self.has_senior_commitment(now) {
+                dropped + lack_minutes * 2.0 + (-self.happiness.factors.playing_time * 0.4).max(0.0)
+            } else {
+                0.0
+            };
 
         let contract_signals =
             self.count_recent(&HappinessEventType::ContractTalksStalled, 120) as f32 * 2.0

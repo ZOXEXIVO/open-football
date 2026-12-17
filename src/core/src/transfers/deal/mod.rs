@@ -10,6 +10,7 @@ pub mod offer;
 pub mod pitch;
 pub mod reason;
 pub mod retention;
+pub(crate) mod revision;
 
 pub use negotiation::*;
 pub use offer::*;
@@ -33,6 +34,8 @@ impl PlayerTransfer {
 
 #[derive(Debug, Clone)]
 pub struct CompletedTransfer {
+    /// Set only after the loan actually registers at the borrowing club.
+    pub loan_registration: Option<u32>,
     /// Only a medical-stage agreement has a provisional registration to retract.
     pub(crate) negotiation_id: Option<u32>,
     pub player_id: u32,
@@ -92,6 +95,7 @@ impl CompletedTransfer {
         let season_year = Season::from_date(transfer_date).start_year;
 
         CompletedTransfer {
+            loan_registration: None,
             negotiation_id: None,
             player_id,
             player_name,

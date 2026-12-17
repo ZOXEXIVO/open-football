@@ -87,13 +87,7 @@ impl CountryMenu {
         country_slug: &str,
         current_path: &str,
     ) -> Vec<MenuSection> {
-        let leagues: Vec<(&str, &str)> = country
-            .leagues
-            .leagues
-            .iter()
-            .filter(|l| !l.friendly)
-            .map(|l| (l.name.as_str(), l.slug.as_str()))
-            .collect();
+        let leagues: Vec<(&str, &str)> = views::Menus::country_leagues(country);
         let cup = country
             .domestic_cup
             .as_ref()

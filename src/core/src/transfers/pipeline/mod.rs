@@ -1697,7 +1697,8 @@ pub struct LoanOutCandidate {
     pub player_id: u32,
     pub reason: LoanOutReason,
     pub status: LoanOutStatus,
-    pub loan_fee: f64,
+    /// None delegates valuation to the market. Some(0) is a public waiver.
+    pub loan_fee: Option<f64>,
     /// Where he would rather go, read off his own wants at the moment the
     /// parent decided to lend him. A ranking term on the broadcast, never
     /// a gate — see [`LoanDestinationPreference`].

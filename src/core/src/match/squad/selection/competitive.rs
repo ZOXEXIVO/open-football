@@ -944,7 +944,10 @@ impl SelectionScoringContext<'_> {
         b.eligibility_rule = self.eligibility_rule_penalty(player);
         b.medical_risk = self.medical_caution_adjustment(player);
         let mut intent = self.player_intent(player);
-        if slot == player.position()
+        if slot
+            == player
+                .accepted_trial(self.date)
+                .map_or_else(|| player.position(), |(s, _)| s)
             && let Some(&trial) = self.engine.trials.get(&player.id)
         {
             // Spend the same rotation allowance only once. A player already
@@ -1114,7 +1117,7 @@ impl SelectionScoringContext<'_> {
             + self.coach_bench_adjustment(player)
             + self.bench_scenario_coverage_score(player)
             + self.eligibility_rule_penalty(player)
-            + self.player_intent(player).bench_adjustment()
+            + self.bench_intent(player).bench_adjustment()
     }
 
     /// Per-fixture bench scenario coverage bonus. Returns 0 when no
@@ -1122,12 +1125,22 @@ impl SelectionScoringContext<'_> {
     /// rewards bench candidates whose profile fits the planned match
     /// scenarios (chase goal, protect lead, fresh legs press, …) by
     /// rolling [`BenchScenarioPlan`] over [`BenchScenarioScorer`].
+    fn bench_intent(&self, player: &Player) -> PlayerMatchIntent {
+        let mut intent = self.player_intent(player);
+        if let Some(&priority) = self.engine.trials.get(&player.id)
+            && let Some((shirt, _)) = player.accepted_trial(self.date)
+        {
+            intent = intent.for_trial(shirt, priority);
+        }
+        intent
+    }
+
     fn bench_scenario_coverage_score(&self, player: &Player) -> f32 {
         let Some(model) = self.game_model else {
             return 0.0;
         };
         let plan = BenchScenarioPlan::build(model.match_type, model.tactical_objective);
-        let intent = self.player_intent(player);
+        let intent = self.bench_intent(player);
         let coverage = plan.cover_score(|scenario| {
             BenchScenarioScorer::coverage(player, scenario, self.engine, intent)
         });

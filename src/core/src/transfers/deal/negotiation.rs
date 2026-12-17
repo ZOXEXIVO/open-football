@@ -1,5 +1,6 @@
 use super::future::LoanPurchase;
 use super::pitch::PitchReply;
+use super::revision::LoanRevision;
 use crate::PlayerFieldPositionGroup;
 use crate::club::board::mandate::SigningMandate;
 use crate::club::player::happiness::Arrival;
@@ -145,6 +146,8 @@ pub struct TransferNegotiation {
     pub expiry_date: NaiveDate,
     pub created_date: NaiveDate,
     pub is_loan: bool,
+    pub(crate) loan_revision: Option<LoanRevision>,
+    pub(crate) borrower_walked: bool,
     /// True when the buyer proposed Loan-with-option-to-buy. Recorded as a
     /// contractual option on the resulting loan contract.
     pub has_option_to_buy: bool,
@@ -350,6 +353,8 @@ impl TransferNegotiation {
             expiry_date,
             created_date,
             is_loan: false,
+            loan_revision: None,
+            borrower_walked: false,
             is_unsolicited: false,
             buying_league_reputation: 0,
             selling_league_reputation: 0,

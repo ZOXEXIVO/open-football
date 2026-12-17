@@ -827,11 +827,13 @@ impl Player {
             let plan = self.default_plan(PlayerPlanRole::Development, PathwayStage::Reassess, date);
             self.assign_pathway(club_id, plan, date);
         }
+        let planned_return = self.return_job(club_id, date).is_some();
         if let Some(plan) = self.plan.as_mut() {
             use crate::club::player::squad::plan::{
                 OwnershipIntention, OwnershipObjective, PlanMilestone, PlanReason,
             };
-            if decision.stage.is_some_and(PathwayStage::is_first_team) && decision.promise.is_some()
+            if decision.stage.is_some_and(PathwayStage::is_first_team)
+                && (decision.promise.is_some() || planned_return)
             {
                 let current = plan.intention;
                 plan.revise_with_evidence(
@@ -963,6 +965,14 @@ impl Club {
             return None;
         }
 
+        if player.return_job(self.id, date).is_some() {
+            let plan = LoanReturnVerdict {
+                stage: Some(PathwayStage::Rotation),
+                review_in_days: 42,
+                ..LoanReturnVerdict::hold()
+            };
+            return Some((plan, true, None));
+        }
         let market = ReturnMarket::read(self, player, bid, date);
         let (rank, best) = ranks
             .iter()
@@ -1129,10 +1139,7 @@ impl Club {
             match player.plan.as_mut() {
                 Some(plan) => {
                     plan.move_to(PathwayStage::LoanOut, date, PlayerPlan::REVIEW_DAYS);
-                    if plan.loan_purpose != Some(purpose) {
-                        plan.loan_purpose = Some(purpose);
-                        plan.loan_subsidy = None;
-                    }
+                    plan.loan_purpose = Some(purpose);
                 }
                 None => {
                     fresh.loan_purpose = Some(purpose);
@@ -1179,7 +1186,13 @@ impl Club {
                 player_id,
                 reason: purpose,
                 status: LoanOutStatus::Identified,
-                loan_fee: 0.0,
+                // This search explicitly offers football in exchange for
+                // the loan. A board decision can still set a paid price.
+                loan_fee: matches!(
+                    purpose,
+                    LoanOutReason::NeedsGameTime | LoanOutReason::NeedsFirstTeamMinutes
+                )
+                .then_some(0.0),
                 preferred_destination: preference,
                 from_pathway: true,
                 band_target,
@@ -2163,7 +2176,7 @@ mod tests {
                 player_id: 2,
                 reason: LoanOutReason::Surplus,
                 status: LoanOutStatus::Identified,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,

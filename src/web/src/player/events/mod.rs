@@ -2,6 +2,7 @@ mod pledges;
 pub mod routes;
 
 use crate::leagues::address::LeagueAddress;
+use crate::player::loan_returns::LoanReturns;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
 use crate::shared::slug::{PlayerPage, PlayerSlug};
 use crate::views::{MenuSection, SubTitleFlag};
@@ -1219,13 +1220,16 @@ impl PlayerEventFeed {
         // the happiness feed is: the register is the player's career paper trail
         // and used to be a page of its own, so every row still shows.
         let today = simulator_data.date.date();
-        events.extend(
-            player
-                .decision_history
-                .items
-                .iter()
-                .map(|row| DecisionRender::to_event(row, events_i18n, today)),
-        );
+        let loans = (!player.statistics_history.completed_loans.is_empty())
+            .then(|| LoanReturns::new(simulator_data, player, i18n));
+        events.extend(player.decision_history.items.iter().map(|row| {
+            let mut event = DecisionRender::to_event(row, events_i18n, today);
+            if let Some(text) = loans.as_ref().and_then(|history| history.event(row)) {
+                event.detail = Some(text);
+                event.time_ago_label = i18n.format_date(row.date);
+            }
+            event
+        }));
 
         events.extend(
             pledges::PledgeFeed::dated(player)
@@ -6736,6 +6740,7 @@ mod tests {
         decided_by: &str,
     ) -> PlayerDecision {
         PlayerDecision {
+            loan_registration: None,
             date: NaiveDate::from_ymd_opt(date.0, date.1, date.2).unwrap(),
             movement: movement.to_string(),
             decision: decision.to_string(),

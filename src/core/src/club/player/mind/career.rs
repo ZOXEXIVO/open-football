@@ -738,6 +738,7 @@ impl CareerMind {
                     && s.starter_ratio < 0.20
                     && (!s.has_squad_view() || s.pecking_rank >= 3 || s.can_wait_for_the_shirt());
             if no_route
+                && s.considers_senior_football()
                 && (s.access.settled || s.is_settled())
                 && (s.access.club == 0 || s.access.available)
             {
@@ -868,6 +869,14 @@ impl CareerMind {
         // Pushing it here is what keeps the two from ever disagreeing,
         // and it is the only write the plan makes to the stack.
         let goal = Self::goal_for(plan.arc);
+        if !s.considers_senior_football()
+            && matches!(
+                goal,
+                GoalKind::GoOutOnLoan | GoalKind::PlayFirstTeamFootball | GoalKind::WinBackMyPlace
+            )
+        {
+            return;
+        }
         organs
             .goals
             .pursue(goal, plan.origin, GoalEvidence::EMPTY, plan.strength, today);

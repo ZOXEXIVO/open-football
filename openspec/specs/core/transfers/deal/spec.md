@@ -251,7 +251,7 @@ A substantive refusal SHALL be remembered for the player, parent and borrower ac
 
 ### Requirement: Agreed football and terms survive consistent checks
 
-Each decision SHALL assess the proposed loan as a temporary move with its term, proposed role, wage share and actual rights. The parties SHALL be able to revisit an offer when circumstances change. A club SHALL NOT reject a loan because it counted the same offer or the same reserved place twice. Failure SHALL leave no new registration or duplicate charge.
+Each decision SHALL assess the proposed loan as a temporary move with its term, proposed role, wage share and actual rights. The estimate of likely use SHALL remain separate from the agreed position, role, share, appearance minimum and term. At final checks the borrower SHALL be able to honour the agreement over the remaining eligible fixtures, the owner SHALL still authorise the specific job and the terms SHALL remain valid. A different estimate alone SHALL NOT invalidate a deliverable commitment. The parties SHALL be able to revisit a proposal while changes are permitted. A club SHALL NOT reject a loan because it counted the same offer or the same reserved place twice. Failure SHALL leave no new registration or duplicate charge.
 
 #### Scenario: The borrower still has the same opening
 
@@ -262,6 +262,17 @@ Each decision SHALL assess the proposed loan as a temporary move with its term, 
 
 - **WHEN** an independent arrival leaves insufficient football or capacity before the loan is completed
 - **THEN** the club can withdraw, the change in circumstances is distinguishable from the original assessment and the failed loan releases its reservations
+
+#### Scenario: A forecast falls but the agreement still fits
+
+- **WHEN** the initial forecast of 90% becomes 82% before registration, the parties agreed 70% in the same position, the minimum appearances remain feasible and the other conditions hold
+- **THEN** the club registers the player once with the agreed 70% share, counting its own reservation once and keeping the forecast distinct from the promise
+
+#### Scenario: The previous terms no longer fit
+
+- **WHEN** a competing commitment reduces available use to 40% against a promise of 70%, or the remaining fixtures cannot support the agreed appearance minimum
+- **THEN** the original commitment fails the check and the reason distinguishes lost playing time from a change of parent authority, cost or eligibility
+- **AND** failure without an agreed lawful revision leaves the original registration intact and releases or refunds the failed deal's commitments once, including across countries
 
 ### Requirement: The owner accepts a qualifying offer for a player who gained value on loan
 
@@ -299,3 +310,32 @@ The buyer and player SHALL still agree terms. Registration SHALL follow the spel
 - **THEN** neither fee is compared with the other and a pending bid or fee decision alone leaves the other route open
 - **AND** the first binding outcome under the ordinary agreement rules stops incompatible work and releases losing reservations once, including across countries
 - **AND** a failed move before delivery restores only currently approved availability without creating a registration or duplicating a charge
+
+### Requirement: The parties can resolve an objection within the same loan talks
+
+Before a loan becomes binding the player, parent and borrower SHALL each be able to identify a specific obstacle to an otherwise feasible agreement. When a supported alternative resolves that obstacle within the existing time and round limits, the parties SHALL have one opportunity to consider a revised package in the same negotiation. They SHALL reconsider affected terms, including any change in role, minimum use, term, fee or wage split, with the original player disposition. No party SHALL be committed to altered terms without consent.
+
+An explicit final refusal, a binding incompatibility or exhaustion of the opportunity SHALL end this revision. An unchanged proposal SHALL respect the refusal across routes. A new enquiry before the refusal expires SHALL require a material change relevant to the specific objection. The outcome SHALL distinguish the party, stage and known reason for failure.
+
+#### Scenario: The clubs close a financial gap
+
+- **WHEN** a borrower explains that it cannot meet the standard wage share, the owner agrees to waive its fee and retain the whole salary for the approved role and the player accepts the terms
+- **THEN** the negotiation can continue on the revised quote without reopening the old offer, creating a second reservation or reducing the player's salary
+- **AND** if the only permitted quote is still unaffordable, negotiations end with the actual obstacle recorded
+
+#### Scenario: The player asks for a shorter term
+
+- **WHEN** a borrower can offer starts until its incumbent returns, the player would accept that period but objects to spending the rest of the season on the bench, and the parent can agree
+- **THEN** the clubs and player can agree the shorter term using its actual fixtures, cost and registration dates within the current talks
+- **AND** a revision that leaves no playable fixture fails and releases all unused commitments
+
+#### Scenario: The role changes during talks
+
+- **WHEN** a new arrival takes the starting job before the loan is binding and the parties are open to a real remaining deputy job
+- **THEN** the borrower can propose the smaller duty with a fresh check and explicit agreement by both player and owner, including after an earlier personal decision
+- **AND** if either still requires first choice, the borrower cannot complete a deputy deal or retry the same rejected role through a different route
+
+#### Scenario: A binding agreement loses its opening
+
+- **WHEN** the promised role becomes impossible after the terms are binding and no permitted revision exists
+- **THEN** the parties follow the existing failure and settlement rules, with no unilateral downgrade or new opportunity to roll for acceptance

@@ -22,6 +22,7 @@ use super::MoveTiming;
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
 use crate::club::staff::DossierTuning;
 use crate::club::staff::coach::projection::BorrowerShirts;
+use crate::transfers::loan::{LoanPipeline, LoanTerm};
 use crate::transfers::scouting::tournament::TournamentCoverage;
 use chrono::NaiveDate;
 
@@ -306,6 +307,26 @@ impl MoveInputs {
     ) -> TransferPlausibilityInputs {
         let seller = target.seller();
         let authority = target.authority();
+        let mut floor = terms.level_floor(target);
+        let mut parent_may_pay = false;
+        if terms.is_loan {
+            let end = LoanPipeline::season_end(suitor.country, suitor.club.id, suitor.date);
+            let term = LoanTerm {
+                start: suitor.date,
+                end,
+            };
+            let fee = terms.fee.or(target.listed_loan_fee).unwrap_or_default();
+            let quoted = target.loan_support.quote(suitor.club.id, fee, end);
+            parent_may_pay = target.loan_support.available(suitor.club.id, quoted, end);
+            // A preliminary enquiry is for the requested job. The borrower
+            // must still support the actual duty before consent is priced.
+            if let Some(request) = target.placement
+                && let Some(p) = request.preference
+                && request.approved(p.preferred, term)
+            {
+                floor = floor.for_loan(Some(p), p.preferred, term);
+            }
+        }
         let same_country = authority.map_or(target.country_id, |a| a.country) == suitor.country_id;
         let same_league_or_division = same_country
             && match (suitor.league_id, seller.league_id) {
@@ -334,11 +355,7 @@ impl MoveInputs {
             contract_months_remaining: target.contract_months_remaining,
             current_salary: target.salary,
             loan_support: target.loan_support,
-            parent_may_pay: terms.is_loan
-                && target.loan_support.possible(
-                    suitor.club.id,
-                    terms.fee.or(target.listed_loan_fee).unwrap_or_default(),
-                ),
+            parent_may_pay,
             estimated_value: terms.fee.unwrap_or(target.estimated_value),
             // Borrower starts describe his form, not his importance to the owner.
             player_appearances: if authority.is_some() {
@@ -383,7 +400,7 @@ impl MoveInputs {
             buyer_top_earner: suitor.top_earner,
             parent_subsidy: target.parent_subsidy,
             pathway_stage: target.pathway_stage,
-            level_floor: terms.level_floor(target),
+            level_floor: floor,
             asking_wage: target.asking_wage,
             refusal_price: target.refusal_price,
             wage_ceiling: suitor.wage_ceiling_for(target),

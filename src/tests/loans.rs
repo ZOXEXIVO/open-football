@@ -4,10 +4,13 @@ use chrono::{Datelike, NaiveDate};
 use database::{DatabaseGenerator, DatabaseLoader, WorldStart};
 use rayon::ThreadPoolBuilder;
 use simulator_core::shared::{Currency, CurrencyValue};
+mod campaigns;
 mod counts;
 mod outreach;
+mod report;
 mod talks;
 mod usage;
+use campaigns::Campaigns;
 use counts::Counts;
 use outreach::Reviews;
 use simulator_core::Person;
@@ -23,19 +26,53 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 use talks::Talks;
-use usage::{Sheets, Spell};
+use usage::{ReturnCensus, Sheets, Spell};
 
 #[derive(Default)]
 struct LoanAudit {
+    campaigns: Campaigns,
     reviews: Option<Reviews>,
     talks: Talks,
     offsets: HashMap<u32, usize>,
     arrivals: HashSet<(NaiveDate, u32, u32, u32)>,
     active: HashMap<(u32, u32), Spell>,
+    returns: ReturnCensus,
     divisions: HashMap<u32, u32>,
 }
 
 impl LoanAudit {
+    fn final_state(world: &SimulatorData) {
+        for country in world.continents.iter().flat_map(|area| &area.countries) {
+            for club in &country.clubs {
+                println!(
+                    "balance {} {} {} {}",
+                    club.id,
+                    club.finance.balance.balance,
+                    club.transfer_plan.reserved,
+                    club.teams.main().map_or(0, |t| t.players.len())
+                );
+                for team in club.teams.iter() {
+                    for p in team.players.iter() {
+                        println!(
+                            "roster {} {} {} {} {:?} {:?} {} {}",
+                            club.id,
+                            team.id,
+                            p.id,
+                            p.owner_wage(),
+                            p.contract.as_ref().map(|c| c.expiration),
+                            p.loan_spell_id(club.id),
+                            p.roster_wage(),
+                            p.official_appearances()
+                        );
+                    }
+                }
+            }
+        }
+        for p in &world.free_agents {
+            println!("free {}", p.id);
+        }
+    }
+
     fn generation(sheets: Arc<Sheets>) -> SimulatorData {
         let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
         let seed = var("LOAN_SEED").map_or(17, |s| s.parse().unwrap());
@@ -58,6 +95,7 @@ impl LoanAudit {
             }));
             assert!(LoanLook::install_outreach(Self::outreach));
             assert!(SelectionObservation::install(sheets));
+            assert!(LoanLook::install_returns(ReturnCensus::observe));
         }
         let mut data = DatabaseLoader::load();
         let selection = var("LOAN_COUNTRIES").unwrap_or_else(|_| "765,771,776".to_string());
@@ -114,6 +152,8 @@ impl LoanAudit {
         if !self.arrivals.insert((day, player, src, dst)) {
             return;
         }
+        self.campaigns
+            .arrival(player, dst, day, row.reason.key == "signing_reason_manual");
         let club = world.club(dst).unwrap();
         let league = self.divisions.get(&dst).copied().unwrap_or_default();
         let mut from_team = row.from_team_id;
@@ -129,6 +169,20 @@ impl LoanAudit {
                 p.contract.as_ref().map(|c| c.expiration)
             );
             assert_eq!(contract.expiration, end);
+            let registration = p.loan_spell_id(dst).unwrap();
+            self.returns.open(registration);
+            println!(
+                "registration {day} {player} {src} {dst} {market} {:?} {} {} {} {} {:?} {} {:?} {:?}",
+                row.negotiation_id(),
+                registration.registration,
+                row.fee.amount,
+                p.owner_wage(),
+                p.roster_wage(),
+                contract.loan_match_fee,
+                contract.loan_future_fee_obligation,
+                contract.loan_payments.as_ref().and_then(|v| v.bonus),
+                contract.loan_playing_time,
+            );
             from_team = contract.loan_from_team_id.unwrap_or(from_team);
             assert_eq!(
                 club.teams
@@ -155,7 +209,12 @@ impl LoanAudit {
                 market,
                 row.negotiation_id()
             );
-            let spell = Spell::new(day);
+            let spell = Spell::registered(
+                day,
+                registration,
+                contract.loan_min_appearances,
+                role.map(|r| r.share),
+            );
             if let Some(old) = self.active.insert((dst, player), spell) {
                 old.print(dst, player, day, true);
             }
@@ -241,6 +300,27 @@ impl LoanAudit {
     }
 }
 
+/// Generate the same opening population in a separate process. The comparison
+/// joins these attributes after both simulations have finished. No market
+/// participant or decision observer receives them.
+#[test]
+#[ignore = "exports opening cohorts for the loan market comparison"]
+fn opening_market_cohorts() {
+    let world = LoanAudit::generation(Arc::new(Sheets::default()));
+    for country in world.continents.iter().flat_map(|area| &area.countries) {
+        for club in &country.clubs {
+            for team in club.teams.iter() {
+                for p in team.players.iter() {
+                    println!(
+                        "cohort {} {} {} {}",
+                        p.id, club.id, p.birth_date, p.player_attributes.potential_ability
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "observes loan decisions in selected leagues using match-stub"]
 async fn shipped_loan_market() {
@@ -255,6 +335,9 @@ async fn shipped_loan_market() {
     let start = Instant::now();
     for index in 1..=days {
         let day = world.date.date();
+        if audit.reviews.is_some() {
+            audit.campaigns.snapshot(&world, index == 1);
+        }
         let tick = FootballSimulator::simulate(&mut world).await;
         assert_eq!(tick.panicked_continents, 0, "{day}");
         assert_eq!(world.date.date(), day.succ_opt().unwrap());
@@ -262,8 +345,20 @@ async fn shipped_loan_market() {
         for country in world.continents.iter().flat_map(|area| &area.countries) {
             audit.market(&world, country, day, index == 1);
         }
-        sheets.games(day, &tick.match_results, &mut audit.active);
+        audit.returns.close(&world, day);
+        if audit.reviews.is_some() {
+            audit
+                .campaigns
+                .results(day, &tick.match_results, &mut audit.active);
+        }
+        sheets.games(
+            day,
+            &tick.match_results,
+            &mut audit.active,
+            &mut audit.returns,
+        );
         audit.close(&world, day, index == days);
+        Counts::month(day, index == days);
         if index % 14 == 0 || index == days {
             println!(
                 "progress {index} {day} {} {:.2}",
@@ -272,6 +367,14 @@ async fn shipped_loan_market() {
             );
         }
     }
+    LoanAudit::final_state(&world);
+    audit.campaigns.report();
+    if audit.reviews.is_some()
+        && let Ok(path) = var("LOAN_ENTRANTS")
+    {
+        audit.campaigns.matched(&path);
+    }
+    audit.returns.report(world.date.date());
     Counts::finish();
     LoanAudit::finish_outreach();
     audit.talks.finish();

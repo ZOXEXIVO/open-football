@@ -2,9 +2,9 @@ use crate::TeamType;
 use crate::club::player::PlayerUsage;
 use crate::club::player::happiness::{CareerExpectation, PlayingTimeFrustrationConfig};
 use crate::club::player::model::LoanDelivery;
-use crate::club::player::model::placement::{LoanAssessment, LoanChallenge};
+use crate::club::player::model::placement::{HomeRole, LoanAssessment, LoanChallenge};
 use crate::club::player::model::registration::LoanSpellId;
-use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext};
+use crate::club::player::statistics::{AppearanceCompetition, AppearanceContext, LoanReturnCause};
 use crate::transfers::loan::LoanOpening;
 use crate::{HappinessEventType, Player, PlayerStatistics};
 use chrono::NaiveDate;
@@ -291,8 +291,52 @@ pub struct LoanPerformance {
     pub development_usage: PlayerUsage,
 }
 
+/// Only eligible senior fixtures enter these counters. The aggregate spell
+/// below can also include appearances in the academy and reserves.
+#[derive(Debug, Clone, Copy)]
+pub struct MinutesReview {
+    pub role: HomeRole,
+    pub discussed: NaiveDate,
+    pub reviewed: NaiveDate,
+    pub total: PlayerUsage,
+    pub subsequent: PlayerUsage,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LoanReturnReason {
+    EndOfSpell,
+    Cancellation,
+    Release(MinutesReview),
+    Recall(MinutesReview),
+    Emergency { role: HomeRole, absent: u32 },
+}
+
+impl LoanReturnReason {
+    pub fn cause(self) -> LoanReturnCause {
+        match self {
+            Self::EndOfSpell => LoanReturnCause::EndOfSpell,
+            Self::Cancellation => LoanReturnCause::Cancellation,
+            Self::Release(_) => LoanReturnCause::BorrowerRelease,
+            Self::Recall(_) => LoanReturnCause::RecallMinutes,
+            Self::Emergency { .. } => LoanReturnCause::RecallEmergency,
+        }
+    }
+
+    pub fn job(self) -> Option<HomeRole> {
+        match self {
+            Self::Release(review) | Self::Recall(review) => Some(review.role),
+            Self::Emergency { role, .. } => Some(role),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CompletedLoanSpell {
+    pub scheduled_end: Option<NaiveDate>,
+    /// Ownership can also change directly, without a return.
+    pub returned: Option<LoanReturnReason>,
+    pub parent_seq: Option<u32>,
     pub assessment: Option<LoanAssessment>,
     pub registration: u32,
     pub parent_club_id: u32,
@@ -426,11 +470,10 @@ impl Player {
             } else {
                 challenge.opportunities.observe_fixture(appearance);
             }
-            if challenge
-                .parent
-                .usage_review
-                .is_some_and(|at| challenge.opportunities.eligible >= at.saturating_add(3))
-            {
+            challenge.review_selection(date, appearance.is_some_and(|(_, minutes)| minutes > 0));
+            if challenge.parent.usage_review.is_some_and(|at| {
+                challenge.opportunities.eligible >= at.baseline.eligible.saturating_add(3)
+            }) {
                 challenge.review_on = challenge.review_on.min(date);
             }
         }
@@ -586,6 +629,15 @@ impl Player {
         }
     }
 
+    pub(crate) fn return_job(&self, owner: u32, day: NaiveDate) -> Option<HomeRole> {
+        self.statistics_history
+            .completed_loans
+            .last()
+            .filter(|s| s.parent_club_id == owner && s.ended == day)?
+            .returned?
+            .job()
+    }
+
     pub(crate) fn close_loan_evidence(
         &mut self,
         borrower_club_id: u32,
@@ -605,6 +657,9 @@ impl Player {
         let involvement = self.loan_involvement(date);
         self.observe_loan_review(date, involvement, "spell_closed");
         let record = CompletedLoanSpell {
+            scheduled_end: Some(loan.expiration),
+            returned: None,
+            parent_seq: None,
             assessment: self.assess_placement(date),
             registration: self.registration,
             parent_club_id,
@@ -616,7 +671,14 @@ impl Player {
             settling: self.current_loan_adjustment(date),
             spell: self.loan_spell_record(date),
         };
-        self.mind.career.history.returned(&record);
+        let usage = self.loan_usage();
+        let missed = if date >= loan.expiration {
+            loan.loan_min_appearances
+                .is_some_and(|minimum| usage.appearances < minimum.min(usage.eligible))
+        } else {
+            involvement.is_some_and(|v| v.actual_apps < v.expected_apps)
+        };
+        self.mind.career.history.returned(&record, missed);
         self.statistics_history.completed_loans.push(record);
         Some(record.spell)
     }

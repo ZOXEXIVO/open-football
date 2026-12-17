@@ -268,7 +268,7 @@ impl Search {
                     self.opened += 1;
                 }
             }
-            Outreach::Paid { .. } => {}
+            Outreach::Paid { .. } | Outreach::Preference { .. } | Outreach::Package { .. } => {}
         }
     }
 }
@@ -320,6 +320,30 @@ impl LoanAudit {
             }
         }
         match event {
+            Outreach::Preference {
+                consent,
+                owner_allows_alternatives,
+                position,
+                minimum_pct,
+                review,
+            } => {
+                println!(
+                    "preference {date} {player} {parent} {position:?} {minimum_pct} {review} {owner_allows_alternatives} {consent:?}"
+                );
+            }
+            Outreach::Package {
+                market,
+                fee,
+                salary,
+                wage,
+                charge,
+                forecast_pct,
+                end,
+            } => {
+                println!(
+                    "package {date} {player} {parent} {borrower} {market} {fee} {salary} {wage:?} {charge:?} {forecast_pct} {end}"
+                );
+            }
             Outreach::Plan {
                 squad,
                 position,

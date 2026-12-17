@@ -1,4 +1,5 @@
 use crate::club::news::TeamNewsroom;
+use crate::club::player::mind::access::campaign::CampaignDates;
 use crate::club::player::model::assurance::{
     AssuranceObservation, AssuranceOffer, AssuranceSource, ConsequenceContext,
 };
@@ -89,6 +90,7 @@ pub struct Team {
     /// for a PAST season rather than the current one. See
     /// [`TeamLeagueHistory`].
     pub league_history: TeamLeagueHistory,
+    pub(crate) campaign: Option<CampaignDates>,
 
     /// The division this side was in before promotion / relegation moved
     /// it, held until the season-end snapshot consumes it.

@@ -473,16 +473,7 @@ impl<'a> LeagueGetPage<'a> {
     }
 
     fn menu_sections(&self, league_url: &str) -> Vec<MenuSection> {
-        let mut cl: Vec<(u32, &str, &str)> = self
-            .country
-            .leagues
-            .leagues
-            .iter()
-            .filter(|l| !l.friendly)
-            .map(|l| (l.id, l.name.as_str(), l.slug.as_str()))
-            .collect();
-        cl.sort_by_key(|(id, _, _)| *id);
-        let cl_refs: Vec<(&str, &str)> = cl.iter().map(|(_, n, s)| (*n, *s)).collect();
+        let cl_refs: Vec<(&str, &str)> = views::Menus::country_leagues(self.country);
         let mp = views::MenuParams {
             i18n: &self.i18n,
             lang: &self.lang,

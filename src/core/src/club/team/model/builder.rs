@@ -131,6 +131,7 @@ impl TeamBuilder {
             newsroom: TeamNewsroom::for_team(id),
             league_reputation: 0,
             league_history: TeamLeagueHistory::default(),
+            campaign: None,
             previous_league_id: None,
             playing_standard: MatchStandard::CALIBRATION,
         })

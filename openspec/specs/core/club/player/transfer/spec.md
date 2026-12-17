@@ -53,7 +53,7 @@ The figure SHALL NOT be negative, and it SHALL NOT depend on why he was listed.
 ### Requirement: A player's level floor is the lowest division he will play in
 A player SHALL carry a level floor on the league-reputation scale (0–10000), made of a standing and a tolerance.
 
-The standing SHALL be the strongest of three claims:
+The strongest of the following three claims SHALL determine standing.
 
 - the division his observable ability places him at, on the same curve clubs' starter baselines are measured on
 - his market reputation, carried further by senior international caps (full reach at about thirty caps)
@@ -73,7 +73,9 @@ the division he plays in.
 
 How far a division sits under the floor SHALL read from zero at the floor to one at a full refusal span under it. It
 SHALL read zero when either the division's reputation or the player's standing is unknown. A division at or above the
-one he plays in now SHALL always read zero: he does not refuse the level he is at.
+one he plays in now SHALL always read zero.
+
+These rules determine the ordinary floor. When the player expressly agrees to consider a lower division for a specific temporary role and term, his floor for that loan SHALL include the agreed level. The change SHALL apply only within those conditions and while current. His ordinary standing, summit, permanent floor and willingness to consider other jobs SHALL remain independent.
 
 #### Scenario: An international does not play in the third tier
 - **WHEN** a 27-year-old fifty-cap international whose ability starts a top-flight side, with no record as a regular at
@@ -93,7 +95,7 @@ one he plays in now SHALL always read zero: he does not refuse the level he is a
 #### Scenario: A man good enough for his division does not drop one to play
 - **WHEN** a 25-year-old backup whose observable ability starts a side in the 9500 division he plays in, with no record
   as a regular there, is measured against that country's second division (7000) and another country's top flight
-  (8750), with and without a plan to prove himself on loan, and after a season on the bench
+  (8750), with and without a plan to prove himself on loan, and after a season on the bench without agreeing to consider a particular lower-level job
 - **THEN** the second division sits a full refusal span under his floor and the other top flight sits at or above it,
   in every case
 - **AND** at 34, with the plan, the second division sits at or above his floor
@@ -128,6 +130,12 @@ one he plays in now SHALL always read zero: he does not refuse the level he is a
 #### Scenario: No view objects to nothing
 - **WHEN** either the division's reputation or the player's standing is unknown
 - **THEN** the division reads as not under his floor at all
+
+#### Scenario: The same division for a temporary and permanent job
+
+- **WHEN** the 25-year-old agrees to consider regular starts in the second division for the remainder of this campaign
+- **THEN** that job is within his loan floor for the agreed term, while an unapproved deputy job and a permanent move retain his ordinary floor
+- **AND** the temporary choice expires if he withdraws it or the agreed opportunity lapses
 
 ### Requirement: A transfer request takes persistence and stands until it is answered
 
@@ -277,3 +285,37 @@ At a due review the player SHALL distinguish a preference for a permanent job wi
 
 - **WHEN** the club needs the player for genuine cover and declines his request
 - **THEN** he can retain his aim for the next eligible review, with the refusal recorded and no invented offer, competing commitment or premature release
+
+### Requirement: The player can propose a different route to senior games
+
+At a due review of a stalled search a player who wants football SHALL compare his best realistic home opportunity and known offers with a temporary drop in level, a shorter term and a different role. His preferences SHALL reflect time spent waiting, prior treatment, likely use, career goals and personal circumstances. He SHALL be able to communicate acceptable alternatives, including one he would take only if a preferred job is unavailable. The owner SHALL retain his conditions and the review date. A listing, manager request or passage of time alone SHALL confer no consent.
+
+#### Scenario: An ambitious prospect chooses a smaller team
+
+- **WHEN** a player asking for games has waited a full season, has been told there is no immediate first-team opening and prefers a season starting in a lower division to another year in a reserve squad
+- **THEN** he asks his club to approach suitable teams at that level without first demanding a permanent transfer
+- **AND** he can preserve his ambition to return and decline a specific offer that fails to provide the role
+
+#### Scenario: The preferred jobs are gone
+
+- **WHEN** a keeper has received no suitable offer of regular starts and considers a named short spell covering an injured starter preferable to staying idle
+- **THEN** he can make that alternative available to staff at the next review while a keeper who still insists on regular starts keeps that condition
+- **AND** neither decision creates a public sale listing or an agreement with a borrower
+
+### Requirement: Learn from the available market
+
+A player SHALL be able to revise his acceptable level when eligible inactivity accumulates without a credible path or demand, including when there are too few appearances for a reliable start ratio. This evidence SHALL be independent of hidden potential.
+
+#### Scenario: An unanswered search
+- **WHEN** repeated efforts to find football fail while the player is available and blocked
+- **THEN** the player can widen the range of acceptable jobs without requiring a public sale listing
+- **AND** repeated checks of the same vacancy do not independently increase the pressure
+
+#### Scenario: Alternatives become real
+- **WHEN** a current approach or bid, an active trial or a credible home route offers a new option
+- **THEN** the player suspends the extra concession attributable to an unanswered search
+
+#### Scenario: An offer is the only offer
+- **WHEN** the buyer and owner agree a fee and approach the player
+- **THEN** the player evaluates this job without treating the same buyer as an alternative
+- **AND** a different club reaching personal terms can restore leverage until that alternative lapses

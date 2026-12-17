@@ -87,6 +87,64 @@ fn a_timely_competitive_match_precedes_the_training_invitation() {
 }
 
 #[test]
+fn one_missed_match_gets_one_real_drill_with_the_original_deadline() {
+    let (mut buyer, mut team, mut v) = Trip::setup();
+    buyer.transfer_plan.loan_visits.clear();
+    let start = v.invited;
+    v.work = Work::Match;
+    v.scheduled = start + Duration::days(1);
+    let day = v.scheduled + Duration::days(1);
+    let p = team.players.find(1).unwrap();
+    assert!(v.attend(&buyer, p, &team, day));
+    assert!(!v.assessed());
+    let close = start + Duration::days(45);
+    assert!(!v.replace_miss(&buyer, p, &team, day, day + Duration::days(1)));
+    assert!(!v.replace_miss(&buyer, p, &team, start + Duration::days(27), close));
+    assert!(v.replace_miss(&buyer, p, &team, day, close));
+    assert_eq!(v.invited, start);
+    assert_eq!(v.observer, 42);
+    assert!(matches!(
+        v.work,
+        Work::Drill(_, TrainingType::GoalkeeperTraining)
+    ));
+    let review = v.scheduled + Duration::days(1);
+    let mut second_miss = v.clone();
+    assert!(second_miss.attend(&buyer, p, &team, review));
+    assert!(!second_miss.replace_miss(&buyer, p, &team, review, close));
+    assert!(!second_miss.assessed());
+    v.deliver_for_test(team.players.find_mut(1).unwrap(), 15.);
+    assert!(v.attend(&buyer, team.players.find(1).unwrap(), &team, review));
+    assert!(v.assessed());
+    assert!(!v.live(start + Duration::days(29)));
+}
+
+#[test]
+fn a_blocked_player_from_a_stronger_side_can_win_an_observation_but_gets_no_grade() {
+    let (mut buyer, _, visit) = Trip::setup();
+    let mut other = visit.clone();
+    other.player = 2;
+    for (top, days, parent) in [(true, 20, 0.9), (false, 250, 0.9), (true, 250, 0.4)] {
+        assert!(
+            !other
+                .clone()
+                .with_parent_context(top, days, parent, 0.5)
+                .book(&mut buyer, 60)
+        );
+    }
+    let mut priority = other.with_parent_context(true, 240, 0.9, 0.5);
+    assert!(!priority.clone().book(&mut buyer, 59));
+    priority.fee = 10;
+    assert!(!priority.clone().book(&mut buyer, 60));
+    priority.fee = 0;
+    assert!(priority.book(&mut buyer, 60));
+    let observed = &buyer.transfer_plan.loan_visits[0];
+    assert_eq!(observed.player, 2);
+    assert!(!observed.assessed());
+    assert!(buyer.transfer_plan.known_player(2).is_none());
+    assert!(buyer.transfer_plan.appearance_interest.is_empty());
+}
+
+#[test]
 fn the_manager_can_answer_only_one_question_and_a_repeat_cannot_extend_it() {
     let (mut buyer, _, visit) = Trip::setup();
     assert!(buyer.transfer_plan.scouting_assignments.is_empty());

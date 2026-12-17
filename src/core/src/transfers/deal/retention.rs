@@ -147,6 +147,7 @@ impl LoanBack {
         }
         let reading = ConsentReading {
             minutes: Some(PlacementMinutes {
+                job: None,
                 borrower: self.borrower,
                 away: self.role.share,
                 home,

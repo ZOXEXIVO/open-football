@@ -1312,10 +1312,7 @@ impl ListingPass {
                         player_id: player.id,
                         club_id: club.id,
                         team_id: main_team.id,
-                        asking_price: CurrencyValue {
-                            amount: Self::loan_fee(club, player.id),
-                            currency: Currency::Usd,
-                        },
+                        asking_price: LoanPipeline::public_fee(country, club, player, scope.date),
                         listing_type: TransferListingType::Loan,
                         reason,
                         decided_by: decided_by.clone(),
@@ -1324,14 +1321,6 @@ impl ListingPass {
                 }
             }
         }
-    }
-
-    fn loan_fee(club: &Club, id: u32) -> f64 {
-        club.transfer_plan
-            .loan_out_candidates
-            .iter()
-            .find(|c| c.player_id == id)
-            .map_or(0.0, |c| c.loan_fee)
     }
 
     fn authorised_listings(
@@ -1390,7 +1379,7 @@ impl ListingPass {
                         player_id: p.id,
                         club_id: club.id,
                         team_id: team.id,
-                        asking_price: CurrencyValue::new(Self::loan_fee(club, p.id), Currency::Usd),
+                        asking_price: LoanPipeline::public_fee(country, club, p, scope.date),
                         listing_type: TransferListingType::Loan,
                         reason,
                         decided_by: scope.decided_by.clone(),
@@ -2392,7 +2381,7 @@ mod tests {
                 player_id: 109,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Listed,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: true,
                 band_target: None,
@@ -2447,7 +2436,7 @@ mod tests {
                 player_id: 113,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Identified,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,
@@ -2751,7 +2740,7 @@ mod tests {
                 player_id: 202,
                 reason: LoanOutReason::LackOfPlayingTime,
                 status: LoanOutStatus::Listed,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,
@@ -3040,7 +3029,7 @@ mod tests {
                 player_id: 101,
                 reason: LoanOutReason::Surplus,
                 status: LoanOutStatus::Identified,
-                loan_fee: 0.0,
+                loan_fee: None,
                 preferred_destination: LoanDestinationPreference::Any,
                 from_pathway: false,
                 band_target: None,
@@ -3560,6 +3549,50 @@ mod tests {
             listing.team_id, 11,
             "the loan listing must carry the player's real (reserve) team"
         );
+    }
+
+    #[test]
+    fn both_loan_publications_respect_the_original_waiver_quote_and_date() {
+        let day = Fixture::date(2026, 6, 12);
+        for direct in [true, false] {
+            for fee in [None, Some(0.), Some(12500.)] {
+                let mut p = Fixture::player(203);
+                TestDisplay::at_level(&mut p, Fixture::date(2026, 1, 1), 65);
+                p.statuses.add(day, PlayerStatusType::Loa);
+                p.contract.as_mut().unwrap().expiration = Fixture::date(2028, 6, 30);
+                let mut c = Fixture::country(Fixture::club(vec![
+                    Fixture::team(10, "main", TeamType::Main, vec![Fixture::player(101)]),
+                    Fixture::team(11, "reserve", TeamType::Reserve, vec![p]),
+                ]));
+                c.clubs[0].on_pathway_loan_staged(203, LoanOutReason::LackOfPlayingTime, day);
+                c.clubs[0].transfer_plan.loan_out_candidates[0].loan_fee = fee;
+                let p = c.clubs[0].teams.teams[1].players.find(203).unwrap();
+                let expected = fee.unwrap_or_else(|| {
+                    LoanPipeline::development_loan_fee(
+                        LoanPipeline::listing_value(&c, &c.clubs[0], p, day).amount,
+                    )
+                });
+                if direct {
+                    LoanPipeline::process_loan_out_listings(&mut c, day);
+                } else {
+                    ListingPass::list_players_from_pipeline(
+                        &mut c,
+                        day,
+                        &mut TransferActivitySummary::new(),
+                    );
+                }
+                let candidate = &mut c.clubs[0].transfer_plan.loan_out_candidates[0];
+                candidate.status = LoanOutStatus::Identified;
+                candidate.loan_fee = Some(99999.);
+                LoanPipeline::process_loan_out_listings(&mut c, day.succ_opt().unwrap());
+                let listing = c
+                    .transfer_market
+                    .public_listing(c.clubs[0].id, 203, TransferListingType::Loan)
+                    .unwrap();
+                assert_eq!(listing.asking_price.amount, expected);
+                assert_eq!(listing.listed_date, day);
+            }
+        }
     }
 
     #[test]

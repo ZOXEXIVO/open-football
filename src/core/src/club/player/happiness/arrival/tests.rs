@@ -180,7 +180,7 @@ fn arrival_h12() {
             < p.promise_credibility_on(kind, Some(98), day)
     );
     p.happiness.morale = 40.0;
-    p.maybe_emit_asked_for_private_talk();
+    p.maybe_emit_asked_for_private_talk(day);
     assert!(
         p.happiness
             .has_recent_event(&HappinessEventType::AskedForPrivateTalk, 1)

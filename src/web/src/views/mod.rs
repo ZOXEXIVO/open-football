@@ -312,6 +312,29 @@ impl Menus {
         }])
     }
 
+    /// The country's senior leagues in pyramid order: tier, group level, id.
+    /// Menus read top to bottom, so tier 1 comes first even when its database
+    /// id is higher than a lower division's.
+    pub fn country_leagues(country: &Country) -> Vec<(&str, &str)> {
+        let mut leagues: Vec<&League> = country
+            .leagues
+            .leagues
+            .iter()
+            .filter(|l| !l.friendly)
+            .collect();
+        leagues.sort_by_key(|l| {
+            (
+                l.settings.tier,
+                l.settings.league_group.as_ref().map_or(0, |g| g.level),
+                l.id,
+            )
+        });
+        leagues
+            .into_iter()
+            .map(|l| (l.name.as_str(), l.slug.as_str()))
+            .collect()
+    }
+
     /// Build the country's league-pyramid menu section: each league links to
     /// its page under `p.country_slug`, collapsing to the first two with a
     /// toggle when there are more. Active state is derived from
@@ -645,5 +668,74 @@ impl Menus {
 
         sections.push(Self::watchlist_section(i18n, lang, current_path));
         sections
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::country::builder::CountryBuilder;
+    use core::league::{
+        DayMonthPeriod, LeagueCollection, LeagueGroup, LeagueSettings,
+    };
+
+    fn league(id: u32, slug: &str, tier: u8, level: u8, friendly: bool) -> League {
+        League::new(
+            id,
+            slug.to_string(),
+            slug.to_string(),
+            1,
+            5_000,
+            LeagueSettings {
+                season_starting_half: DayMonthPeriod::new(1, 8, 31, 12),
+                season_ending_half: DayMonthPeriod::new(1, 1, 31, 5),
+                tier,
+                promotion_spots: 0,
+                relegation_spots: 0,
+                league_group: (level > 0).then(|| LeagueGroup {
+                    name: format!("Group {level}"),
+                    competition: "Test League".to_string(),
+                    total_groups: 2,
+                    level,
+                    playoff: None,
+                }),
+                split_season: false,
+            },
+            friendly,
+        )
+    }
+
+    #[test]
+    fn league_menu_lists_divisions_in_pyramid_order() {
+        let country = CountryBuilder::new()
+            .id(1)
+            .code("pt".to_string())
+            .slug("portugal".to_string())
+            .name("Portugal".to_string())
+            .continent_id(1)
+            .leagues(LeagueCollection::new(vec![
+                league(170, "primeira-liga", 1, 0, false),
+                league(61, "second-league", 2, 0, false),
+                league(63, "liga-3-sul", 3, 0, false),
+                league(62, "liga-3-norte", 3, 0, false),
+                league(64, "ranked-below", 3, 1, false),
+                league(65, "youth", 1, 0, true),
+            ]))
+            .clubs(vec![])
+            .build()
+            .unwrap();
+
+        let listed = Menus::country_leagues(&country);
+
+        assert_eq!(
+            listed,
+            vec![
+                ("primeira-liga", "primeira-liga"),
+                ("second-league", "second-league"),
+                ("liga-3-norte", "liga-3-norte"),
+                ("liga-3-sul", "liga-3-sul"),
+                ("ranked-below", "ranked-below"),
+            ]
+        );
     }
 }

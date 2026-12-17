@@ -156,26 +156,48 @@ impl SeniorStandard {
         main: &Team,
         players: impl Iterator<Item = (&'a Player, SeniorRole)>,
     ) -> Self {
-        let mut best = [[None; 2]; 4];
-        let mut known = FxHashMap::default();
+        let mut standard = Self::empty(main);
         for (player, evidence) in players {
             let shirt = player.position();
             let Some(level) = evidence.level(main, shirt) else {
                 continue;
             };
-            known.insert(player.id, level);
-            let pair = &mut best[shirt.position_group().index()];
-            if Some(level) >= pair[0] {
-                pair[1] = pair[0];
-                pair[0] = Some(level);
-            } else if Some(level) > pair[1] {
-                pair[1] = Some(level);
+            standard.known.insert(player.id, level);
+            standard.include(shirt, level);
+        }
+        standard
+    }
+
+    fn empty(main: &Team) -> Self {
+        Self {
+            best: [[None; 2]; 4],
+            known: FxHashMap::default(),
+            anchor: ClubLevelAnchor::for_reputation(main.reputation.overall_score()),
+        }
+    }
+
+    /// The arrival forecast already has the coach's depth chart. Use the
+    /// same two strongest comparisons as the matchday readiness check.
+    pub(crate) fn projected(
+        team: &Team,
+        readings: impl Iterator<Item = (PlayerPositionType, RoleReading)>,
+    ) -> Self {
+        let mut standard = Self::empty(team);
+        for (shirt, reading) in readings {
+            if reading.confidence >= 0.20 {
+                standard.include(shirt, reading.level.round() as u8);
             }
         }
-        Self {
-            best,
-            known,
-            anchor: ClubLevelAnchor::for_reputation(main.reputation.overall_score()),
+        standard
+    }
+
+    fn include(&mut self, shirt: PlayerPositionType, level: u8) {
+        let pair = &mut self.best[shirt.position_group().index()];
+        if Some(level) >= pair[0] {
+            pair[1] = pair[0];
+            pair[0] = Some(level);
+        } else if Some(level) > pair[1] {
+            pair[1] = Some(level);
         }
     }
 

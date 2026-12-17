@@ -123,3 +123,38 @@ The opt-in report SHALL follow each reviewed player and owner across windows, in
 - **WHEN** two matched runs cover the same complete windows
 - **THEN** the report gives counts and denominators for players publicly listed for sale, loan-only searches, distinct borrowers, registrations, repeat spells and players still without senior football
 - **AND** it separates keepers from outfield players, all owned players from blocked reserves and ongoing spells from closed spells with eligible matches but no use
+
+### Requirement: Follow unused players from a completed season to their next games
+
+The opt-in loan report SHALL identify all players with a complete observed campaign under one owner and zero official first-team appearances at home or on loan. Inclusion SHALL be independent of squad, age, acquisition method, listing, contact and subsequent outcome. Report separately the players with other senior football, youth football alone or no recorded play, those unavailable throughout, incomplete evidence and partial campaigns. Keepers and outfielders, manual and automatic arrivals, and cases with no staff action SHALL be distinguishable.
+
+For each eligible player the report SHALL link the review and player preference to distinct borrowers considered, reasons for exclusion before contact, actual contacts, observations, offers and revisions, each party's answer, the decisive final check, registration and actual first-team use. It SHALL distinguish the forecast, signed role, enforceable share, costs to each club and actual starts and minutes. A missing decision or cause SHALL remain visible as missing. Observation SHALL preserve decisions and random draws.
+
+#### Scenario: A search never reaches a borrower
+
+- **WHEN** three otherwise eligible players finish a season unused, one receives no review, another has no reachable job and a third loses the only possible borrower on price before an approach
+- **THEN** the denominator includes all three, the report identifies three different outcomes and it infers no player refusal or negotiation
+
+#### Scenario: One start and one unused deputy
+
+- **WHEN** two keepers from the same owner register with one borrower on separate terms after several evaluations and a counteroffer, one plays and the other completes his spell unused despite eligible fixtures
+- **THEN** the report shows two distinct placements, their roles and financial terms, the revised negotiation once, one player with senior minutes on loan and one unused eligible spell
+- **AND** an open spell, a spell with no eligible fixture and missing observation cannot enter the unused eligible count
+
+### Requirement: Measure whether the wait for first-team football ends
+
+For matched simulation runs the report SHALL give counts, denominators and follow-up periods for players reaching first-team use on loan, at home or after a permanent departure, including time to first appearance, first positive minutes, starts, minutes and delivery against the agreed role. It SHALL track consecutive complete campaigns with no first-team appearance through at least the fourth campaign where observable. A player who changes clubs without playing SHALL remain distinguishable from a player who earns football. Unknown follow-up SHALL be reported separately.
+
+Comparisons SHALL identify build, input world, dates, seed, participating countries, match mode and worker count. They SHALL show outcomes for matched entrants and each run's own qualifying population by seed and position group, including no-contact cases, fully supported loans, repeated spells, unused players and early returns.
+
+#### Scenario: Different paths after the first unused season
+
+- **WHEN** one player earns regular starts at home, one plays for a borrower in a lower division, one is released and remains without a game, and one stays with his owner and spends three further full seasons unused
+- **THEN** the report credits the first two with their respective football, records the third player's departure without playing credit and identifies the fourth player's second, third and fourth unused seasons
+- **AND** a player observed for two seasons supplies no inferred third or fourth season
+
+#### Scenario: A change increases signings without use
+
+- **WHEN** a matched run produces more registered loans but no additional players with first-team minutes
+- **THEN** the report shows the registration increase separately from the unchanged football outcome and shows how many eligible players never played
+- **AND** disabling the report on the same build preserves moves, agreed terms, final state and subsequent random draws

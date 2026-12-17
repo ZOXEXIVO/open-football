@@ -34,6 +34,7 @@ use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 
 use crate::Club;
+use crate::club::player::PlayerUsage;
 use crate::transfers::market::affinity::MarketAffinity;
 use crate::transfers::market::map::MarketMap;
 
@@ -164,9 +165,44 @@ impl ClubMarketLedger {
 #[derive(Debug, Clone, Default)]
 pub struct LoanPlacementLedger {
     countries: ClubMarketLedger,
+    delivery: Vec<(u32, NaiveDate, bool)>,
 }
 
 impl LoanPlacementLedger {
+    /// Only judge contracted minutes over opportunities the player actually had.
+    pub(crate) fn delivered(
+        &mut self,
+        borrower: u32,
+        day: NaiveDate,
+        usage: PlayerUsage,
+        target: Option<f32>,
+    ) {
+        let Some(outcome) = usage.delivery(target) else {
+            return;
+        };
+        if !usage.tracked || usage.eligible < 6 {
+            return;
+        }
+        self.delivery
+            .retain(|(_, date, _)| (day - *date).num_days() <= 730);
+        if self.delivery.len() >= 32 {
+            self.delivery.remove(0);
+        }
+        self.delivery.push((borrower, day, outcome.missed == 0));
+    }
+
+    pub(crate) fn repeated_shortfall(&self, borrower: u32, day: NaiveDate) -> bool {
+        let mut outcomes = self
+            .delivery
+            .iter()
+            .rev()
+            .filter(|(id, date, _)| {
+                *id == borrower && (0..=730).contains(&(day - *date).num_days())
+            })
+            .map(|&(_, _, met)| met);
+        outcomes.next() == Some(false) && outcomes.next() == Some(false)
+    }
+
     /// Record a completed placement into `country_id`.
     pub fn record_placement(&mut self, country_id: u32, date: NaiveDate) {
         self.countries.record_signing(country_id, date);
@@ -421,6 +457,43 @@ mod tests {
 
     fn day(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn a_borrower_is_judged_on_repeat_delivery_and_can_regain_trust() {
+        let mut ledger = LoanPlacementLedger::default();
+        let today = day(2027, 6, 30);
+        let usage = PlayerUsage {
+            tracked: true,
+            eligible: 10,
+            ..Default::default()
+        };
+        ledger.delivered(
+            3,
+            today,
+            PlayerUsage {
+                eligible: 5,
+                ..usage
+            },
+            Some(0.5),
+        );
+        ledger.delivered(3, today, usage, None);
+        ledger.delivered(3, today, usage, Some(0.5));
+        assert!(!ledger.repeated_shortfall(3, today));
+        ledger.delivered(3, today, usage, Some(0.5));
+        assert!(ledger.repeated_shortfall(3, today));
+        assert!(!ledger.repeated_shortfall(4, today));
+        assert!(!ledger.repeated_shortfall(3, day(2030, 7, 1)));
+        ledger.delivered(
+            3,
+            today,
+            PlayerUsage {
+                minutes: 450,
+                ..usage
+            },
+            Some(0.5),
+        );
+        assert!(!ledger.repeated_shortfall(3, today));
     }
 
     #[test]

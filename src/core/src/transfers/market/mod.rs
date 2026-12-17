@@ -23,6 +23,7 @@ pub use route::*;
 use std::sync::Arc;
 pub use window::*;
 
+use crate::club::player::model::registration::LoanSpellId;
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::shared::CurrencyValue;
 use crate::transfers::deal::negotiation::{
@@ -434,6 +435,21 @@ impl TransferMarket {
                 player.id,
                 Some(LoanRegistration::new(player, loan)),
             );
+        }
+    }
+
+    /// Medical agreement creates the receipt before the move takes place.
+    /// Attach only the newly opened registration, including the other market's copy.
+    pub(crate) fn link_loan_receipt(&mut self, spell: LoanSpellId) {
+        if let Some(row) = self.transfer_history.iter_mut().rev().find(|row| {
+            row.player_id == spell.player
+                && row.loan_registration.is_none()
+                && Some(row.from_club_id) == spell.owner
+                && row.to_club_id == spell.borrower
+                && Some(row.transfer_date) == spell.started
+                && matches!(row.transfer_type, TransferType::Loan(end) if end == spell.expires)
+        }) {
+            row.loan_registration = Some(spell.registration);
         }
     }
 

@@ -161,12 +161,14 @@ SHALL NOT remember either as being sold against his will.
 
 ### Requirement: Warehoused loan surplus can be returned early, independent of loan expiry
 
-For a loanee outside the borrower's plans with no pending permanent purchase, the borrower SHALL weigh sustained unused eligible opportunities against the agreed role, evidence quality, the prospect of future minutes and the remaining term. Where the role is unknown, only observed opportunity and use SHALL support a review. Settlement time and match samples SHALL determine how confident the club is in that reading. Crossing a calendar date or fixture count alone SHALL NOT initiate an early return. A completed low-use cover assignment or an absence with no eligible opportunities SHALL NOT count as underuse. Natural expiry, the terms of an option or obligation and the parent's separate contractual emergency recall SHALL use their existing decisions.
+For a loanee outside the borrower's plans with no pending permanent purchase, the borrower SHALL weigh sustained unused eligible opportunities against the agreed role, evidence quality, the prospect of future minutes and the remaining term. Where the role is unknown, only observed opportunity and use SHALL support a review. Settlement time and match samples SHALL determine how confident the club is in that reading. Crossing a calendar date or fixture count alone SHALL NOT initiate an early return. A completed low-use cover assignment or an absence with no eligible opportunities SHALL NOT count as underuse. A place outside the depth chart SHALL justify review only.
+
+The borrower SHALL initiate an early return only if the player is fit, there is no purchase option, obligation or pending permanent deal, and a review of the player's actual position, available fixtures and competing commitments confirms there is no realistic prospect of restoring his role. The borrower SHALL need a completed playing-time discussion and follow-up, continuing underuse, the player's willingness and the parent's acceptance of a better first-team role under the loan review requirements. The borrower SHALL NOT end the loan unilaterally or act as a substitute for a blocked parent recall. Expiry and purchase decisions SHALL retain their existing dates and precedence.
 
 #### Scenario: A loaned-in player has played 2 games in 100 days and sits outside the club's positional depth chart
 
 - **WHEN** the monthly return scan finds a player with two appearances in twelve eligible fixtures over 100 days, behind his agreed involvement, outside the borrower's kept group and without a purchase option
-- **THEN** he is eligible for early return as surplus independently of the expiry date
+- **THEN** the borrower can raise a review, and the player remains on loan unless the follow-up and agreed football plan justify ending it
 
 #### Scenario: A long absence contains too little opportunity
 
@@ -177,6 +179,62 @@ For a loanee outside the borrower's plans with no pending permanent purchase, th
 
 - **WHEN** a settled backup has played the small share agreed for his cover role and the other conditions for an early surplus return hold
 - **THEN** the borrower cannot use underuse to end that spell
+
+#### Scenario: Levadiakos has played the prospect only in its U18s
+
+- **WHEN** a loan runs from 3 September 2026 through 18 May 2027, the player has five U18 appearances and no first-team minutes by 28 October, the borrower has played seven senior fixtures and Spartak can only offer its reserves or another search
+- **THEN** the borrower keeps the loan active, even if its surplus assessment is high
+- **AND** the monthly review produces no return, second listing or new registration
+
+#### Scenario: A borrower can no longer offer the agreed position
+
+- **WHEN** a settled player remains excluded after a discussion and follow-up, his position is covered for the remaining term, there is no purchase commitment, and he and his parent agree to his available first-team role at home
+- **THEN** the borrower can return him once on a permitted surplus review date with the failed placement and agreed role recorded
+
+#### Scenario: A refused recall cannot become a borrower decision
+
+- **WHEN** the owner cannot exercise a recall and the borrower can still restore the role or has made no independent proposal
+- **THEN** the player stays on loan even if the owner wants him back
+
+### Requirement: A parent exercises a recall for a current first-team need
+
+The parent SHALL recall only on an existing recall date with an open contractual right, sufficient time served and remaining, and a fit, eligible player. It SHALL either meet the conditions for a reviewed playing-time recall or demonstrate an emergency. An emergency SHALL require a documented loss of cover, an unfilled position for an upcoming competitive first-team fixture before the loan ends, no suitable available alternative at the club and a loanee capable of filling that position in time. The emergency alone can justify acting without a playing-time review. A low position-group count, complaint, request to return or open clause alone SHALL NOT authorise a recall.
+
+#### Scenario: Emergency cover for a specific match
+
+- **WHEN** the parent's available keepers are injured, there is no eligible internal replacement for a scheduled league match and a fit keeper can return under his recall clause in time
+- **THEN** the parent can recall a suitable keeper even if his loan is thriving and records the vacancy and match that prompted the decision
+
+#### Scenario: A thin group still has cover
+
+- **WHEN** the parent has fewer defenders than usual but can cover its upcoming fixture with a fit, eligible player from another squad
+- **THEN** no emergency recall occurs
+- **AND** an uncovered right-back position cannot justify recalling a centre-back unable to play there
+
+#### Scenario: The recall cannot help
+
+- **WHEN** the clause is closed, there is no confirmed competitive match before expiry or the loanee cannot be registered or selected in time
+- **THEN** the club cannot exercise an emergency recall
+
+### Requirement: An early return fulfils one current plan
+
+Before ending a loan early the clubs SHALL recheck the same active loan, the applicable rights and the opportunity at home. They SHALL fill each vacancy only once across squads and countries. The parent SHALL apply the approved first-team plan on arrival without guaranteeing selection. If the purpose has disappeared, the loan SHALL continue. A permitted early return SHALL preserve applicable future transfer dates, finances and player history. Contractual expiry, buyout and authorised editor cancellation SHALL remain independent.
+
+#### Scenario: A vacancy changes before the return
+
+- **WHEN** the incumbent recovers or the club fills the only opening before the proposed return takes effect
+- **THEN** the loanee stays with the borrower and no return decision or financial change is recorded
+
+#### Scenario: Two borrowers have cover for the same job
+
+- **WHEN** two loaned players in different countries could cover one emergency and a return pass runs twice
+- **THEN** only one player comes back to the first-team plan, the other loan continues and only one registration and settlement occurs
+- **AND** the returning player is neither relegated to the reserves nor offered for another loan as part of this return
+
+#### Scenario: Another agreement is waiting
+
+- **WHEN** a valid emergency recall brings home a player whose agreed sale cannot register until July
+- **THEN** the return leaves the agreed earliest sale date intact and the player receives no conflicting new loan
 
 ### Requirement: Season-end promotion and relegation keep every division at constant size
 

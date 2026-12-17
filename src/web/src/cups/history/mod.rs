@@ -197,14 +197,7 @@ impl<'a> CupHistoryPage<'a> {
     }
 
     fn menu_sections(&self, current_path: &str) -> Vec<MenuSection> {
-        let country_leagues: Vec<(&str, &str)> = self
-            .country
-            .leagues
-            .leagues
-            .iter()
-            .filter(|l| !l.friendly)
-            .map(|l| (l.name.as_str(), l.slug.as_str()))
-            .collect();
+        let country_leagues: Vec<(&str, &str)> = views::Menus::country_leagues(self.country);
         let mp = views::MenuParams {
             i18n: &self.i18n,
             lang: &self.lang,

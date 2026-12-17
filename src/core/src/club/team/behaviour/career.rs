@@ -1,11 +1,11 @@
 //! The manager answers a personal enquiry only once the player's club is known.
 use super::ManagerTalkResult;
-use crate::club::player::mind::access::CareerAnswer;
+use crate::club::player::mind::access::{CareerAnswer, Obstacle};
 use crate::club::player::mind::objective::{Action, Measure};
 use crate::transfers::loan::guard::LoanAssetGuard;
 use crate::transfers::loan::observation::LoanLook;
 use crate::transfers::pipeline::{LoanOutReason, LoanOutStatus};
-use crate::{Club, Person, Player, PlayerStatusType, PrivateTalkReason};
+use crate::{Club, Player, PlayerStatusType, PrivateTalkReason};
 use chrono::{Duration, NaiveDate};
 
 #[cfg(test)]
@@ -16,7 +16,7 @@ impl Player {
         let h = &self.mind.career.history;
         h.unresolved.is_some()
             && h.home.available
-            && self.age(date) >= 16
+            && self.can_seek_football_move(date)
             && self.objective_request(date) == Some(PrivateTalkReason::TransferStatus)
             && self.mind.career.objective.is_some_and(|aim| {
                 aim.club == h.owner && matches!(aim.measure, Measure::Minutes | Measure::Starts(_))
@@ -105,12 +105,14 @@ impl Club {
         let Some(p) = team.players.find_mut(id) else {
             return;
         };
-        let next = date
-            + Duration::days(if answer == CareerAnswer::NeedCover {
-                21
-            } else {
-                42
-            });
+        let issue = p.mind.career.history.outreach.map(|r| r.obstacle);
+        let days = match (answer, issue) {
+            (CareerAnswer::NeedCover, _) => 21,
+            (CareerAnswer::FindLoan, Some(Obstacle::Cost | Obstacle::Evidence)) => 14,
+            (CareerAnswer::FindLoan, Some(_)) => 21,
+            _ => 42,
+        };
+        let next = date + Duration::days(days);
         let mut reply = talk.clone();
         reply.success = !matches!(answer, CareerAnswer::Retain | CareerAnswer::NeedCover);
         reply.honest_framing = true;
@@ -121,6 +123,9 @@ impl Club {
         };
         let mind = &mut p.mind.career;
         mind.history.answer = Some((date, answer, next));
+        if let Some(review) = &mut mind.history.outreach {
+            review.due = next;
+        }
         if let Some(aim) = &mut mind.objective {
             aim.review = next;
             match answer {

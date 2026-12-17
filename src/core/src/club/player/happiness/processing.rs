@@ -546,7 +546,7 @@ impl Player {
         // same tick. Each has its own cooldown so the weekly tick produces
         // at most one of these rows per player.
         self.maybe_emit_manager_trust_arc();
-        self.maybe_emit_asked_for_private_talk();
+        self.maybe_emit_asked_for_private_talk(now);
 
         self.update_unhappy_status(result, now, playing_time_factor);
     }
@@ -815,6 +815,9 @@ impl Player {
             // Below expectation — frustration scaled by the matches owed,
             // ability, what the minutes are worth to his career, and the
             // post-transfer grace ramp.
+            if !self.can_seek_football_move(now) && !self.has_senior_commitment(now) {
+                return 0.0;
+            }
             let severity = cfg.owed_severity(expected_raw - actual);
             (cfg.max_negative_playing_time_factor
                 * severity

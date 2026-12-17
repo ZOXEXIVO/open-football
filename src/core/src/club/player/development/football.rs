@@ -4,6 +4,7 @@
 use super::ceilings::PositionalSkillCeilings;
 use super::ledger::GrowthSource;
 use super::skills_array::SKILL_COUNT;
+use super::work::Absorption;
 use crate::club::player::maturation::MaturationGroup;
 use crate::club::player::player::Player;
 use crate::utils::DateUtils;
@@ -125,12 +126,15 @@ impl Player {
         if football.minutes <= 0.0 {
             return;
         }
+        self.draw_blueprint(date);
         self.development.ledger.roll(date);
         self.development.layoff.on_work();
         let age = DateUtils::age_in_years(self.birth_date, date);
         let own = FootballFit::own_standard(self.player_attributes.current_ability);
         let fit = FootballFit::of(football.standard, own);
         let matches = football.minutes / 90.0 * fit;
+        let absorption = Absorption::of(self);
+        let preparation = self.development.preparation.play(date, matches, absorption);
         let mut banked = 0.0;
         for family in MaturationGroup::ALL {
             let plasticity = self.development.plasticity(age, family);
@@ -169,6 +173,7 @@ impl Player {
             let family = PositionalSkillCeilings::maturation_group(i);
             *slot = matches
                 * Self::MATCH_YIELD
+                * preparation
                 * rating
                 * FootballFit::match_weight(family)
                 * prices[i]

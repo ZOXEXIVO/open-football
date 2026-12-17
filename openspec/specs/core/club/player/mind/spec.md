@@ -301,3 +301,56 @@ A player still seeking football SHALL review an unfulfilled loan plan after each
 
 - **WHEN** a player returns from regular starts on loan and the promised home opportunity never arrives
 - **THEN** he can prefer settling at the club that played him over another temporary move and need not repeat his original wait as a new arrival
+
+### Requirement: Players respond to prolonged exclusion
+
+A player's decisions SHALL take account of how long he has been available without senior football, his circumstances and his priorities. Waiting alone SHALL NOT mandate a sale or resignation.
+
+#### Scenario: A prolonged wait
+
+- **WHEN** an available player receives no football through successive windows
+- **THEN** he can progress from asking for a role and requesting minutes through a loan, wider choices, a permanent move and a review of his career
+
+### Requirement: A player's first-team ambition advances on delivered football
+
+A player SHALL distinguish wanting a debut, seeking regular football and trying to win a role with a particular team. Only new official involvement relevant to the objective SHALL advance its playing measure. Each appearance, start or minute SHALL count once. The player SHALL retain his unresolved senior aim, time spent waiting and responses from his owner through youth play, squad changes, contract extensions and periods between schedules. A change of priority or a decision to abandon the aim SHALL remain distinguishable from achieving it.
+
+#### Scenario: A neutral week in the reserves
+
+- **WHEN** a goalkeeper with a first-team objective meets the low expectations of his reserve role, starts a youth game and receives several weekly reviews without a new senior appearance
+- **THEN** his first-team objective gains no playing credit and no event reports it as achieved
+- **AND** the youth game can still advance an appropriate development objective
+
+#### Scenario: A debut and a prolonged wait
+
+- **WHEN** a winger makes a first-team cameo in his first season and starts most of the youth side's games over the next two seasons without another senior appearance
+- **THEN** the debut is recognised once, the regular-football objective stays unanswered and each unsuccessful main window informs the next choice
+- **AND** a later loan registration alone leaves that aim open until the player earns the football he sought
+
+#### Scenario: The player acts after an unanswered season
+
+- **WHEN** an available player wants senior games, has no credible home route and completes a full season with none while already loan-listed
+- **THEN** at the due review he seeks a concrete placement or follows up the existing request with the manager, subject to the existing conversation limits
+- **AND** he compares a wider choice of jobs with waiting and any genuine permanent opportunity, records his preference and revisits an unanswered plan even when no club calls
+
+#### Scenario: The spell delivers at another club
+
+- **WHEN** the borrower gives the player the series of starts he wanted but the owner has yet to offer him a role
+- **THEN** his target for starts away can be achieved once and the decision about establishing himself at home remains open
+
+### Requirement: Allow time to grow into a senior role
+
+The player's own expectations SHALL depend on completed birthdays, the opportunities he could take and commitments made in his current registration.
+
+#### Scenario: An academy player in training
+- **WHEN** a player under eighteen lacks senior appearances and the manager made no senior commitment
+- **THEN** the absence of first-team football alone generates no demand for first-team minutes, transfer request or refusal to renew
+- **AND** the club can still discuss development and a suitable placement
+
+#### Scenario: A club interrupts a genuine commitment
+- **WHEN** a young player loses an established senior role or the club breaks an explicit commitment
+- **THEN** he can seek an explanation for that specific loss
+
+#### Scenario: Turning eighteen
+- **WHEN** a player reaches his eighteenth birthday without an established senior role
+- **THEN** he has time to evaluate a path to minutes and prolonged eligible exclusion can change his choice

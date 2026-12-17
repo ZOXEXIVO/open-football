@@ -18,6 +18,7 @@ pub struct PlayerDecisionHistory {
 
 #[derive(Debug, Clone)]
 pub struct PlayerDecision {
+    pub loan_registration: Option<u32>,
     pub date: NaiveDate,
     pub movement: String,
     pub decision: String,
@@ -78,10 +79,33 @@ impl PlayerDecisionHistory {
 
     pub fn add(&mut self, date: NaiveDate, movement: String, decision: String, decided_by: String) {
         self.items.push(PlayerDecision {
+            loan_registration: None,
             date,
             movement,
             decision,
             decided_by,
+        });
+    }
+
+    pub(crate) fn loan_return(
+        &mut self,
+        date: NaiveDate,
+        from: &str,
+        to: &str,
+        registration: u32,
+        recall: bool,
+    ) {
+        self.items.push(PlayerDecision {
+            loan_registration: Some(registration),
+            date,
+            movement: format!("{from} → {to}"),
+            decision: if recall {
+                "dec_loan_recalled"
+            } else {
+                "dec_loan_returned"
+            }
+            .into(),
+            decided_by: String::new(),
         });
     }
 

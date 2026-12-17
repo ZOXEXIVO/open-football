@@ -62,6 +62,58 @@ impl SessionWork {
     }
 }
 
+/// How much recent practice a player can bring into his next game, and
+/// how far sustained, well-prepared football has advanced his development.
+/// Only the preparation fades. Neither figure grants a skill or a minute.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct MatchPreparation {
+    last: Option<NaiveDate>,
+    recent: f32,
+    experience: f32,
+}
+
+impl MatchPreparation {
+    // At 40-45 full games a season this takes roughly eight excellent
+    // seasons. These are effective games after fit, preparation and
+    // absorption, so a difficult spell can take considerably longer.
+    const CAREER_GAMES: f32 = 330.;
+
+    /// A week without sessions halves preparation. Use elapsed days so a
+    /// layoff, a season break or a change of club needs no special handling.
+    fn remaining(&self, date: NaiveDate) -> f32 {
+        let Some(last) = self.last else {
+            return 0.;
+        };
+        let days = (date - last).num_days().max(0) as f32;
+        self.recent * (-days / 7.).exp2()
+    }
+
+    pub fn train(&mut self, date: NaiveDate, reps: f32, quality: f32) {
+        // Ordinary drills already earn their own gains. Good coaching,
+        // facilities, rapport and execution add to match preparation.
+        // One full technical session supplies up to half the remaining room.
+        let support = ((quality - 0.65) / 0.75).clamp(0., 1.);
+        let dose = (reps / 0.40).clamp(0., 0.5) * support;
+        if dose > 0. {
+            let recent = self.remaining(date);
+            self.recent = recent + (1. - recent) * dose;
+            self.last = Some(date);
+        }
+    }
+
+    pub fn play(&mut self, date: NaiveDate, matches: f32, absorption: f32) -> f32 {
+        let ready = self.remaining(date);
+        let learned = matches * ready * absorption / Self::CAREER_GAMES;
+        self.experience = (self.experience + learned).min(1.);
+        1. + 2. * ready * self.experience()
+    }
+
+    pub fn experience(&self) -> f32 {
+        // A few good sessions cannot replace missed seasons of football.
+        self.experience * self.experience
+    }
+}
+
 /// How much of the work that reaches him a player takes in: his character
 /// (professionalism, ambition, determination, work rate) and the state of
 /// his body (condition, jadedness, the recovery he owes).
@@ -140,9 +192,7 @@ impl Player {
     /// its target, if lower) to its target at his potential, so the same
     /// work moves a low and a high potential alike. It slows as the
     /// attribute nears its ceiling and stops there; an attribute he does
-    /// not have stays absent. Training brings him to the ceilings a player
-    /// without football holds; only matches build the share his banked
-    /// football opens above them.
+    /// not have stays absent. Matches alone can use the whole limit.
     pub(super) fn grow(
         &mut self,
         work: &[f32; SKILL_COUNT],
@@ -152,17 +202,18 @@ impl Player {
         let age = DateUtils::age_in_years(self.birth_date, date);
         let maturity_age = self.development.age(age);
         let weights = self.development.weights(self);
-        let held = match source {
-            GrowthSource::Matches => PositionalSkillCeilings::held_shares(self, age),
-            _ => PositionalSkillCeilings::unplayed_shares(self, age),
-        };
-        let ceilings =
-            PositionalSkillCeilings::sized_where(self, age, &held, &weights, |i| work[i] > 0.0);
         let level = SkillBlueprint::level(
             self.position(),
             self.player_attributes.potential_ability as f32,
             &weights,
         );
+        let wanted = |i: usize| work[i] > 0.;
+        let ceilings = if source == GrowthSource::Matches {
+            let held = PositionalSkillCeilings::held_shares(self, age);
+            PositionalSkillCeilings::sized_where(self, age, &held, &weights, Some(level), wanted)
+        } else {
+            PositionalSkillCeilings::training_where(self, age, &weights, Some(level), wanted)
+        };
         let absorb = Absorption::of(self);
         let before = self.skills_to_array();
         let mut after = before;
@@ -183,7 +234,15 @@ impl Player {
                 maturity_age - SkillMaturation::attribute_shift(i),
                 PositionalSkillCeilings::maturation_group(i),
             );
-            let progress = work[i] * plasticity * absorb * headroom;
+            // Experienced regulars can polish a skill close to its limit.
+            // Both rates slow to zero at the same individual ceiling.
+            let response = if source == GrowthSource::Matches {
+                let experience = self.development.preparation.experience();
+                headroom + experience * (headroom.sqrt() - headroom)
+            } else {
+                headroom
+            };
+            let progress = work[i] * plasticity * absorb * response;
             after[i] = (value + progress * range).min(ceiling);
         }
         self.settle(before, after, source);

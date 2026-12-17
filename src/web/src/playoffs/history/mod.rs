@@ -220,14 +220,8 @@ impl<'a> PlayoffHistoryPage<'a> {
     }
 
     fn menu_sections(&self, current_path: &str) -> Vec<MenuSection> {
-        let country_leagues: Vec<(&str, &str)> = self
-            .conference
-            .leagues
-            .leagues
-            .iter()
-            .filter(|l| !l.friendly)
-            .map(|l| (l.name.as_str(), l.slug.as_str()))
-            .collect();
+        let country_leagues: Vec<(&str, &str)> =
+            views::Menus::country_leagues(self.conference);
         let country_playoffs: Vec<(&str, &str)> = self
             .conference
             .playoffs

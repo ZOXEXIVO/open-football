@@ -5,8 +5,10 @@ use super::ceilings::PositionalSkillCeilings;
 use super::football::BankedFootball;
 use super::layoff::Layoff;
 use super::ledger::GrowthLedger;
+use super::opening::Opening;
 use super::skills_array::SKILL_COUNT;
 use super::timing::MaturationTiming;
+use super::work::MatchPreparation;
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
 use crate::club::player::player::Player;
 use crate::utils::DateUtils;
@@ -19,6 +21,8 @@ pub struct PlayerDevelopment {
     pub football: BankedFootball,
     pub layoff: Layoff,
     pub ledger: GrowthLedger,
+    pub(super) opening: Opening,
+    pub(super) preparation: MatchPreparation,
 }
 
 impl PlayerDevelopment {
@@ -54,6 +58,10 @@ impl Player {
     /// A player created during play: a drawn timing, and a blueprint from
     /// the profile he was generated with.
     pub fn begin_development(&mut self, today: NaiveDate) {
+        if self.development.blueprint.is_drawn() {
+            self.draw_blueprint(today);
+            return;
+        }
         self.development.timing = MaturationTiming::draw();
         self.draw_blueprint(today);
     }
@@ -62,6 +70,10 @@ impl Player {
     /// timing; a recorded one takes the timing that puts his recorded
     /// ability on his own curve. His blueprint is drawn after both.
     pub fn seed_development(&mut self, opening: NaiveDate) {
+        if self.development.blueprint.is_drawn() {
+            self.draw_blueprint(opening);
+            return;
+        }
         self.development.timing = if self.generated {
             MaturationTiming::draw()
         } else {
@@ -75,12 +87,22 @@ impl Player {
         self.draw_blueprint(opening);
     }
 
-    /// Draw his blueprint from his profile as it stands today.
+    /// Record the opening once, before the first work or banked minute.
+    /// A legacy profile can already have a blueprint and football history.
     pub(crate) fn draw_blueprint(&mut self, today: NaiveDate) {
+        if !matches!(self.development.opening, Opening::Pending) {
+            return;
+        }
         let age = DateUtils::age_in_years(self.birth_date, today);
-        self.development.blueprint = SkillBlueprint::project(
-            &self.skills_to_array(),
-            &PositionalSkillCeilings::held_shares(self, age),
-        );
+        if !self.development.blueprint.is_drawn() {
+            let skills = self.skills_to_array();
+            let held = PositionalSkillCeilings::held_shares(self, age);
+            self.development.blueprint = SkillBlueprint::project(&skills, &held).fitted(
+                &skills,
+                self.position(),
+                self.player_attributes.potential_ability,
+            );
+        }
+        self.development.opening = Opening::record(self, age);
     }
 }

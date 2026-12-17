@@ -1,0 +1,1306 @@
+unused-baseline	17	count Broadcast ArrivalReserved 183
+unused-baseline	17	count Broadcast BorrowerWeakest 5658
+unused-baseline	17	count Broadcast ConsentWeakest 18260
+unused-baseline	17	count Broadcast Evaluated 55089798
+unused-baseline	17	count Broadcast ExpiredTerm 21045
+unused-baseline	17	count Broadcast FeeBudget 47774
+unused-baseline	17	count Broadcast FullSquad 15677881
+unused-baseline	17	count Broadcast InsufficientMinutes 5157734
+unused-baseline	17	count Broadcast NoRole 15236341
+unused-baseline	17	count Broadcast Offered 2662
+unused-baseline	17	count Broadcast Opened 2623
+unused-baseline	17	count Broadcast ParentHold 16049569
+unused-baseline	17	count Broadcast ParentWeakest 104
+unused-baseline	17	count Broadcast Priced 60654
+unused-baseline	17	count Broadcast ProjectedRole 5242901
+unused-baseline	17	count Broadcast TermsUnavailable 4611
+unused-baseline	17	count Broadcast Unassessed 2610172
+unused-baseline	17	count Broadcast WageBudget 204606
+unused-baseline	17	count Destination FeeBudget 229640
+unused-baseline	17	count Destination NoRole 44550471
+unused-baseline	17	count Destination ProjectedRole 4108218
+unused-baseline	17	count Destination WageBudget 51780
+unused-baseline	17	count Direct ArrivalReserved 361
+unused-baseline	17	count Direct BelowBrief 16632527
+unused-baseline	17	count Direct BorrowerWeakest 11251
+unused-baseline	17	count Direct ConsentWeakest 15661
+unused-baseline	17	count Direct Evaluated 55286996
+unused-baseline	17	count Direct ExpiredTerm 65485
+unused-baseline	17	count Direct FeeBudget 1021
+unused-baseline	17	count Direct FullSquad 25639645
+unused-baseline	17	count Direct InsufficientMinutes 627461
+unused-baseline	17	count Direct NoRole 2766329
+unused-baseline	17	count Direct Offered 3156
+unused-baseline	17	count Direct Opened 3156
+unused-baseline	17	count Direct ParentWeakest 36
+unused-baseline	17	count Direct Priced 28450
+unused-baseline	17	count Direct ProjectedRole 686474
+unused-baseline	17	count Direct TermsUnavailable 213
+unused-baseline	17	count Direct Unassessed 9087217
+unused-baseline	17	count Direct WageBudget 411899
+unused-baseline	17	count Foreign ArrivalReserved 102
+unused-baseline	17	count Foreign BelowBrief 75335066
+unused-baseline	17	count Foreign BorrowerWeakest 13103
+unused-baseline	17	count Foreign ConsentWeakest 5259
+unused-baseline	17	count Foreign Evaluated 418672958
+unused-baseline	17	count Foreign ExpiredTerm 343106
+unused-baseline	17	count Foreign FeeBudget 95742
+unused-baseline	17	count Foreign FullSquad 148713500
+unused-baseline	17	count Foreign InsufficientMinutes 12281917
+unused-baseline	17	count Foreign NoRole 35228413
+unused-baseline	17	count Foreign Offered 3837
+unused-baseline	17	count Foreign Opened 3662
+unused-baseline	17	count Foreign ParentHold 129863860
+unused-baseline	17	count Foreign ParentWeakest 457
+unused-baseline	17	count Foreign Priced 71943
+unused-baseline	17	count Foreign ProjectedRole 12385793
+unused-baseline	17	count Foreign TermsUnavailable 7412
+unused-baseline	17	count Foreign Unassessed 15658483
+unused-baseline	17	count Foreign WageBudget 1062095
+unused-baseline	17	count Invitation BorrowerWeakest 495
+unused-baseline	17	count Invitation ConsentWeakest 900
+unused-baseline	17	count Invitation Evaluated 5246
+unused-baseline	17	count Invitation ExpiredTerm 42
+unused-baseline	17	count Invitation FeeBudget 1
+unused-baseline	17	count Invitation FullSquad 170328
+unused-baseline	17	count Invitation InsufficientMinutes 660969
+unused-baseline	17	count Invitation NoRole 786828
+unused-baseline	17	count Invitation Offered 3806
+unused-baseline	17	count Invitation Opened 3806
+unused-baseline	17	count Invitation ParentWeakest 14
+unused-baseline	17	count Invitation Priced 3837
+unused-baseline	17	count Invitation ProjectedRole 700247
+unused-baseline	17	count Invitation Unassessed 13531
+unused-baseline	17	count Invitation WageBudget 493
+unused-baseline	17	count Listed ArrivalReserved 765
+unused-baseline	17	count Listed BelowBrief 117388574
+unused-baseline	17	count Listed BorrowerWeakest 45761
+unused-baseline	17	count Listed ConsentWeakest 83538
+unused-baseline	17	count Listed Evaluated 709319933
+unused-baseline	17	count Listed ExpiredTerm 465538
+unused-baseline	17	count Listed FeeBudget 354084
+unused-baseline	17	count Listed FullSquad 202445641
+unused-baseline	17	count Listed InsufficientMinutes 18407043
+unused-baseline	17	count Listed NoRole 57978230
+unused-baseline	17	count Listed Offered 7245
+unused-baseline	17	count Listed Opened 7151
+unused-baseline	17	count Listed ParentHold 209103579
+unused-baseline	17	count Listed ParentWeakest 360
+unused-baseline	17	count Listed Priced 225320
+unused-baseline	17	count Listed ProjectedRole 18764363
+unused-baseline	17	count Listed TermsUnavailable 15334
+unused-baseline	17	count Listed Unassessed 100891967
+unused-baseline	17	count Listed WageBudget 1930279
+unused-baseline	17	count Listing Listed 38865
+unused-baseline	17	count Listing SyntheticListing 3252
+unused-baseline	17	count Settlement Agreed 4922
+unused-baseline	17	count Settlement DeliveryFailed 213
+unused-baseline	17	count Settlement ParentCommitment 886
+unused-baseline	17	count Settlement ParentNeedsPlayer 78
+unused-baseline	17	count Settlement ParentRightsLost 1
+unused-baseline	17	count Settlement ReservationFailed 40
+unused-baseline	17	count Settlement RoleChanged 3409
+unused-baseline	17	distinct Agreed 4879
+unused-baseline	17	distinct ArrivalReserved 1309
+unused-baseline	17	distinct BelowBrief 2326795
+unused-baseline	17	distinct BorrowerWeakest 25725
+unused-baseline	17	distinct ConsentWeakest 25669
+unused-baseline	17	distinct DeliveryFailed 212
+unused-baseline	17	distinct Evaluated 3883702
+unused-baseline	17	distinct ExpiredTerm 241092
+unused-baseline	17	distinct FeeBudget 83416
+unused-baseline	17	distinct FullSquad 2042078
+unused-baseline	17	distinct InsufficientMinutes 1166360
+unused-baseline	17	distinct Listed 18236
+unused-baseline	17	distinct NoRole 2711115
+unused-baseline	17	distinct Offered 19363
+unused-baseline	17	distinct Opened 19234
+unused-baseline	17	distinct ParentCommitment 885
+unused-baseline	17	distinct ParentHold 1980940
+unused-baseline	17	distinct ParentNeedsPlayer 78
+unused-baseline	17	distinct ParentRightsLost 1
+unused-baseline	17	distinct ParentWeakest 301
+unused-baseline	17	distinct Priced 100784
+unused-baseline	17	distinct ProjectedRole 1544716
+unused-baseline	17	distinct ReservationFailed 40
+unused-baseline	17	distinct RoleChanged 3394
+unused-baseline	17	distinct SyntheticListing 1715
+unused-baseline	17	distinct TermsUnavailable 8369
+unused-baseline	17	distinct Unassessed 1686670
+unused-baseline	17	distinct WageBudget 102266
+unused-baseline	17	distinct_lower_bounds false
+unused-baseline	17	population 216 13136 4184
+unused-baseline	17	reconcile 20814 4669 0
+unused-baseline	17	run 2026-08-01 17 8 match-stub E8EB74ABFFC90C6C213DE73A6D8DDD241A57F26D003D05BA1E8C006F7B86D9A0 765,771,776 full
+unused-baseline	17	coverage keeper partial automatic idle 398
+unused-baseline	17	coverage keeper partial automatic youth_10_plus 141
+unused-baseline	17	coverage keeper partial automatic youth_1_9 118
+unused-baseline	17	coverage keeper partial initial idle 328
+unused-baseline	17	coverage keeper partial initial youth_10_plus 18
+unused-baseline	17	coverage keeper partial initial youth_1_9 178
+unused-baseline	17	coverage keeper played automatic idle 337
+unused-baseline	17	coverage keeper played automatic youth_10_plus 67
+unused-baseline	17	coverage keeper played automatic youth_1_9 36
+unused-baseline	17	coverage keeper played initial idle 1349
+unused-baseline	17	coverage keeper played initial youth_10_plus 36
+unused-baseline	17	coverage keeper played initial youth_1_9 58
+unused-baseline	17	coverage keeper unused automatic idle 309
+unused-baseline	17	coverage keeper unused automatic youth_10_plus 641
+unused-baseline	17	coverage keeper unused automatic youth_1_9 469
+unused-baseline	17	coverage keeper unused initial idle 775
+unused-baseline	17	coverage keeper unused initial youth_10_plus 518
+unused-baseline	17	coverage keeper unused initial youth_1_9 1049
+unused-baseline	17	coverage outfield partial automatic idle 2872
+unused-baseline	17	coverage outfield partial automatic youth_10_plus 2312
+unused-baseline	17	coverage outfield partial automatic youth_1_9 1402
+unused-baseline	17	coverage outfield partial initial idle 1473
+unused-baseline	17	coverage outfield partial initial youth_10_plus 59
+unused-baseline	17	coverage outfield partial initial youth_1_9 1706
+unused-baseline	17	coverage outfield played automatic idle 6760
+unused-baseline	17	coverage outfield played automatic youth_10_plus 377
+unused-baseline	17	coverage outfield played automatic youth_1_9 950
+unused-baseline	17	coverage outfield played initial idle 12232
+unused-baseline	17	coverage outfield played initial youth_10_plus 476
+unused-baseline	17	coverage outfield played initial youth_1_9 2340
+unused-baseline	17	coverage outfield unused automatic idle 745
+unused-baseline	17	coverage outfield unused automatic youth_10_plus 12133
+unused-baseline	17	coverage outfield unused automatic youth_1_9 4104
+unused-baseline	17	coverage outfield unused initial idle 4362
+unused-baseline	17	coverage outfield unused initial youth_10_plus 4913
+unused-baseline	17	coverage outfield unused initial youth_1_9 7914
+unused-baseline	17	delivery open 370
+unused-baseline	17	delivery played 3465
+unused-baseline	17	delivery unused 835
+unused-baseline	17	plan age 40175
+unused-baseline	17	plan blocked 1165602
+unused-baseline	17	plan contract 69812
+unused-baseline	17	plan cover 125548
+unused-baseline	17	plan home_role 152
+unused-baseline	17	plan manager 26748
+unused-baseline	17	plan player_or_home_role 3367
+unused-baseline	17	plan unavailable_or_awaiting_dates 2088313
+unused-baseline	17	plan window_review 20200
+unused-baseline	17	reply already_talking 1472
+unused-baseline	17	reply alternative 31
+unused-baseline	17	reply booked 2059
+unused-baseline	17	reply budget 170833
+unused-baseline	17	reply capacity 467481
+unused-baseline	17	reply closed_route 711
+unused-baseline	17	reply declined 1409
+unused-baseline	17	reply excluded 3473
+unused-baseline	17	reply existing_lead 47
+unused-baseline	17	reply fee 14
+unused-baseline	17	reply no_evidence 11472
+unused-baseline	17	reply opened 3806
+unused-baseline	17	reply reach 498
+unused-baseline	17	reply refusal 521
+unused-baseline	17	reply role 1447797
+unused-baseline	17	reply terms 26350
+unused-baseline	17	search home_role 15108
+unused-baseline	17	search no_opening 210474
+unused-baseline	17	search no_owner_reading 8
+unused-baseline	17	search parent_hold 111644
+unused-baseline	17	search search 663574
+unused-baseline	17	talk Broadcast 2623
+unused-baseline	17	talk Direct 3156
+unused-baseline	17	talk Foreign 3662
+unused-baseline	17	talk Invitation 3806
+unused-baseline	17	talk Listed 7151
+unused-baseline	17	talk Shortlist 363
+unused-baseline	17	talk ShortlistForeign 53
+unused-policy	17	count Broadcast ArrivalReserved 179
+unused-policy	17	count Broadcast BorrowerWeakest 2312
+unused-policy	17	count Broadcast ConsentWeakest 9632
+unused-policy	17	count Broadcast Evaluated 39115875
+unused-policy	17	count Broadcast ExpiredTerm 12413
+unused-policy	17	count Broadcast FeeBudget 23856
+unused-policy	17	count Broadcast FullSquad 10235756
+unused-policy	17	count Broadcast InsufficientMinutes 10533803
+unused-policy	17	count Broadcast NoRole 2395329
+unused-policy	17	count Broadcast Offered 2711
+unused-policy	17	count Broadcast Opened 2682
+unused-policy	17	count Broadcast ParentHold 13426778
+unused-policy	17	count Broadcast ParentWeakest 32
+unused-policy	17	count Broadcast Priced 37307
+unused-policy	17	count Broadcast ProjectedRole 732354
+unused-policy	17	count Broadcast TermsUnavailable 2703
+unused-policy	17	count Broadcast Unassessed 2370167
+unused-policy	17	count Broadcast WageBudget 68490
+unused-policy	17	count Destination FeeBudget 600830
+unused-policy	17	count Destination NoRole 8681325
+unused-policy	17	count Destination ProjectedRole 21569188
+unused-policy	17	count Destination WageBudget 80499
+unused-policy	17	count Direct ArrivalReserved 504
+unused-policy	17	count Direct BelowBrief 21690595
+unused-policy	17	count Direct BorrowerWeakest 11064
+unused-policy	17	count Direct ConsentWeakest 14397
+unused-policy	17	count Direct Evaluated 68108025
+unused-policy	17	count Direct ExpiredTerm 76128
+unused-policy	17	count Direct FeeBudget 788
+unused-policy	17	count Direct FullSquad 29047350
+unused-policy	17	count Direct InsufficientMinutes 696150
+unused-policy	17	count Direct NoRole 4145137
+unused-policy	17	count Direct Offered 3147
+unused-policy	17	count Direct Opened 3147
+unused-policy	17	count Direct ParentWeakest 37
+unused-policy	17	count Direct Priced 36137
+unused-policy	17	count Direct ProjectedRole 752581
+unused-policy	17	count Direct TermsUnavailable 504
+unused-policy	17	count Direct Unassessed 12246403
+unused-policy	17	count Direct WageBudget 143829
+unused-policy	17	count Foreign ArrivalReserved 91
+unused-policy	17	count Foreign BelowBrief 65620458
+unused-policy	17	count Foreign BorrowerWeakest 5632
+unused-policy	17	count Foreign ConsentWeakest 2618
+unused-policy	17	count Foreign Evaluated 347583780
+unused-policy	17	count Foreign ExpiredTerm 254407
+unused-policy	17	count Foreign FeeBudget 374359
+unused-policy	17	count Foreign FullSquad 107589948
+unused-policy	17	count Foreign InsufficientMinutes 27196178
+unused-policy	17	count Foreign NoRole 6125181
+unused-policy	17	count Foreign Offered 3819
+unused-policy	17	count Foreign Opened 3688
+unused-policy	17	count Foreign ParentHold 125032762
+unused-policy	17	count Foreign ParentWeakest 173
+unused-policy	17	count Foreign Priced 46087
+unused-policy	17	count Foreign ProjectedRole 2103847
+unused-policy	17	count Foreign TermsUnavailable 4897
+unused-policy	17	count Foreign Unassessed 14897766
+unused-policy	17	count Foreign WageBudget 438195
+unused-policy	17	count Invitation BorrowerWeakest 190
+unused-policy	17	count Invitation ConsentWeakest 480
+unused-policy	17	count Invitation Evaluated 3903
+unused-policy	17	count Invitation ExpiredTerm 35
+unused-policy	17	count Invitation FeeBudget 2
+unused-policy	17	count Invitation FullSquad 281106
+unused-policy	17	count Invitation InsufficientMinutes 3985090
+unused-policy	17	count Invitation NoRole 687207
+unused-policy	17	count Invitation Offered 3178
+unused-policy	17	count Invitation Opened 3178
+unused-policy	17	count Invitation ParentWeakest 6
+unused-policy	17	count Invitation Priced 3227
+unused-policy	17	count Invitation ProjectedRole 123388
+unused-policy	17	count Invitation TermsUnavailable 11
+unused-policy	17	count Invitation Unassessed 17405
+unused-policy	17	count Invitation WageBudget 558
+unused-policy	17	count Listed ArrivalReserved 733
+unused-policy	17	count Listed BelowBrief 66762256
+unused-policy	17	count Listed BorrowerWeakest 14406
+unused-policy	17	count Listed ConsentWeakest 47129
+unused-policy	17	count Listed Evaluated 484683473
+unused-policy	17	count Listed ExpiredTerm 274321
+unused-policy	17	count Listed FeeBudget 174226
+unused-policy	17	count Listed FullSquad 124094733
+unused-policy	17	count Listed InsufficientMinutes 41584456
+unused-policy	17	count Listed NoRole 9385383
+unused-policy	17	count Listed Offered 8284
+unused-policy	17	count Listed Opened 8197
+unused-policy	17	count Listed ParentHold 165764336
+unused-policy	17	count Listed ParentWeakest 82
+unused-policy	17	count Listed Priced 148001
+unused-policy	17	count Listed ProjectedRole 2664768
+unused-policy	17	count Listed TermsUnavailable 9024
+unused-policy	17	count Listed Unassessed 75806534
+unused-policy	17	count Listed WageBudget 627499
+unused-policy	17	count Listing Listed 50690
+unused-policy	17	count Listing SyntheticListing 3217
+unused-policy	17	count Settlement Agreed 3839
+unused-policy	17	count Settlement DeliveryFailed 239
+unused-policy	17	count Settlement ParentCommitment 998
+unused-policy	17	count Settlement ParentNeedsPlayer 71
+unused-policy	17	count Settlement ParentRightsLost 1486
+unused-policy	17	count Settlement ReservationFailed 35
+unused-policy	17	count Settlement RoleChanged 3060
+unused-policy	17	count Settlement TermsUnavailable 2
+unused-policy	17	distinct Agreed 3811
+unused-policy	17	distinct ArrivalReserved 1411
+unused-policy	17	distinct BelowBrief 2351645
+unused-policy	17	distinct BorrowerWeakest 13819
+unused-policy	17	distinct ConsentWeakest 20297
+unused-policy	17	distinct DeliveryFailed 237
+unused-policy	17	distinct Evaluated 4114019
+unused-policy	17	distinct ExpiredTerm 205830
+unused-policy	17	distinct FeeBudget 146267
+unused-policy	17	distinct FullSquad 1977439
+unused-policy	17	distinct InsufficientMinutes 2057563
+unused-policy	17	distinct Listed 18456
+unused-policy	17	distinct NoRole 2197739
+unused-policy	17	distinct Offered 19832
+unused-policy	17	distinct Opened 19718
+unused-policy	17	distinct ParentCommitment 996
+unused-policy	17	distinct ParentHold 2112627
+unused-policy	17	distinct ParentNeedsPlayer 71
+unused-policy	17	distinct ParentRightsLost 1483
+unused-policy	17	distinct ParentWeakest 136
+unused-policy	17	distinct Priced 89335
+unused-policy	17	distinct ProjectedRole 2175961
+unused-policy	17	distinct ReservationFailed 35
+unused-policy	17	distinct RoleChanged 3041
+unused-policy	17	distinct SyntheticListing 1728
+unused-policy	17	distinct TermsUnavailable 7465
+unused-policy	17	distinct Unassessed 1743376
+unused-policy	17	distinct WageBudget 81997
+unused-policy	17	distinct_lower_bounds false
+unused-policy	17	population 216 13136 4184
+unused-policy	17	reconcile 21253 3565 0
+unused-policy	17	run 2026-08-01 17 8 match-stub 55C22D2EDF154B924FA4B78FBCAED8527A67AC63BCBB6C5DEA729E9BCA55FD09 765,771,776 full
+unused-policy	17	coverage keeper partial automatic idle 382
+unused-policy	17	coverage keeper partial automatic youth_10_plus 161
+unused-policy	17	coverage keeper partial automatic youth_1_9 142
+unused-policy	17	coverage keeper partial initial idle 319
+unused-policy	17	coverage keeper partial initial youth_10_plus 9
+unused-policy	17	coverage keeper partial initial youth_1_9 143
+unused-policy	17	coverage keeper played automatic idle 320
+unused-policy	17	coverage keeper played automatic youth_10_plus 92
+unused-policy	17	coverage keeper played automatic youth_1_9 48
+unused-policy	17	coverage keeper played initial idle 1307
+unused-policy	17	coverage keeper played initial youth_10_plus 34
+unused-policy	17	coverage keeper played initial youth_1_9 52
+unused-policy	17	coverage keeper unused automatic idle 299
+unused-policy	17	coverage keeper unused automatic youth_10_plus 633
+unused-policy	17	coverage keeper unused automatic youth_1_9 394
+unused-policy	17	coverage keeper unused initial idle 729
+unused-policy	17	coverage keeper unused initial youth_10_plus 482
+unused-policy	17	coverage keeper unused initial youth_1_9 964
+unused-policy	17	coverage outfield partial automatic idle 3180
+unused-policy	17	coverage outfield partial automatic youth_10_plus 2263
+unused-policy	17	coverage outfield partial automatic youth_1_9 1740
+unused-policy	17	coverage outfield partial initial idle 1298
+unused-policy	17	coverage outfield partial initial youth_10_plus 80
+unused-policy	17	coverage outfield partial initial youth_1_9 1330
+unused-policy	17	coverage outfield played automatic idle 7004
+unused-policy	17	coverage outfield played automatic youth_10_plus 574
+unused-policy	17	coverage outfield played automatic youth_1_9 1095
+unused-policy	17	coverage outfield played initial idle 12039
+unused-policy	17	coverage outfield played initial youth_10_plus 475
+unused-policy	17	coverage outfield played initial youth_1_9 2108
+unused-policy	17	coverage outfield unused automatic idle 556
+unused-policy	17	coverage outfield unused automatic youth_10_plus 11812
+unused-policy	17	coverage outfield unused automatic youth_1_9 3111
+unused-policy	17	coverage outfield unused initial idle 4803
+unused-policy	17	coverage outfield unused initial youth_10_plus 4832
+unused-policy	17	coverage outfield unused initial youth_1_9 5928
+unused-policy	17	delivery ineligible 1
+unused-policy	17	delivery open 261
+unused-policy	17	delivery played 2818
+unused-policy	17	delivery unused 486
+unused-policy	17	plan active_loan 104102
+unused-policy	17	plan age 44151
+unused-policy	17	plan availability 94599
+unused-policy	17	plan blocked 900495
+unused-policy	17	plan contract 117769
+unused-policy	17	plan cover 581066
+unused-policy	17	plan home_role 488
+unused-policy	17	plan manager 29546
+unused-policy	17	plan missing_history 20124
+unused-policy	17	plan played 1466
+unused-policy	17	plan player_or_home_role 1345
+unused-policy	17	plan preference 4605
+unused-policy	17	plan talks 121602
+unused-policy	17	plan unavailable_or_awaiting_dates 1760188
+unused-policy	17	plan unused_campaign 397797
+unused-policy	17	plan window_review 15515
+unused-policy	17	reply already_talking 1570
+unused-policy	17	reply alternative 38
+unused-policy	17	reply booked 2898
+unused-policy	17	reply budget 281664
+unused-policy	17	reply capacity 947608
+unused-policy	17	reply closed_route 561
+unused-policy	17	reply declined 687
+unused-policy	17	reply excluded 21033
+unused-policy	17	reply existing_lead 72
+unused-policy	17	reply fee 3
+unused-policy	17	reply no_evidence 14507
+unused-policy	17	reply opened 3178
+unused-policy	17	reply reach 541
+unused-policy	17	reply refusal 207
+unused-policy	17	reply role 4672297
+unused-policy	17	reply terms 11728
+unused-policy	17	search home_role 12611
+unused-policy	17	search no_opening 46688
+unused-policy	17	search no_owner_reading 62
+unused-policy	17	search parent_hold 80878
+unused-policy	17	search search 1183185
+unused-policy	17	talk Broadcast 2682
+unused-policy	17	talk Direct 3147
+unused-policy	17	talk Foreign 3688
+unused-policy	17	talk Invitation 3178
+unused-policy	17	talk Listed 8197
+unused-policy	17	talk Shortlist 305
+unused-policy	17	talk ShortlistForeign 56
+unused-baseline	29	count Broadcast ArrivalReserved 172
+unused-baseline	29	count Broadcast BorrowerWeakest 5205
+unused-baseline	29	count Broadcast ConsentWeakest 18701
+unused-baseline	29	count Broadcast Evaluated 55280873
+unused-baseline	29	count Broadcast ExpiredTerm 18564
+unused-baseline	29	count Broadcast FeeBudget 42906
+unused-baseline	29	count Broadcast FullSquad 15787703
+unused-baseline	29	count Broadcast InsufficientMinutes 4979815
+unused-baseline	29	count Broadcast NoRole 15178248
+unused-baseline	29	count Broadcast Offered 2707
+unused-baseline	29	count Broadcast Opened 2678
+unused-baseline	29	count Broadcast ParentHold 16364492
+unused-baseline	29	count Broadcast ParentWeakest 75
+unused-baseline	29	count Broadcast Priced 62218
+unused-baseline	29	count Broadcast ProjectedRole 5066477
+unused-baseline	29	count Broadcast TermsUnavailable 4674
+unused-baseline	29	count Broadcast Unassessed 2572808
+unused-baseline	29	count Broadcast WageBudget 250138
+unused-baseline	29	count Destination FeeBudget 250517
+unused-baseline	29	count Destination NoRole 43593331
+unused-baseline	29	count Destination ProjectedRole 3904011
+unused-baseline	29	count Destination WageBudget 52690
+unused-baseline	29	count Direct ArrivalReserved 342
+unused-baseline	29	count Direct BelowBrief 16158586
+unused-baseline	29	count Direct BorrowerWeakest 9849
+unused-baseline	29	count Direct ConsentWeakest 11490
+unused-baseline	29	count Direct Evaluated 53484033
+unused-baseline	29	count Direct ExpiredTerm 52915
+unused-baseline	29	count Direct FeeBudget 459
+unused-baseline	29	count Direct FullSquad 24881776
+unused-baseline	29	count Direct InsufficientMinutes 524462
+unused-baseline	29	count Direct NoRole 2734100
+unused-baseline	29	count Direct Offered 2759
+unused-baseline	29	count Direct Opened 2759
+unused-baseline	29	count Direct ParentWeakest 48
+unused-baseline	29	count Direct Priced 24977
+unused-baseline	29	count Direct ProjectedRole 573174
+unused-baseline	29	count Direct TermsUnavailable 190
+unused-baseline	29	count Direct Unassessed 8643486
+unused-baseline	29	count Direct WageBudget 441879
+unused-baseline	29	count Foreign ArrivalReserved 82
+unused-baseline	29	count Foreign BelowBrief 82860734
+unused-baseline	29	count Foreign BorrowerWeakest 9782
+unused-baseline	29	count Foreign ConsentWeakest 5858
+unused-baseline	29	count Foreign Evaluated 432518068
+unused-baseline	29	count Foreign ExpiredTerm 341228
+unused-baseline	29	count Foreign FeeBudget 260923
+unused-baseline	29	count Foreign FullSquad 144475427
+unused-baseline	29	count Foreign InsufficientMinutes 13264458
+unused-baseline	29	count Foreign NoRole 37942090
+unused-baseline	29	count Foreign Offered 3428
+unused-baseline	29	count Foreign Opened 3279
+unused-baseline	29	count Foreign ParentHold 134642834
+unused-baseline	29	count Foreign ParentWeakest 340
+unused-baseline	29	count Foreign Priced 67979
+unused-baseline	29	count Foreign ProjectedRole 13361160
+unused-baseline	29	count Foreign TermsUnavailable 7443
+unused-baseline	29	count Foreign Unassessed 16560436
+unused-baseline	29	count Foreign WageBudget 2085942
+unused-baseline	29	count Invitation BorrowerWeakest 468
+unused-baseline	29	count Invitation ConsentWeakest 882
+unused-baseline	29	count Invitation Evaluated 5055
+unused-baseline	29	count Invitation ExpiredTerm 23
+unused-baseline	29	count Invitation FeeBudget 4
+unused-baseline	29	count Invitation FullSquad 180689
+unused-baseline	29	count Invitation InsufficientMinutes 609652
+unused-baseline	29	count Invitation NoRole 751257
+unused-baseline	29	count Invitation Offered 3663
+unused-baseline	29	count Invitation Opened 3663
+unused-baseline	29	count Invitation ParentWeakest 5
+unused-baseline	29	count Invitation Priced 3700
+unused-baseline	29	count Invitation ProjectedRole 646813
+unused-baseline	29	count Invitation Unassessed 14571
+unused-baseline	29	count Invitation WageBudget 287
+unused-baseline	29	count Listed ArrivalReserved 710
+unused-baseline	29	count Listed BelowBrief 113985644
+unused-baseline	29	count Listed BorrowerWeakest 41278
+unused-baseline	29	count Listed ConsentWeakest 82486
+unused-baseline	29	count Listed Evaluated 694085710
+unused-baseline	29	count Listed ExpiredTerm 426445
+unused-baseline	29	count Listed FeeBudget 275733
+unused-baseline	29	count Listed FullSquad 198204073
+unused-baseline	29	count Listed InsufficientMinutes 17659806
+unused-baseline	29	count Listed MoneyWeakest 4
+unused-baseline	29	count Listed NoRole 57167969
+unused-baseline	29	count Listed Offered 7303
+unused-baseline	29	count Listed Opened 7228
+unused-baseline	29	count Listed ParentHold 205993459
+unused-baseline	29	count Listed ParentWeakest 353
+unused-baseline	29	count Listed Priced 225123
+unused-baseline	29	count Listed ProjectedRole 18010834
+unused-baseline	29	count Listed TermsUnavailable 15547
+unused-baseline	29	count Listed Unassessed 97605342
+unused-baseline	29	count Listed WageBudget 2417973
+unused-baseline	29	count Listing Listed 38915
+unused-baseline	29	count Listing SyntheticListing 2837
+unused-baseline	29	count Settlement Agreed 4827
+unused-baseline	29	count Settlement DeliveryFailed 191
+unused-baseline	29	count Settlement ParentCommitment 926
+unused-baseline	29	count Settlement ParentNeedsPlayer 80
+unused-baseline	29	count Settlement ParentRightsLost 2
+unused-baseline	29	count Settlement ReservationFailed 40
+unused-baseline	29	count Settlement RoleChanged 3499
+unused-baseline	29	distinct Agreed 4774
+unused-baseline	29	distinct ArrivalReserved 1226
+unused-baseline	29	distinct BelowBrief 2295926
+unused-baseline	29	distinct BorrowerWeakest 23767
+unused-baseline	29	distinct ConsentWeakest 25713
+unused-baseline	29	distinct DeliveryFailed 191
+unused-baseline	29	distinct Evaluated 3895068
+unused-baseline	29	distinct ExpiredTerm 232532
+unused-baseline	29	distinct FeeBudget 88073
+unused-baseline	29	distinct FullSquad 2073784
+unused-baseline	29	distinct InsufficientMinutes 1157963
+unused-baseline	29	distinct Listed 18420
+unused-baseline	29	distinct MoneyWeakest 2
+unused-baseline	29	distinct NoRole 2693469
+unused-baseline	29	distinct Offered 18665
+unused-baseline	29	distinct Opened 18561
+unused-baseline	29	distinct ParentCommitment 923
+unused-baseline	29	distinct ParentHold 2000531
+unused-baseline	29	distinct ParentNeedsPlayer 80
+unused-baseline	29	distinct ParentRightsLost 2
+unused-baseline	29	distinct ParentWeakest 242
+unused-baseline	29	distinct Priced 98386
+unused-baseline	29	distinct ProjectedRole 1533468
+unused-baseline	29	distinct ReservationFailed 40
+unused-baseline	29	distinct RoleChanged 3470
+unused-baseline	29	distinct SyntheticListing 1583
+unused-baseline	29	distinct TermsUnavailable 8625
+unused-baseline	29	distinct Unassessed 1692977
+unused-baseline	29	distinct WageBudget 152910
+unused-baseline	29	distinct_lower_bounds false
+unused-baseline	29	population 216 13136 4184
+unused-baseline	29	reconcile 20005 4596 0
+unused-baseline	29	run 2026-08-01 29 8 match-stub E8EB74ABFFC90C6C213DE73A6D8DDD241A57F26D003D05BA1E8C006F7B86D9A0 765,771,776 full
+unused-baseline	29	coverage keeper partial automatic idle 366
+unused-baseline	29	coverage keeper partial automatic youth_10_plus 175
+unused-baseline	29	coverage keeper partial automatic youth_1_9 82
+unused-baseline	29	coverage keeper partial initial idle 306
+unused-baseline	29	coverage keeper partial initial youth_10_plus 28
+unused-baseline	29	coverage keeper partial initial youth_1_9 177
+unused-baseline	29	coverage keeper played automatic idle 307
+unused-baseline	29	coverage keeper played automatic youth_10_plus 73
+unused-baseline	29	coverage keeper played automatic youth_1_9 51
+unused-baseline	29	coverage keeper played initial idle 1365
+unused-baseline	29	coverage keeper played initial youth_10_plus 31
+unused-baseline	29	coverage keeper played initial youth_1_9 40
+unused-baseline	29	coverage keeper unused automatic idle 321
+unused-baseline	29	coverage keeper unused automatic youth_10_plus 645
+unused-baseline	29	coverage keeper unused automatic youth_1_9 469
+unused-baseline	29	coverage keeper unused initial idle 773
+unused-baseline	29	coverage keeper unused initial youth_10_plus 506
+unused-baseline	29	coverage keeper unused initial youth_1_9 1084
+unused-baseline	29	coverage outfield partial automatic idle 3075
+unused-baseline	29	coverage outfield partial automatic youth_10_plus 2254
+unused-baseline	29	coverage outfield partial automatic youth_1_9 1509
+unused-baseline	29	coverage outfield partial initial idle 1486
+unused-baseline	29	coverage outfield partial initial youth_10_plus 75
+unused-baseline	29	coverage outfield partial initial youth_1_9 1666
+unused-baseline	29	coverage outfield played automatic idle 6907
+unused-baseline	29	coverage outfield played automatic youth_10_plus 362
+unused-baseline	29	coverage outfield played automatic youth_1_9 957
+unused-baseline	29	coverage outfield played initial idle 12053
+unused-baseline	29	coverage outfield played initial youth_10_plus 488
+unused-baseline	29	coverage outfield played initial youth_1_9 2383
+unused-baseline	29	coverage outfield unused automatic idle 725
+unused-baseline	29	coverage outfield unused automatic youth_10_plus 12220
+unused-baseline	29	coverage outfield unused automatic youth_1_9 4011
+unused-baseline	29	coverage outfield unused initial idle 4461
+unused-baseline	29	coverage outfield unused initial youth_10_plus 4935
+unused-baseline	29	coverage outfield unused initial youth_1_9 7770
+unused-baseline	29	delivery open 338
+unused-baseline	29	delivery played 3488
+unused-baseline	29	delivery unused 771
+unused-baseline	29	plan age 39845
+unused-baseline	29	plan blocked 1184669
+unused-baseline	29	plan contract 69651
+unused-baseline	29	plan cover 125657
+unused-baseline	29	plan home_role 147
+unused-baseline	29	plan manager 26566
+unused-baseline	29	plan player_or_home_role 3622
+unused-baseline	29	plan unavailable_or_awaiting_dates 2022937
+unused-baseline	29	plan window_review 20094
+unused-baseline	29	reply already_talking 1347
+unused-baseline	29	reply alternative 37
+unused-baseline	29	reply booked 1925
+unused-baseline	29	reply budget 180977
+unused-baseline	29	reply capacity 454438
+unused-baseline	29	reply closed_route 767
+unused-baseline	29	reply declined 1355
+unused-baseline	29	reply excluded 3633
+unused-baseline	29	reply existing_lead 51
+unused-baseline	29	reply fee 19
+unused-baseline	29	reply no_evidence 12646
+unused-baseline	29	reply opened 3663
+unused-baseline	29	reply reach 477
+unused-baseline	29	reply refusal 438
+unused-baseline	29	reply role 1360909
+unused-baseline	29	reply terms 24760
+unused-baseline	29	search home_role 14847
+unused-baseline	29	search no_opening 213972
+unused-baseline	29	search no_owner_reading 5
+unused-baseline	29	search parent_hold 111014
+unused-baseline	29	search search 648360
+unused-baseline	29	talk Broadcast 2678
+unused-baseline	29	talk Direct 2759
+unused-baseline	29	talk Foreign 3279
+unused-baseline	29	talk Invitation 3663
+unused-baseline	29	talk Listed 7228
+unused-baseline	29	talk Shortlist 345
+unused-baseline	29	talk ShortlistForeign 53
+unused-policy	29	count Broadcast ArrivalReserved 195
+unused-policy	29	count Broadcast BorrowerWeakest 2404
+unused-policy	29	count Broadcast ConsentWeakest 11303
+unused-policy	29	count Broadcast Evaluated 38240739
+unused-policy	29	count Broadcast ExpiredTerm 11223
+unused-policy	29	count Broadcast FeeBudget 27174
+unused-policy	29	count Broadcast FullSquad 9984657
+unused-policy	29	count Broadcast InsufficientMinutes 10423177
+unused-policy	29	count Broadcast NoRole 2413797
+unused-policy	29	count Broadcast Offered 2879
+unused-policy	29	count Broadcast Opened 2860
+unused-policy	29	count Broadcast ParentHold 12928724
+unused-policy	29	count Broadcast ParentWeakest 29
+unused-policy	29	count Broadcast Priced 40472
+unused-policy	29	count Broadcast ProjectedRole 746748
+unused-policy	29	count Broadcast TermsUnavailable 2814
+unused-policy	29	count Broadcast Unassessed 2345198
+unused-policy	29	count Broadcast WageBudget 52581
+unused-policy	29	count Destination FeeBudget 581150
+unused-policy	29	count Destination NoRole 8752725
+unused-policy	29	count Destination ProjectedRole 21487118
+unused-policy	29	count Destination WageBudget 47120
+unused-policy	29	count Direct ArrivalReserved 464
+unused-policy	29	count Direct BelowBrief 20662670
+unused-policy	29	count Direct BorrowerWeakest 11714
+unused-policy	29	count Direct ConsentWeakest 14977
+unused-policy	29	count Direct Evaluated 66748000
+unused-policy	29	count Direct ExpiredTerm 61478
+unused-policy	29	count Direct FeeBudget 1131
+unused-policy	29	count Direct FullSquad 29481876
+unused-policy	29	count Direct InsufficientMinutes 679028
+unused-policy	29	count Direct NoRole 4000045
+unused-policy	29	count Direct Offered 3280
+unused-policy	29	count Direct Opened 3280
+unused-policy	29	count Direct ParentWeakest 11
+unused-policy	29	count Direct Priced 34025
+unused-policy	29	count Direct ProjectedRole 733688
+unused-policy	29	count Direct TermsUnavailable 464
+unused-policy	29	count Direct Unassessed 11709345
+unused-policy	29	count Direct WageBudget 91693
+unused-policy	29	count Foreign ArrivalReserved 106
+unused-policy	29	count Foreign BelowBrief 68596369
+unused-policy	29	count Foreign BorrowerWeakest 5987
+unused-policy	29	count Foreign ConsentWeakest 2102
+unused-policy	29	count Foreign Evaluated 348953476
+unused-policy	29	count Foreign ExpiredTerm 290455
+unused-policy	29	count Foreign FeeBudget 144302
+unused-policy	29	count Foreign FullSquad 109148565
+unused-policy	29	count Foreign InsufficientMinutes 27894983
+unused-policy	29	count Foreign NoRole 5992114
+unused-policy	29	count Foreign Offered 3517
+unused-policy	29	count Foreign Opened 3416
+unused-policy	29	count Foreign ParentHold 121375280
+unused-policy	29	count Foreign ParentWeakest 126
+unused-policy	29	count Foreign Priced 50831
+unused-policy	29	count Foreign ProjectedRole 2220643
+unused-policy	29	count Foreign TermsUnavailable 5555
+unused-policy	29	count Foreign Unassessed 15228905
+unused-policy	29	count Foreign WageBudget 223405
+unused-policy	29	count Invitation BorrowerWeakest 194
+unused-policy	29	count Invitation ConsentWeakest 359
+unused-policy	29	count Invitation Evaluated 3668
+unused-policy	29	count Invitation ExpiredTerm 27
+unused-policy	29	count Invitation FeeBudget 4
+unused-policy	29	count Invitation FullSquad 289052
+unused-policy	29	count Invitation InsufficientMinutes 4053166
+unused-policy	29	count Invitation NoRole 659461
+unused-policy	29	count Invitation Offered 3085
+unused-policy	29	count Invitation Opened 3085
+unused-policy	29	count Invitation ParentWeakest 1
+unused-policy	29	count Invitation Priced 3114
+unused-policy	29	count Invitation ProjectedRole 121802
+unused-policy	29	count Invitation TermsUnavailable 6
+unused-policy	29	count Invitation Unassessed 19543
+unused-policy	29	count Invitation WageBudget 368
+unused-policy	29	count Listed ArrivalReserved 798
+unused-policy	29	count Listed BelowBrief 65941412
+unused-policy	29	count Listed BorrowerWeakest 16925
+unused-policy	29	count Listed ConsentWeakest 51865
+unused-policy	29	count Listed Evaluated 480452383
+unused-policy	29	count Listed ExpiredTerm 269835
+unused-policy	29	count Listed FeeBudget 230656
+unused-policy	29	count Listed FullSquad 127396131
+unused-policy	29	count Listed InsufficientMinutes 40907052
+unused-policy	29	count Listed NoRole 9287841
+unused-policy	29	count Listed Offered 8487
+unused-policy	29	count Listed Opened 8416
+unused-policy	29	count Listed ParentHold 161702020
+unused-policy	29	count Listed ParentWeakest 150
+unused-policy	29	count Listed Priced 153355
+unused-policy	29	count Listed ProjectedRole 2688188
+unused-policy	29	count Listed TermsUnavailable 9649
+unused-policy	29	count Listed Unassessed 74083718
+unused-policy	29	count Listed WageBudget 411309
+unused-policy	29	count Listing Listed 50580
+unused-policy	29	count Listing SyntheticListing 3296
+unused-policy	29	count Settlement Agreed 3877
+unused-policy	29	count Settlement DeliveryFailed 216
+unused-policy	29	count Settlement ParentCommitment 1050
+unused-policy	29	count Settlement ParentNeedsPlayer 82
+unused-policy	29	count Settlement ParentRightsLost 1500
+unused-policy	29	count Settlement ReservationFailed 19
+unused-policy	29	count Settlement RoleChanged 2997
+unused-policy	29	count Settlement TermsUnavailable 1
+unused-policy	29	distinct Agreed 3840
+unused-policy	29	distinct ArrivalReserved 1447
+unused-policy	29	distinct BelowBrief 2336369
+unused-policy	29	distinct BorrowerWeakest 14845
+unused-policy	29	distinct ConsentWeakest 21003
+unused-policy	29	distinct DeliveryFailed 216
+unused-policy	29	distinct Evaluated 4047319
+unused-policy	29	distinct ExpiredTerm 217307
+unused-policy	29	distinct FeeBudget 144964
+unused-policy	29	distinct FullSquad 1970729
+unused-policy	29	distinct InsufficientMinutes 2076975
+unused-policy	29	distinct Listed 18574
+unused-policy	29	distinct NoRole 2178464
+unused-policy	29	distinct Offered 19893
+unused-policy	29	distinct Opened 19808
+unused-policy	29	distinct ParentCommitment 1047
+unused-policy	29	distinct ParentHold 2067227
+unused-policy	29	distinct ParentNeedsPlayer 82
+unused-policy	29	distinct ParentRightsLost 1498
+unused-policy	29	distinct ParentWeakest 115
+unused-policy	29	distinct Priced 89533
+unused-policy	29	distinct ProjectedRole 2189580
+unused-policy	29	distinct ReservationFailed 19
+unused-policy	29	distinct RoleChanged 2981
+unused-policy	29	distinct SyntheticListing 1792
+unused-policy	29	distinct TermsUnavailable 7811
+unused-policy	29	distinct Unassessed 1726595
+unused-policy	29	distinct WageBudget 58603
+unused-policy	29	distinct_lower_bounds false
+unused-policy	29	population 216 13136 4184
+unused-policy	29	reconcile 21436 3642 0
+unused-policy	29	run 2026-08-01 29 8 match-stub 55C22D2EDF154B924FA4B78FBCAED8527A67AC63BCBB6C5DEA729E9BCA55FD09 765,771,776 full
+unused-policy	29	coverage keeper partial automatic idle 351
+unused-policy	29	coverage keeper partial automatic youth_10_plus 160
+unused-policy	29	coverage keeper partial automatic youth_1_9 120
+unused-policy	29	coverage keeper partial initial idle 308
+unused-policy	29	coverage keeper partial initial youth_10_plus 14
+unused-policy	29	coverage keeper partial initial youth_1_9 142
+unused-policy	29	coverage keeper played automatic idle 336
+unused-policy	29	coverage keeper played automatic youth_10_plus 89
+unused-policy	29	coverage keeper played automatic youth_1_9 44
+unused-policy	29	coverage keeper played initial idle 1337
+unused-policy	29	coverage keeper played initial youth_10_plus 30
+unused-policy	29	coverage keeper played initial youth_1_9 40
+unused-policy	29	coverage keeper unused automatic idle 283
+unused-policy	29	coverage keeper unused automatic youth_10_plus 661
+unused-policy	29	coverage keeper unused automatic youth_1_9 445
+unused-policy	29	coverage keeper unused initial idle 710
+unused-policy	29	coverage keeper unused initial youth_10_plus 477
+unused-policy	29	coverage keeper unused initial youth_1_9 990
+unused-policy	29	coverage outfield partial automatic idle 3212
+unused-policy	29	coverage outfield partial automatic youth_10_plus 2278
+unused-policy	29	coverage outfield partial automatic youth_1_9 1815
+unused-policy	29	coverage outfield partial initial idle 1415
+unused-policy	29	coverage outfield partial initial youth_10_plus 77
+unused-policy	29	coverage outfield partial initial youth_1_9 1319
+unused-policy	29	coverage outfield played automatic idle 7065
+unused-policy	29	coverage outfield played automatic youth_10_plus 510
+unused-policy	29	coverage outfield played automatic youth_1_9 1098
+unused-policy	29	coverage outfield played initial idle 11940
+unused-policy	29	coverage outfield played initial youth_10_plus 470
+unused-policy	29	coverage outfield played initial youth_1_9 2205
+unused-policy	29	coverage outfield unused automatic idle 506
+unused-policy	29	coverage outfield unused automatic youth_10_plus 11831
+unused-policy	29	coverage outfield unused automatic youth_1_9 3133
+unused-policy	29	coverage outfield unused initial idle 4655
+unused-policy	29	coverage outfield unused initial youth_10_plus 4738
+unused-policy	29	coverage outfield unused initial youth_1_9 6063
+unused-policy	29	delivery ineligible 1
+unused-policy	29	delivery open 281
+unused-policy	29	delivery played 2807
+unused-policy	29	delivery unused 554
+unused-policy	29	plan active_loan 105161
+unused-policy	29	plan age 41777
+unused-policy	29	plan availability 93167
+unused-policy	29	plan blocked 896376
+unused-policy	29	plan contract 117080
+unused-policy	29	plan cover 573507
+unused-policy	29	plan home_role 516
+unused-policy	29	plan manager 29482
+unused-policy	29	plan missing_history 25213
+unused-policy	29	plan played 1410
+unused-policy	29	plan player_or_home_role 1562
+unused-policy	29	plan preference 4758
+unused-policy	29	plan talks 121042
+unused-policy	29	plan unavailable_or_awaiting_dates 1757021
+unused-policy	29	plan unused_campaign 399129
+unused-policy	29	plan window_review 15497
+unused-policy	29	reply already_talking 1485
+unused-policy	29	reply alternative 23
+unused-policy	29	reply booked 2921
+unused-policy	29	reply budget 289393
+unused-policy	29	reply capacity 929882
+unused-policy	29	reply closed_route 614
+unused-policy	29	reply declined 560
+unused-policy	29	reply excluded 21273
+unused-policy	29	reply existing_lead 106
+unused-policy	29	reply fee 3
+unused-policy	29	reply no_evidence 16622
+unused-policy	29	reply opened 3085
+unused-policy	29	reply reach 630
+unused-policy	29	reply refusal 226
+unused-policy	29	reply role 4712627
+unused-policy	29	reply terms 12731
+unused-policy	29	search home_role 12714
+unused-policy	29	search no_opening 47204
+unused-policy	29	search no_owner_reading 60
+unused-policy	29	search parent_hold 81468
+unused-policy	29	search search 1185594
+unused-policy	29	talk Broadcast 2860
+unused-policy	29	talk Direct 3280
+unused-policy	29	talk Foreign 3416
+unused-policy	29	talk Invitation 3085
+unused-policy	29	talk Listed 8416
+unused-policy	29	talk Shortlist 320
+unused-policy	29	talk ShortlistForeign 59
+unused-corrected	17	count Broadcast ArrivalReserved 311
+unused-corrected	17	count Broadcast BorrowerWeakest 3494
+unused-corrected	17	count Broadcast ConsentWeakest 16039
+unused-corrected	17	count Broadcast Evaluated 32079183
+unused-corrected	17	count Broadcast ExpiredTerm 12315
+unused-corrected	17	count Broadcast FeeBudget 18321
+unused-corrected	17	count Broadcast FullSquad 11339529
+unused-corrected	17	count Broadcast InsufficientMinutes 9144688
+unused-corrected	17	count Broadcast MoneyWeakest 1
+unused-corrected	17	count Broadcast NoRole 2027219
+unused-corrected	17	count Broadcast Offered 3927
+unused-corrected	17	count Broadcast Opened 3923
+unused-corrected	17	count Broadcast ParentHold 7001348
+unused-corrected	17	count Broadcast ParentWeakest 152
+unused-corrected	17	count Broadcast Priced 94480
+unused-corrected	17	count Broadcast ProjectedRole 818177
+unused-corrected	17	count Broadcast TermsUnavailable 5116
+unused-corrected	17	count Broadcast Unassessed 2345900
+unused-corrected	17	count Broadcast WageBudget 75697
+unused-corrected	17	count Destination FeeBudget 707389
+unused-corrected	17	count Destination NoRole 7807816
+unused-corrected	17	count Destination ProjectedRole 19612820
+unused-corrected	17	count Destination WageBudget 83635
+unused-corrected	17	count Direct ArrivalReserved 403
+unused-corrected	17	count Direct BelowBrief 16618645
+unused-corrected	17	count Direct BorrowerWeakest 10907
+unused-corrected	17	count Direct ConsentWeakest 11895
+unused-corrected	17	count Direct Evaluated 61514932
+unused-corrected	17	count Direct ExpiredTerm 78664
+unused-corrected	17	count Direct FeeBudget 1808
+unused-corrected	17	count Direct FullSquad 32059332
+unused-corrected	17	count Direct InsufficientMinutes 604197
+unused-corrected	17	count Direct NoRole 2387300
+unused-corrected	17	count Direct Offered 3171
+unused-corrected	17	count Direct Opened 3171
+unused-corrected	17	count Direct ParentWeakest 56
+unused-corrected	17	count Direct Priced 30736
+unused-corrected	17	count Direct ProjectedRole 595068
+unused-corrected	17	count Direct TermsUnavailable 216
+unused-corrected	17	count Direct Unassessed 9608684
+unused-corrected	17	count Direct WageBudget 102674
+unused-corrected	17	count Foreign ArrivalReserved 62
+unused-corrected	17	count Foreign BelowBrief 41687238
+unused-corrected	17	count Foreign BorrowerWeakest 5892
+unused-corrected	17	count Foreign ConsentWeakest 1634
+unused-corrected	17	count Foreign Evaluated 281576950
+unused-corrected	17	count Foreign ExpiredTerm 291626
+unused-corrected	17	count Foreign FeeBudget 243232
+unused-corrected	17	count Foreign FullSquad 121156578
+unused-corrected	17	count Foreign InsufficientMinutes 15729100
+unused-corrected	17	count Foreign NoRole 3306175
+unused-corrected	17	count Foreign Offered 2918
+unused-corrected	17	count Foreign Opened 2808
+unused-corrected	17	count Foreign ParentHold 86224366
+unused-corrected	17	count Foreign ParentWeakest 154
+unused-corrected	17	count Foreign Priced 54725
+unused-corrected	17	count Foreign ProjectedRole 1373927
+unused-corrected	17	count Foreign TermsUnavailable 5487
+unused-corrected	17	count Foreign Unassessed 12391169
+unused-corrected	17	count Foreign WageBudget 485046
+unused-corrected	17	count Invitation BorrowerWeakest 222
+unused-corrected	17	count Invitation ConsentWeakest 443
+unused-corrected	17	count Invitation Evaluated 5483
+unused-corrected	17	count Invitation ExpiredTerm 42
+unused-corrected	17	count Invitation FeeBudget 5
+unused-corrected	17	count Invitation FullSquad 446697
+unused-corrected	17	count Invitation InsufficientMinutes 3534074
+unused-corrected	17	count Invitation NoRole 667733
+unused-corrected	17	count Invitation Offered 4698
+unused-corrected	17	count Invitation Opened 4698
+unused-corrected	17	count Invitation ParentHold 1
+unused-corrected	17	count Invitation ParentWeakest 19
+unused-corrected	17	count Invitation Priced 4799
+unused-corrected	17	count Invitation ProjectedRole 112918
+unused-corrected	17	count Invitation TermsUnavailable 16
+unused-corrected	17	count Invitation Unassessed 15302
+unused-corrected	17	count Invitation WageBudget 460
+unused-corrected	17	count Listed ArrivalReserved 1321
+unused-corrected	17	count Listed BelowBrief 59954500
+unused-corrected	17	count Listed BorrowerWeakest 21685
+unused-corrected	17	count Listed ConsentWeakest 66102
+unused-corrected	17	count Listed Evaluated 410944149
+unused-corrected	17	count Listed ExpiredTerm 293265
+unused-corrected	17	count Listed FeeBudget 206305
+unused-corrected	17	count Listed FullSquad 146137966
+unused-corrected	17	count Listed InsufficientMinutes 35756523
+unused-corrected	17	count Listed MoneyWeakest 2
+unused-corrected	17	count Listed NoRole 7919942
+unused-corrected	17	count Listed Offered 11994
+unused-corrected	17	count Listed Opened 11983
+unused-corrected	17	count Listed ParentHold 88220265
+unused-corrected	17	count Listed ParentWeakest 593
+unused-corrected	17	count Listed Priced 342091
+unused-corrected	17	count Listed ProjectedRole 2893588
+unused-corrected	17	count Listed TermsUnavailable 15890
+unused-corrected	17	count Listed Unassessed 71331300
+unused-corrected	17	count Listed WageBudget 693442
+unused-corrected	17	count Listing Listed 55845
+unused-corrected	17	count Listing SyntheticListing 3158
+unused-corrected	17	count Settlement Agreed 4905
+unused-corrected	17	count Settlement DeliveryFailed 431
+unused-corrected	17	count Settlement ParentCommitment 1643
+unused-corrected	17	count Settlement ParentNeedsPlayer 105
+unused-corrected	17	count Settlement ParentRightsLost 4355
+unused-corrected	17	count Settlement ReservationFailed 25
+unused-corrected	17	count Settlement RoleChanged 3884
+unused-corrected	17	distinct Agreed 4863
+unused-corrected	17	distinct ArrivalReserved 1875
+unused-corrected	17	distinct BelowBrief 2259385
+unused-corrected	17	distinct BorrowerWeakest 18522
+unused-corrected	17	distinct ConsentWeakest 24027
+unused-corrected	17	distinct DeliveryFailed 422
+unused-corrected	17	distinct Evaluated 4093534
+unused-corrected	17	distinct ExpiredTerm 218331
+unused-corrected	17	distinct FeeBudget 169503
+unused-corrected	17	distinct FullSquad 2049370
+unused-corrected	17	distinct InsufficientMinutes 2006990
+unused-corrected	17	distinct Listed 18837
+unused-corrected	17	distinct MoneyWeakest 2
+unused-corrected	17	distinct NoRole 2136480
+unused-corrected	17	distinct Offered 23470
+unused-corrected	17	distinct Opened 23428
+unused-corrected	17	distinct ParentCommitment 1608
+unused-corrected	17	distinct ParentHold 1979510
+unused-corrected	17	distinct ParentNeedsPlayer 105
+unused-corrected	17	distinct ParentRightsLost 4034
+unused-corrected	17	distinct ParentWeakest 257
+unused-corrected	17	distinct Priced 124027
+unused-corrected	17	distinct ProjectedRole 2220475
+unused-corrected	17	distinct ReservationFailed 25
+unused-corrected	17	distinct RoleChanged 3816
+unused-corrected	17	distinct SyntheticListing 1596
+unused-corrected	17	distinct TermsUnavailable 9933
+unused-corrected	17	distinct Unassessed 1699513
+unused-corrected	17	distinct WageBudget 88153
+unused-corrected	17	distinct_lower_bounds false
+unused-corrected	17	population 216 13136 4184
+unused-corrected	17	reconcile 27062 4449 0
+unused-corrected	17	run 2026-08-01 17 8 match-stub 373BA94E0D62170C1978D4107546F24D0202BF5490A81EC0785EC81EE37ABECC 765,771,776 full
+unused-corrected	17	coverage keeper partial automatic idle 402
+unused-corrected	17	coverage keeper partial automatic youth_10_plus 161
+unused-corrected	17	coverage keeper partial automatic youth_1_9 121
+unused-corrected	17	coverage keeper partial initial idle 318
+unused-corrected	17	coverage keeper partial initial youth_10_plus 14
+unused-corrected	17	coverage keeper partial initial youth_1_9 136
+unused-corrected	17	coverage keeper played automatic idle 398
+unused-corrected	17	coverage keeper played automatic youth_10_plus 72
+unused-corrected	17	coverage keeper played automatic youth_1_9 47
+unused-corrected	17	coverage keeper played initial idle 1347
+unused-corrected	17	coverage keeper played initial youth_10_plus 26
+unused-corrected	17	coverage keeper played initial youth_1_9 37
+unused-corrected	17	coverage keeper unused automatic idle 225
+unused-corrected	17	coverage keeper unused automatic youth_10_plus 652
+unused-corrected	17	coverage keeper unused automatic youth_1_9 415
+unused-corrected	17	coverage keeper unused initial idle 611
+unused-corrected	17	coverage keeper unused initial youth_10_plus 479
+unused-corrected	17	coverage keeper unused initial youth_1_9 1005
+unused-corrected	17	coverage outfield partial automatic idle 3643
+unused-corrected	17	coverage outfield partial automatic youth_10_plus 2223
+unused-corrected	17	coverage outfield partial automatic youth_1_9 2030
+unused-corrected	17	coverage outfield partial initial idle 1604
+unused-corrected	17	coverage outfield partial initial youth_10_plus 74
+unused-corrected	17	coverage outfield partial initial youth_1_9 1463
+unused-corrected	17	coverage outfield played automatic idle 7188
+unused-corrected	17	coverage outfield played automatic youth_10_plus 353
+unused-corrected	17	coverage outfield played automatic youth_1_9 873
+unused-corrected	17	coverage outfield played initial idle 12364
+unused-corrected	17	coverage outfield played initial youth_10_plus 427
+unused-corrected	17	coverage outfield played initial youth_1_9 1857
+unused-corrected	17	coverage outfield unused automatic idle 371
+unused-corrected	17	coverage outfield unused automatic youth_10_plus 12040
+unused-corrected	17	coverage outfield unused automatic youth_1_9 3610
+unused-corrected	17	coverage outfield unused initial idle 3170
+unused-corrected	17	coverage outfield unused initial youth_10_plus 4984
+unused-corrected	17	coverage outfield unused initial youth_1_9 6357
+unused-corrected	17	delivery ineligible 1
+unused-corrected	17	delivery open 358
+unused-corrected	17	delivery played 3170
+unused-corrected	17	delivery unused 925
+unused-corrected	17	plan active_loan 129603
+unused-corrected	17	plan age 45031
+unused-corrected	17	plan availability 94318
+unused-corrected	17	plan blocked 1014782
+unused-corrected	17	plan contract 141066
+unused-corrected	17	plan cover 605381
+unused-corrected	17	plan home_role 585
+unused-corrected	17	plan manager 29063
+unused-corrected	17	plan missing_history 20947
+unused-corrected	17	plan played 871
+unused-corrected	17	plan player_or_home_role 1643
+unused-corrected	17	plan preference 7953
+unused-corrected	17	plan talks 8115
+unused-corrected	17	plan unavailable_or_awaiting_dates 1844340
+unused-corrected	17	plan unused_campaign 445847
+unused-corrected	17	plan window_review 16185
+unused-corrected	17	reply already_talking 1755
+unused-corrected	17	reply alternative 85
+unused-corrected	17	reply booked 2750
+unused-corrected	17	reply budget 447173
+unused-corrected	17	reply capacity 1612572
+unused-corrected	17	reply closed_route 632
+unused-corrected	17	reply declined 700
+unused-corrected	17	reply excluded 26316
+unused-corrected	17	reply existing_lead 94
+unused-corrected	17	reply fee 4
+unused-corrected	17	reply no_evidence 12552
+unused-corrected	17	reply opened 4698
+unused-corrected	17	reply parent_hold 1
+unused-corrected	17	reply reach 452
+unused-corrected	17	reply refusal 1210
+unused-corrected	17	reply role 4201807
+unused-corrected	17	reply terms 19387
+unused-corrected	17	search home_role 19508
+unused-corrected	17	search no_opening 52073
+unused-corrected	17	search no_owner_reading 61
+unused-corrected	17	search parent_hold 83395
+unused-corrected	17	search search 1263583
+unused-corrected	17	talk Broadcast 3923
+unused-corrected	17	talk Direct 3171
+unused-corrected	17	talk Foreign 2808
+unused-corrected	17	talk Invitation 4698
+unused-corrected	17	talk Listed 11983
+unused-corrected	17	talk Shortlist 415
+unused-corrected	17	talk ShortlistForeign 64
+unused-corrected	29	count Broadcast ArrivalReserved 326
+unused-corrected	29	count Broadcast BorrowerWeakest 4123
+unused-corrected	29	count Broadcast ConsentWeakest 16331
+unused-corrected	29	count Broadcast Evaluated 32399859
+unused-corrected	29	count Broadcast ExpiredTerm 11439
+unused-corrected	29	count Broadcast FeeBudget 32168
+unused-corrected	29	count Broadcast FullSquad 11452194
+unused-corrected	29	count Broadcast InsufficientMinutes 9285967
+unused-corrected	29	count Broadcast NoRole 1980760
+unused-corrected	29	count Broadcast Offered 3867
+unused-corrected	29	count Broadcast Opened 3866
+unused-corrected	29	count Broadcast ParentHold 7088901
+unused-corrected	29	count Broadcast ParentWeakest 111
+unused-corrected	29	count Broadcast Priced 93765
+unused-corrected	29	count Broadcast ProjectedRole 859662
+unused-corrected	29	count Broadcast TermsUnavailable 4990
+unused-corrected	29	count Broadcast Unassessed 2362945
+unused-corrected	29	count Broadcast WageBudget 71155
+unused-corrected	29	count Destination FeeBudget 751011
+unused-corrected	29	count Destination NoRole 7859125
+unused-corrected	29	count Destination ProjectedRole 19722299
+unused-corrected	29	count Destination WageBudget 72946
+unused-corrected	29	count Direct ArrivalReserved 281
+unused-corrected	29	count Direct BelowBrief 16505479
+unused-corrected	29	count Direct BorrowerWeakest 9612
+unused-corrected	29	count Direct ConsentWeakest 9697
+unused-corrected	29	count Direct Evaluated 60286684
+unused-corrected	29	count Direct ExpiredTerm 57651
+unused-corrected	29	count Direct FeeBudget 1785
+unused-corrected	29	count Direct FullSquad 30941111
+unused-corrected	29	count Direct InsufficientMinutes 602192
+unused-corrected	29	count Direct NoRole 2396450
+unused-corrected	29	count Direct Offered 2921
+unused-corrected	29	count Direct Opened 2921
+unused-corrected	29	count Direct ParentWeakest 34
+unused-corrected	29	count Direct Priced 25623
+unused-corrected	29	count Direct ProjectedRole 571506
+unused-corrected	29	count Direct TermsUnavailable 198
+unused-corrected	29	count Direct Unassessed 9641342
+unused-corrected	29	count Direct WageBudget 95695
+unused-corrected	29	count Foreign ArrivalReserved 49
+unused-corrected	29	count Foreign BelowBrief 42754758
+unused-corrected	29	count Foreign BorrowerWeakest 5760
+unused-corrected	29	count Foreign ConsentWeakest 2296
+unused-corrected	29	count Foreign Evaluated 282970586
+unused-corrected	29	count Foreign ExpiredTerm 251845
+unused-corrected	29	count Foreign FeeBudget 996482
+unused-corrected	29	count Foreign FullSquad 119211001
+unused-corrected	29	count Foreign InsufficientMinutes 16591001
+unused-corrected	29	count Foreign NoRole 3242469
+unused-corrected	29	count Foreign Offered 2811
+unused-corrected	29	count Foreign Opened 2708
+unused-corrected	29	count Foreign ParentHold 86877679
+unused-corrected	29	count Foreign ParentWeakest 209
+unused-corrected	29	count Foreign Priced 53050
+unused-corrected	29	count Foreign ProjectedRole 1610851
+unused-corrected	29	count Foreign TermsUnavailable 5179
+unused-corrected	29	count Foreign Unassessed 12581900
+unused-corrected	29	count Foreign WageBudget 402102
+unused-corrected	29	count Invitation BorrowerWeakest 177
+unused-corrected	29	count Invitation ConsentWeakest 616
+unused-corrected	29	count Invitation Evaluated 5410
+unused-corrected	29	count Invitation ExpiredTerm 34
+unused-corrected	29	count Invitation FeeBudget 12
+unused-corrected	29	count Invitation FullSquad 434432
+unused-corrected	29	count Invitation InsufficientMinutes 3604636
+unused-corrected	29	count Invitation NoRole 659698
+unused-corrected	29	count Invitation Offered 4530
+unused-corrected	29	count Invitation Opened 4530
+unused-corrected	29	count Invitation ParentWeakest 13
+unused-corrected	29	count Invitation Priced 4604
+unused-corrected	29	count Invitation ProjectedRole 119289
+unused-corrected	29	count Invitation TermsUnavailable 14
+unused-corrected	29	count Invitation Unassessed 17551
+unused-corrected	29	count Invitation WageBudget 282
+unused-corrected	29	count Listed ArrivalReserved 1417
+unused-corrected	29	count Listed BelowBrief 58773703
+unused-corrected	29	count Listed BorrowerWeakest 20651
+unused-corrected	29	count Listed ConsentWeakest 66430
+unused-corrected	29	count Listed Evaluated 406983945
+unused-corrected	29	count Listed ExpiredTerm 253998
+unused-corrected	29	count Listed FeeBudget 396129
+unused-corrected	29	count Listed FullSquad 142628863
+unused-corrected	29	count Listed InsufficientMinutes 36225588
+unused-corrected	29	count Listed MoneyWeakest 2
+unused-corrected	29	count Listed NoRole 7859335
+unused-corrected	29	count Listed Offered 12054
+unused-corrected	29	count Listed Opened 12045
+unused-corrected	29	count Listed ParentHold 87644842
+unused-corrected	29	count Listed ParentWeakest 524
+unused-corrected	29	count Listed Priced 340431
+unused-corrected	29	count Listed ProjectedRole 3044164
+unused-corrected	29	count Listed TermsUnavailable 15517
+unused-corrected	29	count Listed Unassessed 72128706
+unused-corrected	29	count Listed WageBudget 644312
+unused-corrected	29	count Listing Listed 55743
+unused-corrected	29	count Listing SyntheticListing 2983
+unused-corrected	29	count Settlement Agreed 4860
+unused-corrected	29	count Settlement DeliveryFailed 430
+unused-corrected	29	count Settlement ParentCommitment 1598
+unused-corrected	29	count Settlement ParentNeedsPlayer 103
+unused-corrected	29	count Settlement ParentRightsLost 4331
+unused-corrected	29	count Settlement ReservationFailed 41
+unused-corrected	29	count Settlement RoleChanged 3807
+unused-corrected	29	distinct Agreed 4800
+unused-corrected	29	distinct ArrivalReserved 1872
+unused-corrected	29	distinct BelowBrief 2217722
+unused-corrected	29	distinct BorrowerWeakest 18061
+unused-corrected	29	distinct ConsentWeakest 24217
+unused-corrected	29	distinct DeliveryFailed 427
+unused-corrected	29	distinct Evaluated 4059076
+unused-corrected	29	distinct ExpiredTerm 196862
+unused-corrected	29	distinct FeeBudget 181421
+unused-corrected	29	distinct FullSquad 2032972
+unused-corrected	29	distinct InsufficientMinutes 1996907
+unused-corrected	29	distinct Listed 18801
+unused-corrected	29	distinct MoneyWeakest 1
+unused-corrected	29	distinct NoRole 2101230
+unused-corrected	29	distinct Offered 22895
+unused-corrected	29	distinct Opened 22865
+unused-corrected	29	distinct ParentCommitment 1573
+unused-corrected	29	distinct ParentHold 1960056
+unused-corrected	29	distinct ParentNeedsPlayer 103
+unused-corrected	29	distinct ParentRightsLost 4008
+unused-corrected	29	distinct ParentWeakest 252
+unused-corrected	29	distinct Priced 118767
+unused-corrected	29	distinct ProjectedRole 2208250
+unused-corrected	29	distinct ReservationFailed 41
+unused-corrected	29	distinct RoleChanged 3721
+unused-corrected	29	distinct SyntheticListing 1558
+unused-corrected	29	distinct TermsUnavailable 9080
+unused-corrected	29	distinct Unassessed 1680281
+unused-corrected	29	distinct WageBudget 79094
+unused-corrected	29	distinct_lower_bounds false
+unused-corrected	29	population 216 13136 4184
+unused-corrected	29	reconcile 26569 4389 0
+unused-corrected	29	run 2026-08-01 29 8 match-stub 373BA94E0D62170C1978D4107546F24D0202BF5490A81EC0785EC81EE37ABECC 765,771,776 full
+unused-corrected	29	coverage keeper partial automatic idle 451
+unused-corrected	29	coverage keeper partial automatic youth_10_plus 153
+unused-corrected	29	coverage keeper partial automatic youth_1_9 133
+unused-corrected	29	coverage keeper partial initial idle 305
+unused-corrected	29	coverage keeper partial initial youth_10_plus 15
+unused-corrected	29	coverage keeper partial initial youth_1_9 154
+unused-corrected	29	coverage keeper played automatic idle 305
+unused-corrected	29	coverage keeper played automatic youth_10_plus 81
+unused-corrected	29	coverage keeper played automatic youth_1_9 53
+unused-corrected	29	coverage keeper played initial idle 1380
+unused-corrected	29	coverage keeper played initial youth_10_plus 30
+unused-corrected	29	coverage keeper played initial youth_1_9 39
+unused-corrected	29	coverage keeper unused automatic idle 271
+unused-corrected	29	coverage keeper unused automatic youth_10_plus 629
+unused-corrected	29	coverage keeper unused automatic youth_1_9 432
+unused-corrected	29	coverage keeper unused initial idle 591
+unused-corrected	29	coverage keeper unused initial youth_10_plus 504
+unused-corrected	29	coverage keeper unused initial youth_1_9 1012
+unused-corrected	29	coverage outfield partial automatic idle 3650
+unused-corrected	29	coverage outfield partial automatic youth_10_plus 2333
+unused-corrected	29	coverage outfield partial automatic youth_1_9 2038
+unused-corrected	29	coverage outfield partial initial idle 1574
+unused-corrected	29	coverage outfield partial initial youth_10_plus 73
+unused-corrected	29	coverage outfield partial initial youth_1_9 1486
+unused-corrected	29	coverage outfield played automatic idle 7257
+unused-corrected	29	coverage outfield played automatic youth_10_plus 343
+unused-corrected	29	coverage outfield played automatic youth_1_9 805
+unused-corrected	29	coverage outfield played initial idle 12279
+unused-corrected	29	coverage outfield played initial youth_10_plus 443
+unused-corrected	29	coverage outfield played initial youth_1_9 1984
+unused-corrected	29	coverage outfield unused automatic idle 342
+unused-corrected	29	coverage outfield unused automatic youth_10_plus 12018
+unused-corrected	29	coverage outfield unused automatic youth_1_9 3607
+unused-corrected	29	coverage outfield unused initial idle 3111
+unused-corrected	29	coverage outfield unused initial youth_10_plus 4913
+unused-corrected	29	coverage outfield unused initial youth_1_9 6484
+unused-corrected	29	delivery open 337
+unused-corrected	29	delivery played 3142
+unused-corrected	29	delivery unused 911
+unused-corrected	29	plan active_loan 128821
+unused-corrected	29	plan age 44010
+unused-corrected	29	plan availability 94391
+unused-corrected	29	plan blocked 1008686
+unused-corrected	29	plan contract 136755
+unused-corrected	29	plan cover 601863
+unused-corrected	29	plan home_role 560
+unused-corrected	29	plan manager 29157
+unused-corrected	29	plan missing_history 27706
+unused-corrected	29	plan played 893
+unused-corrected	29	plan player_or_home_role 1515
+unused-corrected	29	plan preference 7376
+unused-corrected	29	plan talks 8375
+unused-corrected	29	plan unavailable_or_awaiting_dates 1861981
+unused-corrected	29	plan unused_campaign 444852
+unused-corrected	29	plan window_review 16179
+unused-corrected	29	reply already_talking 1906
+unused-corrected	29	reply alternative 60
+unused-corrected	29	reply booked 2788
+unused-corrected	29	reply budget 434734
+unused-corrected	29	reply capacity 1601380
+unused-corrected	29	reply closed_route 661
+unused-corrected	29	reply declined 820
+unused-corrected	29	reply excluded 26660
+unused-corrected	29	reply existing_lead 89
+unused-corrected	29	reply fee 4
+unused-corrected	29	reply no_evidence 14763
+unused-corrected	29	reply opened 4530
+unused-corrected	29	reply reach 509
+unused-corrected	29	reply refusal 1139
+unused-corrected	29	reply role 4264334
+unused-corrected	29	reply terms 18239
+unused-corrected	29	search home_role 18826
+unused-corrected	29	search no_opening 50628
+unused-corrected	29	search no_owner_reading 51
+unused-corrected	29	search parent_hold 84041
+unused-corrected	29	search search 1289252
+unused-corrected	29	talk Broadcast 3866
+unused-corrected	29	talk Direct 2921
+unused-corrected	29	talk Foreign 2708
+unused-corrected	29	talk Invitation 4530
+unused-corrected	29	talk Listed 12045
+unused-corrected	29	talk Shortlist 430
+unused-corrected	29	talk ShortlistForeign 69

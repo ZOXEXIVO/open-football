@@ -581,3 +581,44 @@ A club recruiting for immediate first-team use SHALL consider attainable current
 
 - **WHEN** the buyer needs a starter before a loan can lawfully end or could only pay a subsidised loan wage
 - **THEN** the player cannot fill that permanent job on those terms and a later loan remains a separate decision
+
+### Requirement: Investigate blocked players at stronger clubs
+
+A borrower SHALL be able to seek evidence for a vacancy when an overlooked player at a stronger club has little senior exposure. The club SHALL distinguish uncertainty from an adverse assessment.
+
+#### Scenario: An overlooked player
+
+- **WHEN** a smaller club can afford a blocked reserve with relevant experience and needs evidence about his role
+- **THEN** it can investigate the player within scouting capacity and judge the response using evidence available to the borrower
+
+### Requirement: An opening or revised offer prompts a decision on existing evidence
+
+When a senior duty opens or approved terms bring a previously unaffordable loan within reach, the recruiting club SHALL reconsider relevant known candidates at its next eligible review. It SHALL compare the available evidence with the actual job, incumbents and attainable alternatives. It SHALL approach a preferred candidate who clears the required stages, identify a specific question for observation, defer with a reason or pass. Reconsideration alone SHALL produce no new viewing, confidence or public interest.
+
+#### Scenario: A youth regular already has reports
+
+- **WHEN** a club holds current observations for a winger it could not buy, the owner offers a supported loan, a rotation duty opens and the winger now ranks first for that job on adequate evidence
+- **THEN** the borrower opens loan talks at the next eligible review if it has capacity and the gate permits negotiation, without waiting for another appearance
+- **AND** the evidence keeps its original dates and other clubs with no corresponding need acquire no interest
+
+#### Scenario: A thin squad needs cover
+
+- **WHEN** a small club identifies a senior deputy vacancy, can pursue an available keeper on the offered terms, lacks enough match evidence and has an observer available
+- **THEN** it can seek an assessment for that duty even without a purchase search or an existing file on him
+- **AND** an assessment below the required standard can end the case even when the offer costs nothing
+
+### Requirement: A missed observation can be followed by a training visit
+
+When a planned loan observation yields no usable performance, the club SHALL reassess the outstanding question at the next review. While the duty, permission, coverage, capacity, registration and time remain suitable, it SHALL use new relevant evidence or arrange one replacement observation at an upcoming relevant session within the original visit period. If neither is possible it SHALL record the obstacle and release unused capacity. Only football actually observed SHALL inform the private assessment.
+
+#### Scenario: The goalkeeper never left the bench
+
+- **WHEN** the player sits through the match the scout attended, the only open question concerns handling and an authorised keeper session and the observer are available before the window and visit expire
+- **THEN** the borrower books that session in place of the inconclusive visit without waiting for it to expire
+- **AND** the bench appearance earns no assessment and a completed observation leads to one decision for the borrower
+
+#### Scenario: The follow-up falls through
+
+- **WHEN** the player misses the replacement drill, the position is filled or the authorised visit period ends
+- **THEN** the club records the missed observation or closure without inventing evidence or extending the visit by a repeated invitation
+- **AND** any independently justified scouting record keeps its own evidence and dates

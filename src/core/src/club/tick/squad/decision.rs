@@ -157,7 +157,7 @@ impl Club {
                 .find(|c| c.player_id == player_id)
             {
                 candidate.status = LoanOutStatus::Identified;
-                candidate.loan_fee = loan_fee;
+                candidate.loan_fee = Some(loan_fee);
             }
         }
 

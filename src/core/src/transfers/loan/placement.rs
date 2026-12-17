@@ -1,4 +1,5 @@
 //! A coach's request for competitive football follows the existing listing.
+use super::LoanTerm;
 use super::foreign::{Invitation, InvitationRound};
 use super::observation::{LoanLook, LoanRoute, Outreach};
 use super::{
@@ -6,13 +7,14 @@ use super::{
 };
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::player::adaptation::AdaptationSquadContext;
+use crate::club::player::mind::access::Obstacle;
 use crate::club::player::mind::objective::Action;
+use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::club::staff::CoachProfile;
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::{AbilityEstimator, FootballObserver, RoleAssessment};
 use crate::league::LeagueLadder;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::transfers::TransferListingType;
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::transfers::pipeline::{
     ClubTransferPlan, LoanDestinationPreference, LoanOutCandidate, LoanOutReason, LoanOutStatus,
@@ -21,6 +23,7 @@ use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::scouting::visit::LoanVisit;
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanFootballBoard};
 use crate::transfers::squad::development::{DevelopmentCapacity, DevelopmentMarket};
+use crate::transfers::{TransferListingType, TransferWindowManager};
 use crate::utils::PerformanceProfiler;
 use crate::{
     Club, Country, Player, PlayerFieldPositionGroup, PlayerPositionType, PlayerStatusType,
@@ -32,6 +35,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacementRequest {
+    pub preference: Option<LoanPreference>,
+    pub owner_allows_alternatives: bool,
     pub coach: u32,
     pub position: PlayerPositionType,
     pub duty: TacticalDuty,
@@ -44,10 +49,13 @@ impl Player {
     /// A search can start before he has asked for it. A current decision to
     /// stay, rule out a loan or try a shirt at home takes precedence.
     pub(crate) fn open_to_placement(&self, date: NaiveDate) -> bool {
+        !self.statuses.has(PlayerStatusType::Trn) && self.placement_authorised(date)
+    }
+
+    /// A player already through personal terms wears Trn for this very move.
+    pub(crate) fn placement_authorised(&self, date: NaiveDate) -> bool {
         let history = &self.mind.career.history;
         !self.is_on_loan()
-            // An accepted fee (Bid) still leaves the player's choice open.
-            && !self.statuses.has(PlayerStatusType::Trn)
             && self.pending_pre_contract().is_none()
             && !self.held_for_campaign(date)
             && !history.home.cover
@@ -93,6 +101,38 @@ impl ClubTransferPlan {
 }
 
 impl PlacementRequest {
+    fn reachable(self, d: &ProspectDestination, day: NaiveDate) -> bool {
+        let term = LoanTerm {
+            start: day,
+            end: d.through,
+        };
+        d.available_from <= day
+            && d.through > day
+            && (d.projected_share >= self.minimum
+                || self.approved(LoanDuty::Deputy, term)
+                || self.approved(LoanDuty::InjuryCover, term))
+    }
+
+    fn refresh(mut self, previous: Option<Self>, day: NaiveDate) -> (Self, bool) {
+        let early = previous.filter(|p| {
+            p.review_on > day
+                && p.level == self.level
+                && p.preference == self.preference
+                && p.owner_allows_alternatives == self.owner_allows_alternatives
+        });
+        self.review_on = early.map_or_else(|| day + Duration::days(7), |p| p.review_on);
+        (self, early.is_some())
+    }
+
+    pub fn approved(self, duty: LoanDuty, term: LoanTerm) -> bool {
+        self.preference.is_some_and(|p| {
+            p.considers(duty, term)
+                && (duty == p.preferred
+                    || self.owner_allows_alternatives
+                    || duty == LoanDuty::Starter)
+        })
+    }
+
     pub(crate) fn recommend(
         team: &Team,
         p: &Player,
@@ -100,6 +140,17 @@ impl PlacementRequest {
         date: NaiveDate,
     ) -> Option<Self> {
         (purpose.expects_guaranteed_minutes() && p.open_to_placement(date)).then(|| Self {
+            preference: p.mind.career.history.preference.filter(|v| {
+                v.offered <= date
+                    && v.expires >= date
+                    && p.mind
+                        .career
+                        .objective
+                        .is_some_and(|o| o.accepts_placement() && o.review >= date)
+            }),
+            owner_allows_alternatives: p.needs_loan_minutes()
+                && p.mind.career.history.last_loan.is_none_or(|l| !l.unused())
+                && p.placement_term_available(date),
             coach: team.staffs.head_coach().id,
             position: p.position(),
             duty: TacticalDuty::for_shirt(p.position(), Some(&team.tactics())),
@@ -152,6 +203,21 @@ pub(super) enum Reply {
     Opened(u32),
 }
 
+impl Reply {
+    fn obstacle(self, previous: Obstacle) -> Obstacle {
+        match self {
+            Self::Question(..) | Self::Booked | Self::Referred(_) | Self::Deferred => {
+                Obstacle::Evidence
+            }
+            Self::Declined => Obstacle::Refusal,
+            Self::Skipped("closed_route") => Obstacle::Window,
+            Self::Skipped("refusal") => Obstacle::Refusal,
+            Self::Skipped("wage" | "fee" | "budget" | "cost") => Obstacle::Cost,
+            _ => previous,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PlacementSearch {
     purpose: LoanOutReason,
@@ -177,7 +243,7 @@ impl PlacementSearch {
     }
 
     fn keep(&self, day: NaiveDate, purpose: LoanOutReason, listed: NaiveDate) -> bool {
-        self.purpose == purpose && self.listed == listed && (day - self.reviewed).num_days() <= 365
+        self.purpose == purpose && listed >= self.listed && (day - self.reviewed).num_days() <= 365
     }
 
     /// Screening a club takes staff time even when no conversation follows.
@@ -206,6 +272,7 @@ impl PlacementSearch {
 type Openings = [FxHashSet<u32>; PlayerFieldPositionGroup::COUNT];
 
 struct Invitations {
+    preferred_home: Option<u32>,
     fresh: bool,
     country: u32,
     owner: u32,
@@ -218,6 +285,44 @@ struct Invitations {
 }
 
 impl Invitations {
+    /// Let a smaller club put one player on its agenda for a specific duty,
+    /// even when the parent's first round would only reach peers. Reuse the
+    /// normal contacts, budget, scout capacity and registration checks.
+    fn match_requests(batch: &mut [Self], data: &SimulatorData) {
+        let mut picks = FxHashMap::default();
+        for (index, row) in batch.iter().enumerate() {
+            let Some(invitation) = row.invitation.as_ref().filter(|i| i.blocked()) else {
+                continue;
+            };
+            if data
+                .country(row.country)
+                .and_then(|c| c.club_league(row.owner))
+                .is_none_or(|l| l.settings.tier != 1)
+            {
+                continue;
+            }
+            for d in &row.places {
+                let Some(priority) = data.club(d.club).and_then(|b| invitation.sought_by(b)) else {
+                    continue;
+                };
+                let price = u64::from(d.borrower_wage) + u64::from(d.loan_fee);
+                let choice = (u8::MAX - priority, price, row.player, index);
+                let pick = picks.entry(d.club).or_insert(choice);
+                *pick = choice.min(*pick);
+            }
+        }
+        // Keep the relative order within both bands, including the player's
+        // preferred return home. The normal search rotates recent contacts.
+        for (index, row) in batch.iter_mut().enumerate() {
+            row.places.sort_by_key(|d| {
+                (
+                    row.preferred_home.is_some_and(|home| d.country != home),
+                    picks.get(&d.club).is_none_or(|p| p.3 != index),
+                )
+            });
+        }
+    }
+
     fn home_first(
         country: &Country,
         club: &Club,
@@ -280,6 +385,46 @@ impl Invitations {
         }
     }
 
+    fn order_destinations(
+        country: &Country,
+        club: &Club,
+        p: &Player,
+        c: &LoanOutCandidate,
+        day: NaiveDate,
+        places: &mut Vec<ProspectDestination>,
+    ) -> Option<u32> {
+        let reliable =
+            |d: &ProspectDestination| !club.loan_placements.repeated_shortfall(d.club, day);
+        if places.iter().any(reliable) {
+            places.retain(reliable);
+        }
+        let first = club.league_id();
+        let step = country.club_league(club.id).map(LeagueLadder::step);
+        let return_home = Self::home_first(country, club, p, c, day);
+        let preferred_home = return_home.then_some(p.country_id);
+        let prepared = p
+            .mind
+            .career
+            .history
+            .next_placement
+            .filter(|(_, when)| (0..=365).contains(&(day - *when).num_days()))
+            .map(|(id, _)| id);
+        places.sort_by_cached_key(|d| {
+            let domestic = (d.country == country.id)
+                .then(|| country.club_league(d.club))
+                .flatten();
+            let rank = Self::priority(
+                return_home && d.country == p.country_id,
+                d.country == country.id,
+                domestic.is_some_and(|l| Some(l.id) == first),
+                step,
+                domestic.map(LeagueLadder::step),
+            );
+            (rank.0 != 0, prepared != Some(d.club), rank)
+        });
+        preferred_home
+    }
+
     fn prepare(
         country: &Country,
         club: &Club,
@@ -305,16 +450,12 @@ impl Invitations {
         let group = p.position().position_group();
         let fresh = &fresh[group.index()];
         let current = PlacementRequest::recommend(team, p, c.reason, day)?;
-        let mut request = c.placement.unwrap_or(current);
-        let early = request.review_on > day && request.level == current.level;
+        let (request, early) = current.refresh(c.placement, day);
         if early && fresh.is_empty() {
             return None;
         }
-        request.level = current.level;
-        if !early {
-            request.review_on = day + Duration::days(7);
-        }
         let mut places = Vec::new();
+        let mut preferred_home = None;
         let level = request.local_level(team, p, day);
         let mut invitation = None;
         let reason = if level == 0 {
@@ -355,30 +496,15 @@ impl Invitations {
                 value.amount,
                 &original,
             );
-            places.retain(|d| {
-                d.available_from <= day && d.through > day && d.projected_share >= request.minimum
-            });
-            let first = club.league_id();
-            let step = country.club_league(club.id).map(LeagueLadder::step);
-            let return_home = Self::home_first(country, club, p, c, day);
-            places.sort_by_cached_key(|d| {
-                let domestic = (d.country == country.id)
-                    .then(|| country.club_league(d.club))
-                    .flatten();
-                Self::priority(
-                    return_home && d.country == p.country_id,
-                    d.country == country.id,
-                    domestic.is_some_and(|l| Some(l.id) == first),
-                    step,
-                    domestic.map(LeagueLadder::step),
-                )
-            });
+            places.retain(|d| request.reachable(d, day));
+            preferred_home = Self::order_destinations(country, club, p, c, day, &mut places);
         }
         if early && places.is_empty() {
             return None;
         }
         Some(Self {
             country: country.id,
+            preferred_home,
             fresh: early,
             owner: club.id,
             player: p.id,
@@ -419,22 +545,28 @@ impl Invitations {
             .filter(|s| s.keep(day, row.reason, self.listed))
             .unwrap_or_else(|| PlacementSearch::new(row.reason, self.listed, day));
         search.reviewed = day;
+        search.listed = self.listed;
         let funds = if search.unanswered && allow_bonus {
             StartBonus::funds(owner)
         } else {
             0
         };
-        LoanLook::new(day, LoanRoute::Invitation, self.player, self.owner, 0).outreach(
-            Outreach::Review {
-                keeper: self.request.position.is_goalkeeper(),
-                jobs: self.places.len(),
-                reason: self.reason,
-            },
-        );
+        let look = LoanLook::new(day, LoanRoute::Invitation, self.player, self.owner, 0);
+        look.preference(self.request);
+        look.outreach(Outreach::Review {
+            keeper: self.request.position.is_goalkeeper(),
+            jobs: self.places.len(),
+            reason: self.reason,
+        });
         let mut places = self.places;
         search.shortlist(&mut places, self.fresh);
         let mut contacted = 0;
         let mut commitment = None;
+        let mut obstacle = match self.reason {
+            "parent_hold" | "home_role" => Obstacle::Owner,
+            "no_owner_reading" => Obstacle::Evidence,
+            _ => Obstacle::Vacancy,
+        };
         let invitation = if !places.is_empty() && round.needs_refresh(self.owner) {
             Invitation::new(data, self.owner, self.player, day).map(Box::new)
         } else {
@@ -450,6 +582,7 @@ impl Invitations {
                     funds,
                     round,
                 );
+                obstacle = reply.obstacle(obstacle);
                 if !matches!(reply, Reply::Skipped(_)) {
                     search.contacts.insert(place.club, (day, reply));
                     contacted += 1;
@@ -472,8 +605,16 @@ impl Invitations {
         {
             if let Some(cap) = commitment {
                 owner.transfer_plan.loan_commitments += u64::from(cap);
-            } else if contacted > 0 {
-                search.unanswered = true;
+            } else if !self.fresh || contacted > 0 {
+                search.unanswered |= contacted > 0;
+                if let Some(p) = owner
+                    .teams
+                    .teams
+                    .iter_mut()
+                    .find_map(|team| team.players.find_mut(self.player))
+                {
+                    p.mind.career.history.stalled(obstacle, day);
+                }
             }
             owner
                 .transfer_plan
@@ -603,6 +744,7 @@ impl LoanPipeline {
                 Invitations::prepare(country, club, c, market, &fresh, day)
             })
             .collect();
+        Invitations::match_requests(&mut batch, data);
         round.prepare(
             data,
             day,
@@ -639,6 +781,8 @@ impl LoanVisit {
         let p = team.players.find(self.player)?;
         let job = PlacementRequest::of(parent, p.id)?;
         let country = data.country(market)?;
+        let (_, close) = TransferWindowManager::for_country(market, &country.code, day)
+            .current_window_dates(market, day)?;
         let club = country.club(self.borrower)?;
         if !self.same_registration(p, team)
             || !p.statuses.has(PlayerStatusType::Loa)
@@ -698,6 +842,17 @@ impl LoanVisit {
                 observer: self.observer,
                 assessed: self.assessed(),
             });
+            if !self.assessed() {
+                let until = job.preference.map_or(close, |v| v.expires.min(close));
+                if self.replace_miss(club, p, team, day, until) {
+                    look.outreach(Outreach::LeadEnded("replacement_booked"));
+                } else {
+                    // Retain a dated answer to repeated invitations. The observer
+                    // is free and the failed visit supplies no reading.
+                    self.answered = true;
+                    look.outreach(Outreach::LeadEnded("missed_observation"));
+                }
+            }
         }
         Some(self.assessed())
     }
@@ -708,6 +863,18 @@ mod tests {
     use super::*;
     use crate::club::player::mind::access::{Blockage, CareerAccess};
     use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
+
+    #[test]
+    fn an_unknown_reserve_can_earn_a_visit_but_a_poor_reading_stands() {
+        let unknown = Invitation::scouting_priority(None, 115);
+        assert_eq!(unknown, Some(0));
+        assert_eq!(Invitation::scouting_priority(Some(95), 115), None);
+        assert!(Invitation::scouting_priority(Some(116), 115) > unknown);
+        assert!(
+            Invitation::scouting_priority(Some(125), 115)
+                > Invitation::scouting_priority(Some(116), 115)
+        );
+    }
 
     #[test]
     fn a_fresh_opening_does_not_restart_the_weekly_search() {
@@ -732,6 +899,9 @@ mod tests {
         search.shortlist(&mut fresh, true);
         assert_eq!(fresh[0].club, 20);
         let mut second = openings.clone();
+        let next = day + Duration::days(7);
+        assert!(search.keep(next, search.purpose, next));
+        assert!(!search.keep(next, LoanOutReason::FinancialRelief, next));
         search.shortlist(&mut second, false);
         assert_eq!(second.len(), 6);
         assert_eq!(second[0].club, 7);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::club::player::mind::access::campaign::{CampaignDates, NextAction};
 use crate::club::player::model::usage::DevelopmentGame;
 use crate::club::team::fitness::fixture_window::FixtureRun;
 use crate::transfers::tests::kit::TestClub;
@@ -9,6 +10,19 @@ use chrono::Duration;
 
 struct Academy;
 impl Academy {
+    fn unused(p: &mut Player, owner: u32) {
+        // The general squad fixture supplies eight senior displays.
+        p.statistics = Default::default();
+        let last = TestDate::today() - Duration::days(7);
+        let first = last - Duration::days(280);
+        let mut run = CampaignDates::first(2025, first);
+        p.contract.as_mut().unwrap().started = Some(first);
+        p.account_for_season(owner, first, run, true, false);
+        run.played(last, true);
+        run.closed = true;
+        p.account_for_season(owner, last, run, true, false);
+    }
+
     fn player(id: u32, shirt: Shirt, age: u8, level: u8) -> Player {
         TestPlayer::new(id)
             .age(age)
@@ -42,6 +56,113 @@ impl Academy {
             minutes,
         }
     }
+}
+
+#[test]
+fn owner_reopens_an_advertised_keeper_and_a_youth_regular_once() {
+    let day = TestDate::today();
+    let mut club = Academy::crowded();
+    let team = &mut club.teams.teams[1];
+    let keeper = team.players.find_mut(23).unwrap();
+    keeper.last_transfer_date = Some(day - Duration::days(300));
+    keeper.statuses.add(day, PlayerStatusType::Loa);
+    Academy::unused(keeper, 1);
+    let mut wide = Academy::player(71, Shirt::MidfielderLeft, 19, 84);
+    Academy::unused(&mut wide, 1);
+    wide.mind
+        .career
+        .history
+        .campaign
+        .as_mut()
+        .unwrap()
+        .usage
+        .youth = 25;
+    for i in 1..=8 {
+        wide.record_development_match(Academy::game(i * 7, 90));
+    }
+    team.players.add(wide);
+    for _ in 0..2 {
+        club.review_career_access(day);
+    }
+    for id in [23, 71] {
+        let p = club.teams.find(20).unwrap().players.find(id).unwrap();
+        let c = p.mind.career.history.campaign.unwrap();
+        if id == 23 {
+            // The coach is finding a game for an idle youngster. He has
+            // neither demanded first-team football nor relaxed his terms.
+            assert!(p.mind.career.history.preference.is_none());
+            assert!(
+                !p.mind
+                    .career
+                    .objective
+                    .is_some_and(|o| o.accepts_placement())
+            );
+            assert_eq!(p.mind.career.history.waiting_days, 0);
+        }
+        assert_eq!(c.reviewed, Some(day));
+        assert_eq!(
+            c.decision.unwrap().action,
+            NextAction::SeekLoan,
+            "{id} {:?} {:?}",
+            p.mind.career.objective,
+            p.mind.career.history.home
+        );
+        assert_eq!(
+            club.transfer_plan
+                .loan_out_candidates
+                .iter()
+                .filter(|c| c.player_id == id)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn campaign_checks_recovery_control_and_an_existing_loan_before_staging() {
+    let day = TestDate::today();
+    let mut club = Academy::crowded();
+    for (id, owner) in [(22, 9), (23, 1), (24, 1)] {
+        let p = club.teams.teams[1].players.find_mut(id).unwrap();
+        Academy::unused(p, owner);
+        if id == 23 {
+            p.player_attributes.is_injured = true;
+        }
+        if id == 24 {
+            p.contract.as_mut().unwrap().expiration = day + Duration::days(45);
+        }
+    }
+    club.review_career_access(day);
+    for (id, expected) in [
+        (22, NextAction::ReviewSpell),
+        (23, NextAction::Recover),
+        (24, NextAction::ReviewContract),
+    ] {
+        let p = club.teams.find(20).unwrap().players.find(id).unwrap();
+        let d = p.mind.career.history.campaign.unwrap().decision.unwrap();
+        assert_eq!(d.action, expected);
+        assert!(d.due > day);
+        assert!(
+            !club
+                .transfer_plan
+                .loan_out_candidates
+                .iter()
+                .any(|r| r.player_id == id)
+        );
+    }
+    club.teams.teams[1]
+        .players
+        .find_mut(23)
+        .unwrap()
+        .player_attributes
+        .is_injured = false;
+    club.review_career_access(day + Duration::days(7));
+    assert!(
+        club.transfer_plan
+            .loan_out_candidates
+            .iter()
+            .any(|r| r.player_id == 23)
+    );
 }
 
 #[test]
@@ -87,7 +208,7 @@ fn access_requires_a_settled_available_player_and_an_established_programme() {
 fn an_injured_keeper_does_not_count_as_cover_but_his_return_reopens_the_request() {
     let day = TestDate::today();
     let mut deputy = Academy::player(71, Shirt::Goalkeeper, 26, 90);
-    deputy.contract.as_mut().unwrap().started = Some(day - Duration::days(120));
+    Academy::unused(&mut deputy, 1);
     deputy.happiness.starter_ratio = 0.0;
     deputy.happiness.appearances_tracked = 12;
     deputy.happiness.eligible_official_matches_since_join = 12;
@@ -101,6 +222,17 @@ fn an_injured_keeper_does_not_count_as_cover_but_his_return_reopens_the_request(
     let players = &mut club.teams.main_mut().unwrap().players;
     let p = players.find(71).unwrap();
     assert!(p.mind.career.history.home.cover);
+    assert_eq!(
+        p.mind
+            .career
+            .history
+            .campaign
+            .unwrap()
+            .decision
+            .unwrap()
+            .action,
+        NextAction::Cover(Shirt::Goalkeeper, Some(73))
+    );
     assert!(!p.open_to_placement(day));
     assert_eq!(p.mind.career.history.unresolved, Some(day));
     players.find_mut(73).unwrap().player_attributes.is_injured = false;
@@ -109,7 +241,98 @@ fn an_injured_keeper_does_not_count_as_cover_but_his_return_reopens_the_request(
     let p = club.teams.main().unwrap().players.find(71).unwrap();
     assert!(!p.mind.career.history.home.cover);
     assert!(p.open_to_placement(next));
+    assert!(
+        club.transfer_plan
+            .loan_out_candidates
+            .iter()
+            .any(|r| r.player_id == 71)
+    );
     assert_eq!(p.mind.career.history.unresolved, Some(day));
+}
+
+#[test]
+fn a_delivered_trial_survives_the_weekly_review_after_expiry() {
+    let day = TestDate::today();
+    let mut club = Academy::crowded();
+    club.teams.main_mut().unwrap().fixture_window.domestic =
+        FixtureRun::dated(&[day + Duration::days(10)], &[], 0.5);
+    let p = club.teams.teams[1].players.find_mut(23).unwrap();
+    Academy::unused(p, 1);
+    p.mind.career.football.role_trial = Some((Shirt::Goalkeeper, day + Duration::days(21)));
+    club.review_career_access(day);
+    let p = club.teams.teams[1].players.find_mut(23).unwrap();
+    p.mind.career.history.home.trial.as_mut().unwrap().starts = 2;
+    club.review_career_access(day + Duration::days(22));
+    let h = club.teams.teams[1]
+        .players
+        .find(23)
+        .unwrap()
+        .mind
+        .career
+        .history;
+    assert_eq!(
+        h.campaign.unwrap().decision.unwrap().action,
+        NextAction::Played
+    );
+    assert!(h.home.trial.is_none() && h.missed_trial.is_none());
+}
+
+#[test]
+fn losing_the_only_home_fixture_ends_a_trial_without_recycling_it() {
+    let day = TestDate::today();
+    let mut club = Academy::crowded();
+    let team = club.teams.main_mut().unwrap();
+    team.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(10)], &[], 0.5);
+    let p = club.teams.teams[1].players.find_mut(23).unwrap();
+    Academy::unused(p, 1);
+    p.mind.career.football.role_trial = Some((Shirt::Goalkeeper, day + Duration::days(21)));
+    club.review_career_access(day);
+    let decision = |c: &Club| {
+        c.teams.teams[1]
+            .players
+            .find(23)
+            .unwrap()
+            .mind
+            .career
+            .history
+            .campaign
+            .unwrap()
+            .decision
+            .unwrap()
+    };
+    assert_eq!(decision(&club).action, NextAction::Trial(Shirt::Goalkeeper));
+    club.teams.main_mut().unwrap().fixture_window = Default::default();
+    for week in [1, 2, 3] {
+        club.review_career_access(day + Duration::weeks(week));
+        assert_eq!(decision(&club).action, NextAction::SeekLoan);
+    }
+}
+
+#[test]
+fn regular_senior_b_starts_justify_a_dated_review() {
+    let day = TestDate::today();
+    let mut club = Academy::crowded();
+    let team = &mut club.teams.teams[1];
+    team.team_type = TeamType::B;
+    team.league_reputation = 4000;
+    team.league_id = Some(2);
+    team.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(5)], &[], 0.5);
+    let p = team.players.find_mut(23).unwrap();
+    Academy::unused(p, 1);
+    let record = p.mind.career.history.campaign.as_mut().unwrap();
+    record.fixtures = 30;
+    record.usage.other.starts = 20;
+    club.review_career_access(day);
+    let h = club.teams.teams[1]
+        .players
+        .find(23)
+        .unwrap()
+        .mind
+        .career
+        .history;
+    let decision = h.campaign.unwrap().decision.unwrap();
+    assert_eq!(decision.action, NextAction::SeniorReserve);
+    assert!(decision.due > day && h.unresolved.is_some());
 }
 
 #[test]

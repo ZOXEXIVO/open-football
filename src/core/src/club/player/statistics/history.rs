@@ -1155,6 +1155,12 @@ impl PlayerStatisticsHistory {
         // record the return against it.
         let parent_seq = self.restore_parent_spell_on_return(parent, date);
         self.record_return_event(parent_seq, date, cause);
+        if let Some(spell) = self.completed_loans.last_mut()
+            && spell.ended == date
+            && spell.returned.is_some_and(|reason| reason.cause() == cause)
+        {
+            spell.parent_seq = Some(parent_seq);
+        }
         if let Some(loan) = self.registrations.finish_loan(date) {
             loan.restored = Some(LoanReturn {
                 parent_seq,

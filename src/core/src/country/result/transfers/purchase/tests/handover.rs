@@ -153,6 +153,8 @@ fn settlement_r05() {
         .unwrap()
         .loan_recall_available_after = Some(January::today());
     let date = TestDate::on(2027, 1, 15);
+    use crate::transfers::loan::returning::ReturnPlan;
+    ReturnPlan::lost_starter(&mut data, 1, 44, date);
     CountryResult::process_loan_recalls(&mut data, 1, date);
     Delivery::settle(&mut data, date);
     let (p, team) = data.player_with_team(44).unwrap();

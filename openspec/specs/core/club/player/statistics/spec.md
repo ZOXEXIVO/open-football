@@ -75,7 +75,7 @@ For a senior continental club fixture the record SHALL retain the competition, f
 
 ### Requirement: A loan return records its cause and the parent spell it restores
 
-When a loan ends, the player's record SHALL store the effective return date, cause (end of spell, recall or cancellation) and the parent spell restored by that return. The association SHALL survive season rollover, squad changes and a later loan. A recorded return SHALL take precedence over inferred dates. A legacy record without the marker SHALL remain readable using the best recorded chronology.
+When a player returns from loan, his record SHALL retain the scheduled end when known, effective return date, cause and the parent spell restored by that return. The cause SHALL distinguish contractual expiry, an agreed borrower return, a parent recall for persistent underuse, a parent recall for emergency cover and an editor cancellation. Each automated early return SHALL retain the initiating club, intended first-team role and evidence used at the time. For underuse this includes known eligible first-team opportunities, minutes played, any agreed share and the review dates. For an emergency this includes the uncovered position and fixture. A later evaluation of his performances SHALL remain separate. The association SHALL survive season rollover, squad changes and a later loan. A recorded return SHALL take precedence over inferred dates. A legacy record without the marker SHALL remain readable using the best recorded chronology.
 
 A qualifying return SHALL place the parent above the final borrower row when they share the same latest campaign. A higher borrower season keeps priority over a lower return season, including while the parent is current. A return event alone SHALL NOT make a closed, empty parent registration visible, move a pre-loan appearance above the loan or give a later club the protection of the first career record.
 
@@ -120,6 +120,21 @@ A qualifying return SHALL place the parent above the final borrower row when the
 - **WHEN** a player returns from A through cancellation and leaves for B that day within the same campaign
 - **THEN** the career records the cancellation of A and places B above A without an empty parent stop between them
 - **AND** any later recall from B retains its own cause and cannot reorder A above B
+
+#### Scenario: The same clubs arrange two loans
+
+- **WHEN** a borrower returns a player for lack of minutes and the parent recalls him for emergency cover during a later loan to the same club
+- **THEN** each registration keeps its own dates, decision and evidence even if both restore the same parent spell
+
+#### Scenario: The player also played at youth level
+
+- **WHEN** the player records five youth appearances and zero first-team minutes before an early return
+- **THEN** his playing record retains the youth games while the decision records zero delivered first-team minutes
+
+#### Scenario: An older return has no specific reason
+
+- **WHEN** an earlier record shows the loan ended before the agreed date with only a generic end marker
+- **THEN** the record preserves the dates without assigning a club, sporting reason or editor action to the return
 
 ### Requirement: Career-history visibility is evidence-based
 

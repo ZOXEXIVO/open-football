@@ -1218,6 +1218,9 @@ impl Player {
     ///
     /// The club's marketing decision does not answer his request.
     fn first_team_football_ask(&self, now: NaiveDate) -> Option<FirstTeamFootballAsk> {
+        if !self.can_seek_football_move(now) {
+            return None;
+        }
         let contract = self.contract.as_ref()?;
         if self.mind.career.history.unresolved.is_some()
             && let Some(aim) = self.mind.career.objective
@@ -1978,7 +1981,7 @@ mod career_desire_tests {
         PlayerStatCompetitionKind, TransferInterestEvidence, TransferInterestSource,
         TransferInterestStage,
     };
-    use chrono::NaiveDate;
+    use chrono::{Months, NaiveDate};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -2031,7 +2034,7 @@ mod career_desire_tests {
             ..Default::default()
         };
         let birth = today
-            .checked_sub_signed(chrono::Duration::days(age as i64 * 365))
+            .checked_sub_months(Months::new(u32::from(age) * 12))
             .unwrap();
         let mut p = PlayerBuilder::new()
             .id(1)

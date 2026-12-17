@@ -22,6 +22,7 @@ impl Player {
 
     /// A week passed — for every player, fit, injured or without a club.
     pub fn process_development(&mut self, now: NaiveDate) {
+        self.draw_blueprint(now);
         self.development.ledger.roll(now);
         let age = DateUtils::age_in_years(self.birth_date, now);
         let worked = self.development.layoff.close_week();

@@ -3,19 +3,24 @@
 use crate::club::board::mandate::PlannedShirt;
 use std::array::from_fn;
 
+use super::vacancies::Vacancies;
 use super::youth::YouthRecruitment;
 use crate::TeamType;
 use crate::club::board::mandate::{MandatePurpose, ProspectDestination};
+use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::TransferListingType;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::offer::ArrivalTerm;
+use crate::transfers::loan::LoanTerm;
+use crate::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline, LoanSupport};
 use crate::transfers::market::ClauseTrigger;
 use crate::transfers::pipeline::{LoanOutReason, RecruitmentHorizon};
 use crate::transfers::pipeline::{LoanOutStatus, TransferNeedReason, TransferRequestStatus};
 use crate::transfers::value::UpgradeMath;
+use crate::transfers::view::club::ArrivalObstacle;
 use crate::transfers::view::{
     club::{ArrivalRoom, ClubView, LoanRegistration},
     player::PlayerView,
@@ -38,6 +43,8 @@ struct Placement {
 
 #[derive(Clone, Copy, Debug)]
 struct PlacementTerms {
+    choice: Option<LoanPreference>,
+    look: LoanLook,
     position: PlayerPositionType,
     support: LoanSupport,
     subsidy: f32,
@@ -47,15 +54,23 @@ struct PlacementTerms {
 #[derive(Default)]
 struct BorrowerBookings {
     players: FxHashSet<u32>,
-    football: [f32; Group::COUNT],
+    football: Vec<(ArrivalTerm, BorrowerPlayingTime)>,
 }
 
 impl BorrowerBookings {
-    fn reserve(&mut self, id: u32, role: Option<&BorrowerPlayingTime>) {
+    fn reserve(&mut self, id: u32, role: Option<&BorrowerPlayingTime>, dates: ArrivalTerm) {
         if self.players.insert(id)
             && let Some(role) = role
         {
-            self.football[role.position.position_group().index()] += role.share;
+            self.football.push((dates, role.clone()));
+        }
+    }
+
+    fn apply(&self, jobs: &mut Vacancies, term: ArrivalTerm) {
+        for (dates, role) in &self.football {
+            if dates.overlaps(term) {
+                jobs.reserve(role);
+            }
         }
     }
 }
@@ -64,6 +79,7 @@ impl BorrowerBookings {
 /// an empty shirt; a full one needs a player who can challenge the incumbent.
 #[derive(Clone, Copy, Debug)]
 struct Borrower {
+    jobs: Vacancies,
     room: ArrivalRoom,
     term: ArrivalTerm,
     country_id: u32,
@@ -77,6 +93,25 @@ struct Borrower {
 }
 
 impl Borrower {
+    fn alternative(&self, job: PlacementTerms) -> Option<LoanDuty> {
+        let preference = job.choice?;
+        let term = LoanTerm {
+            start: self.term.start,
+            end: self.term.end?,
+        };
+        [LoanDuty::Rotation, LoanDuty::Deputy, LoanDuty::InjuryCover]
+            .into_iter()
+            .find(|&d| {
+                let mut dates = term;
+                if d == LoanDuty::InjuryCover
+                    && let Some(back) = self.jobs.relief[job.position.position_group().index()]
+                {
+                    dates.end = dates.end.min(back);
+                }
+                self.jobs.open(d, job.position) && preference.considers(d, dates)
+            })
+    }
+
     /// A club with several centre-backs can still need a right-back.
     /// The receiving coach checks the actual slot before offering terms.
     fn threshold(&self, group: Group, job: Option<PlacementTerms>, level: u8) -> u8 {
@@ -113,6 +148,10 @@ impl Borrower {
             return None;
         }
         let mut levels: [Vec<u8>; Group::COUNT] = Default::default();
+        let mut jobs = Vacancies::read(country, team, term, date);
+        if let Some(bookings) = bookings {
+            bookings.apply(&mut jobs, term);
+        }
         for player in team.players.iter() {
             levels[player.position().position_group().index()]
                 .push(AbilityEstimator::observable_level(player));
@@ -123,9 +162,7 @@ impl Borrower {
             let levels = &mut levels[group.index()];
             levels.sort_unstable_by(|a, b| b.cmp(a));
             strongest[group.index()] = levels.first().copied().unwrap_or(0);
-            if bookings
-                .is_some_and(|b| b.football[group.index()] + 0.5 > group.typical_starters() as f32)
-            {
+            if jobs.held[group.index()] + 0.5 > group.typical_starters() as f32 {
                 floor[group.index()] = u8::MAX;
                 continue;
             }
@@ -135,6 +172,11 @@ impl Borrower {
                 .unwrap_or(0);
         }
         let mut looking = [false; Group::COUNT];
+        looking[Group::Goalkeeper.index()] =
+            jobs.open(LoanDuty::Deputy, PlayerPositionType::Goalkeeper);
+        for (index, back) in jobs.relief.iter().enumerate() {
+            looking[index] |= back.is_some();
+        }
         let mut requested = [u8::MAX; PlayerPositionType::ALL.len()];
         for request in &club.transfer_plan.transfer_requests {
             if matches!(
@@ -151,6 +193,7 @@ impl Borrower {
         }
         Some(Self {
             id: club.id,
+            jobs,
             looking,
             requested,
             loan_budget: (club.finance.balance.balance.max(0) as f64 * 0.15).min(500_000.0),
@@ -284,21 +327,26 @@ impl DevelopmentMarket {
             bookings
                 .entry(negotiation.buying_club_id)
                 .or_default()
-                .reserve(negotiation.player_id, role);
+                .reserve(negotiation.player_id, role, negotiation.shirt_term());
         }
         for (&(buyer, id), arrival) in &country.transfer_market.pool_arrivals {
-            bookings
-                .entry(buyer)
-                .or_default()
-                .reserve(id, arrival.playing_time.as_ref());
+            bookings.entry(buyer).or_default().reserve(
+                id,
+                arrival.playing_time.as_ref(),
+                arrival.term,
+            );
         }
         for club in &country.clubs {
             for player in club.teams.iter().flat_map(|team| team.players.iter()) {
                 if let Some(agreement) = player.pending_pre_contract() {
-                    bookings
-                        .entry(agreement.to_club_id)
-                        .or_default()
-                        .reserve(player.id, agreement.playing_time.as_ref());
+                    bookings.entry(agreement.to_club_id).or_default().reserve(
+                        player.id,
+                        agreement.playing_time.as_ref(),
+                        ArrivalTerm::permanent(
+                            player.contract.as_ref().map_or(date, |c| c.expiration),
+                            agreement.contract_years,
+                        ),
+                    );
                 }
                 let Some(loan) = &player.contract_loan else {
                     continue;
@@ -747,6 +795,8 @@ impl<'a> DevelopmentCapacity<'a> {
                 FormattingUtils::round_fee(l.asking_price.amount * LoanMoney::OFFER_SHARE)
             });
         self.placement = Some(PlacementTerms {
+            choice: player.mind.career.history.preference,
+            look: LoanLook::new(date, LoanRoute::Destination, player.id, self.owner, 0),
             position: player.position(),
             support: player.loan_support(date),
             subsidy: player.loan_subsidy(),
@@ -754,7 +804,16 @@ impl<'a> DevelopmentCapacity<'a> {
         });
         let group = player.position().position_group().index();
         self.groups[group].waiting = 0;
+        // A prospect budget sets aside a destination per signing. A real
+        // application is assessed against the duties and registration room.
+        self.groups[group].occupied.clear();
         self.workload = 0.0;
+        if let Some(last) = player.mind.career.history.last_loan
+            && last.disappointed()
+            && (0..=365).contains(&(date - last.ended).num_days())
+        {
+            self.groups[group].occupied.insert(last.club);
+        }
         for spell in player.statistics_history.completed_loans.iter().rev() {
             if (0..=365).contains(&(date - spell.ended).num_days())
                 && spell.assessment.is_some_and(|a| a.underused)
@@ -826,6 +885,20 @@ impl<'a> DevelopmentCapacity<'a> {
         places
     }
 
+    fn terms(&self, value: f64) -> (LoanSupport, f32, f64) {
+        if let Some(job) = self.placement {
+            return (job.support, job.subsidy, job.fee);
+        }
+        let subsidy = LoanMoney::parent_desire(
+            PathwayStage::LoanOut,
+            Some(LoanOutReason::DevelopmentPathway),
+        );
+        let fee = FormattingUtils::round_fee(
+            LoanPipeline::development_loan_fee(value) * LoanMoney::OFFER_SHARE,
+        );
+        (LoanSupport::default(), subsidy, fee)
+    }
+
     pub(crate) fn destinations(
         &self,
         group: Group,
@@ -835,31 +908,37 @@ impl<'a> DevelopmentCapacity<'a> {
         value: f64,
     ) -> impl Iterator<Item = ProspectDestination> + '_ {
         let project = &self.groups[group.index()];
-        let subsidy = LoanMoney::parent_desire(
-            PathwayStage::LoanOut,
-            Some(LoanOutReason::DevelopmentPathway),
-        );
-        let fee = FormattingUtils::round_fee(
-            LoanPipeline::development_loan_fee(value) * LoanMoney::OFFER_SHARE,
-        );
-        let (support, subsidy, fee) = self
-            .placement
-            .map_or((LoanSupport::default(), subsidy, fee), |job| {
-                (job.support, job.subsidy, job.fee)
-            });
+        let (support, subsidy, fee) = self.terms(value);
         self.borrowers
             .iter()
             .filter_map(move |b| {
-                let floor = b.threshold(group, self.placement, level);
+                let record = |check| {
+                    if let Some(job) = self.placement {
+                        LoanLook {
+                            borrower: b.id,
+                            ..job.look
+                        }
+                        .record(check);
+                    }
+                };
+                let alternative = self.placement.and_then(|job| b.alternative(job));
+                let ordinary = b.threshold(group, self.placement, level);
+                let floor = if alternative.is_some() {
+                    ordinary.min(level)
+                } else {
+                    ordinary
+                };
                 if self.workload + 1.0 > self.staff_places
                     || project.occupied.contains(&b.id)
                     || level.saturating_add(5) < floor
-                    || !BorrowerPositionDepth::suitable_standard(
-                        b.strongest[group.index()],
-                        level,
-                        project.home_best,
-                    )
+                    || alternative.is_none()
+                        && !BorrowerPositionDepth::suitable_standard(
+                            b.strongest[group.index()],
+                            level,
+                            project.home_best,
+                        )
                 {
+                    record(LoanCheck::NoRole);
                     return None;
                 }
                 let mut wage = support.split(salary, b.reputation, subsidy).0;
@@ -874,32 +953,52 @@ impl<'a> DevelopmentCapacity<'a> {
                             .map(|club| ArrivalRoom::read(c, club, 0, b.term))
                     })
                     .unwrap_or(b.room);
-                let through = b.term.end?;
+                let mut through = b.term.end?;
+                if alternative == Some(LoanDuty::InjuryCover) {
+                    through = through.min(b.jobs.relief[group.index()]?);
+                }
                 let advantage = (f32::from(level) - f32::from(floor)) / 65.0;
                 // The project can recover its investment through first-team service or resale.
                 // A borrower buying a season of football negotiates against its own loan budget.
+                let fee = support.quote(b.id, fee, through);
                 if self.placement.is_some() && fee > b.loan_budget {
+                    record(LoanCheck::FeeBudget);
                     return None;
                 }
                 let fee = fee.min(b.loan_budget);
-                let projected_share = (0.50 + advantage).clamp(0.35, 0.85);
+                let projected_share = if alternative == Some(LoanDuty::Deputy)
+                    && (ordinary > level || b.jobs.starter)
+                {
+                    f32::from(b.jobs.cup) / (through - b.term.start).num_weeks().max(1) as f32
+                } else {
+                    (0.50 + advantage).clamp(0.35, 0.85)
+                };
                 if !room.admits(passport, fee, wage)
                     && support.available(b.id, fee, through)
                     && support.regular(projected_share, 0.0)
                 {
                     wage = 0;
                 }
-                room.admits(passport, fee, wage)
-                    .then(|| ProspectDestination {
-                        country: b.country_id,
-                        club: b.id,
-                        group,
-                        borrower_wage: wage,
-                        loan_fee: fee.round() as u32,
-                        projected_share,
-                        available_from: b.term.start,
-                        through,
-                    })
+                if let Some(block) = room.obstacle(passport, fee, wage) {
+                    record(match block {
+                        ArrivalObstacle::Fee => LoanCheck::FeeBudget,
+                        ArrivalObstacle::Wage => LoanCheck::WageBudget,
+                        ArrivalObstacle::Foreign => LoanCheck::ForeignLimit,
+                        ArrivalObstacle::Squad => LoanCheck::FullSquad,
+                    });
+                    return None;
+                }
+                record(LoanCheck::ProjectedRole);
+                Some(ProspectDestination {
+                    country: b.country_id,
+                    club: b.id,
+                    group,
+                    borrower_wage: wage,
+                    loan_fee: fee.round() as u32,
+                    projected_share,
+                    available_from: b.term.start,
+                    through,
+                })
             })
             .skip(project.waiting)
     }
@@ -955,6 +1054,128 @@ mod tests {
     use crate::transfers::deal::{TransferNegotiation, TransferOffer};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
     use crate::{PlayerClubContract, PlayerPlan, PlayerPositionType};
+
+    #[test]
+    fn a_deputy_can_find_another_job_at_the_same_club_without_a_purchase_brief() {
+        use crate::PlayerSquadStatus;
+        use crate::club::player::mind::objective::loans::LoanPreference;
+        use crate::club::staff::coach::projection::BorrowerPlayingTime;
+        use crate::league::{DomesticCup, ScheduleItem, ScheduleTour};
+        use chrono::Duration;
+        let day = TestDate::today();
+        let end = day + Duration::days(365);
+        let keeper = PlayerPositionType::Goalkeeper;
+        let mut starter = TestPlayer::new(21)
+            .position(keeper)
+            .ability(142)
+            .proven()
+            .fit()
+            .build();
+        let mut loan = PlayerClubContract::new_loan(1000, end, 1, 1, 2);
+        loan.loan_playing_time = Some(BorrowerPlayingTime {
+            position: keeper,
+            position_slot: 0,
+            share: 0.70,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        starter.contract_loan = Some(loan);
+        let mut c = TestCountry::new(1)
+            .clubs(vec![
+                TestClub::new(1).build(),
+                TestClub::new(2).players(vec![starter]).build(),
+                TestClub::new(3).build(),
+                TestClub::new(4).build(),
+            ])
+            .build();
+        let mut cup = DomesticCup::new(TestCountry::new(3).build().leagues.leagues.remove(0));
+        let mut tour = ScheduleTour::new(1, 1);
+        let id = c.clubs[1].teams.main().unwrap().id;
+        tour.items.push(ScheduleItem::new(
+            3,
+            "cup".into(),
+            id,
+            500,
+            (day + Duration::weeks(8)).and_hms_opt(15, 0, 0).unwrap(),
+            None,
+        ));
+        cup.league.schedule.tours.push(tour);
+        c.domestic_cup = Some(cup);
+        let mut player = TestPlayer::new(22)
+            .position(keeper)
+            .ability(129)
+            .proven()
+            .fit()
+            .build();
+        player.mind.career.history.preference = Some(LoanPreference {
+            preferred: LoanDuty::Starter,
+            alternative: Some(LoanDuty::Deputy),
+            short_cover: false,
+            lower_division: None,
+            offered: day,
+            expires: end,
+            through: end,
+        });
+        let places = |country: &Country| {
+            let market = DevelopmentMarket::countries([country], day);
+            let cap =
+                DevelopmentCapacity::read(&country.clubs[0], Some(country), &market, Some(22), day)
+                    .for_placement(&player, day);
+            cap.destinations(Group::Goalkeeper, 126, 1, 0, 0.)
+                .any(|p| p.club == 2)
+        };
+        assert!(places(&c));
+        c.domestic_cup = None;
+        assert!(!places(&c));
+    }
+
+    #[test]
+    fn two_keeper_duties_survive_the_group_screen_in_either_order() {
+        use crate::PlayerSquadStatus;
+        use chrono::Duration;
+        let day = TestDate::today();
+        let term = ArrivalTerm {
+            start: day,
+            end: Some(day + Duration::days(180)),
+        };
+        let next = ArrivalTerm {
+            start: term.end.unwrap(),
+            end: None,
+        };
+        let position = PlayerPositionType::Goalkeeper;
+        let starter = BorrowerPlayingTime {
+            position,
+            position_slot: 0,
+            share: 0.7,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        };
+        let deputy = BorrowerPlayingTime {
+            share: 2. / 30.,
+            status: PlayerSquadStatus::MainBackupPlayer,
+            ..starter.clone()
+        };
+        for (one, two, job) in [
+            (&starter, &deputy, LoanDuty::Deputy),
+            (&deputy, &starter, LoanDuty::Starter),
+        ] {
+            let mut bookings = BorrowerBookings::default();
+            bookings.reserve(71, Some(one), term);
+            bookings.reserve(71, Some(one), term);
+            let open = |b: &BorrowerBookings, period| {
+                let mut jobs = Vacancies {
+                    cup: 2,
+                    ..Default::default()
+                };
+                b.apply(&mut jobs, period);
+                jobs
+            };
+            assert!(open(&bookings, term).open(job, position));
+            bookings.reserve(72, Some(two), term);
+            for duty in [LoanDuty::Deputy, LoanDuty::Starter] {
+                assert!(!open(&bookings, term).open(duty, position));
+                assert!(open(&bookings, next).open(duty, position));
+            }
+        }
+    }
 
     #[test]
     fn a_development_place_requires_room_for_this_players_passport_and_loan_wage() {

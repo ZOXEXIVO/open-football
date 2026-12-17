@@ -582,14 +582,17 @@ impl PlayerTraining {
                 effects.readiness_change = 0.4;
             }
             TrainingType::GoalkeeperTraining => {
+                // Include receiving and playing out within the existing 0.21 repetitions.
                 for (key, reps) in [
-                    (SkillKey::GkHandling, 0.04),
-                    (SkillKey::GkReflexes, 0.04),
-                    (SkillKey::GkOneOnOnes, 0.025),
+                    (SkillKey::GkHandling, 0.035),
+                    (SkillKey::GkReflexes, 0.035),
+                    (SkillKey::GkOneOnOnes, 0.020),
                     (SkillKey::GkAerialReach, 0.02),
                     (SkillKey::GkCommandOfArea, 0.02),
                     (SkillKey::GkKicking, 0.02),
-                    (SkillKey::GkRushingOut, 0.015),
+                    (SkillKey::GkRushingOut, 0.010),
+                    (SkillKey::GkFirstTouch, 0.010),
+                    (SkillKey::GkPassing, 0.010),
                     (SkillKey::GkCommunication, 0.01),
                     (SkillKey::GkPunching, 0.01),
                     (SkillKey::GkThrowing, 0.01),
@@ -1654,13 +1657,22 @@ mod training_load_tests {
             TrainingType::GoalkeeperTraining,
             TrainingIntensity::Moderate,
         );
-        let work = PlayerTraining::train(&player, &coach, &s, d(2025, 9, 14), 0.6)
-            .effects
-            .work;
-        assert!(
-            work.reps(SkillKey::GkHandling) > 0.0 && work.reps(SkillKey::GkReflexes) > 0.0,
-            "core GK skills must be practised"
-        );
+        let effects = PlayerTraining::train(&player, &coach, &s, d(2025, 9, 14), 0.6).effects;
+        let work = effects.work;
+        assert_eq!(s.duration_minutes, 60);
+        assert_eq!(s.intensity, TrainingIntensity::Moderate);
+        assert!((work.total_reps() - 0.21).abs() < 0.00001);
+        assert_eq!(effects.physical_load_units, 20.);
+        assert_eq!(effects.high_intensity_share, 0.30);
+        for key in [
+            SkillKey::GkHandling,
+            SkillKey::GkReflexes,
+            SkillKey::GkKicking,
+            SkillKey::GkFirstTouch,
+            SkillKey::GkPassing,
+        ] {
+            assert!(work.reps(key) > 0., "missing {key:?}");
+        }
         for key in [SkillKey::Passing, SkillKey::Technique, SkillKey::FirstTouch] {
             assert_eq!(work.reps(key), 0.0, "GK session practised {key:?}");
         }

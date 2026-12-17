@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod careers;
 mod delivery;
 mod editor;
 mod retention;
@@ -696,15 +698,8 @@ impl TransferExecutor {
         if is_loan {
             // An earlier delivery in the same drain can have taken this shirt
             // since medical clearance. The buyer's own hold has been released.
-            if let Some(terms) = &transfer.personal_terms
-                && terms.playing_time.is_some()
-                && (data.country(buying_country_id).is_none_or(|country| {
-                    !ArrivalProjection::still_offered(country, buying_club_id, terms, date)
-                }) || data.club(selling_club_id).is_none_or(|parent| {
-                    !LoanPromise::matches_parent(parent, player_id, terms, date)
-                }))
-            {
-                Self::record_loan_obstacle(transfer, date, LoanCheck::RoleChanged);
+            if let Some(reason) = Self::loan_obstacle(data, transfer, date) {
+                Self::record_loan_obstacle(transfer, date, reason);
                 return false;
             }
             let already_on_loan = data
@@ -786,6 +781,32 @@ impl TransferExecutor {
             OwnerEnvelopeReservations::settle(country, id);
         }
         moved
+    }
+
+    fn loan_obstacle(
+        data: &SimulatorData,
+        transfer: &DeferredTransfer,
+        date: NaiveDate,
+    ) -> Option<LoanCheck> {
+        let t = transfer.personal_terms.as_ref()?;
+        if !t.honours_retention(transfer.fee, &transfer.offer_clauses)
+            || t.full_retention
+                && transfer
+                    .loan_future_fee
+                    .is_some_and(|(_, required)| required)
+        {
+            return Some(LoanCheck::TermsUnavailable);
+        }
+        t.playing_time.as_ref()?;
+        let buyer = transfer.buying_club_id;
+        if data.club(transfer.selling_club_id).is_none_or(|parent| {
+            !LoanPromise::matches_parent(parent, buyer, transfer.player_id, t, date)
+        }) {
+            return Some(LoanCheck::ParentRightsLost);
+        }
+        data.country(transfer.buying_country_id)
+            .is_none_or(|country| !ArrivalProjection::still_offered(country, buyer, t, date))
+            .then_some(LoanCheck::RoleChanged)
     }
 
     fn record_loan_obstacle(transfer: &DeferredTransfer, date: NaiveDate, reason: LoanCheck) {
@@ -1550,6 +1571,10 @@ impl TransferExecutor {
             .contract_loan
             .as_ref()
             .map(|loan| LoanRegistration::new(&player, loan));
+        let spell = player.loan_spell_id(buying_club_id);
+        if let Some(id) = spell {
+            buying_country.transfer_market.link_loan_receipt(id);
+        }
         let borrower = &mut buying_country.clubs[loan.buying_club_index];
         borrower.finance.pay_loan_fee(loan.loan_fee);
         registration.place(borrower, player, &buying_country.code, date);
@@ -1559,6 +1584,11 @@ impl TransferExecutor {
             date,
         );
         if let Some(parent) = data.country_mut(selling_country_id) {
+            if selling_country_id != buying_country_id
+                && let Some(id) = spell
+            {
+                parent.transfer_market.link_loan_receipt(id);
+            }
             parent
                 .transfer_market
                 .record_loan_registration(selling_club_id, player_id, contract);
@@ -2018,6 +2048,12 @@ impl ExecutionLookup {
             contract.loan_min_appearances = terms.loan_min_appearances;
             contract.loan_expected_fixtures = terms.loan_expected_fixtures;
             contract.loan_playing_time = terms.playing_time.clone();
+            if let Some(job) = terms.loan_job
+                && let Some(candidate) = terms.arrival_assessment
+                && candidate.level > 0
+            {
+                contract.loan_arrival_assessment = Some((job.term.start, candidate.level));
+            }
             if let Some(role) = terms.squad_status_promise {
                 let status = role.as_squad_status();
                 contract.squad_status = status.clone();

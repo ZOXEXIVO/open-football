@@ -3,9 +3,9 @@
 //! progress along his blueprint, at his plasticity, as much as he takes in,
 //! slowed as an attribute nears its ceiling and held inside his potential.
 //! Ceilings are his potential shared out by his blueprint, at the share his
-//! age holds; sessions and maturation fill them to what a player without
-//! football holds, and only matches, banked per family for his career by how
-//! well their standard fits him, open the rest. The weekly tick matures a
+//! age holds. Only matches open the extra share of each family, banked for
+//! his career by how well their standard fits him. Sessions can consolidate
+//! part of the technique he has earned that way. The weekly tick matures a
 //! growing body, takes what an ageing one no longer sustains and the edge an
 //! idle one loses. The ledger records every change by source for the census
 //! and for the narrow read the mind takes of him.
@@ -24,6 +24,7 @@ mod football;
 mod layoff;
 mod ledger;
 mod mentoring;
+mod opening;
 mod session;
 mod skills_array;
 mod state;

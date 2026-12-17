@@ -900,7 +900,7 @@ impl ForeignApproachPass {
                 &mut action.offer,
                 &mut action.mandate,
                 action.shortlist_request_id,
-                action.is_loan,
+                action.is_loan.then_some(action.selling_club_id),
                 true,
                 date,
             ) {

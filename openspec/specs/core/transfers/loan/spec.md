@@ -6,26 +6,38 @@ Prices and gates the loan market end to end: the three-party agreement score, th
 ## Requirements
 
 ### Requirement: A loan agreement is scored as a continuous product of four willingness factors
-The system SHALL price the plausibility of a loan deal as the product of the parent club's willingness to lend, the borrowing club's appetite, the player's consent, and financial affordability — each expressed on a 0 to 1 scale — rather than as a pass/fail checklist, and SHALL discard a pairing whose combined score falls below a minimum floor.
+The system SHALL score a loan by multiplying the parent's willingness to lend, the borrower's appetite, the player's consent and financial affordability, each on a scale from 0 to 1. Ordinary speculative pairings below 0.01 SHALL be discarded. For a current search authorised by both player and owner, a borrower with independent evidence for a real duty SHALL use a positive product for ranking when the stated playing and financial conditions can be met. That product alone SHALL NOT bar a supported proposal from consideration. A refusal, zero willingness, a failed eligibility stage or inadequate capacity SHALL still prevent agreement.
 
 #### Scenario: A pairing below the floor is dropped
-- **WHEN** the product of willingness, appetite, consent, and affordability for a loan pairing falls below 0.01
+- **WHEN** the product of willingness, appetite, consent, and affordability for an ordinary speculative pairing falls below 0.01
 - **THEN** the pairing is excluded from candidate lists as too implausible to represent
 
 #### Scenario: No single hard veto blocks a loan by itself
 - **WHEN** one of the four loan-agreement factors (say, borrower appetite) is low but not zero
-- **THEN** the overall pairing score is merely reduced, not automatically excluded, unless it falls below the floor
+- **THEN** the overall pairing score falls and the ordinary floor applies to speculative pairings
+
+#### Scenario: An actual offer overcomes a low estimate of interest
+
+- **WHEN** a borrower has a single preferred eligible candidate with a positive product below 0.01, its own observation supports the job, both player and owner have invited that role on affordable terms and the negotiation stage is open
+- **THEN** it opens talks within capacity and each party still decides on the resulting offer
+- **AND** an identical product without that evidence or authority cannot create talks
 
 ### Requirement: Loan guard checks convert eligibility into continuous discounts, not hard vetoes
-The system SHALL express most loan-eligibility checks (minutes-room, overqualification ceiling, foreign quota headroom) as continuous discounts to the loan's attractiveness rather than outright blocks, with a small set of explicit hard exceptions.
+The system SHALL apply continuous discounts for competition for minutes, overqualification and limited foreign quota headroom. It SHALL preserve binding registration and capacity limits and check the actual job against what the parties will accept. A keeper seeking regular starts SHALL require credible first-choice football. A keeper expressly open to deputy duties SHALL be assessed against the available work of a deputy.
 
 #### Scenario: Goalkeeper loan requires undisputed status
-- **WHEN** a goalkeeper is being considered for a loan and another goalkeeper at the borrowing club already outranks him by 8 or more ability points
-- **THEN** the loan is hard-blocked on the minutes gate, since a goalkeeper loan requires being the undisputed first choice
+- **WHEN** a keeper requires first choice and the established number one outranks him by at least eight ability points and leaves only occasional cup appearances
+- **THEN** the club cannot sign him on that request even with fully subsidised terms
 
 #### Scenario: Overqualification is discounted rather than blocked, except at the position-group cap
 - **WHEN** a loan candidate's ability exceeds the borrower's current best in that position by up to 25 points (or up to 40 for a genuinely developmental loanee)
-- **THEN** the loan is tolerated with reduced attractiveness rather than blocked, unless accepting a fourth body in that position group without sufficient ability margin, which is a hard block
+- **THEN** the borrower discounts the loan's attractiveness and blocks a fourth player in that group without sufficient ability margin
+
+#### Scenario: A real opening for a deputy
+
+- **WHEN** the number one is rated eight or more points above an available keeper, the club needs a deputy, he is assessed as ready for that job and the role offers competitive use the player and owner both accept
+- **THEN** the difference from the starter alone cannot prevent an approach or agreement
+- **AND** a spare registration slot without a credible senior opportunity cannot satisfy a search for games
 
 ### Requirement: Home-country loan destination is determined strictly by passport
 The system SHALL determine whether a loan destination counts as "home" for a player using only his nationality/passport country, never his current club's league or spoken language.
@@ -64,24 +76,22 @@ The system SHALL widen the pool of clubs a listed player is offered to as time p
 ### Requirement: A loan staged to clear a stranded listing carries the board's wage subsidy
 When a club stages a loan as the result of a stranded-listing review, the share of the player's wage the parent club
 keeps paying SHALL be the subsidy its board set at that review. The borrower SHALL pay a correspondingly smaller share,
-within the same bounds that limit every other loan wage split. A loan staged for any other purpose SHALL keep its
-existing per-purpose subsidy.
+within the same bounds that limit every other loan wage split. For another purpose the usual subsidy SHALL apply unless the owner explicitly approves different terms within its authority for that job. A playing-time request SHALL NOT override a board limit.
 
 #### Scenario: A more resolved board pays more of the wage
 - **WHEN** two otherwise identical stranded players are loaned to the same borrower, one staged with a higher board subsidy than the other
 - **THEN** the borrower pays a smaller share of the higher-subsidy player's wage, and the parent pays the rest
 
 #### Scenario: Other loans are unchanged
-- **WHEN** a player is loaned out for development, without any stranded-listing review
+- **WHEN** a player is loaned out for development, without a stranded-listing review or a separate funding decision
 - **THEN** the wage split uses the subsidy his loan purpose already implies
 
 ### Requirement: A player's consent to a loan is walled by his level floor
-The player's consent factor in a loan agreement SHALL be scaled by how far the borrower's division sits under his level
-floor:
+The player's consent factor SHALL use the same floor for the proposed duty and term as the initial approach and personal appraisal. The following scale SHALL apply to the distance below that floor.
 
 - unchanged at or above the floor
 - falling linearly across the refusal span
-- zero a full span under it, so the pairing falls below the agreement floor and is never offered
+- zero a full span under it, so the pairing cannot advance even through a supported search
 
 His age, his months on the market and his own plan already widen the floor, so they SHALL NOT relieve this term a
 second time. A destination country he knows nothing about SHALL remain a cost, relieved by resignation and by his plan,
@@ -98,7 +108,7 @@ and never a wall.
 
 #### Scenario: A strange country is not a wall
 - **WHEN** a borrower's division is at or above the player's floor, but in a country he has no familiarity with
-- **THEN** his consent is reduced but not zero
+- **THEN** unfamiliarity reduces his consent without eliminating it
 
 ### Requirement: A club does not lend a man it holds back
 
@@ -691,6 +701,10 @@ For a placement sought to resolve blocked development the parent SHALL specify t
 
 For a loan with an agreed first-team minutes share the owner SHALL compare competitive first-team minutes delivered with that share of eligible first-team opportunities over the spell. Reviews SHALL distinguish agreement delivery from performance quality and from any separate appearance minimum. After sufficient eligible evidence, a shortfall SHALL trigger a discussion of playing time and a further review. Continued shortfall SHALL trigger a decision on intervention or recall, subject to the contract, applicable dates, the player's wishes and a credible alternative. The owner SHALL retain the result for its next placement decision.
 
+For either club to end a loan for underuse, the clubs SHALL have discussed the problem after at least six eligible competitive first-team fixtures and reviewed it after at least three further eligible fixtures in the same spell. A missed conversation or a repeated review of the same games SHALL NOT count. For a signed share the player SHALL have received less than half the minutes due both over the spell and since the discussion. A smaller deficit can lead to further support or review. Where no share was agreed, sustained exclusion can prompt a welfare discussion. Only complete exclusion from eligible first-team football over both periods can support an early return on that evidence alone, and no promise SHALL be inferred.
+
+The player SHALL want to come back. The owner SHALL identify a position in which the player can be used in a competitive first-team fixture before the scheduled end, with a credible share of at least one quarter of available minutes that improves on both his use to date and his realistic remaining opportunity at the borrower. A speculative onward move, a reserve place or an intention to list him again SHALL NOT qualify. A parent acting on its own SHALL also hold a valid recall right. Otherwise the clubs SHALL keep the spell active and agree a further review or a plan for expiry.
+
 #### Scenario: Minutes fall short despite regular substitute appearances
 
 - **WHEN** the parties agreed 60 percent of first-team minutes, the settled player has played 300 minutes across ten eligible 90-minute fixtures and has met a separate minimum appearance count
@@ -705,9 +719,37 @@ For a loan with an agreed first-team minutes share the owner SHALL compare compe
 
 #### Scenario: The problem persists after a discussion
 
-- **WHEN** the borrower still falls short after further eligible opportunities, the parent can offer a better role, the player wants to return and the recall is permitted
+- **WHEN** the borrower still falls short after a discussion following six eligible fixtures and three further eligible omissions, the parent can offer a better first-team role with meaningful minutes, the player wants to return and the recall is permitted
 - **THEN** the parent can recall him once through the normal return process, preserving his football record and reassessing the home role
 - **AND** if a recall is unavailable, the clubs retain the spell and a dated follow-up or plan for expiry without promising a conflicting placement
+
+#### Scenario: An initial concern gives the borrower time to respond
+
+- **WHEN** a player misses the first six eligible first-team games, the clubs discuss his role and two more eligible games pass alongside three youth fixtures and a suspension
+- **THEN** the question remains open and neither club can end the loan for underuse yet
+- **AND** repeated checks on consecutive days add no opportunities
+
+#### Scenario: A small deficit calls for discussion
+
+- **WHEN** a player has received 539 of 540 promised minutes and the club remains one minute short over the next three eligible fixtures
+- **THEN** the clubs can discuss the shortfall but cannot end the loan on those figures
+- **AND** receipt of exactly half the promised minutes in either period also precludes an early return for underuse
+
+#### Scenario: The borrower responds
+
+- **WHEN** a player completes 90 minutes in each of the three eligible matches after a minutes discussion but his cumulative minutes remain below his agreed share
+- **THEN** the improved role prevents an early return for that shortfall and a later relapse requires a fresh discussion
+
+#### Scenario: The parent can offer little more
+
+- **WHEN** the player wants to leave after a failed review but the parent can offer only 15 percent of minutes, or its offer of 30 percent trails the borrower's credible 40 percent
+- **THEN** both parties continue the loan and retain the review outcome
+
+#### Scenario: No promised share
+
+- **WHEN** a player has no signed minutes share, has been fit and completely unused for six eligible games and three more after a discussion, and the clubs and player agree a suitable first-team job at home
+- **THEN** the borrower can propose an early return for sustained exclusion without recording a broken promise
+- **AND** the same matches with no reliable eligibility record cannot support that decision
 
 ### Requirement: Unanswered recommendations reach new borrowers
 
@@ -763,7 +805,7 @@ Expected receipts SHALL supply no cash, fee or wage headroom, sporting evidence,
 
 #### Scenario: The money cannot create an opportunity
 
-- **WHEN** the only proposed role is deputy to a settled keeper, there are no eligible fixtures, the borrower cannot cover the required wage share or the player refuses
+- **WHEN** a keeper requires regular starts but only a deputy job is on offer, there are no eligible fixtures, the borrower cannot cover the required wage share or the player refuses
 - **THEN** even the highest supported payment cannot complete the loan on those facts
 
 #### Scenario: The parent can fund only one incentive
@@ -900,3 +942,88 @@ An authorised placement SHALL retain its purpose, role, terms, valid assessments
 - **WHEN** a borrower has repeatedly omitted an eligible loanee and proposes the same job again
 - **THEN** the owner can decline and seek different football, integrate him at home or consider a private sale
 - **AND** neither an unavailable registration period nor an injury is counted as a season of eligible omissions
+
+### Requirement: Plan and monitor deliverable roles
+
+The borrower SHALL check the coach's realistic selection of the player in his proposed position before offering starts. The parent SHALL consider previous delivery and respond to continuing eligible exclusions without breaching recall terms.
+
+#### Scenario: An overoptimistic projection
+
+- **WHEN** a nominal starting vacancy is covered by a better available selection
+- **THEN** the parties can discuss a smaller realistic job or decline it
+
+#### Scenario: A loan produces no play
+
+- **WHEN** three, six, nine and twelve eligible games pass without use
+- **THEN** the clubs can identify the blockage, discuss it, reassess, and prepare alternatives subject to the existing minimum evidence, consent and registration rules
+- **AND** preparation gives no second club rights over a registered loanee
+
+### Requirement: A club can borrow for distinct first-team duties
+
+A borrower SHALL be able to pursue separate vacancies at the same position, including two goalkeeper loans from one or more eligible owners. It SHALL judge available football over each term with the candidate in the team, using the same evidence, timing, competition eligibility and incumbent order that guide the coach. Each pending or signed claim SHALL consume its role and available minutes once over overlapping dates. A first loan from an owner SHALL NOT itself consume every duty in the position group.
+
+A search for football SHALL require a credible improvement over staying at home and at least one supportable competitive first-team appearance in the proposed term. The club SHALL distinguish its estimate of likely use from the role and share it can commit to. Only available opportunities supported by evidence SHALL justify a commitment. The coach SHALL retain control of selection.
+
+#### Scenario: Two keepers arrive in one window
+
+- **WHEN** a smaller club needs a starter and a deputy, the same parent can lend two keepers, the rules permit both registrations and their assessments, preferences and terms support the respective jobs
+- **THEN** it can register both through separate agreements even if the starter's negotiation is still pending when the deputy is assessed
+- **AND** one can hold a starting commitment of 70% while the other can agree two credible cup appearances in a 30-match term within the department's declared allocation
+- **AND** neither receives a claim on the same starts and a third candidate cannot be offered either occupied job
+
+#### Scenario: The deputy would never play
+
+- **WHEN** a borrower has a fit starter and adequate backup, is out of the cup, has no relevant absence or other opening and could register a third keeper for free
+- **THEN** the borrower cannot satisfy a search for games by offering an unallocated bench place or anticipating a hypothetical injury
+
+#### Scenario: A challenger can win a job
+
+- **WHEN** the staff have sufficient current evidence that the incoming keeper would be first choice under the ordinary goalkeeping review and no previous commitment prevents that change
+- **THEN** they assess him for the starting job even if the current order already contains three keepers
+- **AND** thin evidence or a higher parent reputation alone cannot displace a credible incumbent
+
+#### Scenario: A shorter job can be useful
+
+- **WHEN** a winger can rotate while another player is recovering, the owner and player accept the shorter period and the remaining eligible fixtures support the agreed use above his home opportunity
+- **THEN** that job can be agreed even when a season-long regular role is unavailable
+- **AND** the incumbent's return and other promises constrain both the dates and the football on offer
+
+### Requirement: A parent can offer a loan at no cost to the borrower
+
+For an approved search for first-team football, the owner SHALL consider retaining the whole contractual salary and waiving the loan fee at the initial decision and when ordinary terms prevent a useful placement. Where it can and wishes to fund the supported role, its concession SHALL reach the borrower before fee or wage screening removes the opportunity. The borrower SHALL be able to request this support. The owner SHALL consider actual opportunity, contract control, prior delivery, required savings and board authority. An expressly accepted deputy, rotation or temporary cover job SHALL qualify for consideration on its own merits.
+
+An authorised free deal SHALL charge the borrower zero loan fee, zero wages and zero compulsory extras. It SHALL carry no compulsory purchase. The parent SHALL remain responsible for the full salary exactly once. Explicit zero and an unspecified amount SHALL remain distinct through publication, renewal, scouting, comparison, agreement, financial checks and settlement. A private concession SHALL affect only the job for which it was authorised. A public loan fee waiver SHALL preserve the listing's identity and leave any sale price independent.
+
+#### Scenario: No transfer funds or wage room
+
+- **WHEN** a club with no transfer or wage headroom has a genuine deputy vacancy, can register the keeper, all parties prefer this job to the alternatives and the parent authorises full support on a salary of 100,000
+- **THEN** the borrower can assess, negotiate and register the player for zero cost, the keeper retains 100,000 in pay and the parent carries exactly 100,000 in annual salary
+- **AND** the same terms apply through a parent invitation or a borrower's own enquiry in a domestic or covered foreign market
+
+#### Scenario: A paid listing receives a private concession
+
+- **WHEN** a borrower cannot pay the published loan fee and the owner authorises a fully funded offer for the proposed duty
+- **THEN** the club can proceed at zero fee and wage contribution while the original public terms, listing date and any separate sale price remain intact
+- **AND** a later explicit public waiver stays zero through every publication path even when a default fee could be calculated from the player's value
+
+#### Scenario: The board requires savings
+
+- **WHEN** the board permits payment of at most 30% of a 100,000 salary and the borrower cannot pay the other 70,000
+- **THEN** the parties cannot complete that loan at zero cost under that authority
+- **AND** full funding cannot override insufficient contract control, a closed window, registration limits, a binding move, a refusal or a repeat of an unchanged failed placement
+
+### Requirement: A search changes course after an unsuccessful review
+
+At each due review without a satisfactory agreement, staff SHALL use the player's current choices and the grounds for earlier outcomes to select the next feasible action. They SHALL pursue additional reachable duties within their coverage and capacity, reconsider previously unsuitable terms when the cause changes and carry unresolved work to the next review. One refusal SHALL NOT prevent progress with a different borrower. Ordinary selection and consideration of independent permanent offers SHALL continue until commitments conflict.
+
+#### Scenario: No response to a starter search
+
+- **WHEN** no reachable first-choice job remains, an idle keeper agrees to consider a specific lower division or deputy role and a covered club there offers an affordable opening
+- **THEN** the next eligible review with capacity reaches the new opportunity even if there are no active watches
+- **AND** an earlier unchanged refusal remains effective for its own proposal and the preferred role remains recorded
+
+#### Scenario: Another window closes without a move
+
+- **WHEN** a renewed search fails despite the approved alternatives and the player still has no senior route
+- **THEN** the player and owner review the cause, any improved home role and realistic permanent options, retain a next action with a date and revisit the search when viable
+- **AND** repeated failure alone creates no forced sale, contract termination or invented interest

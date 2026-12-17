@@ -78,6 +78,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
         self.pin_force_selected();
         self.assign_senior_keepers();
         self.find_keepers();
+        self.offer_trial();
         self.cover_senior_outfield_shortfall();
         self.release_from_the_first_team();
         self.assign_guests();
@@ -100,6 +101,39 @@ impl<'a> MatchdayAssignmentPass<'a> {
             if self.taken.contains(&player.id) || !Self::can_play(player, Some(family)) {
                 continue;
             }
+            self.assign(player, main);
+        }
+    }
+
+    fn offer_trial(&mut self) {
+        let Some(main) = self.club.teams.main() else {
+            return;
+        };
+        let Some(family) = main.fixture_window.competes_on(self.day) else {
+            return;
+        };
+        let next = self
+            .club
+            .teams
+            .iter()
+            .filter(|t| t.id == main.id || !t.fixture_window.plays_on(self.day))
+            .flat_map(|t| t.players.iter())
+            .filter(|p| {
+                !self.taken.contains(&p.id)
+                    && !p.positions.is_goalkeeper()
+                    && Self::can_play(p, Some(family))
+                    && !p.player_attributes.is_banned
+            })
+            .filter_map(|p| {
+                let trial = p.mind.career.history.home.trial?;
+                (self.day < trial.until
+                    && !trial.delivered()
+                    && main.tactics().positions().contains(&trial.position)
+                    && p.positions.has_position(trial.position))
+                .then_some((p, (trial.starts, trial.minutes, trial.until, p.id)))
+            })
+            .min_by_key(|(_, key)| *key);
+        if let Some((player, _)) = next {
             self.assign(player, main);
         }
     }

@@ -497,3 +497,24 @@ At selection time the coach SHALL use the latest assessment supported by his evi
 
 - **WHEN** the same fixture is selected with identical evidence and decision seed before and after viewing player ratings or changing only hidden abilities and raw skills
 - **THEN** the XI, bench and reasons stay the same
+
+### Requirement: Consider agreed trials for their actual role
+
+An active senior trial SHALL be considered at the agreed position in suitable competitive fixtures subject to evidence, eligibility, the goalkeeper order and sporting merit.
+
+#### Scenario: A secondary position
+
+- **WHEN** a player is offered a trial at a familiar secondary position
+- **THEN** the coach can consider him there for suitable starts or a substitute opportunity without guaranteeing selection
+
+### Requirement: Compare available players for the position in use
+
+The coach SHALL consider credible positional evidence against actual competition for that position for both owned and borrowed players. A vacant position alone SHALL confer no readiness.
+
+#### Scenario: Wide players and central competition
+- **WHEN** strong central regulars raise the standard of the line but a wide player has credible evidence for the job on the wing
+- **THEN** the coach can consider the wide player on merit against the available wide alternatives
+
+#### Scenario: Limited arrival evidence
+- **WHEN** the borrower lacks a current assessment of the agreed outfield position
+- **THEN** a positive signing assessment may fill the gap at that club and position for up to 42 days during the active loan

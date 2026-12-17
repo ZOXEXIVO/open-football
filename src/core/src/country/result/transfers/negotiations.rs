@@ -273,6 +273,7 @@ impl NegotiationPass {
                 continue;
             }
             RecruitmentPitch::before_personal_terms(country, neg_id, date);
+            TransferNegotiation::revisit_loan(country, neg_id, date);
             let Some(neg_data) = Self::negotiation_data(country, neg_id) else {
                 continue;
             };
@@ -332,12 +333,8 @@ impl NegotiationPass {
             .listings
             .get(negotiation.listing_id as usize)
             .filter(|listing| listing.player_id == negotiation.player_id);
-        let asking_price = negotiation
-            .after_loan
-            .as_deref()
-            .map(|p| p.asking)
-            .or_else(|| listing_ref.map(|l| l.asking_price.amount))
-            .unwrap_or(0.0);
+        let asking_price =
+            negotiation.negotiated_asking(listing_ref.map(|l| l.asking_price.amount));
         let has_market_listing = listing_ref
             .map(|listing| listing.status.is_open())
             .unwrap_or(false);
@@ -1227,8 +1224,18 @@ impl NegotiationPass {
         let cfg = AppraisalConfig::default();
         let is_foreign = neg_data.selling_country_id.is_some();
 
-        let (stance, sporting_drop) =
+        let (mut stance, sporting_drop) =
             Self::frozen_stance(country, neg_id, neg_data, date, is_foreign);
+        if neg_data.is_loan
+            && let Some(terms) = neg_data.personal_terms.as_ref()
+            && let Some(job) = terms.loan_job
+            && terms
+                .placement_request
+                .and_then(|r| r.preference)
+                .is_some_and(|p| date <= p.expires)
+        {
+            stance.level_floor = job.level(stance.level_floor, terms.placement_request);
+        }
 
         if let Some(terms) = country
             .transfer_market
@@ -2267,6 +2274,7 @@ impl NegotiationPass {
         outcomes: &mut NegotiationOutcomes,
     ) {
         if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+            negotiation.borrower_walked = neg_data.is_loan;
             negotiation.reject_with_reason(NegotiationRejectionReason::AskingPriceTooHigh);
         }
         NegotiationPass::reopen_listing_for_player(country, neg_data.player_id);
@@ -2440,6 +2448,10 @@ impl NegotiationPass {
             if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
                 negotiation.reject_with_reason(NegotiationRejectionReason::SquadNoLongerNeedsHim);
             }
+            if !is_foreign && !is_pool_free_agent {
+                Self::reopen_listing_for_player(country, neg_data.player_id);
+                Self::clear_saga_statuses(country, neg_id, neg_data.player_id);
+            }
             Self::resolved_without_deal(country, neg_data);
             return false;
         }
@@ -2542,25 +2554,38 @@ impl NegotiationPass {
                     ))
                 })
         });
-        let role_withdrawn = neg_data.personal_terms.as_ref().is_some_and(|terms| {
-            let parent_declines = neg_data.is_loan
+        let charges = neg_data.is_loan
+            && country
+                .transfer_market
+                .negotiations
+                .get(&neg_id)
+                .is_some_and(|n| !n.current_offer.honours_retention());
+        let parent_declines = neg_data.personal_terms.as_ref().is_some_and(|terms| {
+            neg_data.is_loan
                 && terms.playing_time.is_some()
                 && country
                     .club(neg_data.selling_club_id)
                     .is_some_and(|parent| {
-                        !LoanPromise::matches_parent(parent, neg_data.player_id, terms, date)
-                    });
-            parent_declines
-                || (neg_data.is_loan
-                    || terms.bridge.is_some()
-                    || terms.squad_status_promise.is_some())
+                        !LoanPromise::matches_parent(
+                            parent,
+                            neg_data.buying_club_id,
+                            neg_data.player_id,
+                            terms,
+                            date,
+                        )
+                    })
+        });
+        let role_withdrawn = charges
+            || parent_declines
+            || neg_data.personal_terms.as_ref().is_some_and(|terms| {
+                (neg_data.is_loan || terms.bridge.is_some() || terms.squad_status_promise.is_some())
                     && !ArrivalProjection::still_offered(
                         country,
                         neg_data.buying_club_id,
                         terms,
                         date,
                     )
-        });
+            });
         if neg_data.is_loan && role_withdrawn {
             LoanLook::settlement(
                 date,
@@ -2569,7 +2594,13 @@ impl NegotiationPass {
                 neg_data.player_id,
                 neg_data.selling_club_id,
                 neg_data.buying_club_id,
-                LoanCheck::RoleChanged,
+                if charges {
+                    LoanCheck::TermsUnavailable
+                } else if parent_declines {
+                    LoanCheck::ParentRightsLost
+                } else {
+                    LoanCheck::RoleChanged
+                },
             );
         }
         let project_closed = country
@@ -4441,7 +4472,7 @@ mod development_pathway_protection_tests {
                             player_id: Self::PLAYER_ID,
                             reason: LoanOutReason::DevelopmentPathway,
                             status: LoanOutStatus::Listed,
-                            loan_fee: 0.0,
+                            loan_fee: None,
                             preferred_destination: LoanDestinationPreference::Any,
                             from_pathway: false,
                             band_target: None,
@@ -6729,6 +6760,46 @@ mod medical_stage_tests {
             negotiation.rejection_reason,
             Some(NegotiationRejectionReason::SellerRefusedToNegotiate)
         );
+    }
+
+    #[test]
+    fn a_withdrawn_loan_only_keeps_the_transfer_status_for_a_live_second_bid() {
+        for competing in [false, true] {
+            let mut country = Med::country(vec![Med::keeper(Med::PLAYER_ID, 110)], Vec::new());
+            let mut data = Med::stage(&mut country, None);
+            data.is_loan = true;
+            data.personal_terms = Some(PersonalTermsOffer {
+                full_retention: true,
+                borrower_wage: Some(40_000),
+                loan_match_fee: Some(0),
+                ..Default::default()
+            });
+            let talks = &mut country.transfer_market.negotiations;
+            let loan = talks.get_mut(&Med::NEG_ID).unwrap();
+            loan.is_loan = true;
+            loan.current_offer.personal_terms = data.personal_terms.clone();
+            loan.advance_to_medical(Med::date());
+            data.phase = loan.phase.clone();
+            if competing {
+                let mut other = loan.clone();
+                other.id = Med::NEG_ID + 1;
+                other.buying_club_id = 7;
+                talks.insert(other.id, other);
+            }
+            NegotiationPass::set_saga_status(
+                &mut country,
+                &data,
+                PlayerStatusType::Trn,
+                Med::date(),
+            );
+            let negotiation = Med::run(&mut country, &data);
+            assert_eq!(
+                negotiation.rejection_reason,
+                Some(NegotiationRejectionReason::SquadNoLongerNeedsHim)
+            );
+            let player = CountryRoster::find(&country, Med::PLAYER_ID).unwrap();
+            assert_eq!(player.statuses.has(PlayerStatusType::Trn), competing);
+        }
     }
 
     #[test]

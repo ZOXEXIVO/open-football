@@ -1235,6 +1235,20 @@ impl PlayerGenerator {
         }
     }
 
+    /// Keep the academy's role rolls, specialist keeper skills and age cap
+    /// when comparing identical prospects at a chosen starting ability.
+    #[cfg(test)]
+    pub(crate) fn prospect_skills(
+        position: PlayerPositionType,
+        age: u32,
+        potential: u8,
+        ability: u8,
+    ) -> PlayerSkills {
+        let mut skills = Self::generate_skills(position, age, 0.5, potential);
+        skills.fit_to_ability(position, ability, Self::age_skill_cap(age), None);
+        skills
+    }
+
     /// Academy skill generation from PA and age-dependent maturity.
     ///
     /// PA maps to a "fully developed" skill level. Position weights create

@@ -1767,6 +1767,7 @@ mod tests {
         LeavingPlayer {
             experience: Default::default(),
             arrival: ArrivalCandidate {
+                record: Default::default(),
                 registration: 0,
                 evidence: None,
                 id: 1,

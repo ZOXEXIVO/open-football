@@ -605,7 +605,8 @@ impl<'a> StubMatch<'a> {
                 coach
                     .and_then(|c| c.player_intents.get(&p.id))
                     .map_or(0.0, |intent| {
-                        intent.cameo_adjustment(
+                        intent.cameo_for(
+                            outgoing.tactical_position.current_position,
                             (at_ms / 60_000) as u32,
                             difference,
                             fit,
