@@ -820,6 +820,12 @@ impl ClubSystem for RebalanceSystem {
         ctx: &ClubTickContext<'_>,
         _out: &mut ClubTickResult,
     ) -> SystemOutcome {
+        use crate::transfers::market::TransferCalendar;
+        club.transfer_plan.placement_close = ctx.global().country.as_ref().and_then(|country| {
+            TransferCalendar::for_country(&country.code, ctx.date())
+                .open_on(ctx.date())
+                .map(|(_, close)| close)
+        });
         club.rebalance_squads(ctx.date());
         SystemOutcome::new(0, 1)
     }

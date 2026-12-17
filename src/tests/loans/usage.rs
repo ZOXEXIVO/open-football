@@ -2,7 +2,9 @@ use chrono::NaiveDate;
 use simulator_core::club::player::happiness::{CompletedLoanSpell, LoanReturnReason};
 use simulator_core::club::player::model::registration::LoanSpellId;
 use simulator_core::r#match::MatchResult;
-use simulator_core::r#match::squad::selection::observation::{SelectionObserver, SelectionPool};
+use simulator_core::r#match::squad::selection::observation::{
+    CandidateEligibility, LoanConsideration, SelectionObserver, SelectionPool,
+};
 use simulator_core::world::SimulatorData;
 use simulator_core::{Person, TeamType};
 use std::collections::{BTreeMap, HashMap};
@@ -319,9 +321,10 @@ fn closed_observed_spells_with_eligible_games_supply_the_unused_count() {
 
 struct Sheet {
     club: u32,
+    trials: BTreeMap<u32, CandidateEligibility>,
     main: bool,
     loans: Vec<u32>,
-    injured: Vec<u32>,
+    considerations: BTreeMap<u32, (u32, LoanConsideration)>,
     young: Vec<u32>,
     youth_league: Option<u32>,
     residents: Vec<u32>,
@@ -339,16 +342,29 @@ impl SelectionObserver for Sheets {
             return 0;
         }
         let club = pool.team.club_id;
+        let mut trials = BTreeMap::new();
+        let mut considerations = BTreeMap::new();
+        if pool.team.team_type == TeamType::Main {
+            for p in pool.team.players.iter().chain(pool.offered.iter().copied()) {
+                if p.is_loaned_in_at(club)
+                    && let Some(view) = pool.consideration(p)
+                {
+                    considerations
+                        .insert(p.id, (p.loan_spell_id(club).unwrap().registration, view));
+                }
+                let h = &p.mind.career.history;
+                if h.owner == club && h.home.trial.is_some() {
+                    let own = pool.team.players.contains(p.id);
+                    let accepted = pool.available.iter().any(|q| q.id == p.id);
+                    trials.insert(p.id, CandidateEligibility::of(&pool, p, own, accepted));
+                }
+            }
+        }
         let mut sheets = self.0.lock().unwrap();
         sheets.push(Sheet {
             club,
-            injured: pool
-                .team
-                .players
-                .iter()
-                .filter(|p| p.is_loaned_in_at(club) && p.player_attributes.is_injured)
-                .map(|p| p.id)
-                .collect(),
+            trials,
+            considerations,
             main: pool.team.team_type == TeamType::Main,
             youth_league,
             residents: if youth_league.is_some() {
@@ -450,6 +466,16 @@ impl Sheets {
                 };
                 let sheet = &sheets[idx as usize];
                 if sheet.main {
+                    for (&id, eligibility) in &sheet.trials {
+                        println!(
+                            "trial_sheet {day} {id} {} {} {eligibility:?} {} {} {}",
+                            sheet.club,
+                            eligibility.in_pool(),
+                            side.main.contains(&id),
+                            side.substitutes.contains(&id),
+                            side.substitutes_used.contains(&id)
+                        );
+                    }
                     for &id in side.main.iter().chain(&side.substitutes_used) {
                         let played = raw
                             .player_stats
@@ -457,10 +483,38 @@ impl Sheets {
                             .map_or(0, |s| u64::from(s.minutes_played));
                         returns.played(day, sheet.club, id, played);
                     }
-                    for &id in &sheet.injured {
-                        if let Some(spell) = active.get_mut(&(sheet.club, id)) {
+                    for (&id, &(registration, view)) in &sheet.considerations {
+                        let Some(spell) = active.get_mut(&(sheet.club, id)) else {
+                            continue;
+                        };
+                        if spell.registration != registration {
+                            continue;
+                        }
+                        use simulator_core::r#match::squad::selection::model::EligibilityReason;
+                        if view.eligibility
+                            == CandidateEligibility::Blocked(EligibilityReason::Injured)
+                        {
                             spell.injured += 1;
                         }
+                        let started = side.main.contains(&id);
+                        let bench = side.substitutes.contains(&id);
+                        let entered = side.substitutes_used.contains(&id);
+                        println!(
+                            "loan_sheet {day} {id} {} {} {registration} {} {:?} {:?} {:?} {} {} {} {} {:?} {started} {bench} {entered} {:?} {:?}",
+                            spell.owner,
+                            sheet.club,
+                            view.eligibility.in_pool(),
+                            view.eligibility,
+                            view.position,
+                            view.fits,
+                            view.readiness,
+                            view.ordinary,
+                            view.starter_pool,
+                            view.bench_pool,
+                            view.selected_at,
+                            view.reason,
+                            view.omission(started, bench, entered)
+                        );
                     }
                     let youth: u64 = sheet
                         .young

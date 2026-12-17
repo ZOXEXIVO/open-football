@@ -141,6 +141,23 @@ For each eligible player the report SHALL link the review and player preference 
 - **THEN** the report shows two distinct placements, their roles and financial terms, the revised negotiation once, one player with senior minutes on loan and one unused eligible spell
 - **AND** an open spell, a spell with no eligible fixture and missing observation cannot enter the unused eligible count
 
+### Requirement: Compare promised roles with actual consideration and use
+
+An opt-in report SHALL distinguish the proposed duty and forecast, signed terms, eligible matches, admission for the relevant position, selection, use and delivery. It SHALL retain the first known reason for an eligible omission and separate unavailability, missing records and open spells. It SHALL report changes in offered jobs and completed placements alongside forecast error without changing decisions or random draws.
+
+#### Scenario: A strong score hides a missed opportunity
+- **WHEN** one eligible loan player never enters consideration for the position and another reaches the bench but remains unused
+- **THEN** the two histories show different grounds for zero minutes and both count as eligible unused spells
+
+#### Scenario: A change in the roles offered
+- **WHEN** several proposed starting jobs become rotation offers or never reach signature
+- **THEN** the comparison retains the original duties and separately reports signed duties, participation, signed forecast error and actual minutes
+- **AND** a withdrawn offer has no fictitious delivered share
+
+#### Scenario: A short spell has no eligible fixtures
+- **WHEN** the player is injured through the only games or a spell is still open at the cutoff
+- **THEN** the report separates the case from completed loans with eligible games and no use
+
 ### Requirement: Measure whether the wait for first-team football ends
 
 For matched simulation runs the report SHALL give counts, denominators and follow-up periods for players reaching first-team use on loan, at home or after a permanent departure, including time to first appearance, first positive minutes, starts, minutes and delivery against the agreed role. It SHALL track consecutive complete campaigns with no first-team appearance through at least the fourth campaign where observable. A player who changes clubs without playing SHALL remain distinguishable from a player who earns football. Unknown follow-up SHALL be reported separately.
@@ -158,3 +175,49 @@ Comparisons SHALL identify build, input world, dates, seed, participating countr
 - **WHEN** a matched run produces more registered loans but no additional players with first-team minutes
 - **THEN** the report shows the registration increase separately from the unchanged football outcome and shows how many eligible players never played
 - **AND** disabling the report on the same build preserves moves, agreed terms, final state and subsequent random draws
+
+### Requirement: Follow the outcome of each trial and interrupted search in date order
+
+Opt-in observation SHALL link the owner decision and trial interval to the intended position, planned and eligible fixtures, actual involvement, next decision and renewed contact. It SHALL distinguish use before the invitation, during the trial and afterwards, and follow players without contact or a trial on the same calendar. Repeated reviews and overlapping routes SHALL preserve distinct player counts and leave decisions and random draws unchanged.
+
+#### Scenario: Home minutes came first
+- **WHEN** a player appeared in September then had an unused trial in January
+- **THEN** the September appearance remains on his season record and cannot count as use during or after the January trial
+
+#### Scenario: A different route provides the football
+- **WHEN** a player is not used in his trial and later plays after a loan or permanent move
+- **THEN** the report shows the interrupted search, subsequent route, time to first use, starts and minutes with the receiving team
+
+#### Scenario: There is no subsequent observation
+- **WHEN** a player has a complete entry season and the simulation ends before a complete following season
+- **THEN** the player remains in the entry population and cannot count as a completed unused follow-up
+
+### Requirement: Explain when a feasible loan stopped being deliverable
+
+For each version of a loan proposal, opt-in observation SHALL identify the party, phase, date, earlier assessment and decisive condition at a failed check. It SHALL distinguish contradictions already present, actual changes, elapsed permissions and unknown history. Counts SHALL distinguish earlier refusals, withdrawals, pending talks, unresolved evidence and registered moves, leaving the simulation and its random sequence unchanged.
+
+#### Scenario: A parent check changes
+- **WHEN** the parent authorises a job and later needs the player to cover an injured incumbent
+- **THEN** the report shows the last supporting decision and the first conflicting parent decision with its reason and timing
+- **AND** the event counts once and contributes no refusal by the player
+
+#### Scenario: A forecast changes after an offer
+- **WHEN** a borrower still meets its agreed share at a lower forecast but subsequently loses enough fixtures to miss the agreed minimum
+- **THEN** the report attributes any resulting withdrawal to the lost capacity at the decisive check
+
+#### Scenario: The old offer has no comparable earlier record
+- **WHEN** an observation starts during an existing negotiation with no recorded earlier permission
+- **THEN** the earlier state remains unknown and the final check is recorded independently
+
+### Requirement: Explain what the player would have lost by waiting
+
+The opt-in report SHALL distinguish the alternatives known at the decision from later activity. For loans and permanent approaches it SHALL identify the observed eligible wait, playing prospects at home and away, term, return security, relevant competing opportunities, stage, decision and known grounds. It SHALL separate a player refusal from a club check, expiry, an unavailable approach or an unknown outcome and preserve simulation choices and random draws.
+
+#### Scenario: A season contains an earlier decision and a later bid
+- **WHEN** a player rejects a loan and receives a permanent bid in the next window
+- **THEN** the first decision shows the alternatives then known, separately from the later approach and the season's total offers
+
+#### Scenario: The mix of offered roles changes
+- **WHEN** two runs produce different proportions of cover and starting roles
+- **THEN** the comparison reports decisions and actual football by role gain, alternative and move type with denominators for each stage
+- **AND** a missing cause remains unknown and cannot establish a refusal based on level

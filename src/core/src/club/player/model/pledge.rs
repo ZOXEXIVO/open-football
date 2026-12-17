@@ -358,6 +358,12 @@ impl Player {
         started: bool,
         slot: Option<PlayerPositionType>,
     ) {
+        if let Some(trial) = &mut self.mind.career.history.home.trial
+            && trial.senior_team == Some(team)
+            && trial.scheduled(date)
+        {
+            trial.eligible = true;
+        }
         if let Some(slot) = slot {
             for p in &mut self.promises {
                 if p.kind == ManagerPromiseKind::PreferredPosition

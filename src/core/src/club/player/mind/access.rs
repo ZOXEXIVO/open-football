@@ -6,6 +6,7 @@ use super::objective::loans::LoanPreference;
 use crate::PlayerPositionType;
 use crate::club::player::events::{MatchOutcome, MatchParticipation};
 use crate::club::player::happiness::CompletedLoanSpell;
+use crate::club::player::transfer::LevelFloor;
 use campaign::{CampaignRecord, Exposure, NextAction};
 use chrono::{Duration, NaiveDate};
 
@@ -25,6 +26,9 @@ pub struct CareerAccess {
     pub settled: bool,
     /// None while a calendar is outstanding, zero only for an inactive team.
     pub fixtures: Option<u16>,
+    /// The senior side actually played during this review interval. A
+    /// reserve can miss senior football even with no reserve programme.
+    pub senior_fixture: bool,
     pub eligible: u16,
     pub starts: u16,
     pub minutes: u32,
@@ -37,6 +41,12 @@ pub struct CareerAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleTrial {
     pub position: PlayerPositionType,
+    /// An inherited role promise can predate our first observation.
+    pub started: Option<NaiveDate>,
+    pub fixture: Option<NaiveDate>,
+    pub last_fixture: Option<NaiveDate>,
+    pub senior_team: Option<u32>,
+    pub eligible: bool,
     pub until: NaiveDate,
     pub starts: u16,
     pub minutes: u32,
@@ -44,12 +54,58 @@ pub struct RoleTrial {
 }
 
 impl RoleTrial {
+    pub(crate) fn new(
+        position: PlayerPositionType,
+        until: NaiveDate,
+        eligible_at_start: u16,
+    ) -> Self {
+        Self {
+            position,
+            started: None,
+            fixture: None,
+            last_fixture: None,
+            senior_team: None,
+            eligible: false,
+            until,
+            starts: 0,
+            minutes: 0,
+            eligible_at_start,
+        }
+    }
+
+    pub(crate) fn scheduled(self, day: NaiveDate) -> bool {
+        self.fixture == Some(day) || self.last_fixture == Some(day)
+    }
+
+    pub(crate) fn holds(self, day: NaiveDate) -> bool {
+        !self.delivered()
+            && self
+                .last_fixture
+                .map_or(day < self.until, |last| day <= last.min(self.until))
+    }
+
+    pub(crate) fn missed(self, day: NaiveDate, eligible: u16) -> bool {
+        day >= self.until
+            && !self.delivered()
+            && (self.eligible || self.fixture.is_none() && eligible > self.eligible_at_start)
+    }
+
     pub fn delivered(self) -> bool {
-        self.starts >= 2 || !self.position.is_goalkeeper() && self.minutes >= 180
+        self.started.is_some()
+            && (self.starts >= 2 || !self.position.is_goalkeeper() && self.minutes >= 180)
     }
 
     pub(crate) fn played(&mut self, game: &MatchOutcome<'_>) {
-        if game.slot == Some(self.position) && game.date <= self.until {
+        if self.started.is_some_and(|start| start <= game.date)
+            && game.slot == Some(self.position)
+            && game.date <= self.until
+            && self.last_fixture.is_none_or(|last| game.date <= last)
+            && self.senior_team.is_none_or(|team| {
+                game.appearance
+                    .as_ref()
+                    .is_some_and(|a| a.context.team_id == Some(team) && !a.is_loan)
+            })
+        {
             self.starts = self.starts.saturating_add(u16::from(matches!(
                 game.participation,
                 MatchParticipation::Starter
@@ -101,6 +157,8 @@ pub struct CareerHistory {
     pub last_loan: Option<LoanUse>,
     pub unresolved: Option<NaiveDate>,
     pub missed_trial: Option<NaiveDate>,
+    /// A withdrawn opportunity cannot support a second hold at the same review.
+    pub(crate) reviewed_fixture: Option<NaiveDate>,
     pub pending_window: Option<NaiveDate>,
     pub reviewed_window: Option<NaiveDate>,
     pub failed_windows: u8,
@@ -160,12 +218,27 @@ impl CareerHistory {
     ) -> Option<RoleTrial> {
         previous.filter(|t| {
             t.until > day
-                || t.delivered()
+                || (t.delivered() || t.fixture.is_some())
                     && self
                         .campaign
                         .and_then(|c| c.decision)
                         .is_some_and(|d| matches!(d.action, NextAction::Trial(_)))
         })
+    }
+
+    /// Waiting and failed searches describe the same lost football. A missed
+    /// window accelerates the remaining concession, up to the same limit.
+    pub(crate) fn waiting_cost(&self, spent: f32, desire: f32, home: f32) -> f32 {
+        let lost = f32::from(self.waiting_days);
+        let windows = f32::from(self.failed_windows.min(3));
+        let urgency = 1.0 + 0.65 * spent.clamp(0.0, 1.0);
+        // The same eighteen months of eligible omissions that trigger a
+        // wider search exhaust the time concession for a young professional.
+        let time = (lost / 548.0).min(1.0);
+        let missed = (0.34 * windows).min(1.0);
+        let cost = ((time + (1.0 - time) * missed) * urgency).min(1.0);
+        let need = (1.0 - home / LevelFloor::REGULAR_SHARE).clamp(0.0, 1.0);
+        need * desire.clamp(0.0, 1.0) * cost
     }
 
     pub(crate) fn wait(&self) -> FootballWait {
@@ -215,10 +288,12 @@ impl CareerHistory {
         }
         if self.unresolved.is_some()
             && self.home.available
+            && self.home.settled
             && access.available
+            && access.settled
+            && access.senior_fixture
             && !access.internal
             && access.trial.is_none()
-            && (access.cause.is_some() || access.fixtures.is_some_and(|n| n > 0))
             && let Some(previous) = self.reviewed_on
         {
             let elapsed = (day - previous).num_days().clamp(0, 7) as u16;
@@ -234,6 +309,14 @@ impl CareerHistory {
             if reason == Blockage::TrialMissed {
                 self.missed_trial = Some(day);
             }
+        }
+    }
+
+    /// One appearance is not a new job. Several full games pay down the
+    /// wait while the normal rolling review establishes a regular role.
+    pub(crate) fn played_senior_minutes(&mut self, minutes: u16) {
+        if minutes >= 30 && self.unresolved.is_some() {
+            self.waiting_days = self.waiting_days.saturating_sub(minutes.min(90) / 5);
         }
     }
 
@@ -289,6 +372,10 @@ impl CareerHistory {
         if !s.is_on_loan
             && self.unresolved.is_some()
             && s.access.available
+            && s.access.settled
+            && s.access.senior_fixture
+            && !s.access.internal
+            && s.access.trial.is_none()
             && s.days_to_main_window_close != u16::MAX
         {
             self.pending_window =

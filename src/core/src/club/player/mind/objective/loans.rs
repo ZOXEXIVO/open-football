@@ -94,17 +94,18 @@ impl Player {
         });
         let rounds = failed.map_or(0, |r| r.attempts);
         let p = Priorities::read(self, s);
-        let wait = (f32::from(history.waiting_days) / 180.).min(1.);
+        let wait = p.cost_of_wait(self, s);
         let missed =
             history.missed_trial.is_some() || history.last_loan.is_some_and(|l| l.unused());
         let push = p.football
-            + 0.20 * wait
+            + 0.35 * wait
             + 0.15 * (1. - p.trust)
             + 0.12 * s.contract_pressure()
             + if missed { 0.15 } else { 0.0 };
-        let prolonged = history.wait() >= FootballWait::WidenSearch
+        let prolonged = (history.wait() >= FootballWait::WidenSearch || wait >= 0.60)
             && push > 0.38 + 0.28 * p.ties + 0.14 * p.security;
-        let lower = (no_job || prolonged)
+        let lower = deal.salary > 0
+            && (no_job || prolonged)
             && !s.access.cover
             && push > 0.26 + 0.34 * p.ties + 0.10 * p.security;
         let flexible = lower

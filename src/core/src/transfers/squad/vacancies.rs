@@ -64,13 +64,19 @@ impl Vacancies {
             .and_then(|p| p.deputy_competition())
             .map_or(authority.cup_reach, |c| c.reach);
         if plan.and_then(|p| p.credible_deputy()).is_none() {
-            jobs.cup = Self::ties(country, team.id, term, reach);
+            jobs.cup = Self::ties(country, team.id, term, reach, |_| true);
         }
         jobs
     }
 
     /// Only actual drawn, unplayed ties for this team can be promised.
-    pub fn ties(country: &Country, team: u32, term: ArrivalTerm, reach: f32) -> u16 {
+    pub fn ties(
+        country: &Country,
+        team: u32,
+        term: ArrivalTerm,
+        reach: f32,
+        available: impl Fn(NaiveDate) -> bool,
+    ) -> u16 {
         let Some(cup) = &country.domestic_cup else {
             return 0;
         };
@@ -89,8 +95,11 @@ impl Vacancies {
                 let day = item.date.date();
                 if item.result.is_none()
                     && (item.home_team_id == team || item.away_team_id == team)
+                    && item.home_team_id != 0
+                    && item.away_team_id != 0
                     && day > term.start
                     && term.end.is_none_or(|end| day < end)
+                    && available(day)
                     && !dates.contains(&day)
                 {
                     dates.push(day);

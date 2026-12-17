@@ -12,7 +12,7 @@
 //! counterpart.
 
 use super::incentive::Quote;
-use super::observation::{LoanCheck, LoanLook, LoanRoute, Outreach};
+use super::observation::{LoanCheck, LoanLook, LoanReview, LoanRoute, Outreach};
 use super::placement::Reply;
 use super::{Contribution, LoanRefusal, StartBonus};
 use crate::SimulatorData;
@@ -672,6 +672,8 @@ impl<'a> ForeignBorrower<'a> {
             )
         });
         let inputs = AgreementInputs {
+            options: p.options,
+            foreign: p.country_id != self.country_id,
             minutes,
             parent: parent.willingness,
             parent_rep: p.club_world_reputation.max(0) as u16,
@@ -699,7 +701,13 @@ impl<'a> ForeignBorrower<'a> {
             // one of the things a borrowing country cannot see.
             club_band_target: None,
             plan: p.career_plan,
-            below_floor: minutes.below(p.level_floor, p.placement, self.borrower_league_rep),
+            below_floor: minutes.below(
+                p.level_floor,
+                p.placement,
+                self.borrower_league_rep,
+                p.options,
+                p.seller_ctx.market_resignation,
+            ),
             resignation: p.seller_ctx.market_resignation,
             // He is being asked to come back to the country his
             // passport is from — the one thing a cross-border loan can
@@ -764,6 +772,11 @@ pub(super) struct MarketLoad {
 }
 
 impl MarketLoad {
+    fn has_room(&self, club: &Club) -> bool {
+        self.active_counts.get(&club.id).copied().unwrap_or(0)
+            < club.transfer_plan.max_concurrent_negotiations
+    }
+
     fn read(country: &Country, date: NaiveDate) -> Self {
         Self {
             pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
@@ -928,6 +941,27 @@ pub(super) struct InvitationRound {
 }
 
 impl InvitationRound {
+    /// Earlier invitations can fill the last slot after the morning market
+    /// reading. Opening talks invalidates this same load in `Invitation::send`.
+    pub(super) fn has_room(
+        &mut self,
+        data: &SimulatorData,
+        market: u32,
+        borrower: u32,
+        day: NaiveDate,
+    ) -> bool {
+        let Some(country) = data.country(market) else {
+            return false;
+        };
+        let load = self
+            .loads
+            .entry(market)
+            .or_insert_with(|| MarketLoad::read(country, day));
+        country
+            .club(borrower)
+            .is_some_and(|club| load.has_room(club))
+    }
+
     pub(super) fn prepare(
         &mut self,
         data: &SimulatorData,
@@ -1550,8 +1584,7 @@ impl ForeignLoanScan {
         let borrower_league_rep = LoanPipeline::club_league_reputation(country, club);
 
         // Check concurrent negotiation limits.
-        let actual_active = load.active_counts.get(&club.id).copied().unwrap_or(0);
-        if actual_active >= plan.max_concurrent_negotiations {
+        if !load.has_room(club) {
             return None;
         }
 
@@ -2058,6 +2091,7 @@ impl ForeignLoanScan {
         ) {
             look.negotiation(country.id, neg_id, LoanCheck::Opened);
             Self::stamp(country, neg_id, &action, is_unsolicited);
+            LoanReview::offer(country, neg_id, date);
             if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
                 club.transfer_plan.record_appearance_interest(
                     action.player.player_id,
@@ -2181,10 +2215,11 @@ impl ForeignLoanScan {
             // cross-border loan fell back to the bare prestige wall
             // that made going home the least likely destination on
             // the board (L7.6).
-            let mut stance = PlayerStanceBuilder::from_summary(
+            let mut stance = PlayerStanceBuilder::for_buyer(
                 &action.player,
                 action.player_importance,
                 action.player.region,
+                action.club_id,
             );
             stance.previous_loan_adjustment = CompletedLoanSpell::previous_adjustment(
                 &action.player.completed_loans,

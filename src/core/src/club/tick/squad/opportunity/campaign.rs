@@ -1,10 +1,10 @@
 use super::Programme;
-use crate::PlayerPositionType;
 use crate::club::player::mind::MindSituation;
-use crate::club::player::mind::access::campaign::{CampaignRecord, Coverage, Decision, NextAction};
+use crate::club::player::mind::access::campaign::{
+    CampaignRecord, CampaignUse, Coverage, Decision, NextAction,
+};
 use crate::club::player::mind::access::{Blockage, RoleTrial};
 use crate::club::player::mind::objective::Action;
-use crate::club::staff::perception::{DevelopmentFormEvidence, SeniorRole, SeniorStandard};
 use crate::club::tick::squad::SeniorKeeperRoles;
 use crate::transfers::loan::observation::LoanLook;
 use crate::transfers::pipeline::LoanOutReason;
@@ -32,7 +32,13 @@ impl NextAction {
 }
 
 impl Player {
-    fn campaign_due(&self, day: NaiveDate) -> Option<CampaignRecord> {
+    fn established_home_role(&self, owner: u32, last: NaiveDate, day: NaiveDate) -> bool {
+        let since = last.max(day - Duration::days(42));
+        let usage = CampaignUse::read(self, owner, since.succ_opt().unwrap_or(day), day).home;
+        usage.starts >= 2 || !self.position().is_goalkeeper() && usage.minutes >= 180
+    }
+
+    fn campaign_due(&self, day: NaiveDate, close: Option<NaiveDate>) -> Option<CampaignRecord> {
         let c = self.mind.career.history.campaign?;
         if day <= c.last
             || c.reviewed == Some(day)
@@ -47,35 +53,47 @@ impl Player {
         if let Some(d) = c.decision {
             use NextAction::*;
             let changed = match d.action {
-                Played => return None,
+                Played => self.mind.career.history.home.trial.is_some(),
                 ReviewSpell => !self.is_on_loan(),
                 Recover => self.mind.career.history.home.available,
                 Trial(_) | Cover(..) | SeniorReserve => true,
                 _ => self.is_on_loan(),
             };
-            if !changed && day < d.due {
+            let final_review = matches!(d.action, ReviewChoice | ReviewContract)
+                && close.is_some_and(|end| d.due > end && end <= day + Duration::days(7));
+            if !changed
+                && day < d.due
+                && !final_review
+                && self.mind.career.history.home.trial.is_none()
+            {
                 return None;
             }
         }
         Some(c)
     }
 
-    fn campaign_view(&mut self, owner: u32, day: NaiveDate, fixture: Option<NaiveDate>) {
-        let junior = self.career_age(day) < MindSituation::SENIOR_AMBITION_AGE;
+    pub(super) fn update_trial(&mut self, day: NaiveDate, offer: Option<RoleTrial>) {
         let history = &mut self.mind.career.history;
-        if history.home.trial.is_some_and(RoleTrial::delivered) {
-            self.mind.career.football.role_trial = None;
-            return;
-        }
-        if let Some(Decision {
-            action: NextAction::Trial(_),
-            due,
-        }) = history.campaign.and_then(|c| c.decision)
-            && (day >= due || fixture.is_none_or(|date| date > due))
-            && history.home.trial.is_none_or(|t| !t.delivered())
+        let old = history.home.trial;
+        let previously_offered = history
+            .campaign
+            .and_then(|c| c.decision)
+            .is_some_and(|d| matches!(d.action, NextAction::Trial(_)));
+        history.home.trial = offer;
+        if offer.is_none()
+            && (old.is_some()
+                || previously_offered
+                || self.mind.career.football.role_trial.is_some())
         {
-            history.home.trial = None;
-            history.missed_trial = Some(day);
+            if let Some(t) = old {
+                history.reviewed_fixture = history.reviewed_fixture.max(t.last_fixture);
+                if !t.delivered()
+                    && (previously_offered || t.fixture.is_some())
+                    && (t.eligible || t.minutes > 0 || t.starts > 0)
+                {
+                    history.missed_trial = Some(day);
+                }
+            }
             self.mind.career.football.role_trial = None;
             if self
                 .mind
@@ -86,18 +104,34 @@ impl Player {
                 self.mind.career.objective = None;
             }
         }
+    }
+
+    fn campaign_view(&mut self, owner: u32, day: NaiveDate, offer: Option<RoleTrial>) {
+        if self
+            .mind
+            .career
+            .history
+            .home
+            .trial
+            .is_some_and(RoleTrial::delivered)
+        {
+            return;
+        }
+        self.update_trial(day, offer);
+        let junior = self.career_age(day) < MindSituation::SENIOR_AMBITION_AGE;
+        let history = &mut self.mind.career.history;
+        if !history.home.settled {
+            return;
+        }
         history.unresolved.get_or_insert(day);
         history.first.get_or_insert(day);
         history.latest = Some(day);
         history.cause.get_or_insert(Blockage::SeniorOmissions);
-        if history.home.available {
-            history.home.settled = true;
-            if !junior {
-                history.home.cause.get_or_insert(Blockage::SeniorOmissions);
-            }
+        if history.home.available && !junior {
+            history.home.cause.get_or_insert(Blockage::SeniorOmissions);
         }
         let fixed = self.mind.career.objective.is_some_and(|o| {
-            o.review > day
+            o.review >= day
                 && (matches!(
                     o.action,
                     Action::Settle | Action::Retire | Action::FinishCampaign
@@ -111,14 +145,12 @@ impl Player {
 
 impl Club {
     pub(super) fn review_campaigns(&mut self, day: NaiveDate) {
+        let close = self.placement_deadline(day);
+        let mut booked = self.review_manager_trials(day);
         let mut due = Vec::new();
-        let fixture = self
-            .teams
-            .main()
-            .and_then(|t| t.fixture_window.next_after(day));
         for (i, team) in self.teams.teams.iter_mut().enumerate() {
             for p in &mut team.players.players {
-                let Some(c) = p.campaign_due(day) else {
+                let Some(c) = p.campaign_due(day, close) else {
                     continue;
                 };
                 if !c.needs_games() && c.coverage != Coverage::Unknown && !p.is_on_loan() {
@@ -132,9 +164,6 @@ impl Club {
                         .get_or_insert(day);
                     continue;
                 }
-                if c.needs_games() && !p.is_on_loan() {
-                    p.campaign_view(self.id, day, fixture);
-                }
                 due.push((i, p.id, c));
             }
         }
@@ -143,22 +172,45 @@ impl Club {
         }
         let roles = self.senior_keeper_roles(day);
         let mut reserved = FxHashSet::default();
+        // Keep existing invitations first. An outfield fixture has one guest
+        // place across the whole club, as in the matchday assignment pass.
+        due.sort_by_key(|&(index, id, _)| {
+            let p = self.teams.teams[index].players.find(id).unwrap();
+            let trial = p.mind.career.history.home.trial;
+            (trial.is_none_or(|t| t.fixture.is_none()), trial.is_none())
+        });
         for (index, id, record) in due {
+            let team = &self.teams.teams[index];
+            if let Some(p) = team
+                .players
+                .find(id)
+                .filter(|p| record.needs_games() && !p.is_on_loan())
+            {
+                let offer = if p.established_home_role(self.id, record.last, day) {
+                    None
+                } else {
+                    self.trial_opportunity(team, p, day, &booked)
+                };
+                if let Some(t) = offer {
+                    booked.extend(t.fixture);
+                    booked.extend(t.last_fixture);
+                }
+                self.teams.teams[index]
+                    .players
+                    .find_mut(id)
+                    .unwrap()
+                    .campaign_view(self.id, day, offer);
+            }
             let team = &self.teams.teams[index];
             let Some(p) = team.players.find(id) else {
                 continue;
             };
             let mut action = self.campaign_action(team, p, record, &roles, &reserved, day);
-            if action == NextAction::SeekLoan
-                && matches!(
-                    p.loan_purpose(),
-                    Some(LoanOutReason::FinancialRelief | LoanOutReason::Surplus)
-                )
-            {
-                action = NextAction::ReviewChoice;
-            }
+            let committed = self.placement_committed(p) || p.move_is_agreed();
+            let purpose = p.loan_purpose();
             if action == NextAction::SeekLoan {
-                self.on_pathway_loan_staged(id, LoanOutReason::NeedsFirstTeamMinutes, day);
+                let purpose = purpose.unwrap_or(LoanOutReason::NeedsFirstTeamMinutes);
+                self.on_pathway_loan_staged(id, purpose, day);
                 if self
                     .transfer_plan
                     .loan_out_candidates
@@ -173,7 +225,12 @@ impl Club {
             if matches!(
                 action,
                 NextAction::Trial(_) | NextAction::SeniorReserve | NextAction::Cover(..)
-            ) && !self.placement_committed(self.teams.teams[index].players.find(id).unwrap())
+            ) && !committed
+            {
+                self.transfer_plan.hold_placement(id);
+            } else if action == NextAction::Played
+                && !committed
+                && purpose.is_some_and(|purpose| purpose.expects_guaranteed_minutes())
             {
                 self.transfer_plan.withdraw_placement(id);
             }
@@ -218,13 +275,7 @@ impl Club {
         if let Some(t) = h.home.trial.filter(|t| t.until > day && !t.delivered()) {
             return Trial(t.position);
         }
-        if h.missed_trial.is_none_or(|d| d < c.last)
-            && p.career_appearance_evidence().any(|r| {
-                r.context.date.is_some_and(|d| d > c.last)
-                    && r.context.team_type == Some(TeamType::Main)
-                    && r.appearances > 0
-            })
-        {
+        if p.established_home_role(self.id, c.last, day) {
             return Played;
         }
         self.home_or_loan(team, p, c, roles, reserved, day)
@@ -241,28 +292,6 @@ impl Club {
     ) -> NextAction {
         use NextAction::*;
         let h = &p.mind.career.history;
-        if h.missed_trial.is_none()
-            && !p.insists_on_sale(self.id, day)
-            && (h.failed_windows > 0 || h.outreach.is_some_and(|r| r.attempts >= 3))
-            && let Some(shirt) = self.trial_opportunity(team, p, day)
-        {
-            return Trial(shirt);
-        }
-        if team.team_type == TeamType::Main
-            && h.missed_trial.is_none()
-            && !p.insists_on_sale(self.id, day)
-            && let Some(entry) = team.staffs.head_coach().squad_plan.entry(p.id)
-            && entry.share >= 0.35
-            && entry.unmet_floor.is_none()
-            && let Some(shirt) = entry.shirt
-            && p.positions().contains(&shirt)
-            && team
-                .fixture_window
-                .next_after(day)
-                .is_some_and(|d| d <= day + Duration::days(42))
-        {
-            return Trial(shirt);
-        }
         if team.team_type.is_own_team()
             && team.league_reputation > 0
             && c.usage.other.starts >= 6
@@ -278,7 +307,7 @@ impl Club {
             && (roles.first == Some(p.id)
                 || roles.deputy == Some(p.id)
                 || roles.emergency == Some(p.id)
-                || programme != Programme::Inactive
+                || matches!(programme, Programme::Playing(_))
                     && !Self::can_spare(team, p.position(), reserved, programme));
         if h.home.cover
             || protected
@@ -297,6 +326,15 @@ impl Club {
                 .map(|p| p.id);
             return Cover(p.position(), missing);
         }
+        // A squad awaiting its calendar cannot promise a place or a loan
+        // on this evidence alone. Keep an existing approval available for
+        // independent review unless there is an actual duty to protect.
+        if team.team_type != TeamType::Main
+            && programme == Programme::AwaitingDates
+            && !Self::can_spare(team, p.position(), reserved, programme)
+        {
+            return ReviewChoice;
+        }
         // A club can look for a development loan when its own squad has
         // no games. It cannot give the player's consent on his behalf.
         let development = !p.can_seek_football_move(day)
@@ -307,97 +345,25 @@ impl Club {
                 h.home.cause,
                 Some(Blockage::NoProgramme | Blockage::DevelopmentOmissions)
             );
-        if p.open_to_placement(day)
-            && (development
-                || p.can_seek_football_move(day)
-                    && p.mind
-                        .career
-                        .objective
-                        .is_some_and(|o| o.accepts_placement()))
+        let willing = p.can_seek_football_move(day)
+            && p.mind.career.objective.is_some_and(|o| {
+                o.club == self.id
+                    && o.chosen <= day
+                    && o.review >= day
+                    && (o.accepts_placement()
+                        || !h.home.internal
+                            && o.action == Action::DiscussRole
+                            && o.fallback == Some(Action::SeekPlacement))
+            });
+        if h.home.settled
+            && p.open_to_placement(day)
+            && p.loan_purpose() != Some(LoanOutReason::FinancialRelief)
+            && (development || willing)
         {
             SeekLoan
         } else {
             ReviewChoice
         }
-    }
-
-    fn trial_opportunity(
-        &self,
-        side: &Team,
-        p: &Player,
-        day: NaiveDate,
-    ) -> Option<PlayerPositionType> {
-        let main = self.teams.main()?;
-        if p.positions.is_goalkeeper()
-            || p.is_force_match_selection
-            || p.held_for_campaign(day)
-            || p.player_attributes.is_banned
-            || p.statuses.is_on_international_duty()
-        {
-            return None;
-        }
-        let window = &main.fixture_window;
-        let chance = window
-            .domestic
-            .upcoming
-            .iter()
-            .chain(&window.continental.upcoming)
-            .filter(|f| (1..=42).contains(&(f.date - day).num_days()))
-            .any(|f| {
-                (f.importance <= 0.55
-                    || window
-                        .domestic
-                        .upcoming
-                        .iter()
-                        .chain(&window.continental.upcoming)
-                        .any(|other| (1..=4).contains(&(f.date - other.date).num_days())))
-                    && (side.id == main.id || !side.fixture_window.plays_on(f.date))
-            });
-        if !chance {
-            return None;
-        }
-        let standard = SeniorStandard::of(main, day);
-        main.tactics()
-            .positions()
-            .iter()
-            .copied()
-            .filter(|&shirt| {
-                if !p.positions.has_position(shirt) || shirt.is_goalkeeper() {
-                    return false;
-                }
-                let form = shirt == p.position()
-                    && DevelopmentFormEvidence::senior_trial(p, self.id, day) > 0.0;
-                let sessions = p
-                    .training_history
-                    .session_reports()
-                    .rev()
-                    .filter(|r| {
-                        r.registration == p.registration
-                            && r.place.club == Some(self.id)
-                            && r.position == shirt
-                            && (0..=28).contains(&(day - r.date).num_days())
-                    })
-                    .take(6);
-                let (n, grades) = sessions.fold((0, 0.0), |(n, sum), r| (n + 1, sum + r.grade));
-                if !form && (n < 4 || grades < 13.0 * n as f32) {
-                    return false;
-                }
-                let role = SeniorRole::read(p, shirt, main, day);
-                role.reading.is_some_and(|r| r.confidence >= 0.20)
-                    && role
-                        .level(main, shirt)
-                        .is_some_and(|l| l.saturating_add(14) >= standard.at(shirt))
-            })
-            .min_by_key(|&shirt| {
-                main.players
-                    .iter()
-                    .filter(|other| {
-                        other.id != p.id
-                            && other.positions.has_position(shirt)
-                            && !other.player_attributes.is_injured
-                    })
-                    .count()
-            })
     }
 }
 
@@ -408,8 +374,7 @@ impl Player {
         let mut due = day + Duration::days(7);
         match action {
             Played => {
-                self.mind.career.history.home.trial = None;
-                self.mind.career.football.role_trial = None;
+                self.update_trial(day, None);
             }
             ReviewSpell => {
                 if let Some(loan) = self.placement_mut() {
@@ -418,22 +383,18 @@ impl Player {
             }
             Trial(position) => {
                 let h = &mut self.mind.career.history;
-                let trial = h.home.trial.get_or_insert(RoleTrial {
-                    position,
-                    until: day + Duration::days(42),
-                    minutes: 0,
-                    starts: 0,
-                    eligible_at_start: self.happiness.eligible_official_matches_since_join,
-                });
-                due = trial.until;
-                self.mind.career.football.role_trial = Some((position, due));
+                let trial = h.home.trial.expect("a reviewed opening precedes a trial");
+                due = trial.last_fixture.unwrap_or(trial.until).min(trial.until);
+                self.mind.career.football.role_trial = Some((position, trial.until));
             }
+            Cover(..) => self.mind.career.history.home.cover = true,
+            ReviewChoice if self.mind.career.history.home.fixtures.is_none() => {}
             ReviewChoice | SeniorReserve | ReviewContract => due = day + Duration::days(21),
             _ => {}
         }
         let c = self.mind.career.history.campaign.as_mut().unwrap();
         if c.decision
-            .is_some_and(|d| d.action == action && d.due > day)
+            .is_some_and(|d| d.action == action && d.due > day && d.due <= due)
         {
             return;
         }

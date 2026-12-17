@@ -1019,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pitch_appraisal_reads_only_live_offers_from_other_buyers_for_his_shirt() {
+    fn speculative_approaches_cannot_undermine_the_pitch_after_staging() {
         use crate::transfers::deal::NegotiationStatus;
         use crate::transfers::gate::appraisal::{OfferView, PlayerStance};
         use crate::transfers::gate::stance::OfferViewBuilder;
@@ -1054,7 +1054,7 @@ mod tests {
             &MarketMap::default(),
         );
         assert_eq!(view.pitch, terms.pitch);
-        assert_eq!(view.alternative_share, Some(0.75));
+        assert_eq!(view.alternative_share, None);
     }
 
     #[test]

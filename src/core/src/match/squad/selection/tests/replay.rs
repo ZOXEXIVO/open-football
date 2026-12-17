@@ -1,4 +1,5 @@
 use super::*;
+mod loans;
 use crate::TrainingType;
 use crate::club::staff::PlayerMatchIntent;
 use crate::club::staff::perception::{FootballObserver, RoleAssessment};

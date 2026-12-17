@@ -349,6 +349,53 @@ impl RoleAssessment {
             })
     }
 
+    /// Only work seen during this registration can replace a temporary
+    /// arrival assessment. Use the same samples and confidence as selection.
+    pub(crate) fn loan_review(
+        player: &Player,
+        slot: PlayerPositionType,
+        duty: TacticalDuty,
+        observer: FootballObserver<'_>,
+        since: NaiveDate,
+        date: NaiveDate,
+    ) -> Option<RoleReading> {
+        let FootballObserver::Coach {
+            club: Some(club),
+            team: Some(team),
+            ..
+        } = observer
+        else {
+            return None;
+        };
+        let mut samples = RoleSamples::default();
+        for appearance in Self::distinct(player.public_appearances(date)) {
+            let context = &appearance.context;
+            if context.club_id == Some(club)
+                && context.team_id == Some(team)
+                && context.date.is_some_and(|d| d >= since)
+                && context
+                    .competition
+                    .is_some_and(|c| c != AppearanceCompetition::Friendly)
+                && appearance.minutes.is_some_and(|m| m > 0)
+            {
+                samples.played(appearance, slot, duty, date);
+            }
+        }
+        for report in player.training_history.session_reports().rev() {
+            if report.registration == player.registration
+                && (since..=date).contains(&report.date)
+                && report.coach != 0
+                && observer.training(report)
+                && Self::relevant_drill(duty, &report.session)
+            {
+                samples.trained(report, slot, duty, date);
+            }
+        }
+        Self::interpret(samples, observer, player.id, Some(player.birth_date), date)
+            .for_shirt()
+            .filter(|r| r.confidence >= 0.20)
+    }
+
     pub fn read(
         player: &Player,
         slot: PlayerPositionType,

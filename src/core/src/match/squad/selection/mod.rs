@@ -10,6 +10,7 @@ mod opponent;
 mod readiness;
 mod role_duty;
 use readiness::FixtureCandidates;
+pub(crate) use readiness::ShirtAdmission;
 mod room;
 mod rotation;
 pub(crate) mod scoring;
@@ -387,7 +388,8 @@ impl SquadSelector {
             keeper_brief: ctx.keeper_brief,
         };
 
-        let main_squad = scx.select_starting_eleven(team.id, &candidates.starters(tactics));
+        let starters = candidates.starters(tactics);
+        let main_squad = scx.select_starting_eleven(team.id, &starters);
         let remaining = candidates.bench(&main_squad, tactics, ctx.bench_size);
 
         let mut substitutes = scx.select_substitutes(team.id, &remaining);
@@ -421,6 +423,15 @@ impl SquadSelector {
                 plan: &staff.squad_plan,
                 offered: reserve_players,
                 available: &available,
+                contest: Some(observation::Contest {
+                    positions: tactics.positions(),
+                    ordinary: &candidates.ordinary,
+                    starters: &starters,
+                    bench: &remaining,
+                    eleven: &main_squad,
+                    omissions: &omissions,
+                    engine: &engine,
+                }),
             }),
             main_squad,
             substitutes,
@@ -717,7 +728,8 @@ impl SquadSelector {
 
         let candidates =
             FixtureCandidates::read(team, &available, ctx, &tactics, &development.engine);
-        let main_squad = development.select_starting_eleven(&candidates.starters(&tactics));
+        let starters = candidates.starters(&tactics);
+        let main_squad = development.select_starting_eleven(&starters);
         let remaining = candidates.bench(&main_squad, &tactics, ctx.bench_size);
 
         let mut substitutes = development.select_substitutes(&remaining);
@@ -742,6 +754,15 @@ impl SquadSelector {
                 plan: development.plan,
                 offered: reserve_players,
                 available: &available,
+                contest: Some(observation::Contest {
+                    positions: tactics.positions(),
+                    ordinary: &candidates.ordinary,
+                    starters: &starters,
+                    bench: &remaining,
+                    eleven: &main_squad,
+                    omissions: &[],
+                    engine: &development.engine,
+                }),
             }),
             main_squad,
             substitutes,

@@ -92,6 +92,10 @@ impl LoanSupport {
         }
     }
 
+    pub(crate) fn permits(self, wage: u32, salary: u32) -> bool {
+        (self.minimum..=salary).contains(&wage)
+    }
+
     pub(crate) fn split(self, salary: u32, reputation: f32, subsidy: f32) -> (u32, u32) {
         let (wage, fee) = WageCalculator::loan_wage_split_v2(salary, reputation, subsidy);
         (wage.max(self.minimum).min(salary), fee)

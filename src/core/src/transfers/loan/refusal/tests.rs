@@ -66,3 +66,23 @@ fn the_same_clubs_have_to_resolve_the_actual_objection_whichever_route_they_use(
     assert!(!allowed(&final_reply, &offer));
     assert!(LoanRefusal::permits(&final_reply, 3, 42, &offer, date));
 }
+
+#[test]
+fn ending_a_home_hold_does_not_change_a_players_refusal() {
+    let date = TestDate::today();
+    let mut market = Rebuff::market(
+        false,
+        NegotiationRejectionReason::PlayerRejectedPersonalTerms,
+    );
+    let offer = Rebuff::offer(date);
+    let plan = &mut market.club_mut(1).unwrap().transfer_plan;
+    plan.hold_placement(42);
+    plan.loan_withdrawals.retain(|&id| id != 42);
+    assert!(!LoanRefusal::permits(
+        &market,
+        1,
+        42,
+        &offer,
+        date + Duration::days(2)
+    ));
+}

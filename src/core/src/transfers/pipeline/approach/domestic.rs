@@ -25,6 +25,7 @@ use crate::Country;
 use crate::transfers::pipeline::{ShortlistCandidate, TransferShortlist};
 
 use super::*;
+use crate::transfers::loan::observation::LoanReview;
 
 /// One buying club, resolved once: what it can spend, what its wage bill will
 /// bear, and how many negotiations it may still open.
@@ -649,16 +650,9 @@ impl DomesticApproachPass {
                 };
 
                 let selling_team_id = country
-                    .clubs
-                    .iter()
-                    .find(|c| c.id == action.selling_club_id)
-                    .and_then(|c| {
-                        c.teams
-                            .iter()
-                            .find(|t| t.players.contains(action.player_id))
-                    })
-                    .map(|t| t.id)
-                    .unwrap_or(0);
+                    .club(action.selling_club_id)
+                    .and_then(|c| c.teams.find_team_with_player(action.player_id))
+                    .map_or(0, |t| t.id);
 
                 // The synthetic listing advertises the SELLER's asking price,
                 // not the buyer's budget-capped offer. Pricing it off the
@@ -715,6 +709,7 @@ impl DomesticApproachPass {
                     negotiation.reason.rival = action.is_rival;
                 }
 
+                LoanReview::offer(country, neg_id, date);
                 ApproachPass::record_pursuit(
                     country,
                     action.club_id,

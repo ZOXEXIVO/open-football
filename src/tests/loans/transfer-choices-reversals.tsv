@@ -1,0 +1,5 @@
+seed	kind	date	player	owner	buyer	market	before_id	rights	role	home	away	same_draw	run	eligible	fixtures	minutes	missed	starts	targets	unused	all_minutes	all_starts	check	home_minutes	loan_minutes	negotiation	refusal	registered	result	until	wait	windows
+29	loan	2026-08-30	2000108041	708	673	765	397	optional	DefenderRight	0.050000027	0.25	False	after	1	41	2623	0	30	1	0	2623	30	-	0	2623	362	-	1	accepted	2027-05-03	0	0
+29	loan	2026-08-30	2000108041	708	673	765	397	optional	DefenderRight	0.050000027	0.25	False	before	0	0	0	0	0	0	0	2905	32	-	0	2905	397	Attachment	0	refused	2027-05-03	0	0
+41	loan	2026-09-02	29175301	4001706	742	765	377	optional	MidfielderRight	0.059368793	0.14	False	after	1	43	1214	0	14	1	0	1214	14	-	0	1214	375	-	1	accepted	2027-05-03	0	0
+41	loan	2026-09-02	29175301	4001706	742	765	377	optional	MidfielderRight	0.059368793	0.14	False	before	0	0	0	0	0	0	0	96	1	-	96	0	377	Attachment	0	refused	2027-05-03	0	0

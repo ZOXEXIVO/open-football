@@ -8,6 +8,7 @@ use simulator_core::r#match::MatchResult;
 use simulator_core::world::SimulatorData;
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod follow;
+mod trials;
 
 type Day = NaiveDate;
 type Side = (u32, TeamType, Option<u32>);
@@ -223,6 +224,11 @@ impl Campaigns {
                 {
                     let year = calendar.season_of(day).opening_year;
                     let season = self.seasons.entry((club, year)).or_default();
+                    println!(
+                        "main_game {day} {club} {} {}",
+                        game.league_id,
+                        sheet.is_some()
+                    );
                     season.dates.push(day);
                     season.missing |= sheet.is_none();
                 }
@@ -249,6 +255,14 @@ impl Campaigns {
                 for &player in sheet.main.iter().chain(&sheet.substitutes_used) {
                     let career = self.people.entry(player).or_default();
                     let loan = career.away == Some(club);
+                    if side == TeamType::Main {
+                        let starter = sheet.main.contains(&player);
+                        let minutes = raw
+                            .player_stats
+                            .get(&player)
+                            .map_or(-1, |s| i64::from(s.minutes_played));
+                        println!("field {day} {player} {club} {loan} {starter} {minutes}");
+                    }
                     career.games.push(Game {
                         date: day,
                         club,

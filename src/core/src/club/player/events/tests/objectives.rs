@@ -620,3 +620,29 @@ fn playing_prospects_m23() {
         p.mind.career.improvement()
     );
 }
+
+#[test]
+fn only_known_trial_dates_credit_the_last_day_of_an_agreed_shirt() {
+    use crate::club::player::mind::access::RoleTrial;
+    let shirt = PlayerPositionType::DefenderLeft;
+    let end = d(2026, 8, 24);
+    let start = d(2026, 8, 12);
+    for started in [Some(start), None] {
+        let mut p = youngster(shirt);
+        let home = &mut p.mind.career.history.home;
+        home.club = 7;
+        home.trial = Some(RoleTrial {
+            started,
+            fixture: Some(start),
+            last_fixture: Some(end),
+            ..RoleTrial::new(shirt, end, 0)
+        });
+        for date in [d(2026, 8, 2), start, end, d(2026, 8, 31)] {
+            play(&mut p, date, shirt, MatchParticipation::Starter);
+            let trial = p.mind.career.history.home.trial.unwrap();
+            assert_eq!(trial.delivered(), started.is_some() && date >= end);
+        }
+        let t = p.mind.career.history.home.trial.unwrap();
+        assert_eq!(t.minutes, if started.is_some() { 180 } else { 0 });
+    }
+}

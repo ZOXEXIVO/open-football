@@ -1,5 +1,6 @@
 use super::action::{MoveReason, PendingMove};
 mod campaign;
+mod trial;
 use super::depth::SquadSize;
 use crate::club::player::squad::plan::{PlanMilestone, PlanReason};
 use crate::club::staff::perception::AbilityEstimator;
@@ -20,6 +21,19 @@ use crate::club::staff::coach::PlannedRole;
 use crate::club::team::squad::MainSquadMoveGuard;
 
 impl Team {
+    fn senior_fixture_since(
+        &self,
+        date: NaiveDate,
+        reviewed: Option<NaiveDate>,
+        since: NaiveDate,
+    ) -> bool {
+        let last_week = date - Duration::days(7);
+        let after = reviewed.unwrap_or(last_week).max(last_week);
+        self.fixture_window
+            .previous_before(date)
+            .is_some_and(|day| day > after && day >= since)
+    }
+
     #[cfg(feature = "career-census")]
     pub fn observed_blockage(
         &self,
@@ -132,6 +146,9 @@ impl Club {
                     .filter(|_| history.owner == owner)
                     .unwrap_or(date);
                 let mut access = team.career_access(p, date, since);
+                access.senior_fixture = main.is_some_and(|team| {
+                    team.senior_fixture_since(date, history.reviewed_on, since)
+                });
                 // Recheck the actual alternatives each week. A deputy's title
                 // cannot block a move once a fit replacement is available.
                 if team.team_type == TeamType::Main
@@ -165,24 +182,20 @@ impl Club {
                             .next_after(date)
                             .is_some_and(|d| d <= until)
                     })
-                    && old
-                        .trial
-                        .is_none_or(|t| t.until != until || t.position != position)
+                    && old.trial.is_none_or(|t| {
+                        !t.delivered() && (t.until != until || t.position != position)
+                    })
                 {
-                    access.trial = Some(RoleTrial {
+                    access.trial = Some(RoleTrial::new(
                         position,
                         until,
-                        starts: 0,
-                        minutes: 0,
-                        eligible_at_start: p.happiness.eligible_official_matches_since_join,
-                    });
+                        p.happiness.eligible_official_matches_since_join,
+                    ));
                 }
                 if access.available
                     && access.settled
                     && let Some(trial) = old.trial
-                    && date >= trial.until
-                    && !trial.delivered()
-                    && p.happiness.eligible_official_matches_since_join > trial.eligible_at_start
+                    && trial.missed(date, p.happiness.eligible_official_matches_since_join)
                 {
                     access.cause = Some(Blockage::TrialMissed);
                 }
@@ -216,6 +229,8 @@ impl Club {
             }
         }
         self.review_campaigns(date);
+        #[cfg(feature = "career-census")]
+        LoanLook::campaigns(self, date);
     }
 }
 

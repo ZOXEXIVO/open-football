@@ -36,6 +36,8 @@ impl StartBonus {
 /// A signed spell keeps its own receipts even if its league or season changes.
 #[derive(Clone, Debug, Default)]
 pub struct LoanPayments {
+    /// Annual wage and years separately agreed for a compulsory purchase.
+    pub(crate) purchase: Option<(u32, u8)>,
     pub bonus: Option<StartBonus>,
     pub earned: u32,
     pub(crate) fixtures: FxHashSet<Arc<str>>,

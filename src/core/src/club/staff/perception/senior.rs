@@ -218,8 +218,10 @@ impl SeniorStandard {
 
     pub fn admits(&self, main: &Team, player: &Player, evidence: SeniorRole, band: u8) -> bool {
         let shirt = player.position();
-        evidence
-            .level(main, shirt)
-            .is_some_and(|level| level.saturating_add(band) >= self.at(shirt))
+        Self::meets_standard(evidence.level(main, shirt), band, self.at(shirt))
+    }
+
+    pub(crate) fn meets_standard(level: Option<u8>, band: u8, standard: u8) -> bool {
+        level.is_some_and(|level| level.saturating_add(band) >= standard)
     }
 }

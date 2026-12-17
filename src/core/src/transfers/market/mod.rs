@@ -11,6 +11,7 @@ pub mod region;
 pub mod route;
 pub mod window;
 
+use crate::transfers::gate::options::JobBoard;
 use crate::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::transfers::squad::development::DevelopmentMarket;
 use crate::transfers::view::club::LoanRegistration;
@@ -73,6 +74,7 @@ pub(crate) struct PoolArrival {
 
 #[derive(Debug, Clone)]
 pub struct TransferMarket {
+    pub(crate) jobs: JobBoard,
     pub(crate) loan_market: FxHashMap<u32, Arc<LoanMarket>>,
     pub(crate) development: Option<Arc<DevelopmentMarket>>,
     /// Per-owner changes to the morning's world loan snapshot.
@@ -495,6 +497,7 @@ impl TransferMarket {
         TransferMarket {
             loan_market: FxHashMap::default(),
             development: None,
+            jobs: JobBoard::default(),
             loan_changes: FxHashMap::default(),
             pool_arrivals: FxHashMap::default(),
             pre_contract_sources: OnceLock::new(),
@@ -880,6 +883,24 @@ impl TransferMarket {
         }
     }
 
+    /// A refreshed loan advert can replace the original row while the parties
+    /// continue to negotiate. Never use a sale or a different owner's row.
+    pub(crate) fn registration_listing(&self, n: &TransferNegotiation) -> Option<usize> {
+        let original = n.listing_id as usize;
+        let matches = |row: &TransferListing| {
+            row.player_id == n.player_id && row.club_id == n.selling_club_id && row.status.is_open()
+        };
+        if self.listings.get(original).is_some_and(matches) {
+            return Some(original);
+        }
+        if !n.is_loan {
+            return None;
+        }
+        self.listings.iter().position(|row| {
+            matches(row) && row.listing_type == TransferListingType::Loan && !row.withdrawn
+        })
+    }
+
     /// Complete an accepted negotiation. A loan must carry the end the
     /// negotiation layer already resolved, so the completed-transfer
     /// record can never disagree with the loan contract.
@@ -903,14 +924,8 @@ impl TransferMarket {
                 current_date
             };
 
-            let listing_idx = negotiation.listing_id as usize;
+            let listing_idx = self.registration_listing(negotiation)?;
             let listing = self.listings.get_mut(listing_idx)?;
-            if listing.player_id != negotiation.player_id
-                || listing.club_id != negotiation.selling_club_id
-                || !listing.status.is_open()
-            {
-                return None;
-            }
             listing.status = TransferListingStatus::Completed;
             let from_team_id = listing.team_id;
             let player_id = negotiation.player_id;

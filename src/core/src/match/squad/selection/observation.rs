@@ -1,8 +1,12 @@
-use super::SelectionContext;
 use super::helpers::PlayerAvailability;
 use super::model::{EligibilityDecision, EligibilityEvaluator, EligibilityReason};
+use super::{MatchPlayer, OmittedPlayer, ScoringEngine, SelectionContext};
 use crate::club::staff::CoachSquadPlan;
-use crate::{Club, Player, Staff, Team, TeamType};
+use crate::{
+    Club, Player, PlayerPositionType, RoleLevels, SelectionOmissionReason, Staff, Team, TeamType,
+};
+#[cfg(test)]
+use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
 /// Read the pool after physical, registration, call-up and emergency gates,
@@ -14,6 +18,101 @@ pub struct SelectionPool<'a> {
     pub plan: &'a CoachSquadPlan,
     pub offered: &'a [&'a Player],
     pub available: &'a [&'a Player],
+    pub(super) contest: Option<Contest<'a>>,
+}
+
+/// References into the actual selection pass. No second team selection,
+/// rating refresh or random draw is needed to explain a missed start.
+pub(super) struct Contest<'a> {
+    pub positions: &'a [PlayerPositionType],
+    pub ordinary: &'a [&'a Player],
+    pub starters: &'a [&'a Player],
+    pub bench: &'a [&'a Player],
+    pub eleven: &'a [MatchPlayer],
+    pub omissions: &'a [OmittedPlayer],
+    pub engine: &'a ScoringEngine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoanConsideration {
+    pub eligibility: CandidateEligibility,
+    pub position: Option<PlayerPositionType>,
+    pub fits: Option<bool>,
+    pub readiness: f32,
+    pub ordinary: bool,
+    pub starter_pool: bool,
+    pub bench_pool: bool,
+    pub selected_at: Option<PlayerPositionType>,
+    pub reason: Option<SelectionOmissionReason>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoanOmission {
+    Unavailable(CandidateEligibility),
+    OutsideStarterGroup,
+    NoMatchingPosition,
+    PreferredAlternative(SelectionOmissionReason),
+    UnusedSubstitute,
+    Unknown,
+}
+
+impl LoanConsideration {
+    pub fn omission(&self, started: bool, bench: bool, entered: bool) -> Option<LoanOmission> {
+        use LoanOmission::*;
+        if started || entered {
+            return None;
+        }
+        Some(if !self.eligibility.in_pool() {
+            Unavailable(self.eligibility)
+        } else if bench {
+            UnusedSubstitute
+        } else if self.fits == Some(false) {
+            NoMatchingPosition
+        } else if !self.starter_pool {
+            OutsideStarterGroup
+        } else {
+            self.reason.map_or(Unknown, PreferredAlternative)
+        })
+    }
+}
+
+impl SelectionPool<'_> {
+    pub fn consideration(&self, p: &Player) -> Option<LoanConsideration> {
+        let contest = self.contest.as_ref()?;
+        let position = p
+            .contract_loan
+            .as_ref()?
+            .loan_playing_time
+            .as_ref()
+            .map(|r| r.position);
+        let contains = |pool: &[&Player]| pool.iter().any(|q| q.id == p.id);
+        Some(LoanConsideration {
+            eligibility: CandidateEligibility::of(
+                self,
+                p,
+                self.team.players.contains(p.id),
+                contains(self.available),
+            ),
+            position,
+            fits: position.map(|s| {
+                contest.positions.contains(&s) && RoleLevels::of(&p.positions).can_play(s)
+            }),
+            readiness: contest.engine.match_readiness(p),
+            ordinary: contains(contest.ordinary),
+            starter_pool: contains(contest.starters),
+            bench_pool: contains(contest.bench),
+            selected_at: contest
+                .eleven
+                .iter()
+                .find(|q| q.id == p.id)
+                .map(|q| q.tactical_position.current_position),
+            reason: contest
+                .omissions
+                .iter()
+                .find(|o| o.player_id == p.id)
+                .map(|o| o.context.reason),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +184,11 @@ pub trait SelectionObserver: Sync + Send {
 
 static READER: OnceLock<Arc<dyn SelectionObserver>> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE: RefCell<Option<Arc<dyn SelectionObserver>>> = const { RefCell::new(None) };
+}
+
 pub struct SelectionObservation;
 
 impl SelectionObservation {
@@ -93,7 +197,27 @@ impl SelectionObservation {
     }
 
     pub(crate) fn read(pool: SelectionPool<'_>) -> u64 {
+        #[cfg(test)]
+        if let Some(reader) = FIXTURE.with_borrow(Clone::clone) {
+            return reader.selected(pool);
+        }
         READER.get().map_or(0, |reader| reader.selected(pool))
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_fixture<T>(
+        reader: Arc<dyn SelectionObserver>,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FIXTURE.take();
+            }
+        }
+        assert!(FIXTURE.replace(Some(reader)).is_none());
+        let _reset = Reset;
+        run()
     }
 
     pub(crate) fn origins(club: Option<&Club>) -> Vec<CandidateOrigin> {

@@ -250,15 +250,222 @@ fn an_injured_keeper_does_not_count_as_cover_but_his_return_reopens_the_request(
     assert_eq!(p.mind.career.history.unresolved, Some(day));
 }
 
+impl Academy {
+    fn trial_side(ids: &[u32], day: NaiveDate) -> Club {
+        use crate::club::player::statistics::TestDisplay;
+        use crate::r#match::PlayerMatchEndStats;
+        let mut main = Self::side(
+            10,
+            TeamType::Main,
+            vec![
+                Self::player(71, Shirt::DefenderLeft, 26, 105),
+                Self::player(72, Shirt::DefenderRight, 26, 142),
+                Self::player(73, Shirt::DefenderCenter, 28, 145),
+                Self::player(74, Shirt::DefenderCenter, 27, 149),
+                Self::player(75, Shirt::DefenderCenter, 24, 136),
+            ],
+            true,
+        );
+        main.club_id = 12;
+        main.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(10)], &[], 0.3);
+        let players = ids
+            .iter()
+            .map(|&id| {
+                let shirt = Shirt::DefenderLeft;
+                let mut p = Self::player(id, shirt, 20, 120);
+                Self::unused(&mut p, 12);
+                p.player_attributes.fitness = 10000;
+                p.player_attributes.days_since_last_match = 6;
+                for i in 0..5 {
+                    let performance = PlayerMatchEndStats::neutral(shirt.position_group(), 90, 8.0);
+                    TestDisplay::record_for_team(
+                        &mut p,
+                        day - Duration::days(5 + i * 6),
+                        shirt,
+                        &performance,
+                        TeamType::Reserve,
+                    );
+                }
+                p.mind.career.football.role_trial = Some((shirt, day + Duration::days(21)));
+                p
+            })
+            .collect();
+        let mut reserves = Self::side(20, TeamType::Reserve, players, false);
+        reserves.club_id = 12;
+        TestClub::new(12).teams(vec![main, reserves]).build()
+    }
+}
+
+#[test]
+fn a_failed_window_can_prompt_a_supported_trial_but_cannot_recycle_a_recent_miss() {
+    let day = TestDate::today();
+    for (windows, missed, expected) in [
+        (0, None, false),
+        (1, None, true),
+        (1, Some(day - Duration::days(7)), false),
+    ] {
+        let mut club = Academy::trial_side(&[23], day);
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        p.mind.career.football.role_trial = None;
+        p.mind.career.history.failed_windows = windows;
+        p.mind.career.history.missed_trial = missed;
+        club.review_career_access(day);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        let offer = p.mind.career.history.home.trial;
+        assert_eq!(
+            offer.is_some(),
+            expected,
+            "windows={windows} missed={missed:?}"
+        );
+        if let Some(t) = offer {
+            assert_eq!(t.position, Shirt::DefenderLeft);
+            assert_eq!(t.fixture, Some(day + Duration::days(10)));
+        }
+    }
+}
+
+#[test]
+fn one_fixture_can_only_hold_one_trial_across_the_club() {
+    let day = TestDate::today();
+    let mut club = Academy::trial_side(&[23, 24], day);
+    club.review_career_access(day);
+    let records = |id| {
+        club.teams.teams[1]
+            .players
+            .find(id)
+            .unwrap()
+            .mind
+            .career
+            .history
+    };
+    let active = records(23)
+        .home
+        .trial
+        .expect("the first challenger is ready");
+    assert_eq!(active.fixture, Some(day + Duration::days(10)));
+    assert_eq!(active.started, Some(day));
+    assert!(records(24).home.trial.is_none());
+    assert_eq!(
+        records(24).campaign.unwrap().decision.unwrap().action,
+        NextAction::SeekLoan
+    );
+}
+
+#[test]
+fn a_secondary_position_must_be_open_to_the_actual_candidate() {
+    use crate::PlayerPosition;
+    let day = TestDate::today();
+    let mut club = Academy::trial_side(&[23], day);
+    let p = club.teams.teams[1].players.find_mut(23).unwrap();
+    p.positions.positions = vec![
+        PlayerPosition {
+            position: Shirt::WingbackLeft,
+            level: 20,
+        },
+        PlayerPosition {
+            position: Shirt::DefenderLeft,
+            level: 19,
+        },
+    ];
+    club.review_career_access(day);
+    let p = club.teams.teams[1].players.find(23).unwrap();
+    assert_eq!(p.position(), Shirt::WingbackLeft);
+    assert_eq!(
+        p.mind.career.history.home.trial.unwrap().position,
+        Shirt::DefenderLeft
+    );
+}
+
+#[test]
+fn one_strong_centre_back_cannot_occupy_both_sides_of_a_back_four() {
+    use crate::club::player::statistics::TestDisplay;
+    use crate::r#match::PlayerMatchEndStats;
+    let day = TestDate::today();
+    for strong in [1, 2] {
+        let mut club = Academy::trial_side(&[], day);
+        let main = &mut club.teams.teams[0];
+        for id in 73..=75 {
+            let regular = main.players.find_mut(id).unwrap();
+            regular.statistics = Default::default();
+            TestDisplay::at_level(regular, day, if id - 73 < strong { 185 } else { 75 });
+        }
+        let shirt = Shirt::DefenderCenter;
+        let mut p = Academy::player(23, shirt, 20, 120);
+        Academy::unused(&mut p, 12);
+        p.player_attributes.fitness = 10000;
+        p.player_attributes.days_since_last_match = 6;
+        for i in 0..5 {
+            TestDisplay::record_for_team(
+                &mut p,
+                day - Duration::days(5 + i * 6),
+                shirt,
+                &PlayerMatchEndStats::neutral(shirt.position_group(), 90, 8.0),
+                TeamType::Reserve,
+            );
+        }
+        assert!(p.can_trial_at(Shirt::DefenderCenterLeft));
+        assert!(!p.can_trial_at(Shirt::DefenderRight));
+        p.mind.career.history.failed_windows = 1;
+        club.teams.teams[1].players.add(p);
+        club.teams.teams[0].fixture_window.domestic.upcoming[0].importance = 0.7;
+        club.review_career_access(day);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        let trial = p.mind.career.history.home.trial;
+        assert_eq!(trial.is_some(), strong == 1, "{strong} {trial:?}");
+        if let Some(t) = trial {
+            assert!(matches!(
+                t.position,
+                Shirt::DefenderCenterLeft | Shirt::DefenderCenterRight
+            ));
+        }
+    }
+}
+
+#[test]
+fn no_trial_for_a_conflict_a_decider_a_pinned_shirt_or_a_protected_keeper() {
+    let day = TestDate::today();
+    for case in 0..4 {
+        let mut club = Academy::trial_side(&[23], day);
+        match case {
+            0 => {
+                club.teams.teams[1].fixture_window.development =
+                    FixtureRun::dated(&[day + Duration::days(10)], &[], 0.3)
+            }
+            1 => club.teams.teams[0].fixture_window.domestic.upcoming[0].importance = 1.0,
+            2 => {
+                club.teams.teams[0]
+                    .players
+                    .find_mut(71)
+                    .unwrap()
+                    .is_force_match_selection = true
+            }
+            _ => {
+                club = Academy::crowded();
+                club.teams.teams[0].fixture_window.domestic =
+                    FixtureRun::dated(&[day + Duration::days(10)], &[], 0.3);
+                let p = club.teams.teams[1].players.find_mut(23).unwrap();
+                Academy::unused(p, 1);
+                p.mind.career.football.role_trial =
+                    Some((Shirt::Goalkeeper, day + Duration::days(21)));
+            }
+        }
+        club.review_career_access(day);
+        let h = &club.teams.teams[1]
+            .players
+            .find(23)
+            .unwrap()
+            .mind
+            .career
+            .history;
+        assert!(h.home.trial.is_none(), "case {case}");
+        assert!(h.missed_trial.is_none());
+    }
+}
+
 #[test]
 fn a_delivered_trial_survives_the_weekly_review_after_expiry() {
     let day = TestDate::today();
-    let mut club = Academy::crowded();
-    club.teams.main_mut().unwrap().fixture_window.domestic =
-        FixtureRun::dated(&[day + Duration::days(10)], &[], 0.5);
-    let p = club.teams.teams[1].players.find_mut(23).unwrap();
-    Academy::unused(p, 1);
-    p.mind.career.football.role_trial = Some((Shirt::Goalkeeper, day + Duration::days(21)));
+    let mut club = Academy::trial_side(&[23], day);
     club.review_career_access(day);
     let p = club.teams.teams[1].players.find_mut(23).unwrap();
     p.mind.career.history.home.trial.as_mut().unwrap().starts = 2;
@@ -280,12 +487,7 @@ fn a_delivered_trial_survives_the_weekly_review_after_expiry() {
 #[test]
 fn losing_the_only_home_fixture_ends_a_trial_without_recycling_it() {
     let day = TestDate::today();
-    let mut club = Academy::crowded();
-    let team = club.teams.main_mut().unwrap();
-    team.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(10)], &[], 0.5);
-    let p = club.teams.teams[1].players.find_mut(23).unwrap();
-    Academy::unused(p, 1);
-    p.mind.career.football.role_trial = Some((Shirt::Goalkeeper, day + Duration::days(21)));
+    let mut club = Academy::trial_side(&[23], day);
     club.review_career_access(day);
     let decision = |c: &Club| {
         c.teams.teams[1]
@@ -300,11 +502,88 @@ fn losing_the_only_home_fixture_ends_a_trial_without_recycling_it() {
             .decision
             .unwrap()
     };
-    assert_eq!(decision(&club).action, NextAction::Trial(Shirt::Goalkeeper));
+    assert_eq!(
+        decision(&club).action,
+        NextAction::Trial(Shirt::DefenderLeft)
+    );
     club.teams.main_mut().unwrap().fixture_window = Default::default();
     for week in [1, 2, 3] {
         club.review_career_access(day + Duration::weeks(week));
-        assert_eq!(decision(&club).action, NextAction::SeekLoan);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        assert_eq!(decision(&club).action, NextAction::SeekLoan, "week {week}");
+        assert!(p.mind.career.history.missed_trial.is_none());
+    }
+}
+
+#[test]
+fn a_trial_requires_another_action_before_the_window_or_when_the_last_game_goes() {
+    let day = TestDate::today();
+    let fixture = day + Duration::days(10);
+    for scenario in ["cancelled", "suspended", "deadline", "unused", "five"] {
+        let mut club = Academy::trial_side(&[23], day);
+        club.review_career_access(day);
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        let decision = p.mind.career.history.campaign.unwrap().decision.unwrap();
+        assert_eq!(decision.due, fixture);
+        let review = match scenario {
+            "deadline" => {
+                club.transfer_plan.placement_close = Some(day + Duration::days(12));
+                day + Duration::days(7)
+            }
+            "suspended" => {
+                p.player_attributes.is_banned = true;
+                day + Duration::days(7)
+            }
+            "cancelled" => {
+                club.teams.teams[0].fixture_window = Default::default();
+                day + Duration::days(7)
+            }
+            _ => {
+                p.observe_pledge_fixture(10, fixture, false, None);
+                if scenario == "five" {
+                    use crate::club::player::statistics::TestDisplay;
+                    use crate::r#match::PlayerMatchEndStats;
+                    let shirt = Shirt::DefenderLeft;
+                    let line = PlayerMatchEndStats::neutral(shirt.position_group(), 5, 6.5);
+                    TestDisplay::fixture(
+                        p,
+                        fixture,
+                        shirt,
+                        &line,
+                        TeamType::Main,
+                        "cameo",
+                        10,
+                        false,
+                    );
+                    p.mind.career.history.home.trial.as_mut().unwrap().minutes = 5;
+                }
+                day + Duration::days(14)
+            }
+        };
+        for _ in 0..2 {
+            club.review_career_access(review);
+            let player = club.teams.teams[1].players.find(23).unwrap();
+            let h = &player.mind.career.history;
+            assert!(h.home.trial.is_none(), "{scenario}");
+            assert_eq!(
+                h.missed_trial.is_some(),
+                matches!(scenario, "unused" | "five"),
+                "{scenario}"
+            );
+            let d = h.campaign.unwrap().decision.unwrap();
+            assert!(
+                !matches!(d.action, NextAction::Trial(_) | NextAction::Played),
+                "{scenario}"
+            );
+            assert!(d.due > review);
+            assert_eq!(
+                player
+                    .career_appearance_evidence()
+                    .filter(|r| r.minutes == Some(5))
+                    .count(),
+                usize::from(scenario == "five")
+            );
+        }
     }
 }
 
@@ -756,4 +1035,123 @@ fn a_second_club_gives_a_blocked_winger_a_scheduled_second_team_start() {
             .iter()
             .any(|c| c.player_id == 41)
     );
+}
+
+#[test]
+fn a_willing_senior_can_get_an_owner_review_without_a_public_sale() {
+    use crate::club::player::squad::plan::OwnershipObjective;
+    let day = TestDate::today();
+    for purpose in [
+        None,
+        Some(LoanOutReason::Surplus),
+        Some(LoanOutReason::FinancialRelief),
+    ] {
+        let mut club = Academy::trial_side(&[23], day);
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        p.mind.career.football.role_trial = None;
+        p.consider_sale(day);
+        assert_eq!(
+            p.plan().unwrap().intention.objective,
+            OwnershipObjective::Sell
+        );
+        if let Some(reason) = purpose {
+            club.on_pathway_loan_staged(23, reason, day);
+        }
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        p.plan.as_mut().unwrap().loan_subsidy = Some(0.35);
+        assert!(!p.statuses.has(PlayerStatusType::Loa));
+        club.review_career_access(day);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        let decision = p.mind.career.history.campaign.unwrap().decision.unwrap();
+        assert!(p.mind.career.objective.unwrap().accepts_placement());
+        assert_eq!(
+            decision.action == NextAction::SeekLoan,
+            purpose != Some(LoanOutReason::FinancialRelief)
+        );
+        assert_eq!(
+            p.plan().unwrap().intention.objective,
+            OwnershipObjective::Sell
+        );
+        assert_eq!(p.loan_subsidy(), 0.35);
+        assert_eq!(
+            p.loan_purpose(),
+            purpose.or(Some(LoanOutReason::NeedsFirstTeamMinutes))
+        );
+        assert!(!p.statuses.has(PlayerStatusType::Lst));
+        assert!(!p.statuses.has(PlayerStatusType::Req));
+        assert!(club.transfer_plan.public_sales.is_empty());
+    }
+}
+
+#[test]
+fn a_recent_professional_or_an_explicit_refusal_cannot_be_volunteered_for_a_loan() {
+    use crate::club::player::mind::objective::Action;
+    let day = TestDate::today();
+    for newcomer in [true, false] {
+        let mut club = Academy::trial_side(&[23], day);
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        p.mind.career.football.role_trial = None;
+        if newcomer {
+            p.mind.career.history.since = Some(day);
+            p.contract.as_mut().unwrap().started = Some(day);
+            p.last_transfer_date = Some(day);
+        } else {
+            p.mind.career.history.observe(
+                12,
+                day,
+                CareerAccess {
+                    club: 12,
+                    available: true,
+                    settled: true,
+                    cause: Some(Blockage::NoProgramme),
+                    ..Default::default()
+                },
+            );
+            p.review_objective(&p.mind_situation(day, 0, ""), day, 12);
+            let aim = p.mind.career.objective.as_mut().unwrap();
+            aim.action = Action::Move;
+            aim.fallback = Some(Action::DiscussRole);
+            aim.review = day + Duration::days(30);
+        }
+        club.review_career_access(day);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        let h = &p.mind.career.history;
+        assert_eq!(h.home.settled, !newcomer);
+        assert_eq!(
+            h.campaign.unwrap().decision.unwrap().action,
+            NextAction::ReviewChoice
+        );
+        assert!(!p.statuses.has(PlayerStatusType::Req));
+        assert!(club.transfer_plan.loan_out_candidates.is_empty());
+        assert!(club.transfer_plan.public_sales.is_empty());
+    }
+}
+
+#[test]
+fn an_undated_youth_calendar_cannot_create_a_cover_obligation() {
+    let day = TestDate::today();
+    let mut club = Academy::trial_side(&[23], day);
+    let team = &mut club.teams.teams[1];
+    let p = team.players.find_mut(23).unwrap();
+    p.mind.career.football.role_trial = None;
+    team.league_id = Some(22);
+    club.on_pathway_loan_staged(23, LoanOutReason::NeedsFirstTeamMinutes, day);
+    club.review_career_access(day);
+    let p = club.teams.teams[1].players.find(23).unwrap();
+    assert_eq!(p.mind.career.history.home.fixtures, None);
+    assert!(!p.mind.career.history.home.cover);
+    assert!(p.open_to_placement(day));
+    assert!(
+        club.transfer_plan
+            .loan_out_candidates
+            .iter()
+            .any(|c| c.player_id == 23)
+    );
+    let next = day + Duration::days(7);
+    club.teams.teams[1].fixture_window.development =
+        FixtureRun::dated(&[next + Duration::days(1)], &[], 0.3);
+    club.review_career_access(next);
+    let p = club.teams.teams[1].players.find(23).unwrap();
+    assert!(p.mind.career.history.home.cover);
+    assert!(!p.open_to_placement(next));
 }

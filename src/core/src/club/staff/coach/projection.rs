@@ -6,10 +6,10 @@ use crate::club::staff::goalkeeping::KeeperRoomPlan;
 use crate::club::staff::perception::{AbilityEstimator, CoachProfile, FootballObserver};
 use crate::club::staff::perception::{RoleAssessment, SeniorStandard};
 use crate::club::team::squad_life::SquadLadder;
-use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::squad::selection::scoring::{
     ScoringEngine, SelectionRecord, SlotScoreBreakdown,
 };
+use crate::r#match::squad::selection::{ShirtAdmission, TacticalDuty};
 use crate::{
     ClubLevelAnchor, Person, Player, PlayerPositionType, PlayerSquadStatus, RoleFamiliarity,
     RoleLevels, Team,
@@ -17,10 +17,13 @@ use crate::{
 use chrono::NaiveDate;
 use std::cell::OnceCell;
 use std::ops::Range;
+mod programme;
+pub(crate) use programme::{LoanAccess, LoanProgramme};
 
 /// What the staff know about a prospective arrival, including every role he covers.
 #[derive(Debug, Clone, Copy)]
 pub struct ArrivalCandidate {
+    pub(crate) access: LoanAccess,
     pub id: u32,
     pub(crate) registration: u32,
     pub(crate) evidence: Option<[RoleAssessment; 3]>,
@@ -35,6 +38,7 @@ pub struct ArrivalCandidate {
 impl ArrivalCandidate {
     pub fn observed(player: &Player, date: NaiveDate) -> Self {
         Self {
+            access: LoanAccess::read(player, date),
             id: player.id,
             registration: player.registration,
             record: SelectionRecord::of(player),
@@ -103,7 +107,7 @@ impl BorrowerPlayingTime {
             climate,
             0..term_days,
             &bookings,
-            false,
+            None,
             None,
         )
     }
@@ -116,7 +120,7 @@ impl BorrowerPlayingTime {
         climate: &ShareClimate,
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
-        temporary: bool,
+        programme: Option<&LoanProgramme>,
         incumbents: Option<&OnceCell<Box<BorrowerShirts>>>,
     ) -> Option<Self> {
         // A club weighing several outsiders has the same incumbents for
@@ -138,7 +142,7 @@ impl BorrowerPlayingTime {
             brief,
             days,
             reserved,
-            temporary,
+            programme,
             team.staffs.keeper_plan(),
         )
     }
@@ -217,7 +221,12 @@ impl BorrowerShirts {
                     .count();
                 let mut shirt = ProjectedShirt::read(team, depth, slot, climate, date);
                 if !depth.slot.is_goalkeeper() {
-                    shirt.standard = shirt.standard.min(i16::from(standard.at(depth.slot)));
+                    shirt.standard = standard.at(depth.slot);
+                    shirt.slots = chart
+                        .shirts()
+                        .iter()
+                        .filter(|s| s.slot == depth.slot)
+                        .count();
                     shirt.competition = ShirtCompetition::read(team, chart, i, date);
                 }
                 shirt
@@ -237,9 +246,10 @@ impl BorrowerShirts {
         brief: PlayerSquadStatus,
         days: Range<u16>,
         reserved: &[ShirtReservation<'_>],
-        temporary: bool,
+        programme: Option<&LoanProgramme>,
         keepers: Option<&KeeperRoomPlan>,
     ) -> Option<BorrowerPlayingTime> {
+        let temporary = programme.is_some();
         if temporary && candidate.level == 0 {
             return None;
         }
@@ -248,18 +258,24 @@ impl BorrowerShirts {
             .iter()
             .filter(|shirt| candidate.roles.can_play(shirt.position))
             .filter_map(|shirt| {
-                let share = shirt.available(
-                    candidate,
-                    &self.profile,
-                    &self.climate,
-                    &days,
-                    reserved,
-                    keepers,
-                );
-                let share = if temporary && share > 0.0 && !shirt.position.is_goalkeeper() {
-                    share.min(shirt.selection_share(candidate, &self.profile, &self.climate, &days))
-                } else {
-                    share
+                let share = match programme {
+                    Some(games) => shirt.selection_share(
+                        candidate,
+                        &self.profile,
+                        &self.climate,
+                        &days,
+                        games,
+                        reserved,
+                        keepers,
+                    ),
+                    None => shirt.available(
+                        candidate,
+                        &self.profile,
+                        &self.climate,
+                        &days,
+                        reserved,
+                        keepers,
+                    ),
                 };
                 (share > 0.0).then_some((shirt.position, shirt.slot, share))
             })
@@ -329,7 +345,9 @@ struct RecoveredLineup {
 }
 
 struct ProjectedShirt {
-    standard: i16,
+    standard: u8,
+    floor: i16,
+    slots: usize,
     competition: Vec<ShirtCompetition>,
     duty: TacticalDuty,
     position: PlayerPositionType,
@@ -341,6 +359,8 @@ struct ShirtCompetition {
     id: u32,
     available: Range<u16>,
     score: f32,
+    level: Option<u8>,
+    assigned: bool,
 }
 
 impl ShirtCompetition {
@@ -352,19 +372,29 @@ impl ShirtCompetition {
             .iter()
             .filter_map(|p| {
                 let place = chart.place_of(p.id)?;
-                // First choices elsewhere already occupy another place in the XI.
-                if place.shirt != index && place.place == 0 {
-                    return None;
-                }
                 let fit = RoleFamiliarity::level_for_slot(&p.positions, target);
                 if !p.positions.has_position(target) {
                     return None;
                 }
-                let reading = chart.shirts()[place.shirt].reading(p.id);
-                let quality = reading
-                    .for_shirt()
-                    .map_or(9.0, |r| r.level / 10.0 - (1.0 - r.confidence) * 0.45);
+                let reading = if place.slot == target {
+                    chart.shirts()[place.shirt].reading(p.id)
+                } else {
+                    RoleAssessment::read(
+                        p,
+                        target,
+                        TacticalDuty::for_shirt(target, team.tactics.as_ref()),
+                        FootballObserver::Coach {
+                            staff: coach,
+                            profile: &profile,
+                            club: Some(team.club_id),
+                            team: Some(team.id),
+                        },
+                        date,
+                    )
+                };
+                let (quality, form) = ScoringEngine::role_quality(reading);
                 let score = SlotScoreBreakdown::for_role(&profile, quality, fit).total()
+                    + form * 0.43
                     + SelectionRecord::of(p).reputation(&profile);
                 let departure = p.committed_departure().map_or(u16::MAX, |end| {
                     (end - date).num_days().clamp(0, i64::from(u16::MAX)) as u16
@@ -372,7 +402,18 @@ impl ShirtCompetition {
                 Some(Self {
                     id: p.id,
                     available: p.player_attributes.days_until_available()..departure,
-                    score,
+                    score: if p.is_force_match_selection {
+                        f32::INFINITY
+                    } else {
+                        score
+                    },
+                    level: reading
+                        .for_shirt()
+                        .filter(|r| r.confidence >= 0.20)
+                        .map(|r| r.level.round() as u8),
+                    // Everyone with this role informs the admission standard.
+                    // Only the chart's single assignment consumes a place.
+                    assigned: place.shirt == index,
                 })
             })
             .collect()
@@ -388,6 +429,47 @@ struct ShirtIncumbent {
     loan_end: u16,
 }
 
+/// A bench place alone earns no minutes. A succession of cameos can
+/// support rotation but cannot turn a handful of starts into a regular job.
+#[derive(Default)]
+struct ProjectedUse {
+    starts: u16,
+    // Sum in double precision so thirty identical 30% allocations
+    // cannot round up beyond the 30% left on the shirt.
+    equivalents: f64,
+}
+
+enum Contest {
+    Start,
+    Rotate(f32),
+    Cover,
+}
+
+impl ProjectedUse {
+    fn record(&mut self, capacity: f32, role: Contest, games: u16) {
+        let minutes = match role {
+            Contest::Start => {
+                if capacity >= 0.5 {
+                    self.starts += games;
+                }
+                capacity
+            }
+            Contest::Rotate(share) => share.min(capacity),
+            Contest::Cover => 0.0,
+        };
+        self.equivalents += f64::from(minutes) * f64::from(games);
+    }
+
+    fn share(self, games: u16) -> f32 {
+        let share = (self.equivalents / f64::from(games)) as f32;
+        if self.starts < games.div_ceil(2) {
+            share.min(0.40)
+        } else {
+            share
+        }
+    }
+}
+
 impl ShirtIncumbent {
     fn floor(&self, day: u16) -> Option<PlanFloor> {
         self.floors
@@ -399,75 +481,264 @@ impl ShirtIncumbent {
 }
 
 impl ProjectedShirt {
-    /// Rehearse the regular XI before promising starts. A close contest can
-    /// support rotation. A player well behind needs a different destination.
+    /// Evaluate admission and uncommitted minutes on the same fixtures.
+    /// Recoveries, departures and offers affect no games during a break.
     fn selection_share(
         &self,
         candidate: ArrivalCandidate,
         profile: &CoachProfile,
         climate: &ShareClimate,
         days: &Range<u16>,
+        games: &LoanProgramme,
+        reserved: &[ShirtReservation<'_>],
+        keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
-        let reading = self.assessment(candidate, profile);
-        let level = reading
-            .for_shirt()
-            .map_or(candidate.level, |r| r.level.round() as u8);
-        // A vacancy cannot turn an emergency option into a regular. Allow
-        // rotation when only the lower-pressure fixtures would admit him.
-        let limit = if candidate.age > 21 || i16::from(level) + 15 >= self.standard {
-            1.0
-        } else if i16::from(level) + 25 >= self.standard {
-            0.25
-        } else {
+        if days.is_empty()
+            || games.published && games.count() == 0
+            || candidate.access.assessed > games.today
+        {
             return 0.0;
+        }
+        let reading = self.assessment(candidate, profile);
+        let private_only =
+            candidate.access.private && reading.for_shirt().is_none_or(|r| r.confidence < 0.20);
+        let reading = if private_only {
+            RoleAssessment::default()
+        } else {
+            reading
         };
-        let quality = reading
-            .for_shirt()
-            .map_or(f32::from(candidate.level) / 10.0 - 0.25, |r| {
-                r.level / 10.0 - (1.0 - r.confidence) * 0.45
-            });
+        let challenger = self.challenger(candidate, reading);
+        let mut usage = ProjectedUse::default();
+        let mut last = None;
+        for (index, game) in games.dates.iter().enumerate() {
+            if !days.contains(&game.day)
+                || !candidate.access.eligible(games, game, index)
+                || private_only && !candidate.access.supported(games.today, game.day)
+            {
+                continue;
+            }
+            let held = reserved
+                .iter()
+                .filter(|b| {
+                    b.days.contains(&game.day)
+                        && b.role.position == self.position
+                        && b.role.position_slot == self.slot
+                })
+                .map(|b| b.role.share)
+                .sum::<f32>();
+            let lineup = self.lineups.partition_point(|l| l.from_day <= game.day);
+            let available = match last {
+                Some((i, h, capacity)) if i == lineup && h == held => capacity,
+                _ => {
+                    let capacity =
+                        self.capacity(candidate, challenger, climate, lineup, held, keepers);
+                    last = Some((lineup, held, capacity));
+                    capacity
+                }
+            };
+            let selection = self.contest(
+                candidate,
+                profile,
+                climate,
+                reading,
+                Some(game.day),
+                game.day - days.start,
+                index as f32,
+                game.pressure,
+            );
+            usage.record(available, selection, 1);
+        }
+        if games.undated > 0 || games.dates.is_empty() {
+            // No date is evidence of an injury vacancy. Expect recovering
+            // incumbents back and do not assume future departures have left.
+            let fit = (candidate.access.fit - games.today).num_days() <= i64::from(days.start);
+            if fit
+                && (!private_only
+                    || candidate
+                        .access
+                        .supported(games.today, days.end.saturating_sub(1)))
+            {
+                let undated = games.undated.max(1);
+                let capacity = self.undated_capacity(
+                    candidate,
+                    challenger,
+                    climate,
+                    days,
+                    reserved,
+                    keepers,
+                    games.undated > 0,
+                );
+                let selection = self.contest(
+                    candidate,
+                    profile,
+                    climate,
+                    reading,
+                    None,
+                    days.end - days.start,
+                    f32::from(undated),
+                    0.7,
+                );
+                usage.record(capacity, selection, undated);
+            }
+        }
+        usage.share(games.count().max(1))
+    }
+
+    fn undated_capacity(
+        &self,
+        candidate: ArrivalCandidate,
+        challenger: ShirtCandidate,
+        climate: &ShareClimate,
+        days: &Range<u16>,
+        reserved: &[ShirtReservation<'_>],
+        keepers: Option<&KeeperRoomPlan>,
+        supported: bool,
+    ) -> f32 {
+        // A full programme with no dates has to survive the busiest overlap.
+        // For a provisional workload keep the fraction already booked, but
+        // never count a recovering rival as an opening.
+        let holds = || {
+            reserved.iter().filter(|b| {
+                b.role.position == self.position
+                    && b.role.position_slot == self.slot
+                    && b.days.start < days.end
+                    && b.days.end > days.start
+            })
+        };
+        let held = if supported {
+            holds()
+                .map(|b| {
+                    let at = b.days.start.max(days.start);
+                    holds()
+                        .filter(|h| h.days.contains(&at))
+                        .map(|h| h.role.share)
+                        .sum::<f32>()
+                })
+                .fold(0.0, f32::max)
+        } else {
+            holds()
+                .map(|b| {
+                    let overlap = b.days.end.min(days.end) - b.days.start.max(days.start);
+                    b.role.share * f32::from(overlap) / f32::from(days.end - days.start)
+                })
+                .sum()
+        };
+        let first = self.lineups.partition_point(|l| l.from_day <= days.start);
+        (first..=self.lineups.len())
+            .map(|i| self.capacity(candidate, challenger, climate, i, held, keepers))
+            .fold(1.0, f32::min)
+    }
+
+    fn capacity(
+        &self,
+        candidate: ArrivalCandidate,
+        challenger: ShirtCandidate,
+        climate: &ShareClimate,
+        lineup: usize,
+        held: f32,
+        keepers: Option<&KeeperRoomPlan>,
+    ) -> f32 {
+        let Some(lineup) = lineup.checked_sub(1).map(|i| &self.lineups[i]) else {
+            return (1.0 - held).max(0.0);
+        };
+        let keeper = self.position.is_goalkeeper();
+        let mut share = lineup.available_share(challenger, climate, keeper, held);
+        if keeper
+            && let Some(declared) =
+                keepers.and_then(|room| room.arrival_share(candidate.id, lineup.declared))
+        {
+            share = share.min((declared - held - lineup.undeclared_gloves).max(0.0));
+        }
+        share
+    }
+
+    fn contest(
+        &self,
+        candidate: ArrivalCandidate,
+        profile: &CoachProfile,
+        climate: &ShareClimate,
+        reading: RoleAssessment,
+        day: Option<u16>,
+        elapsed: u16,
+        fixtures: f32,
+        pressure: f32,
+    ) -> Contest {
+        if self.position.is_goalkeeper() {
+            return Contest::Start;
+        }
+        let rivals = || {
+            self.competition
+                .iter()
+                .filter(|r| r.id != candidate.id && day.is_none_or(|d| r.available.contains(&d)))
+        };
+        let assessment = reading.for_shirt();
+        let level = match assessment {
+            Some(r) if r.confidence >= 0.20 => Some(r.level.round() as u8),
+            None if candidate.level > 0
+                && candidate.position.position_group() == self.position.position_group() =>
+            {
+                Some(candidate.level)
+            }
+            _ => None,
+        };
+        let band = ShirtAdmission::band(pressure);
+        if candidate.access.developmental
+            && !SeniorStandard::meets_standard(level, band, self.standard)
+            && !level.is_some_and(|v| {
+                ShirtAdmission::competitive(
+                    v,
+                    band,
+                    self.floor,
+                    self.slots,
+                    rivals().filter_map(|r| r.level),
+                )
+            })
+        {
+            return Contest::Cover;
+        }
+        let (quality, form) = if assessment.is_some() {
+            ScoringEngine::role_quality(reading)
+        } else {
+            (f32::from(candidate.level) / 10.0 - 0.25, 0.0)
+        };
         let fit = candidate.roles.level(self.position);
-        let length = f32::from(days.end.saturating_sub(days.start)).max(1.0);
         let settling = ScoringEngine::integration_cost(
             candidate.record.world,
-            (length * 0.5).min(42.0),
-            (length * climate.fixtures_per_week / 28.0).min(5.0),
+            f32::from(elapsed).min(42.0),
+            fixtures.min(5.0),
             profile,
         );
         let score = SlotScoreBreakdown::for_role(profile, quality, fit).total()
+            + form * 0.43
             + candidate.record.reputation(profile)
             - settling;
-        let mut start = days.start;
-        let mut total = 0.0;
-        while start < days.end {
-            let mut end = days.end;
-            let mut best = f32::NEG_INFINITY;
-            for rival in self.competition.iter().filter(|r| r.id != candidate.id) {
-                if rival.available.contains(&start) {
-                    end = end.min(rival.available.end);
-                    best = best.max(rival.score);
-                } else if rival.available.start > start {
-                    end = end.min(rival.available.start);
-                }
-            }
-            let margin = score - best;
-            let share = if margin >= 0.4 {
-                1.0
-            } else if margin >= -0.8 {
-                (0.32 + 0.16 * (climate.rotation - 0.5) + 0.12 * margin).clamp(0.15, 0.40)
-            } else {
-                0.10
-            };
-            total += share * f32::from(end - start);
-            start = end;
+        let best = rivals()
+            .filter(|r| r.assigned)
+            .map(|r| r.score)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let margin = score - best;
+        if best == f32::INFINITY {
+            Contest::Cover
+        } else if margin >= 0.4 && level.is_some() {
+            Contest::Start
+        } else if margin >= -0.8 {
+            Contest::Rotate(
+                (0.32 + 0.16 * (climate.rotation - 0.5) + 0.12 * margin).clamp(0.15, 0.40),
+            )
+        } else {
+            Contest::Cover
         }
-        (total / length).min(limit)
     }
 
     fn assessment(&self, candidate: ArrivalCandidate, profile: &CoachProfile) -> RoleAssessment {
         candidate
             .evidence
-            .filter(|_| candidate.position.position_group() == self.position.position_group())
+            .filter(|roles| {
+                roles[self.duty.index()]
+                    .group
+                    .unwrap_or(candidate.position.position_group())
+                    == self.position.position_group()
+            })
             .map(|r| {
                 r[self.duty.index()].observed_by(FootballObserver::External(profile), candidate.id)
             })
@@ -566,13 +837,31 @@ impl ProjectedShirt {
             })
             .collect();
         Self {
-            standard: ClubLevelAnchor::for_reputation(team.reputation.overall_score())
+            standard: 0,
+            slots: 1,
+            floor: ClubLevelAnchor::for_reputation(team.reputation.overall_score())
                 .regular_floor(depth.slot.position_group()),
             competition: Vec::new(),
             position: depth.slot,
             duty: TacticalDuty::for_shirt(depth.slot, team.tactics.as_ref()),
             slot,
             lineups,
+        }
+    }
+
+    fn challenger(
+        &self,
+        candidate: ArrivalCandidate,
+        assessment: RoleAssessment,
+    ) -> ShirtCandidate {
+        ShirtCandidate {
+            standing: assessment
+                .for_shirt()
+                .map_or(f32::from(candidate.level), |r| {
+                    r.level - 4.0 * (1.0 - r.confidence)
+                })
+                * RoleFamiliarity::credit_at(candidate.roles.level(self.position)),
+            belief: (assessment.supported_growth() / 25.0).clamp(0.0, 1.0),
         }
     }
 
@@ -586,15 +875,7 @@ impl ProjectedShirt {
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
         let assessment = self.assessment(candidate, profile);
-        let challenger = ShirtCandidate {
-            standing: assessment
-                .for_shirt()
-                .map_or(f32::from(candidate.level), |r| {
-                    r.level - 4.0 * (1.0 - r.confidence)
-                })
-                * RoleFamiliarity::credit_at(candidate.roles.level(self.position)),
-            belief: (assessment.supported_growth() / 25.0).clamp(0.0, 1.0),
-        };
+        let challenger = self.challenger(candidate, assessment);
         let mut from = days.start;
         let mut share = 0.0;
         while from < days.end {
@@ -627,7 +908,6 @@ impl ProjectedShirt {
         held: f32,
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
-        let keeper = self.position == PlayerPositionType::Goalkeeper;
         self.lineups
             .iter()
             .enumerate()
@@ -641,13 +921,7 @@ impl ProjectedShirt {
                 if end <= start {
                     return 0.0;
                 }
-                let mut share = lineup.available_share(challenger, climate, keeper, held);
-                if keeper
-                    && let Some(declared) =
-                        keepers.and_then(|room| room.arrival_share(candidate.id, lineup.declared))
-                {
-                    share = share.min((declared - held - lineup.undeclared_gloves).max(0.0));
-                }
+                let share = self.capacity(candidate, challenger, climate, i + 1, held, keepers);
                 share * f32::from(end - start) / f32::from(days.end - days.start)
             })
             .sum()
@@ -694,6 +968,262 @@ mod tests {
     use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
 
     #[test]
+    fn admission_requires_evidence_at_the_actual_pressure_even_with_a_vacancy() {
+        use super::programme::Opportunity;
+        use crate::PlayerPlan;
+        use crate::club::staff::perception::RoleReading;
+        use chrono::Duration;
+        let date = TestDate::today();
+        let left = PlayerPositionType::DefenderLeft;
+        let right = PlayerPositionType::DefenderRight;
+        let mut p = TestPlayer::new(44)
+            .position(left)
+            .position_level(20)
+            .age(19)
+            .fit()
+            .build();
+        p.positions.positions.push(PlayerPosition {
+            position: right,
+            level: 20,
+        });
+        let mut recruit = ArrivalCandidate::observed(&p, date);
+        recruit.level = 105;
+        let team = TestTeam::new(1).build();
+        let climate = ShareClimate::ONE_COMPETITION;
+        let profile = CoachProfile::from_staff(team.staffs.head_coach());
+        let shirt = ProjectedShirt {
+            position: right,
+            slot: 0,
+            standard: 120,
+            floor: 121,
+            slots: 1,
+            competition: Vec::new(),
+            lineups: Vec::new(),
+            duty: TacticalDuty::Defend,
+        };
+        let project = |candidate, pressure| {
+            let games = LoanProgramme {
+                today: date,
+                dates: [5, 12, 41, 43, 61]
+                    .map(|day| Opportunity {
+                        day,
+                        pressure,
+                        opponent: None,
+                        registration_closed: false,
+                    })
+                    .to_vec(),
+                ..Default::default()
+            };
+            shirt.selection_share(candidate, &profile, &climate, &(0..90), &games, &[], None)
+        };
+        let grade = |confidence| {
+            [RoleAssessment {
+                established: Some(RoleReading {
+                    level: 105.0,
+                    confidence,
+                }),
+                ..Default::default()
+            }; 3]
+        };
+        recruit.evidence = Some(grade(0.1));
+        assert_eq!(project(recruit, 0.4), 0.0);
+        recruit.evidence = Some(grade(0.6));
+        assert_eq!(project(recruit, 0.4), 1.0);
+        assert_eq!(project(recruit, 1.0), 0.0);
+        recruit.evidence = None;
+        recruit.access.private = true;
+        assert_eq!(project(recruit, 0.4), 0.6);
+        recruit.access.assessed = date - Duration::days(43);
+        assert_eq!(project(recruit, 0.4), 0.0);
+
+        let mut older = TestPlayer::new(45)
+            .age(23)
+            .position(right)
+            .position_level(20)
+            .fit()
+            .build();
+        let read = |player: &Player| ArrivalCandidate {
+            evidence: Some(grade(0.6)),
+            level: 105,
+            ..ArrivalCandidate::observed(player, date)
+        };
+        older.plan = None;
+        assert_eq!(project(read(&older), 1.0), 1.0);
+        older.plan = Some(PlayerPlan::from_graduation(right.position_group(), date));
+        assert_eq!(project(read(&older), 1.0), 0.0);
+        assert_eq!(project(read(&older), 0.4), 1.0);
+    }
+
+    #[test]
+    fn a_pinned_versatile_regular_and_two_pending_jobs_leave_only_the_free_minutes() {
+        use super::programme::Opportunity;
+        let date = TestDate::today();
+        let left = PlayerPositionType::DefenderLeft;
+        let right = PlayerPositionType::DefenderRight;
+        let versatile = |id| {
+            let mut p = TestPlayer::new(id)
+                .position(left)
+                .position_level(20)
+                .age(23)
+                .ability(138)
+                .skills_match_ability()
+                .proven()
+                .fit()
+                .build();
+            p.positions.positions.push(PlayerPosition {
+                position: right,
+                level: 20,
+            });
+            p
+        };
+        let mut regular = versatile(1);
+        regular.is_force_match_selection = true;
+        let team = TestTeam::new(1).players(vec![regular]).build();
+        let board = BorrowerShirts::for_coach(&team, &ShareClimate::ONE_COMPETITION, date, None);
+        let assigned: Vec<_> = board
+            .shirts
+            .iter()
+            .filter(|s| s.competition.iter().any(|r| r.id == 1 && r.assigned))
+            .collect();
+        assert_eq!(assigned.len(), 1);
+        let position = if assigned[0].position == left {
+            right
+        } else {
+            left
+        };
+        let claim = BorrowerPlayingTime {
+            position,
+            position_slot: 0,
+            share: 0.4,
+            status: PlayerSquadStatus::FirstTeamSquadRotation,
+        };
+        let holds = [
+            ShirtReservation {
+                role: &claim,
+                days: 0..60,
+            },
+            ShirtReservation {
+                role: &claim,
+                days: 0..30,
+            },
+        ];
+        let games = LoanProgramme {
+            today: date,
+            dates: [7, 14, 35, 42]
+                .map(|day| Opportunity {
+                    day,
+                    pressure: 0.5,
+                    opponent: None,
+                    registration_closed: false,
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        let mut recruit = ArrivalCandidate::observed(&versatile(2), date);
+        recruit.roles.retain(|p| p == left || p == right);
+        let role = board
+            .project(
+                recruit,
+                PlayerSquadStatus::FirstTeamRegular,
+                0..60,
+                &holds,
+                Some(&games),
+                None,
+            )
+            .unwrap();
+        assert_eq!(role.position, position);
+        assert!((role.share - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn bench_and_emergency_duties_do_not_add_up_to_a_starter() {
+        let mut usage = ProjectedUse::default();
+        usage.record(1., Contest::Start, 2);
+        usage.record(1., Contest::Rotate(0.4), 3);
+        assert_eq!(usage.share(5), 0.4);
+        let mut usage = ProjectedUse::default();
+        usage.record(1., Contest::Cover, 12);
+        assert_eq!(usage.share(12), 0.);
+    }
+
+    #[test]
+    fn only_dated_competitive_games_support_short_cover_and_late_arrivals() {
+        use super::programme::Opportunity;
+        use chrono::Days;
+        let date = TestDate::today();
+        let position = PlayerPositionType::DefenderRight;
+        let recruit = TestPlayer::new(2)
+            .age(26)
+            .position(position)
+            .position_level(20)
+            .ability(130)
+            .skills_match_ability()
+            .fit()
+            .proven()
+            .build();
+        let mut candidate = ArrivalCandidate::observed(&recruit, date);
+        let team = TestTeam::new(1).build();
+        let profile = CoachProfile::from_staff(team.staffs.head_coach());
+        let mut shirt = ProjectedShirt {
+            standard: 90,
+            floor: 90,
+            slots: 1,
+            position,
+            slot: 0,
+            duty: TacticalDuty::Defend,
+            lineups: Vec::new(),
+            competition: vec![ShirtCompetition {
+                level: Some(130),
+                assigned: true,
+                id: 1,
+                available: 30..100,
+                score: 100.0,
+            }],
+        };
+        let games = |days: &[u16]| LoanProgramme {
+            today: date,
+            dates: days
+                .iter()
+                .map(|&day| Opportunity {
+                    day,
+                    pressure: 0.7,
+                    opponent: None,
+                    registration_closed: false,
+                })
+                .collect(),
+            published: true,
+            undated: 0,
+        };
+        let read = |s: &ProjectedShirt, p, dates: &LoanProgramme| {
+            s.selection_share(
+                p,
+                &profile,
+                &ShareClimate::ONE_COMPETITION,
+                &(0..120),
+                dates,
+                &[],
+                None,
+            )
+        };
+        let after_break = games(&[32, 39, 46, 53, 60]);
+        let mut congested = games(&[2, 5, 9, 12, 16]);
+        assert!(read(&shirt, candidate, &after_break) < 0.15);
+        assert_eq!(read(&shirt, candidate, &congested), 1.0);
+        candidate.access.misses_opener = true;
+        assert_eq!(read(&shirt, candidate, &congested), 0.8);
+        candidate.access.misses_opener = false;
+        candidate.access.fit = date + Days::new(9);
+        assert_eq!(read(&shirt, candidate, &congested), 0.6);
+        congested.dates[2].registration_closed = true;
+        congested.dates[3].opponent = Some(42);
+        candidate.access.parent_team = Some(42);
+        assert_eq!(read(&shirt, candidate, &congested), 0.2);
+        shirt.competition[0].available = 0..31;
+        assert_eq!(read(&shirt, candidate, &after_break), 1.0);
+        assert_eq!(read(&shirt, candidate, &games(&[])), 0.0);
+    }
+
+    #[test]
     fn an_outfield_promise_needs_a_selection_advantage_after_recovery() {
         let date = TestDate::today();
         let position = PlayerPositionType::DefenderRight;
@@ -703,6 +1233,7 @@ mod tests {
                 .position_level(20)
                 .ability(130)
                 .skills_match_ability()
+                .fit()
                 .proven()
                 .build()
         };
@@ -719,7 +1250,7 @@ mod tests {
                     PlayerSquadStatus::FirstTeamRegular,
                     0..180,
                     &[],
-                    true,
+                    Some(&LoanProgramme::default()),
                     None
                 )
                 .is_none()
@@ -731,15 +1262,33 @@ mod tests {
             .unwrap();
         let mut shirt = ProjectedShirt {
             standard: 90,
+            floor: 90,
+            slots: 1,
             position,
             duty: sheet.duty,
             slot: 0,
             lineups: Vec::new(),
             competition: vec![ShirtCompetition {
+                level: Some(130),
+                assigned: true,
                 id: 1,
                 available: 30..200,
                 score: 9.0,
             }],
+        };
+        let fixture_list = |days: &Range<u16>| LoanProgramme {
+            today: date,
+            dates: days
+                .clone()
+                .step_by(7)
+                .map(|day| programme::Opportunity {
+                    day,
+                    pressure: 0.7,
+                    opponent: None,
+                    registration_closed: false,
+                })
+                .collect(),
+            ..Default::default()
         };
         let read = |s: &ProjectedShirt, level, days| {
             s.selection_share(
@@ -747,6 +1296,9 @@ mod tests {
                 &board.profile,
                 &climate,
                 &days,
+                &fixture_list(&days),
+                &[],
+                None,
             )
         };
         assert_eq!(read(&shirt, 90, 0..30), 1.0);
@@ -754,25 +1306,31 @@ mod tests {
             shirt.selection_share(
                 ArrivalCandidate {
                     age: 19,
+                    access: LoanAccess {
+                        developmental: true,
+                        ..recruit.access
+                    },
                     level,
                     ..recruit
                 },
                 &board.profile,
                 &climate,
                 &(0..30),
+                &fixture_list(&(0..30)),
+                &[],
+                None,
             )
         };
         assert_eq!(inexperienced(60), 0.0);
-        assert_eq!(inexperienced(70), 0.25);
+        assert_eq!(inexperienced(70), 0.0);
         assert_eq!(inexperienced(85), 1.0);
         assert!(read(&shirt, 90, 0..180) < 0.30);
         assert!(read(&shirt, 190, 0..180) >= 0.5);
-        recruit.level = 145;
         let role = SlotScoreBreakdown::for_role(&board.profile, 14.25, 20.0).total()
             + recruit.record.reputation(&board.profile)
             - ScoringEngine::integration_cost(recruit.record.world, 42.0, 5.0, &board.profile);
         shirt.competition[0].score = role;
-        let close = shirt.selection_share(recruit, &board.profile, &climate, &(30..210));
+        let close = read(&shirt, 145, 30..210);
         assert!((0.25..0.5).contains(&close));
     }
 
@@ -802,7 +1360,7 @@ mod tests {
                     &ShareClimate::ONE_COMPETITION,
                     0..180,
                     reserved,
-                    false,
+                    None,
                     cache,
                 )
             };
@@ -949,6 +1507,7 @@ mod tests {
         let climate = ShareClimate::ONE_COMPETITION;
         let sheet = ProjectedShirt::read(&team, &depth, 0, &climate, date);
         let recruit = ArrivalCandidate {
+            access: Default::default(),
             record: SelectionRecord::default(),
             id: 99,
             registration: 0,

@@ -362,3 +362,26 @@ The player SHALL compare the attainable share of a suitable role against his cur
 - **THEN** the club and player compare the proposed role with the actual home plan or the documented absence of a role
 - **AND** a neutral default share or a run of reserve starts cannot establish him as a senior regular
 - **AND** a new arrival without evidence of exclusion keeps his initial expectations
+
+### Requirement: Additional attainable football has value across admissible moves
+
+The value a player places on extra football SHALL reflect the credible gain over staying, his need for games, the fixtures available and his confidence in the promise. As an eligible wait grows, an offer meeting his stated conditions and improving his football SHALL become more attractive until his willingness reaches its limit. A nominal status boundary SHALL NOT be the sole reason to disregard an improvement. The same evidence SHALL inform domestic and foreign approaches, personal terms and the derivation of a permanent reservation wage. Previously agreed terms, the player's current minimum conditions and the disposition for this negotiation SHALL remain effective.
+
+#### Scenario: A player accepts what he once passed up
+- **WHEN** a player with no alternative and a marginally insufficient offer is assessed again at a later independent review after prolonged eligible inactivity, with the same proposed terms and disposition
+- **THEN** the value of playing now can turn the earlier refusal into acceptance without a new random draw or an increase in pay
+- **AND** an outstanding refusal still prevents reopening unchanged talks during its protected period
+
+#### Scenario: An honest rotation place
+- **WHEN** a player with no home minutes would accept rotation and a borrower offers a credible share just below the ordinary regular role on the correct side of the pitch
+- **THEN** those minutes carry value and a small change across the regular boundary changes the playing benefit gradually
+- **AND** a keeper expressly seeking starts can still rule out an unused deputy role
+
+#### Scenario: A deal offers no football
+- **WHEN** a player is impatient but the proposed move merely exchanges one unused bench for another or has no remaining eligible match
+- **THEN** that move gains no additional value from the prospect of playing now
+
+#### Scenario: The package and the decision date are the same
+- **WHEN** a domestic and a cross-border approach have identical known jobs, obligations, personal circumstances, eligibility and disposition
+- **THEN** the player's valuation of time and job security is the same
+- **AND** a new wage round retains the original disposition and a sufficient permitted raise still satisfies the derived reservation

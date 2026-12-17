@@ -339,3 +339,45 @@ An explicit final refusal, a binding incompatibility or exhaustion of the opport
 
 - **WHEN** the promised role becomes impossible after the terms are binding and no permitted revision exists
 - **THEN** the parties follow the existing failure and settlement rules, with no unilateral downgrade or new opportunity to roll for acceptance
+
+### Requirement: Test continuity of the actual loan before commitment
+
+Before the player is asked to agree, the clubs SHALL check whether the proposed terms can reach registration within known deadlines. At each subsequent check they SHALL assess the original position, duty, dates, minimum use, contribution and permissions against current facts. A different preferred job, a refreshed advertisement or an equivalent place in an unchanged formation SHALL NOT by itself withdraw a feasible job. A required permission SHALL remain verifiable independently of a search record. A proposal with a known unresolved incompatibility SHALL NOT advance on the assumption that it will disappear.
+
+#### Scenario: A routine refresh while talks continue
+- **WHEN** the listing is replaced during agreed talks but owner registration, explicit approvals, conditions, role and availability still support the same loan
+- **THEN** the unchanged agreement remains eligible for completion
+- **AND** the player being protected for that very deal is no evidence of a conflicting move
+
+#### Scenario: The coach now prefers another plan
+- **WHEN** the coach would now offer a different duty first, or has reordered interchangeable places, but the original position and duty still meet the agreed use and all permissions remain current
+- **THEN** the original proposal remains viable without a silent change to a different role or a new offer
+
+#### Scenario: A permission ends too early
+- **WHEN** the earliest possible registration falls after the authorised period or leaves fewer fixtures than the agreed minimum can use
+- **THEN** the parties must resolve the issue before seeking personal agreement or stop the proposal on the known ground
+- **AND** crossing the last valid date never extends approval by default
+
+#### Scenario: A real change defeats an earlier approval
+- **WHEN** a required permission expires, the owner loses control of the contract, support is revoked or the borrower commits the required football to a different arrival
+- **THEN** the incompatible terms cannot be registered even if the earlier checks passed
+- **AND** an unknown required permission cannot be inferred from a live advertisement
+
+#### Scenario: A revised agreement is still permitted
+- **WHEN** the original duty becomes unavailable and a shorter acceptable job can be offered within the existing revision, phase and time limits
+- **THEN** every affected party can consider the change using the existing negotiation and disposition
+- **AND** the new version supersedes the earlier one only with the required consent and carries a single reservation
+
+### Requirement: One decision settles each attempted loan delivery
+
+Domestic and cross-border delivery SHALL enforce the same current rights, costs, promised football and capacity at the point each authority decides. Every failed attempt SHALL leave the parties free of its own reservations and duplicate charges. Processing the same terminal result again SHALL have no additional effect.
+
+#### Scenario: Two agreements compete for one position
+- **WHEN** two players would use the same remaining starting place and one is registered before the other is delivered
+- **THEN** the second decision respects the first commitment and releases only its own claims if it can no longer be delivered
+- **AND** a genuinely independent duty remains available
+
+#### Scenario: The parent withdraws before foreign delivery
+- **WHEN** the receiving club has agreed but the parent can no longer release the player at the ordered cross-border handoff
+- **THEN** the attempt fails without a new registration or duplicate financial effect
+- **AND** replaying the failure leaves other negotiations and reservations intact

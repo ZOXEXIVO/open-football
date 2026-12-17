@@ -102,6 +102,12 @@ impl ContinentalSquads {
             .find(|list| list.review.competition == competition && list.matchday == day)
     }
 
+    pub(crate) fn admits_on(&self, player: &Player, date: NaiveDate) -> bool {
+        self.entries
+            .iter()
+            .any(|list| list.matchday == date && list.admits(player))
+    }
+
     fn put(&mut self, list: ContinentalSquad) {
         self.entries
             .retain(|old| old.review.competition != list.review.competition);

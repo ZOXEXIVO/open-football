@@ -609,12 +609,17 @@ mod tests {
 
     #[test]
     fn loan_cover_uses_the_gloves_available_during_the_term() {
+        use crate::club::team::fitness::fixture_window::FixtureRun;
         use crate::transfers::squad::arrival::LoanPromise;
         use crate::transfers::tests::kit::{TestClub, TestCountry};
+        use chrono::Duration;
 
         let date = Gk::date();
         let mut buyer = Gk::club(true);
         buyer.review_goalkeeping_department(date);
+        let fixtures: Vec<_> = (1..=21).map(|w| date + Duration::weeks(w)).collect();
+        buyer.teams.main_mut().unwrap().fixture_window.domestic =
+            FixtureRun::dated(&fixtures, &[], 0.6);
         let seller = TestClub::new(200)
             .players(vec![Gk::keeper(999, 25, 140)])
             .build();
@@ -622,7 +627,7 @@ mod tests {
             let world = TestCountry::new(1)
                 .clubs(vec![club.clone(), seller.clone()])
                 .build();
-            let end = start + chrono::Duration::days(days);
+            let end = start + Duration::days(days);
             LoanPromise::domestic(&world, 100, 200, 999, false, end, start)
                 .and_then(|terms| terms.playing_time)
                 .map_or(0.0, |role| role.share)
@@ -646,6 +651,11 @@ mod tests {
         let short = share(&buyer, date, 30);
         let longer = share(&buyer, date, 150);
         assert!(short > longer && longer > 0.0);
+        let mut break_only = buyer.clone();
+        break_only.teams.main_mut().unwrap().fixture_window.domestic =
+            FixtureRun::dated(&fixtures[4..], &[], 0.6);
+        assert_eq!(share(&break_only, date, 30), 0.0);
+        assert!(share(&break_only, date, 150) < longer);
         buyer
             .teams
             .main_mut()
@@ -661,7 +671,7 @@ mod tests {
         }
         let vacant = share(&buyer, date, 150);
         assert!(vacant >= short);
-        let next = date + chrono::Duration::days(60);
+        let next = date + Duration::days(60);
         buyer.review_goalkeeping_department(next);
         assert!(buyer.keeper_plan().is_none());
         assert_eq!(share(&buyer, next, 150), vacant);

@@ -5,6 +5,8 @@ use database::{DatabaseGenerator, DatabaseLoader, WorldStart};
 use rayon::ThreadPoolBuilder;
 use simulator_core::shared::{Currency, CurrencyValue};
 mod campaigns;
+mod choices;
+use choices::Choices;
 mod counts;
 mod outreach;
 mod report;
@@ -33,6 +35,7 @@ struct LoanAudit {
     campaigns: Campaigns,
     reviews: Option<Reviews>,
     talks: Talks,
+    choices: Choices,
     offsets: HashMap<u32, usize>,
     arrivals: HashSet<(NaiveDate, u32, u32, u32)>,
     active: HashMap<(u32, u32), Spell>,
@@ -88,12 +91,15 @@ impl LoanAudit {
         MatchRuntime::init_engine_pool(workers);
         let mode = var("LOAN_CHECKS").unwrap_or_else(|_| "full".to_string());
         if mode != "off" {
+            Talks::install();
+            Choices::install();
             assert!(LoanLook::install(if mode == "full" {
                 Counts::record
             } else {
                 Counts::stage
             }));
             assert!(LoanLook::install_outreach(Self::outreach));
+            assert!(LoanLook::install_campaigns(Campaigns::review));
             assert!(SelectionObservation::install(sheets));
             assert!(LoanLook::install_returns(ReturnCensus::observe));
         }
@@ -151,6 +157,12 @@ impl LoanAudit {
         );
         if !self.arrivals.insert((day, player, src, dst)) {
             return;
+        }
+        if kind != "loan" {
+            println!(
+                "signed {day} {market} {:?} {player} {src} {dst}",
+                row.negotiation_id()
+            );
         }
         self.campaigns
             .arrival(player, dst, day, row.reason.key == "signing_reason_manual");
@@ -282,8 +294,12 @@ impl LoanAudit {
                 self.receipt(world, country.id, row);
             }
         }
-        for n in market.negotiations.values().filter(|n| n.is_loan) {
-            self.talks.read(country.id, n, day);
+        for n in market.negotiations.values() {
+            if n.is_loan {
+                self.talks.read(country.id, n, day);
+            } else {
+                self.choices.purchase(country.id, n, day);
+            }
         }
     }
 

@@ -1,8 +1,9 @@
 //! A coach's forecast can change. Only the job and share agreed by the
 //! parties are booked against future fixtures.
 use super::{
-    ArrivalCandidate, ArrivalProjection, Country, InternalOptions, LoanFootballBoard, LoanPromise,
-    PersonalTermsOffer, PlacementRequest, PlayerSquadStatus, PromisedSquadStatus, ScoutView,
+    ArrivalCandidate, ArrivalProjection, BorrowerPlayingTime, Country, InternalOptions,
+    LoanFootballBoard, LoanPromise, PersonalTermsOffer, PlacementRequest, PlayerSquadStatus,
+    PromisedSquadStatus, ScoutView,
 };
 use crate::club::player::mind::objective::loans::LoanDuty;
 use crate::club::player::transfer::LevelFloor;
@@ -11,6 +12,7 @@ use crate::club::staff::goalkeeping::{
 };
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::loan::LoanTerm;
+use crate::transfers::loan::observation::LoanCondition;
 use crate::transfers::squad::vacancies::Vacancies;
 use chrono::NaiveDate;
 #[cfg(test)]
@@ -23,20 +25,38 @@ pub struct LoanJob {
     pub forecast: f32,
 }
 
+#[derive(Clone, Copy)]
+struct JobCapacity {
+    fixtures: u16,
+    eligible: u16,
+    cup: u16,
+}
+
+impl JobCapacity {
+    fn limit(self, job: LoanJob) -> f32 {
+        if self.fixtures == 0 {
+            return 0.;
+        }
+        let games = if job.duty == LoanDuty::Deputy {
+            self.eligible.min(self.cup)
+        } else {
+            self.eligible
+        };
+        job.forecast
+            .min(f32::from(games) / f32::from(self.fixtures))
+    }
+}
+
 impl LoanJob {
     /// Compare the new forecast with both parts of the old promise. A
     /// deputy can count only ties the keeper department would allocate.
-    fn delivers(self, original: Self, share: f32, minimum: u16, fixtures: u16, cup: u16) -> bool {
-        let available = if self.duty == LoanDuty::Deputy {
-            cup.min(fixtures)
-        } else {
-            (self.forecast * f32::from(fixtures)).floor() as u16
-        };
+    fn delivers(self, original: Self, share: f32, minimum: u16, room: JobCapacity) -> bool {
+        let limit = room.limit(self);
         self.duty == original.duty
             && self.term.end == original.term.end
-            && self.forecast + f32::EPSILON >= share
+            && limit + f32::EPSILON >= share
             && minimum > 0
-            && available >= minimum
+            && limit + f32::EPSILON >= f32::from(minimum) / f32::from(room.fixtures)
     }
 
     pub(crate) fn level(self, floor: LevelFloor, request: Option<PlacementRequest>) -> LevelFloor {
@@ -46,14 +66,16 @@ impl LoanJob {
         floor.for_loan(consent, self.duty, self.term)
     }
 
-    fn promise(self, fixtures: u16, cup: u16, home: f32) -> Option<(f32, u16)> {
+    fn promise(self, room: JobCapacity, home: f32) -> Option<(f32, u16)> {
+        let JobCapacity { fixtures, cup, .. } = room;
         if fixtures == 0 {
             return None;
         }
+        let limit = room.limit(self);
         let share = match self.duty {
-            LoanDuty::Starter if self.forecast >= 0.5 => self.forecast.min(0.70),
-            LoanDuty::Rotation if self.forecast >= 0.25 => self.forecast.min(0.40),
-            LoanDuty::InjuryCover if self.forecast >= 0.25 => self.forecast.min(0.70),
+            LoanDuty::Starter if limit >= 0.5 => limit.min(0.70),
+            LoanDuty::Rotation if limit >= 0.25 => limit.min(0.40),
+            LoanDuty::InjuryCover if limit >= 0.25 => limit.min(0.70),
             LoanDuty::Deputy if cup > 0 && cup <= fixtures => f32::from(cup) / f32::from(fixtures),
             _ => return None,
         };
@@ -62,8 +84,7 @@ impl LoanJob {
         } else {
             (share * f32::from(fixtures)).floor() as u16
         };
-        (share <= self.forecast + f32::EPSILON && share > home && minimum > 0)
-            .then_some((share, minimum))
+        (share <= limit + f32::EPSILON && share > home && minimum > 0).then_some((share, minimum))
     }
 }
 
@@ -141,78 +162,40 @@ impl LoanFootballBoard<'_> {
         Some(plan)
     }
 
-    /// Before the draw a full season in a home-and-away league already
-    /// carries two games per opponent. No dates can yet be allocated to
-    /// shorter spells, and no cup progression is implied.
-    fn preseason_league_games(&self) -> Option<u16> {
-        let league = self.country.league(self.team.league_id?)?;
-        let end = self.term.end?;
-        if league.friendly
-            || league.is_cup
-            || league.settings.split_season
-            || league.settings.next_season_end(self.date)? != end
-        {
-            return None;
-        }
-        let calendar = league.settings.season_calendar();
-        let (open, _) = calendar.playing_window(calendar.season_of(end).opening_year as u16);
-        if self.date >= open
-            || league
-                .schedule
-                .tours
-                .iter()
-                .flat_map(|t| &t.items)
-                .any(|g| {
-                    let day = g.date.date();
-                    open <= day && day <= end
-                })
-        {
-            return None;
-        }
-        let opponents = self
-            .country
-            .clubs
-            .iter()
-            .filter_map(|club| club.teams.main())
-            .filter(|t| t.id != self.team.id && t.league_id == Some(league.id))
-            .count();
-        Some((opponents * 2) as u16)
+    fn fixtures_in_term(&self) -> u16 {
+        self.programme().count()
     }
 
-    fn fixtures_in_term(&self) -> u16 {
-        let mut dates = Vec::new();
-        let mut add = |day| {
-            if day > self.date
-                && self.term.end.is_some_and(|end| day < end)
-                && !dates.contains(&day)
-            {
-                dates.push(day);
-            }
-        };
-        let league = self.team.league_id.and_then(|id| self.country.league(id));
-        for competition in league
-            .into_iter()
-            .chain(self.country.domestic_cup.as_ref().map(|c| &c.league))
-        {
-            for item in competition.schedule.tours.iter().flat_map(|t| &t.items) {
-                if item.result.is_none()
-                    && (item.home_team_id == self.team.id || item.away_team_id == self.team.id)
-                {
-                    add(item.date.date());
-                }
-            }
-        }
-        for f in self
-            .team
-            .fixture_window
-            .domestic
-            .upcoming
+    fn capacity(&self, candidate: ArrivalCandidate, cup: u16) -> JobCapacity {
+        let run = self.programme();
+        let dated = run
+            .dates
             .iter()
-            .chain(&self.team.fixture_window.continental.upcoming)
-        {
-            add(f.date);
+            .enumerate()
+            .filter(|(index, game)| candidate.access.eligible(run, game, *index))
+            .count() as u16;
+        JobCapacity {
+            fixtures: run.count(),
+            eligible: dated + run.undated,
+            cup,
         }
-        (dates.len() as u16).max(self.preseason_league_games().unwrap_or_default())
+    }
+
+    fn deputy_ties(&self, candidate: ArrivalCandidate, reach: f32) -> u16 {
+        let run = self.programme();
+        let private = candidate.access.private
+            && candidate
+                .evidence
+                .and_then(|r| r[TacticalDuty::Defend.index()].for_shirt())
+                .is_none_or(|r| r.confidence < 0.20);
+        Vacancies::ties(self.country, self.team.id, self.term, reach, |date| {
+            let day = ArrivalProjection::offset(self.date, date);
+            run.dates.iter().enumerate().any(|(i, game)| {
+                game.day == day
+                    && candidate.access.eligible(run, game, i)
+                    && (!private || candidate.access.supported(self.date, day))
+            })
+        })
     }
 
     pub(super) fn work(
@@ -253,89 +236,120 @@ impl LoanFootballBoard<'_> {
         )
     }
 
-    fn project_job(
+    /// Use the same coach, competition and existing commitments for a new
+    /// offer and an agreed job. Only the former needs a preferred duty.
+    fn forecast(
         &self,
         candidate: ArrivalCandidate,
         request: PlacementRequest,
-        home: f32,
         mut jobs: Vacancies,
-    ) -> Option<PersonalTermsOffer> {
+        agreed: Option<LoanDuty>,
+    ) -> Result<(BorrowerPlayingTime, LoanJob, Vacancies), LoanCondition> {
+        use LoanCondition::*;
         let term = LoanTerm {
-            start: self.date,
-            end: self.term.end?,
+            start: self.term.start,
+            end: self.term.end.ok_or(Expired)?,
         };
-        let fixtures = self.fixtures_in_term();
-        if fixtures == 0 || candidate.level == 0 {
-            return None;
-        }
         for b in &self.reserved {
             jobs.reserve(b.role);
         }
         let keeper = candidate.position.is_goalkeeper();
         let order = if keeper {
-            Some(self.keeper_order(candidate)?)
+            Some(self.keeper_order(candidate).ok_or(Duty)?)
         } else {
             None
         };
-        let mut role = self.shirts().project(
-            candidate.for_placement(Some(request)),
-            PlayerSquadStatus::FirstTeamRegular,
-            0..self.days,
-            &self.reserved,
-            true,
-            None,
-        )?;
-        let mut duty = if role.share >= 0.50
-            && (keeper
-                || matches!(
-                    role.status,
-                    PlayerSquadStatus::FirstTeamRegular | PlayerSquadStatus::KeyPlayer
-                )) {
+        let start = ArrivalProjection::offset(self.date, term.start);
+        let mut role = self
+            .shirts()
+            .project(
+                candidate.for_placement(Some(request)),
+                PlayerSquadStatus::FirstTeamRegular,
+                start..self.days,
+                &self.reserved,
+                Some(self.programme()),
+                None,
+            )
+            .ok_or(Projection)?;
+        let i = role.position.position_group().index();
+        if agreed.is_none()
+            && !InternalOptions::needed(
+                self.country,
+                self.club,
+                candidate,
+                role.position,
+                self.date,
+                self.term,
+            )
+        {
+            return Err(Projection);
+        }
+        let relief = jobs.relief[i].is_some_and(|back| term.end <= back)
+            && request.approved(LoanDuty::InjuryCover, term);
+        let duty = if relief && agreed.is_none_or(|d| d == LoanDuty::InjuryCover) {
+            LoanDuty::InjuryCover
+        } else if let Some(plan) = order {
+            if plan.number_one() == Some(candidate.id) {
+                role.share = role.share.min(plan.glove_share(candidate.id).ok_or(Duty)?);
+                LoanDuty::Starter
+            } else if plan.credible_deputy() == Some(candidate.id) {
+                let reach = plan.deputy_competition().ok_or(Duty)?.reach;
+                jobs.cup = self.deputy_ties(candidate, reach);
+                role.status = PlayerSquadStatus::MainBackupPlayer;
+                role.share = plan
+                    .glove_share(candidate.id)
+                    .ok_or(Duty)?
+                    .min(1. - jobs.held[i])
+                    .min(f32::from(jobs.cup) / f32::from(self.fixtures_in_term().max(1)));
+                LoanDuty::Deputy
+            } else {
+                return Err(Duty);
+            }
+        } else if agreed != Some(LoanDuty::Rotation)
+            && role.share >= 0.50
+            && matches!(
+                role.status,
+                PlayerSquadStatus::FirstTeamRegular | PlayerSquadStatus::KeyPlayer
+            )
+        {
             LoanDuty::Starter
         } else {
             LoanDuty::Rotation
         };
-        let i = role.position.position_group().index();
-        if !InternalOptions::needed(
-            self.country,
-            self.club,
-            candidate,
-            role.position,
-            self.date,
-            self.term,
-        ) {
-            return None;
+        if agreed.is_some_and(|d| d != duty) || !request.approved(duty, term) {
+            return Err(Duty);
         }
-        let relief = jobs.relief[i].is_some_and(|back| term.end <= back)
-            && request.approved(LoanDuty::InjuryCover, term);
-        if relief {
-            duty = LoanDuty::InjuryCover;
-        } else if let Some(plan) = order {
-            if plan.number_one() == Some(candidate.id) {
-                duty = LoanDuty::Starter;
-                role.share = role.share.min(plan.glove_share(candidate.id)?);
-            } else if plan.credible_deputy() == Some(candidate.id) {
-                let reach = plan.deputy_competition()?.reach;
-                jobs.cup = Vacancies::ties(self.country, self.team.id, self.term, reach);
-                duty = LoanDuty::Deputy;
-                role.status = PlayerSquadStatus::MainBackupPlayer;
-                role.share = plan.glove_share(candidate.id)?.min(1. - jobs.held[i]);
-            } else {
-                return None;
-            }
+        if !request.fits(role.position) {
+            return Err(Position);
         }
-        if !jobs.open(duty, role.position)
-            || !request.approved(duty, term)
-            || !request.fits(role.position)
-        {
-            return None;
+        if duty == LoanDuty::Deputy && jobs.cup == 0 {
+            return Err(Fixtures);
+        }
+        if !jobs.open(duty, role.position) {
+            return Err(Commitment);
         }
         let job = LoanJob {
             duty,
             term,
             forecast: role.share,
         };
-        let (share, minimum) = job.promise(fixtures, jobs.cup, home)?;
+        Ok((role, job, jobs))
+    }
+
+    fn project_job(
+        &self,
+        candidate: ArrivalCandidate,
+        request: PlacementRequest,
+        home: f32,
+        jobs: Vacancies,
+    ) -> Option<PersonalTermsOffer> {
+        let fixtures = self.fixtures_in_term();
+        if fixtures == 0 || candidate.level == 0 {
+            return None;
+        }
+        let (mut role, job, jobs) = self.forecast(candidate, request, jobs, None).ok()?;
+        let i = role.position.position_group().index();
+        let (share, minimum) = job.promise(self.capacity(candidate, jobs.cup), home)?;
         if share + jobs.held[i]
             > role.position.position_group().typical_starters() as f32 + f32::EPSILON
         {
@@ -344,7 +358,7 @@ impl LoanFootballBoard<'_> {
         role.share = share;
         Some(PersonalTermsOffer {
             loan_job: Some(job),
-            loan_end: Some(term.end),
+            loan_end: Some(job.term.end),
             placement_request: Some(request),
             home_share: Some(home),
             arrival_assessment: Some(candidate),
@@ -384,32 +398,59 @@ impl LoanPromise {
         buyer: u32,
         terms: &PersonalTermsOffer,
         date: NaiveDate,
-    ) -> Option<bool> {
-        let job = terms.loan_job?;
-        let minimum = terms.loan_min_appearances?;
-        let original = terms.playing_time.as_ref()?;
-        let now = Self::plan(
-            country,
-            buyer,
-            terms.arrival_assessment?,
-            true,
-            job.term.end,
-            date,
-            terms.placement_request,
-            terms.home_share.unwrap_or_default(),
-        );
-        Some(now.is_some_and(|current| {
-            current.loan_job.is_some_and(|j| {
-                j.delivers(
-                    job,
-                    original.share,
-                    minimum,
-                    current.loan_expected_fixtures.unwrap_or_default(),
-                    current.loan_min_appearances.unwrap_or_default(),
-                )
-            }) && current.playing_time.is_some_and(|r| {
-                r.position == original.position && r.position_slot == original.position_slot
-            })
-        }))
+        start: NaiveDate,
+    ) -> Result<(), LoanCondition> {
+        use LoanCondition::*;
+        let job = terms.loan_job.ok_or(Duty)?;
+        let request = terms.placement_request.ok_or(Consent)?;
+        PlacementRequest::check(Some(request), terms).ok_or(Requirement)?;
+        let minimum = terms.loan_min_appearances.ok_or(Fixtures)?;
+        let original = terms.playing_time.as_ref().ok_or(Position)?;
+        let mut candidate = terms.arrival_assessment.ok_or(Position)?;
+        let club = country.club(buyer).ok_or(Squad)?;
+        let team = club.teams.main().ok_or(Squad)?;
+        if start < job.term.start || start >= job.term.end {
+            return Err(Expired);
+        }
+        // Equivalent places compete independently in BorrowerShirts. Keep
+        // the position fixed and let the coach find a deliverable place.
+        candidate.roles.retain(|p| p == original.position);
+        if !candidate.roles.can_play(original.position)
+            || !team.tactics().positions().contains(&original.position)
+        {
+            return Err(Position);
+        }
+        let mut board = LoanFootballBoard::new(country, club, team, date, job.term.end);
+        board.term.start = start;
+        board.reserved =
+            ArrivalProjection::reservations(country, buyer, candidate.id, date, board.term);
+        let fixtures = board.fixtures_in_term();
+        if fixtures < minimum {
+            return Err(Fixtures);
+        }
+        let jobs = Vacancies::read(country, team, board.term, date);
+        let group = original.position.position_group();
+        let mut held = jobs;
+        for b in &board.reserved {
+            held.reserve(b.role);
+        }
+        if original.share + held.held[group.index()]
+            > group.typical_starters() as f32 + f32::EPSILON
+        {
+            return Err(Commitment);
+        }
+        let (_, current, capacity) = board.forecast(candidate, request, jobs, Some(job.duty))?;
+        if current.forecast + f32::EPSILON < original.share {
+            return Err(Forecast);
+        }
+        current
+            .delivers(
+                job,
+                original.share,
+                minimum,
+                board.capacity(candidate, capacity.cup),
+            )
+            .then_some(())
+            .ok_or(Fixtures)
     }
 }

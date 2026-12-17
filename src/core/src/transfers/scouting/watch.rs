@@ -1463,6 +1463,8 @@ mod breakout_watch_tests {
         /// average — contented, unlisted, no market flag of any kind.
         fn massalyga(ability: u8) -> PlayerSummary {
             let mut s = PlayerSummary {
+                loan_access: Default::default(),
+                options: Default::default(),
                 loan: None,
                 listed_loan_fee: None,
                 placement_contacts: None,

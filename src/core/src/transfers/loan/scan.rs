@@ -14,11 +14,12 @@
 //! player his club never loan-listed at all. The order is load-bearing: the
 //! cap and the per-group dedupe carry across all four.
 
-use super::observation::{LoanCheck, LoanLook, LoanRoute};
+use super::observation::{LoanCheck, LoanLook, LoanReview, LoanRoute};
 use super::{LoanRefusal, LoanSupport};
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
+use crate::transfers::gate::options::PlayerOptions;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::loan::PlacementRequest;
 use crate::transfers::market::window::MarketCadence;
@@ -152,6 +153,17 @@ impl LoanOptionContext for LoanScanAction {
 struct LoanBoard {
     listed: Vec<LoanListing>,
     unsolicited: Vec<LoanListing>,
+}
+
+impl LoanListing {
+    fn look(&self, date: NaiveDate, buyer: u32) -> LoanLook {
+        let route = if self.direct {
+            LoanRoute::Direct
+        } else {
+            LoanRoute::Listed
+        };
+        LoanLook::new(date, route, self.player_id, self.club_id, buyer)
+    }
 }
 
 impl LoanBoard {
@@ -317,7 +329,7 @@ impl LoanBoard {
                     player,
                     date,
                     &asset_ctx,
-                    &country.code,
+                    country,
                     (seller_league_rep, seller_club_rep),
                 ) {
                     unsolicited_targets.push(listing);
@@ -336,7 +348,7 @@ impl LoanBoard {
         player: &Player,
         date: NaiveDate,
         asset_ctx: &SquadAssetContext,
-        country_code: &str,
+        country: &Country,
         (seller_league_rep, seller_club_rep): (u16, u16),
     ) -> Option<LoanListing> {
         let age = player.age(date);
@@ -347,8 +359,14 @@ impl LoanBoard {
         let asset_class = asset_ctx.classify_in_squad(player, date, team.team_type);
         // The parent's own veto, read before anybody asks: a club does
         // not entertain a cold call about the man who starts for it.
+        let country_code = country.code.as_str();
         let guard =
-            LoanAssetGuard::for_player(club, player, date, seller_league_rep, seller_club_rep);
+            LoanAssetGuard::for_player(club, player, date, seller_league_rep, seller_club_rep).map(
+                |mut guard| {
+                    guard.options = PlayerOptions::read(country, club, player, date, false);
+                    guard
+                },
+            );
         let willingness = LoanAssetGuard::for_approach(club, player, date, country_code);
         let parent_holds = willingness.score < ParentWillingness::ENTERTAINS;
         if TransferTrace::is(player.id) {
@@ -716,18 +734,7 @@ impl<'a> BorrowerScan<'a> {
         l: &LoanListing,
         request: Option<&TransferRequest>,
     ) -> Option<(f32, u8, f64)> {
-        let look = LoanLook::new(
-            self.date,
-            if l.direct {
-                LoanRoute::Direct
-            } else {
-                LoanRoute::Listed
-            },
-            l.player_id,
-            l.club_id,
-            self.club.id,
-        )
-        .brief(request);
+        let look = l.look(self.date, self.club.id).brief(request);
         look.record(LoanCheck::Evaluated);
         if !LoanAgreement::needs_projection(&l.willingness, l.player_id, look) {
             return None;
@@ -765,6 +772,8 @@ impl<'a> BorrowerScan<'a> {
                 g.assess_offer(b, l.willingness.score, l.parent_subsidy, Some(pay.wage))
             });
         let inputs = AgreementInputs {
+            options: l.guard.as_ref().map(|g| g.options).unwrap_or_default(),
+            foreign: false,
             minutes,
             parent: l.willingness,
             parent_rep: l.parent_rep,
@@ -789,13 +798,15 @@ impl<'a> BorrowerScan<'a> {
             club_band_target: l.club_band_target,
             plan: l.plan,
             below_floor: l.guard.as_ref().map_or(0., |g| {
-                minutes.below(g.level_floor(), l.placement, self.borrower_league_rep)
+                minutes.below(
+                    g.level_floor(),
+                    l.placement,
+                    self.borrower_league_rep,
+                    g.options,
+                    g.listing_resignation(),
+                )
             }),
-            resignation: l
-                .guard
-                .as_ref()
-                .map(|g| g.listing_resignation())
-                .unwrap_or(0.0),
+            resignation: l.guard.as_ref().map_or(0.0, |g| g.listing_resignation()),
             going_home: false,
             // Both sides of this deal are in one country: the parent is
             // placing him where it already lives, and he is not moving
@@ -1285,6 +1296,7 @@ impl LoanScanCommit {
                     negotiation.selling_club_name = sc_name;
                 }
 
+                LoanReview::offer(country, neg_id, date);
                 debug!(
                     "Loan scan: Club {} started loan negotiation for player {}",
                     action.club_id, action.player_id

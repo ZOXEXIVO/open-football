@@ -244,3 +244,29 @@ For a player without a first-team appearance at either club the owner SHALL obta
 - **WHEN** the club needs its only credible deputy until a replacement recovers and another owned player is away on an active loan
 - **THEN** the owner records the cover need and revisits it on recovery, and uses the existing spell review for the loanee
 - **AND** neither keeper protection nor loan status erases the review and the borrower cannot arrange an onward loan
+
+### Requirement: A home trial has a real opportunity and a timely outcome
+
+Before a trial can postpone a search for first-team minutes, the owner SHALL identify an attainable position, a suitable upcoming competitive opportunity and a date to review the outcome. The club SHALL take account of simultaneous claims across its teams and the remaining time to pursue another route. The trial SHALL be reconsidered when the opening disappears, at the end of the relevant fixtures or on the due date. A short appearance SHALL remain recorded separately from delivery of the agreed trial and evidence of a continuing job.
+
+#### Scenario: Two players compete for the same trial
+- **WHEN** only one place can be made available to two reserves targeting the same fixture and position
+- **THEN** the club cannot justify holding both out of the market on the strength of the same single opportunity
+- **AND** the player without the place receives a decision on another route
+
+#### Scenario: The fixture is cancelled near a deadline
+- **WHEN** the sole suitable fixture vanishes and a pending review would fall after the last realistic date to pursue an alternative
+- **THEN** the club reconsiders the plan at the next actionable review while time remains
+- **AND** no missed match is charged to the player and the vanished fixture cannot justify another hold
+
+#### Scenario: A short appearance without a continuing role
+- **WHEN** an outfielder earns five minutes at the end of a game and the coach cannot offer further football
+- **THEN** the appearance counts once in his record and the unmet trial leads to a decision on his next opportunity
+
+#### Scenario: The trial succeeded before the review
+- **WHEN** an outfielder delivered the agreed trial on its last eligible day and the owner next meets after expiry
+- **THEN** the club credits the trial and considers the resulting role before opening an unnecessary search
+
+#### Scenario: A blocked young keeper
+- **WHEN** an academy keeper has no active programme and the senior first choice and deputy still have real duties
+- **THEN** staff may consider eligible development football with his consent without manufacturing an adult grievance, a transfer request or a promised senior start

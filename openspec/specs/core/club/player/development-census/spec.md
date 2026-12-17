@@ -171,3 +171,44 @@ The census SHALL use individual match minutes or a reconstructable stint for the
 
 - **WHEN** a loanee has 600 measured senior minutes at his parent and 200 at his borrower in the reporting year
 - **THEN** the annual total is 800, the player's year is rotation, and the respective club spells show 600 and 200 minutes
+
+### Requirement: The census distinguishes a stalled skill from an unchanged rating
+
+The census SHALL compare full-precision values with the corresponding whole-number player ratings before and after a match day, between consecutive appearances and at yearly boundaries. It SHALL report sample sizes, the share with zero raw movement, the share with a gain below 0.10 points, the share with a visible increase and the distribution of raw changes. It SHALL separate each outfield technical skill from the goalkeeper skills shown for keepers, exclude readiness and absent attributes, and distinguish a single unchanged skill from a whole unchanged family.
+
+Reports SHALL distinguish age, position, origin, minutes, match standard, practice delivered, room under the applicable training and match ceilings, and remaining potential. They SHALL distinguish zero work, zero room and positive work with available room. Where a cause is unobserved, the report SHALL mark it unknown. The report SHALL separate changes due to a match from any other work on that date and state the precision of source attribution.
+
+#### Scenario: Fractional progress under a whole number
+- **WHEN** a player's passing moves from 12.100 to 12.135 while both profile readings show 12
+- **THEN** the report counts a positive raw gain of 0.035, an unchanged displayed value and no raw stall for passing
+
+#### Scenario: An appearance spans more than one source
+- **WHEN** a player has a training gain between two appearances and match gains on the second date
+- **THEN** the report distinguishes the net change since the first appearance from the match contribution on the second date
+- **AND** a source known only for a family is reported at family level
+
+#### Scenario: A keeper works on handling but cannot improve it
+- **WHEN** a goalkeeper attends handling drills and plays regularly while handling is above both applicable limits
+- **THEN** the report shows positive work, blocked handling and any gains in the other goalkeeper skills separately
+
+### Requirement: Controlled careers and stubbed seasons can be compared
+
+The census SHALL support a reproducible four-year comparison of the same opening profiles under training only, matches only, short appearances with practice, full appearances with practice and full appearances with doubled practice. It SHALL identify the selected skill, preserve the original cohort and report results separately for keepers and outfielders after one and four years.
+
+The census SHALL also report four annual intervals of the ordinary simulation on the match stub. It SHALL separate the first year from later years and group by actual individual minutes. Each report SHALL identify the database, build, seed, starting date, workers, geographic coverage, completed days and any missing observations. Restricted populations SHALL be labelled separately from whole-world results.
+
+#### Scenario: Same starting player, different work
+- **WHEN** one copy plays 34 full matches per year and a second plays the same matches for 15 minutes each with identical targeted practice
+- **THEN** the results show the chosen skill's raw and whole-number change for each copy and their difference at both anniversaries
+
+#### Scenario: A regular changes clubs in July
+- **WHEN** a player has 1,200 senior minutes before moving and 700 after moving within one August-to-August interval
+- **THEN** he contributes one regular player-year with 1,900 minutes, gains spanning the season boundary and no duplicated work
+
+#### Scenario: A small goalkeeper sample
+- **WHEN** a country has only two young regular keepers in one year
+- **THEN** the sample size and both outcomes remain visible and the report makes no population-wide claim from those two players
+
+#### Scenario: Comparing careers at every age
+- **WHEN** yearly outcomes are reported
+- **THEN** the census distinguishes players under 17, aged 17–22, aged 23–29 and aged 30 or older, including players who decline or have no remaining room

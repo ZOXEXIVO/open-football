@@ -2,7 +2,7 @@ use super::*;
 use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::transfers::deal::NegotiationStatus;
-use crate::transfers::loan::{LoanJob, LoanTerm};
+use crate::transfers::loan::{LoanJob, LoanTerm, PlacementRequest};
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
 use crate::{PlayerPositionType, PlayerSquadStatus};
@@ -60,7 +60,10 @@ impl Talks {
         let mut talk = TransferNegotiation::new(10, 77, 0, 1, 2, offer, date, 0.8, 0.4, 22, 0.3);
         talk.is_loan = true;
         talk.player_stage_inclination = 0.317;
-        talk.phase = NegotiationPhase::MedicalAndFinalization { started: date };
+        talk.phase = NegotiationPhase::PersonalTerms {
+            started: date,
+            round: 0,
+        };
         talk
     }
 
@@ -123,19 +126,35 @@ fn one_revision_reopens_the_clubs_and_preserves_the_clock_and_disposition() {
         let second = Talks::change(&talk, LoanRevision::Shorter);
         assert!(!talk.revise_loan(LoanRevision::Shorter, second, date));
         assert_eq!(talk.counter_offers.len(), 1);
+        assert!(
+            talk.counter_offers[0].changes_player_terms(&talk.current_offer)
+                || reason == LoanRevision::Relief
+        );
+        talk.invite_player(date, date.succ_opt().unwrap());
+        assert!(matches!(
+            talk.phase,
+            NegotiationPhase::PersonalTerms { round: 0, .. }
+        ));
+        talk.advance_to_medical(date.succ_opt().unwrap());
+        let late = Talks::change(&talk, LoanRevision::Duty);
+        assert!(!talk.revise_loan(LoanRevision::Duty, late, date));
+        assert_eq!(talk.counter_offers.len(), 1);
+        assert_eq!(talk.expiry_date, deadline.1);
     }
 }
 
 #[test]
 fn a_final_reply_an_empty_term_or_a_spent_round_cannot_be_revised() {
     let day = TestDate::today();
-    for problem in 0..6 {
+    for problem in 0..8 {
         let mut talk = Talks::open(day);
         let mut offer = Talks::change(&talk, LoanRevision::Duty);
         match problem {
             0 => talk.accept(),
             1 => talk.reject(),
             2 => talk.expiry_date = day,
+            6 => talk.advance_to_medical(day),
+            7 => talk.registration_fee = Some(75_000.),
             3 => {
                 talk.phase = NegotiationPhase::ClubNegotiation {
                     started: day,

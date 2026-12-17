@@ -505,3 +505,46 @@ fn board_advice_is_dated_and_player_specific() {
     board.promises.fulfil(PromiseType::SaleMandate);
     assert_eq!(board.selection_advice(today()), Default::default());
 }
+
+#[test]
+fn a_booked_trial_earns_one_place_subject_to_the_normal_matchday_decision() {
+    use crate::club::player::mind::access::RoleTrial;
+    for (level, stakes, pinned, unavailable, expected) in [
+        (122, 0.1, false, false, CHALLENGER),
+        (122, 0.1, true, false, REGULAR),
+        (122, 1.0, false, false, REGULAR),
+        (122, 0.1, false, true, REGULAR),
+        (175, 0.1, false, false, REGULAR),
+    ] {
+        let mut contest = Contest::new(TeamType::U19, level);
+        let p = &mut contest.prospect;
+        p.mind.career.history.home.trial = Some(RoleTrial {
+            started: Some(today() - Duration::days(7)),
+            fixture: Some(today()),
+            last_fixture: Some(today()),
+            senior_team: Some(contest.team.id),
+            ..RoleTrial::new(ROLE, today(), 0)
+        });
+        p.player_attributes.is_injured = unavailable;
+        contest.pin_regular(pinned);
+        assert_eq!(
+            contest.starter(stakes),
+            expected,
+            "{level} {stakes} {pinned} {unavailable}"
+        );
+        let sheet = contest.team_sheet(stakes);
+        let selected = sheet
+            .main_squad
+            .iter()
+            .chain(&sheet.substitutes)
+            .filter(|p| p.id == CHALLENGER)
+            .count();
+        assert!(selected <= 1);
+        if unavailable {
+            assert_eq!(selected, 0);
+        }
+        assert!(!contest.team.players.contains(CHALLENGER));
+        let trial = contest.prospect.mind.career.history.home.trial.unwrap();
+        assert_eq!((trial.starts, trial.minutes), (0, 0));
+    }
+}

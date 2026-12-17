@@ -176,6 +176,34 @@ Before the borrower offers a loan the coach SHALL project the candidate into the
 - **WHEN** a player carries a succession mandate from his parent but agreed only a rotation role with his borrower
 - **THEN** the borrower budgets its rotation commitment and assigns no minutes for the parent's succession mandate
 
+### Requirement: The forecast reflects opportunities to reach a competitive team sheet
+
+A coach offering a position SHALL assess the player's realistic chance of entering consideration and winning that position over the remaining competitive fixtures. The assessment SHALL account for known availability, fitness and registration restrictions, tactical suitability, confidence, the likely selection context and overlapping commitments across the team. A player or position SHALL contribute no more football than is available during the overlap. Unknown future outcomes, hidden ability and another club's private ratings SHALL supply no evidence.
+
+#### Scenario: An attractive comparison outside the starting group
+- **WHEN** an outfielder would outscore the incumbent in isolation but the coach lacks the evidence needed to consider him for competitive starts in that role
+- **THEN** those fixtures cannot justify a starting promise
+- **AND** he can still be considered for supported rotation minutes under ordinary readiness rules
+
+#### Scenario: An injury spans the break
+- **WHEN** the incumbent is expected back before the next competitive match despite being absent for several weeks
+- **THEN** the empty dates yield no promised starts
+- **AND** a different player covering five confirmed fixtures can be assessed for those fixtures only
+
+#### Scenario: Competition for two positions
+- **WHEN** a versatile incumbent can play in two positions, one has a protected starter and the other has a pending overlapping commitment
+- **THEN** the coach allocates the incumbent and each commitment only once across the available team places
+- **AND** a newcomer cannot receive football already owed elsewhere
+
+#### Scenario: An undrawn competition
+- **WHEN** a keeper can obtain documented cup duties but further rounds depend on progression
+- **THEN** only the supported programme contributes to his projected opportunities
+- **AND** neither an undrawn tie nor an emergency bench place becomes a promised start
+
+#### Scenario: A genuine vacancy
+- **WHEN** the coach has reliable evidence for an eligible newcomer, the starter is leaving before the term and no other player is promised the resulting starts
+- **THEN** the newcomer can still receive a credible starting offer despite limited senior history
+
 ### Requirement: A coach owns the playing-time promise he uses in recruitment
 
 For a personal starting-role commitment the coach SHALL identify the shirt, duration and share he intends to offer, including any temporary cover while an incumbent is unavailable. The signed commitment SHALL reserve a feasible share and remain visible through selection and review. If an early recovery, tactical change or new signing alters that plan, the coach can explain and propose revised terms. The player's agreement SHALL be required to replace an existing commitment. A manager change before signature SHALL trigger a fresh decision if the personal undertaking mattered. After signature the club SHALL honour its agreed terms and retain the identity of the person who gave his word.

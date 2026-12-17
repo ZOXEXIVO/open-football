@@ -12,7 +12,7 @@
 //! why they were sequential regions of one function rather than anything
 //! shareable.
 
-use super::observation::{LoanCheck, LoanLook, LoanRoute};
+use super::observation::{LoanCheck, LoanLook, LoanReview, LoanRoute};
 use super::{LoanRefusal, LoanSupport};
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::player::statistics::RecruitmentExperience;
@@ -793,6 +793,8 @@ impl ListingBroadcast {
         }
         LoanAgreement::price(
             &AgreementInputs {
+                options: b.guard.as_ref().map(|g| g.options).unwrap_or_default(),
+                foreign: false,
                 minutes,
                 parent: b.willingness,
                 parent_rep: b.parent_rep,
@@ -815,7 +817,13 @@ impl ListingBroadcast {
                 club_band_target: b.band_target,
                 plan: b.plan,
                 below_floor: b.guard.as_ref().map_or(0., |g| {
-                    minutes.below(g.level_floor(), b.placement, borrower_league_rep)
+                    minutes.below(
+                        g.level_floor(),
+                        b.placement,
+                        borrower_league_rep,
+                        g.options,
+                        g.listing_resignation(),
+                    )
                 }),
                 resignation: b
                     .guard
@@ -1057,6 +1065,7 @@ impl ListingBroadcast {
                     negotiation.player_name = p_name;
                     negotiation.selling_club_name = sc_name;
                 }
+                LoanReview::offer(country, neg_id, date);
                 // Remember where this went. Read back by `DestinationAppeal`
                 // as crowding, so the parent spreads its loanees around
                 // instead of re-offering to whoever topped the ranking last

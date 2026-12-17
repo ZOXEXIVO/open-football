@@ -296,11 +296,12 @@ impl Team {
         development_lean: Option<f32>,
     ) {
         self.read_the_market();
-        if !self
-            .staffs
-            .head_coach()
-            .squad_plan
-            .is_stale(&self.players, &self.tactics(), date)
+        if !self.review_loan_arrivals(date)
+            && !self
+                .staffs
+                .head_coach()
+                .squad_plan
+                .is_stale(&self.players, &self.tactics(), date)
         {
             return;
         }

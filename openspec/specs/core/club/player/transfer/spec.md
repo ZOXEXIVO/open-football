@@ -319,3 +319,47 @@ A player SHALL be able to revise his acceptable level when eligible inactivity a
 - **WHEN** the buyer and owner agree a fee and approach the player
 - **THEN** the player evaluates this job without treating the same buyer as an alternative
 - **AND** a different club reaching personal terms can restore leverage until that alternative lapses
+
+### Requirement: The cost of waiting for competitive football changes a player's choices
+
+A player seeking senior football SHALL become more willing to consider and accept otherwise viable moves as time he could have played passes without a credible route. With the desire to play, missed opportunities and alternatives held constant, losing the next opportunity SHALL carry more weight when less playing career remains. He SHALL be able to widen the level, duties or duration he will consider at a due review, including without a public listing or a reliable sample of senior starts. The response SHALL be bounded and independent of hidden current and potential ability.
+
+#### Scenario: A season passes without a route
+- **WHEN** a settled senior player has no realistic starts, wants football and has waited through a further eligible window without a viable alternative
+- **THEN** his willingness to consider attainable work at a smaller club increases until he has exhausted the concessions he is willing to make
+- **AND** a useful loan and an affordable permanent job can both enter his search
+
+#### Scenario: A short remaining career
+- **WHEN** two otherwise comparable players face another half-season without football, both want immediate games and neither has reached maximum flexibility
+- **THEN** the player with less playing time left in his career gives greater weight to playing now
+
+#### Scenario: A young player grows into the first team
+- **WHEN** an academy player turns 18 after playing regularly for the youth side without a senior commitment
+- **THEN** his academy years supply no accumulated senior grievance and he has time to settle
+- **AND** an interrupted explicit senior commitment can still prompt a discussion at any age
+
+#### Scenario: The apparent wait includes enforced absence
+- **WHEN** a player misses fixtures through injury, suspension or compulsory absence, has a period without fixtures or appears repeatedly in scouting scans on the same day
+- **THEN** those events add no eligible time lost or extra failed windows
+- **AND** a pre-existing unresolved wait remains distinguishable from the absence
+
+#### Scenario: A cameo and a sustained return
+- **WHEN** a blocked player makes one late substitute appearance and subsequently earns a regular job
+- **THEN** the cameo alone cannot erase the whole wait and the sustained return reduces the pressure to move
+
+### Requirement: Only attainable alternatives justify postponing football
+
+The player SHALL compare the available job with staying and with other credible choices known to him at that decision, including viable loans and permanent transfers. Bargaining power SHALL reflect the quality, timing and likelihood of those choices. A routine enquiry, an unplayable role or the very bid under consideration SHALL NOT by itself cancel the cost of waiting.
+
+#### Scenario: Two routes to one offer
+- **WHEN** a borrower approaches twice and an earlier interested club has withdrawn
+- **THEN** the player sees one job and no rival from those events
+
+#### Scenario: The other job cannot help
+- **WHEN** another club is discussing terms but its position is incompatible or its start date misses the player's available period
+- **THEN** that discussion supplies no immediate alternative to playing now
+
+#### Scenario: A second club offers a real choice
+- **WHEN** a different club has a compatible live permanent job offering secure terms and timely starts while the player considers a loan
+- **THEN** the player can prefer that job
+- **AND** an offer first received later cannot change the earlier decision

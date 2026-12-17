@@ -1,13 +1,150 @@
-use super::model::{EligibilityDecision, EligibilityEvaluator, SeniorTrial};
+use super::model::{
+    CoachSelectionTendencies, EligibilityDecision, EligibilityEvaluator, FixtureEligibility,
+    SeniorTrial,
+};
 use super::{DEFAULT_SQUAD_SIZE, PitchLine, ScoringEngine, SelectionContext, TacticalDuty};
+use super::{FixtureRoom, SquadSelector};
+use crate::club::ClubPhilosophy;
+use crate::club::player::events::discipline::CompetitionFamily;
+use crate::club::staff::CoachProfile;
 use crate::club::staff::perception::{SeniorRole, SeniorStandard};
+use crate::club::team::UpcomingFixture;
 use crate::club::team::tactics::coverage::ShirtAssignments;
 use crate::transfers::pipeline::TransferTrace;
 use crate::{ClubLevelAnchor, Player, PlayerPositionType, RoleLevels, Tactics, Team, TeamType};
+use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 
+/// Shared by the team sheet and the borrower's read-only projection.
+pub(crate) struct ShirtAdmission;
+
+impl ShirtAdmission {
+    pub fn band(pressure: f32) -> u8 {
+        (25.0 - 15.0 * pressure).round() as u8
+    }
+
+    pub fn competitive(
+        level: u8,
+        band: u8,
+        floor: i16,
+        slots: usize,
+        peers: impl Iterator<Item = u8>,
+    ) -> bool {
+        let threshold = i16::from(level) + i16::from(band);
+        threshold >= floor
+            && peers
+                .filter(|&peer| i16::from(peer) > threshold)
+                .take(slots)
+                .count()
+                < slots
+    }
+}
+
+impl SquadSelector {
+    /// Assess a possible rotation without picking a team or consuming a draw.
+    /// Use the coach's current evidence and the competition's known restrictions.
+    pub(crate) fn supports_trial(
+        team: &Team,
+        p: &Player,
+        shirt: PlayerPositionType,
+        day: NaiveDate,
+        game: &UpcomingFixture,
+        family: CompetitionFamily,
+        philosophy: ClubPhilosophy,
+    ) -> bool {
+        let coach = team.staffs.head_coach();
+        let profile = CoachProfile::from_staff(coach);
+        let tendencies = CoachSelectionTendencies::from_profile(&profile, Some(&philosophy));
+        // A future game's previous fixture may still be in the upcoming list.
+        let window = &team.fixture_window;
+        let mut week = window.week(game.date);
+        week.since_last = window
+            .domestic
+            .upcoming
+            .iter()
+            .chain(&window.continental.upcoming)
+            .filter(|f| f.date < game.date)
+            .map(|f| (game.date - f.date).num_days())
+            .chain(week.since_last)
+            .min();
+        let room = FixtureRoom::of(game.importance, &week, &tendencies);
+        let ctx = SelectionContext {
+            date: game.date,
+            match_importance: game.importance,
+            week,
+            room: Some(room),
+            philosophy: Some(philosophy),
+            eligibility: FixtureEligibility {
+                team_id: team.id,
+                club_id: Some(team.club_id),
+                family,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        if room == 0.0
+            || p.player_attributes.is_banned
+            || !Self::is_selectable(p, &ctx)
+            || !matches!(
+                EligibilityEvaluator::evaluate(p, &ctx.eligibility, game.date, false),
+                EligibilityDecision::Eligible
+            )
+            || !team.team_type.can_register_guest(p.birth_date, game.date)
+        {
+            return false;
+        }
+        let mut engine = ScoringEngine::for_fixture(coach, team, &ctx);
+        if engine.match_readiness(p) <= 13.0 || tendencies.academy_trust == 0.0 {
+            return false;
+        }
+        let tactics = team.tactics();
+        let ordinary = team
+            .players
+            .iter()
+            .filter(|q| Self::is_selectable(q, &ctx) && !q.player_attributes.is_banned)
+            .chain((!team.players.contains(p.id)).then_some(p))
+            .collect::<Vec<_>>();
+        engine.prepare(&ordinary, coach, team.club_id, team.id, day);
+        let duty = TacticalDuty::for_shirt(shirt, Some(&tactics));
+        let Some(level) = engine
+            .reading_for(p, shirt, duty)
+            .for_shirt()
+            .filter(|r| r.confidence >= 0.20)
+        else {
+            return false;
+        };
+        // Use the fixture's senior band. The coach can admit a full-back
+        // on the actual full-back contest even in a strong central defence.
+        let band = i16::from(ShirtAdmission::band(ctx.pressure()).min(14));
+        let floor = ClubLevelAnchor::for_reputation(team.reputation.overall_score())
+            .regular_floor(shirt.position_group());
+        let ceiling = level.level.round() as i16 + band;
+        if ceiling < floor && ceiling < i16::from(SeniorStandard::of(team, day).at(shirt)) {
+            return false;
+        }
+        let pool = FixtureCandidates {
+            ordinary,
+            emergency: Vec::new(),
+        };
+        let Some(regular) = pool.regular_level(p, shirt, tactics.positions(), duty, &engine) else {
+            // An empty shirt is still an opening. A pinned shirt never is.
+            let pinned = pool
+                .ordinary
+                .iter()
+                .filter(|q| engine.forced(q) && q.position() == shirt)
+                .count();
+            return pinned < tactics.positions().iter().filter(|&&s| s == shirt).count();
+        };
+        // A clear week at ordinary stakes needs a challenger already on
+        // terms with the incumbent. A lighter game or a quick turnaround
+        // can justify using the coach's ordinary rotation band.
+        let rotation = game.importance <= 0.55 || week.since_last.is_some_and(|days| days <= 4);
+        level.level >= regular || rotation && regular - level.level < 15.0
+    }
+}
+
 pub(super) struct FixtureCandidates<'a> {
-    ordinary: Vec<&'a Player>,
+    pub(super) ordinary: Vec<&'a Player>,
     emergency: Vec<&'a Player>,
 }
 
@@ -49,7 +186,7 @@ impl<'a> FixtureCandidates<'a> {
                 .copied()
                 .filter(|(p, _)| team.players.contains(p.id)),
         );
-        let band = (25.0 - 15.0 * ctx.pressure()).round() as u8;
+        let band = ShirtAdmission::band(ctx.pressure());
         let mut ordinary = Vec::new();
         let mut emergency = Vec::new();
         for &(p, evidence) in &readings {
@@ -138,12 +275,8 @@ impl<'a> FixtureCandidates<'a> {
         };
         let floor = ClubLevelAnchor::for_reputation(team.reputation.overall_score())
             .regular_floor(shirt.position_group());
-        let threshold = i16::from(level) + i16::from(band);
-        if threshold < floor {
-            return false;
-        }
         let slots = tactics.positions().iter().filter(|&&s| s == shirt).count();
-        let stronger = readings
+        let peers = readings
             .iter()
             .filter(|(q, _)| {
                 q.id != player.id && engine.owns_player(q) && q.positions.has_position(shirt)
@@ -157,11 +290,8 @@ impl<'a> FixtureCandidates<'a> {
                     .for_shirt()
                     .filter(|r| r.confidence >= 0.20)
                     .map(|r| r.level.round() as u8)
-            })
-            .filter(|&peer| i16::from(peer) > threshold)
-            .take(slots)
-            .count();
-        stronger < slots
+            });
+        ShirtAdmission::competitive(level, band, floor, slots, peers)
     }
 
     /// A trial is a possible use of rotation for a particular shirt. Only
@@ -230,10 +360,21 @@ impl<'a> FixtureCandidates<'a> {
         tactics: &Tactics,
         ctx: &SelectionContext,
     ) -> Option<PlayerPositionType> {
-        let (shirt, _) = player.accepted_trial(ctx.date)?;
+        let booked = player
+            .mind
+            .career
+            .history
+            .home
+            .trial
+            .filter(|t| t.fixture.is_some());
+        let shirt = match booked {
+            Some(t) if t.scheduled(ctx.date) && t.holds(ctx.date) => t.position,
+            Some(_) => return None,
+            None => player.accepted_trial(ctx.date)?.0,
+        };
         (!player.positions.is_goalkeeper()
             && !shirt.is_goalkeeper()
-            && player.positions.has_position(shirt)
+            && player.can_trial_at(shirt)
             && tactics.positions().contains(&shirt))
         .then_some(shirt)
     }
@@ -248,23 +389,37 @@ impl<'a> FixtureCandidates<'a> {
         duty: TacticalDuty,
         engine: &ScoringEngine,
     ) -> Option<f32> {
-        let mut open = slots.iter().filter(|&&slot| slot == shirt).count();
-        let mut regular = None::<f32>;
+        let natural = challenger.position();
+        let interchangeable = |slot| {
+            slot == shirt
+                || duty.fits_shirt(natural, shirt)
+                    && duty.fits_shirt(natural, slot)
+                    && challenger.can_trial_at(slot)
+        };
+        let mut open = slots.iter().filter(|&&slot| interchangeable(slot)).count();
+        let mut regulars = Vec::new();
         for &p in &self.ordinary {
-            if engine.forced(p) && p.position() == shirt {
+            if engine.forced(p) && interchangeable(p.position()) {
+                if p.position() == shirt {
+                    return None;
+                }
                 open = open.saturating_sub(1);
                 continue;
             }
-            if p.id == challenger.id || !engine.owns_player(p) || !p.positions.has_position(shirt) {
+            if p.id == challenger.id || !engine.owns_player(p) || !p.can_trial_at(shirt) {
                 continue;
             }
             if let Some(read) = engine.reading_for(p, shirt, duty).for_shirt()
                 && read.confidence >= 0.20
             {
-                regular = Some(regular.map_or(read.level, |level| level.max(read.level)));
+                regulars.push(read.level);
             }
         }
-        regular.filter(|_| open > 0)
+        // When two shirts are available the first choice can still start.
+        // Compare with the last incumbent who would actually take a place.
+        let index = open.checked_sub(1)?;
+        regulars.sort_unstable_by(|a, b| b.total_cmp(a));
+        regulars.get(index).copied()
     }
 
     pub fn starters(&self, tactics: &Tactics) -> Vec<&'a Player> {

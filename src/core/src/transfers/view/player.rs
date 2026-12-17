@@ -13,6 +13,7 @@ mod loan;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
 use crate::club::staff::perception::AbilityEstimator;
+use crate::club::staff::coach::projection::LoanAccess;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::loan::PlacementRequest;
@@ -31,6 +32,7 @@ use crate::club::player::mind::{GoalKind, MindClock, MindSituation};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::club::player::transfer::{LevelFloor, StandingReading};
 use crate::club::team::squad::SquadEvidenceContext;
+use crate::transfers::gate::options::PlayerOptions;
 use crate::transfers::gate::{
     AppraisalConfig, AvailabilityView, EffectivePlayerReputation, PlayerOfferAppraisal,
     PlayerStance, PlayerStanceBuilder, SquadEvidenceSource,
@@ -351,6 +353,11 @@ impl<'a> SummaryInputs<'a> {
         let primary = AbilityEstimator::on(player, date);
         let level = primary.for_shirt().map_or(0, |r| r.level.round() as u8);
         let mut summary = PlayerSummary {
+            loan_access: LoanAccess {
+                parent_team: club.teams.main().map(|t| t.id),
+                ..LoanAccess::read(player, date)
+            },
+            options: PlayerOptions::read(country, club, player, date, false),
             public_roles: roles,
             listed_loan_fee: self.listed_loan_fee(),
             placement_contacts: player

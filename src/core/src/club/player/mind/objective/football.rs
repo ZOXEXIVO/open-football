@@ -168,33 +168,41 @@ impl Priorities {
                 > self.football + 0.10 + f32::from(waiting.saturating_sub(42)) / 230.0
     }
 
+    pub(super) fn cost_of_wait(self, player: &Player, s: &MindSituation) -> f32 {
+        let share = if s.access.minutes > 0 && s.has_playing_view() {
+            s.starter_ratio
+        } else {
+            0.0
+        };
+        player
+            .mind
+            .career
+            .history
+            .waiting_cost(s.career_spent(), self.football, share)
+    }
+
     pub(super) fn prefers_exit(self, player: &Player, s: &MindSituation) -> bool {
         let history = &player.mind.career.history;
         let review = history.wait();
-        let failures = f32::from(history.failed_windows.min(3));
+        let cost_of_wait = self.cost_of_wait(player, s);
         let urgent = (1..=270).contains(&s.contract_days_left);
         let returned = history.last_loan.is_some_and(|l| l.unused());
         let kept_out = history
             .answer
             .is_some_and(|(_, reply, _)| reply == CareerAnswer::NeedCover)
             && history.home.minutes == 0;
-        // An explicit request to stay as cover has already cost him a move.
-        let patience = if kept_out { 300.0 } else { 730.0 };
-        let waiting = (f32::from(history.waiting_days) / patience).min(1.5);
         let lost =
             history.missed_trial.is_some() || player.mind.career.football.closed_on.is_some();
-        let urgency = if review >= FootballWait::ConsiderSale {
-            0.18 + 0.18 * s.career_spent()
-        } else {
-            0.0
-        };
-        let cost = 0.40 * waiting
-            + urgency
-            + 0.16 * failures
-            + 0.20 * s.career_spent()
+        // The parent has already asked him to pass up a move to provide cover.
+        let patience = if kept_out { 2.6 } else { 1.18 };
+        let cost = patience * cost_of_wait
             + 0.30 * self.football
             + 0.14 * (1.0 - self.trust)
-            + if kept_out { 0.16 * waiting } else { 0.0 }
+            + if review >= FootballWait::ConsiderSale {
+                0.18
+            } else {
+                0.0
+            }
             + if lost || returned { 0.18 } else { 0.0 }
             + if urgent { 0.45 } else { 0.0 };
         cost > 0.52

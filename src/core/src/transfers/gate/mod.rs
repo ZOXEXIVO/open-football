@@ -49,7 +49,12 @@
 pub mod appraisal;
 pub mod build;
 pub mod fit;
+#[cfg(feature = "career-census")]
+mod observation;
+pub mod options;
 pub mod stance;
+#[cfg(feature = "career-census")]
+pub use observation::Decision;
 
 pub use appraisal::*;
 pub use stance::*;

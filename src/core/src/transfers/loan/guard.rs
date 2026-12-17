@@ -28,6 +28,7 @@
 //!   `OF_TRACE_PLAYER`.
 
 use super::LoanPipeline;
+use crate::transfers::gate::options::PlayerOptions;
 use crate::transfers::view::player::{ClubGroupRanks, PlayerView};
 use chrono::NaiveDate;
 
@@ -131,6 +132,7 @@ impl LoanBorrowerProfile {
 /// borrower.
 #[derive(Debug, Clone, Copy)]
 pub struct LoanAssetGuard {
+    pub(super) options: PlayerOptions,
     /// What he looks like from outside. Never hidden ability: the band
     /// he is placed in, his readiness and the men counted ahead of him
     /// are all readings a staff takes.
@@ -184,6 +186,7 @@ impl LoanAssetGuard {
         floor: LevelFloor,
     ) -> Self {
         LoanAssetGuard {
+            options: PlayerOptions::default(),
             level,
             age,
             group,
@@ -249,6 +252,7 @@ impl LoanAssetGuard {
             ),
         };
         Some(LoanAssetGuard {
+            options: PlayerOptions::default(),
             level: AbilityEstimator::level_on(player, date),
             age: player.age(date),
             group,
@@ -491,6 +495,7 @@ impl LoanAssetGuard {
             group.typical_starters().min(u8::MAX as usize) as u8
         };
         LoanAssetGuard {
+            options: PlayerOptions::default(),
             level,
             age,
             group,

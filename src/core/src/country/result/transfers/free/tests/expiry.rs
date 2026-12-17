@@ -455,6 +455,7 @@ fn the_silent_roster_is_not_a_fresh_start_at_the_next_window_or_on_expiry() {
         settled: true,
         cause: Some(Blockage::NoProgramme),
         fixtures: Some(0),
+        senior_fixture: true,
         ..Default::default()
     };
     let mut sought = false;

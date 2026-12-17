@@ -38,6 +38,7 @@ use crate::transfers::MarketMap;
 use crate::{Club, Country, Player};
 
 use super::*;
+use crate::transfers::loan::observation::LoanReview;
 
 /// A name on some club's shortlist that is not in this country.
 struct ForeignCandidate {
@@ -971,6 +972,7 @@ impl ForeignApproachPass {
                     negotiation.brief_tier = action.brief_tier;
                 }
 
+                LoanReview::offer(country, neg_id, date);
                 ApproachPass::record_pursuit(
                     country,
                     action.buying_club_id,

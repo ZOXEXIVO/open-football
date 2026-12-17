@@ -126,11 +126,20 @@ impl<'a> MatchdayAssignmentPass<'a> {
             })
             .filter_map(|p| {
                 let trial = p.mind.career.history.home.trial?;
-                (self.day < trial.until
-                    && !trial.delivered()
+                (trial.holds(self.day)
+                    && (trial.fixture.is_none() || trial.scheduled(self.day))
                     && main.tactics().positions().contains(&trial.position)
-                    && p.positions.has_position(trial.position))
-                .then_some((p, (trial.starts, trial.minutes, trial.until, p.id)))
+                    && p.can_trial_at(trial.position))
+                .then_some((
+                    p,
+                    (
+                        trial.fixture.is_none(),
+                        trial.starts,
+                        trial.minutes,
+                        trial.until,
+                        p.id,
+                    ),
+                ))
             })
             .min_by_key(|(_, key)| *key);
         if let Some((player, _)) = next {

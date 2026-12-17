@@ -19,7 +19,10 @@
 
 mod timing;
 use super::MoveTiming;
+#[cfg(feature = "career-census")]
+use super::observation::Decision;
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
+use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::DossierTuning;
 use crate::club::staff::coach::projection::BorrowerShirts;
 use crate::transfers::loan::{LoanPipeline, LoanTerm};
@@ -264,7 +267,20 @@ impl TransferMovePlausibility {
         market_reach: f32,
     ) -> TransferMoveAssessment {
         let reading = Self::assess(&MoveInputs::of(suitor, target, terms, market_reach));
-        reading.for_timing(suitor, target, terms)
+        let assessment = reading.for_timing(suitor, target, terms);
+        #[cfg(feature = "career-census")]
+        if terms.fee.is_some() {
+            Decision::Approach {
+                date: suitor.date,
+                market: suitor.country_id,
+                buyer: suitor.club.id,
+                target,
+                terms,
+                assessment,
+            }
+            .record();
+        }
+        assessment
     }
 }
 
@@ -299,15 +315,18 @@ impl MoveTerms {
 struct MoveInputs;
 
 impl MoveInputs {
-    fn of(
+    fn conditions(
         suitor: &Suitor<'_>,
         target: &PlayerSummary,
         terms: MoveTerms,
-        market_reach: f32,
-    ) -> TransferPlausibilityInputs {
+    ) -> (LevelFloor, bool) {
+        let options = target.options;
         let seller = target.seller();
-        let authority = target.authority();
-        let mut floor = terms.level_floor(target);
+        let mut floor = options.floor(
+            terms.level_floor(target),
+            seller.market_resignation,
+            suitor.club.id,
+        );
         let mut parent_may_pay = false;
         if terms.is_loan {
             let end = LoanPipeline::season_end(suitor.country, suitor.club.id, suitor.date);
@@ -322,11 +341,25 @@ impl MoveInputs {
             // must still support the actual duty before consent is priced.
             if let Some(request) = target.placement
                 && let Some(p) = request.preference
+                && options.protected(term.start, Some(term.end), false)
                 && request.approved(p.preferred, term)
             {
                 floor = floor.for_loan(Some(p), p.preferred, term);
             }
         }
+        (floor, parent_may_pay)
+    }
+
+    fn of(
+        suitor: &Suitor<'_>,
+        target: &PlayerSummary,
+        terms: MoveTerms,
+        market_reach: f32,
+    ) -> TransferPlausibilityInputs {
+        let seller = target.seller();
+        let authority = target.authority();
+        let options = target.options;
+        let (floor, parent_may_pay) = Self::conditions(suitor, target, terms);
         let same_country = authority.map_or(target.country_id, |a| a.country) == suitor.country_id;
         let same_league_or_division = same_country
             && match (suitor.league_id, seller.league_id) {
@@ -373,7 +406,7 @@ impl MoveInputs {
             is_unsolicited: terms.unsolicited,
             seller_in_debt: seller.in_debt,
             release_clause_triggered: terms.release_clause_triggered,
-            listing_resignation: seller.market_resignation,
+            listing_resignation: options.pressure(seller.market_resignation, suitor.club.id),
             player_plan: target.career_plan,
             anchors: target.anchors,
             international_apps: target.international_apps,

@@ -10,6 +10,7 @@ use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
 use crate::utils::PerformanceProfiler;
+use crate::transfers::gate::options::JobBoard;
 use crate::world::SimulatorData;
 use crate::world::tick::CountryPhase;
 use crate::world::tick::CountryWorkers;
@@ -94,6 +95,7 @@ impl MatchdayPhase {
         if CareerComparison::enabled() {
             PerformanceProfiler::phase("A0_loan_market", 1, || data.snapshot_loan_market(today));
         }
+        JobBoard::stage(data, today);
         data.share_scout_tips(today);
         let world_pool = PerformanceProfiler::phase("A0_player_pool", 1, || {
             Self::world_player_pool(data, today, window_open_somewhere)

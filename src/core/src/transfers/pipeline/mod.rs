@@ -75,8 +75,10 @@ pub(super) mod processor {
     use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
     use crate::club::player::transfer::LevelFloor;
     use crate::club::staff::perception::ability::PublicRoles;
+    use crate::club::staff::coach::projection::LoanAccess;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
+    use crate::transfers::gate::options::PlayerOptions;
     use crate::transfers::loan::guard::ParentLoanView;
     use crate::transfers::loan::{LoanSupport, PlacementRequest};
     use crate::transfers::squad::standing::CareerRecordSnapshot;
@@ -209,6 +211,8 @@ pub(super) mod processor {
     #[allow(dead_code)]
     #[derive(Clone)]
     pub struct PlayerSummary {
+        pub(crate) loan_access: LoanAccess,
+        pub options: PlayerOptions,
         pub listed_loan_fee: Option<f64>,
         pub placement_contacts: Option<Arc<[Option<ProspectDestination>; 3]>>,
         pub loan: Option<Arc<LoanMarket>>,
@@ -1866,6 +1870,7 @@ pub struct ClubTransferPlan {
     pub(crate) loan_leads: Vec<LoanLead>,
     pub(crate) loan_visits: Vec<LoanVisit>,
     pub(crate) placement_searches: FxHashMap<u32, PlacementSearch>,
+    pub(crate) placement_close: Option<NaiveDate>,
     /// Last available first-choice standard and active brief for each position group.
     pub(crate) loan_vacancies: [Option<(u8, bool)>; PlayerFieldPositionGroup::COUNT],
 
@@ -2956,6 +2961,7 @@ impl ClubTransferPlan {
             shortlists: Vec::new(),
             loan_out_candidates: Vec::new(),
             placement_searches: FxHashMap::default(),
+            placement_close: None,
             loan_vacancies: [None; PlayerFieldPositionGroup::COUNT],
             loan_leads: Vec::new(),
             loan_visits: Vec::new(),

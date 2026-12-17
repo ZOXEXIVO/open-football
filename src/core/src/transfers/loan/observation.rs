@@ -1,6 +1,8 @@
 //! Candidate checks can repeat for the same player, club and day. Count actual
 //! negotiations and registrations separately by their identities in the market.
 use super::PlacementRequest;
+mod review;
+pub use review::{LoanCondition, LoanPhase, LoanReview};
 #[cfg(feature = "career-census")]
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::mind::objective::Action;
@@ -10,6 +12,8 @@ use crate::club::player::model::registration::LoanSpellId;
 use crate::transfers::pipeline::TransferRequest;
 #[cfg(any(feature = "career-census", test))]
 use crate::transfers::pipeline::trace::TransferTrace;
+#[cfg(feature = "career-census")]
+use crate::{Club, Team};
 use crate::{Player, PlayerPositionType, TeamType};
 use chrono::NaiveDate;
 #[cfg(any(feature = "career-census", test))]
@@ -81,7 +85,33 @@ type ReturnObserver = fn(LoanSpellId, &CompletedLoanSpell);
 #[cfg(feature = "career-census")]
 static RETURNS: OnceLock<ReturnObserver> = OnceLock::new();
 
+#[cfg(feature = "career-census")]
+type CampaignObserver = fn(NaiveDate, &Team, &Player, u32, Option<&Team>);
+#[cfg(feature = "career-census")]
+static CAMPAIGNS: OnceLock<CampaignObserver> = OnceLock::new();
+
 impl LoanLook {
+    #[cfg(feature = "career-census")]
+    pub fn install_campaigns(observer: CampaignObserver) -> bool {
+        CAMPAIGNS.set(observer).is_ok()
+    }
+
+    #[cfg(feature = "career-census")]
+    pub(crate) fn campaigns(club: &Club, day: NaiveDate) {
+        let Some(record) = CAMPAIGNS.get() else {
+            return;
+        };
+        let main = club.teams.main();
+        for side in club.teams.iter() {
+            for p in side.players.iter() {
+                let h = &p.mind.career.history;
+                if h.home.trial.is_some() || h.campaign.is_some_and(|c| c.reviewed == Some(day)) {
+                    record(day, side, p, p.registration, main);
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "career-census")]
     pub fn install_returns(observer: ReturnObserver) -> bool {
         RETURNS.set(observer).is_ok()

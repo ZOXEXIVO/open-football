@@ -20,6 +20,7 @@ impl Review {
                 settled: true,
                 cause: Some(Blockage::NoProgramme),
                 fixtures: Some(0),
+                senior_fixture: true,
                 ..Default::default()
             },
             days_at_club: 185,
@@ -205,6 +206,49 @@ fn an_available_deputy_can_progress_from_clarification_to_a_career_review() {
 }
 
 #[test]
+fn an_idle_calendar_and_a_cameo_cannot_create_or_erase_a_wait() {
+    let (mut p, mut s) = Review::blocked();
+    s.access.senior_fixture = false;
+    s.access.settled = false;
+    let day = TestDate::today();
+    p.mind.career.history.observe(9, day, s.access);
+    s.access.settled = true;
+    Review::at(&mut p, &s, 7);
+    s.days_to_main_window_close = 364;
+    Review::at(&mut p, &s, 42);
+    assert_eq!(
+        (
+            p.mind.career.history.waiting_days,
+            p.mind.career.history.failed_windows
+        ),
+        (0, 0)
+    );
+    s.access.senior_fixture = true;
+    for week in 7..=16 {
+        Review::at(&mut p, &s, week * 7);
+        Review::at(&mut p, &s, week * 7);
+    }
+    let h = &mut p.mind.career.history;
+    assert_eq!(h.waiting_days, 70);
+    h.played_senior_minutes(5);
+    assert_eq!(h.waiting_days, 70);
+    s.access.senior_fixture = false;
+    s.access.team += 1;
+    h.observe(9, day + Duration::weeks(17), s.access);
+    assert_eq!(h.waiting_days, 70);
+    for _ in 0..3 {
+        h.played_senior_minutes(90);
+    }
+    assert!(h.waiting_days < 70);
+    s.in_first_team = true;
+    s.appearances_tracked = 10;
+    s.starter_ratio = 0.7;
+    Review::at(&mut p, &s, 126);
+    assert_eq!(p.mind.career.history.waiting_days, 0);
+    assert!(p.mind.career.history.unresolved.is_none());
+}
+
+#[test]
 fn unavailability_and_a_real_internal_assignment_pause_the_clock() {
     let (mut p, mut s) = Review::blocked();
     Review::at(&mut p, &s, 0);
@@ -229,6 +273,21 @@ fn private_ratings_and_club_instructions_cannot_choose_his_objective() {
     other.player_attributes.potential_ability = 190;
     other.reconcile_ownership(9, TestDate::today());
     assert_eq!(Review::at(&mut p, &s, 0), Review::at(&mut other, &s, 0));
+    use crate::club::player::mind::access::Obstacle;
+    p.mind
+        .career
+        .history
+        .stalled(Obstacle::Vacancy, TestDate::today());
+    let mut permission = None;
+    for (ability, potential) in [(25, 45), (25, 185), (110, 125), (110, 195), (185, 195)] {
+        let mut candidate = p.clone();
+        candidate.player_attributes.current_ability = ability;
+        candidate.player_attributes.potential_ability = potential;
+        Review::at(&mut candidate, &s, 7);
+        let preference = candidate.mind.career.history.preference.unwrap();
+        assert!(preference.lower_division.is_some());
+        assert_eq!(*permission.get_or_insert(preference), preference);
+    }
 }
 
 #[test]
@@ -275,6 +334,11 @@ fn a_regular_can_concentrate_on_promotion_and_reconsider_after_displacement() {
     s.access.cause = Some(Blockage::SeniorOmissions);
     assert_eq!(Review::at(&mut p, &s, 14).action, Action::SeekPlacement);
     s.access.trial = Some(RoleTrial {
+        started: None,
+        fixture: None,
+        last_fixture: None,
+        senior_team: None,
+        eligible: false,
         position: Goalkeeper,
         until: TestDate::today() + Duration::days(50),
         eligible_at_start: 15,

@@ -18,9 +18,15 @@ Use `all` for the shipped international market. Use `deals` to skip detailed can
 
 ## Unused campaigns
 
+The [loan role calibration](loan-calibration.md) links the first proposal and signed job to each borrower registration. The comparison exports offers, spell-level errors and summaries by duty. It also tracks eligibility, admission to the starting group and actual use from the team sheets.
+
 The [five-season comparison](unused-campaigns.md) starts with every player who spent a complete observed campaign under one owner without a first-team appearance. It follows them across changes of club, including players who received no search or offer.
 
 The [four-seed follow-up](unused-follow-up.md) compares that policy with the new selection, recruitment and loan reviews. It tracks who played at home, who got a loan and how often the borrower delivered the promised role. The [counts by seed and role](unused-follow-up.tsv) and [market outcomes by cohort](unused-market.tsv) come from [compare_minutes.py](compare_minutes.py).
+
+[Loan agreements through registration](registration.md) follows each version of a proposal from the offer to its settlement. It distinguishes early exits, withdrawals, player refusals and registration receipts, then checks the football delivered.
+
+[Waiting, alternatives and transfer decisions](transfer-choices.md) compares protected loans with permanent offers over five seasons. It follows player answers through registration and first-team use, including a separate check on players who had already missed a full campaign.
 
 ## Early returns
 

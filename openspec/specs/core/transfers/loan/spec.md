@@ -958,6 +958,25 @@ The borrower SHALL check the coach's realistic selection of the player in his pr
 - **THEN** the clubs can identify the blockage, discuss it, reassess, and prepare alternatives subject to the existing minimum evidence, consent and registration rules
 - **AND** preparation gives no second club rights over a registered loanee
 
+### Requirement: A loan duty remains credible when an initial assessment runs out
+
+The borrower SHALL distinguish the work supported by the initial evidence from the work that depends on a later assessment. Where the proposed use depends on temporary evidence, the club SHALL plan a realistic opportunity to reassess the player before that evidence expires. An unsupported extension of that assessment SHALL NOT justify a longer promise. A signed commitment SHALL remain visible to the club and player even when later evidence changes selection.
+
+#### Scenario: Only brief cover is supported
+- **WHEN** the proposed starter can compete during an injury but a full term lacks sufficient credible starts
+- **THEN** the borrower can offer supported cover or rotation within the parties' conditions and cannot promise a season as first choice
+- **AND** a new duty requires the relevant consents
+
+#### Scenario: An eligible newcomer has no fresh report
+- **WHEN** a dated arrival assessment is the only evidence for the agreed role and a permitted observation is available before expiry
+- **THEN** the borrower seeks a current assessment using its own staff and actual work
+- **AND** a missed observation supplies no grade and leaves the need for review visible
+
+#### Scenario: New evidence changes the order
+- **WHEN** new reliable local evidence supports a different choice for the position or the arrival reading expires without replacement
+- **THEN** the coach uses current evidence and the existing rules for selection
+- **AND** undelivered use remains owed and eligible omissions still reach the ordinary review without granting an automatic start
+
 ### Requirement: A club can borrow for distinct first-team duties
 
 A borrower SHALL be able to pursue separate vacancies at the same position, including two goalkeeper loans from one or more eligible owners. It SHALL judge available football over each term with the candidate in the team, using the same evidence, timing, competition eligibility and incumbent order that guide the coach. Each pending or signed claim SHALL consume its role and available minutes once over overlapping dates. A first loan from an owner SHALL NOT itself consume every duty in the position group.
@@ -1027,3 +1046,49 @@ At each due review without a satisfactory agreement, staff SHALL use the player'
 - **WHEN** a renewed search fails despite the approved alternatives and the player still has no senior route
 - **THEN** the player and owner review the cause, any improved home role and realistic permanent options, retain a next action with a date and revisit the search when viable
 - **AND** repeated failure alone creates no forced sale, contract termination or invented interest
+
+### Requirement: A temporary hold preserves progress towards the next viable opening
+
+During a genuine trial or cover obligation the owner SHALL preserve still-valid internal preparation, refusals and review dates while respecting any restriction on approaches. When the obligation ends, staff SHALL reassess authority and resume permitted work from the known position before the next viable opportunity passes where capacity allows. For an eligible search with no substantive contact, each due review SHALL consider changed circumstances and untried suitable borrowers within staff capacity, or identify the remaining obstruction and next decision. A staff review SHALL NOT imply consent to a loan, sale or public listing.
+
+#### Scenario: The trial ends in the same window
+- **WHEN** the player remains unused, is willing to discuss a loan and a known smaller club still needs his position
+- **THEN** the owner checks current authority and can act on the known opening while the window permits
+- **AND** a valid assessment need not be repeated solely because the trial interrupted outreach
+
+#### Scenario: One player repeatedly consumes the review
+- **WHEN** two eligible players share limited staff capacity and repeated unchanged checks on the first have reached no borrower while an untried suitable opening exists for the second
+- **THEN** staff can reach the second player within the ordinary review budget and preserve a dated next action for the first
+- **AND** no repeated screen counts as a new contact
+
+#### Scenario: An earlier refusal remains current
+- **WHEN** the player ruled out a particular duty and the only new event is the expiry of a home trial
+- **THEN** the refusal remains effective for the unchanged duty and staff can consider a different permitted job
+
+#### Scenario: A search has no route
+- **WHEN** no legal, reachable and affordable opening exists or the owner still needs cover
+- **THEN** staff retain a reason and a dated review without inventing interest or relisting the player for sale
+
+#### Scenario: A different owner signs the player
+- **WHEN** the player joins another club permanently while an interrupted search is waiting
+- **THEN** the old owner cannot resume the search and private reports stay with the observing club
+- **AND** the move earns no playing credit by itself
+
+### Requirement: A secure return makes a temporary step down easier
+
+For a player in need of games, a loan that adds credible football while preserving full pay, an enforceable return and remaining employment SHALL reduce the cost of stepping down and leaving his parent temporarily. With equal useful football and other considerations neutral, the player SHALL be more willing to take that loan than to make the same drop permanently. Greater eligible time lost SHALL make that flexibility more valuable until it reaches its limit. The player's communicated permission SHALL apply to the specified temporary conditions only. The club's financial contribution SHALL NOT change his pay or stand in for consent.
+
+#### Scenario: A full salary and a job to return to
+- **WHEN** a player wants games, has no home role and is offered the same lower-division starts through a protected loan or an otherwise equivalent permanent departure
+- **THEN** he can accept the temporary step while declining the permanent commitment
+- **AND** moving salary cost between the clubs leaves his decision unchanged
+
+#### Scenario: A purchase clause changes the risk
+- **WHEN** an optional future purchase leaves the player free to return while another proposal obliges him to stay permanently or leaves no employment after the spell
+- **THEN** the first can retain the temporary advantage while the second receives no presumption of a secure return
+- **AND** a binding commitment requires the relevant permanent terms and agreement
+
+#### Scenario: A brief chance in the final window
+- **WHEN** a player has few seasons left and an authorised short loan offers games before his next realistic opening
+- **THEN** the shorter spell can be preferable to another idle window
+- **AND** a term without useful fixtures, an unacceptable destination or an expired permission gains no exemption

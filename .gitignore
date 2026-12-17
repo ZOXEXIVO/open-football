@@ -24,3 +24,4 @@ docs
 **/.DS_Store
 
 openspec/changes/
+*.py

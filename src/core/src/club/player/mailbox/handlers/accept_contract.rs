@@ -105,6 +105,7 @@ impl AcceptContractHandler {
             loan_expected_fixtures: None,
             loan_playing_time: None,
             loan_arrival_assessment: None,
+            loan_review_due: None,
             bonuses,
             clauses,
             last_yearly_rise_year: None,

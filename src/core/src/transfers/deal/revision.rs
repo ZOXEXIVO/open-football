@@ -3,7 +3,7 @@ use super::{
     ArrivalTerm, NegotiationPhase, PersonalTermsOffer, TransferNegotiation, TransferOffer,
 };
 use crate::Country;
-use crate::transfers::loan::PlacementRequest;
+use crate::transfers::loan::observation::{LoanPhase, LoanReview};
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom};
 use crate::transfers::view::player::PlayerView;
@@ -48,9 +48,10 @@ impl TransferNegotiation {
             return None;
         }
         let round = match self.phase {
-            NegotiationPhase::InitialApproach { .. } => return None,
+            NegotiationPhase::InitialApproach { .. }
+            | NegotiationPhase::MedicalAndFinalization { .. } => return None,
             NegotiationPhase::ClubNegotiation { round, .. } => round,
-            _ => u8::try_from(self.counter_offers.len())
+            NegotiationPhase::PersonalTerms { .. } => u8::try_from(self.counter_offers.len())
                 .ok()?
                 .saturating_add(1),
         };
@@ -124,14 +125,30 @@ impl TransferNegotiation {
         let Some(talk) = country.transfer_market.negotiations.get(&id) else {
             return;
         };
-        if talk.next_loan_round(day).is_none() {
+        if talk.next_loan_round(day).is_none() || !talk.is_phase_ready(day) {
             return;
         }
-        let Some((reason, counter)) = talk.concession(country, day) else {
+        let Some(soonest) = day.succ_opt().and_then(|d| d.succ_opt()) else {
             return;
         };
-        if let Some(talk) = country.transfer_market.negotiations.get_mut(&id) {
-            talk.revise_loan(reason, counter, day);
+        if soonest >= talk.expiry_date {
+            return;
+        }
+        let (phase, delivery) = match talk.phase {
+            NegotiationPhase::PersonalTerms { .. } => {
+                (LoanPhase::Personal, day.succ_opt().unwrap_or(day))
+            }
+            _ => (LoanPhase::Club, soonest),
+        };
+        let Some((reason, counter)) = talk.concession(country, day, delivery) else {
+            return;
+        };
+        let owner = talk.selling_country_id.is_none().then_some(&*country);
+        LoanReview::read(country, talk, day, delivery, phase, owner).record();
+        if let Some(talk) = country.transfer_market.negotiations.get_mut(&id)
+            && talk.revise_loan(reason, counter, day)
+        {
+            LoanReview::offer(country, id, day);
         }
     }
 
@@ -139,6 +156,7 @@ impl TransferNegotiation {
         &self,
         country: &Country,
         day: NaiveDate,
+        delivery: NaiveDate,
     ) -> Option<(LoanRevision, TransferOffer)> {
         let mut offer = self.current_offer.clone();
         let terms = offer.personal_terms.as_mut()?;
@@ -147,7 +165,7 @@ impl TransferNegotiation {
         let buyer = country.club(self.buying_club_id)?;
         let parent = country.club(self.selling_club_id);
         let term = ArrivalTerm {
-            start: day,
+            start: delivery,
             end: terms.loan_end,
         };
         let room = ArrivalRoom::read(country, buyer, candidate.id, term);
@@ -156,13 +174,14 @@ impl TransferNegotiation {
             offer.base_fee.amount,
             terms.borrower_wage?,
         );
+        let viable = ArrivalProjection::role_check(country, buyer.id, terms, day, delivery).is_ok();
         let reason = match obstacle {
             Some(ArrivalObstacle::Fee | ArrivalObstacle::Wage) => {
                 let p = PlayerView::find_player_in_club(parent?, self.player_id)?;
                 let support = p.agreed_support(day);
                 if !support.available(buyer.id, 0., job.term.end)
                     || !support.regular(terms.playing_time.as_ref()?.share, terms.home_share?)
-                    || !ArrivalProjection::still_offered(country, buyer.id, terms, day)
+                    || !viable
                 {
                     return None;
                 }
@@ -173,11 +192,12 @@ impl TransferNegotiation {
                 terms.borrower_wage = Some(0);
                 LoanRevision::Relief
             }
-            None if !ArrivalProjection::still_offered(country, buyer.id, terms, day) => {
-                let request = match parent {
-                    Some(owner) => PlacementRequest::of(owner, self.player_id)?,
-                    None => terms.placement_request?,
-                };
+            None if !viable => {
+                let mut request = terms.placement_request?;
+                if let Some(owner) = parent {
+                    let p = PlayerView::find_player_in_club(owner, self.player_id)?;
+                    request = request.continuing(owner.id, p, day)?;
+                }
                 let replacement = LoanPromise::plan(
                     country,
                     buyer.id,

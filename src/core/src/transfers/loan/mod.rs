@@ -6,6 +6,7 @@
 //! wants.
 
 pub mod agreement;
+use crate::transfers::gate::options::PlayerOptions;
 mod broadcast;
 mod foreign;
 pub mod guard;
@@ -400,7 +401,9 @@ impl LoanPipeline {
         date: NaiveDate,
     ) -> Option<LoanAssetGuard> {
         let (league_rep, club_rep) = PlayerValuationCalculator::seller_context(country, club);
-        LoanAssetGuard::for_player(club, player, date, league_rep, club_rep)
+        let mut guard = LoanAssetGuard::for_player(club, player, date, league_rep, club_rep)?;
+        guard.options = PlayerOptions::read(country, club, player, date, false);
+        Some(guard)
     }
 
     /// Is this a DEVELOPMENT loan — one the player needs because he is

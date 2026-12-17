@@ -175,3 +175,24 @@ A player SHALL translate motivation into bounded effort and attention during app
 
 - **WHEN** two comparable players have different records of applying themselves to a rehearsed role
 - **THEN** the resulting observed readiness or learned performance can support a different coach decision, while the private aim itself gives no direct match bonus
+
+### Requirement: Goalkeepers practise distribution in their own skill set
+
+In two ordinary one-match weeks, a fit goalkeeper attending his unit's work SHALL receive positive practice in goalkeeper first touch and goalkeeper passing alongside handling, reflexes and kicking. The goalkeeper's first touch and passing SHALL be assessed separately from the outfield attributes of the same names. The work SHALL fit within the unit's normal practice time, intensity and recovery limits.
+
+#### Scenario: A squad goalkeeper learns to play out
+- **WHEN** a goalkeeper attends two ordinary weeks of squad sessions with one Saturday fixture each week
+- **THEN** his delivered work includes goalkeeper passing and goalkeeper first touch, as well as handling, reflexes and kicking
+- **AND** his record distinguishes those goalkeeper repetitions from any generic ball work
+
+#### Scenario: The same session reaches a keeper with no room to improve
+- **WHEN** a goalkeeper at his passing ceiling completes the same distribution drill
+- **THEN** the session still reports the goalkeeper passing work and development leaves his passing unchanged
+
+#### Scenario: A missed session
+- **WHEN** an injured keeper misses distribution work or a match day prevents a session
+- **THEN** he gets no repetitions for the missed work, and the plan adds no compensating match-day session
+
+#### Scenario: An outfielder joins a team passing drill
+- **WHEN** an outfielder with absent goalkeeping skills attends the passing work
+- **THEN** his goalkeeper passing and first touch stay absent

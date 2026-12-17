@@ -254,9 +254,14 @@ impl FixtureReadings {
     }
 
     fn read(&self, slot: PlayerPositionType, duty: TacticalDuty) -> RoleAssessment {
-        let mut assessment = self.roles[slot.position_group().index()][duty as usize];
-        if assessment.for_shirt().is_none() {
-            assessment.duty = self.for_slot(slot);
+        let assessment = self.roles[slot.position_group().index()][duty as usize];
+        if let Some(reading) = self.for_slot(slot)
+            && assessment.for_shirt().is_none_or(|r| r.confidence < 0.20)
+        {
+            return RoleAssessment {
+                duty: Some(reading),
+                ..Default::default()
+            };
         }
         assessment
     }
@@ -265,7 +270,9 @@ impl FixtureReadings {
         let mut bench = BenchAssessment::from_roles(&self.roles, slot);
         if let Some(reading) = self.for_slot(slot) {
             for duty in &mut bench.duties {
-                duty.get_or_insert(reading);
+                if duty.is_none_or(|r| r.confidence < 0.20) {
+                    *duty = Some(reading);
+                }
             }
         }
         bench
@@ -423,7 +430,10 @@ impl ScoringEngine {
     /// The form contribution is exposed in the breakdown, but charged
     /// only once. An unknown player retains the ordinary fallback.
     fn quality(&self, player: &Player, slot: PlayerPositionType, duty: TacticalDuty) -> (f32, f32) {
-        let read = self.reading_for(player, slot, duty);
+        Self::role_quality(self.reading_for(player, slot, duty))
+    }
+
+    pub(crate) fn role_quality(read: RoleAssessment) -> (f32, f32) {
         let Some(now) = read.for_shirt() else {
             return (9.0, 0.0);
         };

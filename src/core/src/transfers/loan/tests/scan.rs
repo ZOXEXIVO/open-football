@@ -1341,6 +1341,13 @@ fn observing_repeated_loan_scans_preserves_the_offer_registration_and_next_draws
         })
     };
     let off = run();
+    #[cfg(feature = "career-census")]
+    {
+        use crate::transfers::gate::Decision;
+        assert!(Decision::install(|_| {
+            EVENTS.fetch_add(1, Ordering::Relaxed);
+        }));
+    }
     assert!(LoanLook::install(|_, _| {
         EVENTS.fetch_add(1, Ordering::Relaxed);
     }));

@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use simulator_core::transfers::deal::{
     NegotiationRejectionReason, NegotiationStatus, TransferNegotiation, TransferOffer,
 };
-use simulator_core::transfers::loan::observation::LoanCheck;
+use simulator_core::transfers::loan::observation::{LoanCheck, LoanReview};
 use std::collections::BTreeMap;
 
 type Id = (u32, u32);
@@ -19,7 +19,7 @@ struct Talk {
     failed: bool,
     receipt: bool,
     package: String,
-    revisions: u32,
+    version: usize,
 }
 
 impl Talk {
@@ -27,7 +27,7 @@ impl Talk {
         reason.map_or_else(|| "unknown".to_owned(), |r| format!("{r:?}"))
     }
 
-    fn offer(&mut self, o: &TransferOffer) -> bool {
+    fn offer(&mut self, o: &TransferOffer, version: usize) -> bool {
         let terms = o.personal_terms.as_ref();
         let package = format!(
             "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
@@ -45,10 +45,10 @@ impl Talk {
             terms.and_then(|t| t.home_share),
             terms.and_then(|t| t.loan_job)
         );
-        if package == self.package {
+        if self.version == version && package == self.package {
             return false;
         }
-        self.revisions += u32::from(!self.package.is_empty());
+        self.version = version;
         self.package = package;
         true
     }
@@ -80,6 +80,38 @@ impl Talk {
 }
 
 impl Talks {
+    pub fn install() {
+        assert!(LoanReview::install(Self::review));
+    }
+
+    fn review(r: LoanReview) {
+        let (party, reason) = r
+            .decisive()
+            .map_or(("none", "none".to_owned()), |(party, reason)| {
+                (party, format!("{reason:?}"))
+            });
+        println!(
+            "review {} {} {} {} {} {} {} {:?} {:?} {:?} {} {} {:?} {:?} {:?} {:?} {}",
+            r.date,
+            r.market,
+            r.id,
+            r.version,
+            r.player,
+            r.owner,
+            r.buyer,
+            r.phase,
+            r.offered,
+            r.registration,
+            party,
+            reason,
+            r.charges,
+            r.parent,
+            r.role,
+            r.capacity,
+            r.completion
+        );
+    }
+
     pub fn decisions(&mut self) {
         for (look, check) in Counts::deals() {
             let key = look.deal.unwrap();
@@ -111,7 +143,7 @@ impl Talks {
         let phase = phase.split_whitespace().next().unwrap();
         let row = format!("{state} {phase} {reason}");
         let o = &n.current_offer;
-        let changed = talk.offer(o);
+        let changed = talk.offer(o, n.counter_offers.len());
         if talk.last == row && !changed {
             return;
         }
@@ -126,12 +158,7 @@ impl Talks {
         if changed {
             println!(
                 "terms {day} {market} {} {} {} {} {} {}",
-                n.id,
-                n.player_id,
-                n.selling_club_id,
-                n.buying_club_id,
-                talk.revisions,
-                talk.package
+                n.id, n.player_id, n.selling_club_id, n.buying_club_id, talk.version, talk.package
             );
         }
         let terms = o.personal_terms.as_ref();
@@ -141,7 +168,7 @@ impl Talks {
         let job = role.map(|r| r.position);
         let home = terms.and_then(|t| t.home_share);
         println!(
-            "talk {day} {market} {} {} {} {} {} {route} {row} {} {} {wage:?} {job:?} {share:?} {home:?} {:?}",
+            "talk {day} {market} {} {} {} {} {} {route} {row} {} {} {wage:?} {job:?} {share:?} {home:?} {:?} {}",
             n.id,
             n.created_date,
             n.player_id,
@@ -149,7 +176,8 @@ impl Talks {
             n.buying_club_id,
             n.reason.key,
             o.base_fee.amount,
-            talk.agreed
+            talk.agreed,
+            talk.version
         );
         talk.last = row;
     }
@@ -175,12 +203,13 @@ fn revised_terms_are_visible_without_a_phase_change_or_a_known_refusal() {
     let day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
     let mut offer = TransferOffer::new(CurrencyValue::new(5000., Currency::Usd), 1, day);
     let mut talk = Talk::default();
-    assert!(talk.offer(&offer));
-    assert!(!talk.offer(&offer));
+    assert!(talk.offer(&offer, 0));
+    assert!(!talk.offer(&offer, 0));
     offer.base_fee.amount = 0.;
-    assert!(talk.offer(&offer));
-    assert!(!talk.offer(&offer));
-    assert_eq!(talk.revisions, 1);
+    assert!(talk.offer(&offer, 1));
+    assert!(!talk.offer(&offer, 1));
+    assert!(talk.offer(&offer, 2));
+    assert_eq!(talk.version, 2);
     assert_eq!(Talk::reason(None), "unknown");
     assert_eq!(talk.state(&NegotiationStatus::Rejected, None), "refused");
     assert_eq!(talk.state(&NegotiationStatus::Pending, None), "open");

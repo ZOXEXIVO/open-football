@@ -517,6 +517,8 @@ pub struct PlayerClubContract {
     /// The borrowing department's dated assessment at offer time. A change
     /// of registration can temporarily leave its coach without a local read.
     pub loan_arrival_assessment: Option<(NaiveDate, u8)>,
+    /// Next attempt to replace the temporary reading with local evidence.
+    pub loan_review_due: Option<NaiveDate>,
 
     pub bonuses: Vec<ContractBonus>,
     pub clauses: Vec<ContractClause>,
@@ -617,6 +619,7 @@ impl PlayerClubContract {
             loan_expected_fixtures: None,
             loan_playing_time: None,
             loan_arrival_assessment: None,
+            loan_review_due: None,
             bonuses: vec![],
             clauses: vec![],
             last_yearly_rise_year: None,
@@ -683,12 +686,23 @@ impl PlayerClubContract {
         self.loan_wage_contribution_pct = Some(self.loan_wage_share_of(parent_wage));
     }
 
+    pub(crate) const ARRIVAL_DAYS: i64 = 42;
+
+    pub(crate) fn plan_loan_review(&mut self, date: NaiveDate) {
+        let Some((offered, _)) = self.loan_arrival_assessment else {
+            return;
+        };
+        let last =
+            (offered + Duration::days(Self::ARRIVAL_DAYS)).min(self.expiration - Duration::days(1));
+        self.loan_review_due = Some((date + Duration::weeks(1)).min(last).max(date));
+    }
+
     pub(crate) fn arrival_grade(&self, club: u32, today: NaiveDate) -> Option<u8> {
         let (offered, grade) = self.loan_arrival_assessment?;
         (grade > 0
             && self.loan_to_club_id == Some(club)
             && self.started.is_none_or(|start| start <= today)
-            && (0..=42).contains(&(today - offered).num_days())
+            && (0..=Self::ARRIVAL_DAYS).contains(&(today - offered).num_days())
             && today < self.expiration)
             .then_some(grade)
     }

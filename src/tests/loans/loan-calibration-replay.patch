@@ -1,0 +1,66 @@
+--- a/src/core/src/match/engine/engine/run/lifecycle.rs
++++ b/src/core/src/match/engine/engine/run/lifecycle.rs
+@@ -99,7 +99,63 @@
+         #[cfg(feature = "match-stub")]
+         {
++            use std::env::var;
++            let selected = var("LOAN_REPLAY").unwrap_or_default();
++            let day = config.today.to_string();
++            let players = selected
++                .split(',')
++                .filter_map(|row| {
++                    let (when, who) = row.split_once('/')?;
++                    let id = who.parse::<u32>().ok()?;
++                    (when == day
++                        && [&left_squad, &right_squad].into_iter().any(|side| {
++                            side.overlooked.contains(&id)
++                                || side
++                                    .main_squad
++                                    .iter()
++                                    .chain(&side.substitutes)
++                                    .any(|p| p.id == id)
++                        }))
++                    .then_some(id)
++                })
++                .collect::<Vec<_>>();
++            if !players.is_empty() {
++                let stub = Self::play_stub(left_squad.clone(), right_squad.clone(), &config);
++                let full = Self::replay_loan(left_squad, right_squad, config);
++                for (a, b) in [
++                    (&stub.left_team_players, &full.left_team_players),
++                    (&stub.right_team_players, &full.right_team_players),
++                ] {
++                    assert_eq!(a.main, b.main);
++                    assert_eq!(a.substitutes, b.substitutes);
++                }
++                for id in players {
++                    let minutes = |r: &MatchResultRaw| {
++                        r.player_stats.get(&id).map_or(0, |p| p.minutes_played)
++                    };
++                    println!(
++                        "loan_replay {day} {id} {} {} {} {} {} {}",
++                        stub.left_team_players.team_id,
++                        stub.right_team_players.team_id,
++                        stub.left_team_players.main.contains(&id)
++                            || stub.right_team_players.main.contains(&id),
++                        stub.left_team_players.substitutes.contains(&id)
++                            || stub.right_team_players.substitutes.contains(&id),
++                        minutes(&stub),
++                        minutes(&full)
++                    );
++                }
++                return stub;
++            }
+             return Self::play_stub(left_squad, right_squad, &config);
+         }
+
++        Self::replay_loan(left_squad, right_squad, config)
++    }
++
++    fn replay_loan(
++        left_squad: MatchSquad,
++        right_squad: MatchSquad,
++        config: MatchEngineConfig,
++    ) -> MatchResultRaw {
+         PhaseProf::init_from_env();
+         let (mut field, mut context, mut match_position_data) =

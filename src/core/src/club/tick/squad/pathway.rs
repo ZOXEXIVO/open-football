@@ -46,15 +46,13 @@ use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::loan::LoanAssetGuard;
 use crate::transfers::loan::agreement::ParentWillingness;
-use crate::transfers::pipeline::{
-    LoanDestinationPreference, LoanOutCandidate, LoanOutReason, LoanOutStatus,
-};
+use crate::transfers::pipeline::{LoanOutCandidate, LoanOutReason, LoanOutStatus};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::value::PlayerValuationCalculator;
 use crate::{
     Club, ClubLevelAnchor, ClubPhilosophy, LoanSpellRecord, LoanSpellVerdict, PathwayStage, Person,
-    Player, PlayerFieldPositionGroup, PlayerPlan, PlayerPlanRole, Team, TeamType,
+    Player, PlayerFieldPositionGroup, PlayerPlan, PlayerPlanRole, PlayerStatusType, Team, TeamType,
 };
 
 use super::SeniorKeeperRoles;
@@ -1152,17 +1150,22 @@ impl Club {
         }
 
         let team = &self.teams.teams[team_idx];
-        let request = team
-            .players
-            .find(player_id)
-            .and_then(|p| PlacementRequest::recommend(team, p, purpose, date));
+        let Some(player) = team.players.find(player_id) else {
+            return;
+        };
+        let request = PlacementRequest::recommend(team, player, purpose, date);
+        let advertised = player.statuses.has(PlayerStatusType::Loa);
         if let Some(existing) = self
             .transfer_plan
             .loan_out_candidates
             .iter_mut()
             .find(|c| c.player_id == player_id)
         {
-            if existing.status == LoanOutStatus::Completed {
+            // A roster change can remove the listing before the next owner
+            // review. A freshly approved search still needs publication.
+            if existing.status == LoanOutStatus::Completed
+                || existing.status == LoanOutStatus::Listed && !advertised && request.is_some()
+            {
                 existing.status = LoanOutStatus::Identified;
             }
             existing.placement = if existing.reason == purpose {
@@ -1174,11 +1177,7 @@ impl Club {
             existing.band_target = band_target;
             return;
         }
-        let preference = self.teams.teams[team_idx]
-            .players
-            .find(player_id)
-            .map(Player::loan_destination_preference)
-            .unwrap_or(LoanDestinationPreference::Any);
+        let preference = player.loan_destination_preference();
         self.transfer_plan
             .loan_out_candidates
             .push(LoanOutCandidate {
@@ -1471,6 +1470,7 @@ mod tests {
     use crate::shared::Location;
     use crate::shared::fullname::FullName;
     use crate::transfers::loan::agreement::LoanMoney;
+    use crate::transfers::pipeline::LoanDestinationPreference;
     use crate::transfers::tests::kit::{TestClub, TestPlayer, TestTeam};
     use crate::{
         ClubColors, ClubFacilities, ClubFinances, ClubStatus, ContractType, PersonAttributes,

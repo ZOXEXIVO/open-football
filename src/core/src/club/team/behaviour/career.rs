@@ -1,6 +1,6 @@
 //! The manager answers a personal enquiry only once the player's club is known.
 use super::ManagerTalkResult;
-use crate::club::player::mind::access::{CareerAnswer, Obstacle};
+use crate::club::player::mind::access::{CareerAnswer, Obstacle, RoleTrial};
 use crate::club::player::mind::objective::{Action, Measure};
 use crate::transfers::loan::guard::LoanAssetGuard;
 use crate::transfers::loan::observation::LoanLook;
@@ -25,7 +25,12 @@ impl Player {
 }
 
 impl Club {
-    fn career_reply(&self, player: &Player, date: NaiveDate) -> Option<CareerAnswer> {
+    fn career_reply(
+        &self,
+        player: &Player,
+        date: NaiveDate,
+        trial: Option<RoleTrial>,
+    ) -> Option<CareerAnswer> {
         let history = &player.mind.career.history;
         if history.owner != self.id
             || !player.career_discussion_due(date)
@@ -39,21 +44,10 @@ impl Club {
         }
         let aim = player.mind.career.objective?;
         let contract = player.contract.as_ref()?;
-        let until = date + Duration::days(42);
         if history.missed_trial.is_none()
-            && !player.insists_on_sale(self.id, date)
-            && let Some(team) = self.teams.main().filter(|t| t.players.contains(player.id))
-            && let Some(entry) = team.staffs.head_coach().squad_plan.entry(player.id)
-            && entry.share >= 0.35
-            && entry.unmet_floor.is_none()
-            && let Some(shirt) = entry.shirt
-            && player.positions().contains(&shirt)
-            && team
-                .fixture_window
-                .next_after(date)
-                .is_some_and(|d| d <= until)
+            && let Some(t) = trial
         {
-            return Some(CareerAnswer::Trial(shirt));
+            return Some(CareerAnswer::Trial(t.position));
         }
         if history.home.cover
             || self.transfer_plan.keeps_in_the_side(player, date)
@@ -79,16 +73,19 @@ impl Club {
 
     pub(super) fn answer_career_request(&mut self, talk: &ManagerTalkResult, date: NaiveDate) {
         let id = talk.player_id;
-        let Some(answer) = self
+        let Some(player) = self
             .teams
             .find_team_with_player(id)
             .and_then(|t| t.players.find(id))
-            .and_then(|p| self.career_reply(p, date))
         else {
             return;
         };
+        let trial = self.manager_trial(player, date);
+        let Some(answer) = self.career_reply(player, date, trial) else {
+            return;
+        };
         if matches!(answer, CareerAnswer::Trial(_)) {
-            self.transfer_plan.withdraw_placement(id);
+            self.transfer_plan.hold_placement(id);
         }
         if answer == CareerAnswer::FindLoan
             && !self
@@ -112,7 +109,11 @@ impl Club {
             (CareerAnswer::FindLoan, Some(_)) => 21,
             _ => 42,
         };
-        let next = date + Duration::days(days);
+        let next = trial
+            .filter(|_| matches!(answer, CareerAnswer::Trial(_)))
+            .map_or(date + Duration::days(days), |t| {
+                t.last_fixture.unwrap_or(t.until)
+            });
         let mut reply = talk.clone();
         reply.success = !matches!(answer, CareerAnswer::Retain | CareerAnswer::NeedCover);
         reply.honest_framing = true;
@@ -124,14 +125,19 @@ impl Club {
         let mind = &mut p.mind.career;
         mind.history.answer = Some((date, answer, next));
         if let Some(review) = &mut mind.history.outreach {
-            review.due = next;
+            review.due = if matches!(answer, CareerAnswer::Trial(_) | CareerAnswer::NeedCover) {
+                review.due.min(next)
+            } else {
+                next
+            };
         }
         if let Some(aim) = &mut mind.objective {
             aim.review = next;
             match answer {
                 CareerAnswer::Trial(position) => {
                     p.statuses.remove(PlayerStatusType::Loa);
-                    mind.football.role_trial = Some((position, next));
+                    mind.football.role_trial = trial.map(|t| (position, t.until));
+                    mind.history.home.trial = trial;
                     mind.history.pending_window = None;
                     aim.action = Action::TryRole(position);
                     aim.measure = Measure::Starts(position);

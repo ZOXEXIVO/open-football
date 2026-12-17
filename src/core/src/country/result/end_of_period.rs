@@ -26,6 +26,7 @@ use crate::league::League;
 use crate::league::LeagueLadder;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
+use crate::transfers::deal::PersonalTermsOffer;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::{CompletedTransfer, TransferReason, TransferType};
 use crate::transfers::gate::build::Suitor;
@@ -997,6 +998,11 @@ impl CountryResult {
             else {
                 return;
             };
+            let purchase = player
+                .contract_loan
+                .as_ref()
+                .filter(|loan| loan.loan_future_fee_obligation)
+                .and_then(|loan| loan.loan_payments.as_ref()?.purchase);
             player.close_loan_evidence(event.spell.borrower, date);
             let obligations = player.drain_sell_on_obligations();
             let signing_bonus = player
@@ -1012,11 +1018,15 @@ impl CountryResult {
                 selling_club_id: event.parent_club_id,
                 buying_club_id: event.spell.borrower,
                 buying_country_id,
-                agreed_wage: None,
+                agreed_wage: purchase.map(|(wage, _)| wage),
                 buying_league_reputation,
                 selling_league_reputation,
                 record_sell_on: None,
-                personal_terms: None,
+                personal_terms: purchase.map(|(wage, years)| PersonalTermsOffer {
+                    annual_wage: Some(wage),
+                    contract_years: Some(years),
+                    ..Default::default()
+                }),
                 mandate: Some(mandate),
                 source_is_rival: false,
                 record_decision: false,
@@ -4236,13 +4246,22 @@ mod tests {
                     .find(|p| p.id == 55)
             })
             .unwrap();
-        if let Some(loan) = loanee.contract_loan.as_mut() {
-            loan.loan_future_fee_obligation = true;
-        }
-        CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 28));
+        let loan = loanee.contract_loan.as_mut().unwrap();
+        loan.loan_future_fee_obligation = true;
+        loan.loan_payments
+            .get_or_insert_with(Default::default)
+            .purchase = Some((145_000, 2));
+        let date = d(2027, 5, 28);
+        CountryResult::process_loan_returns(&mut data, 1, date);
 
         let bought = holds_player(&data, 200).expect("the obligation binds");
         assert!(bought.contract_loan.is_none());
+        let signed = bought.contract.as_ref().unwrap();
+        assert_eq!(signed.salary, 145_000);
+        assert_eq!(
+            Some(signed.expiration),
+            PlayerClubContract::transfer_expiry(date, 2)
+        );
         assert!(
             !bought
                 .mind

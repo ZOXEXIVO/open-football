@@ -21,6 +21,9 @@
 use super::observation::{LoanCheck, LoanLook};
 use super::{LoanJob, PlacementRequest};
 use crate::club::player::transfer::LevelFloor;
+#[cfg(feature = "career-census")]
+use crate::transfers::gate::Decision;
+use crate::transfers::gate::options::PlayerOptions;
 use chrono::NaiveDate;
 
 use crate::club::Club;
@@ -651,8 +654,14 @@ impl PlacementMinutes {
         floor: LevelFloor,
         request: Option<PlacementRequest>,
         division: u16,
+        options: PlayerOptions,
+        pressure: f32,
     ) -> f32 {
-        let adjusted = self.job.map_or(floor, |j| j.level(floor, request));
+        let floor = options.floor(floor, pressure, self.borrower);
+        let adjusted = self
+            .job
+            .filter(|_| self.away > self.home)
+            .map_or(floor, |j| options.loan_floor(floor, j, request));
         adjusted.below(f32::from(division))
     }
 
@@ -905,6 +914,8 @@ impl LoanAgreement {
 /// gate cluster in its own filter chain.
 #[derive(Debug, Clone, Copy)]
 pub struct AgreementInputs {
+    pub foreign: bool,
+    pub options: PlayerOptions,
     pub minutes: PlacementMinutes,
     // ── the parent ──────────────────────────────────────────────
     /// What the parent's own reading of him came to — carried whole so
@@ -1018,13 +1029,15 @@ impl LoanAgreement {
             return Some(1.0);
         }
         if !inputs.parent.entertains() {
+            #[cfg(feature = "career-census")]
+            Decision::Placement(look, inputs, LoanCheck::ParentHold).record();
             return None;
         }
         let (parent, appetite, consent, money) = Self::terms(inputs);
         let score = Self::score(&parent, &appetite, &consent, &money);
         let discuss = Self::worth_discussing(inputs.minutes, score);
-        if discuss {
-            look.record(LoanCheck::Priced);
+        let check = if discuss {
+            LoanCheck::Priced
         } else {
             // This is the weakest factor in a joint score, not a unilateral refusal.
             let factors = [
@@ -1033,10 +1046,11 @@ impl LoanAgreement {
                 (consent.score, LoanCheck::ConsentWeakest),
                 (money.affordability, LoanCheck::MoneyWeakest),
             ];
-            if let Some((_, factor)) = factors.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
-                look.record(*factor);
-            }
-        }
+            factors.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+        };
+        look.record(check);
+        #[cfg(feature = "career-census")]
+        Decision::Placement(look, inputs, check).record();
         discuss.then_some(score)
     }
 
@@ -1100,7 +1114,9 @@ impl LoanAgreement {
             band_here,
             below_floor: inputs.below_floor,
             going_home: inputs.going_home,
-            resignation: inputs.resignation,
+            resignation: inputs
+                .options
+                .pressure(inputs.resignation, inputs.minutes.borrower),
             familiarity: inputs.familiarity,
         });
         let money = LoanMoney::of(&MoneyReading {

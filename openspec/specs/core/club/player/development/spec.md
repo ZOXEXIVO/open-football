@@ -9,12 +9,11 @@ take back, and the record of every change by source.
 
 ### Requirement: Development ceilings read maturity as a share of ability
 
-For each attribute, the development ceiling SHALL be the player's blueprint weight for that attribute multiplied by a
-base level. That base level SHALL be the level at which his blueprint scores `held_share × PA` for his position. The
-held share SHALL be the maturity of the attribute's family at his fractional age, read at his own pace of maturing,
-reduced by the family's match-only share in proportion to the football he has not banked. Past the age ageing starts,
-each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A
-ceiling SHALL be clamped to 1..20.
+The ordinary ceiling for each attribute SHALL be the player's blueprint weight for that attribute multiplied by a base level. That base level SHALL be the level at which his blueprint scores `held_share × PA` for his position. The held share SHALL start from the maturity of the attribute's family at his fractional age, read at his own pace of maturing. Experience earned in well-prepared appearances MAY bring that family toward maturity sooner, up to full maturity. The system SHALL then reduce the share by the family's match-only share in proportion to the football he has not banked.
+
+For an existing technical or goalkeeping skill that starts above the ordinary ceiling in a developing profile, the system SHALL also account for the player's starting level. Where his potential and mature profile allow improvement, subsequent maturation and banked football SHALL open room above that starting level without requiring the ordinary ceiling to catch up first. The adjustment SHALL be bounded by the player's own mature target and converge with the ordinary ceiling at full maturity and full football. It SHALL preserve the advantage of banked football. A player's registration, transfer, loan, birthday or season rollover SHALL NOT reset his starting level.
+
+Past the age ageing starts, each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A ceiling for a present attribute SHALL be clamped to 1..20. A ceiling change alone SHALL NOT change a technical or goalkeeping skill. An absent attribute SHALL stay absent.
 
 #### Scenario: A teenager's mind trails his peak
 - **WHEN** ceilings are computed for a PA 180 central midfielder who is a regular starter, at 17½ and at 28½
@@ -22,8 +21,20 @@ ceiling SHALL be clamped to 1..20.
 
 #### Scenario: Roles reach their potential alike
 - **WHEN** careers of every outfield role develop under identical conditions
-- **THEN** each role ends close to the same share of its PA, because each player's ceilings are sized to his own
-  blueprint and his position's scoring weights
+- **THEN** each role ends close to the same share of its PA, because each player's ceilings are sized to his own blueprint and his position's scoring weights
+
+#### Scenario: A young keeper already handles better than his age curve predicts
+- **WHEN** a 20-year-old keeper starts with handling 14, an ordinary ceiling below 13, a mature handling target above 14 and room within his potential
+- **THEN** his opening handling stays 14
+- **AND** a season of regular fitting football and handling drills can raise it while the ordinary ceiling is still below 14
+
+#### Scenario: A transfer cannot renew an initial advantage
+- **WHEN** identical young defenders receive the same dated work and football, and one changes club and returns on loan with no change of position or training focus
+- **THEN** their technical ceilings and skill changes agree within rounding throughout both moves
+
+#### Scenario: A mature specialist with no remaining room
+- **WHEN** a skill already meets or exceeds its mature target and the player continues to practise it
+- **THEN** the adjustment gives no further growth and does not cut the skill
 
 ### Requirement: Matches open the last share of each age
 
@@ -451,3 +462,68 @@ read among players in club squads with potential of 110 or more, by position gro
 #### Scenario: The database meets the model without a jump
 - **WHEN** the census compares the first season's CA change with later seasons' for regulars aged 22 to 30
 - **THEN** they differ by no more than 1.5 at any age
+
+### Requirement: Remaining development is available throughout a career
+
+The opening adjustment and practice rule SHALL be available to all players with work and remaining room regardless of age, origin and squad. They SHALL respect the plasticity, retention, potential and maturity of the individual. Neither adjustment SHALL change the unaided physical maturation or the mental development curve.
+
+#### Scenario: An established player earns another chance to improve
+- **WHEN** a player in his prime or a veteran has room under his retained target, remaining potential and useful football
+- **THEN** his technical or goalkeeping skills can respond to the work at his own plasticity
+- **AND** reaching an age boundary does not grant, reset or withdraw credit
+
+### Requirement: Practice can consolidate football already earned
+
+Targeted sessions SHALL be able to use a bounded portion of the extra room that a player's football has already opened in a technical or goalkeeping skill. Only football SHALL unlock that extra room. Where football opens additional room, the maximum reachable through practice alone SHALL remain below the full match ceiling. The same football SHALL NOT be banked twice. The player's record SHALL attribute each gain to the work that produced it.
+
+#### Scenario: A midfielder practises a pass between matches
+- **WHEN** a young midfielder with banked football is above his training limit for a player who never played, below his practice limit with that football and below his potential, and attends a passing drill
+- **THEN** his passing rises, the gain is recorded under sessions and his minutes, match gains and banked football are unchanged
+
+#### Scenario: An unused keeper cannot train his way to a regular's limit
+- **WHEN** a keeper with no football banked reaches the handling ceiling available without games and keeps training
+- **THEN** handling remains at that ceiling until age or football opens more room
+- **AND** a player who neither trains nor plays gains no technical or goalkeeping points
+
+### Requirement: Young regulars develop their position's skills
+
+The controlled comparison SHALL follow recorded club players aged 17–22 whose potential exceeds their opening skill-derived ability by at least 15 and whose highest-weighted present technical skill starts below 18. For keepers the chosen skill SHALL be the highest-weighted present goalkeeper skill. The comparison SHALL use the player's opening position and the same players in every treatment.
+
+With weekly practice of the chosen skill and 34 full matches at a fitting standard per year, at least 80% of outfielders and 70% of keepers SHALL gain 0.10 points or more in that skill in year one. Over four years at least 92% of outfielders and 88% of keepers SHALL gain 0.25 points or more. The first-year median gain for each group SHALL exceed that of the same players given 15 minutes per match or no matches with identical practice. These are cohort targets. Individual matches SHALL NOT guarantee a skill increase.
+
+#### Scenario: A spell of useful football
+- **WHEN** a fit 19-year-old central midfielder and a fit 19-year-old goalkeeper each play six full matches at their own standard in their primary position with at least one point of room in first touch and goalkeeper reflexes respectively, and adequate potential
+- **THEN** each player's named skill gains at least 0.01 points from matches over that spell, even when its displayed whole number stays unchanged
+- **AND** unused substitutes with no other work receive no match credit
+
+#### Scenario: A raw skill gain counts separately from overall ability
+- **WHEN** a player's current ability rises through physical or mental gains or a correction of the opening recorded ability while the chosen skill is unchanged
+- **THEN** he counts as unchanged in the technical or goalkeeper comparison
+
+#### Scenario: Improvements stay within the career limits
+- **WHEN** the controlled comparison and the established daily career grid run with the revised rules
+- **THEN** no skill exceeds 20, no player's scored ability exceeds potential, and the existing career limits for regulars, unused players, injuries, ageing and the later peak of keepers continue to hold
+
+### Requirement: Potential can be realised through work in a suitable environment
+
+A player SHALL be able to reach his potential in his skill-derived ability with sustained effective football and exceptional training conditions. The rate SHALL depend on the work he receives, his own capacity and how well the football fits him. No threshold of club size or reputation SHALL be required. The rules SHALL preserve individual variation, slower development with restricted opportunities, the potential budget and age-related decline.
+
+#### Scenario: An outstanding prospect plays regularly
+- **WHEN** the same 18-year-old PA 200 profiles play regularly and train with effective coaches through ages 22 and 25
+- **THEN** both outfielders and keepers can develop new displayed 16s in their own skill set and make gains of more than three raw points
+- **AND** the comparison reports how many do so and how many of their unused peers do
+
+#### Scenario: An exceptional career reaches potential
+- **WHEN** highly committed players start regularly against suitable opposition and receive excellent training over their development years
+- **THEN** careers reaching CA equal to PA are possible for outfielders and keepers, measured from their actual skills with the normal scoring rule
+- **AND** a player never receives an increase in ability merely because a peak age is reached
+
+#### Scenario: Applying training in matches
+- **WHEN** a player does effective work in training and then plays
+- **THEN** the benefit from his preparation falls with the time since his sessions and depends on his actual minutes, the fit of the opposition and his ability to take in the work
+- **AND** unused players accumulate no match experience, session work is never recorded as minutes, and breaks in play do not erase already earned experience
+
+#### Scenario: A smaller club offers regular starts
+- **WHEN** identical players start in a weaker competition with different coaching and facilities
+- **THEN** players can make substantial progress there and better training accelerates it
+- **AND** playing regularly there can outperform training without playing at a large club

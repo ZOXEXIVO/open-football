@@ -313,6 +313,11 @@ impl TransferOffer {
             .and_then(PersonalTermsOffer::agreed_youth_team)
     }
 
+    pub(crate) fn agreed_future_fee(&self) -> Option<(u32, bool)> {
+        self.loan_future_fee()
+            .map(|(fee, obligation)| (fee.amount.max(0.0).round() as u32, obligation))
+    }
+
     pub(super) fn changes_player_terms(&self, counter: &Self) -> bool {
         let old = self.personal_terms.as_ref();
         let new = counter.personal_terms.as_ref();

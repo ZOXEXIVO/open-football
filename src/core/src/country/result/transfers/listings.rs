@@ -232,11 +232,16 @@ impl ListingPass {
                         .find_team_with_player(c.player_id)?
                         .players
                         .find(c.player_id)?;
-                    (!p.placement_term_available(date) && !p.move_is_agreed()).then_some(p.id)
+                    (!p.placement_term_available(date) && !p.move_is_agreed())
+                        .then_some((p.id, p.placement_held(date)))
                 })
                 .collect();
-            for id in incompatible {
-                plan.withdraw_placement(id);
+            for (id, temporary) in incompatible {
+                if temporary {
+                    plan.hold_placement(id);
+                } else {
+                    plan.withdraw_placement(id);
+                }
             }
             for row in market
                 .listings

@@ -110,10 +110,11 @@ impl Country {
         talk.player_name = target.player_name.clone();
         talk.is_unsolicited = !owner.listed;
         talk.staged_sporting_drop = Some(assessment.diagnostics.sporting_drop);
-        talk.staged_stance = Some(PlayerStanceBuilder::from_summary(
+        talk.staged_stance = Some(PlayerStanceBuilder::for_buyer(
             target,
             assessment.diagnostics.importance,
             target.region,
+            buyer,
         ));
         talk.buyer_ceiling_fee = Some(suitor.spend());
         talk.foreign_seller_floor = Some(owner.price);

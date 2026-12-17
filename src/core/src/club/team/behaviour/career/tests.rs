@@ -22,6 +22,7 @@ impl FollowUp {
             cover,
             cause: Some(Blockage::NoProgramme),
             fixtures: Some(0),
+            senior_fixture: true,
             ..Default::default()
         };
         s.ambition = 19.0;

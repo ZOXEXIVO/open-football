@@ -1,5 +1,6 @@
 mod asset_protection;
 mod contract_renewal;
+mod loan_review;
 mod match_squad;
 mod move_guard;
 mod satisfaction;

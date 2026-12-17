@@ -487,15 +487,23 @@ impl TransferNegotiation {
         }
     }
 
-    pub fn advance_to_personal_terms(&mut self, current_date: NaiveDate) {
+    pub(crate) fn personal_reply(current_date: NaiveDate) -> NaiveDate {
         let duration = IntegerUtils::random(1, 3) as i64;
+        current_date
+            .checked_add_signed(Duration::days(duration))
+            .unwrap_or(current_date)
+    }
+
+    pub fn advance_to_personal_terms(&mut self, current_date: NaiveDate) {
+        self.invite_player(current_date, Self::personal_reply(current_date));
+    }
+
+    pub(crate) fn invite_player(&mut self, current_date: NaiveDate, reply: NaiveDate) {
         self.phase = NegotiationPhase::PersonalTerms {
             started: current_date,
             round: 0,
         };
-        self.phase_expiry = current_date
-            .checked_add_signed(Duration::days(duration))
-            .unwrap_or(current_date);
+        self.phase_expiry = reply;
     }
 
     /// Re-enter the personal-terms phase for another wage round after the

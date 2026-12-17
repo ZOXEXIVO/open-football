@@ -822,6 +822,7 @@ fn a_borrowed_keeper_remains_eligible_until_his_twenty_fourth_birthday() {
             plan: &plan,
             offered: &offered,
             available: &available,
+            contest: None,
         };
         let accepted = available.iter().any(|p| p.id == keeper.id);
         assert_eq!(

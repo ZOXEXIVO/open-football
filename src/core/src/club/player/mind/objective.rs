@@ -259,6 +259,10 @@ impl CareerMind {
             self.history.remember_target(aim);
         }
         self.football.observe(game);
+        if game.club_id == self.history.owner {
+            self.history
+                .played_senior_minutes(game.stats.minutes_played);
+        }
         for access in [&mut self.history.home, &mut self.history.away] {
             if access.club == game.club_id
                 && let Some(trial) = &mut access.trial
@@ -620,6 +624,12 @@ impl Player {
         &self,
         date: NaiveDate,
     ) -> Option<(PlayerPositionType, NaiveDate)> {
+        if let Some(t) = self.mind.career.history.home.trial
+            && t.fixture.is_some()
+        {
+            return (t.holds(date) && t.started.is_none_or(|d| d <= date))
+                .then_some((t.position, t.until));
+        }
         let trial = self.mind.career.football.role_trial;
         if trial.is_some_and(|(_, end)| date < end) {
             return trial;
