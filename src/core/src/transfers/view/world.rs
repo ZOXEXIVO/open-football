@@ -75,14 +75,13 @@ pub struct WorldPoolIndex {
 
 impl WorldPoolIndex {
     pub(crate) fn with_market(mut self, data: &SimulatorData) -> Self {
-        // The foreign offer is filed in the buyer's market. The owner
-        // only needs to know which registration is still under discussion
-        // when it reviews the loans left over at its own deadline.
+        // Offers live in the buyer's market. Owners need the same registration
+        // check at their release review, whether the buyer is local or abroad.
         for country in data.continents.iter().flat_map(|c| &c.countries) {
             for n in country.transfer_market.negotiations.values() {
                 if n.is_loan
-                    && n.selling_country_id.is_some()
-                    && (n.status.is_active() || n.delivery_pending())
+                    && (n.status.is_active() && data.date.date() < n.expiry_date
+                        || n.delivery_pending())
                     && let Some(candidate) = n
                         .current_offer
                         .personal_terms
