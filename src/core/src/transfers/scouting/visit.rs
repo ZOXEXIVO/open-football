@@ -136,17 +136,34 @@ impl LoanVisit {
             .map(|f| f.date)
             .filter(|&d| d > day && d <= day + Duration::days(7))
             .min();
-        let (scheduled, work) = if let Some(game) = next {
-            (game, Work::Match)
-        } else {
-            (1..=14).find_map(|days| {
+        // After an unused reserve game, offer an earlier training visit.
+        // Otherwise the same bench place can waste a second scout trip.
+        let omitted = p
+            .development_games
+            .iter()
+            .flatten()
+            .rev()
+            .find(|g| {
+                g.club == team.club_id
+                    && g.team == team.id
+                    && p.last_transfer_date.is_none_or(|d| d <= g.date)
+                    && (0..=28).contains(&(day - g.date).num_days())
+            })
+            .is_some_and(|g| g.minutes == 0);
+        let last = match next {
+            Some(game) if omitted => (game - day).num_days() - 1,
+            Some(_) => 0,
+            None => 14,
+        };
+        let (scheduled, work) = (1..=last)
+            .find_map(|days| {
                 let date = day + Duration::days(days);
                 let (ordinal, drill) = TeamTraining::invited_session(team, p, date, |drill| {
                     Self::relevant(job.position, job.duty, drill)
                 })?;
                 Some((date, Work::Drill(ordinal, drill)))
-            })?
-        };
+            })
+            .or_else(|| next.map(|game| (game, Work::Match)))?;
         Some(Self {
             player: p.id,
             owner: team.club_id,

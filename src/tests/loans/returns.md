@@ -59,6 +59,94 @@ The executable for this comparison starts with `55B8B453`. This version includes
 
 In the revised regional runs, 33 of 425 and 25 of 413 outfield players who waited more than ten days for a first available game were outside the ordinary group when it came. In the baseline the counts were 60 of 342 and 56 of 328. This comparison uses December to February signings with an available game before May. The number of these delayed starters who still had no minutes by May was 42 and 32, compared with 35 and 27 in the baseline. Being considered does not guarantee selection.
 
+### Players with an active search in both runs
+
+The comparison below matches a player with the same top-division owner in both runs. Each owner had at least one potential destination for that player. The PA band comes from the opening cohort and is only used for analysis. Interest counts clubs enquiring or negotiating with this owner during the replay. Loan outcomes use the first registration from that owner on or after the first search with a destination. A lower division means tier two or lower in the receiving country. Overseas and lower-division loans can overlap.
+
+| Top-division searches for players with PA 80–120 | Unedited | Regional 17 | Regional 29 | World |
+| --- | ---: | ---: | ---: | ---: |
+| Same player and owner | 1,455 | 4,498 | 4,518 | 11,954 |
+| At least one interested club | 418 → 666 | 1,343 → 2,565 | 1,327 → 2,560 | 3,297 → 6,284 |
+| At least two clubs | 287 → 545 | 748 → 2,044 | 769 → 2,023 | 1,955 → 4,921 |
+| Reached negotiations | 120 → 347 | 541 → 1,279 | 538 → 1,243 | 1,378 → 3,007 |
+| Signed a loan | 65 → 221 | 286 → 712 | 271 → 698 | 705 → 1,673 |
+| Joined a lower division | 53 → 176 | 248 → 599 | 240 → 595 | 471 → 1,049 |
+| Joined a club abroad | 26 → 112 | 153 → 502 | 135 → 471 | 416 → 1,208 |
+| Played senior minutes on loan | 62 → 213 | 249 → 656 | 245 → 646 | 673 → 1,589 |
+
+### All opening players
+
+The group above excludes people whose owners never found a possible destination in one or both builds. For the entire starting population, the world had 1,606 more players recording senior minutes. It also had 742 fewer players going on loan. More offers reached untried outfielders and fewer reached keepers. In the full PA band 99 fewer players signed loans despite increased interest.
+
+| Opening group | Unedited | Regional 17 | Regional 29 | World |
+| --- | ---: | ---: | ---: | ---: |
+| All players | 10,384 | 31,097 | 31,101 | 95,310 |
+| PA 80–120 | 7,041 | 21,417 | 21,425 | 62,490 |
+| Goalkeepers | 1,126 | 3,333 | 3,333 | 10,424 |
+| Same returnees in both runs | 41 | 68 | 64 | 366 |
+
+| Measure | Unedited | Regional 17 | Regional 29 | World |
+| --- | ---: | ---: | ---: | ---: |
+| Players with interest | 1,577 → 1,725 | 5,271 → 6,036 | 5,127 → 6,007 | 15,825 → 17,535 |
+| At least two clubs | 1,000 → 1,279 | 3,131 → 4,525 | 3,057 → 4,431 | 9,674 → 12,904 |
+| Distinct player and club pairs | 6,704 → 12,241 | 21,705 → 40,018 | 21,196 → 40,392 | 81,862 → 142,579 |
+| Players in negotiations | 939 → 966 | 3,718 → 3,693 | 3,625 → 3,644 | 11,088 → 10,171 |
+| Players loaned | 519 → 538 | 1,979 → 1,914 | 1,929 → 1,853 | 5,926 → 5,184 |
+| First loan fully funded | 148 → 365 | 706 → 1,257 | 690 → 1,215 | 1,702 → 3,093 |
+| First loan abroad | 161 → 241 | 714 → 1,039 | 629 → 955 | 2,637 → 3,103 |
+| Loan before first competitive game | 69 → 159 | 119 → 427 | 121 → 412 | 413 → 1,226 |
+| Sustained use on those early loans | 63 → 156 | 104 → 410 | 104 → 391 | 360 → 1,130 |
+| Senior minutes at any club | 6,365 → 6,573 | 20,567 → 21,225 | 20,646 → 21,171 | 62,270 → 63,876 |
+
+| Measure | Unedited | Regional 17 | Regional 29 | World |
+| --- | ---: | ---: | ---: | ---: |
+| PA 80–120 · interest | 1,054 → 1,218 | 3,511 → 4,290 | 3,481 → 4,304 | 9,762 → 11,586 |
+| PA 80–120 · loan | 314 → 393 | 1,236 → 1,336 | 1,217 → 1,278 | 3,365 → 3,266 |
+| PA 80–120 · loan before first game | 49 → 120 | 76 → 325 | 80 → 301 | 230 → 781 |
+| PA 80–120 · sustained use on early loan | 46 → 117 | 66 → 312 | 70 → 283 | 201 → 725 |
+| PA 80–120 · sustained use on any first loan | 294 → 367 | 1,054 → 1,184 | 1,060 → 1,122 | 3,024 → 2,889 |
+| Outfield · interest | 1,352 → 1,485 | 4,619 → 5,356 | 4,481 → 5,325 | 13,549 → 15,339 |
+| Outfield · loan | 464 → 487 | 1,814 → 1,773 | 1,753 → 1,717 | 5,466 → 4,761 |
+| Outfield · loan before first game | 28 → 129 | 57 → 380 | 59 → 365 | 205 → 1,057 |
+| Outfield · sustained use on early loan | 25 → 127 | 46 → 365 | 50 → 346 | 174 → 970 |
+| Outfield · sustained use on any first loan | 438 → 456 | 1,599 → 1,590 | 1,563 → 1,517 | 5,007 → 4,246 |
+| Goalkeepers · interest | 225 → 240 | 652 → 680 | 646 → 682 | 2,276 → 2,196 |
+| Goalkeepers · loan | 55 → 51 | 165 → 141 | 176 → 136 | 460 → 423 |
+| Goalkeepers · loan before first game | 41 → 30 | 62 → 47 | 62 → 47 | 208 → 169 |
+| Goalkeepers · sustained use on early loan | 38 → 29 | 58 → 45 | 54 → 45 | 186 → 160 |
+| Goalkeepers · sustained use on any first loan | 51 → 44 | 114 → 112 | 129 → 109 | 362 → 362 |
+
+### Playing time and returns
+
+The world produced fewer second loans within 90 days of return. Restricting the comparison to the same 366 returnees, repeat loans also dropped, though nine more players played senior minutes within 90 days. The sixth fixture can fall after that period. These are counts of players, including for the rows about minutes. A player can have competitive minutes without meeting the sustained use threshold.
+
+| Measure | Unedited | Regional 17 | Regional 29 | World |
+| --- | ---: | ---: | ---: | ---: |
+| Senior minutes on first loan | 501 → 522 | 1,766 → 1,756 | 1,740 → 1,684 | 5,694 → 4,966 |
+| Sustained use on first loan | 489 → 500 | 1,713 → 1,702 | 1,692 → 1,626 | 5,369 → 4,608 |
+| Unused / closed first loans | 1/188 → 3/192 | 33/1,092 → 36/1,092 | 35/1,101 → 21/1,052 | 34/1,737 → 39/1,673 |
+| Returned, with 90 days observed | 187 → 192 | 348 → 383 | 342 → 340 | 1,697 → 1,625 |
+| Repeat loan within 90 days | 60 → 38 | 91 → 69 | 86 → 66 | 472 → 307 |
+| Senior minutes within 90 days | 76 → 50 | 193 → 144 | 185 → 122 | 831 → 661 |
+| Played by sixth fixture / observable | 124/187 → 105/192 | 214/345 → 174/382 | 198/342 → 163/340 | 946/1,351 → 786/1,314 |
+| Same returnees · repeat loan | 13 → 7 | 18 → 13 | 8 → 13 | 74 → 61 |
+| Same returnees · senior minutes in 90 days | 11 → 13 | 33 → 29 | 25 → 29 | 168 → 177 |
+| Same returnees · played by sixth fixture | 21 → 22 | 37 → 35 | 27 → 33 | 176 → 194 |
+
+### Why some established players stopped getting offers
+
+In the first world comparison the decline was concentrated among players born before 2006. Of 17,605 in that group whose owners found possible destinations only in the baseline build, 14,445 received at least one refusal with the reason `Promise` in the revision. Reasons can overlap. Many still played at home or elsewhere, so a dropped search alone does not establish a lost season.
+
+| Birth year | Players | At least one new loan before → after |
+| --- | ---: | ---: |
+| 2006 onwards | 37,098 | 2,068 → 3,443 |
+| 2002 to 2005 | 24,555 | 2,207 → 1,131 |
+| 2001 or earlier | 33,657 | 1,651 → 610 |
+
+The new release check was treating an internal backup or rotation rank as a continuing promise. A player with a brief appearance could reopen the decision after six missed opportunities, but someone who had never appeared had no debut record to check. A much earlier start could also protect a place long after the player dropped out of the side.
+
+In the next build staff can use eligible omissions for an unused player at a normal review. When he has already appeared, a current request for a placement and a gap in meaningful playing time are required. A start or half a match resets that gap. The club still checks recent use, cover, the current plan and the player's choice. Explicit commitments, immediate starter plans and key or regular starter status remain protected. The analysis groups players by the age reached in the opening calendar year.
+
 ## Nine careers in the regional replays
 
 Each cell gives distinct interested clubs, loan destination if any, and total competitive first-team minutes at all clubs. The same permanent moves were made in both versions.
@@ -79,6 +167,35 @@ Massalyga agreed a second free loan on 3 July in seed 17 and 20 July in seed 29,
 
 Lukin had completed assessments from 19 clubs in seed 17 and 14 in seed 29. Neither run produced a private projection of half the starts. Sokolic reached that projection at Druzhba in seed 29. The club deferred for capacity on 12 August 2026 and declined the next day. The borrower's willingness was the weakest part of the joint offer score. Both players had a new review dated 25 January 2028. Elimoghale ended seed 17 seeking a loan and seed 29 in the academy. Nava's second run ended with a sale objective and a January review. These players still risk losing a season.
 
+## Nine careers in the world replay
+
+Replaying the transfers in a world of 2,075 clubs produced these outcomes through 30 September 2027, using the same two builds as the regional comparison. Minutes include all senior clubs and only competitive football.
+
+| Player | Interested clubs | First-team minutes | Loans in the revised run |
+| --- | ---: | ---: | --- |
+| Lukin | 79 → 37 | 0 → 0 | None |
+| Huli | 3 → 2 | 90 → 0 | None |
+| Nava | 17 → 8 | 0 → 0 | None |
+| Pichienko | 284 → 345 | 0 → 0 | None |
+| Sokolic | 234 → 328 | 0 → 0 | None |
+| Radu | 11 → 6 | 630 → 2,250 | Ostrovets |
+| Massalyga | 50 → 132 | 3,092 → 3,409 | CS Dinamo Bucharest then Spartak Pleven |
+| Elimoghale | 12 → 29 | 0 → 81 | None |
+| Dell | 133 → 190 | 75 → 3,381 | Aston Villa |
+
+Massalyga played 2,531 minutes in Romania and 878 on his second loan in Bulgaria. Dell played 3,006 at Aston Villa and 375 for Juventus. Radu started 25 games in Belarus. Pichienko and Sokolic had 16 and 14 completed assessments respectively with no negotiation. The high number of enquiries alone is a poor measure of success.
+
+## Serie C and Romania
+
+In the world run Spartak's 65 destination lists for Nava and 32 for Radu never included Italy or Romania. Independent enquiries could arrive, but no club in Serie C or the Romanian leagues received a scouting appointment for either player. The owner was relying on its own established contacts and scouting network. It could overlook a league where the player had just been under contract.
+
+The focused run adds Romania to the countries needed to reproduce the transfers. It includes all three Serie C groups and both Romanian divisions. It covers 426 days with seeds 17 and 29. The comparison starts at `55B8B453`.
+
+- The owner can ask a player's representatives for introductions in his home country and the country of his previous club. Those introductions apply to the individual search. They do not give the parent a permanent network in another country. A convincing offer of more minutes can beat a domestic option. A player with no preference keeps the local option when the opportunities are equal.
+- A reserve appearance with little evidence can still justify a scout visit. The first team can still use a short senior appearance in evaluating a goalkeeper. The player has to earn his assessment in the role being discussed.
+- With only the search and evidence changes (`8EC7CD6C`, seed 17), Serie C clubs booked visits for both men on 2 August. On 3 August the owner put one player in its second team and the other in the U19s. Both listings vanished. All six visits were cancelled. A move to another development squad now preserves a published search if the owner's original permission is still valid. Each scout has to book again with the correct squad.
+- In the next diagnostic run (`A001009A`, seed 17), only two of 30 visits for Nava produced usable reports in the opening window. There were 15 replacement appointments after a missed observation. Staff can now suggest an earlier, relevant drill if the player was unused in his latest eligible reserve or youth game for that side. The observer still needs a free diary slot and must actually see that session. An appearance, a different squad or a new registration invalidates that reason to prefer training.
+
 ## Reproduction
 
 Use the [loan census build](README.md) with the match stub, eight workers and a fresh process for every run. The two regional seeds are 17 and 29. The full database uses seed 17. The smaller control uses seed 41 and no editor transfers. Run the same command with the pre-change logic and identical instrumentation for the baseline.
@@ -98,6 +215,6 @@ python -B src/tests/loans/playing_time.py target/after.log --juventus
 python -B src/tests/loans/placement_outcomes.py target/before.log target/after.log --cohort target/opening.log --opportunities
 ```
 
-Use UTF-8 logs. The comparisons accept gzip-compressed match logs too. For the unedited control remove `LOAN_JUVENTUS` and use `752,761,772,776,795`. The world uses `all` for 426 days. Use `LOAN_CHECKS=deals` on these two runs. Keep opening exports separate by country selection and seed.
+Use UTF-8 logs. The comparisons accept gzip-compressed match logs too. For the unedited control remove `LOAN_JUVENTUS` and use `752,761,772,776,795`. The world uses `all` for 426 days. Use `LOAN_CHECKS=deals` on these two runs. For the Italy and Romania comparison use `760,776,790,791,800,1649,1651,1652,1653`, 426 days, seeds 17 and 29, `LOAN_JUVENTUS=returns` and `LOAN_CHECKS=full`. Keep opening exports separate by country selection and seed.
 
 Each interested club counts once per player if it sent an enquiry or went straight to loan negotiations. A screening alone does not count. Enquiries, completed assessments, negotiations and registered loans are separate events. The opening cohort includes all registered ages. The first competitive appearance refers to the observed period, including scheduled youth leagues. Senior minutes come from first-team match sheets. A sustained loan means two starts or, for an outfielder, 180 minutes. A return needs a completed first loan and 90 further observed days. A repeat is a new registration by the same owner within those 90 days. The two sets of returnees may differ. The match stub cannot establish what would happen in the full match engine.

@@ -52,31 +52,39 @@ impl Player {
         })
     }
 
-    /// A competition for a place can end without a start. Only revisit
-    /// that assessment at the normal pathway review, with evidence from
-    /// this spell and the player's current request for a placement.
-    fn stalled_introduction(&self, owner: u32, day: NaiveDate) -> bool {
+    /// A squad rank can outlast the playing time that justified it.
+    /// Reconsider it at a review using only this owner's opportunities.
+    fn stalled_home_role(&self, owner: u32, day: NaiveDate) -> bool {
         let history = &self.mind.career.history;
+        let fixtures = u16::from(MindSituation::TRACKED_APPS);
+        let unused = history.follow_up.is_none()
+            && history.home.eligible >= fixtures
+            && history.home.starts == 0
+            && history.home.minutes == 0;
         history.owner == owner
+            && history.home.club == owner
             && self.needs_loan_minutes()
             && history.home.cause == Some(Blockage::SeniorOmissions)
             && self
                 .squad_standing_view
                 .is_some_and(|s| s.squad_tier == TeamType::Main)
-            && self.mind.career.objective.is_some_and(|o| {
+            // Staff may propose a loan before a debut. Once he has
+            // played, require the player's own current request.
+            && self.mind.career.objective.map_or(unused, |o| {
                 o.club == owner && o.chosen <= day && o.review >= day && o.accepts_placement()
             })
             && self.plan.as_ref().is_some_and(|plan| {
                 plan.owner == Some(owner)
                     && plan.role != PlayerPlanRole::ImmediateStarter
                     && (day - plan.started).num_days() >= PlayerPlan::REVIEW_DAYS
-                    && history.follow_up.is_some_and(|r| {
+                    && (unused || history.follow_up.is_some_and(|r| {
+                        // A start or half a match resets the gap. A start
+                        // last season cannot protect a place indefinitely.
                         r.first >= plan.started
                             && r.last <= day
-                            && r.starts == 0
-                            && r.minutes < 45
-                            && r.gap >= u16::from(MindSituation::TRACKED_APPS)
-                    })
+                            && r.gap >= fixtures
+                            && !self.established_home_role(owner, r.first, day)
+                    }))
             })
     }
 
@@ -119,7 +127,7 @@ impl Player {
                 PlayerSquadStatus::KeyPlayer | PlayerSquadStatus::FirstTeamRegular
             )
         });
-        (ranked || planned) && (starter || !self.stalled_introduction(owner, day))
+        (ranked || planned) && (starter || !self.stalled_home_role(owner, day))
     }
 
     pub(crate) fn release_decision(&self, owner: u32, day: NaiveDate) -> Option<ReleaseGround> {

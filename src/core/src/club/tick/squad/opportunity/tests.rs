@@ -263,6 +263,13 @@ fn a_short_introduction_can_reopen_an_internal_plan_but_never_a_negotiated_role(
     let day = signed + Duration::days(PlayerPlan::REVIEW_DAYS);
     for (case, expected) in [
         ("backup", true),
+        ("unused", true),
+        ("unused_short", false),
+        ("unused_promised", false),
+        ("unused_staying", false),
+        ("unused_proposal", true),
+        ("unused_other_club", false),
+        ("prior_start", true),
         ("resale", false),
         ("rotation", true),
         ("promised", false),
@@ -297,7 +304,7 @@ fn a_short_introduction_can_reopen_an_internal_plan_but_never_a_negotiated_role(
             "rotation" => FirstTeamSquadRotation,
             _ => MainBackupPlayer,
         };
-        if case == "promised" {
+        if matches!(case, "promised" | "unused_promised") {
             contract.promised_squad_status = Some((MainBackupPlayer, day));
         }
         let purpose = match case {
@@ -385,6 +392,28 @@ fn a_short_introduction_can_reopen_an_internal_plan_but_never_a_negotiated_role(
             fallback: None,
             strength: 0.8,
         });
+        if case.starts_with("unused") {
+            h.follow_up = None;
+            h.home.minutes = 0;
+            if case == "unused_short" {
+                h.home.eligible = 5;
+            }
+            if case == "unused_other_club" {
+                h.home.club = 2;
+            }
+            if case == "unused_proposal" {
+                p.mind.career.objective = None;
+            }
+            if case == "unused_staying" {
+                p.mind.career.objective.as_mut().unwrap().action = Action::Compete;
+            }
+        } else if case == "prior_start" {
+            let review = h.follow_up.as_mut().unwrap();
+            review.starts = 1;
+            review.minutes = 90;
+            h.home.starts = 1;
+            h.home.minutes = 90;
+        }
         let released = club.decide_release(0, 71, day, ReleaseGround::Blocked);
         let p = club.teams.teams[0].players.find_mut(71).unwrap();
         assert_eq!(

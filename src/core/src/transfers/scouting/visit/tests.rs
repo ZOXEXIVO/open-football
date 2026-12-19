@@ -257,6 +257,47 @@ fn a_timely_competitive_match_precedes_the_training_invitation() {
 }
 
 #[test]
+fn after_an_unused_reserve_game_the_parent_can_offer_a_drill_before_the_next_fixture() {
+    use crate::club::player::model::usage::DevelopmentGame;
+    use crate::club::team::fitness::fixture_window::FixtureRun;
+    let (_, mut team, first) = Trip::setup();
+    let day = first.invited;
+    let game = day + Duration::days(7);
+    team.fixture_window.development = FixtureRun::dated(&[game], &[], 0.1);
+    let player = team.players.find(1).unwrap();
+    let job =
+        PlacementRequest::recommend(&team, player, LoanOutReason::NeedsGameTime, day).unwrap();
+    let omission = DevelopmentGame {
+        date: day - Duration::days(4),
+        club: team.club_id,
+        team: team.id,
+        started: false,
+        minutes: 0,
+        guest: false,
+    };
+    let propose = |p: &Player| LoanVisit::proposed(p, &team, job, day, 0, 0).unwrap();
+    let mut p = player.clone();
+    p.record_development_match(DevelopmentGame {
+        team: team.id + 1,
+        ..omission.clone()
+    });
+    assert!(propose(&p).match_visit());
+    p.record_development_match(omission.clone());
+    let visit = propose(&p);
+    assert!(!visit.match_visit() && visit.scheduled > day && visit.scheduled < game);
+    assert!(!visit.assessed());
+    p.last_transfer_date = Some(day - Duration::days(2));
+    assert!(propose(&p).match_visit());
+    p.last_transfer_date = None;
+    p.record_development_match(DevelopmentGame {
+        date: day - Duration::days(1),
+        minutes: 36,
+        ..omission
+    });
+    assert!(propose(&p).match_visit());
+}
+
+#[test]
 fn one_missed_match_gets_one_real_drill_with_the_original_deadline() {
     let (mut buyer, mut team, mut v) = Trip::setup();
     buyer.transfer_plan.loan_visits.clear();
