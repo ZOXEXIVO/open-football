@@ -463,15 +463,32 @@ impl TransferNegotiation {
         current_date >= self.phase_expiry && self.status.is_active()
     }
 
+    /// Leave time for the remaining replies and the medical when the player
+    /// has put a deadline on a specific job. Every stage still takes a day
+    /// at minimum. If there is too little time, the consent check still fails.
+    fn reply_on(&self, today: NaiveDate, days: i64, remaining: i64) -> NaiveDate {
+        let permission = self
+            .current_offer
+            .personal_terms
+            .as_ref()
+            .filter(|t| self.is_loan && t.loan_job.is_some())
+            .and_then(|t| t.placement_request?.preference);
+        let wait = permission.map_or(days, |p| {
+            let available = (p.expires - today).num_days() - remaining;
+            days.min(available.max(1))
+        });
+        today
+            .checked_add_signed(Duration::days(wait))
+            .unwrap_or(today)
+    }
+
     pub fn advance_to_club_negotiation(&mut self, current_date: NaiveDate) {
         let duration = IntegerUtils::random(2, 4) as i64;
         self.phase = NegotiationPhase::ClubNegotiation {
             started: current_date,
             round: 1,
         };
-        self.phase_expiry = current_date
-            .checked_add_signed(Duration::days(duration))
-            .unwrap_or(current_date);
+        self.phase_expiry = self.reply_on(current_date, duration, 2);
     }
 
     pub fn advance_club_negotiation_round(&mut self, current_date: NaiveDate) {
@@ -481,21 +498,17 @@ impl TransferNegotiation {
                 started: current_date,
                 round: round + 1,
             };
-            self.phase_expiry = current_date
-                .checked_add_signed(Duration::days(duration))
-                .unwrap_or(current_date);
+            self.phase_expiry = self.reply_on(current_date, duration, 2);
         }
     }
 
-    pub(crate) fn personal_reply(current_date: NaiveDate) -> NaiveDate {
+    pub(crate) fn personal_reply(&self, current_date: NaiveDate) -> NaiveDate {
         let duration = IntegerUtils::random(1, 3) as i64;
-        current_date
-            .checked_add_signed(Duration::days(duration))
-            .unwrap_or(current_date)
+        self.reply_on(current_date, duration, 1)
     }
 
     pub fn advance_to_personal_terms(&mut self, current_date: NaiveDate) {
-        self.invite_player(current_date, Self::personal_reply(current_date));
+        self.invite_player(current_date, self.personal_reply(current_date));
     }
 
     pub(crate) fn invite_player(&mut self, current_date: NaiveDate, reply: NaiveDate) {
@@ -520,9 +533,7 @@ impl TransferNegotiation {
             started: current_date,
             round,
         };
-        self.phase_expiry = current_date
-            .checked_add_signed(Duration::days(duration))
-            .unwrap_or(current_date);
+        self.phase_expiry = self.reply_on(current_date, duration, 1);
     }
 
     /// Table the buyer's OPENING wage — the figure its own level implies.

@@ -100,6 +100,53 @@ impl Talks {
 }
 
 #[test]
+fn replies_reserve_a_day_for_each_remaining_stage_without_extending_consent() {
+    let date = TestDate::today();
+    for (days, loan, job, expedited) in [
+        (4, true, true, true),
+        (3, true, true, true),
+        (4, false, true, false),
+        (4, true, false, false),
+        (30, true, true, false),
+    ] {
+        let mut talk = Talks::open(date);
+        talk.is_loan = loan;
+        let deadline = date + Duration::days(days);
+        let terms = talk.current_offer.personal_terms.as_mut().unwrap();
+        if !job {
+            terms.loan_job = None;
+        }
+        terms
+            .placement_request
+            .as_mut()
+            .unwrap()
+            .preference
+            .as_mut()
+            .unwrap()
+            .expires = deadline;
+        let first = date + Duration::days(1);
+        talk.advance_to_club_negotiation(first);
+        if !expedited {
+            assert!(talk.phase_expiry >= first + Duration::days(2));
+            continue;
+        }
+        assert_eq!(talk.phase_expiry, date + Duration::days(2));
+        talk.advance_to_personal_terms(talk.phase_expiry);
+        assert_eq!(talk.phase_expiry, date + Duration::days(3));
+        talk.advance_to_medical(talk.phase_expiry);
+        assert_eq!(talk.phase_expiry, date + Duration::days(4));
+        let terms = talk.current_offer.personal_terms.as_ref().unwrap();
+        let request = terms.placement_request.unwrap();
+        assert_eq!(request.preference.unwrap().expires, deadline);
+        let delivery = LoanTerm {
+            start: talk.phase_expiry,
+            end: terms.loan_end.unwrap(),
+        };
+        assert_eq!(request.approved(LoanDuty::Starter, delivery), days >= 4);
+    }
+}
+
+#[test]
 fn one_revision_reopens_the_clubs_and_preserves_the_clock_and_disposition() {
     let date = TestDate::today();
     for reason in [

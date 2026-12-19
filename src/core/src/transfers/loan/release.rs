@@ -7,7 +7,8 @@ use crate::club::player::mind::MindSituation;
 use crate::club::player::mind::access::Blockage;
 use crate::club::player::mind::objective::loans::LoanPreference;
 use crate::transfers::deal::pitch::PitchClaim;
-use crate::transfers::pipeline::LoanOutReason;
+use crate::transfers::pipeline::{LoanOutReason, LoanOutStatus};
+use crate::transfers::view::world::WorldPool;
 use crate::{Club, Player, PlayerPlan, PlayerPlanRole, PlayerSquadStatus, TeamType};
 use chrono::{Duration, NaiveDate};
 
@@ -35,6 +36,10 @@ pub(crate) struct LoanRelease {
     pub(crate) duties: Option<LoanPreference>,
     pub(crate) subsidy: Option<f32>,
     pub(crate) funded_below: Option<u16>,
+}
+
+impl LoanRelease {
+    const REVIEW_DAYS: i64 = 28;
 }
 
 impl ReleaseGround {
@@ -242,7 +247,12 @@ impl Club {
         let Some(plan) = &mut p.plan else {
             return false;
         };
-        let until = day + Duration::days(if ground.approved() { 28 } else { 7 });
+        let until = day
+            + Duration::days(if ground.approved() {
+                LoanRelease::REVIEW_DAYS
+            } else {
+                7
+            });
         plan.release = Some(LoanRelease {
             owner: self.id,
             acquisition: plan.started,
@@ -269,6 +279,59 @@ impl Club {
             self.transfer_plan.hold_placement(id);
         }
         ground.approved()
+    }
+
+    /// Review the parent's permission on its last valid day. A bid for this
+    /// registration prevents a new listing, but is no reason to abandon talks.
+    /// Keep the original funding ceiling, duties and the buyer's deadlines.
+    pub(crate) fn review_pending_releases(&mut self, day: NaiveDate, market: WorldPool<'_>) {
+        for candidate in &self.transfer_plan.loan_out_candidates {
+            let id = candidate.player_id;
+            if candidate.status == LoanOutStatus::Completed
+                || !candidate.reason.expects_guaranteed_minutes()
+            {
+                continue;
+            }
+            let Some(team) = self.teams.find_team_with_player(id) else {
+                continue;
+            };
+            let Some(p) = team.players.find(id) else {
+                continue;
+            };
+            let Some(mut approval) = p.plan.as_ref().and_then(|plan| plan.release) else {
+                continue;
+            };
+            if approval.until != day
+                || !market.negotiating_loan(self.id, id, p.registration)
+                || !p.released_for_minutes(day)
+                || p.established_home_role(self.id, approval.decided, day)
+                || self.transfer_plan.keeps_in_the_side(p, day)
+                || !LoanAssetGuard::willingness_for(self, p, day).entertains()
+                || approval.funded_below.is_some() && !self.can_retain_salary(p)
+            {
+                continue;
+            }
+            approval.decided = day;
+            approval.until = day + Duration::days(LoanRelease::REVIEW_DAYS);
+            if let Some(plan) = self
+                .teams
+                .find_team_with_player_mut(id)
+                .and_then(|t| t.players.find_mut(id))
+                .and_then(|p| p.plan.as_mut())
+            {
+                plan.release = Some(approval);
+                #[cfg(feature = "career-census")]
+                LoanLook::detail(format_args!(
+                    "authority {day} {id} {} {:?} {} {} {:?} {:?} renewed",
+                    self.id,
+                    approval.ground,
+                    approval.until,
+                    plan.started,
+                    approval.subsidy,
+                    approval.duties
+                ));
+            }
+        }
     }
 
     /// Reassess an existing offer without resetting its visibility or sale terms.

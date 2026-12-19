@@ -196,6 +196,20 @@ The focused run adds Romania to the countries needed to reproduce the transfers.
 - With only the search and evidence changes (`8EC7CD6C`, seed 17), Serie C clubs booked visits for both men on 2 August. On 3 August the owner put one player in its second team and the other in the U19s. Both listings vanished. All six visits were cancelled. A move to another development squad now preserves a published search if the owner's original permission is still valid. Each scout has to book again with the correct squad.
 - In the next diagnostic run (`A001009A`, seed 17), only two of 30 visits for Nava produced usable reports in the opening window. There were 15 replacement appointments after a missed observation. Staff can now suggest an earlier, relevant drill if the player was unused in his latest eligible reserve or youth game for that side. The observer still needs a free diary slot and must actually see that session. An appearance, a different squad or a new registration invalidates that reason to prefer training.
 
+### What happened after the scout visit
+
+In the next two runs (`5A7ACCE5`), Bari assessed Nava and Spezia assessed Radu in August 2026 in seed 17. In seed 29 Giana Erminio assessed Nava and Universitatea Craiova assessed Radu. At Craiova a preliminary check suggested a chance of half the starts. The actual report put Radu at 89 against an incumbent at 100. The staff would not promise the role. Spezia ran into capacity constraints. A speculative check, an appointment and a credible offer are different stages.
+
+Two separate decisions could also prevent registration.
+
+- A nominal rotation or backup role could veto publication for a player who never made his debut or stopped getting picked. After the plan review, staff now check the player's recent selection record, repeated omissions and willingness to move. A regular starter, a negotiated promise, emergency cover and a real trial still take priority.
+- In seed 29 of `DBE2CFD1`, Legion asked for Radu on 29 January 2027, offering 76% of starts with no fee or wages. Personal terms began on 2 February, the last day of Spartak's permission. On 3 and 4 February the owner recorded an expired release but could not renew it because of that very bid. The medical went ahead and delivery failed on 5 February with `ParentRightsLost`. On the last valid day, a live loan bid for the same registration now triggers an owner review. The board reassesses the home role, promises, consent, contract and funding. The original terms and the buyer's deadlines remain in force. A test follows an outfield player through this review to a fully funded international registration. Another covers a withdrawn bid, expired offer, changed registration, transfer for sale, new promise, short contract, emergency cover and a late review.
+
+In August 2027 of `5A7ACCE5` the two players ran into different obstacles.
+
+- Vis Pesaro in Serie C made a free offer for Nava on 25 August. It was a deputy job with one projected start in 30. Dobrudzha had also made an offer. Spartak then needed emergency goalkeeping cover. By 30 August the owner had withdrawn the listing and the deputy option was gone. Both medicals ended in a failed registration. The emergency still takes priority.
+- In seed 29 Torpedo Miass offered Radu a starting place on 22 August, revised on 25 August. His permission lasted through 30 August. On 28 August the clubs scheduled delivery for 31 August and rejected the offer as expired. Angusht also missed the same deadline. For a job with explicit player permission, the clubs now schedule replies with enough time left for personal terms and the medical where possible. Each remaining stage needs at least one day. The change leaves the player's expiry date, offer, role and right to refuse intact.
+
 ## Reproduction
 
 Use the [loan census build](README.md) with the match stub, eight workers and a fresh process for every run. The two regional seeds are 17 and 29. The full database uses seed 17. The smaller control uses seed 41 and no editor transfers. Run the same command with the pre-change logic and identical instrumentation for the baseline.

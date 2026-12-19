@@ -1317,13 +1317,14 @@ impl Club {
 
     /// The two associations need not close together. Defer the "no borrower"
     /// decision until the other market has finished with the same registration.
-    /// This does not grant consent, extend a quote or set a transfer status.
+    /// Review expiring releases before settlement, even between windows.
     pub(crate) fn review_loan_window(
         &mut self,
         date: NaiveDate,
         closing: bool,
         market: WorldPool<'_>,
     ) {
+        self.review_pending_releases(date, market);
         if closing {
             for team in &mut self.teams.teams {
                 team.on_window_closed();

@@ -2256,7 +2256,10 @@ impl NegotiationPass {
                 story.sell_list_conversions += 1;
             }
         }
-        let reply = TransferNegotiation::personal_reply(date);
+        let Some(talk) = country.transfer_market.negotiations.get(&neg_id) else {
+            return;
+        };
+        let reply = talk.personal_reply(date);
         if Self::halt_loan_round(country, neg_data, neg_id, date, reply, LoanPhase::Club) {
             return;
         }
