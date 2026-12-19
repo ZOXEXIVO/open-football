@@ -3,10 +3,12 @@
 use super::guard::LoanAssetGuard;
 #[cfg(feature = "career-census")]
 use super::observation::LoanLook;
+use crate::club::player::mind::MindSituation;
+use crate::club::player::mind::access::Blockage;
 use crate::club::player::mind::objective::loans::LoanPreference;
 use crate::transfers::deal::pitch::PitchClaim;
 use crate::transfers::pipeline::LoanOutReason;
-use crate::{Club, Player, PlayerPlanRole, PlayerSquadStatus, TeamType};
+use crate::{Club, Player, PlayerPlan, PlayerPlanRole, PlayerSquadStatus, TeamType};
 use chrono::{Duration, NaiveDate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,34 @@ impl Player {
         })
     }
 
+    /// A competition for a place can end without a start. Only revisit
+    /// that assessment at the normal pathway review, with evidence from
+    /// this spell and the player's current request for a placement.
+    fn stalled_introduction(&self, owner: u32, day: NaiveDate) -> bool {
+        let history = &self.mind.career.history;
+        history.owner == owner
+            && self.needs_loan_minutes()
+            && history.home.cause == Some(Blockage::SeniorOmissions)
+            && self
+                .squad_standing_view
+                .is_some_and(|s| s.squad_tier == TeamType::Main)
+            && self.mind.career.objective.is_some_and(|o| {
+                o.club == owner && o.chosen <= day && o.review >= day && o.accepts_placement()
+            })
+            && self.plan.as_ref().is_some_and(|plan| {
+                plan.owner == Some(owner)
+                    && plan.role != PlayerPlanRole::ImmediateStarter
+                    && (day - plan.started).num_days() >= PlayerPlan::REVIEW_DAYS
+                    && history.follow_up.is_some_and(|r| {
+                        r.first >= plan.started
+                            && r.last <= day
+                            && r.starts == 0
+                            && r.minutes < 45
+                            && r.gap >= u16::from(MindSituation::TRACKED_APPS)
+                    })
+            })
+    }
+
     fn home_promise(&self, owner: u32, day: NaiveDate) -> bool {
         let senior = |role: &PlayerSquadStatus| {
             matches!(
@@ -60,25 +90,36 @@ impl Player {
                     | PlayerSquadStatus::MainBackupPlayer
             )
         };
-        self.promised_at_home(owner)
+        // A negotiated role follows the player across squads. The monthly
+        // rank and the original internal plan are separate from that pledge.
+        if self.promised_at_home(owner)
             || self.contract.as_ref().is_some_and(|c| {
-                // A negotiated role follows the player across squads. A
-                // monthly rank belongs to the side which awarded it. Keep
-                // protecting the role until we know which side that is.
                 c.promised_squad_status
                     .as_ref()
                     .is_some_and(|(role, until)| day <= *until && senior(role))
-                    || senior(&c.squad_status)
-                        && self
-                            .squad_standing_view
-                            .is_none_or(|v| v.squad_tier == TeamType::Main)
             })
-            || self.signing_protection_active(day)
-                && self.plan.as_ref().is_some_and(|plan| {
-                    plan.acquisition_known
-                        && plan.role != PlayerPlanRole::Development
-                        && plan.mandate.prospect_appraisal.is_none()
-                })
+        {
+            return true;
+        }
+        let ranked = self.contract.as_ref().is_some_and(|c| {
+            senior(&c.squad_status)
+                && self
+                    .squad_standing_view
+                    .is_none_or(|v| v.squad_tier == TeamType::Main)
+        });
+        let planned = self.signing_protection_active(day)
+            && self.plan.as_ref().is_some_and(|plan| {
+                plan.acquisition_known
+                    && plan.role != PlayerPlanRole::Development
+                    && plan.mandate.prospect_appraisal.is_none()
+            });
+        let starter = self.contract.as_ref().is_some_and(|c| {
+            matches!(
+                c.squad_status,
+                PlayerSquadStatus::KeyPlayer | PlayerSquadStatus::FirstTeamRegular
+            )
+        });
+        (ranked || planned) && (starter || !self.stalled_introduction(owner, day))
     }
 
     pub(crate) fn release_decision(&self, owner: u32, day: NaiveDate) -> Option<ReleaseGround> {
