@@ -631,9 +631,10 @@ impl ArrivalCandidate {
     pub(crate) fn needs_observation(&self) -> bool {
         self.level == 0
             || self.access.developmental
-                && !self.access.senior_keeper
+                && !(self.access.first_team_minutes && self.position.is_goalkeeper())
                 && self.evidence.is_some_and(|roles| {
-                    roles.iter().any(|r| r.development_share > 0.0)
+                    (!self.access.first_team_minutes
+                        || roles.iter().any(|r| r.development_share > 0.0))
                         && roles
                             .iter()
                             .filter_map(|r| r.for_shirt())

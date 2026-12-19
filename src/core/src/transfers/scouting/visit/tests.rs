@@ -187,6 +187,32 @@ fn a_sparse_development_record_still_needs_a_report_for_every_position() {
 }
 
 #[test]
+fn one_reserve_appearance_still_allows_the_borrower_to_observe_the_player() {
+    use crate::TeamType;
+    use crate::r#match::PlayerMatchEndStats;
+    let (_, team, visit) = Trip::setup();
+    let day = visit.invited;
+    for kind in [
+        TeamType::B,
+        TeamType::Second,
+        TeamType::Reserve,
+        TeamType::Main,
+    ] {
+        let mut p = team.players.find(1).unwrap().clone();
+        let shirt = p.position();
+        let stats = PlayerMatchEndStats::neutral(shirt.position_group(), 90, 5.2);
+        TestDisplay::record_for_team(&mut p, day, shirt, &stats, kind);
+        let candidate = ArrivalCandidate::observed(&p, day);
+        assert!(candidate.level > 0);
+        assert_eq!(
+            candidate.needs_observation(),
+            kind != TeamType::Main,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn a_single_youth_match_does_not_replace_a_witnessed_loan_assessment() {
     use crate::TeamType;
     use crate::r#match::PlayerMatchEndStats;

@@ -228,6 +228,7 @@ impl Borrower {
 /// are indexed by their owner, including men omitted from the transfer pool.
 #[derive(Default, Debug)]
 pub(crate) struct DevelopmentMarket {
+    club_countries: FxHashMap<u32, u32>,
     commitments: FxHashMap<u32, u64>,
     placements: FxHashMap<u32, Vec<Placement>>,
     borrowers: FxHashMap<u32, Vec<Borrower>>,
@@ -235,6 +236,17 @@ pub(crate) struct DevelopmentMarket {
 }
 
 impl DevelopmentMarket {
+    /// A player and his representatives can introduce clubs back home and
+    /// in the league system he came from. This knowledge stays with him.
+    pub(crate) fn player_markets(&self, player: &Player) -> [u32; 2] {
+        let previous = player
+            .sold_from
+            .and_then(|(club, _)| self.club_countries.get(&club))
+            .copied()
+            .unwrap_or(player.country_id);
+        [player.country_id, previous]
+    }
+
     /// Rebuild from live obligations, including the other country's offers.
     /// No refund event can run twice and a season reset cannot erase a spell.
     pub(crate) fn reconcile_incentives(&self, data: &mut SimulatorData) {
@@ -354,6 +366,7 @@ impl DevelopmentMarket {
             );
         }
         for club in &country.clubs {
+            self.club_countries.insert(club.id, country.id);
             for player in club.teams.iter().flat_map(|team| team.players.iter()) {
                 if let Some(agreement) = player.pending_pre_contract() {
                     bookings.entry(agreement.to_club_id).or_default().reserve(
@@ -791,9 +804,21 @@ impl<'a> DevelopmentCapacity<'a> {
     pub(crate) fn contactable(
         mut self,
         market: &DevelopmentMarket,
+        familiar: [u32; 2],
         new_only: Option<&FxHashSet<u32>>,
     ) -> Self {
         self.country = None;
+        // The club's own network already includes complete country lists.
+        // Add unfamiliar markets before filtering for capacity and openings.
+        for id in familiar {
+            if id != 0
+                && !self.borrowers.iter().any(|b| b.country_id == id)
+                && let Some(clubs) = market.borrowers.get(&id)
+            {
+                self.borrowers
+                    .extend(clubs.iter().filter(|b| b.id != self.owner));
+            }
+        }
         self.borrowers.retain(|b| {
             !market.unavailable.contains(&b.id)
                 && new_only.is_none_or(|clubs| clubs.contains(&b.id))

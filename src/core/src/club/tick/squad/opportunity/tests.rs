@@ -1317,6 +1317,50 @@ fn unused_guests_rotate_only_after_an_eligible_match_and_release_on_reschedule()
 }
 
 #[test]
+fn a_development_squad_move_respects_an_advertised_release_until_the_owner_reconsiders() {
+    use crate::PlayerSquadStatus;
+    let signed = TestDate::today();
+    for (days, cover, advertised, keep) in [
+        (2, false, true, true),
+        (2, true, true, false),
+        (2, false, false, false),
+        (29, false, true, false),
+    ] {
+        let day = signed + Duration::days(days);
+        let mut club = Academy::crowded();
+        let shirt = Shirt::DefenderRight;
+        let mut p = Academy::player(71, shirt, 19, 84);
+        p.statistics = Default::default();
+        p.last_transfer_date = Some(signed);
+        p.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotYetSet;
+        let plan = p.default_plan(PlayerPlanRole::Development, PathwayStage::Prospect, signed);
+        p.assign_pathway(1, plan, signed);
+        for id in 31..=34 {
+            club.teams.teams[0]
+                .players
+                .add(Academy::player(id, shirt, 25, 136));
+        }
+        club.teams.teams[0].players.add(p);
+        club.on_pathway_loan_staged(71, LoanOutReason::DevelopmentPathway, signed);
+        let mut p = club.teams.teams[0].players.take_player(&71).unwrap();
+        assert!(
+            p.released_for_minutes(signed),
+            "{:?}",
+            p.release_decision(1, signed)
+        );
+        if advertised {
+            p.statuses.add(signed, PlayerStatusType::Loa);
+            club.transfer_plan.loan_out_candidates[0].status = LoanOutStatus::Listed;
+        }
+        p.mind.career.history.home.cover = cover;
+        club.restore_home_role(&mut p, day);
+        club.teams.teams[1].players.add(p);
+        assert_eq!(club.active_loan_search(71), keep);
+        assert_eq!(club.transfer_plan.loan_withdrawals.contains(&71), !keep);
+    }
+}
+
+#[test]
 fn unused_invitations_leave_a_dated_home_plan_and_an_owner_search() {
     use crate::club::player::squad::plan::PlanReason;
     use crate::transfers::pipeline::LoanOutStatus;

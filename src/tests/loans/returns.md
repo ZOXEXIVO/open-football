@@ -45,7 +45,7 @@ A regression test reproduced the loss of information. The club saw a player with
 
 Counting only drills for one duty in the review did not fix the aggregate problem. In the 270-day diagnostic replay (seed 17, `1B00F47B`), 429 outfield loans signed from December to February had more than ten days between signing and the first available competitive fixture. At that fixture 120 players missed the ordinary group. The trace showed 118 below the selector's confidence threshold of 0.20. For 111 of those, the borrower's own broader practice record combined with match evidence reached the threshold. In many cases the scouting report had expired before the league restarted.
 
-The final change applies the usual lower weight to other drills in the same position group and keeps match evidence. Only the borrowing coach can use the current spell's sessions for the promised role. The signing report still expires. A reliable normal assessment takes precedence, and the player still competes for his place. The `loan_evidence` trace records the date, player, borrower, role, selection grade and confidence, local grade and confidence, remaining arrival assessment and confirmation flag for an eligible loanee outside the ordinary group.
+The selector now applies the usual lower weight to other drills in the same position group and keeps match evidence. Only the borrowing coach can use the current spell's sessions for the promised role. The signing report still expires. A reliable normal assessment takes precedence, and the player still competes for his place. The `loan_evidence` trace records the date, player, borrower, role, selection grade and confidence, local grade and confidence, remaining arrival assessment and confirmation flag for an eligible loanee outside the ordinary group.
 
 ### What can still stop a free loan
 
@@ -55,9 +55,9 @@ Across the initial unedited replay's 658 withdrawn negotiations with no fee, sal
 
 ## Results with the revised selector and market
 
-The final executable hash starts with `55B8B453`. The unedited and regional runs cover 518 days through 31 December 2027. The world covers 426 days through 30 September 2027. Arrows compare the baseline and final versions within each run. These simulations use the match stub. The same seed fixes the inputs, but different decisions change later squads and random draws.
+The executable for this comparison starts with `55B8B453`. This version includes the market and selection changes and precedes the separate Italy and Romania test below. The unedited and regional runs cover 518 days through 31 December 2027. The world covers 426 days through 30 September 2027. Arrows compare the baseline and revised versions within each run. These simulations use the match stub. The same seed fixes the inputs, but different decisions change later squads and random draws.
 
-In the final regional runs, 33 of 425 and 25 of 413 outfield players who waited more than ten days for a first available game were outside the ordinary group when it came. In the baseline the counts were 60 of 342 and 56 of 328. This comparison uses December to February signings with an available game before May. The number of these delayed starters who still had no minutes by May was 42 and 32, compared with 35 and 27 in the baseline. Being considered does not guarantee selection.
+In the revised regional runs, 33 of 425 and 25 of 413 outfield players who waited more than ten days for a first available game were outside the ordinary group when it came. In the baseline the counts were 60 of 342 and 56 of 328. This comparison uses December to February signings with an available game before May. The number of these delayed starters who still had no minutes by May was 42 and 32, compared with 35 and 27 in the baseline. Being considered does not guarantee selection.
 
 ## Nine careers in the regional replays
 

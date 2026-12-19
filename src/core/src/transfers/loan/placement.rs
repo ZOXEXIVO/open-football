@@ -445,6 +445,7 @@ impl PlacementSearch {
 
 struct Invitations {
     agenda: Agenda,
+    familiar: [u32; 2],
     preferred_home: Option<u32>,
     prepared: Option<u32>,
     fresh: bool,
@@ -502,6 +503,7 @@ impl Invitations {
             Self::prioritise(
                 &mut row.places,
                 row.country,
+                row.familiar,
                 row.preferred_home,
                 row.prepared,
                 &row.enquiries,
@@ -517,19 +519,32 @@ impl Invitations {
     fn prioritise(
         places: &mut [ProspectDestination],
         country: u32,
+        familiar: [u32; 2],
         home: Option<u32>,
         prepared: Option<u32>,
         enquiries: &FxHashMap<u32, u8>,
         selected: impl Fn(u32) -> bool,
     ) {
+        let abroad = places
+            .iter()
+            .any(|d| d.country != country && familiar.contains(&d.country));
         places.sort_by_key(|d| {
             let offered = enquiries.get(&d.club).copied().unwrap_or_default();
+            let local = d.country == country || familiar.contains(&d.country);
+            // A better opportunity in a familiar league can outrank a cold
+            // domestic call. Keep the existing league order for equal offers.
+            let minutes = if abroad && local {
+                (d.projected_share * 100.).round() as u8
+            } else {
+                0
+            };
             (
                 home.is_some_and(|id| d.country != id),
                 prepared != Some(d.club),
                 u8::MAX - offered,
-                d.country != country,
+                !local,
                 !selected(d.club),
+                u8::MAX - minutes,
             )
         });
     }
@@ -768,11 +783,12 @@ impl Invitations {
         let mut preferred_home = None;
         let mut prepared = None;
         let level = request.local_level(team, p, day);
+        let familiar = market.player_markets(p);
         let (invitation, reason) = Self::authorise(country, club, team, p, day, level, request);
         if reason == "no_opening" {
             let capacity = DevelopmentCapacity::read(club, Some(country), market, Some(p.id), day)
                 .for_placement(p, day)
-                .contactable(market, early.then_some(fresh))
+                .contactable(market, familiar, early.then_some(fresh))
                 .with_enquiries(market, &questions)
                 .for_duty(p, request);
             let value = LoanPipeline::listing_value(country, club, p, day);
@@ -822,6 +838,7 @@ impl Invitations {
             .map_or(Agenda::Ordinary, |s| s.agenda(&places, fresh, after));
         Some(Self {
             agenda,
+            familiar,
             country: country.id,
             preferred_home,
             prepared,
@@ -1365,14 +1382,24 @@ mod tests {
             })
             .collect();
         let enquiries = [(9, 25), (11, 50)].into_iter().collect();
-        Invitations::prioritise(&mut places, 1, None, Some(12), &enquiries, |id| id == 8);
+        Invitations::prioritise(&mut places, 1, [1, 1], None, Some(12), &enquiries, |id| {
+            id == 8
+        });
         let mut search = PlacementSearch::new(LoanOutReason::LackOfPlayingTime, day, day);
         search.shortlist(&mut places, false, &Default::default(), &[]);
         assert_eq!(
             places.iter().map(|d| d.club).collect::<Vec<_>>(),
             [12, 11, 9, 8, 1, 2]
         );
-        Invitations::prioritise(&mut places, 1, Some(1), Some(12), &enquiries, |_| false);
+        Invitations::prioritise(
+            &mut places,
+            1,
+            [1, 1],
+            Some(1),
+            Some(12),
+            &enquiries,
+            |_| false,
+        );
         assert_eq!(places[0].country, 1);
     }
 
@@ -1504,6 +1531,30 @@ mod tests {
             p.mind.career.objective.as_mut().unwrap().action = Action::Settle;
             assert!(search(&p).is_none());
         }
+    }
+
+    #[test]
+    fn a_familiar_market_can_offer_more_minutes_without_overriding_a_live_enquiry() {
+        let day = TestDate::today();
+        let mut places: Vec<_> = [(1, 0.6), (2, 0.8), (3, 0.75), (4, 0.85), (5, 0.55)]
+            .into_iter()
+            .map(|(id, projected_share)| ProspectDestination {
+                country: id,
+                club: id,
+                group: PlayerFieldPositionGroup::Goalkeeper,
+                projected_share,
+                borrower_wage: 0,
+                loan_fee: 0,
+                available_from: day,
+                through: day + Duration::days(180),
+            })
+            .collect();
+        let enquiries = [(5, 55)].into_iter().collect();
+        Invitations::prioritise(&mut places, 1, [2, 3], None, None, &enquiries, |_| false);
+        assert_eq!(
+            places.iter().map(|d| d.club).collect::<Vec<_>>(),
+            [5, 2, 3, 1, 4]
+        );
     }
 
     #[test]

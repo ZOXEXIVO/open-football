@@ -5,7 +5,7 @@ use crate::club::team::ClubWeek;
 use crate::r#match::squad::selection::FixtureRoom;
 use crate::r#match::squad::selection::helpers::PlayerAvailability;
 use crate::r#match::squad::selection::model::CoachSelectionTendencies;
-use crate::{Country, Player, PlayerClubContract, Team};
+use crate::{Country, Player, PlayerClubContract, Team, TeamType};
 use chrono::{Days, NaiveDate};
 use std::collections::BTreeMap;
 
@@ -16,9 +16,9 @@ pub(crate) struct LoanAccess {
     pub parent_team: Option<u32>,
     pub misses_opener: bool,
     pub developmental: bool,
-    /// The keeper coach can order a returnee against the senior keepers
-    /// even if his competitive minutes were spread over brief cameos.
-    pub senior_keeper: bool,
+    /// The keeper coach can use even a short first-team appearance.
+    /// A B team's league match still belongs to the reserve record.
+    pub first_team_minutes: bool,
     pub private: bool,
     /// Two separately witnessed drills can support a longer forecast.
     /// The recruit still needs a handover to the signing coach.
@@ -46,12 +46,12 @@ impl LoanAccess {
             // The same admission rule applies to older players still in
             // development. Carry only the gate, never a parent's rating.
             developmental: SeniorRole::developmental(p, date),
-            senior_keeper: p.position().is_goalkeeper()
-                && p.career_appearance_evidence().any(|a| {
-                    a.appearances > 0
-                        && a.minutes != Some(0)
-                        && a.context.date.is_some_and(|d| d <= date)
-                }),
+            first_team_minutes: p.career_appearance_evidence().any(|a| {
+                a.appearances > 0
+                    && a.minutes != Some(0)
+                    && a.context.team_type.is_none_or(|t| t == TeamType::Main)
+                    && a.context.date.is_some_and(|d| d <= date)
+            }),
             private: false,
             confirmed: false,
         }

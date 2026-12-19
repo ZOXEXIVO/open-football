@@ -1019,6 +1019,35 @@ fn a_foreign_borrower_without_wage_room_sees_the_authorised_package() {
 }
 
 #[test]
+fn a_players_home_or_previous_club_can_introduce_a_third_tier_borrower() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    for (passport, former, quota, expected) in [
+        (1, None, true, false),
+        (2, None, true, true),
+        (1, Some(2), true, true),
+        (1, Some(2), false, false),
+    ] {
+        RandomEngine::with_country_stream(17, || {
+            let (mut data, day) = Outreach::abroad(false, quota, 20_000.);
+            let player = data.player_mut(200).unwrap();
+            player.country_id = passport;
+            player.sold_from = former.map(|club| (club, 40_000.0));
+            Outreach::review(&mut data, day);
+            let buyer = data.country(2).unwrap();
+            let offered = buyer
+                .transfer_market
+                .negotiations
+                .values()
+                .any(|n| n.player_id == 200 && n.is_loan);
+            assert_eq!(
+                offered, expected,
+                "passport={passport}, last={former:?}, quota={quota}"
+            );
+        });
+    }
+}
+
+#[test]
 fn a_foreign_full_back_can_take_a_covered_third_tier_vacancy_on_loan_only() {
     use crate::transfers::view::club::ClubView;
     let _seed = RandomEngine::hold_seed_for_test(17);
@@ -1708,12 +1737,15 @@ fn a_new_opening_in_a_known_foreign_market_brings_forward_review() {
 fn a_return_home_precedes_the_local_league_only_when_useful() {
     use crate::context::HomeLeagueTable;
     let day = Fx::monday();
-    for (wants, settled, strong, reachable, rejected, abroad) in [
+    for (wants, settled, strong, prior_placement, rejected, abroad) in [
         (true, true, true, true, false, true),
         (false, true, true, true, false, false),
         (false, false, true, true, false, true),
         (true, false, false, true, false, false),
-        (true, false, true, false, false, false),
+        // A player can introduce his home market without a prior club loan.
+        // A settled player still prefers the equivalent local opportunity.
+        (true, false, true, false, false, true),
+        (false, true, true, false, false, false),
         (true, false, true, true, true, false),
     ] {
         let mut data = Outreach::world(2);
@@ -1727,7 +1759,7 @@ fn a_return_home_precedes_the_local_league_only_when_useful() {
                 .into_iter()
                 .collect(),
         );
-        if reachable {
+        if prior_placement {
             c.clubs[0].loan_placements.record_placement(2, day);
         }
         let player = c.clubs[0].teams.teams[1].players.find_mut(200).unwrap();
@@ -1756,7 +1788,7 @@ fn a_return_home_precedes_the_local_league_only_when_useful() {
                 .transfer_market
                 .has_active_negotiation_for(200, 3),
             abroad,
-            "{wants} {settled} {strong} {reachable} {rejected}"
+            "{wants} {settled} {strong} {prior_placement} {rejected}"
         );
         assert_eq!(
             data.country(1)

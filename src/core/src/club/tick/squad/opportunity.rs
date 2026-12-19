@@ -461,6 +461,23 @@ impl Club {
         if player.is_on_loan() || self.placement_committed(player) {
             return;
         }
+        // A reserve assignment supplies games while an advertised search
+        // runs. Keep the owner's existing permission and expiry. Visitors
+        // still need a new appointment with the receiving squad.
+        if player.pathway_stage() == PathwayStage::LoanOut
+            && player.statuses.has(PlayerStatusType::Loa)
+            && player
+                .release_decision(self.id, date)
+                .is_some_and(ReleaseGround::approved)
+            && self.transfer_plan.loan_out_candidates.iter().any(|c| {
+                c.player_id == player.id
+                    && c.status == LoanOutStatus::Listed
+                    && c.placement.is_some()
+                    && Some(c.reason) == player.loan_purpose()
+            })
+        {
+            return;
+        }
         if player.statuses.has(PlayerStatusType::Loa)
             || player.pathway_stage() == PathwayStage::LoanOut
             || self
